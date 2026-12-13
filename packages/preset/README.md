@@ -210,7 +210,7 @@ Interactive footer scenarios are wired to the shared stock `InteractiveMode` hos
 `tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
 Unverified: no stock 1.9.0 runtime, test or typecheck run covers this port, the footer scenarios
 or the headless cases. The historical #967 report (`ab9057aa`) says the three `footer-headless.test.ts`
-cases (RPC, print and JSON bindings) passed on stock Pi `1.5.2` under Node and Bun; there is no
+cases (RPC, print and JSON bindings) were run on stock Pi `1.5.2` under Node and Bun; it does not state a result, there is no
 independent run receipt, and they have not been re-run on 1.9.0. Run `npm run check` for lint, types, Node and Bun tests plus the
 packed-file contract. `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes under `[Unreleased]` and
 [changelog fragments](#changelog-fragments);
@@ -543,7 +543,7 @@ acceptance are **pending** too. Public managed workflows must not be activated b
 
 ## Precedence and collisions
 
-Local wins. Verified against real Pi 1.3.0 (`tests/discovery.test.ts`) and the pinned
+Local wins. Historically checked against Pi 1.3.0, not re-run on 1.9.0 (`tests/discovery.test.ts`) and the pinned
 pi-subagents source (below):
 
 - Skills: Pi keeps the first discovered skill of a name and reports the packaged one as a
@@ -584,7 +584,7 @@ npm ci --ignore-scripts
 npm run check -w @nredd/pi-preset   # biome, strict tsc, full Vitest on Node and Bun 1.4.4
 ```
 
-- `tests/scenarios/`: footer scenarios on the shared stock `InteractiveMode` host and mode-correct headless binds, run under Vitest and Bun; no Pi process, timer preloads or wall-clock waits.
+- `tests/scenarios/`: footer scenarios configured for the shared stock `InteractiveMode` host (not yet verified) and mode-correct headless binds, run under Vitest and Bun; no Pi process, timer preloads or wall-clock waits.
 - `createExpandedFooter({ clock, timeZone, homeDir })` optionally injects one clock, an IANA zone pinning reset labels, and a home for cwd presentation (all default to process values) for deferred startup, quota polling/staleness and cache expiry. Its local `FooterClock`/`TimerHandle` interfaces mirror `packages/session-kit/src/clock.ts`: `now()` reads time; `setTimeout()` and `setInterval()` return handles owning `cancel()`. The default uses unreferenced real timers, 60s polls, 12s replies and the 50ms cache repaint margin.
 - `tests/*.test.ts` and `tests/fixtures/` are checked by strict TypeScript, including the migrated footer helper assertions. Everything under `src/` and `tests/` is Biome-formatted.
 - The footer provides the optional factory/clock seam and routed physical model/thinking labels. `src/footer-quota.ts` additionally drops OpenAI 5h, shows Anthropic 5h only when reported, adds reset times, router window-identity handling and width-fitting rows; `src/footer-cache.ts` remains byte-identical. The migrated helper tests use static sibling imports and Vitest instead of `node:test`.
@@ -592,7 +592,7 @@ npm run check -w @nredd/pi-preset   # biome, strict tsc, full Vitest on Node and
 
 Discovery tests redirect `HOME`, `USERPROFILE`, `PI_CODING_AGENT_DIR`, `TMPDIR`/`TMP`/`TEMP`, `XDG_*`,
 and `PI_OFFLINE` into a temporary directory (restored afterwards) and pass the agent dir explicitly.
-They run in the test process, so a path Pi computed at import time would not be redirected; Pi 1.3.0
+They run in the test process, so a path Pi computed at import time would not be redirected; Pi 1.3.0 (historical observation)
 computes none of the ones used (see the comment in `tests/discovery.test.ts`).
 
 ## Changelog fragments
