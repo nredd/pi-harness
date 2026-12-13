@@ -229,17 +229,12 @@ export async function getBrowserCookiesForHosts(options: {
 	for (const config of configs) {
 		const profiles = requestedProfile ? [requestedProfile] : listBrowserProfiles(home, config);
 		for (const profile of profiles) {
-			const profilePath = resolveProfilePath(home, config, profile);
-			if (profilePath === "outside-root") {
+			const cookiesPath = resolveCookieDatabase(home, config, profile);
+			if (cookiesPath === "outside-root") {
 				sawUnsafeProfilePath = true;
 				recordCookieAttempt(attempts, config, profile, "unsafe-profile");
 				continue;
 			}
-			if (!profilePath) {
-				recordCookieAttempt(attempts, config, profile, "missing-database");
-				continue;
-			}
-			const cookiesPath = cookieDatabasePath(profilePath, config);
 			if (!cookiesPath) {
 				recordCookieAttempt(attempts, config, profile, "missing-database");
 				continue;
@@ -290,16 +285,11 @@ export async function getBrowserCookiesForHosts(options: {
 					continue;
 				}
 				const metaVersion = await readMetaVersion(tempDb);
-				if (metaVersion.failure) {
-					sawBackendFailure = metaVersion.failure;
-					recordCookieAttempt(
-						attempts,
-						config,
-						profile,
-						metaVersion.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed",
-					);
+				if (metaVersion.value === null) {
+					sawBackendFailure = "unavailable";
+					recordCookieAttempt(attempts, config, profile, "sqlite-unavailable");
+					continue;
 				}
-				if (metaVersion.value === null) continue;
 				const rowsResult = await queryCookieRows(tempDb, hosts, cookieNames ?? null, Boolean(options.requestUrl));
 				if (rowsResult.status === "failure") {
 					sawBackendFailure = rowsResult.failure;
@@ -359,7 +349,7 @@ export async function getBrowserCookiesForHosts(options: {
 					}
 					if (!value) continue;
 					const path = typeof row.path === "string" && row.path.startsWith("/") ? row.path : "/";
-					if (options.requestUrl && !pathMatches(options.requestUrl.pathname || "/", path)) continue;
+					if (options.requestUrl && !pathMatches(options.requestUrl.pathname, path)) continue;
 					entries.push({ name, value, path });
 					if (!cookies[name]) cookies[name] = value;
 				}
@@ -375,13 +365,8 @@ export async function getBrowserCookiesForHosts(options: {
 					continue;
 				}
 				if (entries.length === 0) {
-					recordCookieAttempt(
-						attempts,
-						config,
-						profile,
-						requiredDecryptFailures.size > 0 ? "decryption-failed" : "no-host-cookies",
-					);
-					if (requiredDecryptFailures.size > 0) sawDecryptionFailure = true;
+					// A required cookie that failed to decrypt was reported above, so none failed here.
+					recordCookieAttempt(attempts, config, profile, "no-host-cookies");
 					continue;
 				}
 				return {
@@ -462,7 +447,8 @@ function normalizeProfileName(value: string | undefined): string | undefined {
 	return normalized;
 }
 
-function resolveProfilePath(home: string, config: BrowserConfig, profile: string): string | "outside-root" | null {
+/** The cookie database of a profile whose real path stays inside the browser root, `"outside-root"` when it escapes, else null. */
+function resolveCookieDatabase(home: string, config: BrowserConfig, profile: string): string | "outside-root" | null {
 	const basePath = browserBasePath(home, config);
 	const profilePath = join(basePath, profile);
 	if (!cookieDatabasePath(profilePath, config)) return null;
@@ -470,7 +456,7 @@ function resolveProfilePath(home: string, config: BrowserConfig, profile: string
 		const baseRealPath = realpathSync(basePath);
 		const profileRealPath = realpathSync(profilePath);
 		if (profileRealPath !== baseRealPath && !profileRealPath.startsWith(`${baseRealPath}${sep}`)) return "outside-root";
-		return profileRealPath;
+		return cookieDatabasePath(profileRealPath, config);
 	} catch {
 		return null;
 	}
@@ -578,7 +564,6 @@ function decryptWindowsCookieValue(encrypted: Uint8Array, key: Buffer, stripHash
 }
 
 function removePkcs7Padding(buf: Buffer): Buffer {
-	if (!buf.length) return buf;
 	const padding = buf[buf.length - 1];
 	return !padding || padding > 16 ? buf : buf.subarray(0, buf.length - padding);
 }
@@ -594,17 +579,15 @@ function readBrowserPasswords(
 	const cacheKey = passwordCacheKey(config, currentPlatform);
 	const cached = browserPasswordCache.get(cacheKey);
 	if (cached) return cached;
+	// Only macOS and Linux reach this point (Windows reads its key from Local State), and every preset on
+	// those platforms names its keychain entry or Secret Service application.
 	const passwordResult =
 		currentPlatform === "darwin"
-			? config.keychainAccount && config.keychainService
-				? readKeychainPassword(config.keychainAccount, config.keychainService).then((value) => ({
-						value,
-						cacheable: Boolean(value),
-					}))
-				: Promise.resolve({ value: null, cacheable: false })
-			: currentPlatform === "linux"
-				? readLinuxPassword(config)
-				: Promise.resolve({ value: null, cacheable: false });
+			? readKeychainPassword(config.keychainAccount as string, config.keychainService as string).then((value) => ({
+					value,
+					cacheable: Boolean(value),
+				}))
+			: readLinuxPassword(config);
 	const passwordPromise = passwordResult.then(
 		({ cacheable, ...password }) => {
 			if (!cacheable) browserPasswordCache.delete(cacheKey);
@@ -653,11 +636,7 @@ function unprotectWindowsData(protectedData: Buffer): Promise<Buffer | null> {
 					resolve(null);
 					return;
 				}
-				try {
-					resolve(Buffer.from(stdout.trim(), "base64"));
-				} catch {
-					resolve(null);
-				}
+				resolve(Buffer.from(stdout.trim(), "base64"));
 			},
 		);
 	});
@@ -710,8 +689,12 @@ async function readKWalletPassword(config: BrowserConfig): Promise<BrowserPasswo
 }
 
 async function readLinuxPassword(config: BrowserConfig): Promise<BrowserPassword & { cacheable: boolean }> {
-	if (!config.secretToolApp) return { value: "peanuts", cacheable: false };
-	const secretService = await readLinuxCommandPassword("secret-tool", ["lookup", "application", config.secretToolApp]);
+	// Every Linux preset in LINUX_BROWSER_CONFIGS names its Secret Service application.
+	const secretService = await readLinuxCommandPassword("secret-tool", [
+		"lookup",
+		"application",
+		config.secretToolApp as string,
+	]);
 	if (secretService.value) return { value: secretService.value, source: "secret-service", cacheable: true };
 	const kwallet = await readKWalletPassword(config);
 	if (kwallet.value) return { ...kwallet, cacheable: true };
@@ -814,10 +797,11 @@ function runPythonSqlite(dbPath: string, sql: string): Promise<QueryResult> {
 	});
 }
 
-async function readMetaVersion(dbPath: string): Promise<{ value: number | null; failure?: SqliteFailure }> {
+/** The cookie database version; null when no SQLite backend is available, 0 when it cannot be read. */
+async function readMetaVersion(dbPath: string): Promise<{ value: number | null }> {
 	const result = await runSqliteQuery(dbPath, "SELECT value FROM meta WHERE key = 'version'");
 	if (result.status === "failure") {
-		return result.failure === "unavailable" ? { value: null, failure: result.failure } : { value: 0 };
+		return result.failure === "unavailable" ? { value: null } : { value: 0 };
 	}
 	const value = result.rows[0]?.value;
 	if (typeof value === "number") return { value: Math.floor(value) };
