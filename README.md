@@ -420,8 +420,8 @@ See [releases](docs/releases.md) for the artifact and provenance details.
 - `make check` is not the core gate. `forks.yml` runs the core suite at the exact Gitlink and
   the ordinary `tests/integration/scenarios/candidate/test_core_compaction.py` pytest scenario runs the
   assembled direct/routed child probes after authenticated root installation and `make build`.
-  It type-checks `compaction-children.test.ts` against the Gitlink source via `forks/pi/tsconfig.json`
-  before running the Node tests. It requires the built candidate core, fails rather than skips when
+  It runs `compaction-children.test.ts` on stock Pi through Vitest (`vitest.compaction.config.ts`),
+  which `check-probes` type-checks. It requires the built `packages/subagents`, fails rather than skips when
   missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
   `make check-probes` still lints the whole probe directory and type-checks the other probes against
   the released host. The fork gate's non-rewriting

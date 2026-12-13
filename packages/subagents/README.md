@@ -2552,7 +2552,7 @@ imports and `import()`/`require()` with a literal specifier. It does not see com
 condition. `ScenarioSession`'s on-demand `./scenario-terminal.ts` edge is external in that graph;
 only the test's control case and `scenario-session-headless.test.ts` check it.
 
-Still open under #916: `tests/integration/probes/compaction-children.test.ts`,
+Still open under #916:
 `packages/session-kit/tests/{monitor/extension-terminal,scenarios/titles}.test.ts` and
 `packages/todo/tests/fixtures/settled-row.ts` still import the fork's headless `/testing` root.
 The interactive hosts (`/testing/interactive`, `pi-tui/testing`) stay on the fork by design. The
