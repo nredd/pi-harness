@@ -343,10 +343,11 @@ export async function createInteractiveHarness({
 				this.input(text);
 				this.input("\r");
 				const line = await submitted;
+				if (closing) throw new Error("Cannot dispatch an editor prompt to a closing terminal");
 				if (line !== text) throw new Error(`Unexpected editor submission '${line}'`);
 				await session.prompt(line);
-				await session.waitForIdle();
-				await settle();
+				if (!closing) await session.waitForIdle();
+				if (!closing) await settle();
 			},
 		};
 	} catch (error) {
