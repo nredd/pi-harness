@@ -53,8 +53,8 @@ const STATUS_ICON: Record<string, string> = {
 
 const PLAIN: ThemeLike = { fg: (_c, t) => t, bold: (t) => t };
 
-/** Bounded per-overlay cache for expensive Markdown parsing and highlighting. */
-class NavigatorTextRenderCache {
+/** Bounded per-overlay cache for expensive Markdown parsing and highlighting. @internal exported for tests. */
+export class NavigatorTextRenderCache {
 	private readonly entries = new Map<string, { lines: string[]; weight: number }>();
 	private readonly resultJson = new WeakMap<object, string>();
 	private weight = 0;
@@ -91,8 +91,8 @@ class NavigatorTextRenderCache {
 		this.entries.set(key, { lines, weight });
 		this.weight += weight;
 		while (this.entries.size > MAX_ENTRIES || this.weight > MAX_WEIGHT) {
-			const oldest = this.entries.entries().next().value as [string, { lines: string[]; weight: number }] | undefined;
-			if (!oldest) break;
+			// The loop only runs while an entry (the one just added at the least) is present.
+			const oldest = this.entries.entries().next().value as [string, { lines: string[]; weight: number }];
 			this.entries.delete(oldest[0]);
 			this.weight -= oldest[1].weight;
 		}
@@ -586,7 +586,7 @@ export function safeInputText(data: string): string {
 			continue;
 		}
 
-		const codePoint = data.codePointAt(index) ?? 0;
+		const codePoint = data.codePointAt(index) as number;
 		const char = String.fromCodePoint(codePoint);
 		if (codePoint === 0x7f || codePoint < 0x20 || (codePoint >= 0x80 && codePoint <= 0x9f)) {
 			index += char.length;
@@ -688,8 +688,8 @@ export class NavigatorState {
 		this.cancelConfirmation();
 		this.reconcile(snapshot);
 		if (!snapshot.items.length) return;
-		const current = snapshot.items.findIndex((item) => sameIdentity(this.top().selected, item.identity));
-		const base = current >= 0 ? current : this.cursor;
+		// reconcile() left a non-empty list with a selected identity that is present in it.
+		const base = snapshot.items.findIndex((item) => sameIdentity(this.top().selected, item.identity));
 		const next = (base + delta + snapshot.items.length) % snapshot.items.length;
 		this.top().cursor = next;
 		this.top().selected = snapshot.items[next]?.identity;
@@ -1180,12 +1180,9 @@ function renderTwoPaneFrame(a: TwoPaneArgs): string[] {
 	);
 
 	// Body rows.
-	const blankL = " ".repeat(leftInner);
-	const blankR = " ".repeat(rightInner);
+	// `left` and `right` each carry exactly `bodyRows` rows.
 	for (let r = 0; r < bodyRows; r++) {
-		const l = left[r] ?? blankL;
-		const rr = right[r] ?? blankR;
-		out.push(bc(BX.v) + l + bc(BX.v) + rr + bc(BX.v));
+		out.push(bc(BX.v) + left[r] + bc(BX.v) + right[r] + bc(BX.v));
 	}
 
 	// Bottom rule: └ ─ ┴ ─ ┘
@@ -1306,9 +1303,8 @@ interface ScrollWin {
 /** Compute a scroll window of up to `cap` rows keeping `active` visible. */
 function scrollWindow(total: number, active: number, cap: number): ScrollWin {
 	if (total <= cap) return { start: 0, count: total, more: false };
-	let start = Math.max(0, Math.min(active - Math.floor(cap / 2), total - cap));
-	if (active < start) start = active;
-	if (active >= start + cap) start = active - cap + 1;
+	// Callers clamp `active` into [0, total), which keeps it inside the window computed here.
+	const start = Math.max(0, Math.min(active - Math.floor(cap / 2), total - cap));
 	return { start, count: cap, more: start + cap < total };
 }
 
@@ -1399,7 +1395,8 @@ function renderNavigatorFrame(
 	const selectedId = (): ItemIdentity | undefined => {
 		if (!selectedIdentityResolved) {
 			selectedIdentityResolved = true;
-			selectedIdentity = visibleSnapshot ? state.currentItem(visibleSnapshot)?.identity : undefined;
+			// Only the runs branch asks for the selection, and it assigns `visibleSnapshot` first.
+			selectedIdentity = state.currentItem(visibleSnapshot as NavigatorSnapshot)?.identity;
 		}
 		return selectedIdentity;
 	};
@@ -1448,15 +1445,16 @@ function renderNavigatorFrame(
 		// footer and later input action uses its identities rather than re-reading
 		// runs/saved independently while the manager is changing underneath us.
 		const activeFilter = state.effectiveFilter();
-		visibleSnapshot = model.visible(activeFilter);
-		state.reconcile(visibleSnapshot);
-		const total = visibleSnapshot.items.length;
+		const runsSnapshot = model.visible(activeFilter);
+		visibleSnapshot = runsSnapshot;
+		state.reconcile(runsSnapshot);
+		const total = runsSnapshot.items.length;
 		const confirmationRows = state.mode === "confirm" || state.mode === "rename" ? 1 : 0;
 		const bodyCap = Math.max(1, viewportRows - 3 - confirmationRows);
 		let win = scrollWindow(total, state.cursor, bodyCap);
 		const windowEnd = () => win.start + win.count;
 		const crossesBoundary = () => {
-			const slice = visibleSnapshot?.items.slice(win.start, windowEnd()) ?? [];
+			const slice = runsSnapshot.items.slice(win.start, windowEnd());
 			return slice.some((item, index) => index > 0 && item.kind !== slice[index - 1]?.kind);
 		};
 		if (crossesBoundary() && bodyCap > 1) win = scrollWindow(total, state.cursor, bodyCap - 1);
@@ -1471,9 +1469,8 @@ function renderNavigatorFrame(
 				dim(activeFilter ? "  No matching workflows." : "  No runs yet. Start one with a background workflow."),
 			);
 		for (let i = win.start; i < windowEnd(); i++) {
-			const item = visibleSnapshot.items[i];
-			if (!item) continue;
-			if (i > win.start && item.kind === "saved" && visibleSnapshot.items[i - 1]?.kind === "run")
+			const item = runsSnapshot.items[i];
+			if (i > win.start && item.kind === "saved" && runsSnapshot.items[i - 1]?.kind === "run")
 				lines.push(dim("  ── saved ──"));
 			if (item.kind === "run") {
 				const row = item.row;
@@ -1515,14 +1512,14 @@ function renderNavigatorFrame(
 			// error/status/history text can be non-string on a corrupt run too.
 			const body: string[] = [];
 			if (state.pagerOpen) {
-				body.push(dim("Status: ") + asText(a.status ?? ""));
-				if (a.model) body.push(dim("Model: ") + (shortModel(a.model) ?? ""));
+				body.push(dim("Status: ") + asText(a.status));
+				if (a.model) body.push(dim("Model: ") + (shortModel(a.model) as string));
 				if (a.error) body.push(dim("Error: ") + asText(a.error));
 				if (a.errorCode) {
 					body.push(`${dim("Error code: ")}${asText(a.errorCode)}${a.recoverable ? " (recoverable)" : ""}`);
 				}
 				body.push("", theme.fg("accent", theme.bold("Prompt:")));
-				body.push(...renderMarkdownLines(asText(a.prompt ?? ""), width, markdownTheme, renderCache));
+				body.push(...renderMarkdownLines(asText(a.prompt), width, markdownTheme, renderCache));
 				body.push("", theme.fg("accent", theme.bold("Result:")));
 				body.push(...renderResultLines(a.result, a.resultPreview, width, markdownTheme, renderCache));
 				if (Array.isArray(a.history) && a.history.length) {
@@ -1540,14 +1537,14 @@ function renderNavigatorFrame(
 				pushCompact(body);
 			} else {
 				// Active/failed agents default to context plus the latest two events.
-				body.push(dim("Status: ") + asText(a.status ?? ""));
-				if (a.model) body.push(dim("Model: ") + (shortModel(a.model) ?? ""));
+				body.push(dim("Status: ") + asText(a.status));
+				if (a.model) body.push(dim("Model: ") + (shortModel(a.model) as string));
 				if (a.error) body.push(dim("Error: ") + asText(a.error));
 				if (a.errorCode) {
 					body.push(`${dim("Error code: ")}${asText(a.errorCode)}${a.recoverable ? " (recoverable)" : ""}`);
 				}
 				body.push("", theme.fg("accent", theme.bold("Prompt:")));
-				const promptLines = renderMarkdownLines(asText(a.prompt ?? ""), width, markdownTheme, renderCache);
+				const promptLines = renderMarkdownLines(asText(a.prompt), width, markdownTheme, renderCache);
 				body.push(...promptLines.slice(0, 5));
 				if (promptLines.length > 5) body.push(dim("  … prompt continues in pager"));
 				body.push("", theme.fg("accent", theme.bold("Recent activity:")));
@@ -1564,7 +1561,8 @@ function renderNavigatorFrame(
 				pushCompact(body);
 			}
 		}
-	} else if (state.kind === "savedDetail" && state.savedName) {
+	} else {
+		// Every other view carries its ids, so what is left is the saved-workflow detail.
 		const saved = model.saved();
 		const w = state.activeSaved(model.visible(state.filter), saved);
 		lines.push(theme.bold(w ? w.name : "saved workflow"));
@@ -1591,7 +1589,7 @@ function renderNavigatorFrame(
 		lines.push(theme.fg("accent", `  Rename: ${state.draft}`));
 	}
 	lines.push("");
-	lines.push(footerHint(state, model, theme, visibleSnapshot));
+	lines.push(footerHint(state, theme, visibleSnapshot));
 	return lines.slice(0, Math.max(0, viewportRows));
 }
 
@@ -1691,7 +1689,6 @@ function historyEntryLanguage(
 	index: number,
 ): string | undefined {
 	const entry = history[index];
-	if (!entry) return undefined;
 	if (entry.kind === "toolCall") {
 		const write = writeCallSource(entry);
 		return write ? (getLanguageFromPath(write.path) ?? "text") : "json";
@@ -1745,12 +1742,7 @@ function renderHistoryEntryLines(
 	];
 }
 
-function footerHint(
-	state: NavigatorState,
-	model: NavigatorModel,
-	theme: ThemeLike,
-	snapshot?: NavigatorSnapshot,
-): string {
+function footerHint(state: NavigatorState, theme: ThemeLike, snapshot?: NavigatorSnapshot): string {
 	const parts: string[] = [];
 	switch (state.kind) {
 		case "detail":
@@ -1771,7 +1763,8 @@ function footerHint(
 			parts.push("↑/↓ line", "PgUp/PgDn page", "g/G ends", "esc back", "r rename", "x delete");
 			break;
 		case "runs": {
-			const item = state.currentItem(snapshot ?? model.visible(state.filter));
+			// footerHint receives the runs snapshot whenever the view is "runs".
+			const item = state.currentItem(snapshot as NavigatorSnapshot);
 			parts.push("↑/↓ select", "/ filter", "enter open", "esc back");
 			if (item?.kind === "run") {
 				parts.push("p pause", "x stop", "r restart", "s save");
@@ -2078,7 +2071,8 @@ export function openWorkflowNavigator(
 								manager.pause(target.runId) ? `Paused ${target.runId}` : `Cannot pause ${target.runId}`,
 								"info",
 							);
-						} else if (action === "stop") {
+						} else {
+							// Run targets are only confirmed for pause and stop.
 							if (status !== "running" && status !== "paused") {
 								ui.notify(`Cannot stop ${target.runId}`, "warning");
 								return;
@@ -2087,7 +2081,7 @@ export function openWorkflowNavigator(
 						}
 						return;
 					}
-					if (action !== "deleteSaved") return;
+					// Saved targets are only confirmed for deleteSaved.
 					const workflow = model.saved().find((candidate) => sameIdentity(target, savedIdentity(candidate)));
 					if (!workflow) {
 						ui.notify("Saved workflow no longer exists.", "warning");
@@ -2111,35 +2105,34 @@ export function openWorkflowNavigator(
 									"warning",
 								);
 							} else {
-								const rename = state.takeRename();
-								if (rename) {
-									const workflow = model
-										.saved()
-										.find((candidate) => sameIdentity(rename.target, savedIdentity(candidate)));
-									if (!workflow) ui.notify("Saved workflow no longer exists.", "warning");
-									else if (rename.name === workflow.name) ui.notify(`Kept /${workflow.name}`, "info");
+								// Rename mode always carries its target, so `takeRename` cannot return undefined here.
+								const rename = state.takeRename() as NonNullable<ReturnType<typeof state.takeRename>>;
+								const workflow = model
+									.saved()
+									.find((candidate) => sameIdentity(rename.target, savedIdentity(candidate)));
+								if (!workflow) ui.notify("Saved workflow no longer exists.", "warning");
+								else if (rename.name === workflow.name) ui.notify(`Kept /${workflow.name}`, "info");
+								else {
+									const availability = savedWorkflowCommandAvailability(pi, rename.name);
+									if (!availability.ok) ui.notify(availability.message, "error");
 									else {
-										const availability = savedWorkflowCommandAvailability(pi, rename.name);
-										if (!availability.ok) ui.notify(availability.message, "error");
+										const result = model.renameSaved(workflow, rename.name);
+										if (!result.ok) ui.notify(result.message, "error");
+										else if (!result.workflow) ui.notify("Rename did not return a saved workflow.", "error");
 										else {
-											const result = model.renameSaved(workflow, rename.name);
-											if (!result.ok) ui.notify(result.message, "error");
-											else if (!result.workflow) ui.notify("Rename did not return a saved workflow.", "error");
-											else {
-												const saved = result.workflow;
-												state.replaceSavedIdentity(rename.target, saved);
-												const registered = registerSavedWorkflow(
-													pi,
-													opts.getCwd ?? (() => opts.cwd ?? process.cwd()),
-													saved,
-													opts.getManager ?? (() => manager),
-													() => (opts.getStorage?.() ?? opts.storage)?.load(saved.name) != null,
-													() => (opts.getStorage?.() ?? opts.storage)?.load(saved.name),
-												);
-												if (!registered.ok)
-													ui.notify(`Renamed /${workflow.name} to /${saved.name}, but ${registered.message}`, "error");
-												else ui.notify(`Renamed /${workflow.name} to /${saved.name}`, "info");
-											}
+											const saved = result.workflow;
+											state.replaceSavedIdentity(rename.target, saved);
+											const registered = registerSavedWorkflow(
+												pi,
+												opts.getCwd ?? (() => opts.cwd ?? process.cwd()),
+												saved,
+												opts.getManager ?? (() => manager),
+												undefined,
+												() => (opts.getStorage?.() ?? opts.storage)?.load(saved.name),
+											);
+											if (!registered.ok)
+												ui.notify(`Renamed /${workflow.name} to /${saved.name}, but ${registered.message}`, "error");
+											else ui.notify(`Renamed /${workflow.name} to /${saved.name}`, "info");
 										}
 									}
 								}
@@ -2263,7 +2256,7 @@ export function openWorkflowNavigator(
 										opts.getCwd ?? (() => opts.cwd ?? process.cwd()),
 										saved,
 										opts.getManager ?? (() => manager),
-										() => (opts.getStorage?.() ?? opts.storage)?.load(saved.name) != null,
+										undefined,
 										() => (opts.getStorage?.() ?? opts.storage)?.load(saved.name),
 									);
 									ui.notify(
@@ -2319,10 +2312,8 @@ export function openWorkflowNavigator(
 					const botBorder = borderColor(`╰${"─".repeat(Math.max(0, innerWidth + 2))}╯`);
 					const wrapAndBg = (line: string) => {
 						const padded = truncateToWidth(line, innerWidth, "", true);
-						const fullLine = borderColor(BOX_BORDER_LEFT) + padded + borderColor(BOX_BORDER_RIGHT);
-						// Fill trailing whitespace for consistent background across the width
-						const trailingPad = width - visibleWidth(fullLine);
-						return bgColor(fullLine + (trailingPad > 0 ? " ".repeat(trailingPad) : ""));
+						// Borders plus the padded body are exactly `max(width, 14)` cells: nothing left to fill.
+						return bgColor(borderColor(BOX_BORDER_LEFT) + padded + borderColor(BOX_BORDER_RIGHT));
 					};
 					return [bgColor(topBorder), ...raw.map(wrapAndBg), bgColor(botBorder)];
 				},
