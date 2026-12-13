@@ -83,7 +83,7 @@ function normalizeDomain(value: string): string | null {
 		const parsed = input.includes("://") ? new URL(input) : new URL(`https://${input}`);
 		input = parsed.hostname;
 	} catch {
-		input = input.split("/")[0]?.split(":")[0] ?? "";
+		input = input.split("/")[0].split(":")[0];
 	}
 	input = input.replace(/^\.+|\.+$/g, "");
 	return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(input) ? input : null;
@@ -259,13 +259,9 @@ export async function searchWithJina(query: string, options: JinaSearchOptions =
 	try {
 		mapped = mapItems(parseItems(raw), numResults, filters);
 	} catch (err) {
-		const message = errorMessage(err);
-		const redactedMessage = redactCredential(message, apiKey);
-		activityMonitor.logError(activityId, redactedMessage);
-		if (redactedMessage === message) throw err;
-		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
-		throw redactedError;
+		// The parser's messages are fixed strings, so there is nothing to redact.
+		activityMonitor.logError(activityId, errorMessage(err));
+		throw err;
 	}
 	activityMonitor.logComplete(activityId, response.status);
 	const result: SearchResponse = {
