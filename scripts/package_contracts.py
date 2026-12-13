@@ -6113,7 +6113,8 @@ def scenario_web_access(ctx: Context) -> WebAccessEvidence:
     require(tool_is_error(refused), f"the default SSRF policy fetched a loopback URL: {tool_text(refused)}")
     return {
         "tools": sorted(ctx.artifact.contract.exposes_tools & set(offered)),
-        "fetched_title": title,
+        # `require` above proved the title equals the fixture title; `str` narrows it for the type checker.
+        "fetched_title": str(title),
         "blocked": tool_text(refused)[:300],
     }
 

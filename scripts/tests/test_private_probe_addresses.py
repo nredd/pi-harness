@@ -65,6 +65,70 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
     "packages/subagents/tests/output-file-path.test.ts": frozenset({"user"}),
     "packages/subagents/tests/output-file.test.ts": frozenset({"foo", "user"}),
     "packages/subagents/tests/transcript-root-hardening.test.ts": frozenset({"u"}),
+    "packages/web-access/README.md": frozenset(
+        {
+            ip(100, 101, 102, 103),
+            ip(192, 168, 50, 0),
+            ip(192, 168, 50, 48),
+            "fd00" + "::",
+            "my-box.tailnet." + "ts.net",
+        }
+    ),
+    # Production source: the SSRF block-list names the IPv6 unique-local and link-local prefixes, which are
+    # public address-space definitions rather than a real network.
+    "packages/web-access/src/ssrf-protection.ts": frozenset({"fd00" + "::", "fe80" + "::1"}),
+    # Production source: the cloud metadata endpoint address is a public, well-known constant.
+    "packages/web-access/src/utils.ts": frozenset({ip(169, 254, 169, 254)}),
+    "packages/web-access/tests/brightdata-unlocker.test.ts": frozenset(
+        {ip(10, 0, 0, 5), ip(169, 254, 169, 254), ip(192, 168, 1, 10)}
+    ),
+    "packages/web-access/tests/crawl4ai-extraction.test.ts": frozenset(
+        {ip(10, 0, 0, 5), ip(169, 254, 169, 254)}
+    ),
+    "packages/web-access/tests/endpoint-pdf-extract.test.ts": frozenset(
+        {ip(10, 0, 0, 5), ip(10, 0, 0, 9), ip(192, 168, 50, 48)}
+    ),
+    "packages/web-access/tests/extract-http.edges.test.ts": frozenset({ip(10, 0, 0, 0), ip(10, 0, 0, 1)}),
+    "packages/web-access/tests/extract.edges.test.ts": frozenset({ip(10, 0, 0, 0)}),
+    "packages/web-access/tests/firecrawl-extraction.test.ts": frozenset(
+        {ip(10, 0, 0, 5), ip(169, 254, 169, 254)}
+    ),
+    "packages/web-access/tests/proxy-transport.test.ts": frozenset(
+        {ip(10, 0, 0, 10), ip(169, 254, 169, 254)}
+    ),
+    "packages/web-access/tests/search-providers.test.ts": frozenset(
+        {ip(10, 0, 0, 1), ip(169, 254, 169, 254)}
+    ),
+    "packages/web-access/tests/ssrf-allow-ranges-config.test.ts": frozenset({"fd00" + "::"}),
+    "packages/web-access/tests/ssrf-protection.edges.test.ts": frozenset(
+        {
+            ip(10, 0, 0, 0),
+            ip(10, 0, 0, 1),
+            ip(10, 100, 0, 1),
+            ip(10, 128, 0, 0),
+            ip(10, 200, 0, 1),
+            ip(100, 127, 255, 1),
+            ip(100, 64, 0, 1),
+            "fd00" + "::",
+            "fe80" + "::1",
+        }
+    ),
+    "packages/web-access/tests/ssrf-protection.test.ts": frozenset(
+        {
+            ip(10, 0, 0, 0),
+            ip(10, 0, 0, 1),
+            ip(10, 0, 0, 10),
+            ip(10, 0, 0, 5),
+            ip(169, 254, 169, 254),
+            ip(172, 16, 0, 1),
+            ip(192, 168, 0, 2),
+            ip(192, 168, 1, 1),
+            "fd00" + "::",
+            "fd00" + "::1",
+            "fe80" + "::1",
+        }
+    ),
+    "packages/web-access/tests/utils.edges.test.ts": frozenset({ip(10, 0, 0, 1), ip(169, 254, 169, 254)}),
     "tests/integration/providers/preloads.test.ts": frozenset({ip(10, 0, 0, 1)}),
 }
 # Machine-generated dependency locks are not authored text.
