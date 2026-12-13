@@ -70,7 +70,12 @@ Test-coverage consequences of R1 (terminal failover is gone, so its assertions b
 - The packed-router contract (`scripts/package_contracts.py`, `scripts/tests/test_stock_scenarios.py`): its `recovery` mode now asserts a
   terminal error stays on the first provider (one attempt, final `stopReason` `error`, the full original synthetic quota error carried, exactly the two prewarm usage reads recorded by the fixture, no `context_edit` event, and a different error, an extra read or an edit rejected; marks and notices have no packed observable); the packed run no longer exercises failover, and stock's
   exit status for that failed run is unmeasured (it accepts 0 or 1).
-- The retry route's own read, mark and replay-refusal assertions are unchanged, including the retry row of `scenarios/recovery.test.ts`.
+- The retry route's own read, mark, cancellation and replay-refusal assertions are unchanged, including the retry row of
+  `scenarios/recovery.test.ts`, the retry rows of the C9 selection-change table and `ownership.test.ts`; `scenarios/inferred-evidence.test.ts` gains
+  a retry-path analog of the C9 cancellation case that the terminal version used to carry.
+- Unverified assumptions in the new assertions (all unexecuted): the packed terminal `errorMessage` is checked by containing the full original text
+  because stock's wrapping of a provider error frame is unmeasured; the two prewarm reads being the only reads assumes the fixture's prewarm
+  runs once per provider; the "no `context_edit` event" check is vacuous if stock's JSON mode does not emit `entry_appended` events.
 All of these are unexecuted.
 
 ### Legacy routing receipts

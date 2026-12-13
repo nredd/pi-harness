@@ -937,6 +937,12 @@ def drive_packed_router(
     assert (ctx.installed / "src/index.ts").as_posix() in wrapper
     assert (ctx.installed / "src/usage.ts").as_posix() in wrapper
     assert "PACKED_ROUTER_" not in wrapper
+    # The substituted reads path appears once, as the constant, and the write is guarded by "is a path",
+    # not by comparing against the placeholder (a global replace would make such a comparison always false).
+    reads_path = (ctx.work / f"router-{mode}-reads.json").as_posix()
+    assert wrapper.count(reads_path) == 1
+    assert f'const readsFile = "{reads_path}";' in wrapper
+    assert "if (isAbsolute(readsFile)) writeFileSync(readsFile," in wrapper
     return physical
 
 

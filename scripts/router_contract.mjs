@@ -3,6 +3,7 @@
 import { createSubscriptionRouter } from "PACKED_ROUTER_INDEX";
 import { UsageService } from "PACKED_ROUTER_USAGE";
 import { writeFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 const mode = "CONTRACT_MODE";
 /** Where the packed run records each provider's usage read count (rewritten by `package_contracts.py`). */
@@ -31,8 +32,9 @@ const usage = new UsageService({
 		const provider = url.includes("anthropic") ? "anthropic" : "openai-codex";
 		const count = (reads.get(provider) ?? 0) + 1;
 		reads.set(provider, count);
-		// Written on every read, so the record needs no shutdown hook; an unsubstituted placeholder writes nothing.
-		if (readsFile !== "PACKED_ROUTER_READS") writeFileSync(readsFile, JSON.stringify(Object.fromEntries(reads)));
+		// Written on every read, so the record needs no shutdown hook. The guard asks whether a path was substituted
+		// (an absolute one) and never repeats the placeholder, which `package_contracts.py` replaces everywhere.
+		if (isAbsolute(readsFile)) writeFileSync(readsFile, JSON.stringify(Object.fromEntries(reads)));
 		const used = syntheticUsedPercent(mode, provider, count);
 		return new Response(
 			JSON.stringify(

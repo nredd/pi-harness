@@ -548,6 +548,32 @@ describe("chain situations", () => {
 		});
 	});
 
+	it.each([true, false])(
+		"C9: cancellation during the retry evidence wait (%s) writes no mark, and without it the retry route infers and switches",
+		async (abort) => {
+			const s = await run({
+				chain: [SONNET, NEON],
+				tokens: { anthropic: "synthetic-oauth" },
+				providers: { anthropic: { fallbackOnReadError: true } },
+			});
+			await s.harness.session.prompt("/router refresh");
+			const before = s.fetches.length;
+			s.usage = { status: 500 };
+			if (abort) s.onFetch = () => void s.harness.session.abort();
+			s.script(SONNET, fail(DAILY));
+			await s.prompt();
+			expect(s.fetches.length).toBe(before + 1);
+			if (abort) {
+				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
+				expect(s.tracker.active()).toEqual([]);
+			} else {
+				// Control: the same retryable failure without cancellation is inferred and switched by the retry route.
+				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
+				expect(s.tracker.active()).toMatchObject([{ provider: "anthropic", evidence: "inferred" }]);
+			}
+		},
+	);
+
 	it("C9: a terminal failure starts no evidence read, so there is nothing to cancel and no edit or mark", async () => {
 		const s = await run({
 			chain: [SONNET, NEON],
