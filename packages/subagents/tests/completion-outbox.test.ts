@@ -57,6 +57,53 @@ describe("CompletionOutbox", () => {
 		});
 	});
 
+	it("unrefs one busy check and stops it when the last result is consumed", () => {
+		const unref = vi.fn();
+		const cancel = vi.fn();
+		const setInterval = vi.fn(() => ({ cancel, unref }));
+		outbox = new CompletionOutbox(send, () => true, { now: Date.now, setTimeout: vi.fn(), setInterval });
+		outbox.add(item("a"));
+		outbox.add(item("a"));
+		expect(setInterval).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 200);
+		expect(unref).toHaveBeenCalledOnce();
+		outbox.cancel("a");
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	it.each([true, false])("restores the idle hold after silent failure (busy at arrival: %s)", (busy) => {
+		running = busy;
+		outbox.add(item("a"));
+		running = true;
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS * 3);
+		outbox.add(item("b"));
+		outbox.cancel("a");
+		expect(vi.getTimerCount()).toBe(1);
+		running = false;
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).toHaveBeenCalledExactlyOnceWith(message("b"));
+		outbox.onTurnEnd("stop");
+		expect(send).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it.each(["check", "turn", "hold"])("retains stale work for its original spool at %s", (boundary) => {
+		const signal = vi.fn(() => boundary === "check");
+		outbox = new CompletionOutbox(send, signal);
+		outbox.add(item("a"));
+		signal.mockImplementation(() => {
+			throw new Error("disposed");
+		});
+		if (boundary === "turn") outbox.onTurnEnd("stop");
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		outbox.onAgentEnd();
+		expect(vi.getTimerCount()).toBe(0);
+		expect(send).not.toHaveBeenCalled();
+		expect(outbox.takePending()).toEqual(message("a"));
+		expect(outbox.takePending()).toBeUndefined();
+	});
+
 	describe("busy parent", () => {
 		beforeEach(() => {
 			running = true;
@@ -80,6 +127,7 @@ describe("CompletionOutbox", () => {
 			outbox.add(item("a"));
 			outbox.onTurnEnd("aborted");
 			expect(send).not.toHaveBeenCalled();
+			running = false;
 
 			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
@@ -97,6 +145,7 @@ describe("CompletionOutbox", () => {
 
 		it("sends what landed after the run's last turn once the run ends", () => {
 			outbox.add(item("a"));
+			running = false;
 			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).toHaveBeenCalledOnce();
