@@ -62,9 +62,6 @@ export {
 
 type Settings = NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>;
 
-/** Share restoration and cleanup ownership across harnesses using the same faux registration. */
-const fauxRegistrations = new WeakMap<FauxProviderRegistration, () => void>();
-
 type MessageTextPart = { type: "text"; text: string };
 
 /** Text of a message's content, however it is shaped; `""` when it has none. */
@@ -209,7 +206,7 @@ export function createTestUiContext(overrides: Partial<ExtensionUIContext> = {})
 }
 
 export interface HarnessOptions {
-	/** Caller-owned faux registration, shared across runtime replacements. Cleanup does not unregister it. */
+	/** Caller-owned faux registration, shared across runtime replacements. The caller handles reload and cleanup. */
 	fauxProvider?: FauxProviderRegistration;
 	models?: FauxModelDefinition[];
 	settings?: Partial<Settings>;
@@ -262,34 +259,6 @@ function createTempDir(): string {
 	const tempDir = join(tmpdir(), `pi-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(tempDir, { recursive: true });
 	return tempDir;
-}
-
-/**
- * A function that re-registers `fauxProvider`'s transport when a session reload reset the API
- * registry and dropped it; one per registration. The owner's `unregister` also drops the restored source.
- */
-function restorerFor(fauxProvider: FauxProviderRegistration): () => void {
-	const existing = fauxRegistrations.get(fauxProvider);
-	if (existing) return existing;
-	const provider = getApiProvider(fauxProvider.api);
-	if (!provider) throw new Error(`Faux transport missing: ${fauxProvider.api}`);
-	const sourceId = `harness-faux-${randomUUID()}`;
-	const restore = () => {
-		if (fauxRegistrations.get(fauxProvider) === restore && !getApiProvider(fauxProvider.api)) {
-			registerApiProvider(provider, sourceId);
-		}
-	};
-	// pi-ai does not expose the original source ID. Extend the owner's unregister callback
-	// to remove restored registrations too; borrowed harnesses never invoke it on cleanup.
-	const unregister = fauxProvider.unregister;
-	fauxProvider.unregister = () => {
-		// Revoke every borrower before removing the transport. A later reset must not revive it.
-		fauxRegistrations.delete(fauxProvider);
-		unregisterApiProviders(sourceId);
-		unregister();
-	};
-	fauxRegistrations.set(fauxProvider, restore);
-	return restore;
 }
 
 /**
@@ -348,7 +317,15 @@ async function buildHarness(
 	owned: boolean,
 ): Promise<Harness> {
 	const cwd = options.cwd ?? tempDir;
-	const restoreFauxProvider = restorerFor(fauxProvider);
+	const provider = getApiProvider(fauxProvider.api);
+	if (!provider) throw new Error(`Faux transport missing: ${fauxProvider.api}`);
+	const sourceId = `harness-faux-${randomUUID()}`;
+	let live = owned;
+	const unregister = () => {
+		live = false;
+		unregisterApiProviders(sourceId);
+		fauxProvider.unregister();
+	};
 	const model = fauxProvider.getModel();
 	const toolMap = options.tools ? Object.fromEntries(options.tools.map((tool) => [tool.name, tool])) : undefined;
 	const withConfiguredAuth = options.withConfiguredAuth ?? true;
@@ -394,12 +371,7 @@ async function buildHarness(
 
 	const modelRuntime = options.modelRuntime ?? createdRuntime;
 	const agent = new Agent({
-		// Both agent dispatch paths resolve the key before streaming. Stock identifies the direct
-		// stream by reference when enforcing required auth for summaries, so don't wrap it.
-		getApiKey: () => {
-			restoreFauxProvider();
-			return withConfiguredAuth ? "faux-key" : undefined;
-		},
+		getApiKey: () => (withConfiguredAuth ? "faux-key" : undefined),
 		streamFn: options.useModelRuntimeStream
 			? (requestModel, context, requestOptions) => modelRuntime.streamSimple(requestModel, context, requestOptions)
 			: streamSimple,
@@ -428,7 +400,7 @@ async function buildHarness(
 		createTestResourceLoader({
 			extensionsResult,
 			reloadExtensions: () => {
-				restoreFauxProvider();
+				if (live && !getApiProvider(fauxProvider.api)) registerApiProvider(provider, sourceId);
 				return createTestExtensionsResult(options.extensionFactories ?? [], cwd);
 			},
 		});
@@ -459,7 +431,7 @@ async function buildHarness(
 		sessionManager,
 		settingsManager,
 		credentials,
-		faux: fauxProvider,
+		faux: owned ? { ...fauxProvider, unregister } : fauxProvider,
 		models: fauxProvider.models,
 		getModel: fauxProvider.getModel,
 		setResponses: fauxProvider.setResponses,
@@ -473,7 +445,7 @@ async function buildHarness(
 		tempDir,
 		cleanup() {
 			session.dispose();
-			if (owned) fauxProvider.unregister();
+			if (owned) unregister();
 			rmSync(tempDir, { recursive: true, force: true });
 		},
 	};
