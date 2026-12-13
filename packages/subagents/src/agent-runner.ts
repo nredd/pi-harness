@@ -35,7 +35,8 @@ import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import type { BackgroundWake } from "./background-wake.ts";
-import { runInChildSessionContext } from "./child-context.ts";
+import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
+import { childModelFor } from "./child-model.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
@@ -44,6 +45,8 @@ import {
 	applyChildBoundary,
 	type BoundaryDecision,
 	builtinToolExtensions,
+	type ChildCallGate,
+	childBoundaryDecision,
 	earlyVetoHandler,
 	guardDefinition,
 	isGuarded,
@@ -118,7 +121,7 @@ const BLOCKED_IN_SUBAGENT: ReadonlySet<string> = new Set([SUBAGENT_TOOL_NAMES.WO
 
 /**
  * Stand-in for our own `SubagentWorkflow` in a child session, where the real
- * tool is excluded. Without it a call never reaches `beforeToolCall` (core
+ * tool is excluded. Without it a call never reaches the early veto (core
  * answers "Tool SubagentWorkflow not found" first), so the model gets no reason
  * and retries; a foreign `workflow` tool is loaded in the child and does get
  * one. The scope hook blocks the call with `NESTED_WORKFLOW_ERROR`; the throw
@@ -331,7 +334,7 @@ export function parseExtSelectors(entries: string[]): {
  *   - `turn_end` re-narrows the ACTIVE set. pi emits `turn_end` immediately before
  *     `prepareNextTurn` re-snapshots `agent.state.tools`, and session listeners run
  *     synchronously, so the narrow lands in time for turns 2..N.
- *   - `beforeToolCall` blocks out-of-scope calls. Turn 1 cannot be narrowed at all:
+ *   - The owned boundary blocks out-of-scope calls. Turn 1 cannot be narrowed at all:
  *     `before_agent_start` fires INSIDE `prompt()` and may widen the tool set, but
  *     `createContextSnapshot()` freezes that turn's tools immediately after — there
  *     is no hook in between. A call-time check is the only correct guard there.
@@ -361,7 +364,7 @@ export function installExtensionToolScope(
 		 */
 		readmitToolNames: Set<string>;
 		/** Receives the scope check the child's execution boundary applies. */
-		nestedCallGate: NestedCallGate;
+		nestedCallGate: ChildCallGate;
 		/** Why workflow tools are refused. */
 		workflowError: string;
 	},
@@ -448,7 +451,16 @@ export function installExtensionToolScope(
 
 	nestedCallGate.workflowError = workflowError;
 	nestedCallGate.admits = admitsByIdentity({ loader, extensionAdmits, staticNames });
-	registerSessionToolScope(session, inScope);
+	registerSessionToolScope(
+		session,
+		() =>
+			new Set(
+				[...inScope()].filter((name) => {
+					const identity = nestedCallGate.identityOf?.(name);
+					return identity !== undefined && nestedCallGate.admits?.(identity);
+				}),
+			),
+	);
 }
 
 /**
@@ -472,39 +484,6 @@ function admitsByIdentity(scope: {
 		return isOwnedBuiltin(extension)
 			? scope.staticNames().has(identity.name)
 			: !EXCLUDED_TOOL_NAMES.includes(identity.name) && scope.extensionAdmits(extension, identity.name);
-	};
-}
-
-/**
- * What the child's execution boundary asks. Fail closed: until `ready` (tool scope and,
- * while planning, the Plan check are installed) every call is refused.
- */
-type NestedCallGate = {
-	ready?: boolean;
-	admits?: (identity: ToolIdentity) => boolean;
-	planReason?: (identity: ToolIdentity, input: unknown, cwd: string) => string | undefined;
-	workflowError?: string;
-	/** The winning, owned tool for a name, once the session exists. */
-	identityOf?: (toolName: string) => ToolIdentity | undefined;
-};
-
-/**
- * The single decision for a call: workflow refusal first (so a foreign `workflow` tool
- * gets the reason, not "not available"), then scope by identity, then Plan.
- */
-function childBoundaryDecision(gate: NestedCallGate, fallbackCwd: string): BoundaryDecision {
-	return ({ identity, input, cwd }) => {
-		if (gate.ready !== true || gate.admits === undefined) return "The subagent's tool boundary is not ready.";
-		if (BLOCKED_IN_SUBAGENT.has(identity.name) && gate.workflowError) return gate.workflowError;
-		const winner = gate.identityOf?.(identity.name);
-		if (
-			!winner ||
-			winner.sourcePath !== identity.sourcePath ||
-			winner.source !== identity.source ||
-			!gate.admits(identity)
-		)
-			return `Tool "${identity.name}" is not available to this subagent.`;
-		return gate.planReason?.(identity, input, cwd ?? fallbackCwd);
 	};
 }
 
@@ -536,7 +515,7 @@ function stockBuiltinDefinitions(cwd: string, settings: SettingsManager): ToolDe
 const SCOPE_GATE_NAME = "pi-subagents-scope";
 const SCOPE_GATE_PATH = `<inline:${SCOPE_GATE_NAME}>`;
 
-function scopeGateExtension(decide: BoundaryDecision, gate: NestedCallGate): InlineExtension {
+function scopeGateExtension(decide: BoundaryDecision, gate: ChildCallGate): InlineExtension {
 	return {
 		name: SCOPE_GATE_NAME,
 		hidden: true,
@@ -1337,9 +1316,7 @@ async function runClaimedAgent(
 		: undefined;
 	const keepNames = extensionsSpec?.names ?? new Set<string>();
 	// `exclude_extensions:` is a denylist applied AFTER the include set — exclude wins.
-	// Plain canonical names only (case-insensitive). Note: excluded extensions'
-	// factories still run once during reload() (see comment above) — exclusion
-	// suppresses handler binding and tool registration; it is not a sandbox.
+	// Filter discovered paths before factories run. Selected extensions are trusted.
 	const excludeNames = new Set((excludeExtensions ?? []).map((n) => n.toLowerCase()));
 	const hasExcludes = excludeNames.size > 0;
 	// The override filters loaded extensions down to `keepNames` minus `excludeNames`.
@@ -1369,7 +1346,7 @@ async function runClaimedAgent(
 					return {
 						...base,
 						extensions: base.extensions.filter((e) => {
-							if (e.path === `<inline:${SCOPE_GATE_NAME}>`) return true; // ours, not the agent's
+							if (e.path === SCOPE_GATE_PATH) return true; // ours, not the agent's
 							const canons = extensionCanonicalNames(e.path);
 							if (canons.some((n) => excludeNames.has(n))) return false; // exclude wins
 							return loadAll || canons.some((n) => keepNames.has(n));
@@ -1390,8 +1367,8 @@ async function runClaimedAgent(
 				});
 	// Every child tool crosses the owned boundary (#1719): the loader's result is guarded
 	// and carries our stock built-ins on every (re)load.
-	const nestedCallGate: NestedCallGate = {};
-	const boundaryDecide = childBoundaryDecision(nestedCallGate, effectiveCwd);
+	const nestedCallGate: ChildCallGate = {};
+	const boundaryDecide = childBoundaryDecision(nestedCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult =>
 		applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
 			decide: boundaryDecide,
@@ -1436,8 +1413,8 @@ async function runClaimedAgent(
 			},
 		}),
 	);
-	const loader = services.resourceLoader;
-	if (!loader.getExtensions().extensions.some((extension) => extension.path === `<inline:${SCOPE_GATE_NAME}>`)) {
+	const loader = bindChildResourceLoader(services.resourceLoader);
+	if (!loader.getExtensions().extensions.some((extension) => extension.path === SCOPE_GATE_PATH)) {
 		throw new Error("Child tool admission extension did not load; refusing to run the subagent.");
 	}
 	const serviceError = services.diagnostics.find((diagnostic) => diagnostic.type === "error");
@@ -1495,6 +1472,7 @@ async function runClaimedAgent(
 	}
 
 	const model = options.modelSelection.model;
+	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
 	// Resolve thinking level: explicit option > agent config > undefined (inherit)
@@ -1667,9 +1645,6 @@ async function runClaimedAgent(
 				})()
 			: SessionManager.inMemory(effectiveCwd);
 
-	const childModel = model && services.modelRuntime.getModel(model.provider, model.id);
-	if (!model || !childModel || childModel.provider !== model.provider || childModel.id !== model.id)
-		throw new Error(`Child model '${model?.provider ?? "unknown"}/${model?.id ?? "unknown"}' is unavailable.`);
 	const sessionOpts: Parameters<typeof createAgentSession>[0] = {
 		cwd: effectiveCwd,
 		agentDir,
@@ -1782,7 +1757,7 @@ async function runClaimedAgent(
 				planGate,
 				{ toolName: identity.name, input, cwd },
 				() => session.getAllTools().filter((tool) => tool.sourceInfo?.path === identity.sourcePath),
-				identity.source === "sdk" ? planExemptToolNames : new Set<string>(),
+				planExemptToolNames,
 			);
 	}
 	nestedCallGate.ready = true;

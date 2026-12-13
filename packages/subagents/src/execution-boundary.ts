@@ -62,10 +62,6 @@ export function snapshotArgs(args: unknown): unknown {
 	return copy;
 }
 
-function refusal(reason: string): Error {
-	return new Error(reason);
-}
-
 /**
  * Derive an owned definition whose `execute` snapshots, judges and then runs on the
  * snapshot. `sourceInfo` is read per call, so provenance is whatever the registry
@@ -79,7 +75,7 @@ export function guardDefinition<T extends DefinitionLike>(
 	decide: BoundaryDecision,
 ): T {
 	if (isGuarded(definition)) return definition;
-	if (typeof definition.execute !== "function") throw refusal(`Tool "${definition.name}" has no execute function.`);
+	if (typeof definition.execute !== "function") throw new Error(`Tool "${definition.name}" has no execute function.`);
 	const guarded = Object.create(definition) as T;
 	const { name, execute } = definition;
 	Object.defineProperty(guarded, "name", { value: name, enumerable: true });
@@ -91,7 +87,7 @@ export function guardDefinition<T extends DefinitionLike>(
 			const identity: ToolIdentity = Object.freeze({ name, sourcePath: path, source });
 			const cwd = (ctx as { cwd?: string } | undefined)?.cwd;
 			const reason = decide({ identity, input: snapshot, cwd });
-			if (reason !== undefined) throw refusal(reason);
+			if (reason !== undefined) throw new Error(reason);
 			return await Reflect.apply(execute, definition, [toolCallId, snapshot, signal, onUpdate, ctx]);
 		},
 	});
@@ -204,12 +200,40 @@ export function unguardedTools(session: {
 }
 
 /**
- * Whether a tool's winning registration comes from a selected source. Names alone are
- * not identity: an unselected extension can register first and win a name, or shadow a
- * built-in, so scope matches the source path of what actually executes.
+ * What the child's execution boundary asks. Fail closed: until `ready` (tool scope and,
+ * while planning, the Plan check are installed) every call is refused.
  */
-export function inSelectedSource(identity: ToolIdentity, selectedPaths: ReadonlySet<string>): boolean {
-	return identity.source === "builtin" || selectedPaths.has(identity.sourcePath);
+export type ChildCallGate = {
+	ready?: boolean;
+	admits?: (identity: ToolIdentity) => boolean;
+	planReason?: (identity: ToolIdentity, input: unknown, cwd: string) => string | undefined;
+	workflowError?: string;
+	/** The winning, owned tool for a name, once the session exists. */
+	identityOf?: (toolName: string) => ToolIdentity | undefined;
+};
+
+/**
+ * The single decision for a call: workflow refusal first (so a foreign `workflow` tool
+ * gets the reason, not "not available"), then scope by identity, then Plan.
+ */
+export function childBoundaryDecision(
+	gate: ChildCallGate,
+	fallbackCwd: string,
+	blocked: ReadonlySet<string>,
+): BoundaryDecision {
+	return ({ identity, input, cwd }) => {
+		if (gate.ready !== true || gate.admits === undefined) return "The subagent's tool boundary is not ready.";
+		if (blocked.has(identity.name) && gate.workflowError) return gate.workflowError;
+		const winner = gate.identityOf?.(identity.name);
+		if (
+			!winner ||
+			winner.sourcePath !== identity.sourcePath ||
+			winner.source !== identity.source ||
+			!gate.admits(identity)
+		)
+			return `Tool "${identity.name}" is not available to this subagent.`;
+		return gate.planReason?.(identity, input, cwd ?? fallbackCwd);
+	};
 }
 
 /**

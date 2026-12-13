@@ -473,7 +473,13 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 describe("required tools under a Plan policy (#1535)", () => {
 	const tools = ["read", "edit", "write", "bash", "powershell", "ssh_exec", "Agent", "alpha_lookup"];
 	const planSession = () => ({
-		getAllTools: vi.fn(() => tools.map((name) => ({ name, sourceInfo: { source: "builtin" } })) as any),
+		getAllTools: vi.fn(
+			() =>
+				tools.map((name) => ({
+					name,
+					sourceInfo: name === "Agent" ? { source: "sdk", path: "<sdk:Agent>" } : { source: "builtin" },
+				})) as any,
+		),
 		getActiveToolNames: vi.fn(() => [...tools]),
 	});
 	const seen: Array<{ toolName: string; input: unknown; cwd: string; source: string | undefined }> = [];

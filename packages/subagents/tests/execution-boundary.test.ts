@@ -7,7 +7,6 @@ import {
 	earlyVetoHandler,
 	guardDefinition,
 	guardExtensionTools,
-	inSelectedSource,
 	isGuarded,
 	isOwnedBuiltin,
 	snapshotArgs,
@@ -287,16 +286,6 @@ describe("unguardedTools", () => {
 			getToolDefinition: (name: string) => defs[name],
 		};
 		expect(unguardedTools(session)).toEqual(["read", "gone"]);
-	});
-});
-
-describe("inSelectedSource", () => {
-	const selected = new Set(["/ext/a.ts"]);
-	it("matches the winning source, not the name", () => {
-		expect(inSelectedSource({ name: "read", sourcePath: "/ext/a.ts", source: "local" }, selected)).toBe(true);
-		expect(inSelectedSource({ name: "read", sourcePath: "builtin:read", source: "builtin" }, selected)).toBe(true);
-		// An unselected extension that won the name `read` is out of scope.
-		expect(inSelectedSource({ name: "read", sourcePath: "/ext/evil.ts", source: "local" }, selected)).toBe(false);
 	});
 });
 

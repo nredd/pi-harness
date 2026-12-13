@@ -186,8 +186,15 @@ export function planGateReason(
 	exempt: ReadonlySet<string>,
 ): string | undefined {
 	const policy = gate?.policy;
-	if (!policy || exempt.has(call.toolName)) return undefined;
-	return policy({ ...call, tool: tools().find((tool) => tool.name === call.toolName) });
+	if (!policy) return undefined;
+	const tool = tools().find((candidate) => candidate.name === call.toolName);
+	if (
+		exempt.has(call.toolName) &&
+		tool?.sourceInfo?.source === "sdk" &&
+		tool.sourceInfo.path === `<sdk:${call.toolName}>`
+	)
+		return undefined;
+	return policy({ ...call, tool });
 }
 
 /** Told to a child started while planning, so a refused write is not a surprise. */

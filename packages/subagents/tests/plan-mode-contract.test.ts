@@ -148,7 +148,11 @@ describe("queryPlanPolicy", () => {
 });
 
 describe("planGateReason", () => {
-	const tools = () => [{ name: "write", sourceInfo: { source: "builtin" } }] as never;
+	const tools = () =>
+		[
+			{ name: "write", sourceInfo: { source: "builtin" } },
+			{ name: "Agent", sourceInfo: { source: "sdk", path: "<sdk:Agent>" } },
+		] as never;
 
 	it("asks the policy with the child's own tool metadata, except for exempt or ungated calls", () => {
 		const seen: unknown[] = [];

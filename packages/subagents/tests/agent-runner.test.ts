@@ -78,6 +78,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 				}),
 			},
 			modelRuntime: {
+				hasConfiguredAuth: () => true,
 				getModel: (provider: string, id: string) => (servicesRef.missingModel ? undefined : { provider, id }),
 			},
 			diagnostics: servicesRef.diagnostic ? [{ type: "error", message: servicesRef.diagnostic }] : [],
@@ -303,7 +304,12 @@ function createSession(finalText: string) {
 const ctx = {
 	cwd: "/tmp",
 	model: { provider: "fixture", id: "model" },
-	modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
+	modelRegistry: {
+		hasConfiguredAuth: () => true,
+		getProviderAuthStatus: () => ({ source: "stored" }),
+		find: vi.fn(),
+		getAvailable: vi.fn(() => []),
+	},
 	getSystemPrompt: vi.fn(() => "parent prompt"),
 	isProjectTrusted: vi.fn(() => true),
 	sessionManager: {
@@ -4137,6 +4143,36 @@ describe("child execution boundary", () => {
 		vi.mocked(getToolNamesForType).mockReturnValueOnce(o.builtins ?? ["read"]);
 	}
 
+	it.each(["direct", "nested", "hidden", "deferred", "late"])(
+		"counts actual runner tool bodies for %s",
+		async (mode) => {
+			configure();
+			const path = "/ext/foo.ts";
+			const name = "foo_tool";
+			withExtensions({ [path]: [] });
+			const sourceInfo = { path, source: "local" };
+			const execute = vi.fn(async () => "ok");
+			const entry = {
+				definition: { name, exposure: mode === "hidden" || mode === "deferred" ? mode : "direct", execute },
+				sourceInfo,
+			};
+			const tools = () => loaderExtensionsRef.current.extensions.find((e) => e.path === path)!.tools;
+			if (mode !== "late") tools().set(name, entry);
+			const { session } = createSession("OK");
+			session.getAllTools.mockImplementation(() => (tools().has(name) ? [{ name, sourceInfo }] : []));
+			createAgentSession.mockResolvedValue({ session });
+			let denied = true;
+			await runAgent(ctx, "Explore", "go", { pi, planGate: { policy: () => (denied ? "Plan refused" : undefined) } });
+			if (mode === "late") tools().set(name, entry);
+			const nested = { executeTool: boundaryVerdict };
+			const invoke = () => (mode === "direct" ? boundaryVerdict(name) : nested.executeTool(name));
+			await expect(invoke()).resolves.toEqual({ block: true, reason: "Plan refused" });
+			expect(execute).not.toHaveBeenCalled();
+			denied = false;
+			await expect(invoke()).resolves.toBeUndefined();
+			expect(execute).toHaveBeenCalledTimes(1);
+		},
+	);
 	/** The early veto the child registers, bound to a fake extension API. */
 	function earlyVeto() {
 		const factories = lastLoaderOpts().extensionFactories as Array<{ name: string; factory: (api: unknown) => void }>;
