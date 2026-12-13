@@ -1,7 +1,9 @@
 /** Public index menu, workflow and lifecycle callbacks with real child sessions and private files. */
+
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
@@ -74,8 +76,6 @@ beforeEach(async () => {
 			toolDescriptionMode: "full",
 		},
 	});
-	// Stock Pi resolves its home from `process.env.HOME`, so the injected home must be the process home.
-	vi.stubEnv("HOME", env.dir);
 	bindings = [];
 	releases = [];
 	clock = new FakeClock();
@@ -106,7 +106,6 @@ afterEach(async () => {
 		provider.unregister();
 		Reflect.deleteProperty(globalThis, managerKey);
 		resetBudgetForTests();
-		vi.unstubAllEnvs();
 		env.restore();
 	}
 });
@@ -131,7 +130,7 @@ async function bind(
 	bus.on("router:rpc:admit", ({ requestId }: { requestId: string }) =>
 		bus.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: true } }),
 	);
-	createSubagentsExtension({ clock, homeDir: env.dir })(boot.pi);
+	createSubagentsExtension({ clock, homeDir: homedir() })(boot.pi);
 	const context = ctx({
 		cwd: env.dir,
 		model: registry.find(provider.getModel().provider, "child"),

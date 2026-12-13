@@ -23,7 +23,9 @@
  * provider registers in a different `pi-ai` module instance than the one
  * pi-coding-agent streams through, which is brittle and orthogonal to gating.)
  */
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -123,13 +125,6 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 
 		let active: string[] = [];
 		lastSession = undefined;
-		// Stock Pi resolves its home from `process.env.HOME`, so an injected home must be the process home.
-		if (runOpts.homeDir) {
-			vi.stubEnv("HOME", runOpts.homeDir);
-			onTestFinished(() => {
-				vi.unstubAllEnvs();
-			});
-		}
 		try {
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,
@@ -151,7 +146,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	it("does not initialize a second subagents extension in an SDK child", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+		// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+		const homeDir = homedir();
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -173,7 +169,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	it("keeps the subagents extension inert when an SDK child session is reloaded (#548)", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+		// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+		const homeDir = homedir();
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -219,7 +216,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			// fixture is discoverable under the exact settings the default uses.
 			const originalCwd = cwd;
 			const hermetic = hermeticDir();
-			const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+			// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+			const homeDir = homedir();
 			cwd = hermetic.dir;
 			const agentDir = process.env.PI_CODING_AGENT_DIR;
 			if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");

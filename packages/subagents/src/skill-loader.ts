@@ -180,9 +180,7 @@ async function resolveAliasFreePackageSkills(cwd: string, options: SkillPreloadO
 				),
 			},
 		};
-		// Pi's public storage seam replaces the scratch cwd's settings with the real
-		// ones. `normalizeHomeResourceSettings` cannot: it only rewrites a manager's
-		// own settings, and `createHomePackageManager` still applies it on top.
+		// Pi's public storage seam replaces the scratch cwd's settings with the real ones.
 		const settingsManager = SettingsManager.fromStorage(
 			{ withLock: (scope, read) => void read(JSON.stringify(settings[scope])) },
 			{ projectTrusted: options.settingsManager.isProjectTrusted() },

@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -34,14 +35,17 @@ function createSandbox(projectTrusted: boolean): Sandbox {
 	const cwd = join(root, "project");
 	const agentDir = join(root, "agent");
 	mkdirSync(cwd, { recursive: true });
-	const homeDir = join(root, "home");
 	mkdirSync(agentDir, { recursive: true });
-	mkdirSync(homeDir, { recursive: true });
-	// Stock Pi resolves its home from `process.env.HOME`, so the injected home must be the process home.
-	vi.stubEnv("HOME", homeDir);
-	onTestFinished(() => {
-		vi.unstubAllEnvs();
-	});
+	// Stock Pi resolves its home from `process.env.HOME`: use the launcher's disposable process home,
+	// wiping what a test wrote under it (refusing to touch anything that is not that disposable home).
+	const homeDir = homedir();
+	if (!homeDir.includes(`${sep}pi-vt-`))
+		throw new Error(`Refusing to write fixtures under non-disposable home ${homeDir}`);
+	const wipe = () => {
+		for (const dir of [".agents", ".pi"]) rmSync(join(homeDir, dir), { recursive: true, force: true });
+	};
+	wipe();
+	onTestFinished(wipe);
 	return { root, cwd, agentDir, homeDir, settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }) };
 }
 
