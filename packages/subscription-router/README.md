@@ -49,15 +49,6 @@ the in-process stack suite, `tests/inprocess/router-{failover,ownership}.test.ts
 Core's ordinary retry omission happens *before* retry routing; invalidating that retry prevents
 new recovery edits, not rollback of an earlier committed edit.
 
-Recovery is conservative when cancellation or ownership is unproven (#1720). A settle boundary whose
-`ctx.signal` is absent or throws (a host without an active-run signal, or a replaced or disposed
-session) returns no drafts, notice or continuation: the original error stays in the transcript and
-only a fresh user request retries. A registrant whose session shut down never appends a
-`router:decision` entry; the decision stays in memory for `/router status`. A requester-less route
-context still logs through a live registrant, which the golden receipts pin; stock `1.9.0` has no
-evidence yet that its route context carries the requester, so that path may write on a sibling's
-behalf there. This is NOT stock proof: nothing here ran on stock.
-
 ### Legacy routing receipts
 
 Both golden suites use the original implementation at
