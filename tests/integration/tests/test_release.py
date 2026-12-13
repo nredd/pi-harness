@@ -72,33 +72,6 @@ class HTTPBody(io.BytesIO):
     headers = Message()
 
 
-# The root overrides' core release: the first non-legacy (attested) tag. Each asset maps to the
-# sha256 its release `SHA256SUMS` publishes and the npm SRI sha512 of the same downloaded bytes.
-# Re-derive both from one download: `gh release download <tag> --repo nredd/pi -p <asset>`, then
-# `shasum -a 256 <asset>` and `printf 'sha512-%s' "$(openssl dgst -sha512 -binary <asset> | base64)"`.
-ROOT_OVERRIDE_TAG = "v1.3.0-nredd.13"
-ROOT_OVERRIDE_DIGESTS = MappingProxyType(
-    {
-        "earendil-works-pi-coding-agent-1.3.0.tgz": (
-            "17374c272841b6d688020d1b7b6fa8412afd59d45d4e9529075ea716cf5107e4",
-            "sha512-awhGLXGRGVT8RDExBKT3XSs3T0BXBh3z+ZN5vs784XMhuK3wZ8PpuHoTTIDfSQJBLmHhzFdRKXAqUVkOMwQIvQ==",
-        ),
-        "earendil-works-pi-tui-1.3.0.tgz": (
-            "882a979b8c26be39f5f63cf5f905b1ebe423ab48417b35e2812840e5654a2f57",
-            "sha512-oT/3Lq24JnYPdCKaO533o7o6ZRt90FnIs7x4JS1WmvzO9EQ5mKNlSoZDnnZqkQA0TfiQTqpE5m1gPkxtxED7qw==",
-        ),
-        "earendil-works-pi-agent-core-1.3.0.tgz": (
-            "c28b52160d62b902ff25322d10b279f97b7378f065d79ae8c1260f4e14246655",
-            "sha512-rMqFVJ6z2ZkxTlj8j8a+KUWKA/SV69LgbV9UFQwJIV6GzMn72tpFzqeYhjeeoqt5uzQ/sCGkE6ps8BadTjwjZg==",
-        ),
-        "earendil-works-pi-ai-1.3.0.tgz": (
-            "b2a16082dcbb9e7895b186492c0a8220b2dae61cf0f715ec0f93f740dd563cf9",
-            "sha512-sLiOeLXHlAQllMWyRbGqo8C1TFR7wRBoBRhYyBBnSo7Yf29eFLNKMJceXfZRzHgqE3Wza/tsogMoJaR8RZ0ydA==",
-        ),
-    }
-)
-
-
 def checksums_for(tag: str, contents: bytes) -> dict[str, str]:
     """Record one digest for every package a new release must publish.
 
@@ -887,40 +860,6 @@ class _Installed(Exception):
     """Raised by the stubbed installer once every asset verified."""
 
 
-def test_root_overrides_stay_tied_to_the_attested_core_release() -> None:
-    """npm resolves the root overrides from the lockfile, NOT through `fetch_release`.
-
-    Each override tarball is covered only by the lockfile's sha512. Require all four nredd/pi
-    overrides to name the one recorded non-legacy release, match the lockfile `resolved` URL,
-    and carry an `integrity` equal to the sha512 of the very bytes whose sha256 that release's
-    `SHA256SUMS` publishes. `verify_root_overrides` re-downloads them against `SHA256SUMS` plus
-    `fork-release.yml` provenance before every install; this pin keeps the two paths from
-    silently diverging. Legacy checksum-only tags are no longer accepted here.
-    """
-    root = Path(__file__).resolve().parents[3]
-    root = root / "release" / "baselines" / "fork-nredd.13"
-    overrides = json.loads((root / "package.json").read_text())["overrides"]
-    lock = json.loads((root / "package-lock.json").read_text())["packages"]
-    prefix = "https://github.com/nredd/pi/releases/download/"
-    pinned = {name: url for name, url in overrides.items() if isinstance(url, str) and url.startswith(prefix)}
-    assert set(pinned) == {f"@earendil-works/{package}" for package in RELEASE_PACKAGES}
-    assert ROOT_OVERRIDE_TAG not in release.LEGACY_RELEASE_TAGS
-    assert set(ROOT_OVERRIDE_DIGESTS) == set(release_tarballs(ROOT_OVERRIDE_TAG))
-    for name, url in pinned.items():
-        tag, asset = url.removeprefix(prefix).split("/")
-        assert tag == ROOT_OVERRIDE_TAG, f"{name} moved to {tag}: verify it and update the pin first"
-        assert asset in ROOT_OVERRIDE_DIGESTS, f"{name}: {tag} never shipped {asset}"
-        entry = lock[f"node_modules/{name}"]
-        assert entry["resolved"] == url
-        assert entry["integrity"] == ROOT_OVERRIDE_DIGESTS[asset][1]
-    core = json.loads(
-        (Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json").read_text()
-    )["core"]
-    if core["tag"] == ROOT_OVERRIDE_TAG:
-        for asset, sha256 in core["integrity"].items():
-            assert sha256 == ROOT_OVERRIDE_DIGESTS[asset][0], f"stack and override pins disagree on {asset}"
-
-
 @pytest.fixture
 def no_backoff(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Record retry delays instead of sleeping.
@@ -1603,14 +1542,9 @@ def test_stock_root_gate_passes_offline_against_the_reviewed_pin(
     verify_root_overrides(stock_root)
 
 
-def test_real_roots_pass_the_gate_for_stock_and_the_retained_fork_baseline() -> None:
-    """The repository root verifies offline as stock; the baseline keeps fork URLs and a lock for them."""
-    root = Path(__file__).resolve().parents[3]
-    verify_root_overrides(root)
-    baseline = json.loads((root / "release/baselines/fork-nredd.13/package.json").read_text())
-    pins = release._root_override_pins(baseline)
-    assert {tag for tag, _url in pins.values()} == {ROOT_OVERRIDE_TAG}
-    assert release._stock_override_version(baseline) is None
+def test_real_repository_root_passes_the_stock_gate() -> None:
+    """The checked-in manifest, lock and reviewed pin agree, offline."""
+    verify_root_overrides(Path(__file__).resolve().parents[3])
 
 
 @pytest.mark.parametrize(
@@ -1627,6 +1561,8 @@ def test_real_roots_pass_the_gate_for_stock_and_the_retained_fork_baseline() -> 
         ("wrong_tag", r"not a `v1.9.0` pin"),
         ("unreviewed", r"does not review overrides"),
         ("no_packages", r"no `packages` metadata"),
+        ("extra_scoped", r"overrides must be exactly .* found"),
+        ("extra_scoped_object", r"overrides must be exactly .* found"),
     ],
 )
 def test_stock_root_gate_rejects_drift_from_the_reviewed_pin(
@@ -1650,6 +1586,14 @@ def test_stock_root_gate_rejects_drift_from_the_reviewed_pin(
         "wrong_tag": (pin, merge_at(values={"tag": "v1.3.0"})),
         "unreviewed": (pin, lambda doc: doc["siblings"].pop(key + "pi-ai")),
         "no_packages": (lock, lambda doc: doc.pop("packages")),
+        "extra_scoped": (
+            stock_root / "package.json",
+            merge_at("overrides", values={"@earendil-works/pi-mcp": "1.9.0"}),
+        ),
+        "extra_scoped_object": (
+            stock_root / "package.json",
+            merge_at("overrides", values={"@earendil-works/pi-foo": {".": "x"}}),
+        ),
     }
     target, edit = edits[breakage]
     rewrite(target, edit)

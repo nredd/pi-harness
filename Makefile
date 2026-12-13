@@ -1,4 +1,4 @@
-.PHONY: help build verify-root-overrides verify-fork-baseline install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
+.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
 
 # One Python gate: ruff, ty, then pytest across cores (`--dist loadfile` keeps each test file on one worker)
 # with branch-measured LCOV written under `<dir>/coverage/python/` for `scripts/coverage_accounting.py`.
@@ -15,9 +15,6 @@ help:  ## List targets
 # Standard library only, so it runs before `uv sync`. Non-legacy core tags also need `gh` >= 2.49 (authenticated).
 verify-root-overrides:  ## Verify root core overrides: stock versions offline against the reviewed upstream pin, fork URLs against the lockfile, SHA256SUMS/legacy pins and provenance
 	PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
-
-verify-fork-baseline:  ## Verify the retained fork-backed core baseline (`release/baselines/fork-nredd.13`), downloading and attesting its release assets
-	PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root release/baselines/fork-nredd.13
 
 install: install-owned  ## Install everything `make check` needs. Never touches forks/
 
