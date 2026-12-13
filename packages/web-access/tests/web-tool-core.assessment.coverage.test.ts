@@ -29,7 +29,8 @@ async function check() {
 		},
 		storeFetchedContent: () => {},
 	});
-	return (await instance.sourceCheck({ claim: "c" })).content[0]?.text ?? "";
+	const first = (await instance.sourceCheck({ claim: "c" })).content[0];
+	return first && "text" in first ? first.text : "";
 }
 
 test("source_check lists supporting and contradicting passages from an assessment", async () => {

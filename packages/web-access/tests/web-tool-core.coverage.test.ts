@@ -271,11 +271,11 @@ test("web_search with a background host reports the fetch id and handles summari
 		}),
 	});
 	assert.equal(text(summary), "approved");
-	assert.equal(summary.details.summary.fallbackUsed, true);
+	assert.equal((summary.details.summary as Record<string, unknown>).fallbackUsed, true);
 	const bare = await instance.webSearch({ query: "q" }, undefined, {
 		summarize: async () => ({ approvedSummary: "x", summaryMeta: undefined as never }),
 	});
-	assert.equal(bare.details.summary.model, null);
+	assert.equal((bare.details.summary as Record<string, unknown>).model, null);
 	const direct = await instance.webSearch({ query: "q" }, undefined, {
 		summarize: async () => ({ content: [{ type: "text", text: "direct" }], details: {} }),
 	});
@@ -283,7 +283,7 @@ test("web_search with a background host reports the fetch id and handles summari
 	const withProxy = await instance.webSearch({ query: "q", proxy: "http://p.test:1" }, undefined, {
 		summarize: async () => ({ approvedSummary: "s", summaryMeta: { model: null } as never }),
 	});
-	assert.equal(withProxy.details.summary.durationMs, 0);
+	assert.equal((withProxy.details.summary as Record<string, unknown>).durationMs, 0);
 });
 
 test("buildSearchReturn handles curated results, duplicates and a disabled retrieval tool", async () => {
@@ -817,7 +817,7 @@ test("standalone core rejects Pi-only requests and flags failed calls as errors"
 	assert.match(text(multi), /Kimi search is not supported/);
 	// An invalid provider is reported by the core itself rather than the rejection helper.
 	await standalone.webSearch({ query: "q", provider: ["bogus-provider"] as never }).catch(() => undefined);
-	const answer = await standalone.fetchContent({ url: "https://a.example/", mode: "answer", prompt: "q" });
+	const answer = await standalone.fetchContent({ url: "https://a.example/", mode: "answer" });
 	assert.match(text(answer), /mode "answer" is not supported over MCP/);
 
 	mocks.search.mockImplementation(async () => {
