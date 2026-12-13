@@ -314,7 +314,10 @@ test("stream errors are described from every error shape", async () => {
 	const s = await openai({ openaiApiKey: KEY });
 	const fails = async (events: unknown[]) => {
 		stubFetch(sse(events));
-		return s.searchWithOpenAI("q").catch((e: Error) => e.message);
+		return s.searchWithOpenAI("q").then(
+			() => "no error",
+			(e: Error) => e.message,
+		);
 	};
 	assert.match(await fails([{ type: "error", error: "string error" }]), /stream error: string error/);
 	assert.match(await fails([{ type: "error", message: "top level", code: "c1" }]), /\(c1\): top level/);

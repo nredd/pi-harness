@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { constants, existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
@@ -24,7 +24,13 @@ vi.mock("node:fs", async (importOriginal) => {
 			return hook ? hook(value as never, ...args) : (value as (...a: unknown[]) => unknown)(...args);
 		};
 	}
-	Object.defineProperty(wrapped, "constants", { get: () => state.constants ?? actual.constants, enumerable: true });
+	// Read at import time by the module under test, so the override must be consulted on every property access.
+	wrapped.constants = new Proxy(
+		{ ...actual.constants },
+		{
+			get: (target, key) => (state.constants ? state.constants[key as string] : target[key as keyof typeof target]),
+		},
+	);
 	return { ...wrapped, default: wrapped };
 });
 
@@ -49,6 +55,11 @@ const fetchData = (id: string, content = "hello", extra: Record<string, unknown>
 
 /** A Stats object whose fields or methods are overridden, keeping the rest of the prototype chain. */
 const patched = (stat: unknown, patch: Record<string, unknown>) => Object.assign(Object.create(stat as object), patch);
+
+/** Throws a non-Error value. */
+const raw = (value: unknown) => () => {
+	throw value;
+};
 
 const fail = (message: string | unknown) => () => {
 	throw typeof message === "string" ? new Error(message) : message;
@@ -115,7 +126,7 @@ test("cached content that is invalid or unreadable degrades to an error entry", 
 		assert.match(storage.getResult("inv")?.urls?.[0]?.error ?? "", /invalid/);
 	}
 	storage.storeResult("inv", { ...session });
-	hooks.set("readFileSync", fail("plain string failure".length ? ("not an Error" as never) : ""));
+	hooks.set("readFileSync", raw("not an Error"));
 	assert.match(storage.getResult("inv")?.urls?.[0]?.error ?? "", /could not be read: not an Error/);
 });
 
@@ -280,7 +291,7 @@ test("a cache path that is a file is not a safe directory", async () => {
 
 test("non-Error write failures are reported as text", async () => {
 	const { storage } = await load();
-	hooks.set("mkdirSync", fail("string cause" as never));
+	hooks.set("mkdirSync", raw("string cause"));
 	const session = storage.storeFetchedContentResult("t", fetchData("t") as never);
 	assert.match(session.fetchCacheError ?? "", /: string cause$/);
 });
@@ -343,9 +354,10 @@ test("windows-style platforms skip descriptor-based directory checks", async () 
 });
 
 test("missing O_DIRECTORY and O_NOFOLLOW constants fall back to zero flags", async () => {
-	state.constants = { O_RDONLY: 0, O_CREAT: 64, O_EXCL: 128, O_WRONLY: 1 };
+	state.constants = { ...constants, O_DIRECTORY: undefined, O_NOFOLLOW: undefined };
 	const { storage } = await load();
-	assert.ok(storage.storeFetchedContentResult("c", fetchData("c") as never).fetchCache);
+	const r = storage.storeFetchedContentResult("c", fetchData("c") as never);
+	assert.ok(r.fetchCache, r.fetchCacheError);
 });
 
 test("fchmod failures on a real platform are fatal for the write", async () => {
@@ -386,6 +398,21 @@ test("pruning tolerates unlistable and unsafe cache directories", async () => {
 	hooks.clear();
 	hooks.set("lstatSync", fail("EIO"));
 	storage.pruneExpiredFetchCache();
+});
+
+test("removal refuses a cache directory that stopped being a directory", async () => {
+	const { storage, cache } = await load();
+	storage.storeFetchedContentResult("a", fetchData("a") as never);
+	const old = new Date(Date.now() - 2 * 3600_000);
+	utimesSync(join(cache, "a.json"), old, old);
+	let calls = 0;
+	hooks.set("lstatSync", (original, ...args) => {
+		const stat = original(...args);
+		return String(args[0]) === cache && ++calls > 2 ? patched(stat, { isDirectory: () => false }) : stat;
+	});
+	storage.pruneExpiredFetchCache();
+	hooks.clear();
+	assert.equal(existsSync(join(cache, "a.json")), true);
 });
 
 test("removal refuses entries that were swapped or whose directory vanished", async () => {

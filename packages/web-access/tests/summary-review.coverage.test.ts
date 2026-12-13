@@ -25,9 +25,9 @@ function ctx(registry: Record<string, unknown> = {}, scopedModels: unknown[] = [
 	} as never;
 }
 
-const reply =
-	(content: unknown, extra: Record<string, unknown> = {}) =>
-	async () => ({ stopReason: "stop", content, ...extra });
+// A stand-in for the pi-ai `complete` function; the tests only exercise the response shape.
+const reply = (content: unknown, extra: Record<string, unknown> = {}) =>
+	(async () => ({ stopReason: "stop", content, ...extra })) as never;
 
 test("summary prompt renders errors, missing providers, empty sources and snippet budgets", () => {
 	const prompt = buildSummaryPrompt([
@@ -117,7 +117,7 @@ test("summary generation maps model responses and failures", async () => {
 	const run = (completeFn: never, signal?: AbortSignal) =>
 		generateSummaryDraft(results, ctx(), signal, undefined, undefined, completeFn);
 
-	const ok = await run(reply([{ text: "A" }, null, { refusal: "R" }, { type: "image" }, { text: "  " }]) as never);
+	const ok = await run(reply([{ text: "A" }, null, { refusal: "R" }, { type: "image" }, { text: "  " }]));
 	assert.equal(ok.summary, "A\nR");
 
 	for (const [content, label] of [
@@ -125,7 +125,7 @@ test("summary generation maps model responses and failures", async () => {
 		[[], "none"],
 		["not an array", "none"],
 	] as const) {
-		const failed = await run(reply(content) as never);
+		const failed = await run(reply(content));
 		assert.match(failed.meta.fallbackReason ?? "", new RegExp(`empty response \\(content parts: ${label}\\)`));
 	}
 
