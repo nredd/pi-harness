@@ -352,17 +352,14 @@ export function createWorkflowTool(options: WorkflowToolOptions = {}): ToolDefin
 			});
 
 			// Coalesced progress rendering state (see onProgress below).
-			let latestProgress: WorkflowSnapshot | undefined;
-			let progressRenderTimer: ReturnType<typeof setTimeout> | undefined;
+			let pendingProgress: { live: WorkflowSnapshot; timer: ReturnType<typeof setTimeout> } | undefined;
 			const flushProgress = () => {
-				if (progressRenderTimer) {
-					clearTimeout(progressRenderTimer);
-					progressRenderTimer = undefined;
-					if (latestProgress) {
-						snapshot = recomputeWorkflowSnapshot(latestProgress);
-						display.update(snapshot); // the last frame must not be 100ms stale
-					}
-				}
+				if (!pendingProgress) return;
+				const { live, timer } = pendingProgress;
+				clearTimeout(timer);
+				pendingProgress = undefined;
+				snapshot = recomputeWorkflowSnapshot(live);
+				display.update(snapshot); // the last frame must not be 100ms stale
 			};
 
 			let result: WorkflowRunResult;
@@ -381,16 +378,8 @@ export function createWorkflowTool(options: WorkflowToolOptions = {}): ToolDefin
 						// Trailing-edge coalescing (audit2 #24): with many concurrent
 						// agents, progress events fire hundreds of times per second and a
 						// full recompute+render each time stalls the host event loop.
-						latestProgress = live;
-						if (!progressRenderTimer) {
-							progressRenderTimer = setTimeout(() => {
-								progressRenderTimer = undefined;
-								if (latestProgress) {
-									snapshot = recomputeWorkflowSnapshot(latestProgress);
-									display.update(snapshot);
-								}
-							}, 100);
-						}
+						if (pendingProgress) pendingProgress.live = live;
+						else pendingProgress = { live, timer: setTimeout(flushProgress, 100) };
 					},
 				});
 			} catch (error) {
@@ -615,9 +604,4 @@ function normalizeWorkflowScript(script: string): string {
 	const fence = text.match(/^```(?:js|javascript)?\s*\n([\s\S]*?)\n```$/i);
 	if (fence) text = fence[1].trim();
 	return text;
-}
-
-function _isAbortError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	return /\babort(?:ed)?\b/i.test(error.message);
 }
