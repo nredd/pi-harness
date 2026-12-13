@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
 
 /** Environment variables a provider reads credentials or routing from; every harness run starts without them. */
+let baseline: NodeJS.ProcessEnv | undefined;
 const AMBIENT_KEYS = /(_API_KEY|_TOKEN|_ENDPOINT|_URL|_ZONE)$/;
 
 /**
@@ -16,8 +17,19 @@ const AMBIENT_KEYS = /(_API_KEY|_TOKEN|_ENDPOINT|_URL|_ZONE)$/;
  */
 export function withConfig(config?: unknown, env: Record<string, string | undefined> = {}): string {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-test-"));
-	const saved = { ...process.env };
-	for (const key of Object.keys(process.env)) if (AMBIENT_KEYS.test(key)) delete process.env[key];
+	// A test may call this more than once; every call starts from the environment the test began with.
+	const saved = baseline ?? { ...process.env };
+	if (baseline) {
+		for (const key of Object.keys(process.env)) delete process.env[key];
+		Object.assign(process.env, baseline);
+	} else {
+		baseline = saved;
+		onTestFinished(() => {
+			baseline = undefined;
+		});
+	}
+	for (const key of Object.keys(process.env))
+		if (AMBIENT_KEYS.test(key) || key === "SERPDIVE_MODEL") delete process.env[key];
 	process.env.PI_CODING_AGENT_DIR = dir;
 	delete process.env.XDG_CONFIG_HOME;
 	if (config !== undefined) {

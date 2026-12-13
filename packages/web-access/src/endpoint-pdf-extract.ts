@@ -27,8 +27,7 @@ function pdfSection(): Record<string, unknown> {
 	try {
 		parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	const pdf = (parsed as { pdf?: unknown } | null)?.pdf;
 	return pdf && typeof pdf === "object" ? (pdf as Record<string, unknown>) : {};

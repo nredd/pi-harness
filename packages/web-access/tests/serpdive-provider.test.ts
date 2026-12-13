@@ -1,236 +1,122 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "vitest";
-import { runNode } from "./fixtures/run-node.ts";
+import { freshImport, json, stubFetch, withConfig } from "./fixtures/harness.ts";
+import { defineProviderContract } from "./fixtures/provider-contract.ts";
 
-const serpdiveModuleUrl = new URL("../src/serpdive.ts", import.meta.url).href;
+defineProviderContract({
+	file: "serpdive.ts",
+	search: "searchWithSerpdive",
+	available: "isSerpdiveAvailable",
+	configKey: "serpdiveApiKey",
+	envKey: "SERPDIVE_API_KEY",
+	ok: { results: [] },
+	missingKey: /SERPdive API key not found/,
+	httpError: /SERPdive API error 401: denied .* token/,
+	invalidJson: /SERPdive API returned invalid JSON/,
+	lenientConfig: true,
+});
 
-async function runChild(script, env) {
-	const childEnv = { ...process.env };
-	for (const key of [
-		"PI_CODING_AGENT_DIR",
-		"XDG_CONFIG_HOME",
-		"SERPDIVE_API_KEY",
-		"KAGI_API_KEY",
-		"OLLAMA_API_KEY",
-		"SERPBASE_API_KEY",
-		"SERPDIVE_MODEL",
-	]) {
-		delete childEnv[key];
-	}
-	Object.assign(childEnv, env);
-	return await runNode(["--input-type=module"], {
-		input: script,
-		encoding: "utf8",
-		env: childEnv,
-		maxBuffer: 2 * 1024 * 1024,
+async function search(
+	body: unknown,
+	options: Record<string, unknown> = {},
+	env: Record<string, string | undefined> = {},
+	config: unknown = {},
+) {
+	withConfig(config, { SERPDIVE_API_KEY: "k", ...env });
+	const { searchWithSerpdive } = await freshImport("serpdive.ts");
+	const calls = stubFetch(json(body));
+	const result = await searchWithSerpdive("topic", options);
+	return { result, body: JSON.parse(calls[0].init?.body as string) };
+}
+
+test("the model comes from the environment, then config, and unknown values fall back to the free tier", async () => {
+	assert.equal((await search({}, {}, {}, {})).body.model, "krill");
+	assert.equal((await search({}, {}, { SERPDIVE_MODEL: " MAKO " })).body.model, "mako");
+	assert.equal((await search({}, {}, {}, { serpdiveModel: "moby" })).body.model, "moby");
+	assert.equal((await search({}, {}, { SERPDIVE_MODEL: "unknown" })).body.model, "krill");
+	assert.equal((await search({}, {}, {}, { serpdiveModel: 5 })).body.model, "krill");
+	assert.equal((await search({}, {}, { SERPDIVE_MODEL: undefined }, { serpdiveModel: "mako" })).body.model, "mako");
+	const synthesized = await search({}, {}, { SERPDIVE_MODEL: "mako" });
+	assert.equal(synthesized.body.answer, true);
+	assert.equal("answer" in (await search({})).body, false);
+});
+
+test("the request caps results at ten and folds recency into the question", async () => {
+	const capped = await search({}, { numResults: 20, recencyFilter: "week" });
+	assert.equal(capped.body.max_results, 10);
+	assert.equal(capped.body.query, "topic past week");
+	assert.equal((await search({}, { recencyFilter: "decade" as never })).body.query, "topic");
+	assert.equal((await search({}, { recencyFilter: "day" })).body.query, "topic past 24 hours");
+	assert.equal((await search({}, { recencyFilter: "month" })).body.query, "topic past month");
+	assert.equal((await search({}, { recencyFilter: "year" })).body.query, "topic past year");
+});
+
+test("results map titles and flatten snippets, and the answer is synthesized when the API gives none", async () => {
+	const { result } = await search({
+		results: [
+			{ url: "https://a.test/1", title: "A", content: "line one\n  line   two" },
+			{ url: "https://b.test/2", content: 7 },
+			{ title: "no url" },
+			null,
+		],
 	});
-}
-
-// Renvoie le corps de la requête envoyée à l'API, plus le résultat mappé.
-function probe(extra = "") {
-	return `
-		let capturedUrl = "";
-		let capturedHeaders = null;
-		let capturedBody = null;
-		globalThis.fetch = async (url, init) => {
-			capturedUrl = String(url);
-			capturedHeaders = init.headers;
-			capturedBody = JSON.parse(init.body);
-			return new Response(JSON.stringify({
-				query: capturedBody.query,
-				model: capturedBody.model,
-				response_time_ms: 1200,
-				results: [
-					{ url: "https://github.com/nicobailon/pi-web-access", title: "Repo", content: "repo content" },
-					{ url: "https://gist.github.com/nicobailon/abc", title: "Gist", content: "gist content" },
-					{ url: "https://example.com/nope", title: "Example", content: "example content" },
-				],
-			}), { status: 200, headers: { "content-type": "application/json" } });
-		};
-		const { searchWithSerpdive } = await import(${JSON.stringify(serpdiveModuleUrl)});
-		${extra}
-	`;
-}
-
-test("le modèle par défaut est krill, et aucune synthèse n'est demandée", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		const result = await searchWithSerpdive("vector databases", { numResults: 3 });
-		console.log(JSON.stringify({ url: capturedUrl, body: capturedBody, auth: capturedHeaders.Authorization, answer: result.answer }));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-test-key" },
+	assert.deepEqual(
+		result.results.map((r: any) => [r.title, r.url, r.snippet]),
+		[
+			["A", "https://a.test/1", "line one line two"],
+			["Source 2", "https://b.test/2", ""],
+		],
 	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.url, "https://api.serpdive.com/v1/search");
-	assert.equal(output.auth, "Bearer serpdive-test-key");
-	// Le point central de la revue : installer ce provider ne doit RIEN dépenser.
-	assert.equal(output.body.model, "krill");
-	assert.equal("answer" in output.body, false); // krill ne synthétise pas
-	// …mais SearchResponse.answer reste rempli, assemblé depuis les sources,
-	// comme le font brave.ts et searxng.ts pour les providers sans synthèse.
-	assert.match(output.answer, /repo content/);
-	assert.match(output.answer, /Source: Repo/);
+	assert.equal(result.answer, "line one line two\nSource: A (https://a.test/1)\n\nSource: Source 2 (https://b.test/2)");
+	assert.equal((await search({ answer: "  ", results: [] })).result.answer, "");
+	assert.equal((await search({ answer: "From the API", results: [] })).result.answer, "From the API");
+	assert.deepEqual((await search({ results: "nope" })).result.results, []);
 });
 
-test("un modèle explicite demande la synthèse à l'API", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		await searchWithSerpdive("vector databases", {});
-		console.log(JSON.stringify({ body: capturedBody }));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "moby" },
+test("domain filters narrow the page of results", async () => {
+	const body = {
+		results: [
+			{ url: "https://docs.keep.test/a", content: "x" },
+			{ url: "https://drop.test/b", content: "y" },
+			{ url: "https://ads.keep.test/c", content: "z" },
+			{ url: "not a url" },
+		],
+	};
+	const both = await search(body, { domainFilter: ["keep.test", "-ads.keep.test", "keep.test", ""] });
+	assert.deepEqual(
+		both.result.results.map((r: any) => r.url),
+		["https://docs.keep.test/a"],
 	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.body.model, "moby");
-	assert.equal(output.body.answer, true);
+	const excludeOnly = await search(body, { domainFilter: ["-drop.test"] });
+	assert.equal(excludeOnly.result.results.length, 2);
 });
 
-test("un modèle inconnu retombe sur krill, jamais sur un modèle payant", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		await searchWithSerpdive("vector databases", {});
-		console.log(JSON.stringify({ body: capturedBody }));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "MAKO-turbo" },
+test("includeContent returns the matching inline content", async () => {
+	const body = {
+		results: [
+			{ url: "https://a.test/1", title: "A", content: "text" },
+			{ url: "https://b.test/2", content: "   " },
+			{ url: "https://c.test/3", content: 4 },
+			{ url: "https://drop.test/4", content: "filtered" },
+			null,
+		],
+	};
+	const withContent = await search(body, { includeContent: true, domainFilter: ["-drop.test"] });
+	assert.deepEqual(withContent.result.inlineContent, [
+		{ url: "https://a.test/1", title: "A", content: "text", error: null },
+	]);
+	assert.equal((await search(body)).result.inlineContent, undefined);
+	assert.equal(
+		(await search({ results: [{ url: "https://x.test", content: " " }] }, { includeContent: true })).result
+			.inlineContent,
+		undefined,
 	);
-
-	assert.equal(child.status, 0, child.stderr);
-	assert.equal(JSON.parse(child.stdout.trim()).body.model, "krill");
+	assert.equal((await search({ results: "nope" }, { includeContent: true })).result.inlineContent, undefined);
+	const untitled = await search({ results: [{ url: "https://t.test", content: "c" }] }, { includeContent: true });
+	assert.equal(untitled.result.inlineContent?.[0].title, "");
 });
 
-test("max_results est plafonné à 10 — l'API n'accepte pas plus", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		await searchWithSerpdive("vector databases", { numResults: 20 });
-		console.log(JSON.stringify({ body: capturedBody }));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
-	);
-
-	assert.equal(child.status, 0, child.stderr);
-	assert.equal(JSON.parse(child.stdout.trim()).body.max_results, 10);
-});
-
-test("la récence est un indice de requête, pas un paramètre temporel", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		await searchWithSerpdive("ai news", { recencyFilter: "week" });
-		console.log(JSON.stringify({ body: capturedBody }));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
-	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const body = JSON.parse(child.stdout.trim()).body;
-	assert.equal(body.query, "ai news past week"); // l'indice voyage DANS la question
-	for (const param of ["time_range", "recency", "start_date", "end_date", "days"]) {
-		assert.equal(param in body, false, `${param} n'existe pas dans l'API`);
-	}
-});
-
-test("le filtrage par domaine est appliqué côté client, sur ce qui revient", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		probe(`
-		const result = await searchWithSerpdive("sdk docs", {
-			domainFilter: ["github.com", "-gist.github.com"],
-			numResults: 5,
-			includeContent: true,
-		});
-		console.log(JSON.stringify({
-			body: capturedBody,
-			urls: result.results.map((r) => r.url),
-			inline: (result.inlineContent ?? []).map((c) => c.url),
-		}));
-	`),
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
-	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const output = JSON.parse(child.stdout.trim());
-	// Aucun paramètre de domaine ne part : l'API n'en a pas.
-	for (const param of ["include_domains", "exclude_domains", "domains"]) {
-		assert.equal(param in output.body, false);
-	}
-	assert.deepEqual(output.urls, ["https://github.com/nicobailon/pi-web-access"]);
-	assert.deepEqual(output.inline, ["https://github.com/nicobailon/pi-web-access"]);
-});
-
-test("une erreur HTTP remonte le statut sans jamais laisser fuir la clé", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = await runChild(
-		`
-		globalThis.fetch = async () => new Response(
-			JSON.stringify({ error: "invalid_api_key", message: "This API key is invalid or was revoked. key=serpdive-secret-key" }),
-			{ status: 401 },
-		);
-		const { searchWithSerpdive } = await import(${JSON.stringify(serpdiveModuleUrl)});
-		try {
-			await searchWithSerpdive("q", {});
-			console.log(JSON.stringify({ threw: false }));
-		} catch (err) {
-			console.log(JSON.stringify({ threw: true, message: err.message }));
-		}
-	`,
-		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-secret-key" },
-	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.threw, true);
-	assert.match(output.message, /SERPdive API error 401/);
-	assert.match(output.message, /invalid_api_key/);
-	assert.equal(output.message.includes("serpdive-secret-key"), false); // redacted
-});
-
-// Répond directement à la revue : « uses the shared request-time
-// credential-source path ». La clé n'est pas lue au chargement du module mais
-// résolue au moment de la requête, par la même mécanique que les autres
-// providers — ici un `!command`, dont on prouve qu'il ne tourne QU'À l'appel.
-test("la clé passe par le chemin de credentials partagé, résolue à la requête", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-cred-"));
-	const agentDir = join(home, "agent");
-	await mkdir(agentDir, { recursive: true });
-	const marker = join(home, "serpdive-resolver-ran");
-	await writeFile(
-		join(agentDir, "web-search.json"),
-		`${JSON.stringify({ serpdiveApiKey: `!touch ${marker} && printf serpdive-command-key` })}\n`,
-		"utf8",
-	);
-
-	const child = await runChild(
-		`
-		import { existsSync } from "node:fs";
-		const { isSerpdiveAvailable, searchWithSerpdive } = await import(${JSON.stringify(serpdiveModuleUrl)});
-		const availableBefore = isSerpdiveAvailable();
-		const ranBefore = existsSync(${JSON.stringify(marker)});
-		let auth = null;
-		globalThis.fetch = async (url, init) => {
-			auth = Object.fromEntries(new Headers(init.headers)).authorization;
-			return new Response(JSON.stringify({ results: [] }), { status: 200 });
-		};
-		await searchWithSerpdive("q", { numResults: 1 });
-		console.log(JSON.stringify({ availableBefore, ranBefore, ranAfter: existsSync(${JSON.stringify(marker)}), auth }));
-	`,
-		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir },
-	);
-
-	assert.equal(child.status, 0, child.stderr);
-	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.availableBefore, true); // disponible sans exécuter la commande
-	assert.equal(output.ranBefore, false); // rien n'a tourné au chargement
-	assert.equal(output.ranAfter, true); // résolue au moment de la requête
-	assert.equal(output.auth, "Bearer serpdive-command-key");
+test("collection stops at the requested result count", async () => {
+	const results = Array.from({ length: 5 }, (_, i) => ({ url: `https://x.test/${i}`, content: "c" }));
+	assert.equal((await search({ results }, { numResults: 2 })).result.results.length, 2);
 });

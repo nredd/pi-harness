@@ -50,8 +50,7 @@ function loadConfig(): WebSearchConfig {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${errorMessage(err)}`);
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error(`Invalid config in ${CONFIG_PATH}: expected a JSON object`);
@@ -203,7 +202,7 @@ export async function searchWithSerpBase(query: string, options: SearchOptions =
 	const data = parseResponse(rawData);
 	activityMonitor.logComplete(activityId, response.status);
 	const results: SearchResponse["results"] = [];
-	for (const item of data.organic_results ?? []) {
+	for (const item of data.organic_results as SerpBaseOrganicResult[]) {
 		const url = typeof item.link === "string" ? item.link : typeof item.url === "string" ? item.url : "";
 		if (!url || !passesDomainFilters(url, filters)) continue;
 		results.push({

@@ -71,8 +71,7 @@ function loadYouTubeConfig(): YouTubeConfig {
 	try {
 		raw = JSON.parse(rawText) as { youtube?: { enabled?: boolean; preferredModel?: string } };
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${errorMessage(err)}`);
 	}
 
 	const yt = raw.youtube ?? {};

@@ -68,8 +68,7 @@ function loadConfig(): GeminiWebConfig {
 	try {
 		raw = JSON.parse(rawText) as { chromeProfile?: unknown; browserCookies?: unknown; allowBrowserCookies?: unknown };
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${(err as Error).message}`);
 	}
 
 	if (raw.chromeProfile !== undefined) {
@@ -97,8 +96,7 @@ export function isBrowserCookieAccessAllowed(): boolean {
 	try {
 		raw = JSON.parse(rawText) as { allowBrowserCookies?: unknown };
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	return raw.allowBrowserCookies === true;
 }

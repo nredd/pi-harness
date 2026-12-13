@@ -223,8 +223,7 @@ function getSearchConfig(): SearchConfig {
 		}
 		raw = parsed as Record<string, unknown>;
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${errorMessage(err)}`);
 	}
 
 	const searchModel = normalizeSearchModel(raw.searchModel);
