@@ -83,28 +83,42 @@ it.each([
 		const body = () => {
 			const rows = host.viewport();
 			const out: string[] = [];
+			let closed = false;
 			for (const raw of rows.slice(
 				rowOf(host, new RegExp(`^\\s*${name} ${name === "write" ? "new" : "notes"}\\.txt`)) + 1,
 			)) {
 				const line = raw.trim();
-				if (line === FINAL) break;
+				if (line === FINAL) {
+					closed = true;
+					break;
+				}
 				if (line) out.push(line);
 			}
+			// The same snapshot must reach the turn's final message, so an empty body is never vacuous.
+			expect(closed, rows.join("\n")).toBe(true);
 			return out;
 		};
 		if (name === "read") {
 			// Stock's read renderer paints nothing for a collapsed success: no spilled file rows.
+			const spilled = () => host.viewport().some((row) => /^\s*(alpha|beta)\s*$/.test(row));
 			expect(body()).toEqual([]);
+			expect(spilled()).toBe(false);
 			host.input("\x0f");
 			await host.settle();
 			expect(body()).toEqual(["alpha", "beta"]);
 			host.input("\x0f");
 			await host.settle();
 			expect(body()).toEqual([]);
+			expect(spilled()).toBe(false);
 		}
 		// Edit: exactly one deletion and one addition, in stock's "-N text" / "+N text" diff rows.
 		if (name === "edit") {
 			const diff = body();
+			// Every body row is a numbered diff row, so stray output rows are rejected without assuming a rule glyph.
+			expect(
+				diff.every((line) => /^[-+]?\s*\d+\s/.test(line)),
+				diff.join("\n"),
+			).toBe(true);
 			expect(diff.flatMap((line) => line.match(/^-\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["beta"]);
 			expect(diff.flatMap((line) => line.match(/^\+\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["gamma"]);
 		}
@@ -218,6 +232,26 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	expect(outcomes(h, "bash").map((result) => result.isError)).toEqual([false, true]);
 
 	expect(screen).toMatch(/todo .*Check every row/);
+	// More than ten distinct entries must really paint (headers are unverified stock expectations, no fork glyphs).
+	const headers = [
+		/^\s*\$ printf/m,
+		/^\s*\$ echo boom/m,
+		/^\s*read notes\.txt/m,
+		/^\s*edit notes\.txt/m,
+		/^\s*write new\.txt/m,
+		/^\s*grep\b/m,
+		/^\s*find\b/m,
+		/^\s*ls\b/m,
+		/^\s*todo\b.*Check every row/m,
+		/^\s*no_such_tool\b/m,
+		/foreground child/,
+		/fetched child/,
+		/notified child/,
+		/get_subagent_result/,
+	];
+	const missing = headers.filter((pattern) => !pattern.test(screen));
+	expect(missing, screen).toEqual([]);
+	expect(headers.length).toBeGreaterThan(10);
 	expect(screen).toContain("boom");
 	expect(screen).toContain(FINAL);
 	expect(child.state.callCount).toBe(3);
@@ -349,6 +383,11 @@ it.each([
 	host.resize(columns, rows);
 	await host.settle();
 	assertRows();
+	expect(h.session.getLastAssistantText()).toBe(FINAL);
+	host.resize(40, rows);
+	await host.settle();
+	assertRows();
+	expect(host.wrappedRows()).toEqual([]);
 	expect(child.state.callCount).toBe(1);
 	expect(
 		h.sessionManager.getBranch().flatMap((entry) => {

@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { FINAL, rowOf, TodoFixture, todo, turn } from "./todo-support.ts";
 
-it("batch result with no extra detail stays flat on stock", async () => {
+it("batch result with no extra detail is expected to stay flat (stock layout unverified)", async () => {
 	const fixture = await TodoFixture.create();
 	const expansions = new Set<boolean>();
 	try {

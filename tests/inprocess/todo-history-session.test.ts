@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { expect, it, vi } from "vitest";
 import { reload as reloadHost, TodoFixture, todo, turn } from "./todo-support.ts";
 
-it("stock reload and resize retain historical row subjects", async () => {
+it("reload and resize are expected to retain historical row subjects (stock layout unverified)", async () => {
 	const fixture = await TodoFixture.create();
 	const records: { args: unknown; subject: string | undefined; rendered: string }[] = [];
 	let loads = 0;
@@ -52,6 +52,7 @@ it("stock reload and resize retain historical row subjects", async () => {
 		expect(host.viewport().join("\n")).toContain("todo → historical subject");
 		expect(records.length).toBeGreaterThan(0);
 
+		// Unverified stock layout: the subject and status are expected on two consecutive painted rows.
 		host.resize(100, 60);
 		await host.settle();
 		expect(
