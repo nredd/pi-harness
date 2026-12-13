@@ -30,7 +30,7 @@ function triggerSource(triggerWord: string): string {
 	return `(?<![/\\p{ID_Continue}$-])(?<!\\\\)${escaped}${plural}(?![/\\p{ID_Continue}$-])(?!\\\\)`;
 }
 
-function triggerRegex(triggerWord = DEFAULT_KEYWORD_TRIGGER_WORD, flags = "iu", atEnd = false): RegExp {
+function triggerRegex(triggerWord: string, flags = "iu", atEnd = false): RegExp {
 	const word = normalizeKeywordTriggerWord(triggerWord) ?? DEFAULT_KEYWORD_TRIGGER_WORD;
 	return new RegExp(`${triggerSource(word)}${atEnd ? "$" : ""}`, flags);
 }
@@ -178,7 +178,8 @@ export function registerWorkflowTriggerCommand(
 		description: "Keyword workflow trigger: on | off | set <word> | reset | status",
 		async handler(args: string, _ctx: ExtensionCommandContext) {
 			const raw = args.trim();
-			const [command = "status", ...rest] = raw.split(/\s+/);
+			// `split` always yields at least one element, so the head is never undefined.
+			const [command, ...rest] = raw.split(/\s+/) as [string, ...string[]];
 			const arg = command.toLowerCase();
 			const say = (content: string) => pi.sendMessage({ customType: "workflows-trigger", content, display: true });
 			if (arg === "on") {
@@ -318,7 +319,7 @@ export function installWorkflowKeywordArming(
 	const state: WorkflowModeState = {
 		active: false,
 		keywordTriggerEnabled: initialSettings.keywordTriggerEnabled ?? true,
-		keywordTriggerWord: initialSettings.keywordTriggerWord ?? DEFAULT_KEYWORD_TRIGGER_WORD,
+		keywordTriggerWord: initialSettings.keywordTriggerWord,
 	};
 
 	registerWorkflowTriggerCommand(pi, state, settingsStore);

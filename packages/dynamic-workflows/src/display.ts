@@ -290,7 +290,7 @@ export function createToolUpdateWorkflowDisplay(
 	const widget = ctx ? createWidgetWorkflowDisplay(ctx, options) : undefined;
 	const streamToolUpdates = options.streamToolUpdates ?? !ctx?.hasUI;
 
-	const emit = (snapshot: WorkflowSnapshot, completed = false) => {
+	const emit = (snapshot: WorkflowSnapshot, completed: boolean) => {
 		if (streamToolUpdates) {
 			onUpdate?.({
 				content: [{ type: "text", text: renderWorkflowText(snapshot, completed) }],
