@@ -97,8 +97,8 @@ export function renderPlanModeCompletionCall(args: unknown): Component {
 }
 
 /**
- * `renderResult`: `plan proposed` collapsed (core joins it after the title from `renderCall`,
- * giving `<title> \u00b7 plan proposed`), the full plan expanded.
+ * `renderResult`: `plan proposed` collapsed, the full plan expanded. Stock core renders
+ * the result on a separate row after the title from `renderCall`.
  */
 export function renderPlanModeCompletion(result: PlanModeCompletionRenderResult, options?: { expanded?: boolean }) {
 	if (options?.expanded) return new Markdown(planModeCompletionMarkdown(result), 0, 0, getMarkdownTheme());

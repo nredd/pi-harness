@@ -76,7 +76,12 @@ test("real host renders Plan tools and the proposed plan, and Ctrl+O expands the
 		expect(expanded).toContain("Scope: How wide?");
 		expect(expanded).toMatch(/● Narrow -- Smallest diff\./);
 		expect(expanded).toMatch(/○ Wide -- Everything\./);
-		expect(expanded).toContain("- Do the Tiny plan thing.");
+		const completionIndex = expanded.indexOf("Proposed Plan");
+		const proposalIndex = expanded.indexOf("Proposed Plan", completionIndex + 1);
+		expect(completionIndex, expanded).toBeGreaterThan(0);
+		expect(proposalIndex, expanded).toBeGreaterThan(completionIndex);
+		expect(expanded.slice(completionIndex, proposalIndex)).toContain("- Do the Tiny plan thing.");
+		expect(expanded.slice(proposalIndex)).toContain("- Do the Tiny plan thing.");
 	} finally {
 		await host.dispose();
 		fixture.cleanup();
