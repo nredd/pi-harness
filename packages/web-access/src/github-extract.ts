@@ -687,7 +687,7 @@ function execClone(
 		const finish = (success: boolean) => {
 			if (settled) return;
 			settled = true;
-			if (timeout) clearTimeout(timeout);
+			clearTimeout(timeout);
 			if (signal && onAbort) signal.removeEventListener("abort", onAbort);
 
 			if (!success) {
@@ -718,7 +718,7 @@ function execClone(
 
 		if (signal) {
 			onAbort = () => {
-				if (timeout) clearTimeout(timeout);
+				clearTimeout(timeout);
 				terminateProcessTree(child);
 			};
 			if (signal.aborted) onAbort();
@@ -791,8 +791,7 @@ function resolveWithinRepo(rootPath: string, relativePath: string): string | nul
 	const normalizedRoot = resolvePath(rootPath);
 	const candidate = resolvePath(normalizedRoot, relativePath);
 	if (candidate !== normalizedRoot) {
-		const rootPrefix = normalizedRoot.endsWith(pathSep) ? normalizedRoot : normalizedRoot + pathSep;
-		if (!candidate.startsWith(rootPrefix)) return null;
+		if (!candidate.startsWith(normalizedRoot + pathSep)) return null;
 	}
 
 	if (!existsSync(candidate)) return candidate;
@@ -801,8 +800,7 @@ function resolveWithinRepo(rootPath: string, relativePath: string): string | nul
 		const realRoot = realpathSync(normalizedRoot);
 		const realCandidate = realpathSync(candidate);
 		if (realCandidate === realRoot) return candidate;
-		const realRootPrefix = realRoot.endsWith(pathSep) ? realRoot : realRoot + pathSep;
-		return realCandidate.startsWith(realRootPrefix) ? candidate : null;
+		return realCandidate.startsWith(realRoot + pathSep) ? candidate : null;
 	} catch {
 		return null;
 	}
@@ -958,70 +956,66 @@ function generateContent(localPath: string, info: GitHubUrlInfo): string {
 		return lines.join("\n");
 	}
 
-	if (info.type === "blob") {
-		const filePath = info.path || "";
-		const fullFilePath = resolveWithinRepo(localPath, filePath);
+	const filePath = info.path || "";
+	const fullFilePath = resolveWithinRepo(localPath, filePath);
 
-		if (!fullFilePath || !existsSync(fullFilePath)) {
-			lines.push(`Path \`${filePath}\` not found in clone. Showing repository root instead.`);
-			lines.push("");
-			lines.push("## Structure");
-			lines.push(buildTree(localPath));
-			lines.push("");
-			lines.push("Use `read` and `bash` tools at the path above to explore further.");
-			return lines.join("\n");
-		}
-
-		let stat: ReturnType<typeof statSync>;
-		try {
-			stat = statSync(fullFilePath);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			lines.push(`Could not inspect \`${filePath}\`: ${message}`);
-			lines.push("");
-			lines.push("Use `read` and `bash` tools at the path above to explore further.");
-			return lines.join("\n");
-		}
-
-		if (stat.isDirectory()) {
-			lines.push(`## ${filePath || "/"}`);
-			lines.push(buildDirListing(localPath, filePath));
-			lines.push("");
-			lines.push("Use `read` and `bash` tools at the path above to explore further.");
-			return lines.join("\n");
-		}
-
-		if (isBinaryFile(fullFilePath)) {
-			const ext = extname(filePath).replace(".", "");
-			lines.push(`## ${filePath}`);
-			lines.push(
-				`Binary file (${ext}, ${formatFileSize(stat.size)}). Use \`read\` or \`bash\` tools at the path above to inspect.`,
-			);
-			return lines.join("\n");
-		}
-
-		const content = readTextFile(fullFilePath);
-		if (content === null) {
-			lines.push(`Could not read \`${filePath}\` as UTF-8 text.`);
-			lines.push("");
-			lines.push("Use `read` and `bash` tools at the path above to explore further.");
-			return lines.join("\n");
-		}
-		lines.push(`## ${filePath}`);
-
-		if (content.length > MAX_INLINE_FILE_CHARS) {
-			lines.push(content.slice(0, MAX_INLINE_FILE_CHARS));
-			lines.push("");
-			lines.push(`[File truncated at 100K chars. Full file: ${fullFilePath}]`);
-		} else {
-			lines.push(content);
-		}
-
+	if (!fullFilePath || !existsSync(fullFilePath)) {
+		lines.push(`Path \`${filePath}\` not found in clone. Showing repository root instead.`);
+		lines.push("");
+		lines.push("## Structure");
+		lines.push(buildTree(localPath));
 		lines.push("");
 		lines.push("Use `read` and `bash` tools at the path above to explore further.");
 		return lines.join("\n");
 	}
 
+	let stat: ReturnType<typeof statSync>;
+	try {
+		stat = statSync(fullFilePath);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		lines.push(`Could not inspect \`${filePath}\`: ${message}`);
+		lines.push("");
+		lines.push("Use `read` and `bash` tools at the path above to explore further.");
+		return lines.join("\n");
+	}
+
+	if (stat.isDirectory()) {
+		lines.push(`## ${filePath || "/"}`);
+		lines.push(buildDirListing(localPath, filePath));
+		lines.push("");
+		lines.push("Use `read` and `bash` tools at the path above to explore further.");
+		return lines.join("\n");
+	}
+
+	if (isBinaryFile(fullFilePath)) {
+		const ext = extname(filePath).replace(".", "");
+		lines.push(`## ${filePath}`);
+		lines.push(
+			`Binary file (${ext}, ${formatFileSize(stat.size)}). Use \`read\` or \`bash\` tools at the path above to inspect.`,
+		);
+		return lines.join("\n");
+	}
+
+	const content = readTextFile(fullFilePath);
+	if (content === null) {
+		lines.push(`Could not read \`${filePath}\` as UTF-8 text.`);
+		lines.push("");
+		lines.push("Use `read` and `bash` tools at the path above to explore further.");
+		return lines.join("\n");
+	}
+	lines.push(`## ${filePath}`);
+
+	if (content.length > MAX_INLINE_FILE_CHARS) {
+		lines.push(content.slice(0, MAX_INLINE_FILE_CHARS));
+		lines.push("");
+		lines.push(`[File truncated at 100K chars. Full file: ${fullFilePath}]`);
+	} else {
+		lines.push(content);
+	}
+
+	lines.push("");
+	lines.push("Use `read` and `bash` tools at the path above to explore further.");
 	return lines.join("\n");
 }
 
@@ -1033,7 +1027,6 @@ async function awaitCachedClone(
 	info: GitHubUrlInfo,
 	signal?: AbortSignal,
 ): Promise<ExtractedContent | null> {
-	if (signal?.aborted) return null;
 	const result = await cached.clonePromise;
 	if (signal?.aborted) return null;
 	if (result) {
@@ -1067,7 +1060,6 @@ export async function extractGitHub(
 	}
 
 	if (info.refIsFullSha) {
-		if (signal?.aborted) return null;
 		const sizeNote = `Note: Commit SHA URLs use the GitHub API instead of cloning.`;
 		return fetchViaApi(url, owner, repo, info, sizeNote);
 	}
@@ -1083,10 +1075,6 @@ export async function extractGitHub(
 		if (sizeKB !== null) {
 			const sizeMB = sizeKB / 1024;
 			if (sizeMB > config.maxRepoSizeMB) {
-				if (signal?.aborted) {
-					activityMonitor.logComplete(activityId, 0);
-					return null;
-				}
 				const sizeNote =
 					`Note: Repository is ${Math.round(sizeMB)}MB (threshold: ${config.maxRepoSizeMB}MB). ` +
 					`Showing API-fetched content instead of full clone. Ask the user if they'd like to clone the full repo -- ` +
@@ -1100,11 +1088,6 @@ export async function extractGitHub(
 				return null;
 			}
 		}
-	}
-
-	if (signal?.aborted) {
-		activityMonitor.logComplete(activityId, 0);
-		return null;
 	}
 
 	// Re-check: another concurrent caller may have started a clone while we awaited the size check
@@ -1145,10 +1128,6 @@ export async function extractGitHub(
 
 	if (!result) {
 		cloneCache.delete(key);
-		if (signal?.aborted) {
-			activityMonitor.logComplete(activityId, 0);
-			return null;
-		}
 
 		const apiFallback = await fetchViaApi(url, owner, repo, info);
 		if (apiFallback) {
