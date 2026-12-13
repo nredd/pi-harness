@@ -22,12 +22,12 @@ suite through its shared helpers and reject the real fork-only `tests/inprocess/
 graph. The fixed 494-case Node/Bun scope for the pinned fork and stock Pi `1.5.2` is the router
 suite minus these four `tests/scenarios/` files, which still run in the full fork suite:
 
-- `core-settle-cancellation.test.ts` needs an active-run `ctx.signal` in `agent_before_settle`
-  that aborts while the handler is awaiting confirmation.
-- `ownership.test.ts` needs settlement cancellation and requester-owned selection state so a pin,
-  profile switch (including away-and-back), shutdown or abort invalidates in-flight recovery.
-- `recovery.test.ts` needs settlement cancellation to prevent recovery edits and a second
-  physical dispatch when a terminal failure is being confirmed.
+- `core-settle-cancellation.test.ts` is a core-only contract check with no router: an active-run `ctx.signal`
+  in `agent_before_settle` that aborts while a handler awaits. It documents what a re-enabled settle
+  handler would need; the router no longer registers one (see "Cancellation ownership").
+- `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
+  away-and-back), shutdown or abort invalidates an in-flight retry confirmation.
+- `recovery.test.ts` runs the retry-recovery cases and pins that a terminal error stays inert.
 - `shared-runtime.test.ts` needs retry routing to carry the requesting session and its durable
   model changes, even if only a sibling session loaded the router extension.
 
@@ -47,15 +47,12 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 confirms a quota error at the settle boundary, omits a failed message or requests a continuation, so the original
 error stands and only a fresh user request retries. Likewise a route without a provable requester context writes no
 `router:decision` entry (the decision stays in memory for `/router status`); only the requester a route carries
-writes. Neither depends on `ctx.signal`: its presence does not prove cancellation safety. `src/recovery.ts` and its
-unit tests are kept for re-enabling once a host measurement proves abort, ownership and late-confirmation behavior.
-The scenario files below that assert recovery describe the retired fork contract.
-
-The text below describes the retired fork contract. Recovery relied on core's active-run `ctx.signal` (core `v1.3.0-nredd.12` or later; `.11` and
-older hosts lack it and can commit a stale recovery after an abort). The real-child proofs live in
-the in-process stack suite, `tests/inprocess/router-{failover,ownership}.test.ts`.
-Core's ordinary retry omission happens *before* retry routing; invalidating that retry prevents
-new recovery edits, not rollback of an earlier committed edit.
+writes. Neither depends on `ctx.signal`: its presence does not prove cancellation safety. The removed handler and
+`src/recovery.ts` (with their unit tests) are at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`;
+re-enabling needs a host measurement of abort, requester-ownership and late-confirmation behavior. Retry routing
+(`reason: "retry"`) still confirms inside `route()` under the selection guards in `tests/scenarios/ownership.test.ts`.
+The real-child in-process proofs (`tests/inprocess/router-*.test.ts`) were written for the retired contract and
+are not yet reconciled (#1720).
 
 ### Legacy routing receipts
 
@@ -441,25 +438,22 @@ even when both precede the first confirmation. Late or weaker evidence never sho
 inferred mark: an older 95 s hint confirmed after a newer daily 429 counts, but the daily deadline
 stays. The deadline check and the write share one clock sample. Cancellation during the evidence
 wait writes nothing, and an inferred mark is committed only while the requester's selection is
-still current, checked right before the write on every path (retry, settle recovery and the
-partial-output mark). A read-confirmed mark is shared provider state and is written regardless. Inferred marks carry `evidence: "inferred"` plus `expiry` (`hinted`, `window-reset` or
+still current, checked right before the write on the retry path (settle recovery and the
+partial-output mark were retired by #1720). A read-confirmed mark is shared provider state and is written regardless. Inferred marks carry `evidence: "inferred"` plus `expiry` (`hinted`, `window-reset` or
 `backoff`) and `cause` (`quota` or `billing`); their window names start with `inferred:`, so the
 display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
 Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
 provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
 and failure counts. Inferred marks live in memory only for now (#1402).
 
-Mid-run recovery: upstream doesn't retry terminal quota errors (`insufficient_quota`, billing,
-`subscription_sharing_usage_limit_exceeded`), so they end the run. At `agent_before_settle` the
-router confirms the block, omits the failed assistant message with a `context_edit` (pi won't
-continue a context ending in an assistant message), and continues once on the next chain model.
-Each chain model gets at most one recovery per user prompt. Router quota failover refuses failed
-messages containing nonempty text/thinking or any tool call: emitted output cannot be retracted
-safely, so retry explicitly instead of switching models. Core's same-model transient retries and
-recoverable length/overflow retries are unchanged, including partial attempts core already omitted.
-A partial quota error, retryable or terminal, is confirmed and marked before refusing failover, so
-the next prompt skips the exhausted scope; the partial message is never omitted or continued. Prior successful tool turns remain in context and
-are not re-executed by router recovery.
+Terminal quota errors (`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) are not
+retried upstream and end the run. Since #1720 the router does nothing at `agent_before_settle`: no confirmation,
+no omission, no continuation, no mark, no notice. The original error stays in the transcript and the next user
+request routes afresh from the unchanged evidence. Router quota failover (the retry route) refuses failed messages
+containing nonempty text/thinking or any tool call: emitted output cannot be retracted safely, so retry
+explicitly. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
+including partial attempts core already omitted. Prior successful tool turns remain in context and are not
+re-executed.
 
 Continuous failover requires a routed binding, e.g. a subagent tier `deep: ["router/deep"]`.
 A static list of physical tier members selects once at admission; neither that list nor a manual
@@ -475,326 +469,18 @@ model and transport errors never mark; a billing failure infers a provider-wide 
 the `failure` adapter, after any authoritative read. There is no predictive switch, new recovery engine,
 cross-tier or paid API fallback.
 
-Recovery captures the requesting session's selection generation, durable model-change identity
+Retry recovery captures the requesting session's selection generation, durable model-change identity
 and cancellation signal before awaiting confirmation. The durable identity also guards requesters
 using a shared route without loading their own router extension. Manual pins, another profile, away-and-back selection, session replacement
-or cancellation invalidate its permission to omit context, continue, record a routing decision,
-announce a switch or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
+or cancellation invalidate its permission to record a routing decision or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
 dispatching under the new selection. Physical response metadata updates do not invalidate selection. Valid shared
-quota observations remain shared; a cancelled collector still cannot confirm a block. Recovery
-budgets and edits remain session-owned, including when siblings share one runtime. An exhausted
+quota observations remain shared; a cancelled collector still cannot confirm a block. An exhausted
 running child settles with error rather than becoming scheduled work; pre-dispatch wait/fail,
 parking, reset expiry and manual-resume semantics are unchanged.
 
-Terminal recovery announces the confirmed source and forecast
-destination once. It never hides partial text, thinking or tool calls. Confirmation must still
-precede the context edit and continuation; manual changes or aborts while it waits suppress both
-the edit and notice. Hosts older than core `v1.3.0-nredd.12` lack the cancellation signal this depends on.
-
-Built-in usage collectors: Anthropic OAuth (`/api/oauth/usage`), ChatGPT Codex (`wham/usage`) and
-Antigravity (`antigravity`, described [here](#antigravity-collector)). API-key
-auth has no subscription window, so only failure-inferred evidence blocks it. Codex window names follow the reported
-`limit_window_seconds`, not their primary/secondary position: some plans expose only a weekly
-primary window. Missing durations retain the legacy positional fallback; other durations stay
-explicit in seconds rather than being mislabeled as 5h or weekly. Normalized windows carry optional
-`durationMs`: Anthropic's known 5h/7d durations (5h only when `five_hour` is reported; an absent, `null` or
-`{ utilization: null }` window is dropped, and some plans report only `seven_day`) and Codex's reported duration (legacy positional
-fallback when absent). Older or third-party snapshots without durations still score safely. Windows also carry optional `spanSource` (`reported` when the provider stated the span: Anthropic's fixed windows, Codex `limit_window_seconds` and Antigravity's `window`; `assumed` for the Codex positional fallback). It is display provenance only, so a footer can avoid calling a guessed window 5h or weekly; scoring, admission and blocking never read it.
-
-Surfaces:
-
-- `subscription_usage` tool: windows plus active blocks. Declares `annotations.readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default (direct, deferred via `search_tools`, and in Plan-restricted subagents). Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
-- Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
-- `router:decision` entries go to the requesting session through `ctx.appendEntry` when core's `route` context carries one (core with request-owned routing), and are never written through a possibly disposed registrant. Older cores and raw `ModelRuntime` calls carry no requester identity: entries then go to the session that last registered the route and are dropped once that session is disposed
-- `router:decision` session entries: one per profile's first scored pick in a session and each later change of chosen model, not every route. This slows growth but is not a hard bound: entries are never pruned, flapping between models and every session restart still append (profile, reason, chosen model, each candidate's score, limiting window, stale flag and data age, ineligible entries). Sticky continuations and repeat picks of the same model are not persisted; status still lists the last five. Read them from the session file to prove why a model was picked
-- `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
-- `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session (of the process, on a core without request-owned routing). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
-- `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
-  - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
-  - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Before session start it remains cached-only. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
-
-Usage and block state is process-global, so in-process subagent sessions share it. A newer
-confirmation read supersedes older in-flight reads for cache and backoff writes, even when the older
-read finishes last. Superseded callers only follow later owners, so no cyclic wait is possible;
-each caller waits at most 20 seconds total, even across repeated supersessions. Cancelled callers
-detach without aborting shared reads; pre-cancelled requests return cancellation even with a usable
-cache, and neither read credentials nor consume the manual refresh allowance. An initiated manual
-refresh consumes its allowance even if later superseded or cancelled. Unsupported collector names never
-resolve credentials. Out-of-range reset timestamps normalize to an unknown reset.
-
-Core owns OAuth acquisition, refresh and persistence. The router bounds its wait for credential
-lookup to 10 seconds, then reports a sanitized error and backs off; it cannot cancel core's lookup.
-The subsequent usage read has its own 10-second timeout. No token or response body appears
-in usage errors. These bounds do not prove live OAuth refresh or revocation behavior.
-
-### Collector extensions
-
-Trusted extensions can call `registerCollector` from `src/collectors.ts` in the installed package.
-Register before or after the router extension loads. The built-in IDs `anthropic`,
-`openai-codex` and `antigravity` are reserved; registering any of them throws. A collector ID must be a primitive string
-Pi provider ID: non-blank, at most 256 characters, no whitespace or slashes. Other values throw and
-are never coerced, because Pi resolves a non-string credential argument as a model and reads its
-`provider`. For external IDs the last registration wins.
-Only the returned handle owns that registration: calling it unregisters, and old cleanup cannot
-remove a replacement or restore a previous registration. `handle.replace(adapter)` swaps in a new
-adapter for the same ID (another ID throws) and keeps alias grants; it throws once a later
-registration has displaced the handle's own. Retirement drops cached usage and confirmed blocks, aborts
-reads, and ignores late results. Registration copies the adapter once into a frozen copy before it
-looks at the current owner, so a getter that registers reentrantly is itself displaced and retired.
-The copy keeps own enumerable fields (receiver state such as an `endpoint` that `request` reads
-through `this`; each own accessor runs once) plus the declared fields (`provider`, `display`,
-`acceptsCredential`, `kind`, `request`, `parse`, `read`) even when inherited or not enumerable.
-Adapter methods run with the frozen copy as `this`.
-`collectorFor(id)` returns that frozen copy.
-
-Extensions can also use `globalThis[Symbol.for("pi-subscription-router.collectors")]` once any copy
-of `src/collectors.ts` has initialized it, even before the router extension loads. The frozen
-protocol object has `version: 1` and `register(adapter) -> handle`, not a mutable map. Check
-the version before using it; router copies reject incompatible versions, and version 1 objects that
-lack `register`, `registrationFor`, `collectorFor` or `collectedProviders`, without changing the
-object. The first copy installs the registry in a non-writable, non-configurable global slot, so a
-later copy or a same-realm reload reuses it instead of replacing it. This only rejects buggy
-registries; it does not authenticate trusted in-process code that installed the slot first.
-The live `COLLECTED_PROVIDERS` export is retained; use `collectedProviders()` for an array snapshot.
-
-A collector receives the provider credential from Pi, so register only code you trust with that
-credential. A `kind: "http"` adapter defines `request(token)` and `parse(payload)`; a `kind: "custom"`
-adapter defines `read({ token, signal, now })` and should stop on abort. HTTP response bodies are
-streamed and capped at `MAX_USAGE_RESPONSE_BYTES` (256 KiB after decoding HTTP content encoding). A
-non-success response's unread body is cancelled without waiting for the source.
-Extensions run as trusted code in the same process; this API is not a sandbox or a credential
-isolation boundary. Deadlines bound asynchronous waits, not time spent in synchronous callbacks
-(`acceptsCredential`, `request`, `parse`, or `read` before it yields). Return normalized `windows`
-(and optional `meters`, `pools` or `credits`), or `undefined` for unsupported data. Only matching
-percentage windows can block models. Set `providers.<provider>.collector.id` to use a different
-registered adapter; credentials still come from `<provider>`. Unknown explicit IDs return `unavailable`
-without falling back to the provider ID. An alias is a credential grant to the registration that owns
-the ID when the alias first resolves, not to the name: once that registration is replaced or
-unregistered, the alias returns `unavailable` without a credential lookup until config loads again
-(session start or `/reload`), which re-authorizes the current owner. The one exception is the owner's
-own `handle.replace(adapter)`: the grant moves to the new adapter, so an owner that re-registers in
-its `session_start` after the router warmed the alias keeps it available across `/reload`. A plain
-`registerCollector` with the same ID, from the owner or anyone else, still revokes the alias.
-Config reloads swap the declarations and clear older revocations before aborting any read, so a
-retirement caused by an abort handler stays revoked.
-
-The router reads each declared own reading field once into plain records and dense arrays (an integer
-`length` from 0 to 128) without calling adapter methods such as `map`, then validates and uses only that copy. A
-throwing getter is an adapter error. An external reset later than `MAX_EXTERNAL_RESET_MS` (31 days)
-after the read started is implausible and becomes unknown, so it blocks only while the reading is
-fresh instead of for its stated lifetime. The legacy Anthropic and Codex collectors do not bound
-resets; Antigravity bounds each window against its reported span (see below). Malformed readings return a sanitized error (or retain the previous reading as stale). Accepted readings have
-reported basis; extensions cannot set snapshot metadata.
-
-### Antigravity collector
-
-The built-in `antigravity` collector reads quota for Pi's `antigravity` provider (the
-`pi-antigravity` package). It ships no OAuth client: Pi hands it that provider's credential, the
-`{"token","projectId"}` JSON string `pi-antigravity` returns from `getApiKey`, and core owns login
-and refresh. Only a non-empty string `token` is read; `projectId` is unused. A credential that is
-not a JSON object with such a `token` reads as `unavailable` (no subscription usage window) on a
-cold cache, without a request and without echoing the credential; after an earlier good read the
-cached windows are kept as `stale`, like any other failed read. The read is one `POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
-with body `{}`, a bearer token, the Antigravity CLI `User-Agent`, and `redirect: "error"` so HTTP
-redirects are refused rather than followed with the credential. The collector does not retry
-against `cloudcode-pa.googleapis.com`, so a failure or redirect on the daily host is an ordinary
-failed read with the usual backoff.
-
-Each usable `groups[].buckets[]` entry becomes a model-scoped window with a `reported` span from
-its `window` (`5h` or `weekly`; others are skipped). The first usable bucket for a window name
-wins; later ones with the same name are ignored. A payload with no usable bucket reads as an
-unsupported shape, while a malformed bucket beside usable ones is just skipped:
-
-- `gemini-*` buckets gate the `gemini` family as `5h` and `7d`, e.g. `antigravity/gemini-4-neon`
-- `3p-*` buckets gate the `claude` and `gpt` families as `3p-5h` and `3p-7d`
-- Other `bucketId` prefixes are skipped
-
-`usedPercent` is `(1 - remainingFraction) * 100` with the fraction clamped to 0..1; a bucket without
-a finite fraction is skipped. `resetTime` is absent while a bucket is untouched, so the reset stays
-unknown, as does one without a valid RFC 3339 timestamp and explicit UTC offset, or one later than
-the read start plus the bucket's reported span (`5h` or `7d`) and five minutes of clock-skew
-tolerance (the exhaustion percentage is kept, so a fresh reading still blocks without parking
-admission on an implausible deadline, and a stale one fails open). An exhausted Gemini 5h window blocks only `gemini` models of the provider; Claude and GPT
-models served through Antigravity keep their own `3p-*` windows. The footer display is `Gemini`
-(`Gem`) with the `5h` and `7d` windows. The payload is an undocumented internal endpoint verified
-against a live account, not a published contract; a shape change reads as an unsupported shape.
-
-## Reset schedules and free Codex resets
-
-`/router resets` opens cached schedules without a network read. Each provider shows last checked
-local date/time, IANA timezone, UTC offset and UTC instant. Windows retain last-known usage,
-provider/family applicability, reported versus assumed duration and scheduled reset with relative
-time. Expired snapshots stay visibly stale. A passed reset says **needs verification**, never
-fabricated replenishment. Missing schedules, unavailable credentials and request failures stay
-unknown/unavailable/error, not zero usage. Snapshot freshness does not verify an elapsed reset.
-
-In the native Pi screen, `j`/`k`, arrows and Page Up/Down scroll wrapped text; `q`/Escape closes.
-`r` explicitly refreshes usage, with Escape cancelling that caller's wait. Shared reads may still
-complete into the cache. `/router resets refresh` also works in non-TUI modes, which emit a
-non-triggering transcript message rather than opening a custom screen. Refresh uses the existing
-per-provider once/minute manual allowance, shared in-flight reads, 10s credential/10s HTTP deadlines
-and failure backoff. Closing the cached screen does not consume the refresh allowance.
-
-Scheduled replenishment is not a banked grant, paid instant reset, extra usage billing, or the
-local block-clear command. `/router resets codex` explicitly lists banked FREE reset offers through
-the documented first-party app-server. It requires **Codex 0.167.2** on `PATH`; other versions,
-missing methods, unsupported external auth and invalid response shapes fail explicitly, with no
-guessed command, private HTTP fallback or terminal scraping. The version probe expects exactly
-`codex-cli 0.167.2`, matching the pinned `codex-cli` crate's Clap version surface. No client is
-installed/upgraded here.
-The default cached schedule screen still performs no grant read. Unknown balance/detail fields are
-not verified zero, ineligibility or unlimited expiry. Usage credit balances are not reset grants.
-
-Offer reads coalesce and are limited to once/minute/Pi principal-workspace context within the shared router process;
-failures back off for that minute and retain visibly stale prior offers. The returned count is
-authoritative even when details are capped. Opaque grant/account IDs and arbitrary provider
-strings are not rendered; the view shows reported status and grant/expiry times. Per-grant window
-applicability and history remain explicitly unreported when the API supplies none. Missing/expired
-expiry, unknown reset type/status, zero/unknown balance and unverified main-quota eligibility do
-not enable a fresh consume. The provider is the final eligibility authority.
-
-With UI support, select a FREE grant, then separately confirm the current Pi account/workspace,
-main quota, one-grant consumption and expiry. The adapter revalidates identity, grant terms and
-live eligibility after confirmation. Print/JSON output lists offers without exposing redemption;
-RPC supports the same explicit selection/confirmation dialogs, never a model-callable consume tool.
-There are no paid purchase, extra-usage enablement or automatic-redemption paths. Embedded usage
-adapters must support targeted `invalidate`; otherwise redemption is explicitly disabled while
-read-only listing remains usable. Restart Pi after package updates to replace old process-global
-usage/controller instances.
-
-Account binding uses Pi's existing Codex OAuth credential owner, including refresh. A dedicated
-`codex app-server --listen stdio://` process receives the documented experimental
-`chatgptAuthTokens` login after initialization opts into `experimentalApi`. Its home, Codex home
-and working directory are a private empty temporary directory, so neither a separate CLI login
-nor project Codex configuration is inherited. Tokens travel only over private stdio, not argv,
-logs, transcript messages or the journal. The JWT subject and workspace must remain identical
-through token rotation; optional user metadata is not substituted for a missing subject. Changes
-abort the operation. This is not independent JWT signature
-verification or an executable-attestation claim: Pi owns credentials, the provider verifies them,
-and the user-installed first-party client is trusted. Credential waits are bounded to 10s, RPCs
-to 25s, and client version checks to 3s. Stderr is discarded. Cleanup escalates to SIGKILL after
-1s and bounds exit confirmation to 3s; unconfirmed exit retains private temporary state.
-
-A versioned append-only ledger under `<agentDir>/router-codex-resets/<workspace-digest>/` stores
-only identity/workspace digests, the logical attempt UUID, opaque selected grant ID, creation/expiry
-times and known outcome.
-Directories/files are `0700`/`0600`; insecure, symlinked, oversized or corrupt state fails closed.
-The [schema](schemas/codex-reset-journal.schema.json) matches runtime validation. Fully written
-records are fsynced and exclusively published before dispatch. Concurrent fresh attempts compete
-for the same workspace sequence, so only one wins; in-process active attempts are also shared
-across reloads. Switching principals in the same workspace cannot bypass unresolved work, and
-reconciliation refuses a different principal until the original account context is restored.
-These local records are private operational state, not public debugging artifacts. Known successful
-receipts suppress repeat use of a grant even if the provider's offer response has not caught up;
-the provider's reported count is displayed, never locally decremented or fabricated.
-
-Publication itself establishes the unresolved barrier, even if this process later fails identity
-validation, is cancelled before its own dispatch, encounters an error/missing method or crashes.
-Another process may already be reconciling that published claim. A process-local observation cannot
-prove global non-dispatch. `noCredit` and `nothingToReset` remain distinct reported refusals, but
-also retain the barrier: neither fences another same-key request that may still be in flight.
-The command reports that refusal separately from the UNKNOWN global outcome and requires
-**Reconcile SAME**, never claiming that no grant was consumed.
-Timeout, lost completion or reload likewise leaves that original attempt unresolved, blocking new grants. Inspection never replays it. A separate **Reconcile SAME** action
-requires another explicit confirmation, reads current offers/account state, and uses the original
-grant and provider idempotency key. It may consume that original FREE grant if the first request
-never completed; it cannot select another grant or UUID. Concurrent idempotent successes are
-equivalent. Only `reset`/`alreadyRedeemed` may publish a terminal receipt. There is no time-based
-expiry, stale-lock reclamation or automatic replay. This intentionally favors a retained barrier
-over silently spending another grant. If reconciliation keeps refusing or the client lacks the
-method, use the official UI; Pi does not invent a safe release from those observations.
-Legacy `notDispatched`/refusal receipts are treated as unresolved, not trusted as safe release.
-A following legacy attempt makes that journal inconsistent and fails closed; an immutable legacy
-receipt is never overwritten to manufacture certainty. Use the official UI for that quarantined state.
-Unknown or conflicting outcomes remain blocked rather than being guessed successful or retried
-automatically. Do not delete the ledger to bypass unresolved work.
-
-Confirmed success invalidates only Codex usage evidence and pre-reset read ownership, then reads
-banked offers and authoritative quota separately, even if saving the known outcome receipt fails.
-The unresolved attempt remains retained, but a local persistence failure cannot keep pre-reset
-quota evidence authoritative. A failed/cancelled refresh does not erase a
-confirmed redemption, justify another grant, invent new allowance or zero counters. Only fresh,
-exact window/provider/family evidence can reconcile a corresponding confirmed block; unrelated
-blocks stay untouched. Late pre-reset reads cannot re-confirm old exhaustion after invalidation.
-The command emits no wake/resume event: parked work retains ordinary re-admission and goals/loops
-still require explicit resume.
-
-Official handoff: in Codex CLI, `/usage` -> **Redeem reset**. If absent, use desktop
-**Settings > Usage & billing** or web **Usage settings**. Verify account/workspace, covered
-allowances and expiry there before confirming a FREE banked reset. **Buy an instant reset** is a
-separate paid flow, excluded here. If completion is uncertain, inspect Usage/history before trying
-again; do not spend another grant to test success. Then refresh schedules in Pi. This remains the
-handoff for unavailable clients/capabilities and unreported grant terms. `/router reset` remains a
-LOCAL block-clear command, not server quota or grant consumption.
-
-### Provider contract evidence and staged design
-
-Research checked 2026-11-12, without authenticated requests, terminal scraping or provider mutations.
-Executable adapter proofs use synthetic clients, not an authenticated installed Codex:
-
-- The official [reset guide](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)
-  documents discretionary free banked grants, grant-specific expiry, covered main allowances,
-  eligibility, the CLI handoff and 30-day banked history. Product UI alone is not API evidence.
-- OpenAI Codex release `rust-v0.167.2`, published 2026-11-11, resolves through annotated tag
-  `08a3b12b3298577534a28b62ed976acf8de66eda` to commit
-  `ce21072c90d32c40af7a55b60b2fb35c84a43a6a`. Its first-party protocol
-  [source](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/app-server-protocol/src/protocol/common.rs)
-  declares `account/rateLimits/read` and `account/rateLimitResetCredit/consume` without an
-  experimental method annotation. The version-pinned
-  [processor](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/app-server/src/request_processors/account_processor/rate_limit_resets.rs)
-  requires Codex-backed authentication, a nonempty idempotency key and an optional nonempty grant ID.
-  The pinned [CLI](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/cli/src/main.rs)
-  uses Clap's version surface from its
-  [crate](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/cli/Cargo.toml), `codex-cli`.
-- Crucially, the public [app-server docs](https://developers.openai.com/codex/app-server/),
-  sections **Rate limits (ChatGPT)** and **Earned rate-limit resets (ChatGPT)**, independently
-  document this JSON-RPC contract. This is a supported first-party client surface, not permission
-  to automate its private backend. `rateLimitResetCredits: null` means unknown; `credits: null`
-  means count-only; a fetched empty array is distinct. `availableCount` is authoritative because
-  details can be capped. Detail rows report ID, reset type, status, grant/expiry times and optional
-  title/description, not necessarily full history or quota applicability.
-- The documented consume call uses one UUID per logical attempt, reused only for that attempt.
-  `reset` and `alreadyRedeemed` are success; `nothingToReset` and `noCredit` are distinct refusals.
-  Refresh `account/rateLimits/read` afterward; never derive new windows from the consume response.
-- No standalone noninteractive `codex reset` command was verified. No direct provider HTTP
-  listing/redemption contract was established. Anthropic
-  [extra usage](https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans)
-  is paid consumption, not a free reset. Paid weekly resets are a
-  [separate product](https://help.openai.com/en/articles/20001507-paid-weekly-work-and-codex-rate-limit-resets).
-
-Stage 1 is the router-owned cached schedule interpreter/native view. Stage 2 adds the isolated,
-account-bound first-party adapter, actual offer listing and explicitly confirmed FREE consumption
-above, without SessionKit or a universal redemption framework. `tests/scenarios/codex-resets.test.ts`
-executes the real Pi command and adapter against a real credential-free faux app-server process:
-a backend-completed/lost-response attempt survives reload, reconciles with the original key, and
-records exactly one spend. Unit/boundary tests cover zero/expired/ineligible/unknown grants,
-version/capability/auth mismatches, private-state validation, cancellation, concurrent claims,
-pre-reset read races, uncertain outcomes and success followed by refresh/receipt failure.
-`tests/codex-cross-process.test.ts` uses two actual isolated controller processes, IPC barriers and
-shared real journal files. It pauses the publisher after claim publication, dispatches reconciliation
-from the other process, then exercises identity/cancel/error/missing-method/refusal/crash outcomes
-and response loss. Fresh grants remain blocked until explicit original-key success; reload never
-replays a consume. These tests run under both Node and Bun, without provider network traffic.
-No authenticated LIVE redemption or paid call is part of development tests; live provider behavior
-and runtime client installation are NOT RUN by these synthetic proofs. Paid purchase, extra-usage
-enablement and automatic redemption remain excluded.
-
-Development:
-
-```sh
-# From the monorepo root:
-make install-owned
-npm run check --workspace @nredd/pi-subscription-router  # Biome, types, full Node and Bun suites
-make check
-```
-
-Journal permission tests explicitly set and verify insecure fixture modes after creation, so a restrictive
-`0077` umask does not turn the rejection case into valid private state. Production directory checks still
-reject group/other access and symlinks without repairing existing state.
-
 The `lint` and `format` commands run Biome on the package directory using the shared root configuration.
 
-`tests/scenarios/` covers terminal/retry/unconfirmed recovery, partial-stream refusal, cancellation,
+`tests/scenarios/` covers retry recovery, the inert terminal contract, partial-stream refusal, cancellation,
 bounded retries, direct `subscription_usage` execution, all six balanced cases and inferred-evidence
 failover (faux `google`, `google-vertex` and API-key `anthropic`) through the real router factory and
 core session harness, under Vitest and Bun. Policy tests add pre-calculus golden
@@ -957,7 +643,7 @@ exhaustion fails open. A fresh unlimited snapshot does not bypass a tracker bloc
   stay sticky; a higher tier displaces a lower-tier incumbent.
 - Eligible tool continuations and balanced direct calls retain the previous physical
   model without comparing scores. Non-quota retries retain the failed model; confirmed
-  quota recovery reselects, refusing transparent replay of partial output.
+  quota retry reselects, refusing transparent replay of partial output.
 - Admission/pick does not reserve capacity. Selection reads cached data only. Usage
   service caching/refresh coalescing and exhaustion tracking are in-process, not a
   cross-process quota ledger or lock. Multiple Pi processes do not coordinate dispatch.

@@ -4,11 +4,10 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { expect } from "vitest";
 import { CachedUsage, Clock, prompt, startRouter } from "./router.ts";
 
-export const TERMINAL = "insufficient_quota: You exceeded your current quota";
 export const RETRY = "429 Too Many Requests: rate_limit_error";
 export type SelectionChange = "pin" | "other-profile" | "away-and-back" | "abort" | "shutdown";
 
-/** Suspend actual terminal/retry confirmation, invalidate its owner, then release valid shared evidence. */
+/** Suspend actual retry confirmation, invalidate its owner, then release valid shared evidence. */
 export async function verifyOwnership(change: SelectionChange, errorMessage: string): Promise<void> {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
@@ -56,7 +55,7 @@ export async function verifyOwnership(change: SelectionChange, errorMessage: str
 		}
 		await run;
 		await cancellation;
-		if (errorMessage === RETRY && change !== "abort") {
+		if (change !== "abort") {
 			expect(harness.eventsOfType("message_end").at(-1)?.message).toMatchObject({
 				role: "assistant",
 				stopReason: "error",

@@ -1,4 +1,4 @@
-/** New policies traverse real Pi prompts, tool continuations, retry and settle recovery. */
+/** New policies traverse real Pi prompts, tool continuations, retry recovery and the fail-closed terminal contract. */
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
@@ -82,25 +82,31 @@ it("raw remaining diverges from reset-aware legacy, applies family caps and uses
 	expect(usage.reads).toEqual([]);
 });
 
-it.each(["retry", "terminal"] as const)(
-	"confirmed empty-output %s switches within the requested profile",
-	async (failure) => {
-		const usage = new CachedUsage(new Clock());
-		for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
-		usage.onRefresh = (provider) => usage.set(provider, 100);
-		scenario = await startRouter(usage, remaining);
-		scenario.providers[0].setResponses([
-			fauxAssistantMessage([], {
-				stopReason: "error",
-				errorMessage: failure === "retry" ? "429" : "insufficient_quota",
-				timestamp: usage.clock.now(),
-			}),
-		]);
-		scenario.providers[1].setResponses([fauxAssistantMessage("B answered")]);
-		expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a", "spike-b"]);
-		expect(usage.reads.map((read) => read.provider)).toEqual(["spike-a"]);
-	},
-);
+it("confirmed empty-output retry switches within the requested profile", async () => {
+	const usage = new CachedUsage(new Clock());
+	for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
+	usage.onRefresh = (provider) => usage.set(provider, 100);
+	scenario = await startRouter(usage, remaining);
+	scenario.providers[0].setResponses([
+		fauxAssistantMessage([], { stopReason: "error", errorMessage: "429", timestamp: usage.clock.now() }),
+	]);
+	scenario.providers[1].setResponses([fauxAssistantMessage("B answered")]);
+	expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a", "spike-b"]);
+	expect(usage.reads.map((read) => read.provider)).toEqual(["spike-a"]);
+});
+
+it("an empty-output terminal error is not confirmed or switched (#1720)", async () => {
+	const usage = new CachedUsage(new Clock());
+	for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
+	usage.onRefresh = (provider) => usage.set(provider, 100);
+	scenario = await startRouter(usage, remaining);
+	scenario.providers[0].setResponses([
+		fauxAssistantMessage([], { stopReason: "error", errorMessage: "insufficient_quota", timestamp: usage.clock.now() }),
+	]);
+	expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a"]);
+	expect(usage.reads).toEqual([]);
+	expect(scenario.providers.map((provider) => provider.state.callCount).slice(1)).toEqual([0, 0]);
+});
 
 it("new policy trace records unconfirmed retry affinity and fallback scores without raw errors", async () => {
 	const usage = new CachedUsage(new Clock());

@@ -450,7 +450,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Fail closed (#1720): recovery would confirm quota asynchronously and then write drafts and request a
 		// continuation, which is only safe once cancellation and requester ownership are proven on the host.
 		// Until then no handler is registered: the original error stands and only a fresh user request retries.
-		// `recovery.ts` is kept for that follow-up; nothing here imports it.
+		// The removed handler is at commit 3a0df3a9 (see README).
 
 		pi.registerTool({
 			name: "subscription_usage",
