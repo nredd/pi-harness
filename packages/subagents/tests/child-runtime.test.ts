@@ -199,8 +199,12 @@ it("refuses an unconfigured parent model and a runtime credential the child cann
 	// The runtime override vanished between the status check and the key read.
 	parent.getProviderAuthStatus.mockReturnValueOnce({ source: "runtime" }).mockReturnValueOnce({ source: "stored" });
 	await expect(resolve()).rejects.toThrow("unavailable");
-	child.setRuntimeApiKey.mockRejectedValueOnce(new Error("synthetic failure"));
-	await expect(resolve()).rejects.toThrow("unavailable");
+	const cause = new Error("synthetic failure");
+	child.setRuntimeApiKey.mockRejectedValueOnce(cause);
+	await expect(resolve()).rejects.toMatchObject({
+		message: expect.stringContaining("set child runtime API key"),
+		cause,
+	});
 	child.hasConfiguredAuth.mockReturnValueOnce(false);
 	await expect(resolve()).rejects.toThrow("unavailable");
 });

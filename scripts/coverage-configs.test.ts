@@ -60,6 +60,13 @@ const PRODUCERS: Producer[] = [
 		load: () => import("../packages/computer-use/vitest.config.ts"),
 	},
 	{
+		config: "packages/deferred-context-engine/vitest.config.ts",
+		policy: "deferred-context-engine",
+		provider: "istanbul",
+		reportsDirectory: "coverage/primary",
+		load: () => import("../packages/deferred-context-engine/vitest.config.ts"),
+	},
+	{
 		config: "packages/dev-tools/vitest.config.ts",
 		policy: "dev-tools",
 		provider: "istanbul",
@@ -321,6 +328,18 @@ const RESOLVED: Record<string, unknown> = {
 	"packages/resource-sampler/vitest.config.ts": {
 		test: { maxWorkers: 1, fileParallelism: false, setupFiles: ["tests/lib/src/home-setup.ts"] },
 	},
+	"packages/deferred-context-engine/vitest.config.ts": {
+		test: {
+			include: ["tests/**/*.test.ts"],
+			pool: "forks",
+			maxWorkers: 2,
+			testTimeout: 15000,
+			unstubGlobals: true,
+			clearMocks: true,
+			restoreMocks: true,
+			setupFiles: ["tests/lib/src/home-setup.ts"],
+		},
+	},
 	"packages/session-kit/vitest.config.ts": {
 		test: {
 			server: { deps: { inline: ["@nredd/pi-resource-sampler"] } },
@@ -333,6 +352,34 @@ const RESOLVED: Record<string, unknown> = {
 	"packages/subagents/vitest.config.ts": {
 		test: {
 			maxWorkers: 2,
+			projects: [
+				{
+					extends: true,
+					test: {
+						name: "ordinary",
+						include: ["tests/**/*.test.ts"],
+						exclude: [
+							"tests/skill-loader.test.ts",
+							"tests/resource-loader-settings.test.ts",
+							"tests/scenarios/worktree-isolation-e2e.test.ts",
+						],
+					},
+				},
+				{
+					extends: true,
+					test: {
+						name: "home",
+						include: [
+							"tests/skill-loader.test.ts",
+							"tests/resource-loader-settings.test.ts",
+							"tests/scenarios/worktree-isolation-e2e.test.ts",
+						],
+						fileParallelism: false,
+						maxWorkers: 1,
+						benchmark: { include: [] },
+					},
+				},
+			],
 			setupFiles: ["tests/lib/src/home-setup.ts", "packages/subagents/tests/fixtures/tmp-root-setup.ts"],
 			server: { deps: { inline: ["RE:/@earendil-works\\/pi-/"] } },
 		},
@@ -549,9 +596,43 @@ for (const producer of PRODUCERS) {
 		vi.stubEnv("VITEST_MAX_WORKERS", "2");
 		const { test: options } = (await producer.load()).default as { test?: Record<string, unknown> };
 		assert.equal(options?.fileParallelism, serial ? false : undefined);
-		assert.equal(process.env.VITEST_MAX_WORKERS, serial ? undefined : "2");
+		assert.equal(process.env.VITEST_MAX_WORKERS, serial || producer.policy === "subagents" ? undefined : "2");
 	});
 }
+
+test("subagents honors the requested ordinary worker cap while HOME files stay serial and disjoint", async () => {
+	vi.stubEnv("VITEST_MAX_WORKERS", "3");
+	const producer = PRODUCERS.find(({ policy }) => policy === "subagents");
+	assert.ok(producer);
+	const { test: options } = (await producer.load()).default as {
+		test: {
+			maxWorkers: number;
+			projects: Array<{
+				test: { name: string; include: string[]; exclude?: string[]; maxWorkers?: number; fileParallelism?: boolean };
+			}>;
+		};
+	};
+	assert.equal(options.maxWorkers, 3);
+	assert.equal(process.env.VITEST_MAX_WORKERS, undefined);
+	const [ordinary, home] = options.projects.map((project) => project.test);
+	assert.ok(ordinary && home);
+	assert.equal(ordinary.name, "ordinary");
+	assert.deepEqual(ordinary.include, ["tests/**/*.test.ts"]);
+	assert.equal(home.name, "home");
+	assert.deepEqual(home.include, [
+		"tests/skill-loader.test.ts",
+		"tests/resource-loader-settings.test.ts",
+		"tests/scenarios/worktree-isolation-e2e.test.ts",
+	]);
+	assert.deepEqual(ordinary.exclude, home.include);
+	const pattern = ordinary.include[0];
+	assert.ok(pattern);
+	const discovered = globSync(pattern, { cwd: resolve(REPO, "packages/subagents") });
+	assert.equal(new Set(home.include).size, home.include.length);
+	for (const file of home.include) assert.ok(discovered.includes(file), `HOME project file is not discovered: ${file}`);
+	assert.equal(home.fileParallelism, false);
+	assert.equal(home.maxWorkers, 1);
+});
 
 test("subagents runtime verification pins the complete script at zero L/F/B/S", async () => {
 	const producer = PRODUCERS.find(({ policy }) => policy === "subagents-runtime-tooling");

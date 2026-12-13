@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -36,17 +36,40 @@ function createSandbox(projectTrusted: boolean): Sandbox {
 	const agentDir = join(root, "agent");
 	mkdirSync(cwd, { recursive: true });
 	mkdirSync(agentDir, { recursive: true });
-	// Stock Pi resolves its home from `process.env.HOME`: use the launcher's disposable process home,
-	// wiping what a test wrote under it (refusing to touch anything that is not that disposable home).
+	// Stock Pi resolves its home from the process. Only reserve and remove directories this test owns.
 	const homeDir = homedir();
-	if (!homeDir.includes(`${sep}pi-vt-`))
-		throw new Error(`Refusing to write fixtures under non-disposable home ${homeDir}`);
-	const wipe = () => {
-		for (const dir of [".agents", ".pi"]) rmSync(join(homeDir, dir), { recursive: true, force: true });
-	};
-	wipe();
-	onTestFinished(wipe);
+	const canonicalHome = realpathSync(homeDir);
+	const temp = realpathSync(process.env.PI_TEST_REAL_TMPDIR ?? tmpdir());
+	const sandbox = dirname(canonicalHome);
+	if (
+		realpathSync(process.env.PI_COMPUTER_USE_TEST_HOME ?? "/") !== canonicalHome ||
+		basename(canonicalHome) !== "home" ||
+		basename(temp) !== "tmp" ||
+		dirname(temp) !== sandbox ||
+		!/^pi-vt-[A-Za-z0-9]+$/.test(basename(sandbox))
+	)
+		throw new Error("Refusing to write skill fixtures outside the disposable test home");
 	return { root, cwd, agentDir, homeDir, settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }) };
+}
+
+/** Remove only paths claimed by this test, never an existing home resource. */
+function own(...paths: string[]): void {
+	for (const path of paths) {
+		for (let parent = dirname(path); parent !== homedir(); parent = dirname(parent)) {
+			try {
+				if (lstatSync(parent).isSymbolicLink()) throw new Error(`Refusing symlinked fixture ancestor ${parent}`);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
+		try {
+			lstatSync(path);
+			throw new Error(`Refusing to overwrite existing fixture path ${path}`);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		onTestFinished(() => rmSync(path, { recursive: true, force: true }));
+	}
 }
 
 function writeSkill(root: string, name: string, content: string): void {
@@ -372,6 +395,7 @@ describe("preloadSkills", () => {
 		const box = createSandbox(true);
 		const external = join(box.root, "review.md");
 		writeFileSync(external, "LINKED LEGACY FLAT");
+		own(join(box.homeDir, ".pi", "skills", "review.md"));
 		mkdirSync(join(box.homeDir, ".pi", "skills"), { recursive: true });
 		symlinkSync(external, join(box.homeDir, ".pi", "skills", "review.md"));
 
@@ -382,6 +406,7 @@ describe("preloadSkills", () => {
 
 	it("preserves an injected home's .agents skill root", async () => {
 		const box = createSandbox(false);
+		own(join(box.homeDir, ".agents", "skills", "review"));
 		writeSkill(join(box.homeDir, ".agents", "skills"), "review", "INJECTED AGENTS");
 
 		const [skill] = await preloadSkills(["review"], box.cwd, { ...box, homeDir: box.homeDir });
@@ -391,6 +416,7 @@ describe("preloadSkills", () => {
 
 	it("preserves legacy user roots and explicit flat-file lookup", async () => {
 		const box = createSandbox(false);
+		own(join(box.homeDir, ".pi", "skills", "review.md"));
 		mkdirSync(join(box.homeDir, ".pi", "skills"), { recursive: true });
 		writeFileSync(join(box.homeDir, ".pi", "skills", "review.md"), "LEGACY FLAT");
 
@@ -402,6 +428,7 @@ describe("preloadSkills", () => {
 	it("walks the legacy user tree through nested, symlinked, dangling and unreadable entries", async () => {
 		const box = createSandbox(false);
 		const legacy = join(box.homeDir, ".pi", "skills");
+		own(...["aaa", "group", "a", "b", "linked", "dangling", "locked"].map((name) => join(legacy, name)));
 		// Bare files have no frontmatter, so Pi skips them and only the legacy walk can find them.
 		const bare = (dir: string, content: string): void => {
 			mkdirSync(dir, { recursive: true });
@@ -437,6 +464,7 @@ describe("preloadSkills", () => {
 	it("keeps walking the legacy tree past a directory whose listing fails", async () => {
 		const box = createSandbox(false);
 		const legacy = join(box.homeDir, ".pi", "skills");
+		own(...["a-unreadable", "b"].map((name) => join(legacy, name)));
 		// Sorted first, so only a walk that carries on after the failure reaches the sibling's skill.
 		mkdirSync(join(legacy, "a-unreadable", "deeper"), { recursive: true });
 		mkdirSync(join(legacy, "b", "retry"), { recursive: true });
@@ -472,6 +500,7 @@ describe("preloadSkills", () => {
 	it("skips hidden and node_modules directories and survives a symlink cycle in the legacy walk", async () => {
 		const box = createSandbox(false);
 		const legacy = join(box.homeDir, ".pi", "skills");
+		own(...[".hidden", "node_modules", "zzz", "loop-a", "loop-b"].map((name) => join(legacy, name)));
 		const bare = (dir: string, content: string): void => {
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(join(dir, "SKILL.md"), content);

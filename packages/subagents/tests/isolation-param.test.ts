@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { isolationParam } from "../src/invocation-config.ts";
 
@@ -15,20 +16,32 @@ import { isolationParam } from "../src/invocation-config.ts";
 describe("isolationParam", () => {
 	function schema(enabled: boolean) {
 		const built = isolationParam(enabled);
-		return built.isolation as { anyOf?: { const?: string }[] } | undefined;
+		return built.isolation as { type?: string; enum?: string[] } | undefined;
 	}
 
 	it("offers a value meaning 'no isolation', not just 'worktree'", () => {
-		const values = schema(true)?.anyOf?.map((v) => v.const);
+		const values = schema(true)?.enum;
 		expect(values).toContain("off");
 		expect(values).toContain("worktree");
+	});
+
+	it("emits a provider-compatible string enum and validates values", () => {
+		const isolation = isolationParam(true).isolation;
+		if (!isolation) throw new Error("Expected isolation schema");
+		const json: unknown = JSON.parse(JSON.stringify(isolation));
+		expect(json).toMatchObject({ type: "string", enum: ["off", "worktree"] });
+		expect(json).not.toHaveProperty("anyOf");
+		expect(json).not.toHaveProperty("oneOf");
+		expect(JSON.stringify(json)).not.toContain('"const"');
+		for (const value of ["off", "worktree"]) expect(Value.Check(isolation, value)).toBe(true);
+		for (const value of ["remote", "", 1]) expect(Value.Check(isolation, value)).toBe(false);
 	});
 
 	// A model that fills optional fields tends to reach for what it reads first,
 	// so the inert value leads. This is the whole mitigation — if the order flips,
 	// the schema stops steering and the bug is back in practice.
 	it("lists the inert value first", () => {
-		expect(schema(true)?.anyOf?.[0]?.const).toBe("off");
+		expect(schema(true)?.enum?.[0]).toBe("off");
 	});
 
 	it("warns that a worktree cannot see uncommitted work", () => {
