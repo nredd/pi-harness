@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, vi } from "vitest";
 import { freshImport, json, stubFetch, withConfig } from "./fixtures/harness.ts";
 
 const KEY = "synthetic-brightdata-credential";
@@ -39,4 +41,23 @@ test("non-Error transport failures are reported and redacted", async () => {
 		throw "plain failure";
 	}) as never);
 	await assert.rejects(searchWithBrightData("q"), (err) => err === "plain failure");
+});
+
+test("a malformed config file reports the parse position but never the quoted text", async () => {
+	const dir = withConfig(undefined, { BRIGHTDATA_API_KEY: KEY, BRIGHTDATA_SERP_ZONE: undefined });
+	writeFileSync(join(dir, "web-search.json"), "{ not json");
+	const { searchWithBrightData } = await freshImport<typeof import("../src/brightdata.ts")>("brightdata.ts");
+	// The position wording is engine-specific, so pin both shapes.
+	const parse = vi.spyOn(JSON, "parse");
+	parse.mockImplementationOnce(() => {
+		throw new SyntaxError(`Unexpected token 'b', "${KEY}" at position 7 (line 1 column 8)`);
+	});
+	const positioned = await searchWithBrightData("q").catch((err: Error) => err.message);
+	assert.match(positioned, /not valid JSON, at position 7 \(line 1 column 8\)/);
+	assert.ok(!positioned.includes(KEY));
+	parse.mockImplementationOnce(() => {
+		throw new SyntaxError(`quoted ${KEY}`);
+	});
+	const plain = await searchWithBrightData("q").catch((err: Error) => err.message);
+	assert.match(plain, /not valid JSON$/);
 });

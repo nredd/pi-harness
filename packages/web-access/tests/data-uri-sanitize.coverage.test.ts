@@ -82,3 +82,8 @@ test("marker sources are sanitized and bounded", () => {
 	assert.equal(long.length, 180);
 	assert.match(long, /~[0-9a-f]{12}$/);
 });
+
+test("whitespace between the base64 marker and the comma is tolerated", () => {
+	assert.equal(one("<data:;base64 \t,QUJD>").omission.encoding, "base64");
+	assert.equal(one("<data:;base64 \t,QUJD>").omission.decodedBytes, 3);
+});
