@@ -1,8 +1,7 @@
 # Assembled-stack gate
 
-Owned stack units read the frozen 2026-11-18-core-nredd.13.json manifest. Published checksums remain a separate network check. The commit-named fixture
-preserves the fork’s `package.json` `scripts.check` value (UTF-8 without a newline). The workflow
-unit checks wiring; `scripts/ci_fork_check.py` checks the selected checkout. The settings schema fixtures
+Owned stack units read the frozen 2026-11-18-core-nredd.13.json manifest. Published checksums remain a separate network check.
+The settings schema fixtures
 are byte copies of packages/coding-agent/schemas/settings.schema.json (adjacent MIT licenses):
 
 - Fork: the [manifest's fork commit](../../release/manifests/2026-11-18-core-nredd.13.json), selected by both shipped stacks.
