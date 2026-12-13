@@ -4,11 +4,11 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, it } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { beforeEach, describe, it, onTestFinished } from "vitest";
 import {
 	endsWithTrigger,
 	hasTrigger,
@@ -23,10 +23,7 @@ import { type CommandRegistryPi, makeCommandRegistryPi, makeNotifyCtx } from "./
 
 let home: string;
 beforeEach(() => {
-	home = mkdtempSync(join(tmpdir(), "dw-editor-cov-"));
-});
-afterEach(() => {
-	rmSync(home, { recursive: true, force: true });
+	home = makeTestTempDir("dw-editor-cov-", onTestFinished);
 });
 
 function failingStore(initial: WorkflowSettings = {}): WorkflowSettingsStore {
