@@ -31,7 +31,9 @@ const HEADLESS = [
 function testGraph(entryPoints: string[], lazyTerminal = false) {
 	return build({
 		absWorkingDir: testDir,
-		entryPoints,
+		...(entryPoints.length
+			? { entryPoints }
+			: { stdin: { contents: `import "@earendil-works/pi-coding-agent/testing/interactive"` } }),
 		bundle: true,
 		outdir: "unused",
 		platform: "node",
@@ -76,8 +78,15 @@ it("headless stale-ctx and restart tests reach the shared public-SDK harness wit
 	expect(inputs.some((path) => path.endsWith("scenario-terminal.ts"))).toBe(false);
 });
 
-it("the same graph guard rejects the real terminal fixture's fork-only dependency", async () => {
-	await expect(testGraph(["./fixtures/scenario-terminal.ts"])).rejects.toThrow(
+it("rejects an injected fork terminal import", async () => {
+	await expect(testGraph([])).rejects.toThrow(
 		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
 	);
+});
+
+it("terminal fixtures reach the shared harness without fork testing exports", async () => {
+	const { metafile } = await testGraph(["./fixtures/scenario-terminal.ts"]);
+	const inputs = Object.keys(metafile.inputs);
+	expect(inputs.some((path) => path.endsWith("tests/fixtures/session-terminal.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
 });
