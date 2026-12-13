@@ -23,8 +23,7 @@ graph. The Node/Bun scope for the pinned fork and stock Pi `1.5.2` was the route
 `tests/scenarios/` files, which still run in the full fork suite. Its 494-case count predates cut R1 (see
 "Cancellation ownership") and has not been recounted:
 
-- `core-settle-cancellation.test.ts` is a core-only contract check with no router: an active-run `ctx.signal`
-  in `agent_before_settle` that aborts while a handler awaits. The router no longer registers that handler.
+- `core-settle-cancellation.test.ts` was deleted (see "Approved test-only cut T1" below).
 - `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
   away-and-back), shutdown or abort invalidates an in-flight retry confirmation.
 - `recovery.test.ts` runs the retry-recovery cases and pins that a terminal error stays inert.
@@ -67,7 +66,7 @@ context and no requester, and the router cannot tell whether that session is the
   the provider for every credential in the process, so one credential's denial can refuse another's requests until `/router reset`. This
   is existing behavior, shared with the requester route and `message_end`; it is not changed or fixed here, and credential isolation
   remains an open owner decision.
-- Unchanged: a retry with a requester, and a requesterless route that is not a retry with a failed model, route and write as before.
+- Unchanged: a retry with a requester, and a requesterless route that is not a retry, route and write as before.
 
 **Approved cut R5 (production feature, owner-approved, #1720): refuse requesterless partial replay on any quota-shaped error.** A
 requesterless retry whose failed message is quota-shaped (`isQuotaError`) and already emitted output (nonempty text/thinking or a tool call)
@@ -76,8 +75,18 @@ transient per-minute throttle, a plain `429`, or any text matching the quota pat
 where the requester route would confirm first and replay on the same model if unconfirmed. The user must retry explicitly. A non-quota
 failure with output still replays on the same model. R5 is separate from R2-R4.
 
+**Approved cut R6 (production feature, owner-approved, #1715): refuse a requesterless retry with no identified failed model.** Stock can
+omit `failed` (e.g. routing itself failed). With no requester and no failed model there is nothing to keep, and routing normally would pick
+another model without the credential domain being known. The route is refused with `RETRY_TARGET_UNKNOWN` and no model is substituted; the
+user retries explicitly. This also applies when a quota-shaped error already emitted output, even if exhaustion is unconfirmed. Separate from R2-R5.
+
 Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
 assertion was removed or weakened. Both are unexecuted.
+
+**Approved test-only cut T1 (coverage, owner-approved, #1715): delete `tests/scenarios/core-settle-cancellation.test.ts`.** It was a core-only
+contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.signal` aborting while a handler awaits). Cut R1 removed the
+router's use of that hook, and `tests/scenarios/recovery.test.ts` and `tests/usage-rpc.test.ts:806` pin that no handler is registered. No
+production behavior changes; this is separate from the production cuts R1-R6. No coverage threshold was lowered.
 
 Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
 - Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
