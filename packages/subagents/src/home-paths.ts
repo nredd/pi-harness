@@ -1,16 +1,8 @@
 /** User-scoped paths. Omitted homes keep Pi's call-time runtime defaults. */
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-
-/** Refuse child homes that cannot match stock Pi's process-wide discovery home. */
-export function requireProcessHome(homeDir?: string): void {
-	const processHome = process.env.HOME || homedir();
-	if (homeDir !== undefined && resolve(normalizeHomePath(homeDir, processHome)) !== resolve(processHome)) {
-		throw new Error("A child home distinct from the Pi process home is not supported.");
-	}
-}
 
 /** Mirror Pi's agent-dir override semantics without changing the process environment. */
 export function resolveAgentDir(homeDir?: string): string {

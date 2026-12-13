@@ -354,7 +354,7 @@ beforeEach(() => {
 describe("child home", () => {
 	it("rejects a distinct home before starting child services", async () => {
 		await expect(runAgent(ctx, "Explore", "go", { pi, homeDir: `${process.env.HOME}/other` })).rejects.toThrow(
-			"distinct from the Pi process home",
+			"does not support a distinct child home",
 		);
 		expect(defaultResourceLoaderCtor).not.toHaveBeenCalled();
 		expect(createAgentSession).not.toHaveBeenCalled();

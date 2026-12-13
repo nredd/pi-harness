@@ -29,6 +29,10 @@ export function fauxModelBackend(model: Model<string>): {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			// The model is configured, not registered at runtime: a child may inherit it (#1719).
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			// createAgentSession's injected streamFn checks `auth.ok` and throws
 			// Error(auth.error) otherwise — so the `ok: true` flag is mandatory, not

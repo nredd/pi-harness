@@ -56,7 +56,7 @@ import {
 	type ToolIdentity,
 	unguardedTools,
 } from "./execution-boundary.ts";
-import { normalizeHomePath, requireProcessHome, resolveAgentDir } from "./home-paths.ts";
+import { normalizeHomePath, resolveAgentDir } from "./home-paths.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.ts";
 import { withMemoryTools } from "./memory-tools.ts";
@@ -80,7 +80,7 @@ import {
 	validateSessionRequiredTools,
 	validateStaticChildTools,
 } from "./required-tools.ts";
-import { createHomePackageManager } from "./resource-loader.ts";
+import { assertHomeHonored, createHomePackageManager } from "./resource-loader.ts";
 import { type ReviewContext, reviewContextLine } from "./review-context.ts";
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
@@ -1172,7 +1172,7 @@ export async function runAgent(
 	prompt: string,
 	options: RunOptions,
 ): Promise<RunResult> {
-	requireProcessHome(options.homeDir);
+	assertHomeHonored(options.homeDir);
 	const claims: TranscriptClaim[] = [];
 	try {
 		return await runClaimedAgent(ctx, type, prompt, options, claims);

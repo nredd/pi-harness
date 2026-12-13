@@ -21,6 +21,7 @@ import { registerAgents } from "../../src/agent-types.ts";
 import { heldClaimRefusal } from "../../src/transcript-claim.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { fauxModelBackend } from "./faux-model-backend.ts";
+import { writeFauxModels } from "./faux-models-json.ts";
 import { registerFauxProvider } from "./pi-ai.ts";
 import { runAgent } from "./run-selected-agent.ts";
 
@@ -40,6 +41,7 @@ function holdUntilReleased(): undefined {
 }
 
 const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+writeFauxModels([faux]);
 faux.setResponses([fauxAssistantMessage(`reply ${name}`)]);
 const model = faux.getModel();
 const backend = fauxModelBackend(model);
