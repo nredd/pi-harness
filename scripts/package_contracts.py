@@ -5352,7 +5352,8 @@ def exercise_packed_router(
         reads = json.loads(reads_file.read_text()) if reads_file.exists() else {}
         require(
             reads == {"anthropic": 1, "openai-codex": 1},
-            f"packed router recorded usage reads {reads} after a terminal error, expected only the two prewarm reads",
+            f"packed router recorded usage reads {reads} after a terminal error; "
+            "expected only the two prewarm reads",
         )
         edits = [
             event
@@ -5361,7 +5362,10 @@ def exercise_packed_router(
             and isinstance(event.get("entry"), dict)
             and event["entry"].get("type") == "context_edit"
         ]
-        require(not edits, f"packed router run showed a context_edit entry event after a terminal error: {edits}")
+        require(
+            not edits,
+            f"packed router run showed a context_edit entry event after a terminal error: {edits}",
+        )
     final, unsettled = (
         ("error", "packed router recovered past a terminal error")
         if mode == "recovery"
