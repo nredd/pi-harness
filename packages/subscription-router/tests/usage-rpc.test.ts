@@ -693,20 +693,23 @@ describe("router usage RPC", () => {
 			);
 			expect(route?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 		}
-		// Visible output is never replayed after a quota-looking failure (no read can confirm it here); another failure
-		// with output stays on the model that produced it, and nothing is replayed elsewhere.
+		// Visible output is not replayed after an explicit exhaustion signal (nothing can confirm it here); a plain 429 or another
+		// failure with output stays on the model that produced it, as unconfirmed ones always did. Nothing is replayed elsewhere.
 		const visible = [{ type: "text", text: "so far" }];
 		await expect(
 			registration?.route(
-				{ reason: "retry", thinkingLevel: "off", failed: failed("insufficient_quota", visible) } as never,
+				{ reason: "retry", thinkingLevel: "off", failed: failed("402: prepayment credits depleted", visible) } as never,
 				ctx as never,
 			),
 		).rejects.toThrow("refusing to replay a partial response");
-		const partial = await registration?.route(
-			{ reason: "retry", thinkingLevel: "off", failed: failed("overloaded_error", visible) } as never,
-			ctx as never,
-		);
-		expect(partial?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
+		for (const errorMessage of ["429 Too Many Requests", "overloaded_error"]) {
+			const partial = await registration?.route(
+				{ reason: "retry", thinkingLevel: "off", failed: failed(errorMessage, visible) } as never,
+				ctx as never,
+			);
+			expect(partial?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
+		}
+
 		expect(h.fetch.mock.calls.length).toBe(before);
 		expect(h.tracker.active()).toEqual([]);
 		expect(h.tracker.isDenied("anthropic")).toBe(false);

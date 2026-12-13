@@ -47,35 +47,47 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 What changed for stock (#1720). Everything about stock below is read from the pinned 1.9.0 declarations and source; none of it has been
 executed on stock, and the existing settle-cancellation case has not been run first (a hosted stock run is pending).
 
-**Approved production cuts.** Each was approved by the owner in the #1720 working session; no issue comment records it, so it is stated here.
+**Owner-approved production cuts.** Each was approved by the owner in the #1720 working session (no issue comment records them, so they are
+named here) and applies only where stated:
 
-- Terminal quota errors are never recovered at settle: the router registers no `agent_before_settle` handler, so there is no confirmation,
-  edit, continuation, mark or notice, the original error stands and only a fresh request retries. It does not depend on `ctx.signal`,
-  whose presence does not prove cancellation safety.
-- A route without a requester writes no session entry (`router:decision` is not written through a registrant); on stock the history
-  lives in the branch's route state instead (see "Decision history").
-- A retry without a requester (stock passes `route()` the registering session's context and no requester, and the router cannot tell a
-  private runtime from one shared by several sessions) records no failure-inferred block, never switches the physical model, records no
-  read-confirmed mark (the credential domain of the request cannot be established) and emits no policy trace. It does not pick: it keeps the
-  model that failed (`Router.retain`), with that model visible in the route. Provider denial still latches the provider and throws, so there
-  is no second dispatch. A quota-looking failure that already emitted output is refused, since nothing can confirm it and visible output is
-  not replayed; other failures with output (overloaded, length, overflow) replay on the same model by the host's ordinary retry. A failed model
-  outside the profile is refused, naming it. A retry with no failed model means the router itself failed; it is an ordinary route.
+- Terminal quota errors are never recovered at settle: the router registers no `agent_before_settle` handler, so there is no confirmation, edit,
+  continuation, mark or notice, the original error stands and only a fresh request retries. Settle-time partial marking and per-turn terminal
+  recovery caps went with it. It does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
+- For a retry without a requester (stock passes `route()` the registering session's context and no requester, and the router cannot tell a
+  private runtime from one shared by several sessions): no failure-inferred block and no switch of the physical model.
+- For such a retry: no read-confirmed mark, because the credential domain of the request cannot be established.
+- For such a retry: no policy trace; the retained model is still visible in the route.
+
+**Requirement, not a cut.** #1720 requires session evidence to be written only for an established requester, so a route without one writes no
+`router:decision` entry (never through a registrant). On stock the history lives in the branch's route state instead (see "Decision history").
+
+**Behavior of the requesterless retry that follows from those cuts, and what stock does here.** A retry that carries a failed model keeps it
+(`Router.retain`) and does not pick, read usage or mark. Provider denial still latches the provider and throws, so there is no second dispatch.
+A failure whose own text carries an explicit exhaustion signal (billing, a daily or rolling window, a retry hint) and that already emitted
+output is refused instead of replayed, standing in for the confirmation that cannot run here. This is a narrowing of the old
+confirm-then-refuse rule and is listed below as pending confirmation. Weak matches, plain 429s, per-minute throttles and other failures with
+output (overloaded, length, overflow) replay on the same model by the host's ordinary retry, as unconfirmed ones always did. A failed model
+outside the profile is refused, naming it. A retry with no failed model means the router itself failed: it is an ordinary route.
 
 What stock therefore loses until it supplies the requester or a host measurement proves otherwise: no quota block of any kind is recorded
 from a retry failure, failure counts do not grow, so a provider is never avoided because of one; no failover through the retry route; no settle
 recovery; no persisted `router:decision` session entries. Requester-carrying contexts (the retired fork host) keep the full retry behavior and
 its selection guard.
 
-**Unchanged and not made safe by this change.** The usage cache, in-flight read coalescing and the provider denial latch are process-wide and
-keyed by provider (and quota family for marks), never by credential. Another session's usage snapshot or a denial seen under one credential can
-still steer later picks for requests under another, and ordinary requesterless routes still score from that cache and store the scores they used
-in the branch history. That predates #1720 and awaits its own owner decision.
+**OPEN BLOCKER, NOT RESOLVED: credential isolation.** The usage cache, in-flight read coalescing and the provider denial latch are process-wide and
+keyed by provider (and quota family for marks), never by credential. A usage snapshot or a denial seen under one credential can steer later
+picks for requests under another, and ordinary requesterless routes and requesterless retries without a failed model score from that cache and
+store the scores and block reasons they used in the branch history. This is a confidentiality and correctness gap, not an accepted trade-off. It
+predates #1720, this change does not close it, and it needs an owner decision (for example credential-scoped caching, or abstaining where the
+credential is ambiguous) before the final integration.
 
 **Test-coverage cuts.**
 - The extension-level boundary and settle-recovery receipts of `tests/policy-compatibility-edges.test.ts` are no longer live (tests 1 and 3 of
   the original, archived at `3a0df3a9e71f987bf27d410bd514933a44078e9f`). Test 2 (overlapping confirmations) is live again with the snapshot
-  byte-identical, and the boundary and retry states are compared with the merge-base oracle in `tests/policy-edge-boundaries.test.ts`.
+  byte-identical. The boundary and retry states are only compared with the merge-base oracle at the `Router` seam in
+  `tests/policy-edge-boundaries.test.ts`, and the extension-level retry wiring is covered by named cases in `tests/extension-confirmation.test.ts`. That is
+  narrower than the archived receipts: no full status snapshot, a one-minute reset in the oracle's confirmed-retry stub (the one-hour mark is asserted in
+  the extension test), and a stubbed refresh instead of the real evidence chain in the oracle test.
 - `src/recovery.ts` and `tests/recovery.test.ts` are deleted (kept at `3a0df3a9`).
 - Terminal-error scenarios assert inertness instead of failover, marking or evidence-wait cancellation: the old S9/K3 switch,
   terminal-recovers-to-B, the C9 evidence-wait cancellation, the C10 terminal-partial mark and the terminal rows of the policies, ownership and
@@ -83,9 +95,10 @@ in the branch history. That predates #1720 and awaits its own owner decision.
 - The scenario files under `tests/scenarios/` run on the fork host and exercise the requester path only. Stock's requesterless path has synthetic
   unit cases only (`tests/usage-rpc.test.ts`, `tests/retry-target.test.ts`, `tests/decision-state.test.ts`).
 
-**Behavior changes not listed as owner-approved cuts, pending confirmation.** `/router status` shows a session only its own live log or its
-branch history, never the registrant's log of other routes (only a context with no session manager falls back to it). Stored history keeps only the
-fields status prints and ignores malformed state.
+**Behavior changes without a listed owner approval, pending confirmation.** The explicit-exhaustion partial-output refusal and the refusal of a
+failed model outside the profile (above); `/router status` shows a session only its own live log or its branch history, never the registrant's log of
+other routes (only a context with no session manager falls back to it); stored history keeps only the fields status prints, projected field by field,
+and ignores malformed state.
 
 **Unmeasured on stock, so none of the above is verified there:** that stock passes `route()` no requester; route call order and `request.failed`
 on retry; when the retry route runs relative to the host's backoff; that stock stores a returned `state` on the requesting branch and hands it back
@@ -110,7 +123,6 @@ two tests are obsolete and stay as the record. The live file keeps only test 2. 
 on a fork host, through the standard baseline (a detached worktree at that SHA and the same `npx vitest run
 tests/policy-compatibility-edges.test.ts` without `-u`). This change has not executed the baseline. The live decision-content goldens
 (`policy-compatibility.test.ts`, its snapshot and the differential oracle) are unchanged and compare no write sink.
-This change has not executed the baseline.
 
 Both golden suites use the original implementation at
 `1e93038cffd4d2ca92ffd7bc8edeeebce389890d`, not expectations generated by the policy compiler.
@@ -499,7 +511,7 @@ retried upstream and end the run. Since #1720 the router does nothing at `agent_
 no omission, no continuation, no mark, no notice. The original error stays in the transcript and the next user
 request routes afresh from the unchanged evidence. On a requester-carrying host, router quota failover (the retry route) refuses failed messages
 containing nonempty text/thinking or any tool call: emitted output cannot be retracted safely, so retry
-explicitly. Without a requester (stock) nothing switches and nothing is confirmed, so a partial failure is replayed on the same model by the ordinary host retry. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
+explicitly. Without a requester (stock) nothing switches and nothing is confirmed, so a partial failure is replayed on the same model by the ordinary host retry, except one whose text reports an explicit exhaustion (refused; see "Cancellation ownership"). Core's same-model transient retries and recoverable length/overflow retries are unchanged,
 including partial attempts core already omitted. Prior successful tool turns remain in context and are not
 re-executed.
 

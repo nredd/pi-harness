@@ -2,8 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
-import { PROVIDER_BLOCKED } from "../src/failure.ts";
-import { PARTIAL_REPLAY_REFUSED, Router } from "../src/router.ts";
+import { classify, PROVIDER_BLOCKED } from "../src/failure.ts";
+import { hasExhaustionSignal, PARTIAL_REPLAY_REFUSED, Router } from "../src/router.ts";
 
 const T0 = 1_700_000_000_000;
 const profile: Profile = {
@@ -68,14 +68,19 @@ describe("Router.retain", () => {
 		expect(() => retain(router, failedOn("anthropic", "sonnet"))).toThrow(PROVIDER_BLOCKED);
 	});
 
-	it("refuses a quota failure that already emitted output, and keeps other failures with output on the same model", () => {
+	it("refuses output after an explicit exhaustion signal only; weak, plain 429 and other failures replay on the same model", () => {
 		const { router } = setup();
-		for (const errorMessage of ["insufficient_quota", "429 Too Many Requests"])
-			expect(() => retain(router, failedOn("anthropic", "sonnet", errorMessage, PARTIAL))).toThrow(
-				PARTIAL_REPLAY_REFUSED,
-			);
-		const kept = retain(router, failedOn("anthropic", "sonnet", "overloaded_error", PARTIAL));
-		expect(kept.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
+		const BILLING = "402: prepayment credits depleted";
+		expect(classify(BILLING, T0).class).toBe("billing");
+		expect(() => retain(router, failedOn("anthropic", "sonnet", BILLING, PARTIAL))).toThrow(PARTIAL_REPLAY_REFUSED);
+		// What the retired settle path would have left to confirmation keeps its old behavior: same model, no refusal.
+		for (const errorMessage of ["429 Too Many Requests", "processed 429 tokens", "overloaded_error"]) {
+			expect(hasExhaustionSignal({ stopReason: "error", errorMessage, timestamp: T0 })).toBe(false);
+			const kept = retain(router, failedOn("anthropic", "sonnet", errorMessage, PARTIAL));
+			expect(kept.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
+		}
+		// Without output the same signal is kept on the model like any retry.
+		expect(retain(router, failedOn("anthropic", "sonnet", BILLING)).model).toMatchObject({ id: "sonnet" });
 	});
 
 	it("refuses an aborted request", () => {

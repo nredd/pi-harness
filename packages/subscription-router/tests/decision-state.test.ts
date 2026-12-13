@@ -40,6 +40,38 @@ describe("nextHistory", () => {
 		expect(stored).not.toHaveProperty("version");
 	});
 
+	it("projects nested rows too: extra fields on candidates, scores and blocked rows are not carried forward", () => {
+		const row = (model: string) => ({
+			model,
+			ageMs: 5,
+			snapshot: { windows: [1] },
+			quota: { kind: "measured", score: 0.4, window: "7d", stale: 2, roundoff: 1, extra: { cached: true } },
+		});
+		const noisy = {
+			...decision("a/one", 1),
+			candidates: [
+				row("a/one"),
+				{ model: "b/two", quota: { kind: "fallback", reason: "usage stale", extra: 1 } },
+				{ model: "c/three", quota: { kind: "unlimited", extra: 1 } },
+			],
+			blocked: [{ model: "x/y", reason: "blocked", resetAt: 9, extra: 1 }],
+		};
+		for (const prior of [undefined, { v: 1, decisions: [noisy] }]) {
+			const state = nextHistory(prior, [{ ...noisy, chosen: "b/two" } as never]);
+			const kept = state?.decisions.at(-1);
+			expect(kept?.candidates).toEqual([
+				{ model: "a/one", ageMs: 5, quota: { kind: "measured", score: 0.4, window: "7d", stale: 2 } },
+				{ model: "b/two", quota: { kind: "fallback", reason: "usage stale" } },
+				{ model: "c/three", quota: { kind: "unlimited" } },
+			]);
+			expect(kept?.blocked).toEqual([{ model: "x/y", reason: "blocked" }]);
+		}
+		expect(nextHistory({ v: 1, decisions: [noisy] }, [])).toBeUndefined();
+		const carried = nextHistory({ v: 1, decisions: [noisy] }, [{ ...noisy, chosen: "z/last" } as never]);
+		expect(carried?.decisions[0]?.candidates[0]).not.toHaveProperty("snapshot");
+		expect(carried?.decisions[0]?.candidates[0]?.quota).not.toHaveProperty("roundoff");
+	});
+
 	it("drops stale fields from earlier state and keeps at most five decisions forward", () => {
 		const old = (n: number) => ({ ...decision(`m${n}`, n), version: 1, evaluation: { members: [n] }, extra: true });
 		const prior = { v: 1, decisions: Array.from({ length: 7 }, (_v, i) => old(i)) };

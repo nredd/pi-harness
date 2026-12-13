@@ -37,9 +37,19 @@ import { COLLECTOR_EVIDENCE, isFreshReading, type UsageDecision, type UsageSnaps
 const QUOTA_ERROR_PATTERN =
 	/\b429\b|\b402\b|quota|rate.?limit|too many requests|usage.?limit|(?:weekly|5[- ]hour|five[- ]hour|session) limit|billing|out of budget|extra.?usage|available balance|UsageLimitError|subscription_sharing_usage_limit_exceeded|RESOURCE_EXHAUSTED|credits?[ _](?:depleted|exhausted)|payment[ _]required|(?:no|insufficient)[ _](?:prepayment )?credits?\b|insufficient (?:balance|funds)|credit balance is too low/i;
 
+/** Failure classes whose text itself says a quota window is exhausted, not merely throttled or ambiguous. */
+const EXHAUSTION_CLASSES: readonly string[] = ["billing", "daily", "rolling", "hinted"];
+
 /** Whether an assistant error could be subscription quota. */
 export function isQuotaError(message: Pick<AssistantMessage, "stopReason" | "errorMessage">): boolean {
 	return message.stopReason === "error" && QUOTA_ERROR_PATTERN.test(message.errorMessage ?? "");
+}
+
+/** Whether the failure text itself reports an exhausted quota window (a weak, plain-429 or per-minute match does not). */
+export function hasExhaustionSignal(
+	message: Pick<AssistantMessage, "stopReason" | "errorMessage" | "timestamp">,
+): boolean {
+	return isQuotaError(message) && EXHAUSTION_CLASSES.includes(classify(message.errorMessage, message.timestamp).class);
 }
 
 /** Whether `env`'s requester still owns its selection. Hosts without a guard are always current. */
@@ -431,9 +441,11 @@ export class Router {
 	 * A retry whose requester is unknown can only keep the model that failed. This returns it, after the abort and denial
 	 * checks, without reading any usage, evidence or cached quota and without picking: a fresh pick would be a silent
 	 * substitution and would evaluate quota that belongs to another credential domain. A failed model outside `profile`
-	 * has nothing to keep and is refused. A quota-looking failure that already emitted output is refused too: no read can
-	 * confirm it here, and visible output is never replayed on a model that may be exhausted. Callers pass retries that
-	 * carry a failed model; one without it is an ordinary route.
+	 * has nothing to keep and is refused. A failure whose own text carries an explicit exhaustion signal (billing, a daily
+	 * or rolling window, a retry hint) and that already emitted output is refused too, standing in for the confirmation
+	 * that cannot run here: visible output is not replayed on a model the message says is exhausted. Weak matches, plain
+	 * 429s and per-minute throttles are not refused: unconfirmed, they replay on the same model as they always did.
+	 * Callers pass retries that carry a failed model; one without it is an ordinary route.
 	 */
 	retain(
 		profile: Profile,
@@ -447,7 +459,8 @@ export class Router {
 			throw new Error(
 				`subscription-router: retry refused, failed model ${refKey(failed.model)} is not in profile '${profile.id}'`,
 			);
-		if (isQuotaError(failed.message) && hasPartialOutput(failed.message)) throw new Error(PARTIAL_REPLAY_REFUSED);
+		if (hasExhaustionSignal(failed.message) && hasPartialOutput(failed.message))
+			throw new Error(PARTIAL_REPLAY_REFUSED);
 		return this.toRoute(entry, failed.model, request.thinkingLevel);
 	}
 

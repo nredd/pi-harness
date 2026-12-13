@@ -33,19 +33,15 @@ export interface RouteHistory {
 	decisions: StoredDecision[];
 }
 
-const STRATEGIES: readonly string[] = [
-	"ordered",
-	"balanced",
-	"strict-priority",
-	"remaining-balanced",
-	"lexicographic",
-] satisfies readonly RouteDecision["strategy"][];
-const REASONS: readonly string[] = [
-	"user",
-	"continuation",
-	"retry",
-	"direct",
-] satisfies readonly RouteDecision["reason"][];
+/** One key per member, so adding a strategy or reason to `RouteDecision` fails to compile until it is listed here. */
+const STRATEGIES: Record<RouteDecision["strategy"], true> = {
+	ordered: true,
+	balanced: true,
+	"strict-priority": true,
+	"remaining-balanced": true,
+	lexicographic: true,
+};
+const REASONS: Record<RouteDecision["reason"], true> = { user: true, continuation: true, retry: true, direct: true };
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -75,16 +71,26 @@ const isDecision = (value: unknown): value is StoredDecision =>
 	Number.isFinite(new Date(value.at).getTime()) &&
 	isText(value.profile) &&
 	isText(value.strategy) &&
-	STRATEGIES.includes(value.strategy) &&
+	Object.hasOwn(STRATEGIES, value.strategy) &&
 	isText(value.reason) &&
-	REASONS.includes(value.reason) &&
+	Object.hasOwn(REASONS, value.reason) &&
 	isText(value.chosen) &&
 	Array.isArray(value.candidates) &&
 	value.candidates.every(isCandidate) &&
 	Array.isArray(value.blocked) &&
 	value.blocked.every(isBlocked);
 
-/** Only the stored fields, so nothing else a state carried (or a decision gains later) is kept forward. */
+/** The score fields `formatScore` prints, per kind. Called only on a score that already passed `isQuotaScore`. */
+type Score = StoredDecision["candidates"][number]["quota"];
+const projectScore = (quota: Score): Score => {
+	if (quota.kind === "unlimited") return { kind: "unlimited" };
+	if (quota.kind === "fallback") return { kind: "fallback", reason: quota.reason };
+	return quota.stale === undefined
+		? { kind: "measured", score: quota.score, window: quota.window }
+		: { kind: "measured", score: quota.score, window: quota.window, stale: quota.stale };
+};
+
+/** Only the stored fields, all the way down: nothing else a state carried, or a decision gains later, is kept forward. */
 const statusFields = ({
 	at,
 	profile,
@@ -99,8 +105,12 @@ const statusFields = ({
 	strategy,
 	reason,
 	chosen,
-	candidates,
-	blocked,
+	candidates: candidates.map((row) => ({
+		model: row.model,
+		quota: projectScore(row.quota),
+		...(row.ageMs === undefined ? {} : { ageMs: row.ageMs }),
+	})),
+	blocked: blocked.map((row) => ({ model: row.model, reason: row.reason })),
 });
 
 /**

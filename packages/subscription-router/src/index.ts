@@ -118,7 +118,7 @@ const USAGE_TOOL_GUIDANCE =
 	"- Before subagent fan-out, check current quota with subscription_usage when available; if deferred, discover it with the available tool-search facility first.";
 /** Custom session entry type carrying one `RouteDecision`. */
 const DECISION_ENTRY = "router:decision";
-/** Decisions kept in memory for `/router status`; the session entries are the full record. */
+/** Decisions kept in memory per session for `/router status`; on stock the branch route state is the record, elsewhere the session entries. */
 const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
