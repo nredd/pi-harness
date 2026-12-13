@@ -132,7 +132,7 @@ export function registerAllSavedWorkflows(
 			getCwd,
 			workflow,
 			manager,
-			() => getStorage().load(name) != null,
+			undefined,
 			() => getStorage().load(name),
 		);
 	}

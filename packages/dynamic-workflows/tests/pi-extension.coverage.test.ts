@@ -14,7 +14,6 @@ import { discardWorkflowRuntime, handoffWorkflowRuntime, WORKFLOW_EXTENSION_VERS
 import { _resetDeliveryRegistriesForTests } from "../src/task-panel.js";
 import { withFakeHome } from "./fixtures/fake-home.js";
 
-// biome-ignore lint/suspicious/noExplicitAny: captured option bags are inspected structurally.
 type Anything = any;
 
 const captured = vi.hoisted(() => ({
