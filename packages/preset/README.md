@@ -623,3 +623,5 @@ Production:
 - `settings/personal-defaults.json`: removed `enableInstallTelemetry`. Approved by the owner; reason: stock Pi 1.9.0 removed install telemetry and the setting, so the key is dead.
 
 Test-only: none. `tests/scenarios/footer-cache.test.ts` and `footer-model.test.ts` were adapted to stock host semantics with no assertion removed.
+
+Dead code: none removed. The telemetry key had no production code behind it; the only consumers were the settings file and its test.

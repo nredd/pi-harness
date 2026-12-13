@@ -136,8 +136,7 @@ export function planMessageParts(message: Pick<PlanMessage, "content" | "details
 }
 
 /**
- * Message renderer for `proposed-plan`. Collapsed (core's disclosure gutter keeps only the first
- * line) it is `<Title> · <plan heading>`; expanded it is the full plan as Markdown.
+ * Message renderer for `proposed-plan`. Collapsed (stock shows one plain row) it is `<Title> · <plan heading>`; expanded it is the full plan as Markdown.
  */
 export function renderPlanMessage(message: PlanMessage, options: MessageRenderOptions, theme: Theme): Component {
 	const { title, plan } = planMessageParts(message);

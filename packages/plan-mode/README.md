@@ -879,3 +879,5 @@ Production:
 Test-only:
 
 - `tests/transcript-session.test.ts`: dropped the `▸`/`▾` one-line row, per-row click-to-expand and re-collapse assertions. Approved by the owner; reason: the feature does not exist on stock. Kept: question/answer/plan rows and the `Ctrl+O` full-plan expansion check.
+
+Dead code: none removed. The Plan renderers in `src/question-tool.ts`, `src/completion-tool.ts` and `src/presentation.ts` are still called by stock Pi (including the expanded path used by `Ctrl+O`) and stay covered at 100%.
