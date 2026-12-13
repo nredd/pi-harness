@@ -717,6 +717,16 @@
         }
       }
     },
+    "probes-compaction": {
+      "root": "tests/integration/probes",
+      "owned": ["compaction-children.test.ts"],
+      "exclusions": [],
+      "status": "pending",
+      "goal": "excluded",
+      "goal_reason": "Test file, not owned source: it is run only by the pytest scenario `candidate/test_core_compaction.py` (needs `make build`) and never with coverage. Inventory stays visible, with no coverage claim.",
+      "note": "Not measured: the probe has no executable owned source. `vitest.compaction.config.ts` only supplies the Vitest wiring for `definePackageConfig`. Stock runtime execution is unverified.",
+      "signals": {}
+    },
     "inprocess": {
       "root": "tests/inprocess",
       "owned": ["agents-support.ts", "goal-support.ts", "native-timers.ts", "support.ts", "todo-support.ts", "verification/core-artifacts.ts"],
