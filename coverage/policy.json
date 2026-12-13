@@ -440,7 +440,7 @@
     "deferred-context-engine": {
       "root": "packages/deferred-context-engine",
       "owned": ["src/**/*.ts"],
-      "exclusions": [],
+      "exclusions": [{ "path": "src/types.ts", "kind": "type-only", "reason": "Only TypeScript declarations; emits no executable JavaScript." }],
       "status": "measured",
       "note": "Imported from AdityaVG13/pi-stack (#1715); branch cap 0 on primary and bun, measured on darwin locally",
       "signals": {

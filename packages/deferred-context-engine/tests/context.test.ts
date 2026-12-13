@@ -1,8 +1,10 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
+
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished } from "vitest";
 import { formatCatalog, rankCapabilities } from "../src/catalog.ts";
 import {
 	formatCompressedSkillIndex,
@@ -155,7 +157,7 @@ test("ranks tool and skill capabilities deterministically", () => {
 });
 
 test("loads bounded trusted skill files", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-skill-"));
+	const directory = makeTestTempDir("pi-deferred-skill-", onTestFinished);
 	const filePath = path.join(directory, "SKILL.md");
 	fs.writeFileSync(filePath, "# Safe workflow\n", "utf8");
 	const skill = { name: "safe-workflow", filePath };
@@ -178,7 +180,7 @@ test("reports active versus deferred schema bytes without prompt content", () =>
 });
 
 test("skill reads reject growth after the initial size check", (t) => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-skill-growth-"));
+	const directory = makeTestTempDir("pi-deferred-skill-growth-", onTestFinished);
 	const filePath = path.join(directory, "SKILL.md");
 	fs.writeFileSync(filePath, "abc", "utf8");
 	t.diagnostic(`Fixture retained at ${directory}`);

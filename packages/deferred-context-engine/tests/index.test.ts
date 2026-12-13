@@ -1,8 +1,10 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
+
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished } from "vitest";
 import { formatSkillIndex } from "../src/context.ts";
 import { freshIndex, test } from "./fixtures/node-test.ts";
 
@@ -11,7 +13,7 @@ function contextBlock(file) {
 }
 
 test("extension defers tools and skills for one complete agent run", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-extension-"));
+	const directory = makeTestTempDir("pi-deferred-extension-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	const skillPath = path.join(directory, "SKILL.md");
 	fs.writeFileSync(
@@ -127,7 +129,7 @@ test("extension defers tools and skills for one complete agent run", async () =>
 });
 
 test("enabled false skips skill strip and deferred_tools injection", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-disabled-"));
+	const directory = makeTestTempDir("pi-deferred-disabled-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(configPath, JSON.stringify({ enabled: false, deferSkills: true, deduplicateContext: true }), "utf8");
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
@@ -193,7 +195,7 @@ test("enabled false skips skill strip and deferred_tools injection", async () =>
 });
 
 test("OMP before_agent_start preserves string[] prompt blocks (no comma-join)", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-omp-array-"));
+	const directory = makeTestTempDir("pi-deferred-omp-array-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -262,7 +264,7 @@ test("OMP before_agent_start preserves string[] prompt blocks (no comma-join)", 
 });
 
 test("before_agent_start injects short deferred_tools guidance without full catalog", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-blurb-"));
+	const directory = makeTestTempDir("pi-deferred-blurb-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -326,7 +328,7 @@ test("before_agent_start injects short deferred_tools guidance without full cata
 });
 
 test("session-lifetime promotions prompt once to keep, then pin on confirm", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-keep-flow-"));
+	const directory = makeTestTempDir("pi-deferred-keep-flow-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -412,7 +414,7 @@ test("session-lifetime promotions prompt once to keep, then pin on confirm", asy
 });
 
 test("session-lifetime promotions survive agent_settled without a UI", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-keep-noui-"));
+	const directory = makeTestTempDir("pi-deferred-keep-noui-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -481,7 +483,7 @@ test("session-lifetime promotions survive agent_settled without a UI", async () 
 });
 
 test("DCE priority survives conflicting package guidance and request-boundary drift", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-priority-"));
+	const directory = makeTestTempDir("pi-deferred-priority-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 
 	const config = {
@@ -647,7 +649,7 @@ test("human unblock reports settled activation on async hosts", async () => {
 
 	try {
 		for (const suffix of ["", " --persist"]) {
-			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dce-unblock-async-"));
+			const dir = makeTestTempDir("dce-unblock-async-", onTestFinished);
 			const file = path.join(dir, "config.json");
 			fs.writeFileSync(file, JSON.stringify({ enabled: true, blockedTools: ["alpha"] }));
 			process.env.PI_DEFERRED_TOOLS_CONFIG = file;
@@ -715,7 +717,7 @@ test("human unblock reports settled activation on async hosts", async () => {
 
 test("declined keep-promotion prompts reset for a new session", async () => {
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dce-session-prompts-"));
+	const dir = makeTestTempDir("dce-session-prompts-", onTestFinished);
 	const file = path.join(dir, "config.json");
 	fs.writeFileSync(
 		file,
@@ -786,7 +788,7 @@ test("declined keep-promotion prompts reset for a new session", async () => {
 
 test("keep-promotion does not pin a tool that left the registry", async () => {
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dce-keep-ghost-"));
+	const dir = makeTestTempDir("dce-keep-ghost-", onTestFinished);
 	const file = path.join(dir, "config.json");
 	fs.writeFileSync(
 		file,
@@ -854,7 +856,7 @@ test("keep-promotion does not pin a tool that left the registry", async () => {
 
 test("keep-promotion rechecks tools after an open confirmation dialog", async () => {
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
-	const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "dce-keep-disconnect-"));
+	const dir = makeTestTempDir("dce-keep-disconnect-", onTestFinished);
 	const file = path.join(dir, "config.json");
 	fs.writeFileSync(
 		file,
@@ -933,7 +935,7 @@ test("keep-promotion rechecks tools after an open confirmation dialog", async ()
 });
 
 test("modern discovery respects hidden exposure and hard blocks direct and nested calls", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-exposure-"));
+	const directory = makeTestTempDir("pi-deferred-exposure-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -1017,7 +1019,7 @@ test("modern discovery respects hidden exposure and hard blocks direct and neste
 });
 
 test("TUI lifecycle warnings use the event context and validation failures are errors", async (t) => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-tui-lifecycle-"));
+	const directory = makeTestTempDir("dce-tui-lifecycle-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	fs.writeFileSync(file, JSON.stringify({ blockedTools: ["read"] }));
 	t.diagnostic(`Fixture retained at ${directory}`);
@@ -1129,7 +1131,7 @@ test("TUI renderers retain layouts, refresh changed text and themes, and bound c
 });
 
 test("TUI commands expose rejected host transitions instead of reporting success", async (t) => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-tui-rejection-"));
+	const directory = makeTestTempDir("dce-tui-rejection-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	fs.writeFileSync(file, JSON.stringify({ blockedTools: ["read"] }));
 	t.diagnostic(`Fixture retained at ${directory}`);
@@ -1173,7 +1175,7 @@ test("TUI commands expose rejected host transitions instead of reporting success
 });
 
 test("intermediate agent_end preserves promotions until actual settlement", async (t) => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-settlement-"));
+	const directory = makeTestTempDir("dce-settlement-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	t.diagnostic(`Fixture retained at ${directory}`);
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
@@ -1276,7 +1278,7 @@ test("result-render failure clears old DCE output and permits recovery", async (
 });
 
 test("keeping unrelated pins does not revoke a human session unblock", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-keep-unblock-"));
+	const directory = makeTestTempDir("dce-keep-unblock-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", blockedTools: ["blocked"] }));
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
@@ -1324,7 +1326,7 @@ test("keeping unrelated pins does not revoke a human session unblock", async () 
 });
 
 test("keep-pin does not persist a session-unblocked name that remains config-blocked", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-keep-blocked-"));
+	const directory = makeTestTempDir("dce-keep-blocked-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", blockedTools: ["blocked"] }));
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;
@@ -1376,7 +1378,7 @@ test("keep-pin does not persist a session-unblocked name that remains config-blo
 });
 
 test("native prompt options defer resources without forcing a rendered prompt", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-native-prompt-"));
+	const directory = makeTestTempDir("dce-native-prompt-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	const skillFile = path.join(directory, "SKILL.md");
 	fs.writeFileSync(file, JSON.stringify({ alwaysActive: ["read"], activeSkills: ["keep"], toolPriority: ["read"] }));
@@ -1529,7 +1531,7 @@ test("skill catalog visibility respects hidden pins and disabled deferral", asyn
 });
 
 async function reviewRuntime(t, config, customTools = []) {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-runtime-edges-"));
+	const directory = makeTestTempDir("dce-runtime-edges-", onTestFinished);
 	const file = path.join(directory, "config.json");
 	fs.writeFileSync(file, JSON.stringify(config));
 	const previous = process.env.PI_DEFERRED_TOOLS_CONFIG;

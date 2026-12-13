@@ -1,5 +1,10 @@
 # Changelog
 
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries from `0.5.3` down are upstream's
+(`AdityaVG13/pi-stack`); see the README for the lineage.
+
+## [Unreleased]
+
 ## 0.5.3
 
 ### Changed

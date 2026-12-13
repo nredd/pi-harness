@@ -1,9 +1,7 @@
-# pi-deferred-context-engine
+# @nredd/pi-deferred-context-engine
 
-[![npm](https://img.shields.io/npm/v/pi-deferred-context-engine.svg)](https://www.npmjs.com/package/pi-deferred-context-engine)
-[![license](https://img.shields.io/npm/l/pi-deferred-context-engine.svg)](https://github.com/AdityaVG13/pi-stack/blob/main/packages/pi-deferred-context-engine/LICENSE)
-[![node](https://img.shields.io/node/v/pi-deferred-context-engine.svg)](https://nodejs.org)
-[![pi-package](https://img.shields.io/badge/pi--package-extension-7aa2f7)](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md)
+[![npm](https://img.shields.io/npm/v/@nredd/pi-deferred-context-engine.svg)](https://www.npmjs.com/package/@nredd/pi-deferred-context-engine)
+[![license](https://img.shields.io/npm/l/@nredd/pi-deferred-context-engine.svg)](LICENSE)
 
 For fat [Pi](https://pi.dev) / [OMP](https://omp.sh) installs: keep a small active tool set, search for the rest, promote for one run, then reset.
 
@@ -12,12 +10,13 @@ Needs Pi 0.82+ (or OMP) and Node 22+. Install **last** among tool-owning package
 `typebox` is a required peer (both hosts ship it); tool schemas are declared with it directly, so there is one schema dialect per install.
 
 ```bash
-pi install npm:pi-deferred-context-engine
-omp install npm:pi-deferred-context-engine
+pi install npm:@nredd/pi-deferred-context-engine
+omp install npm:@nredd/pi-deferred-context-engine
 # from a checkout:
-pi install ./packages/pi-deferred-context-engine
-omp install ./packages/pi-deferred-context-engine
+pi install ./packages/deferred-context-engine
+omp install ./packages/deferred-context-engine
 ```
+
 
 **No config file required.** On first run only `search_tools` is forced active; everything else starts deferred. Use `search_tools` or `/deferred` to promote, demote, pin, or block.
 
@@ -160,7 +159,7 @@ Edits preserve existing config symlinks by replacing their target, and retain ba
 file permissions. Dangling symlinks fail without replacement; new config files use
 `0600`. Power-loss durability is not guaranteed; a failed write can leave a temp file.
 Cross-process contention, symlink aliases, failed-save recovery, and lock ownership
-are covered in `tests/config.test.mjs`.
+are covered in `tests/config.test.ts`.
 
 ```json
 {
@@ -186,7 +185,7 @@ are covered in `tests/config.test.mjs`.
 | `toolPriority` | `[]` | Authoritative capability-aware routing order; overrides package/tool preferences |
 | `compactSchemas` | `{ enabled: false }` | Tiered schema disclosure |
 
-See `config.example.json` in the package.
+See `src/config.example.json` in the package.
 
 ### Prompt resources
 
@@ -207,8 +206,8 @@ and visible-skill counts for native options, not an estimated future rendered si
 Audit applies the effective enabled policy: disabled DCE reports no resource pruning.
 Legacy deferred-skill totals count unpinned visible skills plus hidden skills.
 Legacy audit retains its text-removal counts. Native resource, skill loading, audit,
-opaque fallback, and section-patch regressions live in `tests/index.test.mjs` and
-`tests/context.test.mjs`.
+opaque fallback, and section-patch regressions live in `tests/index.test.ts` and
+`tests/context.test.ts`.
 
 ### Tool priority
 
@@ -273,19 +272,52 @@ so a reloaded runtime can reuse host schema objects without losing their origina
 annotations. Hosts must deliver the shutdown event before discarding the runtime.
 
 Compaction first restores its still-owned changes and inspects the current catalog, so added/replaced registrations and shared schemas do not retain stale truncated documentation. Pruning is transactional: frozen or non-reversible annotation objects leave the schema unchanged, rather than partially compacted. Description limits include the suffix and do not split valid surrogate pairs. The undo log is internal and opaque; it is not a formal proof of arbitrary host-object behavior. Compaction savings measure serialized parameter-schema UTF-8 bytes, not JavaScript
-string length or provider tokens. See `config.example.json` and `tests/compact.test.mjs`.
+string length or provider tokens. See `src/config.example.json` and `tests/compact.test.ts`.
 
 ## Layout
 
-`index.js` wires host lifecycle hooks. `lib/tools.js` registers model-facing tools;
-`lib/commands.js` handles human commands; `lib/params.js` validates their inputs.
-`lib/render.js` owns compact/expanded tool frames without changing model text.
-`lib/engine.js` owns pin/guard/block/promotion state, while `lib/transitions.js` owns
-synchronous/asynchronous host writes and their confirmation. `lib/compact.js`
-owns reversible schema edits. `lib/config.js` merges policy; `lib/config-parse.js`,
-`lib/config-paths.js`, and `lib/config-store.js` isolate parsing, path precedence,
-and atomic persistence. `lib/context.js` owns prompt factoring; `lib/routing.js`
+`src/index.ts` wires host lifecycle hooks. `src/tools.ts` registers model-facing tools;
+`src/commands.ts` handles human commands; `src/params.ts` validates their inputs.
+`src/render.ts` owns compact/expanded tool frames without changing model text.
+`src/engine.ts` owns pin/guard/block/promotion state, while `src/transitions.ts` owns
+synchronous/asynchronous host writes and their confirmation. `src/compact.ts`
+owns reversible schema edits. `src/config.ts` merges policy; `src/config-parse.ts`,
+`src/config-paths.ts`, and `src/config-store.ts` isolate parsing, path precedence,
+and atomic persistence. `src/context.ts` owns prompt factoring; `src/routing.ts`
 projects instructions and declarations without mutating stored history.
+`src/types.ts` holds the shared types and `src/config.default.json` the package defaults.
+
+## Fork changes
+
+Imported from [`AdityaVG13/pi-stack`](https://github.com/AdityaVG13/pi-stack/tree/main/packages/pi-deferred-context-engine)
+`packages/pi-deferred-context-engine` at `main` commit `b9783bc535e030056bba1f3fb95e486fcbed00a9`
+(`0.5.3`; the registry tarball `pi-deferred-context-engine@0.5.3` has integrity
+`sha512-id1B0Y8pQ6bApESHdPZn0haGJrA1KsVSSgyCnriaftpIVa0/6d2N+g8GWyxqm2Vp+S0yuRzBgl7j+KQZicvHYA==`;
+the stack previously pinned `0.5.0`). The unmodified import is its own commit in this repository's history.
+Retained deltas:
+
+- Renamed to `@nredd/pi-deferred-context-engine`; `repository`, `homepage` and `bugs` point at
+  `nredd/pi-harness/packages/deferred-context-engine`. The retained upstream MIT `LICENSE` carries attribution
+- JavaScript converted to TypeScript under `src/` (`lib/*.js` -> `src/*.ts`, `config*.json` -> `src/`); tests
+  moved to `tests/` and ported from `node:test` to Vitest through `tests/fixtures/node-test.ts`, with the
+  upstream assertions unchanged, plus new typed suites that bring the package to 100% statements, branches,
+  functions and lines on Node and Bun
+- The `.gitignore`, `prepublishOnly` hook (`scripts/preflight.mjs` of the upstream stack) and nested lockfile are dropped; the root
+  workspace lock governs (`npm ci --ignore-scripts`)
+- Fixed: the request projection removed a tool's `toolsAdded` declarations from history but left its
+  `toolsRemoved` entries, which leaves an unresolved removal in native tool-change payloads. Both are now
+  filtered together (offline regression test only, no live API run)
+- Fixed: the prepared-tool search cache compared lowercased text against raw fields and never hit
+- Defensive branches that no input can reach were removed; behavior is otherwise unchanged
+
+The stock Pi 1.9.0 API already provides `exposure`, `prepareLoadout`, `context_with_system`,
+`before_provider_request` and `agent_settled`, so no behavior was dropped for the stock port.
+
+## Verification
+
+`make check-deferred-context-package-contract` packs the tarball, installs it alone into exact stock Pi `1.9.0` and
+drives real calls through the faux provider: deferral up front, an always-active pin, `search_tools` discovery and
+promotion, the `blockedTools` deny list, and invalid parameters as the failure path.
 
 ## No-claim boundaries
 
@@ -304,5 +336,5 @@ This coordinates DCE's own operations, not independent extensions calling `setAc
 
 ## License
 
-MIT · [AdityaVG13/pi-stack](https://github.com/AdityaVG13/pi-stack/tree/main/packages/pi-deferred-context-engine)
+MIT · upstream [AdityaVG13/pi-stack](https://github.com/AdityaVG13/pi-stack/tree/main/packages/pi-deferred-context-engine)
 

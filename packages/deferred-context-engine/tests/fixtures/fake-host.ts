@@ -5,9 +5,9 @@
  * `setActiveTools` replaces the active set, and handlers are kept by event name.
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { vi } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, vi } from "vitest";
 import extension from "../../src/index.ts";
 import type { Dict, ToolLike } from "../../src/types.ts";
 
@@ -48,7 +48,7 @@ export async function createHost(
 	tools: ToolLike[] = [],
 	options: { start?: boolean } = {},
 ): Promise<FakeHost> {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-host-"));
+	const directory = makeTestTempDir("dce-host-", onTestFinished);
 	const configFile = path.join(directory, "config.json");
 	fs.writeFileSync(configFile, JSON.stringify(config));
 	vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", configFile);

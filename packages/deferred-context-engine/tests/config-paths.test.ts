@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	bunEntrypoint,
 	detectAgentConfigKind,
@@ -24,7 +25,7 @@ const ENV = [
 let home: string;
 
 beforeEach(() => {
-	home = fs.mkdtempSync(path.join(os.tmpdir(), "dce-paths-"));
+	home = makeTestTempDir("dce-paths-", onTestFinished);
 	for (const key of ENV) vi.stubEnv(key, undefined);
 	vi.spyOn(os, "homedir").mockReturnValue(home);
 	vi.spyOn(process, "argv", "get").mockReturnValue(["/usr/bin/node", "/work/script.js"]);

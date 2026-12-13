@@ -1,4 +1,5 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
+
 /**
  * Boundary-parse unit tests (pass04): parse once at trust edge; reject illegal wire shapes.
  */
@@ -6,6 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished } from "vitest";
 import { KNOWN_CONFIG_KEYS, loadConfig, mergeConfig, parsePromotionLifetime, parseUserConfig } from "../src/config.ts";
 import { parseDeferredCommand, parseSearchToolsParams, parseToolNames } from "../src/index.ts";
 import { test } from "./fixtures/node-test.ts";
@@ -64,7 +67,7 @@ test("parsePromotionLifetime is run|session only", () => {
 });
 
 test("strict loadConfig rejects unknown keys and bad promotionLifetime", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-bp-"));
+	const directory = makeTestTempDir("pi-deferred-bp-", onTestFinished);
 
 	try {
 		const unknownPath = path.join(directory, "unknown.json");
@@ -155,7 +158,7 @@ test("parseDeferredCommand is closed status|audit|apply|reload|config|blocked|un
 });
 
 test("joint: non-strict loadConfig falls back on non-object JSON; strict refuses", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-bp-arr-"));
+	const directory = makeTestTempDir("pi-deferred-bp-arr-", onTestFinished);
 
 	try {
 		const arrPath = path.join(directory, "arr.json");
@@ -174,7 +177,7 @@ test("joint: non-strict loadConfig falls back on non-object JSON; strict refuses
 });
 
 test("strict nested compaction settings reject unknown keys without changing permissive loading", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-nested-"));
+	const directory = makeTestTempDir("dce-config-nested-", onTestFinished);
 	const file = path.join(directory, "config.json");
 
 	for (const key of ["enabld", "keepFul", "constructor", "__proto__"]) {

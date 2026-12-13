@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	addAlwaysActive,
 	blockedToolsCautionWarnings,
@@ -18,7 +18,7 @@ import { errorMessage } from "../src/decode.ts";
 
 let directory: string;
 beforeEach(() => {
-	directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-merge-"));
+	directory = makeTestTempDir("dce-merge-", onTestFinished);
 });
 afterEach(() => {
 	vi.unstubAllEnvs();

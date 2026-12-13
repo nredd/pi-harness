@@ -1,8 +1,11 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
+
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished } from "vitest";
 import {
 	addAlwaysActive,
 	blockedToolsCautionWarnings,
@@ -38,7 +41,7 @@ test("merges user lists without losing protected defaults", () => {
 });
 
 test("falls back safely on malformed startup config and reports strict reloads", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-config-"));
+	const directory = makeTestTempDir("pi-deferred-config-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(configPath, "{not json", "utf8");
 	assert.equal(loadConfig(configPath).enabled, true);
@@ -200,7 +203,7 @@ test("joint: empty replace soft-warn only when that side is empty", () => {
 });
 
 test("addAlwaysActive appends new pins, mirrors neverDefer, and skips existing", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-keep-"));
+	const directory = makeTestTempDir("pi-deferred-keep-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -222,7 +225,7 @@ test("addAlwaysActive appends new pins, mirrors neverDefer, and skips existing",
 });
 
 test("addAlwaysActive creates a missing config file", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-keep-"));
+	const directory = makeTestTempDir("pi-deferred-keep-", onTestFinished);
 	const configPath = path.join(directory, "nested", "config.json");
 	const added = addAlwaysActive(["zero"], configPath);
 	assert.deepEqual(added, ["zero"]);
@@ -278,7 +281,7 @@ test("isBlocked: names, prefixes, spine immune, sessionUnblocked, enabled gate",
 });
 
 test("removeBlockedTools persists removals atomically", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-block-"));
+	const directory = makeTestTempDir("pi-deferred-block-", onTestFinished);
 	const configPath = path.join(directory, "deferred-tools.json");
 	fs.writeFileSync(configPath, JSON.stringify({ blockedTools: ["grep", "glob", "ast_grep"] }, null, 2), "utf8");
 	const result = removeBlockedTools(["grep", "missing"], configPath);
@@ -290,7 +293,7 @@ test("removeBlockedTools persists removals atomically", () => {
 });
 
 test("pin and unblock edits preserve a symlinked config and update its target", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-link-"));
+	const directory = makeTestTempDir("dce-config-link-", onTestFinished);
 	const target = path.join(directory, "dotfiles.json");
 	const alias = path.join(directory, "deferred-tools.json");
 	fs.writeFileSync(target, JSON.stringify({ alwaysActive: ["old_pin"], blockedTools: ["blocked", "keep_blocked"] }));
@@ -308,7 +311,7 @@ test("pin and unblock edits preserve a symlinked config and update its target", 
 });
 
 test("config permissions survive pin and unblock replacement", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-mode-"));
+	const directory = makeTestTempDir("dce-config-mode-", onTestFinished);
 	const file = path.join(directory, "deferred-tools.json");
 	fs.writeFileSync(file, JSON.stringify({ blockedTools: ["blocked"] }), { mode: 0o600 });
 	const previousMask = process.umask(0o022);
@@ -338,7 +341,7 @@ test("config permissions survive pin and unblock replacement", () => {
 
 test("config special-file reads reject FIFOs without blocking", { skip: process.platform === "win32" }, async (t) => {
 	const { spawnSync } = await import("node:child_process");
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-special-"));
+	const directory = makeTestTempDir("dce-config-special-", onTestFinished);
 	const fifo = path.join(directory, "config.fifo");
 	const home = path.join(directory, "home");
 	const piRoot = path.join(home, ".pi", "agent");
@@ -390,7 +393,7 @@ test("persistent config writers reject overlapping pin/unblock saves and permit 
 
 	for (const first of ["pin", "unblock"]) {
 		await t.test(first, (child) => {
-			const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-writers-"));
+			const directory = makeTestTempDir("dce-config-writers-", onTestFinished);
 			const file = path.join(directory, "target.json");
 			const alias = path.join(directory, "alias.json");
 			fs.writeFileSync(file, JSON.stringify({ alwaysActive: ["old_pin"], blockedTools: ["blocked", "keep_blocked"] }));
@@ -441,7 +444,7 @@ test("persistent config writers reject overlapping pin/unblock saves and permit 
 });
 
 test("persistent config locks retain other owners and release failed transactions", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-locks-"));
+	const directory = makeTestTempDir("dce-config-locks-", onTestFinished);
 	const file = path.join(directory, "held.json");
 	const lock = `${file}.lock`;
 	const alias = path.join(directory, "lock-alias.json");
@@ -470,7 +473,7 @@ test("persistent config locks retain other owners and release failed transaction
 });
 
 test("strict reload distinguishes a missing config from a dangling symlink", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-dangling-"));
+	const directory = makeTestTempDir("dce-config-dangling-", onTestFinished);
 	const target = path.join(directory, "target.json");
 	const alias = path.join(directory, "config.json");
 	fs.writeFileSync(target, JSON.stringify({ blockedTools: ["dangerous"] }));
@@ -484,7 +487,7 @@ test("strict reload distinguishes a missing config from a dangling symlink", () 
 });
 
 test("persistent config rejects invalid fields before changing pins or blocks", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-validation-"));
+	const directory = makeTestTempDir("dce-config-validation-", onTestFinished);
 	const file = path.join(directory, "config.json");
 
 	for (const mutate of [addAlwaysActive, removeBlockedTools]) {

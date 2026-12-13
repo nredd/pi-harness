@@ -1,7 +1,8 @@
 # Coverage
 
 Owner scope: the 100% line/function goal covers `subagents`, `plan-mode`, `todo`,
-`session-kit`, `resource-sampler`, `subscription-router`, `preset` and `dev-tools`, plus the
+`session-kit`, `resource-sampler`, `subscription-router`, `preset`, `dev-tools` and
+`deferred-context-engine` (imported from upstream and held to the same bar, #1715), plus the
 `runtime-build-tooling`, `workflow-examples`, `import-audit` (`scripts/import_audit.ts`, 0/0 since #321, plus the root
 `run-vitest.ts` and `router_contract.mjs` helpers since #379),
 `probes` (every executable `tests/integration/probes` source, 0/0 since #377) and

@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import {
 	formatCompressedSkillIndex,
 	formatSkillIndex,
@@ -18,7 +18,7 @@ import type { SkillLike } from "../src/types.ts";
 
 let directory: string;
 beforeEach(() => {
-	directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-context-"));
+	directory = makeTestTempDir("dce-context-", onTestFinished);
 });
 afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
 

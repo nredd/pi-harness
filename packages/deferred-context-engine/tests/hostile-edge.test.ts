@@ -1,4 +1,5 @@
 // @ts-nocheck -- verbatim port of the upstream JavaScript `node:test` suite (assertions unchanged); it was never type-checked upstream.
+
 /**
  * Hostile edge cases found in audit. Several asserts document known residual risks;
  * the ones expected to fail pre-fix are marked with TODO comments matching RESIDUAL-RISKS.
@@ -7,6 +8,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished } from "vitest";
 import { loadConfig, mergeConfig } from "../src/config.ts";
 import { formatCompressedSkillIndex, formatSkillIndex, optimizeSystemPrompt, readSkill } from "../src/context.ts";
 import { createDeferredController } from "../src/engine.ts";
@@ -51,7 +54,7 @@ test("fixed: enabled:false must restore previously deferred tools to active", ()
 });
 
 test("fixed: /deferred reload to enabled:false leaves stripped active set", async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-hostile-disable-"));
+	const directory = makeTestTempDir("pi-deferred-hostile-disable-", onTestFinished);
 	const configPath = path.join(directory, "config.json");
 	fs.writeFileSync(
 		configPath,
@@ -116,7 +119,7 @@ test("fixed: /deferred reload to enabled:false leaves stripped active set", asyn
 });
 
 test("fixed: non-object JSON config is accepted without schema guard", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-hostile-array-"));
+	const directory = makeTestTempDir("pi-deferred-hostile-array-", onTestFinished);
 	const configPath = path.join(directory, "arr.json");
 	fs.writeFileSync(configPath, JSON.stringify([{ enabled: false }]), "utf8");
 
@@ -197,7 +200,7 @@ test("document: replaceAlwaysActive [] soft-locks to spine only", () => {
 });
 
 test("document: readSkill follows symlinks (skill paths are trusted)", () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-deferred-hostile-link-"));
+	const directory = makeTestTempDir("pi-deferred-hostile-link-", onTestFinished);
 	const outside = path.join(os.tmpdir(), `pi-deferred-secret-${Date.now()}.txt`);
 	fs.writeFileSync(outside, "SECRET", "utf8");
 	const link = path.join(directory, "SKILL.md");

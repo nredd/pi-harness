@@ -5,7 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, it } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, beforeEach, describe, it, onTestFinished } from "vitest";
 import {
 	addAlwaysActive,
 	detectAgentConfigKind,
@@ -18,23 +19,23 @@ import { freshConfig } from "./fixtures/node-test.ts";
 
 describe("inferKindFromInstallPath", () => {
 	it("detects npm install under ~/.pi/agent/npm", () => {
-		assert.equal(inferKindFromInstallPath("/home/user/.pi/agent/npm/node_modules/pi-deferred-context-engine"), "pi");
+		assert.equal(inferKindFromInstallPath("/srv/example/.pi/agent/npm/node_modules/pi-deferred-context-engine"), "pi");
 	});
 
 	it("detects install under ~/.omp", () => {
-		assert.equal(inferKindFromInstallPath("/home/user/.omp/plugins/node_modules/pi-deferred-context-engine"), "omp");
+		assert.equal(inferKindFromInstallPath("/srv/example/.omp/plugins/node_modules/pi-deferred-context-engine"), "omp");
 	});
 
 	it("returns unknown for path installs outside agent homes", () => {
 		assert.equal(
-			inferKindFromInstallPath("/home/user/Developer/pi-stack/packages/pi-deferred-context-engine"),
+			inferKindFromInstallPath("/srv/example/Developer/pi-stack/packages/pi-deferred-context-engine"),
 			"unknown",
 		);
 	});
 
 	it("does not treat 'pi' inside a package name as an agent home", () => {
 		assert.equal(
-			inferKindFromInstallPath("/home/user/code/my-pi-tools/packages/pi-deferred-context-engine"),
+			inferKindFromInstallPath("/srv/example/code/my-pi-tools/packages/pi-deferred-context-engine"),
 			"unknown",
 		);
 	});
@@ -54,7 +55,7 @@ describe("detectAgentConfigKind", () => {
 	});
 
 	it("returns unknown for unrelated argv (no repo-name heuristics)", () => {
-		assert.equal(detectAgentConfigKind(["node", "/Users/x/Developer/zero-my-pi/dist/cli.js"], "/bin/node"), "unknown");
+		assert.equal(detectAgentConfigKind(["node", "/srv/example/zero-my-pi/dist/cli.js"], "/bin/node"), "unknown");
 	});
 });
 
@@ -88,7 +89,7 @@ describe("userConfigPath env override", () => {
 	});
 
 	it("custom config roots remain authoritative before and after first pin", () => {
-		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-config-roots-"));
+		const directory = makeTestTempDir("dce-config-roots-", onTestFinished);
 
 		for (const key of ["PI_CONFIG_DIR", "OMP_CONFIG_DIR"]) {
 			const root = path.join(directory, key);
@@ -112,7 +113,7 @@ describe("userConfigPath env override", () => {
 	});
 
 	it("custom roots do not bypass dangling config symlinks during reload or pin saves", () => {
-		const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "dce-dangling-root-"));
+		const directory = makeTestTempDir("dce-dangling-root-", onTestFinished);
 
 		for (const key of ["PI_CONFIG_DIR", "OMP_CONFIG_DIR"]) {
 			for (const layout of ["nested", "flat"]) {
@@ -146,7 +147,7 @@ describe("userConfigPath env override", () => {
 	});
 
 	it("uses Pi's native agent directory without adding a second agent segment", () => {
-		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dce-native-root-"));
+		const directory = makeTestTempDir("dce-native-root-", onTestFinished);
 		const file = path.join(directory, "deferred-tools.json");
 		process.env.PI_CODING_AGENT_DIR = directory;
 		assert.equal(userConfigPath(), file);
