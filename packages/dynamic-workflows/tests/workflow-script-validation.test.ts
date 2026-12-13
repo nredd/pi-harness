@@ -14,7 +14,7 @@ function run(body: string, extra: Record<string, unknown> = {}) {
 	return runWorkflow(`${META}${body}`, { agent: agent as never, persistLogs: false, ...extra });
 }
 
-const REJECTED: Array<[string, string, RegExp]> = [
+const REJECTED: [string, string, RegExp][] = [
 	["empty thread", `await agent("x", { thread: "  " })`, /thread must be a non-empty string/],
 	["non-string thread", `await agent("x", { thread: 5 })`, /thread must be a non-empty string/],
 	["parallel without an array", `await parallel("no")`, /parallel\(\) expects an array of functions/],
@@ -69,7 +69,7 @@ test("parseWorkflowScript accepts literal metadata in every supported shape", ()
 test("parseWorkflowScript rejects metadata that is not a plain literal", () => {
 	const bad = [
 		"export const notMeta = { name: 'x' }\nreturn 1",
-		"export const meta = { name: `a${1}b`, description: 'd' }\nreturn 1",
+		`export const meta = { name: \`a\${1}b\`, description: 'd' }\nreturn 1`,
 		"export const meta = { name: +1, description: 'd' }\nreturn 1",
 		"export const meta = { name: someIdentifier, description: 'd' }\nreturn 1",
 		"export const meta = { [computed]: 1, description: 'd' }\nreturn 1",
