@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.ts";
 
@@ -17,7 +18,7 @@ import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.ts";
  * obvious one to reach for.
  *
  * The wording tracks Claude Code's own `isolation` parameter, whose phrasing
- * models have the most exposure to: one description on the union rather than
+ * models have the most exposure to: one description on the enum rather than
  * per-value ones, opening "Isolation mode.", then a sentence per value in
  * schema order, each with its caveats in a trailing parenthetical. Two clauses
  * are ours, because our shape is not theirs — `"off"` has no counterpart there
@@ -29,7 +30,7 @@ import type { AgentConfig, IsolationMode, ThinkingLevel } from "./types.ts";
  */
 const isolationParamShape = {
 	isolation: Type.Optional(
-		Type.Union([Type.Literal("off"), Type.Literal("worktree")], {
+		StringEnum(["off", "worktree"] as const, {
 			description:
 				'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
 		}),

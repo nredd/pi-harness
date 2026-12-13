@@ -1443,6 +1443,8 @@ What Plan does not reach:
 
 ## Worktree Isolation
 
+The `isolation` tool parameter is a provider-compatible string enum: `off` (the default) or `worktree`.
+
 Set `isolation: worktree` to run an agent in a temporary git worktree:
 
 ```
