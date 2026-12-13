@@ -25,7 +25,6 @@ import subprocess
 import time
 import traceback
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -34,7 +33,7 @@ from pathlib import Path
 from socket import gaierror
 from ssl import SSLError
 from types import MappingProxyType
-from typing import IO, cast, override
+from typing import IO, TYPE_CHECKING, cast, override
 from urllib import request as urllib_request
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit
@@ -47,6 +46,9 @@ from urllib.request import (
 )
 
 from pi_release.paths import GH_BIN, REPO_ROOT
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
 LOGGER = logging.getLogger(__name__)
 CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=None)
@@ -180,7 +182,6 @@ CHILD_ENVIRONMENT_KEYS = frozenset(
         "GITHUB_ACTIONS",
     }
 )
-ProvenanceCheck = Callable[[Path, str], None]
 # Bound public assets, including responses without Content-Length, before allocating their bodies.
 MAX_FETCH_BYTES = 256 * 1024 * 1024
 CONTENT_LENGTH = re.compile(r"[0-9]+")
