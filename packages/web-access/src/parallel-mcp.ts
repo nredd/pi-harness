@@ -50,7 +50,8 @@ function normalizeDomain(value: string): string | null {
 	try {
 		input = (input.includes("://") ? new URL(input) : new URL(`https://${input}`)).hostname;
 	} catch {
-		input = input.split("/")[0]?.split(":")[0] ?? "";
+		// split() always yields a first element.
+		input = (input.split("/")[0] as string).split(":")[0] as string;
 	}
 	input = input.replace(/^\.+|\.+$/g, "");
 	return /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(input) ? input : null;

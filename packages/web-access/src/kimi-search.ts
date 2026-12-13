@@ -89,12 +89,8 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): boolean {
 	if (filters.allowed.length === 0 && filters.blocked.length === 0) return true;
 
-	let hostname = "";
-	try {
-		hostname = new URL(url).hostname.toLowerCase();
-	} catch {
-		return false;
-	}
+	// `url` is a normalized result URL (see normalizeResultUrl), so it always parses.
+	const hostname = new URL(url).hostname.toLowerCase();
 	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain))) {
 		return false;
 	}

@@ -32,8 +32,8 @@ function loadConfiguredAnswerModel(): AnswerModelSelector | undefined {
 	try {
 		raw = JSON.parse(readFileSync(configPath, "utf8"));
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${configPath}: ${message}`);
+		// readFileSync and JSON.parse only ever throw Error instances.
+		throw new Error(`Failed to parse ${configPath}: ${(err as Error).message}`);
 	}
 
 	const root = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;

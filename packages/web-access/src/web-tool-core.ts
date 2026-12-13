@@ -119,6 +119,7 @@ export function parseConfigRoot(raw: string): Record<string, unknown> {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
+		// JSON.parse only ever throws Error instances.
 		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -1090,6 +1091,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		try {
 			normalized = normalizeFetchContentParams(params);
 		} catch (err) {
+			// normalizeFetchContentParams throws only Error instances.
 			const error = (err as Error).message;
 			return { content: [{ type: "text", text: `Error: ${error}` }], details: { error } };
 		}
@@ -1148,6 +1150,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				try {
 					authFetchProfile = resolveAuthFetchProfile(options.auth);
 				} catch (err) {
+					// resolveAuthFetchProfile throws only Error instances.
 					const error = (err as Error).message;
 					return { content: [{ type: "text", text: `Error: ${error}` }], details: { error } };
 				}
@@ -1406,6 +1409,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
+					// findContent never throws; normalizeFindQueries throws an Error.
 					const error = (err as Error).message;
 					return {
 						content: [
@@ -1554,6 +1558,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
+					// findContent never throws; normalizeFindQueries throws an Error.
 					const error = (err as Error).message;
 					return {
 						content: [
@@ -1712,6 +1717,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
+					// findContent never throws; normalizeFindQueries throws an Error.
 					const error = (err as Error).message;
 					return {
 						content: [

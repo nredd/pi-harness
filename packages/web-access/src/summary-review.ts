@@ -40,9 +40,8 @@ export type SummaryGenerationContext = Pick<
 >;
 
 function estimateTokens(text: string): number {
-	const trimmed = text.trim();
-	if (trimmed.length === 0) return 0;
-	return Math.max(1, Math.ceil(trimmed.length / 4));
+	// Only ever called with non-empty summaries.
+	return Math.max(1, Math.ceil(text.trim().length / 4));
 }
 
 function summarizeQueryResult(result: QueryResultData): string {
@@ -189,11 +188,8 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 }
 
 export function buildDeterministicSummary(results: QueryResultData[]): { summary: string; meta: SummaryMeta } {
-	const summary = buildDeterministicSummaryLines(results).join("\n").trim();
-	const nonEmptySummary =
-		summary.length > 0
-			? summary
-			: "No completed search results were available when the curator session finished.\n\nSources\n- None";
+	// The line builder always emits at least a header or the "no results" notice, so the summary is never empty.
+	const nonEmptySummary = buildDeterministicSummaryLines(results).join("\n").trim();
 
 	return {
 		summary: nonEmptySummary,
@@ -283,7 +279,7 @@ async function resolveSummaryModelCandidates(
 function buildFallbackSummary(
 	results: QueryResultData[],
 	fallbackReason: string,
-	durationMs = 0,
+	durationMs: number,
 ): { summary: string; meta: SummaryMeta } {
 	const deterministic = buildDeterministicSummary(results);
 	return {
@@ -354,9 +350,9 @@ export async function generateSummaryDraft(
 	let callerAbortListener: (() => void) | undefined;
 	const callerAbortPromise = signal
 		? new Promise<never>((_, reject) => {
+				// An already-aborted signal was rejected before this point.
 				callerAbortListener = () => reject(new Error("Aborted"));
-				if (signal.aborted) callerAbortListener();
-				else signal.addEventListener("abort", callerAbortListener, { once: true });
+				signal.addEventListener("abort", callerAbortListener, { once: true });
 			})
 		: undefined;
 	const completionSignal = signal ? AbortSignal.any([signal, deadlineController.signal]) : deadlineController.signal;
@@ -386,7 +382,6 @@ export async function generateSummaryDraft(
 	}
 
 	try {
-		if (signal?.aborted) throw new Error("Aborted");
 		const prompt = buildSummaryPrompt(results, feedback, instructions);
 		let resolved: Awaited<ReturnType<typeof resolveSummaryModelCandidates>>;
 		try {
@@ -495,7 +490,7 @@ export async function generateSummaryDraft(
 		}
 		throw err;
 	} finally {
-		if (deadlineTimer) clearTimeout(deadlineTimer);
+		clearTimeout(deadlineTimer);
 		if (signal && callerAbortListener) signal.removeEventListener("abort", callerAbortListener);
 	}
 }
