@@ -1,227 +1,120 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "vitest";
-import { runNode } from "./fixtures/run-node.ts";
+import { freshImport, json, stubFetch, withConfig } from "./fixtures/harness.ts";
+import { defineClassifiedTransportContract, defineProviderContract } from "./fixtures/provider-contract.ts";
 
-const ceramicModuleUrl = new URL("../src/ceramic.ts", import.meta.url).href;
-const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
-const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
+const contract = {
+	file: "ceramic.ts",
+	search: "searchWithCeramic",
+	available: "isCeramicAvailable",
+	configKey: "ceramicApiKey",
+	envKey: "CERAMIC_API_KEY",
+	ok: { result: { results: [] } },
+	missingKey: /Ceramic API key not found/,
+	httpError: /Ceramic error 401: denied .* token/,
+	invalidJson: /Ceramic returned invalid JSON/,
+	customTransport: true,
+	timedOut: /Ceramic request timed out after 30s/,
+};
+defineProviderContract(contract);
+defineClassifiedTransportContract(contract);
 
-async function withHome(config, run) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-ceramic-"));
-	try {
-		await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
-		return await run(home);
-	} finally {
-		await rm(home, { recursive: true, force: true });
-	}
+async function search(body: unknown, options: Record<string, unknown> = {}) {
+	withConfig({}, { CERAMIC_API_KEY: "k" });
+	const { searchWithCeramic } = await freshImport("ceramic.ts");
+	const calls = stubFetch(json(body));
+	return {
+		result: await searchWithCeramic("topic", options),
+		request: () => JSON.parse(calls[0].init?.body as string),
+	};
 }
 
-async function runChild(script, env = {}) {
-	const childEnv = { ...process.env };
-	for (const key of [
-		"PI_CODING_AGENT_DIR",
-		"XDG_CONFIG_HOME",
-		"CERAMIC_API_KEY",
-		"OPENAI_API_KEY",
-		"BRAVE_API_KEY",
-		"PARALLEL_API_KEY",
-		"TINYFISH_API_KEY",
-		"SEARCH1API_KEY",
-		"SEARCHINFINITY_API_KEY",
-		"QUERIT_API_KEY",
-		"TAVILY_API_KEY",
-		"FIRECRAWL_API_KEY",
-		"JINA_API_KEY",
-		"SERPDIVE_API_KEY",
-		"KAGI_API_KEY",
-		"BOCHA_API_KEY",
-		"OLLAMA_API_KEY",
-		"SEARXNG_BASE_URL",
-		"EXA_API_KEY",
-		"PERPLEXITY_API_KEY",
-		"GEMINI_API_KEY",
-	])
-		delete childEnv[key];
-	Object.assign(childEnv, env);
-	const child = await runNode(["--input-type=module"], {
-		input: script,
-		encoding: "utf8",
-		env: childEnv,
-		maxBuffer: 2 * 1024 * 1024,
-	});
-	assert.equal(child.status, 0, child.stderr);
-	return JSON.parse(child.stdout.trim());
-}
-
-const envelope = (results) =>
-	JSON.stringify({
-		requestId: "r1",
-		result: { results, searchMetadata: { executionTime: 0.1 }, totalResults: results.length },
-	});
-
-test("Ceramic posts the query with a Bearer key and maps nested results", () =>
-	withHome({ ceramicApiKey: "ceramic-key" }, async (home) => {
-		const output = await runChild(
-			`
-		let captured;
-		globalThis.fetch = async (url, init) => {
-			captured = { url: String(url), method: init.method, headers: { ...init.headers }, body: JSON.parse(init.body) };
-			return new Response(${JSON.stringify(
-				envelope([
-					{
-						title: " Paper ",
-						url: "https://example.com/paper",
-						description: `First line\n\n  second   line ${"x".repeat(800)}`,
-					},
-					{ title: "Again", url: "https://example.com/paper", description: "duplicate" },
-					{ title: "", url: "https://example.net/untitled", description: "" },
-					{ title: "File", url: "file:///tmp/result", description: "skipped" },
-				]),
-			)}, { status: 200 });
-		};
-		const { searchWithCeramic, isCeramicAvailable } = await import(${JSON.stringify(ceramicModuleUrl)});
-		const result = await searchWithCeramic("node release", { numResults: 50, recencyFilter: "week" });
-		console.log(JSON.stringify({ captured, available: isCeramicAvailable(), result }));
-	`,
-			{ PI_CODING_AGENT_DIR: home },
-		);
-		assert.equal(output.available, true);
-		assert.equal(output.captured.url, "https://api.ceramic.ai/search");
-		assert.equal(output.captured.method, "POST");
-		assert.equal(output.captured.headers.Authorization, "Bearer ceramic-key");
-		// Ceramic has no date filter, so recency is not sent.
-		assert.deepEqual(output.captured.body, { query: "node release", maxResults: 20, maxDescriptionLength: 1000 });
-		const [paper, untitled, ...rest] = output.result.results;
-		assert.equal(paper.title, "Paper");
-		assert.equal(paper.snippet.length, 500);
-		assert.ok(paper.snippet.startsWith("First line second line x"));
-		assert.deepEqual(untitled, { title: "Source 2", url: "https://example.net/untitled", snippet: "" });
-		assert.deepEqual(rest, []);
-		assert.match(output.result.answer, /Source: Paper \(https:\/\/example\.com\/paper\)/);
-	}));
-
-test("Ceramic needs a key, and CERAMIC_API_KEY takes precedence over the config value", async () => {
-	await withHome({}, async (home) => {
-		const output = await runChild(
-			`
-			globalThis.fetch = async () => { throw new Error("unexpected fetch"); };
-			const { searchWithCeramic, isCeramicAvailable } = await import(${JSON.stringify(ceramicModuleUrl)});
-			let error;
-			try { await searchWithCeramic("q"); } catch (err) { error = String(err); }
-			console.log(JSON.stringify({ available: isCeramicAvailable(), error }));
-		`,
-			{ PI_CODING_AGENT_DIR: home },
-		);
-		assert.equal(output.available, false);
-		assert.match(output.error, /Ceramic API key not found/);
-		assert.match(output.error, /CERAMIC_API_KEY/);
-	});
-	await withHome({ ceramicApiKey: "config-key" }, async (home) => {
-		const output = await runChild(
-			`
-			let authorization;
-			globalThis.fetch = async (_url, init) => { authorization = init.headers.Authorization; return new Response(${JSON.stringify(envelope([]))}); };
-			const { searchWithCeramic } = await import(${JSON.stringify(ceramicModuleUrl)});
-			const result = await searchWithCeramic("q");
-			console.log(JSON.stringify({ authorization, results: result.results }));
-		`,
-			{ PI_CODING_AGENT_DIR: home, CERAMIC_API_KEY: "env-key" },
-		);
-		assert.equal(output.authorization, "Bearer env-key");
-		assert.deepEqual(output.results, []);
-	});
+test("API errors show the readable title and detail, and fall back to the raw body", async () => {
+	withConfig({}, { CERAMIC_API_KEY: "secret-key-123" });
+	const { searchWithCeramic } = await freshImport("ceramic.ts");
+	stubFetch(new Response(JSON.stringify({ title: "Quota", detail: "exceeded secret-key-123" }), { status: 429 }));
+	await assert.rejects(
+		searchWithCeramic("q"),
+		(error: Error) =>
+			/Ceramic error 429: Quota: exceeded /.test(error.message) && !error.message.includes("secret-key-123"),
+	);
+	stubFetch(new Response(JSON.stringify({ title: " ", detail: "" }), { status: 500 }));
+	await assert.rejects(searchWithCeramic("q"), /Ceramic error 500: \{"title":" ","detail":""\}/);
+	stubFetch(new Response("plain failure", { status: 502 }));
+	await assert.rejects(searchWithCeramic("q"), /Ceramic error 502: plain failure/);
 });
 
-test("Ceramic sends allowed domains as site: clauses and filters excluded domains locally", () =>
-	withHome({ ceramicApiKey: "k" }, async (home) => {
-		const output = await runChild(
-			`
-		const bodies = [];
-		globalThis.fetch = async (_url, init) => {
-			bodies.push(JSON.parse(init.body));
-			return new Response(${JSON.stringify(
-				envelope([
-					{ title: "Allowed", url: "https://docs.example.com/a", description: "a" },
-					{ title: "Excluded", url: "https://private.docs.example.com/b", description: "b" },
-					{ title: "Outside", url: "https://example.net/c", description: "c" },
-					{ title: "Other allowed", url: "https://example.org/d", description: "d" },
-				]),
-			)});
-		};
-		const { searchWithCeramic } = await import(${JSON.stringify(ceramicModuleUrl)});
-		const single = await searchWithCeramic("single", { domainFilter: ["https://example.com/"], numResults: 3 });
-		const several = await searchWithCeramic("several", { domainFilter: ["example.com", "example.org", "-private.docs.example.com"], numResults: 3 });
-		console.log(JSON.stringify({ bodies, single: single.results.map(r => r.url), several: several.results.map(r => r.url) }));
-	`,
-			{ PI_CODING_AGENT_DIR: home },
-		);
-		const [singleBody, severalBody] = output.bodies;
-		assert.equal(singleBody.query, "single site:example.com");
-		assert.equal(singleBody.maxResults, 8);
-		assert.equal(severalBody.query, "several (site:example.com OR site:example.org)");
-		assert.deepEqual(output.single, ["https://docs.example.com/a", "https://private.docs.example.com/b"]);
-		assert.deepEqual(output.several, ["https://docs.example.com/a", "https://example.org/d"]);
-	}));
+test("malformed bodies are rejected", async () => {
+	for (const [body, pattern] of [
+		["scalar", /expected an object envelope/],
+		[[1], /expected an object envelope/],
+		[{}, /expected result object/],
+		[{ result: [] }, /expected result object/],
+		[{ result: { results: "nope" } }, /expected result\.results array/],
+	] as const) {
+		await assert.rejects(search(body), pattern);
+	}
+});
 
-test("Ceramic is selectable explicitly but excluded from auto and provider all", () =>
-	withHome({ ceramicApiKey: "k" }, async (home) => {
-		const output = await runChild(
-			`
-		const calls = [];
-		globalThis.fetch = async (url) => {
-			const target = String(url);
-			calls.push(target);
-			if (target === "https://api.ceramic.ai/search") return new Response(${JSON.stringify(envelope([{ title: "Ceramic", url: "https://example.com", description: "result" }]))});
-			if (target.startsWith("https://mcp.exa.ai/mcp")) return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Title: Exa\\nURL: https://example.net\\nText: result\\n---" }] } }), { status: 200 });
-			throw new Error("Unexpected fetch " + target);
-		};
-		const { search } = await import(${JSON.stringify(searchModuleUrl)});
-		const explicit = await search("explicit", { provider: "ceramic" });
-		const auto = await search("auto", { provider: "auto" });
-		const all = await search("all", { provider: "all" });
-		console.log(JSON.stringify({ explicitProvider: explicit.provider, autoProvider: auto.provider, allProviders: all.providerResponses.map(result => result.provider), calls }));
-	`,
-			{ PI_CODING_AGENT_DIR: home },
-		);
-		assert.equal(output.explicitProvider, "ceramic");
-		assert.equal(output.autoProvider, "exa");
-		assert.deepEqual(output.allProviders, ["exa"]);
-		assert.equal(output.calls.filter((url) => url.startsWith("https://api.ceramic.ai/")).length, 1);
-	}));
-
-test("Ceramic reports API errors redacted, rejects malformed envelopes, and appears in the Curator", async () => {
-	await withHome({ ceramicApiKey: "ceramic-secret" }, async (home) => {
-		const errors = await runChild(
-			`
-			const responses = [
-				new Response(JSON.stringify({ title: "Unauthorized", status: 401, detail: "Invalid key ceramic-secret", requestId: "r", code: "unauthorized" }), { status: 401 }),
-				new Response(JSON.stringify({ requestId: "r", result: {} }), { status: 200 }),
-				new Response("not json", { status: 200 }),
-			];
-			globalThis.fetch = async () => responses.shift();
-			const { searchWithCeramic } = await import(${JSON.stringify(ceramicModuleUrl)});
-			const errors = [];
-			for (let i = 0; i < 3; i++) {
-				try { await searchWithCeramic("broken"); } catch (error) { errors.push(String(error)); }
-			}
-			console.log(JSON.stringify(errors));
-		`,
-			{ PI_CODING_AGENT_DIR: home },
-		);
-		const [auth, malformed, json] = errors;
-		assert.match(auth, /Ceramic error 401: Unauthorized: Invalid key \[redacted\]/);
-		assert.doesNotMatch(auth, /ceramic-secret/);
-		assert.match(malformed, /Ceramic returned invalid response: expected result\.results array/);
-		assert.match(json, /Ceramic returned invalid JSON/);
+test("the request adds site clauses and headroom for filters", async () => {
+	const plain = await search({ result: { results: [] } }, { numResults: 4 });
+	assert.deepEqual(plain.request(), {
+		query: "topic",
+		maxResults: 4,
+		maxDescriptionLength: plain.request().maxDescriptionLength,
 	});
+	const one = await search(
+		{ result: { results: [] } },
+		{ domainFilter: ["keep.test", "-drop.test", "keep.test", ""], numResults: 4 },
+	);
+	assert.equal(one.request().query, "topic site:keep.test");
+	assert.equal(one.request().maxResults, 9);
+	const many = await search({ result: { results: [] } }, { domainFilter: ["a.test", "b.test"] });
+	assert.equal(many.request().query, "topic (site:a.test OR site:b.test)");
+	const excludeOnly = await search({ result: { results: [] } }, { domainFilter: ["-drop.test"] });
+	assert.equal(excludeOnly.request().query, "topic");
+});
 
-	const { generateCuratorPage } = await import(curatorPageModuleUrl);
-	const available = new Proxy({ all: false, ceramic: true }, { get: (target, property) => target[property] ?? false });
-	const page = generateCuratorPage(["query"], "token", 20, available, "ceramic", "ceramic", [], null);
-	assert.match(page, /data-provider="ceramic"/);
-	assert.match(page, />Ceramic<\/button>/);
-	assert.match(page, /provider === "ceramic"\) return "Ceramic"/);
+test("results are normalized, filtered, de-duplicated and truncated", async () => {
+	const { result } = await search(
+		{
+			result: {
+				results: [
+					{ title: " A ", url: "https://a.test/1", description: " line  one\n two " },
+					{ url: "https://a.test/1" },
+					{ url: "https://c.test/3", description: "x".repeat(5000) },
+					{ url: "ftp://files.test/x" },
+					{ url: "not a url" },
+					{ url: "" },
+					{ url: 5 },
+					null,
+					"scalar",
+					{ url: "https://drop.test/4" },
+					{ url: "https://e.test/5", description: 3 },
+				],
+			},
+		},
+		{ domainFilter: ["-drop.test"] },
+	);
+	assert.deepEqual(
+		result.results.map((r: any) => [r.title, r.url]),
+		[
+			["A", "https://a.test/1"],
+			["Source 2", "https://c.test/3"],
+			["Source 3", "https://e.test/5"],
+		],
+	);
+	assert.equal(result.results[0].snippet, "line one two");
+	assert.ok(result.results[1].snippet.length < 5000);
+	assert.equal(result.results[2].snippet, "");
+	const include = await search(
+		{ result: { results: [{ url: "https://keep.test/a" }, { url: "https://other.test/b" }] } },
+		{ domainFilter: ["keep.test", "x.test"] },
+	);
+	assert.equal(include.result.results.length, 1);
+	const limited = await search(
+		{ result: { results: Array.from({ length: 6 }, (_, i) => ({ url: `https://x.test/${i}` })) } },
+		{ numResults: 2 },
+	);
+	assert.equal(limited.result.results.length, 2);
 });

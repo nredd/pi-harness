@@ -21,6 +21,8 @@ export interface ProviderContract {
 	missingKey?: RegExp;
 	httpError?: RegExp;
 	invalidJson?: RegExp;
+	/** The provider works without a key, so config problems only surface when a search runs. */
+	keyless?: boolean;
 	/** The provider accepts any parseable config document, so a JSON array is not an error. */
 	lenientConfig?: boolean;
 	/** Extra config merged under the credential, for providers that need an endpoint or zone. */
@@ -47,23 +49,39 @@ export function defineProviderContract(contract: ProviderContract): void {
 		return freshImport(file);
 	};
 
-	test(`${file}: config is absent, malformed, not an object, or cached`, async () => {
-		withConfig(undefined, contract.env);
-		assert.equal((await freshImport(file))[available](), false);
-		withConfig("{nope", contract.env);
-		const malformed = await freshImport(file);
-		assert.throws(() => malformed[available](), /Failed to parse .*web-search\.json/);
-		if (!contract.lenientConfig) {
+	if (contract.keyless) {
+		test(`${file}: config problems surface when a search runs`, async () => {
+			withConfig(undefined, contract.env);
+			stubFetch(json(contract.ok));
+			assert.ok(await invoke(await freshImport(file)));
+			withConfig("{nope", contract.env);
+			await assert.rejects(invoke(await freshImport(file)), /Failed to parse .*web-search\.json/);
 			withConfig("[1]", contract.env);
-			const array = await freshImport(file);
-			assert.throws(() => array[available](), /expected a JSON object/);
-		}
-		const dir = withConfig({ ...contract.config, [configKey]: "cfg-key" }, contract.env);
-		const ok = await freshImport(file);
-		assert.equal(ok[available](), true);
-		rmSync(`${dir}/web-search.json`);
-		assert.equal(ok[available](), true);
-	});
+			await assert.rejects(invoke(await freshImport(file)), /expected a JSON object/);
+			const dir = withConfig({ ...contract.config }, contract.env);
+			const mod = await freshImport(file);
+			await invoke(mod);
+			rmSync(`${dir}/web-search.json`);
+			await invoke(mod);
+		});
+	} else
+		test(`${file}: config is absent, malformed, not an object, or cached`, async () => {
+			withConfig(undefined, contract.env);
+			assert.equal((await freshImport(file))[available](), false);
+			withConfig("{nope", contract.env);
+			const malformed = await freshImport(file);
+			assert.throws(() => malformed[available](), /Failed to parse .*web-search\.json/);
+			if (!contract.lenientConfig) {
+				withConfig("[1]", contract.env);
+				const array = await freshImport(file);
+				assert.throws(() => array[available](), /expected a JSON object/);
+			}
+			const dir = withConfig({ ...contract.config, [configKey]: "cfg-key" }, contract.env);
+			const ok = await freshImport(file);
+			assert.equal(ok[available](), true);
+			rmSync(`${dir}/web-search.json`);
+			assert.equal(ok[available](), true);
+		});
 
 	if (contract.missingKey) {
 		test(`${file}: a missing key explains where to set it`, async () => {

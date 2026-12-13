@@ -205,7 +205,7 @@ export async function searchWithBocha(query: string, options: SearchOptions = {}
 		activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 	activityMonitor.logComplete(activityId, response.status);
