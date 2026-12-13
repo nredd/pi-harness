@@ -1,5 +1,7 @@
 # pi-memory
 
+This snapshot comes from unreleased upstream main at [`842727466171c9e50209ed6fe53463a952e5a5f6`](https://github.com/jayzeng/pi-memory/commit/842727466171c9e50209ed6fe53463a952e5a5f6), not the npm 0.4.2 release. The upstream MIT license is retained.
+
 [![npm version](https://img.shields.io/npm/v/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
 [![npm downloads](https://img.shields.io/npm/dm/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
 [![license](https://img.shields.io/npm/l/pi-memory)](LICENSE)
