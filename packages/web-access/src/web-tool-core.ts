@@ -119,8 +119,8 @@ export function parseConfigRoot(raw: string): Record<string, unknown> {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		// JSON.parse only ever throws Error instances.
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error(`Invalid config in ${WEB_SEARCH_CONFIG_PATH}: expected a JSON object`);
@@ -434,10 +434,7 @@ function formatSearchSummary(results: SearchResult[], answer: string): string {
 	return output;
 }
 
-function formatSourceCheckResult(
-	artifact: ResearchArtifact,
-	getSearchContentTool: string | null = DEFAULT_TOOL_NAMES.getSearchContent,
-): string {
+function formatSourceCheckResult(artifact: ResearchArtifact, getSearchContentTool: string | null): string {
 	const assessment = artifact.claims?.[0];
 	const lines = [`# Source check: ${artifact.query}`, ""];
 	if (assessment) {
@@ -1094,7 +1091,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		try {
 			normalized = normalizeFetchContentParams(params);
 		} catch (err) {
-			const error = err instanceof Error ? err.message : String(err);
+			// normalizeFetchContentParams throws only Error instances.
+			const error = (err as Error).message;
 			return { content: [{ type: "text", text: `Error: ${error}` }], details: { error } };
 		}
 		const { urlList, options } = normalized;
@@ -1152,7 +1150,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				try {
 					authFetchProfile = resolveAuthFetchProfile(options.auth);
 				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
+					// resolveAuthFetchProfile throws only Error instances.
+					const error = (err as Error).message;
 					return { content: [{ type: "text", text: `Error: ${error}` }], details: { error } };
 				}
 			}
@@ -1410,7 +1409,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
+					// findContent never throws; normalizeFindQueries throws an Error.
+					const error = (err as Error).message;
 					return {
 						content: [
 							{
@@ -1558,7 +1558,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
+					// findContent never throws; normalizeFindQueries throws an Error.
+					const error = (err as Error).message;
 					return {
 						content: [
 							{
@@ -1716,7 +1717,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						},
 					};
 				} catch (err) {
-					const error = err instanceof Error ? err.message : String(err);
+					// findContent never throws; normalizeFindQueries throws an Error.
+					const error = (err as Error).message;
 					return {
 						content: [
 							{
