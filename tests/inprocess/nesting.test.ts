@@ -5,7 +5,7 @@ import { toolCall } from "@nredd/pi-test-lib/faux";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile, report } from "./agents-support.ts";
-import { isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateStackHome, loadOwned, loadThirdParty, ownedPackageDir } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let h: Harness;
@@ -17,10 +17,10 @@ beforeAll(async () => {
 		neverDefer: ["Agent"],
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadThirdParty("workflow"), await loadThirdParty("deferred")],
+		factories: [await loadThirdParty("workflow"), await loadOwned("@nredd/pi-deferred-context-engine")],
 		packages: [
 			fileURLToPath(new URL("../", import.meta.resolve("@quintinshaw/pi-dynamic-workflows"))),
-			fileURLToPath(new URL("./", import.meta.resolve("pi-deferred-context-engine"))),
+			ownedPackageDir("@nredd/pi-deferred-context-engine"),
 		],
 	});
 });

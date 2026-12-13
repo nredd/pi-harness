@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runTools } from "../../packages/dev-tools/tests/fixtures/session.ts";
 import { agentStack, closeAgentStack, jsonFile } from "./agents-support.ts";
-import { isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateStackHome, loadOwned } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let h: Harness;
@@ -16,7 +16,7 @@ beforeAll(async () => {
 		promotionLifetime: "session",
 		alwaysActive: ["search_tools", "Agent", "get_subagent_result", "steer_subagent"],
 	});
-	h = await agentStack(home.root, { factories: [await loadThirdParty("deferred")] });
+	h = await agentStack(home.root, { factories: [await loadOwned("@nredd/pi-deferred-context-engine")] });
 });
 afterAll(async () => {
 	try {

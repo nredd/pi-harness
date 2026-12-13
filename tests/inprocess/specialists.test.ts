@@ -20,7 +20,7 @@ import {
 	unavailable,
 	WEB,
 } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, loadThirdParty, ownedPackageDir } from "./support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 	"code-reviewer": {
@@ -59,10 +59,11 @@ beforeAll(async () => {
 		throw new Error("Specialist scope tests must not access the network");
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadThirdParty("web"), await loadThirdParty("memory")],
-		packages: ["pi-web-access", "pi-memory"].map((name) =>
-			fileURLToPath(new URL("./", import.meta.resolve(`${name}/package.json`))),
-		),
+		factories: [await loadThirdParty("web"), await loadOwned("@nredd/pi-memory")],
+		packages: [
+			fileURLToPath(new URL("./", import.meta.resolve("pi-web-access/package.json"))),
+			ownedPackageDir("@nredd/pi-memory"),
+		],
 	});
 });
 afterAll(async () => {

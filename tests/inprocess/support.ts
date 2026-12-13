@@ -17,7 +17,9 @@ const FORK_ENTRIES = {
 	"pi-subagents": { dir: "subagents", entry: "src/index.ts" },
 } as const;
 const OWNED_ENTRIES = {
+	"@nredd/pi-deferred-context-engine": "deferred-context-engine",
 	"@nredd/pi-dev-tools": "dev-tools",
+	"@nredd/pi-memory": "memory",
 	"@nredd/pi-session-kit": "session-kit",
 	"@nredd/pi-subscription-router": "subscription-router",
 } as const;
@@ -290,18 +292,21 @@ export async function loadFork(fork: ForkName): Promise<ExtensionFactory> {
 
 /** Load an owned workspace's real source entry; callers may also pass its createXxx factory directly. */
 export async function loadOwned(name: OwnedName): Promise<ExtensionFactory> {
-	return loadFactory(new URL(`packages/${OWNED_ENTRIES[name]}/src/index.ts`, ROOT));
+	return loadFactory(new URL(`packages/${OWNED_ENTRIES[name]}/src/index.ts`, ROOT), name === "@nredd/pi-memory");
+}
+
+/** Absolute directory of an owned workspace, for child `packages` settings. */
+export function ownedPackageDir(name: OwnedName): string {
+	return fileURLToPath(new URL(`packages/${OWNED_ENTRIES[name]}/`, ROOT));
 }
 
 /** Load pinned third-party manifest entries from this workspace, never the live install. */
-export async function loadThirdParty(name: "workflow" | "deferred" | "web" | "memory"): Promise<ExtensionFactory> {
+export async function loadThirdParty(name: "workflow" | "web"): Promise<ExtensionFactory> {
 	const entries = {
 		workflow: () => new URL("../extensions/workflow.ts", import.meta.resolve("@quintinshaw/pi-dynamic-workflows")),
-		deferred: () => new URL(import.meta.resolve("pi-deferred-context-engine")),
 		web: () => new URL("dist/index.js", import.meta.resolve("pi-web-access/package.json")),
-		memory: () => new URL(import.meta.resolve("pi-memory")),
 	};
-	return loadFactory(entries[name](), name === "memory");
+	return loadFactory(entries[name]());
 }
 
 export interface StackOptions {

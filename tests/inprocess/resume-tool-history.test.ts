@@ -11,7 +11,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { jsonFile } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadThirdParty, startStack } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, loadThirdParty, startStack } from "./support.ts";
 
 /** The deferred tool `search_tools` promotes; the original reports named `web_enable`, but any promoted tool applies. */
 const PROMOTED = "web_search";
@@ -55,12 +55,21 @@ async function wirePayload(context: TranscriptContext): Promise<WirePayload> {
 	return captured;
 }
 
-/** Tools the request's system messages remove; proves the scenario produced the history under test. */
-function removedTools(context: TranscriptContext): string[] {
-	return context.messages.flatMap((message) =>
+/** Tools the given system messages remove. */
+function removedTools(
+	messages: readonly { role: string; toolsRemoved?: readonly ({ name: string } | string)[] }[],
+): string[] {
+	return messages.flatMap((message) =>
 		message.role === "system"
 			? (message.toolsRemoved ?? []).map((tool) => (typeof tool === "string" ? tool : tool.name))
 			: [],
+	);
+}
+
+/** The persisted transcript removes the tool, proving the scenario produced the history under test. */
+function transcriptRemoved(h: Harness): string[] {
+	return removedTools(
+		h.session.sessionManager.getBranch().flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
 	);
 }
 
@@ -111,7 +120,7 @@ async function start(promotionLifetime: "run" | "session"): Promise<Harness> {
 	});
 	const h = await startStack({
 		cwd: home.root,
-		factories: [await loadThirdParty("web"), await loadThirdParty("deferred")],
+		factories: [await loadThirdParty("web"), await loadOwned("@nredd/pi-deferred-context-engine")],
 	});
 	started = h;
 	return h;
@@ -189,7 +198,9 @@ it("resume after a promoted deferred tool went inactive declares no orphan tool 
 	]);
 	await h.session.prompt("read it again");
 	if (!request) throw new Error("expected the resumed request");
-	expect(removedTools(request)).toContain(PROMOTED);
+	// The engine drops a demoted tool's add and remove from the request together, so no removal is orphaned.
+	expect(transcriptRemoved(h)).toContain(PROMOTED);
+	expect(removedTools(request.messages)).not.toContain(PROMOTED);
 	expect(unresolved(await nativePayload(request))).toEqual([]);
 });
 
@@ -207,6 +218,8 @@ it("continuing a run after demoting a promoted deferred tool declares no orphan 
 	await h.session.prompt("promote, then demote");
 	expect(h.session.getActiveToolNames()).not.toContain(PROMOTED);
 	if (!request) throw new Error("expected the continuation request");
-	expect(removedTools(request)).toContain(PROMOTED);
+	// The engine drops a demoted tool's add and remove from the request together, so no removal is orphaned.
+	expect(transcriptRemoved(h)).toContain(PROMOTED);
+	expect(removedTools(request.messages)).not.toContain(PROMOTED);
 	expect(unresolved(await nativePayload(request))).toEqual([]);
 });
