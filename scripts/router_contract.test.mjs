@@ -9,7 +9,9 @@ import { test, vi } from "vitest";
 const ANTHROPIC_USAGE = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage";
 
-const recorded = vi.hoisted(() => ({ services: [], routers: [], registered: [] }));
+const recorded = vi.hoisted(() => ({ services: [], routers: [], registered: [], writes: [] }));
+
+vi.mock("node:fs", () => ({ writeFileSync: (...args) => recorded.writes.push(args) }));
 
 vi.mock("PACKED_ROUTER_USAGE", () => ({
 	UsageService: class {
@@ -92,4 +94,6 @@ test("the fixture prewarms both providers' usage, then registers the packed thre
 		],
 	);
 	assert.deepEqual(recorded.registered, [pi]);
+	// The unsubstituted reads-file placeholder records nothing; `package_contracts.py` substitutes a path per run.
+	assert.deepEqual(recorded.writes, []);
 });

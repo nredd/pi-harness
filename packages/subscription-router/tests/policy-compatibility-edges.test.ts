@@ -1,4 +1,8 @@
-/** Extended receipts generated against immutable pre-calculus base 1e93038c, not the new compiler. */
+/**
+ * Extended receipts generated against immutable pre-calculus base 1e93038c, not the new compiler. The third receipt
+ * (settle recovery) asserted the `SettleRecovery` class that cut R1 (#1720) removed; it stays archived at `3a0df3a9`
+ * and its entry stays in the byte-identical snapshot as an obsolete entry. Do not update the snapshot.
+ */
 import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionCommandContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
@@ -6,7 +10,6 @@ import { expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.ts";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
-import { SettleRecovery } from "../src/recovery.ts";
 import { formatDecision, type RouteDecision, Router } from "../src/router.ts";
 import { UsageService } from "../src/usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -263,54 +266,6 @@ it("preserves overlapping exact-snapshot confirmations in both completion orders
 				blocks: tracker.active(),
 				cached: usage.peek("anthropic"),
 				admission: router.admit("router/race", new Map([["race", profile]]), env),
-			});
-		}
-	expect(JSON.stringify(results, null, 2)).toMatchSnapshot();
-});
-
-it("preserves terminal partial refusal and empty-output recovery receipts", async () => {
-	const results = [];
-	for (const strategy of [undefined, "ordered", "balanced"] as const)
-		for (const partial of [false, true]) {
-			const profile = parseConfig({
-				profiles: { recovery: { strategy, chain: [{ model: "a/sonnet" }, { model: "b/terra" }] } },
-			})[0];
-			if (!profile) throw new Error("fixture profile missing");
-			const clock = new Clock();
-			const usage = new CachedUsage(clock);
-			usage.set("a", 0);
-			usage.set("b", 0);
-			const tracker = new ExhaustionTracker(clock.now);
-			const router = new Router(usage, tracker, clock.now);
-			const recovery = new SettleRecovery(router);
-			let reads = 0;
-			const env = {
-				resolve: (entry: { provider: string; id: string }) => ({ ...entry, api: "test" }) as unknown as Model<Api>,
-				refresh: async () => {
-					reads++;
-					usage.set("a", 100);
-					return { block: true, window: "weekly", scope: "provider" as const, resetAt: clock.now() + 60_000 };
-				},
-			};
-			const message = {
-				...fauxAssistantMessage(partial ? "visible partial" : [], {
-					stopReason: "error",
-					errorMessage: "insufficient_quota",
-					timestamp: clock.now(),
-				}),
-				provider: "a",
-				model: "sonnet",
-			};
-			const event = {
-				entries: [],
-				context: { contextEntries: [{ sourceEntry: { id: "failed", type: "message", message }, messages: [message] }] },
-			} as unknown as Parameters<SettleRecovery["handle"]>[0];
-			results.push({
-				strategy,
-				partial,
-				outcome: await recovery.handle(event, profile, env, undefined),
-				reads,
-				blocks: tracker.active(),
 			});
 		}
 	expect(JSON.stringify(results, null, 2)).toMatchSnapshot();

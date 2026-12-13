@@ -1,9 +1,12 @@
-/** Real Pi quota confirmation keeps completed evidence at the collector's total deadline. */
+/** Real Pi retry-route quota confirmation keeps completed evidence at the collector's total deadline. */
 import { createHarness, fauxAssistantMessage, type Harness, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it, vi } from "vitest";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { UsageService } from "../src/usage.ts";
+
+/** Retryable, so the retry route confirms: terminal errors are no longer confirmed at settle (cut R1, #1720). */
+const RETRY = "429 Too Many Requests: rate_limit_error";
 
 it("recovers R1 at 20s with R2 still fetching until 24s", async () => {
 	const epoch = Date.parse("2030-01-01T00:00:00Z");
@@ -40,6 +43,7 @@ it("recovers R1 at 20s with R2 still fetching until 24s", async () => {
 		for (let i = 0; i < 2; i++) {
 			const harness = await createHarness({
 				useModelRuntimeStream: true,
+				settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } },
 				extensionFactories: [
 					createSubscriptionRouter({
 						config: {
@@ -80,9 +84,8 @@ it("recovers R1 at 20s with R2 still fetching until 24s", async () => {
 		const [one, two] = sessions;
 		if (!a || !b || !one || !two) throw new Error("Missing session fixture");
 		a.setResponses(
-			[0, 1].map(
-				() => () =>
-					fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota", timestamp: now }),
+			[0, 1, 2, 3].map(
+				() => () => fauxAssistantMessage("", { stopReason: "error", errorMessage: RETRY, timestamp: now }),
 			),
 		);
 		b.setResponses([fauxAssistantMessage("recovered one")]);
@@ -113,7 +116,8 @@ it("recovers R1 at 20s with R2 still fetching until 24s", async () => {
 		expect(tracker.active()).toHaveLength(1);
 		await advance(4_000);
 		await second;
-		expect(a.state.callCount).toBe(2);
+		// The second session's confirmation timed out, so its retry stays on `a` once more (a terminal error is no longer confirmed, cut R1).
+		expect(a.state.callCount).toBe(3);
 		expect(b.state.callCount).toBe(1);
 		expect(usage.peek("anthropic")).toMatchObject({ status: "stale", windows: [{ usedPercent: 0 }] });
 		expect((await usage.get({} as never, "anthropic", { force: true })).message).toContain("Backing off");
