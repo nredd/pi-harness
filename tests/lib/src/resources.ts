@@ -30,7 +30,7 @@ interface Resolved {
 	path?: string;
 }
 
-/** Normalise `input` so the real loader names it exactly as the fork harness did. */
+/** Normalise `input` so the stock loader names it as it would an on-disk extension. */
 function resolve(input: TestExtensionInput, index: number): Resolved {
 	if (typeof input === "function") return { name: String(index + 1), factory: input };
 	if ("name" in input) return { name: input.name, factory: input.factory };
@@ -49,7 +49,7 @@ interface Owned {
 }
 
 /**
- * Report `extension` as loaded from `path`, as the fork's loader did, including everything its
+ * Report `extension` as loaded from `path`, as a path-loaded extension would be, including everything its
  * factory already registered under the inline name, MCP servers included.
  */
 function repoint(extension: Extension, owned: Owned, path: string, runtime: ExtensionRuntime): void {
@@ -102,7 +102,7 @@ export async function createTestExtensionsResult(
 			extensionFactories: resolved.map(({ name, factory }) => ({
 				name,
 				factory: async (pi) => {
-					// Like the fork, stop at the first failure: later factories never run.
+					// Stop at the first failure: later factories never run.
 					if (thrown.length > 0) return;
 					try {
 						await factory(pi);
