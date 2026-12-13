@@ -19,7 +19,7 @@ test("issue 302: history-only implementation stays ordinary context when Plan Mo
 	assert.equal(implementationHandoff, "Implement the plan.");
 	assert.equal(context.statuses.get("plan-mode"), undefined);
 
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const implementationMessages = [
 		{ role: "user", content: "Plan a one-line README change." },

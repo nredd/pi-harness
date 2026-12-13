@@ -88,7 +88,7 @@ test("failed tree restoration retains the prior Plan state, policy, and workflow
 	const call = mock.handlers.get("tool_call")?.[0];
 	assert.ok(call);
 	assert.equal(await call({ toolName: "read", input: { path: "README.md" } }, context.ctx), undefined);
-	const transformContext = mock.handlers.get("context")?.[0];
+	const transformContext = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(transformContext);
 	await transformContext({ messages: [] }, context.ctx);
 	assert.equal(await call({ toolName: "read", input: { path: "README.md" } }, context.ctx), undefined);

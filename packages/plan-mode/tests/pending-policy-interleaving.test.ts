@@ -46,7 +46,7 @@ for (const snapshotEnabled of [false, true]) {
 		await mock.handlers.get("session_start")?.[0]?.({ reason: "new" }, context.ctx);
 		const input = mock.handlers.get("input")?.[0];
 		const command = mock.commands.get("plan");
-		const transform = mock.handlers.get("context")?.[0];
+		const transform = mock.handlers.get("context_with_system")?.[0];
 		const call = mock.handlers.get("tool_call")?.[0];
 		assert.ok(input && command && transform && call);
 		const appendEntry = mock.pi.appendEntry;

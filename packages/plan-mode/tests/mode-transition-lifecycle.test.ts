@@ -33,7 +33,7 @@ test("inactive state-only resume and reload leave ordinary context unchanged", a
 	const resumed = createPlanPi({ activeTools: ["read"] });
 	planMode(resumed.pi, { readSettings: async () => ({ kind: "missing" as const }) });
 	const resumedContext = createPlanContext({ sessionManager });
-	const contextHook = resumed.handlers.get("context")?.[0];
+	const contextHook = resumed.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const messages = [{ role: "user", content: "ordinary request" }];
 

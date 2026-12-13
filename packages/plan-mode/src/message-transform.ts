@@ -1,4 +1,5 @@
 import { PLAN_MODE_COMPLETE_TOOL_NAME } from "./completion-tool.ts";
+import { leadingSummaryBoundary } from "./mode-contract.ts";
 import { PLAN_MESSAGE_TYPE } from "./presentation.ts";
 import type { ActiveImplementationPlan } from "./state.ts";
 
@@ -112,8 +113,7 @@ export function injectActiveImplementationContext(messages: unknown[], activeImp
 	});
 	if (foundCurrentHandoff || foundCurrentContext) return messagesWithoutStaleContext;
 
-	let insertionIndex = 0;
-	while (isSummaryMessage(messagesWithoutStaleContext[insertionIndex])) insertionIndex += 1;
+	const insertionIndex = leadingSummaryBoundary(messagesWithoutStaleContext);
 	const contextMessage = {
 		role: "custom" as const,
 		customType: PLAN_IMPLEMENTATION_CONTEXT_MESSAGE_TYPE,
