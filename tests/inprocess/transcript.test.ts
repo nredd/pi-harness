@@ -78,7 +78,13 @@ it.each([
 		expect(outcomes(h, name).map((r) => r.isError)).toEqual([false]);
 		const screen = host.viewport();
 		expect(screen.join("\n")).toContain(`${name} ${name === "write" ? "new.txt" : "notes.txt"}`);
-		expect(screen.join("\n")).toContain(["alpha", "gamma", "two"][index]);
+		const text = screen.join("\n");
+		// Stock-visible content per built-in (the base's fork one-line summaries and entry rules are an approved cut).
+		if (name === "read") for (const line of ["alpha", "beta"]) expect(text).toContain(line);
+		// Edit shows a line-numbered diff ("-N beta" / "+N gamma" per stock's diff component format).
+		if (name === "edit") for (const diff of [/-\s*\d+\s+beta/, /\+\s*\d+\s+gamma/]) expect(text).toMatch(diff);
+		if (name === "write") for (const line of ["one", "two"]) expect(text).toContain(line);
+		expect(host.wrappedRows()).toEqual([]);
 		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
 	// Positive control through stock's public widget factory: an overlong line written to the same terminal
@@ -243,7 +249,7 @@ it.each([
 						typeof args === "object" &&
 						"description" in args &&
 						"prompt" in args &&
-						args.description === "timestamp child" &&
+						args.description === "history child" &&
 						args.prompt === "historical child prompt"
 					)
 						rendered.add(generation);
@@ -259,10 +265,10 @@ it.each([
 		observe,
 	]);
 	await routePhysical(h.session.modelRuntime, child);
-	child.setResponses([fauxAssistantMessage("CHILD TIMESTAMP PROOF")]);
+	child.setResponses([fauxAssistantMessage("CHILD HISTORY PROOF")]);
 
 	h.setResponses([
-		fauxAssistantMessage([fauxToolCall("todo", { action: "create", subject: "Timestamped task" })], {
+		fauxAssistantMessage([fauxToolCall("todo", { action: "create", subject: "History task" })], {
 			timestamp: Date.parse("2000-06-01T12:00:00Z"),
 			stopReason: "toolUse",
 		}),
@@ -270,7 +276,7 @@ it.each([
 			[
 				fauxToolCall("Agent", {
 					subagent_type: "general-purpose",
-					description: "timestamp child",
+					description: "history child",
 					prompt: "historical child prompt",
 					model: "kid/child",
 					run_in_background: false,
@@ -288,8 +294,8 @@ it.each([
 	host.resize(columns, 90);
 	await host.settle();
 	const assertRows = () => {
-		const task = rowOf(host, /todo .*Timestamped task/);
-		const agent = rowOf(host, /timestamp child/);
+		const task = rowOf(host, /todo .*History task/);
+		const agent = rowOf(host, /history child/);
 		expect(task).toBeLessThan(agent);
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};
