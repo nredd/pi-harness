@@ -96,12 +96,9 @@ async function fetchReadmeViaApi(owner: string, repo: string, ref: string): Prom
 					resolve(null);
 					return;
 				}
-				try {
-					const decoded = Buffer.from(stdout.trim(), "base64").toString("utf-8");
-					resolve(decoded.length > 8192 ? `${decoded.slice(0, 8192)}\n\n[README truncated at 8K chars]` : decoded);
-				} catch {
-					resolve(null);
-				}
+				// `Buffer.from(string, "base64")` never throws: invalid input decodes to fewer bytes.
+				const decoded = Buffer.from(stdout.trim(), "base64").toString("utf-8");
+				resolve(decoded.length > 8192 ? `${decoded.slice(0, 8192)}\n\n[README truncated at 8K chars]` : decoded);
 			},
 		);
 	});
@@ -120,11 +117,8 @@ async function fetchFileViaApi(owner: string, repo: string, path: string, ref: s
 					resolve(null);
 					return;
 				}
-				try {
-					resolve(Buffer.from(stdout.trim(), "base64").toString("utf-8"));
-				} catch {
-					resolve(null);
-				}
+				// `Buffer.from(string, "base64")` never throws: invalid input decodes to fewer bytes.
+				resolve(Buffer.from(stdout.trim(), "base64").toString("utf-8"));
 			},
 		);
 	});
