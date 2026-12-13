@@ -3,9 +3,21 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
 import { UsageService } from "../../packages/subscription-router/src/usage.ts";
-import { OFFLINE, routePhysical, StackUsage } from "./goal-support.ts";
+import { GoalStack, OFFLINE, routePhysical, StackUsage } from "./goal-support.ts";
 
 const ctx = {} as Pick<ExtensionContext, "modelRegistry">;
+
+it("rejects a configured physical provider whose transport disappeared", async () => {
+	const stack = await GoalStack.create();
+	const [physical] = stack.registerPhysical([{ provider: "lost-fixture", id: "model" }]);
+	if (!physical) throw new Error("Missing physical fixture");
+	physical.unregister();
+	try {
+		expect(() => stack.prepareModels()).toThrow("Missing faux transport");
+	} finally {
+		await stack.cleanup();
+	}
+});
 
 it("refuses network and credential reads", async () => {
 	await expect(OFFLINE.fetch("https://api.anthropic.com/api/oauth/usage", {})).rejects.toThrow(

@@ -11,7 +11,7 @@ import {
 	collectorFor,
 	registerCollector,
 } from "../src/collectors.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { Router } from "../src/router.ts";
 import { COLLECTED_PROVIDERS, type RegistryContext, UsageService, type UsageSnapshot } from "../src/usage.ts";
@@ -83,8 +83,8 @@ it("does not publish a collector result after a shared denial", async ({ onTestF
 		},
 	});
 	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
-	const reader = new ExhaustionTracker(dir);
-	const writer = new ExhaustionTracker(dir);
+	const reader = new ProviderDenialLatch(dir);
+	const writer = new ProviderDenialLatch(dir);
 	usage.setDenialGuard((id) => reader.isDenied(id));
 	const inFlight = usage.get(ctx, provider);
 	await started.promise;
@@ -101,8 +101,8 @@ it("rechecks a shared denial after credential lookup before collector dispatch",
 	const read = vi.fn(fake.read);
 	install({ ...fake, read });
 	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
-	const reader = new ExhaustionTracker(dir);
-	const writer = new ExhaustionTracker(dir);
+	const reader = new ProviderDenialLatch(dir);
+	const writer = new ProviderDenialLatch(dir);
 	usage.setDenialGuard((id) => reader.isDenied(id));
 	const inFlight = usage.get(ctx, provider);
 	writer.deny(provider);
@@ -351,7 +351,77 @@ it("answers a read overtaken by an invalidation with the newer reading, or says 
 	usage.invalidate(provider);
 	lone.resolve(reading);
 	expect(await orphaned).toMatchObject({ status: "error" });
+	expect(usage.peek(provider)).toBeUndefined();
 	remove();
+});
+
+it("prioritizes cancellation over a newer replacement after invalidation", async () => {
+	const { usage } = harness();
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	const read = vi
+		.fn(fake.read)
+		.mockImplementationOnce(() => {
+			started.resolve();
+			return pending.promise;
+		})
+		.mockResolvedValue(reading);
+	install({ ...fake, read });
+	const controller = new AbortController();
+	const original = usage.get(ctx, provider, { signal: controller.signal });
+	await started.promise;
+	usage.invalidate(provider);
+	await usage.get(ctx, provider);
+	controller.abort();
+	pending.resolve(reading);
+	expect(await original).toMatchObject({ status: "error", message: "Usage request was cancelled." });
+});
+
+it("rejects a stale replacement after invalidation", async () => {
+	let now = T0;
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	const read = vi
+		.fn(fake.read)
+		.mockImplementationOnce(() => {
+			started.resolve();
+			return pending.promise;
+		})
+		.mockResolvedValue(reading);
+	install({ ...fake, read });
+	const usage = new UsageService({
+		fetch: vi.fn(),
+		getAccessToken: async () => "synthetic",
+		now: () => now,
+		monotonicNow: () => now - T0,
+	});
+	const original = usage.get(ctx, provider);
+	await started.promise;
+	usage.invalidate(provider);
+	await usage.get(ctx, provider);
+	now += 6 * 60_000;
+	pending.resolve(reading);
+	expect(await original).toMatchObject({ status: "error" });
+});
+
+it("rejects a replacement read before the requested boundary", async () => {
+	const { usage } = harness();
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	const read = vi
+		.fn(fake.read)
+		.mockImplementationOnce(() => {
+			started.resolve();
+			return pending.promise;
+		})
+		.mockResolvedValue(reading);
+	install({ ...fake, read });
+	const original = usage.get(ctx, provider, { notBefore: T0 + 1 });
+	await started.promise;
+	usage.invalidate(provider);
+	await usage.get(ctx, provider);
+	pending.resolve(reading);
+	expect(await original).toMatchObject({ status: "error" });
 });
 
 it("never passes a late credential to a retired registration", async () => {
@@ -409,7 +479,7 @@ it.each([NaN, Infinity, -1, 101, "100"])(
 			status: "error",
 			message: "Usage response had an unsupported shape.",
 		});
-		const router = new Router(usage, new ExhaustionTracker(), () => T0);
+		const router = new Router(usage, new ProviderDenialLatch(), () => T0);
 		expect(router.blockedBy({ provider, id: "faux-one" })).toBeUndefined();
 	},
 );
@@ -461,7 +531,7 @@ it("copies bounded reading fields without accepting adapter metadata or out-of-r
 	expect(snapshot.credits).not.toHaveProperty("raw");
 	expect(snapshot.windows[0]).not.toHaveProperty("basis");
 	expect(snapshot.windows[0]?.resetAt).toBeUndefined();
-	const router = new Router(usage, new ExhaustionTracker(), () => T0);
+	const router = new Router(usage, new ProviderDenialLatch(), () => T0);
 	expect(router.blockedBy({ provider, id: "faux-one" })).toMatchObject({ reason: "fake exhausted" });
 });
 

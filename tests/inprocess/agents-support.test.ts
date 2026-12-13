@@ -1,9 +1,41 @@
 /** Teardown must settle an unfinished reviewer turn before another test can run. */
 import { toolCall } from "@nredd/pi-test-lib/faux";
-import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
 import { agentStack, closeAgentStack } from "./agents-support.ts";
 import { isolateStackHome } from "./support.ts";
+
+it("rejects a faux provider with no registered transport", async () => {
+	const home = await isolateStackHome();
+	const faux = registerFauxProvider({ api: "missing-agent-fixture" });
+	faux.unregister();
+	try {
+		await expect(agentStack(home.root, { fauxProvider: faux })).rejects.toThrow("Missing faux transport");
+	} finally {
+		await home.cleanup();
+	}
+});
+
+it.each([false, true])("releases the faux bridge on failure (provided=%s)", async (provided) => {
+	const home = await isolateStackHome();
+	const faux = provided ? registerFauxProvider({ api: "caller-owned-agent-fixture" }) : undefined;
+	try {
+		await expect(
+			agentStack(home.root, {
+				fauxProvider: faux,
+				first: [
+					() => {
+						throw new Error("fixture startup failed");
+					},
+				],
+			}),
+		).rejects.toThrow();
+		expect(Reflect.has(globalThis, Symbol.for("pi-subagents:test-faux-bridge"))).toBe(false);
+	} finally {
+		faux?.unregister();
+		await home.cleanup();
+	}
+});
 
 it("aborts and drains a running reviewer and parent before disposing their session", async () => {
 	const home = await isolateStackHome();

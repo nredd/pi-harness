@@ -3,7 +3,7 @@ import { type ExtensionCommandContext, type ExtensionContext, SessionManager } f
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ConfigResult, loadConfig, type Profile } from "../src/config.ts";
-import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
+import { PROVIDER_DENIED, ProviderDenialLatch } from "../src/exhaustion.ts";
 import subscriptionRouter from "../src/index.ts";
 import { ResetView } from "../src/reset-view.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
@@ -37,7 +37,7 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 		monotonicNow: () => elapsed,
 		getAccessToken: async () => "fake-token",
 	});
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
 	const recording = createRecordingPi({
@@ -129,6 +129,19 @@ describe("router usage RPC", () => {
 		h.tracker.deny("openai-codex");
 		expect((await h.admit({ model: "openai-codex/test" })).data).toMatchObject({ ok: false, wait: false });
 	});
+	it("does not latch malformed balanced JSON at message end", async () => {
+		const h = await harness(false);
+		const message = {
+			role: "assistant",
+			stopReason: "error",
+			provider: "openai-codex",
+			errorMessage: '403: {"error":true false}',
+			timestamp: T0,
+		};
+		await h.handlers.get("message_end")?.({ message }, {} as ExtensionCommandContext);
+		expect(h.tracker.isDenied("openai-codex")).toBe(false);
+	});
+
 	it("stops collector reads on denial and resumes only after an explicit reset", async () => {
 		const h = await harness();
 		const notify = vi.fn();
@@ -936,6 +949,8 @@ describe("router usage RPC", () => {
 	it("admits a dispatch whose model is not a string as an unknown ref, never coercing it", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(true, [profile]);
+		h.tracker.deny("anthropic");
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
 		expect((await h.admit({ model: 42 })).data).toEqual({ ok: true });
 		expect((await h.admit({ model: ["anthropic/sonnet"] })).data).toEqual({ ok: true });
 	});

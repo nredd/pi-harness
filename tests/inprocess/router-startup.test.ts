@@ -47,6 +47,8 @@ interface Started {
 	runtime: ModelRuntime;
 	/** Paths of the extensions core actually loaded (inline factories have none). */
 	extensionPaths: string[];
+	extensionErrors: unknown[];
+	startupRoute: unknown;
 	selected(): Selection;
 }
 
@@ -175,6 +177,9 @@ describe("router/default startup, quota dispatch and resume", () => {
 			modelsPath: join(agentDir, "models.json"),
 		});
 		for (const p of physical) await routePhysical(runtime, p);
+		// Stock registerProvider fires unawaited availability refreshes that can finish after the router registers and
+		// briefly drop it from the auth snapshot. A fresh refresh supersedes them so startup selection is deterministic.
+		await runtime.refresh({ allowNetwork: false });
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
@@ -182,6 +187,10 @@ describe("router/default startup, quota dispatch and resume", () => {
 			modelRuntime: runtime,
 			resourceLoaderOptions: { extensionFactories: factories, noSkills: true, noPromptTemplates: true, noThemes: true },
 		});
+		const startupRoute = {
+			model: runtime.getModel("router", "default"),
+			auth: runtime.getProviderAuthStatus("router"),
+		};
 		const cli = options.cliModel ? resolveCliModel({ cliModel: options.cliModel, modelRuntime: runtime }) : undefined;
 		if (cli?.error) throw new Error(cli.error);
 		const { session, modelFallbackMessage } = await createAgentSessionFromServices({
@@ -195,6 +204,8 @@ describe("router/default startup, quota dispatch and resume", () => {
 			modelFallbackMessage,
 			runtime,
 			extensionPaths: services.resourceLoader.getExtensions().extensions.map((e) => e.path),
+			extensionErrors: services.resourceLoader.getExtensions().errors,
+			startupRoute,
 			selected: () => `${session.model?.provider}/${session.model?.id}`,
 		};
 		started.push(result);
@@ -360,7 +371,15 @@ describe("router/default startup, quota dispatch and resume", () => {
 			const s = await launch({ router: "package" });
 			// `router/default` is selected, with no fallback message, when the router loads through `packages`
 			// (core nredd/pi#101/#102, v1.3.0-nredd.12; deterministic guard: `virtual-models.test.ts` there).
-			expect(s.selected()).toBe(VIRTUAL);
+			expect(
+				s.selected(),
+				JSON.stringify({
+					errors: s.extensionErrors,
+					notifications: stack.notifications,
+					paths: s.extensionPaths,
+					startupRoute: s.startupRoute,
+				}),
+			).toBe(VIRTUAL);
 			expect(s.modelFallbackMessage).toBeUndefined();
 			expect(s.extensionPaths.map((path) => path.replaceAll("\\", "/"))).toEqual([
 				expect.stringMatching(/packages\/subscription-router\/src\/index\.ts$/),

@@ -28,20 +28,13 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
-import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
+import { PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import {
-	type Admission,
-	formatDecision,
-	RETRY_TARGET_UNKNOWN,
-	type RouteDecision,
-	type RouteEnv,
-	Router,
-} from "./router.ts";
+import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -78,14 +71,14 @@ export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "f
 export interface SubscriptionRouterOptions {
 	config: ConfigResult;
 	usage: RouterUsage;
-	tracker?: ExhaustionTracker;
+	tracker?: ProviderDenialLatch;
 	now?: () => number;
 	codexResets?: Pick<CodexResets, "inspect" | "redeem">;
 }
 
 interface Shared {
 	usage: RouterUsage;
-	tracker: ExhaustionTracker;
+	tracker: ProviderDenialLatch;
 	codex?: CodexResets;
 	view?: ViewStore;
 }
@@ -124,7 +117,7 @@ function shared(): Shared {
 	if (!host[SHARED_KEY]) {
 		const usage = new UsageService();
 		const agentDir = getAgentDir();
-		const tracker = new ExhaustionTracker(join(agentDir, "router-state", "provider-denials"));
+		const tracker = new ProviderDenialLatch(join(agentDir, "router-state", "provider-denials"));
 		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage) };
 	}
 	return host[SHARED_KEY];
@@ -219,7 +212,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 	return async (pi: ExtensionAPI): Promise<void> => {
 		const now = options?.now ?? Date.now;
 		const state: Shared = options
-			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker() }
+			? { usage: options.usage, tracker: options.tracker ?? new ProviderDenialLatch() }
 			: shared();
 		const { usage: cache, tracker } = state;
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -305,12 +298,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				thinkingLevels: THINKING_LEVELS,
 				route: async (request, ctx) => {
 					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
-					// retry never confirms, marks or switches: it keeps its failed model (`Router.retain`), for requester and registrant alike.
-					if (request.reason === "retry") {
-						// No identified failed model means nothing to keep, and picking one would be a silent substitution: refuse.
-						if (!request.failed) throw new Error(RETRY_TARGET_UNKNOWN);
-						return router.retain(profile, request.failed, request);
-					}
+					// retry never confirms, marks or switches: `Router.route` retains or refuses it before consulting the requester.
+					if (request.reason === "retry") return router.route(profile, request, routeEnv(registry ?? ctx));
 					const { session, appendEntry } = ctx as RequesterContext;
 					const env = routeEnv(registry ?? ctx);
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.

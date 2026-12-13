@@ -115,7 +115,8 @@ After D3 nothing in the extension ever wrote a mark, so `grep` found no producti
 `reconcile`/`subscribe` (callers were `Router.quotaFilters`, `subscription_usage`, the usage RPC, the view writer and
 `CodexResets`). Removed:
 - `src/exhaustion.ts`: `ExhaustionMark`, marks, backoff, projection, `blocking`, `active`, `reconcile`, `subscribe` and the clock
-  constructor arguments. The tracker is now the provider denial latch only, `new ExhaustionTracker(denialDir?)`.
+  constructor arguments. The tracker is now the provider denial latch only, `new ProviderDenialLatch(denialDir?)`;
+  `ExhaustionTracker` remains an alias for existing callers.
 - `src/router.ts`: the confirmed-mark branch of `quotaFilters` and the `observeResets` hook (`UsageService.observeResets`,
   `UsageDecider.observeResets`). The always-passing `confirmed-quota` filter is kept so persisted decision JSON keeps its shape.
 - `src/failure.ts`: every non-denial class (`billing`, `daily`, `rolling`, `hinted`, `per-minute`, `unknown-quota`, `weak`, `not-quota`),
@@ -184,8 +185,7 @@ production behavior changes; this is separate from the production cuts R1-R6. No
 Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
 - Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
   `SettleRecovery` receipts), all kept at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`. The other two receipts stay live and the
-  snapshot is byte-identical (sha256 `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`, also listed under "Legacy routing
-  receipts"), leaving the third entry as an obsolete record.
+  original snapshot is archived at that commit; the current snapshot differs after approved cuts (see "Legacy routing receipts").
 - Terminal cases now assert inertness (original error retained; no read, mark, edit, notice or second dispatch; a fresh request dispatches
   again): `scenarios/{recovery,failover-bounds,inferred-evidence,policies,ownership}.test.ts`, `usage-rpc.test.ts`, and, in the root stack suite,
   `tests/inprocess/quota-goal.test.ts` (terminal rows).
@@ -226,11 +226,13 @@ JITI_FS_CACHE=false npx vitest run test/policy-compatibility-edges.test.ts -u
 These commands use the historical base's `test/` directory, not the current `tests/` layout.
 That old-base run wrote three snapshots, with all three tests passing. The resulting snapshot was
 copied back unchanged; both compatibility suites then passed against the policy implementation
-without snapshot updates. All observations, credentials and errors are synthetic.
+without snapshot updates. Later approved cuts changed the live snapshots. All observations, credentials and errors are synthetic.
 
 SHA-256:
-- `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
-- `policy-compatibility-edges.test.ts.snap`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
+- Original `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
+- Current `policy-compatibility.test.ts.snap`: `35d4485bcd5782818600f6401359bd4648c51f77916e5da9e4861018dd734141`
+- Archived `policy-compatibility-edges.test.ts.snap` at `3a0df3a9e71f987bf27d410bd514933a44078e9f`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
+- Current `policy-compatibility-edges.test.ts.snap`: `acbdf9144cc8eb4b786a28362a1459ff760c9d0c53411b1812572fe32b0e3536`
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -457,7 +459,8 @@ Confirmation evaluates that exact returned snapshot, not a potentially different
 
 When the router receives a `403` with a recognized affirmative service denial for the credential,
 rather than a temporary error or permission refusal for a request or model, it latches the provider
-and surfaces a fixed diagnostic instead of the response body. Later router selections and admission
+and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
+malformed or truncated JSON never latches a denial. Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
 sessions also recheck it before handing off credentials. Other providers stay eligible.
@@ -918,7 +921,7 @@ exhaustion fails open. A fresh unlimited snapshot does not bypass a tracker bloc
 
 These statements deliberately distinguish selection-time guarantees from accounting
 models. The deterministic simulator calls the real `Router.route`, `Router.pick`,
-`ExhaustionTracker` and `UsageService.decisionFor`; quota observations, clock and
+`ProviderDenialLatch` and `UsageService.decisionFor`; quota observations, clock and
 physical resolution are fixtures. `CachedUsage.peek` is also substituted: it returns
 mutable snapshots without production `peek`'s expiry-to-stale conversion (the scorer
 itself handles both forms). These tests

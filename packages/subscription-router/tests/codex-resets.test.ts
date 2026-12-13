@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { CodexResetError, codexIdentity } from "../src/codex-contract.ts";
 import { CodexResets } from "../src/codex-resets.ts";
 import type { CodexSession } from "../src/codex-session.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { ResetJournal } from "../src/reset-journal.ts";
 import { UsageService } from "../src/usage.ts";
 import { NOW, payload, token } from "./fixtures/codex.ts";
@@ -44,7 +44,7 @@ function setup() {
 			),
 	);
 	const usage = new UsageService({ now: () => now, getAccessToken: getToken, fetch });
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const open = vi.fn(
 		async (): Promise<CodexSession> => ({
 			identity: codexIdentity(current),

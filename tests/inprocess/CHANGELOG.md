@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replace seven forced tool-free final-report assertions with bounded incomplete-settlement checks after the approved child-runtime cut (test-only change, #1719).
+
 - Replace the routed `Explore` success assertion with refusal when its extension-disabled child cannot register the virtual route (test-only cut, #1719).
 
 - Remove `profile-switch-tools.test.ts` after the approved profile-switch notice cut (#1715).

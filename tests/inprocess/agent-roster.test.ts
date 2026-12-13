@@ -368,14 +368,15 @@ it("runs an explicit inherited Plan allow/deny decision for discovery, never an 
 	});
 	const inspect = await observeCommands(h);
 	for (const shouldDeny of [false, true]) {
+		const before = checked.length;
 		deny = shouldDeny;
 		h.setResponses([
 			toolCalls(spawn("policy", { subagent_type: "viewer", model: "policy/model", run_in_background: false })),
 			answer("done"),
 		]);
 		await h.session.prompt("discovery policy");
+		expect(checked.slice(before)).toContain("list_agents");
 	}
-	expect(checked.filter((name) => name === "list_agents")).toHaveLength(2);
 	const children = records(h);
 	expect(rosterResult(required(children[0])).agents).toHaveLength(2);
 	expect(text(required(required(children[1]).session).messages.find((m) => m.role === "toolResult"))).toContain(
