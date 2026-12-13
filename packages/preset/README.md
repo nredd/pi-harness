@@ -16,8 +16,13 @@ The full managed preset is still not a supported release: no installer, no profi
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
 
+<<<<<<< ours
 Tested hosts: `devDependencies` pin stock Pi `1.9.0`, but the package tests have not been run against it (see
 [Development](#development)); `make check-package-contracts` installs the packed
+=======
+Tested hosts: the package tests run on core `v1.3.0-nredd.10` (upstream `1.3.0` plus the fork's patch queue,
+the release tarballs pinned in `devDependencies`); `make check-package-contracts` installs the packed
+>>>>>>> theirs
 preset into exact stock Pi `1.9.0` and loads its footer and skills through that host's resource loader. Peers are `*` per Pi's package rules.
 
 ## Install only the footer
