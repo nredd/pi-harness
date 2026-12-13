@@ -35,7 +35,7 @@ describe("todo renderCall — live fallback invalidation", () => {
 		expect(invalidate).not.toHaveBeenCalled();
 	});
 
-	it("treats a context without `probe` (upstream 1.5 shape) as a real render", () => {
+	it("treats a context without `probe` (stock Pi 1.9.0 shape) as a real render", () => {
 		const render = renderCallOf();
 		const state: RenderState = {};
 		const invalidate = vi.fn();
