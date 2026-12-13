@@ -154,7 +154,7 @@ export function registerTodoTool(pi: ExtensionAPI, options: { homeDir?: string }
 				state.taskSnapshot = { tasks: details.tasks, nextId: details.nextId };
 				queueMicrotask(() => context?.invalidate());
 			}
-			return renderTodoResult(result, theme, opts);
+			return renderTodoResult(result, theme, { ...opts, isError: context?.isError });
 		},
 	});
 }
