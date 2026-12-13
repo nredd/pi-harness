@@ -19,7 +19,7 @@ formatting, linting and assists there. Snapshot provenance and oracle rules are 
 
 Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router
 suite through its shared helpers and reject the real fork-only `tests/inprocess/footer-router.test.ts`
-graph. The documented Node/Bun scope for the pinned fork and stock Pi `1.5.2` was the router
+graph. The documented Node/Bun scope for the pinned fork and stock Pi `1.5.2` (historical: the stock port targets 1.9.0) was the router
 suite minus these four `tests/scenarios/` files, which still run in the full fork suite. Its case count is
 not restated here: the #1720 changes added, rewrote and removed tests and it has not been recounted:
 
@@ -44,23 +44,40 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 
 ### Cancellation ownership
 
-**Settle recovery is disabled (#1720).** The router registers no `agent_before_settle` handler: it never
-confirms a quota error at the settle boundary, omits a failed message or requests a continuation, so the original
-error stands and only a fresh user request retries. Likewise a route without a provable requester context writes no
-`router:decision` entry (the decision stays in memory for `/router status`); only the requester a route carries
-writes. Neither depends on `ctx.signal`: its presence does not prove cancellation safety. The removed handler and
-`src/recovery.ts` (with their unit tests) are at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`;
-re-enabling needs a host measurement of abort, requester-ownership and late-confirmation behavior. Retry routing
-(`reason: "retry"`) still confirms inside `route()` under the selection guards in `tests/scenarios/ownership.test.ts`. Decision history rides in stock's per-branch virtual-model state: a route returns `state: { v: 1, decisions }` (a profile's first
-decision and each change of chosen model, last 5), stock stores it on the requesting branch and hands it back as `request.state`, and
-`/router status` shows the history stored on the branch when the session has no live log of its own (stored history lists model changes only,
-so it can omit newer repeats still in memory), so history survives reload and resume without any requester write. That stock behavior is read from the pinned declarations, not measured. **Retries without a requester (feature loss on stock, #1720).** Stock passes `route()` the registering session's context and no requester,
-and the router cannot tell a private runtime from one shared by several sessions, so it never treats the registrant as the
-requester. A retry there keeps the physical model that just failed (ordinary transient retries are unchanged), reads no usage
-evidence, commits no inferred mark and switches to no other model. Provider denial still latches the provider and throws, so
-there is no second dispatch. Quota failover through the retry route is therefore off on stock, like settle recovery,
-until stock gives the route its requester or a host measurement proves otherwise. Requester-carrying contexts (the retired fork) keep
-the full retry behavior and its selection guard.
+What changed for stock (#1720), and why each part is there. Stock behavior below is read from the pinned 1.9.0 declarations and
+source; none of it has been measured, and the existing settle-cancellation case has not been run first (hosted stock run pending).
+
+**Owner-approved: terminal errors fail closed.** The router registers no `agent_before_settle` handler: it never confirms a quota
+error at the settle boundary, omits a failed message or requests a continuation, so the original error stands and only a fresh user
+request retries. A route without a requester writes no `router:decision` entry. Neither depends on `ctx.signal`, whose presence does
+not prove cancellation safety. The legacy golden test and snapshot are archived unchanged at immutable commit
+`3a0df3a9e71f987bf27d410bd514933a44078e9f`, as are the removed handler and `src/recovery.ts`. (The approval is recorded in the body
+of the commit that made this change, not in an issue comment.) Re-enabling needs a host measurement of abort, requester-ownership and
+late-confirmation behavior.
+
+**Temporary conservative decision, NOT an owner-approved permanent removal: retries without a requester.** Stock passes `route()`
+the registering session's context and no requester, and the router cannot tell a private runtime from one shared by several sessions,
+so it never treats the registrant as the requester. A retry there keeps the physical model that just failed (ordinary transient
+retries are unchanged), reads no usage evidence, commits no mark and switches to no other model. Provider denial still latches the
+provider and throws, so there is no second dispatch. A partial failure is replayed on the same model by the host's ordinary retry;
+the partial-output refusal needs a confirmed block, so it does not fire here. What stock therefore loses until it supplies the
+requester or a host measurement proves otherwise:
+
+- no read-confirmed or failure-inferred quota block is ever recorded, and failure counts do not grow, so a provider without a usage
+  collector is never avoided;
+- no failover through the retry route and no settle recovery;
+- no persisted `router:decision` session entries (see below for the replacement).
+
+Requester-carrying contexts (the retired fork host) keep the full retry behavior and its selection guard; the scenario files under
+`tests/scenarios/` run on that host and therefore exercise that path, not stock's. Stock's path is covered only by synthetic unit
+cases in `tests/usage-rpc.test.ts` until a stock-host scenario exists.
+
+**Decision history.** A route returns `state: { v: 1, decisions }` (a profile's first decision and each change of chosen model, last 5).
+Per the declarations stock stores it on the requesting branch and hands it back as `request.state`, so it should survive reload and
+resume. The tests build branch entries by hand and exercise only `src/decision-state.ts`; they do not show that stock stores or returns
+the state. Stored state with any malformed decision is ignored. `/router status` shows a session its own live log, else only the history
+stored on its branch (model changes only, so it can omit newer repeats); it never shows the registrant's log of other routes. Only a
+context with no session manager at all falls back to that log.
 
 ### Legacy routing receipts
 
@@ -452,14 +469,14 @@ partial-output mark were retired by #1720). A read-confirmed mark is shared prov
 display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
 Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
 provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
-and failure counts. Inferred marks live in memory only for now (#1402).
+and failure counts. Inferred marks live in memory only for now (#1402). Without a requester (stock) no mark of either kind is recorded; see "Cancellation ownership".
 
 Terminal quota errors (`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) are not
 retried upstream and end the run. Since #1720 the router does nothing at `agent_before_settle`: no confirmation,
 no omission, no continuation, no mark, no notice. The original error stays in the transcript and the next user
-request routes afresh from the unchanged evidence. Router quota failover (the retry route) refuses failed messages
+request routes afresh from the unchanged evidence. On a requester-carrying host, router quota failover (the retry route) refuses failed messages
 containing nonempty text/thinking or any tool call: emitted output cannot be retracted safely, so retry
-explicitly. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
+explicitly. Without a requester (stock) nothing switches, so a partial failure is replayed on the same model by the ordinary host retry. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
 including partial attempts core already omitted. Prior successful tool turns remain in context and are not
 re-executed.
 
@@ -477,7 +494,7 @@ model and transport errors never mark; a billing failure infers a provider-wide 
 the `failure` adapter, after any authoritative read. There is no predictive switch, new recovery engine,
 cross-tier or paid API fallback.
 
-Retry recovery captures the requesting session's selection generation, durable model-change identity
+On a requester-carrying host, retry recovery captures the requesting session's selection generation, durable model-change identity
 and cancellation signal before awaiting confirmation. The durable identity also guards requesters
 using a shared route without loading their own router extension. Manual pins, another profile, away-and-back selection, session replacement
 or cancellation invalidate its permission to record a routing decision or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
@@ -852,8 +869,8 @@ scoring grace expires. Adding model references never creates provider capacity.
 Legacy `ordered` and `balanced` compile to legacy affinity and reset-headroom primitives. They retain
 historical numeric operations, 20% margin, direct/continuation affinity, serialized decisions and timing
 of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
-the failed member, confirmed-quota-only failover, partial-output replay refusal and per-turn terminal
-recovery caps. `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
+the failed member, confirmed-quota-only failover and partial-output replay refusal on a requester-carrying host
+(without a requester nothing switches; the per-turn terminal recovery caps were retired by #1720). `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
 only a recheck hint; dispatch may park again. No policy borrows a different router profile.
 
 `/router explain <profile> [--json]` is a cached-only fresh-dispatch forecast with no incumbent, refresh,
@@ -862,7 +879,7 @@ filter verdicts, snapshot age/TTL/grace, applicable active/inactive windows, lim
 chain tie-break and chosen member or empty reason/recheck hint. It omits credentials, URLs, headers,
 balances and raw errors. A forecast can differ from the actual incumbent-bearing route.
 New-policy `router:decision` traces include version 1 evaluation, including sticky/retry decisions.
-The last five requesting-session traces are in memory; only first choices and changes persist. This is
+The last five traces of a requesting session are in memory (on stock, only first choices and changes in the branch route state). This is
 not a full durable audit. Legacy traces remain unchanged; scores never enter prompts.
 
 Fairness is conditional, not a no-starvation promise: fresh independent prompts with finite independent

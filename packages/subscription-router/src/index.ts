@@ -346,9 +346,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const state = stateOf();
 				state.recent.push(decision);
 				if (state.recent.length > RECENT_DECISIONS) state.recent.shift();
-				if (state.persisted.get(decision.profile) === decision.chosen) return;
+				// Nothing to write for an unowned route: its history lives in the branch route state instead.
+				if (!append || state.persisted.get(decision.profile) === decision.chosen) return;
 				state.persisted.set(decision.profile, decision.chosen);
-				append?.(DECISION_ENTRY, decision);
+				append(DECISION_ENTRY, decision);
 			} catch {}
 		};
 		/**
@@ -394,7 +395,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						// No requester in the context: stock builds `ctx` per request for the session that REGISTERED the route,
 						// which may not be the one asking, so ownership is unproven and the registrant is never treated as the requester.
 						// A retry here therefore keeps the model that just failed: no evidence read, no inferred mark, no switch.
-						// Denial and partial-output refusals need no ownership and still apply.
+						// Denial still throws (it needs no ownership). The partial-output refusal needs a confirmed block, so
+						// it cannot fire here: a partial failure is replayed on the same model by the host's ordinary retry.
 						const env = routeEnv(registry ?? ctx, usage, confirmation);
 						const onDecision = (decision: RouteDecision): void => {
 							record(decision);
@@ -611,9 +613,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
 				}
 				const own = sessionDecisions(ctx.sessionManager).recent;
-				// This session's live log, else the history stored on its branch (survives reload and resume), else the registrant's.
-				const stored = own.length > 0 ? [] : historyFromBranch(ctx.sessionManager?.getBranch?.(), ROUTER_PROVIDER);
-				const decisions = own.length > 0 ? own : stored.length > 0 ? stored : registrantState.recent;
+				// A session shows its own live log, else only the history stored on its branch: the registrant's log may hold
+				// another session's routes on a shared runtime. Contexts with no session manager (raw hosts) have no branch to ask.
+				const decisions =
+					own.length > 0
+						? own
+						: ctx.sessionManager
+							? historyFromBranch(ctx.sessionManager.getBranch?.(), ROUTER_PROVIDER)
+							: registrantState.recent;
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}

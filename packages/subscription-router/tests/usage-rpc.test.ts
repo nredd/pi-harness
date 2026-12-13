@@ -704,11 +704,28 @@ describe("router usage RPC", () => {
 		);
 		expect(partial?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 		expect(h.fetch.mock.calls.length).toBe(before);
+		expect(h.tracker.active()).toEqual([]);
+		expect(h.tracker.isDenied("anthropic")).toBe(false);
 		// Provider denial still throws: no route, so no second dispatch, and the latch is shared.
 		const denial = '{"error":{"code":403,"message":"Access to the service has been denied for your credential."}}';
 		await expect(
 			registration?.route({ reason: "retry", thinkingLevel: "off", failed: failed(denial) } as never, ctx as never),
 		).rejects.toThrow(PROVIDER_DENIED);
+		expect(h.tracker.isDenied("anthropic")).toBe(true);
+	});
+
+	it("status shows a session only its own branch history, never the registrant's log of other routes (#1720)", async () => {
+		const { h, ctx, notify, tick } = await routed();
+		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
+		tick(MINUTE);
+		// A sibling's route fills the registrant's in-memory log.
+		await registration?.route({ reason: "user", thinkingLevel: "off" } as never, ctx as never);
+		const own = vi.fn();
+		await h.status({ ...ctx, ui: { notify: own }, sessionManager: { getBranch: () => [] } } as never);
+		expect(String(own.mock.calls[0]?.[0])).not.toContain("last decisions");
+		// Without a session manager there is no branch to ask, so the registrant's log is all there is.
+		await h.status(ctx);
+		expect(String(notify.mock.calls.at(-1)?.[0])).toContain("last decisions");
 	});
 
 	it("refuses a retry when its captured manager view becomes stale", async () => {

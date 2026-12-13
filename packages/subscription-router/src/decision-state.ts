@@ -7,7 +7,7 @@
  * branch unless it is `request.state` itself, must be JSON-serializable and is ignored for `direct` requests;
  * `request.state` is the state last returned on the branch; the stored entry is a custom entry of type
  * `pi.virtual-model-state` with data `{ provider, modelId, state }`. Whether the runtime does exactly this is not
- * measured here.
+ * measured: the tests here build branch entries by hand and exercise only these functions.
  */
 
 import type { RouteDecision } from "./router.ts";
@@ -23,9 +23,34 @@ export interface RouteHistory {
 	decisions: RouteDecision[];
 }
 
+/** One stored decision, checked for every field status and ordering read: stored state is untrusted input. */
+const isDecision = (value: unknown): value is RouteDecision => {
+	const d = value as Partial<RouteDecision> | null;
+	return (
+		typeof d === "object" &&
+		d !== null &&
+		Number.isFinite(d.at) &&
+		typeof d.profile === "string" &&
+		typeof d.strategy === "string" &&
+		typeof d.reason === "string" &&
+		typeof d.chosen === "string" &&
+		Array.isArray(d.candidates) &&
+		d.candidates.every(isModelRow) &&
+		Array.isArray(d.blocked) &&
+		d.blocked.every(isModelRow)
+	);
+};
+
+/** A candidate or blocked row: an object naming its model, which is all status formats from it. */
+const isModelRow = (row: unknown): boolean =>
+	typeof row === "object" && row !== null && typeof (row as { model?: unknown }).model === "string";
+
+/** The decisions of a stored state, or none when it is not ours or any element is malformed (diagnostics only). */
 const decisionsOf = (state: unknown): RouteDecision[] => {
 	const candidate = state as Partial<RouteHistory> | null | undefined;
-	return candidate?.v === 1 && Array.isArray(candidate.decisions) ? candidate.decisions : [];
+	return candidate?.v === 1 && Array.isArray(candidate.decisions) && candidate.decisions.every(isDecision)
+		? candidate.decisions
+		: [];
 };
 
 /**

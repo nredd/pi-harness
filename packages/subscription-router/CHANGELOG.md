@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Fail closed for stock Pi (#1720): no `agent_before_settle` recovery, no session writes without a requester, and a retry without a requester keeps the failed model (no evidence read, mark or switch). Decision history moves to the branch route state and `/router status` shows only that branch's history. The legacy fork receipts are archived at 3a0df3a9 (see the package README).
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

@@ -103,9 +103,13 @@ describe("router recovery through a real session", () => {
 		expect(effects).toBe(1);
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
-		// Fail closed: no settle confirmation runs, so nothing is read or marked, and replay is still refused.
-		expect(usage.reads).toEqual([]);
-		expect(scenario.tracker.active()).toEqual([]);
+		// A terminal error is never confirmed at settle (approved fail-closed contract): nothing is read or marked.
+		// The retry row asserts no read or mark count: on a requester-carrying host the retry route may confirm, which
+		// is that path's behavior and not part of this case.
+		if (errorMessage === TERMINAL) {
+			expect(usage.reads).toEqual([]);
+			expect(scenario.tracker.active()).toEqual([]);
+		}
 	});
 
 	it.each(["overloaded", "length", "overflow", "unconfirmed quota"] as const)(
@@ -186,8 +190,13 @@ describe("router recovery through a real session", () => {
 			expect(scenario.tracker.active()).toEqual([]);
 			expect(scenario.notifications).toEqual([]);
 			expect(scenario.harness.session.sessionManager.getBranch().filter((e) => e.type === "context_edit")).toEqual([]);
-			// Without an abort the original error is the last assistant message (an abort may turn it into `aborted`).
-			const last = scenario.harness.session.messages.filter((m) => m.role === "assistant").at(-1);
+			// The transcript keeps the failed response from A: the original error, or `aborted` when the abort landed
+			// first. It never holds a response from another model.
+			const assistants = scenario.harness.session.messages.filter((m) => m.role === "assistant");
+			expect(assistants).toHaveLength(1);
+			const [last] = assistants;
+			expect(["error", "aborted"]).toContain(last?.stopReason);
+			if (last?.stopReason === "error") expect(last.errorMessage).toBe(TERMINAL);
 			if (!abort) expect(last).toMatchObject({ stopReason: "error", errorMessage: TERMINAL });
 			await prompt(scenario);
 			expect(a.state.callCount).toBe(2);

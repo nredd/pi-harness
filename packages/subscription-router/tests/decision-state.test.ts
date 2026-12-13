@@ -4,7 +4,15 @@ import { HISTORY_LIMIT, historyFromBranch, nextHistory, ROUTE_STATE_ENTRY } from
 import type { RouteDecision } from "../src/router.ts";
 
 const decision = (chosen: string, at = 1): RouteDecision =>
-	({ at, profile: "p", strategy: "ordered", reason: "user", chosen, candidates: [], blocked: [] }) as RouteDecision;
+	({
+		at,
+		profile: "p",
+		strategy: "ordered",
+		reason: "user",
+		chosen,
+		candidates: [{ model: chosen, quota: 0.5 }],
+		blocked: [{ model: "x/y", reason: "blocked" }],
+	}) as RouteDecision;
 const entry = (modelId: string, state: unknown, provider = "router") => ({
 	type: "custom",
 	customType: ROUTE_STATE_ENTRY,
@@ -32,6 +40,28 @@ describe("nextHistory", () => {
 		expect(HISTORY_LIMIT).toBe(5);
 		for (const bad of [null, "x", 3, { v: 2, decisions: [] }, { v: 1, decisions: "x" }])
 			expect(nextHistory(bad, [decision("a/one")])?.decisions).toHaveLength(1);
+	});
+
+	it("treats state with any malformed decision as unreadable, so nothing downstream sees a bad element", () => {
+		const good = decision("keep");
+		const elements = [
+			null,
+			7,
+			"x",
+			{},
+			{ ...good, at: "late" },
+			{ ...good, at: Number.NaN },
+			{ ...good, chosen: 3 },
+			{ ...good, candidates: null },
+			{ ...good, candidates: [null] },
+			{ ...good, blocked: [{ reason: "x" }] },
+		];
+		for (const element of elements) {
+			expect(
+				nextHistory({ v: 1, decisions: [good, element] }, [decision("new")])?.decisions.map((d) => d.chosen),
+			).toEqual(["new"]);
+			expect(historyFromBranch([entry("fast", { v: 1, decisions: [good, element] })], "router")).toEqual([]);
+		}
 	});
 });
 
