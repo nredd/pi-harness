@@ -36,10 +36,16 @@ import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
-import { markReadConfirmed, readOnlyRefresh } from "./read-confirm.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import {
+	type Admission,
+	assertRetainedTarget,
+	formatDecision,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+} from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -191,17 +197,12 @@ interface Confirmation {
 	history: FailureHistory;
 }
 
-/** Fresh usage reads through `ctx`'s credentials, and the per-model decision on them. */
-function usageRead(ctx: RegistryContext, usage: RouterUsage): UsageRead {
-	return {
+/** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
+function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
+	const read: UsageRead = {
 		get: (provider, options) => usage.get(ctx, provider, options),
 		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
 	};
-}
-
-/** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
-function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
-	const read = usageRead(ctx, usage);
 	return {
 		resolve: (entry: ChainEntry) => {
 			const model = ctx.modelRegistry.find(entry.provider, entry.id);
@@ -400,23 +401,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (!session || !appendEntry || !("sessionManager" in session)) {
 						// No requester in the context: stock builds `ctx` per request for the session that REGISTERED the route,
 						// which may not be the one asking, so ownership is unproven and the registrant is never treated as the requester.
-						// A retry here therefore keeps the model that just failed: no failure-inferred mark, no switch. Denial
-						// still throws (it needs no ownership). A fresh usage read may still record a shared read-confirmed
-						// block after the route is chosen. The partial-output refusal needs a confirmed block on the switching
-						// path, so it cannot fire here: a partial failure is replayed on the same model by the host's retry.
+						// A retry here therefore keeps the model that just failed, or is refused when it names none of the profile's
+						// models: no evidence read and no mark of any kind (which credential a request used is unknown, so no usage
+						// evidence can be attributed to it), and no switch. Denial still throws; route() itself re-checks abort and
+						// denial after any await. A partial failure is replayed on the same model by the host's ordinary retry.
 						const env = routeEnv(registry ?? ctx, usage, confirmation);
 						const onDecision = (decision: RouteDecision): void => {
 							record(decision);
 							made.push(decision);
 						};
-						const unowned = request.reason === "retry" ? { ...env, refresh: async () => undefined } : env;
-						const route = await router.route(profile, request, unowned, onDecision);
-						if (request.reason === "retry")
-							await markReadConfirmed(router, profile, request, {
-								...env,
-								refresh: readOnlyRefresh(usageRead(registry ?? ctx, usage), declarations),
-							});
-						return stored(route);
+						if (request.reason !== "retry") return stored(await router.route(profile, request, env, onDecision));
+						assertRetainedTarget(profile, request);
+						const unowned = { ...env, refresh: async () => undefined };
+						return stored(await router.route(profile, request, unowned, onDecision));
 					}
 					const requester = { session, appendEntry };
 					const current = request.reason === "retry" ? captureSelection(session, request.signal) : () => true;

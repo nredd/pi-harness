@@ -8,7 +8,7 @@ export const RETRY = "429 Too Many Requests: rate_limit_error";
 export type SelectionChange = "pin" | "other-profile" | "away-and-back" | "abort" | "shutdown";
 
 /** Suspend actual retry confirmation, invalidate its owner, then release valid shared evidence. */
-export async function verifyOwnership(change: SelectionChange, errorMessage: string): Promise<void> {
+export async function verifyOwnership(change: SelectionChange): Promise<void> {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 0);
@@ -26,7 +26,7 @@ export async function verifyOwnership(change: SelectionChange, errorMessage: str
 		const selected = harness.session.model;
 		if (!selected) throw new Error("Missing routed selection");
 		providers[0].setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage, timestamp: clock.now() }),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: RETRY, timestamp: clock.now() }),
 		]);
 		providers[1].setResponses([fauxAssistantMessage("stale continuation")]);
 		const run = prompt(scenario);

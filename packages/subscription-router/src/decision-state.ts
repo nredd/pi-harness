@@ -23,27 +23,40 @@ export interface RouteHistory {
 	decisions: RouteDecision[];
 }
 
-/** One stored decision, checked for every field status and ordering read: stored state is untrusted input. */
-const isDecision = (value: unknown): value is RouteDecision => {
-	const d = value as Partial<RouteDecision> | null;
-	return (
-		typeof d === "object" &&
-		d !== null &&
-		Number.isFinite(d.at) &&
-		typeof d.profile === "string" &&
-		typeof d.strategy === "string" &&
-		typeof d.reason === "string" &&
-		typeof d.chosen === "string" &&
-		Array.isArray(d.candidates) &&
-		d.candidates.every(isModelRow) &&
-		Array.isArray(d.blocked) &&
-		d.blocked.every(isModelRow)
-	);
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+/** An optional number; `undefined` is allowed because JSON drops it. */
+const isOptionalNumber = (value: unknown): boolean => value === undefined || isNumber(value);
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/** The quota score `formatScore` reads: each kind needs the fields its text uses. */
+const isQuotaScore = (value: unknown): boolean => {
+	if (!isObject(value)) return false;
+	if (value.kind === "unlimited") return true;
+	if (value.kind === "fallback") return isText(value.reason);
+	return value.kind === "measured" && isNumber(value.score) && isText(value.window) && isOptionalNumber(value.stale);
 };
 
-/** A candidate or blocked row: an object naming its model, which is all status formats from it. */
-const isModelRow = (row: unknown): boolean =>
-	typeof row === "object" && row !== null && typeof (row as { model?: unknown }).model === "string";
+/** A candidate row as `formatDecision` prints it. */
+const isCandidate = (row: unknown): boolean =>
+	isObject(row) && isText(row.model) && isQuotaScore(row.quota) && isOptionalNumber(row.ageMs);
+
+/** A blocked row as `formatDecision` prints it. */
+const isBlocked = (row: unknown): boolean => isObject(row) && isText(row.model) && isText(row.reason);
+
+/** One stored decision, checked for every field `formatDecision` and the ordering read: stored state is untrusted input. */
+const isDecision = (value: unknown): value is RouteDecision =>
+	isObject(value) &&
+	isNumber(value.at) &&
+	Number.isFinite(new Date(value.at).getTime()) &&
+	isText(value.profile) &&
+	isText(value.strategy) &&
+	isText(value.reason) &&
+	isText(value.chosen) &&
+	Array.isArray(value.candidates) &&
+	value.candidates.every(isCandidate) &&
+	Array.isArray(value.blocked) &&
+	value.blocked.every(isBlocked);
 
 /** The decisions of a stored state, or none when it is not ours or any element is malformed (diagnostics only). */
 const decisionsOf = (state: unknown): RouteDecision[] => {

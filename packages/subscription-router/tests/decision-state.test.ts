@@ -10,7 +10,7 @@ const decision = (chosen: string, at = 1): RouteDecision =>
 		strategy: "ordered",
 		reason: "user",
 		chosen,
-		candidates: [{ model: chosen, quota: 0.5 }],
+		candidates: [{ model: chosen, quota: { kind: "measured", score: 0.5, window: "7d" } }],
 		blocked: [{ model: "x/y", reason: "blocked" }],
 	}) as RouteDecision;
 const entry = (modelId: string, state: unknown, provider = "router") => ({
@@ -54,6 +54,12 @@ describe("nextHistory", () => {
 			{ ...good, chosen: 3 },
 			{ ...good, candidates: null },
 			{ ...good, candidates: [null] },
+			{ ...good, candidates: [{ model: "a/b" }] },
+			{ ...good, candidates: [{ model: "a/b", quota: { kind: "measured", score: "x", window: "w" } }] },
+			{ ...good, candidates: [{ model: "a/b", quota: { kind: "fallback" } }] },
+			{ ...good, candidates: [{ model: "a/b", quota: { kind: "other" } }] },
+			{ ...good, candidates: [{ model: "a/b", quota: { kind: "unlimited" }, ageMs: "old" }] },
+			{ ...good, at: 8.7e15 },
 			{ ...good, blocked: [{ reason: "x" }] },
 		];
 		for (const element of elements) {

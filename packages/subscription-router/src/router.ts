@@ -110,6 +110,16 @@ export function isoSeconds(ms: number): string {
 	return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/**
+ * A retry with no requester can only keep the model that failed. One whose `failed` is absent, or names no model of
+ * `profile`, has nothing to keep and would fall through to a fresh pick, a silent substitution, so it is refused.
+ */
+export function assertRetainedTarget(profile: Profile, request: Pick<ModelRouteRequest, "failed">): void {
+	const { failed } = request;
+	if (!failed || !profile.chain.some((entry) => sameModel(entry, failed.model)))
+		throw new Error(`subscription-router: retry refused, its failed model is not known to profile '${profile.id}'`);
+}
+
 /** Eligible candidates, including the diagnostics used by selection. */
 export interface Candidate {
 	entry: ChainEntry;

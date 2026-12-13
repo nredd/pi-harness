@@ -56,27 +56,27 @@ of the commit that made this change, not in an issue comment.) Re-enabling needs
 late-confirmation behavior.
 
 **Retries without a requester (stock).** Stock passes `route()` the registering session's context and no requester, and the router cannot
-tell a private runtime from one shared by several sessions, so it never treats the registrant as the requester. The owner approved two
-cuts here: no failure-inferred quota blocks, and no switching of the physical model during such a retry. So a retry keeps the model
-that just failed (ordinary transient retries are unchanged), and provider denial still latches the provider and throws, so there
-is no second dispatch. A fresh authoritative usage read is kept: after the route is chosen, a quota error from a model of the
-profile triggers one read-only confirmation (`src/read-confirm.ts`), and a read that shows the model exhausted records a shared
-read-confirmed mark, so later requests route around it and `/router status`, the admit RPC and `subscription_usage` show it. It
-never records failure-inferred marks, never changes failure counts and never switches the current retry. Limits:
+tell a private runtime from one shared by several sessions, so it never treats the registrant as the requester. The owner approved these
+cuts for such a retry: no failure-inferred quota blocks, no switching of the physical model, and no read-confirmed marking, because the
+credential domain of the request cannot be established. A retry therefore keeps the model that just failed (ordinary transient retries
+are unchanged, and a partial failure is replayed on that same model by the host's ordinary retry), and is refused when `request.failed`
+is absent or names a model outside the profile, since there is nothing to keep and a fresh pick would be a silent substitution. It reads no
+usage evidence and records no mark of any kind. Provider denial still latches the provider and throws, so there is no second dispatch;
+`route()` re-checks abort and denial after any await. What stock therefore loses until it supplies the requester or a host measurement
+proves otherwise:
 
-- Marks and the usage cache are process-wide and keyed by provider and quota family, not by credential, and the read uses the
-  credentials of the session that loaded the router. That is the one credential domain per provider the router has always
-  assumed (the owner-approved single process home); it cannot tell which credential a given request used, so with several
-  accounts for one provider a mark can over-block (never mis-switch). `/router reset` clears marks.
-- A provider with no usage collector (API-key credentials, most `google` entries) abstains, so it is never marked and never
-  avoided.
-- A confirmed-exhausted model is still retried by the host until its retry limit, since nothing switches.
-- Whether the retry runs the read before the host's backoff is unmeasured. Failure-inferred blocks and settle recovery stay off
-  until stock supplies the requester or a host measurement proves otherwise.
+- no read-confirmed or failure-inferred quota block is recorded and failure counts do not grow, so a provider is never avoided because
+  of a retry failure;
+- no failover through the retry route and no settle recovery;
+- no persisted `router:decision` session entries (see below for the replacement).
+
+Unchanged, and not made safe by this change: the usage cache, in-flight read coalescing and the provider denial latch are process-wide and
+keyed by provider (and quota family for marks), never by credential. Another session's usage snapshot or a denial seen under one
+credential can therefore still steer later picks for requests under another. That predates #1720 and needs its own owner decision.
 
 Requester-carrying contexts (the retired fork host) keep the full retry behavior and its selection guard; the scenario files under
 `tests/scenarios/` run on that host and therefore exercise that path, not stock's. Stock's path is covered only by synthetic unit
-cases (`tests/usage-rpc.test.ts`, `tests/read-confirm.test.ts`) until a stock-host scenario exists.
+cases (`tests/usage-rpc.test.ts`, `tests/retry-target.test.ts`) until a stock-host scenario exists.
 
 **Decision history.** A route returns `state: { v: 1, decisions }` (a profile's first decision and each change of chosen model, last 5).
 Per the declarations stock stores it on the requesting branch and hands it back as `request.state`, so it should survive reload and
@@ -475,14 +475,14 @@ partial-output mark were retired by #1720). A read-confirmed mark is shared prov
 display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
 Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
 provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
-and failure counts. Inferred marks live in memory only for now (#1402). Without a requester (stock) only read-confirmed marks are recorded, never failure-inferred ones; see "Cancellation ownership".
+and failure counts. Inferred marks live in memory only for now (#1402). Without a requester (stock) no mark of either kind is recorded; see "Cancellation ownership".
 
 Terminal quota errors (`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) are not
 retried upstream and end the run. Since #1720 the router does nothing at `agent_before_settle`: no confirmation,
 no omission, no continuation, no mark, no notice. The original error stays in the transcript and the next user
 request routes afresh from the unchanged evidence. On a requester-carrying host, router quota failover (the retry route) refuses failed messages
 containing nonempty text/thinking or any tool call: emitted output cannot be retracted safely, so retry
-explicitly. Without a requester (stock) nothing switches, so a partial failure is replayed on the same model by the ordinary host retry. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
+explicitly. Without a requester (stock) nothing switches and nothing is confirmed, so a partial failure is replayed on the same model by the ordinary host retry. Core's same-model transient retries and recoverable length/overflow retries are unchanged,
 including partial attempts core already omitted. Prior successful tool turns remain in context and are not
 re-executed.
 
@@ -525,7 +525,7 @@ Surfaces:
 - Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
 - `router:decision` entries go to the requesting session through `ctx.appendEntry` only when core's `route` context carries a requester (the retired fork's request-owned routing). They are never written through a registrant. Stock carries no requester, so there the history is kept in the branch's route state instead (see "Cancellation ownership"); a route without a requester writes no session entry. Entries are never pruned; status lists the last five.
 - `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
-- `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session (of the process, on a core without request-owned routing). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
+- `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session, from its branch history on stock (see "Cancellation ownership"; only a context with no session manager shows the registrant's process-wide log). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
 - `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
   - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
   - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Before session start it remains cached-only. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
@@ -957,7 +957,7 @@ models or restarting a session appends again. A
 `RouteDecision` (`router.ts`) holds time, profile,
 strategy, reason, chosen `provider/id`, every candidate's score (kind, score, limiting
 window, `stale` age) with snapshot age, and ineligible entries with reasons. `/router
-status` prints the last five of this process. The entries are the durable record for
+status` prints the last five of the session (on stock, its branch history; see "Cancellation ownership"). The entries are the durable record for
 proving why a pick happened.
 
 [`Router.pick`](src/router.ts) first filters unresolved models, missing credentials,
