@@ -44,8 +44,9 @@ export function sandboxTmpdir(): { sandbox: string; realTmp: string; restore: ()
 const agentSandboxes = new WeakSet<object>();
 /** Resolve only a live handle allocated by sandboxAgentDir, never an ambient path. */
 export function activeAgentDir(handle: ReturnType<typeof sandboxAgentDir>): string {
-	if (!agentSandboxes.has(handle) || handle.dir !== process.env.PI_CODING_AGENT_DIR)
-		throw new Error("Expected the active test agent sandbox");
+	if (!agentSandboxes.has(handle)) throw new Error("Cannot resolve agent directory: unknown or restored sandbox");
+	if (handle.dir !== process.env.PI_CODING_AGENT_DIR)
+		throw new Error("Cannot resolve agent directory: inactive sandbox");
 	return handle.dir;
 }
 

@@ -229,7 +229,7 @@ export interface HarnessOptions {
 	sessionStartEvent?: SessionStartEvent;
 	/** Working directory of the session and its extensions, owned by the caller. Default: `tempDir`. */
 	cwd?: string;
-	/** Caller-owned scratch directory shared across interactive /new sessions. */
+	/** Live, active handle from sandboxAgentDir() shared across /new. The caller must restore it after disposal. */
 	agentSandbox?: ReturnType<typeof sandboxAgentDir>;
 	/** Outer request preparation that the session composes with its own. */
 	prepareRequest?: ConstructorParameters<typeof Agent>[0]["prepareRequest"];

@@ -1511,7 +1511,7 @@ Cross-extension Plan/subagent/todo behavior remains in the root integration tier
 `tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/lib/src/interactive.ts).
 The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
 Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
-and enables no tools unless the scenario opts in. Only one host may run at a time. Disposal blocks
+and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
 input and reload immediately, then restores the global theme aliases, keybindings and color level.
 Concurrent disposal calls share the same cleanup result.
 
