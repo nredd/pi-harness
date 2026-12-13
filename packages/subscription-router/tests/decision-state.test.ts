@@ -28,6 +28,18 @@ describe("nextHistory", () => {
 		expect(second?.decisions.map((d) => d.chosen)).toEqual(["a/one", "b/two"]);
 	});
 
+	it("stores only what status prints: the policy version and evaluation are dropped", () => {
+		const traced = {
+			...decision("a/one"),
+			version: 1,
+			evaluation: { members: [{ snapshot: "cached usage" }] },
+		} as never;
+		const stored = nextHistory(undefined, [traced])?.decisions[0];
+		expect(stored).toEqual(decision("a/one"));
+		expect(stored).not.toHaveProperty("evaluation");
+		expect(stored).not.toHaveProperty("version");
+	});
+
 	it("returns nothing when no decision was made, so no state entry is appended", () => {
 		expect(nextHistory(undefined, [])).toBeUndefined();
 		expect(nextHistory({ v: 1, decisions: [decision("a/one")] }, [])).toBeUndefined();
@@ -60,6 +72,8 @@ describe("nextHistory", () => {
 			{ ...good, candidates: [{ model: "a/b", quota: { kind: "other" } }] },
 			{ ...good, candidates: [{ model: "a/b", quota: { kind: "unlimited" }, ageMs: "old" }] },
 			{ ...good, at: 8.7e15 },
+			{ ...good, strategy: "anything" },
+			{ ...good, reason: "whatever" },
 			{ ...good, blocked: [{ reason: "x" }] },
 		];
 		for (const element of elements) {

@@ -110,16 +110,6 @@ export function isoSeconds(ms: number): string {
 	return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-/**
- * A retry with no requester can only keep the model that failed. One whose `failed` is absent, or names no model of
- * `profile`, has nothing to keep and would fall through to a fresh pick, a silent substitution, so it is refused.
- */
-export function assertRetainedTarget(profile: Profile, request: Pick<ModelRouteRequest, "failed">): void {
-	const { failed } = request;
-	if (!failed || !profile.chain.some((entry) => sameModel(entry, failed.model)))
-		throw new Error(`subscription-router: retry refused, its failed model is not known to profile '${profile.id}'`);
-}
-
 /** Eligible candidates, including the diagnostics used by selection. */
 export interface Candidate {
 	entry: ChainEntry;
@@ -421,6 +411,39 @@ export class Router {
 		return this.tracker.record(model, decision) !== undefined;
 	}
 
+	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */
+	private refuseDenied(failed: NonNullable<ModelRouteRequest["failed"]>): void {
+		const { provider } = failed.model;
+		if (
+			failed.message.stopReason === "error" &&
+			classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
+		) {
+			const first = this.denyProvider(provider);
+			throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
+		}
+		if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
+	}
+
+	/**
+	 * A retry whose requester is unknown can only keep the model that failed. This returns it, after the denial and abort
+	 * checks, without reading any usage, evidence or cached quota and without picking: a fresh pick would be a silent
+	 * substitution and would evaluate quota that belongs to another credential domain. A retry with no `failed`, or one
+	 * naming no model of `profile`, has nothing to keep and is refused.
+	 */
+	retain(profile: Profile, request: Pick<ModelRouteRequest, "failed" | "signal" | "thinkingLevel">): ModelRoute {
+		request.signal?.throwIfAborted();
+		const { failed } = request;
+		if (!failed)
+			throw new Error(`subscription-router: retry refused, no failed model to keep for profile '${profile.id}'`);
+		this.refuseDenied(failed);
+		const entry = profile.chain.find((item) => sameModel(item, failed.model));
+		if (!entry)
+			throw new Error(
+				`subscription-router: retry refused, failed model ${refKey(failed.model)} is not in profile '${profile.id}'`,
+			);
+		return this.toRoute(entry, failed.model, request.thinkingLevel);
+	}
+
 	/**
 	 * Route one request (see `ModelRouteReason`):
 	 * - ordered `user`, `direct`: first eligible entry
@@ -439,14 +462,7 @@ export class Router {
 		const { reason, previous, failed } = request;
 		if (reason === "retry" && failed) {
 			const { provider } = failed.model;
-			if (
-				failed.message.stopReason === "error" &&
-				classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
-			) {
-				const first = this.denyProvider(provider);
-				throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
-			}
-			if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
+			this.refuseDenied(failed);
 			const entry = profile.chain.find((item) => sameModel(item, failed.model));
 			if (entry) {
 				const confirmed =

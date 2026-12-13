@@ -58,10 +58,10 @@ late-confirmation behavior.
 **Retries without a requester (stock).** Stock passes `route()` the registering session's context and no requester, and the router cannot
 tell a private runtime from one shared by several sessions, so it never treats the registrant as the requester. The owner approved these
 cuts for such a retry: no failure-inferred quota blocks, no switching of the physical model, and no read-confirmed marking, because the
-credential domain of the request cannot be established. A retry therefore keeps the model that just failed (ordinary transient retries
+credential domain of the request cannot be established. A retry therefore keeps the model that just failed (`Router.retain`: ordinary transient retries
 are unchanged, and a partial failure is replayed on that same model by the host's ordinary retry), and is refused when `request.failed`
-is absent or names a model outside the profile, since there is nothing to keep and a fresh pick would be a silent substitution. It reads no
-usage evidence and records no mark of any kind. Provider denial still latches the provider and throws, so there is no second dispatch;
+is absent or names a model outside the profile (the error names the rejected model), since there is nothing to keep and a fresh pick would be
+a silent substitution. It does not pick at all, so it reads no usage, evaluates no cached quota, produces no policy trace and records no mark of any kind. Provider denial still latches the provider and throws, so there is no second dispatch;
 `route()` re-checks abort and denial after any await. What stock therefore loses until it supplies the requester or a host measurement
 proves otherwise:
 
@@ -523,7 +523,7 @@ Surfaces:
 
 - `subscription_usage` tool: windows plus active blocks. Declares `annotations.readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default (direct, deferred via `search_tools`, and in Plan-restricted subagents). Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
 - Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
-- `router:decision` entries go to the requesting session through `ctx.appendEntry` only when core's `route` context carries a requester (the retired fork's request-owned routing). They are never written through a registrant. Stock carries no requester, so there the history is kept in the branch's route state instead (see "Cancellation ownership"); a route without a requester writes no session entry. Entries are never pruned; status lists the last five.
+- `router:decision` entries and the history behind `/router status`: see "Decision log" below and "Cancellation ownership" above.
 - `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
 - `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session, from its branch history on stock (see "Cancellation ownership"; only a context with no session manager shows the registrant's process-wide log). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
 - `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
@@ -884,7 +884,7 @@ decision persistence or affinity mutation. JSON includes policy expansion, calle
 filter verdicts, snapshot age/TTL/grace, applicable active/inactive windows, limiters, tuples, overrides,
 chain tie-break and chosen member or empty reason/recheck hint. It omits credentials, URLs, headers,
 balances and raw errors. A forecast can differ from the actual incumbent-bearing route.
-New-policy `router:decision` traces include version 1 evaluation, including sticky/retry decisions.
+New-policy `router:decision` entries (requester path only) include version 1 evaluation, including sticky/retry decisions.
 The last five traces of a requesting session are in memory (on stock, only first choices and changes in the branch route state). This is
 not a full durable audit. Legacy traces remain unchanged; scores never enter prompts.
 
@@ -950,8 +950,9 @@ scores are older observations of the same account-wide percentages.
 
 Each scored pick (not sticky continuations or same-model retries) is recorded in memory.
 Where core supplies a requester, a profile's first pick per session and each change of chosen model also
-append a `router:decision` custom session entry; on stock the same first-and-changes history is the branch's
-route state, and nothing is written through a registrant. Repeats of the same model are skipped, which
+append a `router:decision` custom session entry through that requester. On stock the same first-and-changes history is the
+branch's route state (see "Cancellation ownership"); it keeps only the fields status prints, not the policy `version`
+or `evaluation`, and nothing is ever written through a registrant. Repeats of the same model are skipped, which
 reduces growth but is not a hard bound: entries are never pruned, and flapping between
 models or restarting a session appends again. A
 `RouteDecision` (`router.ts`) holds time, profile,

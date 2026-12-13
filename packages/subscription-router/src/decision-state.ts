@@ -17,11 +17,24 @@ export const ROUTE_STATE_ENTRY = "pi.virtual-model-state";
 /** Decisions kept per profile and shown by `/router status`. */
 export const HISTORY_LIMIT = 5;
 
+/**
+ * What the branch keeps of a decision: exactly the fields `formatDecision` prints. The policy `version` and `evaluation`
+ * (cached usage snapshots and scores) are deliberately not stored, so the history carries no quota diagnostics beyond
+ * the rows status shows. A `RouteDecision` is assignable to this.
+ */
+export type StoredDecision = Pick<
+	RouteDecision,
+	"at" | "profile" | "strategy" | "reason" | "chosen" | "candidates" | "blocked"
+>;
+
 /** The state one profile's route returns. */
 export interface RouteHistory {
 	v: 1;
-	decisions: RouteDecision[];
+	decisions: StoredDecision[];
 }
+
+const STRATEGIES: readonly string[] = ["ordered", "balanced", "strict-priority", "remaining-balanced", "lexicographic"];
+const REASONS: readonly string[] = ["user", "continuation", "retry", "direct"];
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -45,13 +58,15 @@ const isCandidate = (row: unknown): boolean =>
 const isBlocked = (row: unknown): boolean => isObject(row) && isText(row.model) && isText(row.reason);
 
 /** One stored decision, checked for every field `formatDecision` and the ordering read: stored state is untrusted input. */
-const isDecision = (value: unknown): value is RouteDecision =>
+const isDecision = (value: unknown): value is StoredDecision =>
 	isObject(value) &&
 	isNumber(value.at) &&
 	Number.isFinite(new Date(value.at).getTime()) &&
 	isText(value.profile) &&
 	isText(value.strategy) &&
+	STRATEGIES.includes(value.strategy) &&
 	isText(value.reason) &&
+	REASONS.includes(value.reason) &&
 	isText(value.chosen) &&
 	Array.isArray(value.candidates) &&
 	value.candidates.every(isCandidate) &&
@@ -59,7 +74,7 @@ const isDecision = (value: unknown): value is RouteDecision =>
 	value.blocked.every(isBlocked);
 
 /** The decisions of a stored state, or none when it is not ours or any element is malformed (diagnostics only). */
-const decisionsOf = (state: unknown): RouteDecision[] => {
+const decisionsOf = (state: unknown): StoredDecision[] => {
 	const candidate = state as Partial<RouteHistory> | null | undefined;
 	return candidate?.v === 1 && Array.isArray(candidate.decisions) && candidate.decisions.every(isDecision)
 		? candidate.decisions
@@ -74,7 +89,9 @@ const decisionsOf = (state: unknown): RouteDecision[] => {
 export function nextHistory(prior: unknown, made: readonly RouteDecision[]): RouteHistory | undefined {
 	const decisions = [...decisionsOf(prior)];
 	const before = decisions.length;
-	for (const decision of made) if (decisions.at(-1)?.chosen !== decision.chosen) decisions.push(decision);
+	for (const { at, profile, strategy, reason, chosen, candidates, blocked } of made)
+		if (decisions.at(-1)?.chosen !== chosen)
+			decisions.push({ at, profile, strategy, reason, chosen, candidates, blocked });
 	return decisions.length === before ? undefined : { v: 1, decisions: decisions.slice(-HISTORY_LIMIT) };
 }
 
@@ -86,7 +103,7 @@ interface BranchEntry {
 }
 
 /** The last decisions stored on `branch` by `provider`'s virtual models, oldest first. */
-export function historyFromBranch(branch: readonly BranchEntry[] | undefined, provider: string): RouteDecision[] {
+export function historyFromBranch(branch: readonly BranchEntry[] | undefined, provider: string): StoredDecision[] {
 	const latest = new Map<string, unknown>();
 	for (const entry of branch ?? []) {
 		if (entry.type !== "custom" || entry.customType !== ROUTE_STATE_ENTRY) continue;
