@@ -72,7 +72,7 @@ export interface LoadCustomAgentsOptions {
  * The two project roots are project-supplied content and load only when pi
  * trusts the project (`opts.projectTrusted`, else the session state). Untrusted,
  * they are not even read: they cannot override a global or package agent, and a
- * malformed file in them neither warns nor, under `strict`, throws. Global agents
+ * malformed file in them neither warns nor throws. Global agents
  * and globally configured packages are unaffected; packages configured only by
  * the project's `.pi/settings.json` are gated by the same decision.
  *
@@ -93,11 +93,7 @@ export interface LoadCustomAgentsOptions {
  * files can claim the same one; the later load wins, as it always has for a
  * filename clash, and `warnSkippedOverride` reports the substitution.
  */
-export function loadCustomAgents(
-	cwd: string,
-	strict = false,
-	opts: LoadCustomAgentsOptions = {},
-): Map<string, AgentConfig> {
+export function loadCustomAgents(cwd: string, opts: LoadCustomAgentsOptions = {}): Map<string, AgentConfig> {
 	const globalDir = join(resolveAgentDir(opts.homeDir), "agents");
 	const workspaceProjectDir = join(cwd, ".agents", "agents");
 	const projectDir = join(cwd, ".pi", "agents");
@@ -112,12 +108,12 @@ export function loadCustomAgents(
 		opts.packageExcluded ?? ((path) => isPackageResourceExcluded(path, cwd, "agents", discovery));
 
 	const agents = new Map<string, AgentConfig>();
-	for (const dir of pkgDirs) loadFromDir(dir, agents, "package", strict, excluded); // lowest priority
-	for (const file of pkgFiles) loadOneFile(file, agents, "package", strict);
-	loadFromDir(globalDir, agents, "global", strict);
+	for (const dir of pkgDirs) loadFromDir(dir, agents, "package", excluded); // lowest priority
+	for (const file of pkgFiles) loadOneFile(file, agents, "package");
+	loadFromDir(globalDir, agents, "global");
 	if (projectTrusted) {
-		loadFromDir(workspaceProjectDir, agents, "project", strict); // shared workspace
-		loadFromDir(projectDir, agents, "project", strict); // highest priority (overwrites)
+		loadFromDir(workspaceProjectDir, agents, "project"); // shared workspace
+		loadFromDir(projectDir, agents, "project"); // highest priority (overwrites)
 	}
 
 	warnedLastLoad = warnedThisLoad;
@@ -126,13 +122,7 @@ export function loadCustomAgents(
 }
 
 /** Load agent configs from a directory into the map, skipping any `excluded` path. */
-function loadFromDir(
-	dir: string,
-	agents: Map<string, AgentConfig>,
-	source: AgentSource,
-	strict: boolean,
-	excluded?: Excluder,
-): void {
+function loadFromDir(dir: string, agents: Map<string, AgentConfig>, source: AgentSource, excluded?: Excluder): void {
 	if (!existsSync(dir)) return;
 
 	let files: string[];
@@ -145,7 +135,7 @@ function loadFromDir(
 	for (const file of files) {
 		const path = join(dir, file);
 		if (excluded?.(path)) continue;
-		loadOneFile(path, agents, source, strict);
+		loadOneFile(path, agents, source);
 	}
 }
 
@@ -156,7 +146,7 @@ function loadFromDir(
  * `.md` rather than a directory, and because the size guard below has to apply
  * to both paths.
  */
-function loadOneFile(path: string, agents: Map<string, AgentConfig>, source: AgentSource, strict: boolean): void {
+function loadOneFile(path: string, agents: Map<string, AgentConfig>, source: AgentSource): void {
 	const filenameType = basename(path, ".md");
 
 	// Package files are third-party content read on every `Agent` call, so a
@@ -170,13 +160,7 @@ function loadOneFile(path: string, agents: Map<string, AgentConfig>, source: Age
 		return;
 	}
 
-	// `strict` is deliberately not passed for a package file. Failing activation
-	// over a broken agent file is right for a checked-in `.pi/agents/` — the point
-	// is that a repo's own file cannot silently fall through to a same-named one
-	// elsewhere. A file inside a third-party package is not the user's to fix, and
-	// one bad `.md` in any installed package would otherwise stop pi from
-	// starting at all. Warn and skip, as for a non-strict local file.
-	const parsed = readAgentFile(path, strict && source !== "package");
+	const parsed = readAgentFile(path);
 	if (!parsed) {
 		warnSkippedOverride(filenameType, agents);
 		return;
@@ -271,9 +255,6 @@ function withinSizeLimit(path: string): boolean {
  * The path is as much of the fix as the recovery: a bare YAML error ("line 2,
  * column 14") is unactionable when agents come from three directories at once,
  * and the only other symptom is `Unknown agent type`, which reads like a typo.
- *
- * Under `strict` the same failure rethrows, still naming the path, so callers
- * that opted into failing closed stop rather than run a substituted agent.
  */
 /**
  * Parse an agent file's frontmatter, tolerating a leading UTF-8 BOM.
@@ -296,15 +277,11 @@ export function parseAgentFrontmatter<T extends Record<string, unknown>>(
 	return parseFrontmatter<T>(content.startsWith("\uFEFF") ? content.slice(1) : content);
 }
 
-function readAgentFile(
-	path: string,
-	strict: boolean,
-): { frontmatter: Record<string, unknown>; body: string } | undefined {
+function readAgentFile(path: string): { frontmatter: Record<string, unknown>; body: string } | undefined {
 	try {
 		return parseAgentFrontmatter<Record<string, unknown>>(readFileSync(path, "utf-8"));
 	} catch (err) {
 		const reason = errorMessage(err);
-		if (strict) throw new Error(`${path}: ${reason}`);
 		warnIfNew(`Skipping agent file ${path}: ${reason}`);
 		return undefined;
 	}
