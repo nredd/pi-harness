@@ -50,6 +50,7 @@ Use a Codex-like `/plan` mode to explore a codebase, resolve important questions
 ## 📦 Install
 
 This release requires Pi 0.80.6 or newer.
+That is the loading floor. `context_with_system` has been available since Pi 0.87.0, so on 0.80.6-0.86.x the package loads but the hook-dependent features below do not run.
 Native PowerShell tool support requires Pi 0.84.3 or newer on Windows; earlier Pi versions omit that optional tool and retain the existing Plan policy.
 
 ```bash
@@ -342,7 +343,7 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
 Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
-If a core never emits the hook (or the host swallows a handler error), Plan skips only that reconciliation: the mode-contract message and fallback, plan retention, and late tool-selection resolution or revalidation.
+If a core never emits the hook (Pi before 0.87.0) or the host swallows a handler error, Plan still sends its transition contract messages and keeps `tool_call` enforcement. It loses only the request-time work: the fallback contract when compaction removes the transition, replacement of stale, opposite and legacy contract artifacts, the decline contract, plan retention, and late tool-selection resolution or revalidation.
 `tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
 After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
 The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
