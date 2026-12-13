@@ -3818,6 +3818,17 @@ def test_locate_executable_refuses_a_missing_tool(monkeypatch: pytest.MonkeyPatc
         pc.locate_executable("node")
 
 
+def test_stock_pi_matches_reviewed_npm_pin() -> None:
+    """The contract must select the reviewed upstream tarball, not just its version."""
+    pin = json.loads((pc.REPO_ROOT / "release/upstream/pi-1.9.0.json").read_text())
+    assert pin["tag"] == f"v{pc.STOCK_PI_VERSION}"
+    package = pc.STOCK_PI_PACKAGE.replace("@", "%40")
+    assert pin["npm"]["subject"] == f"pkg:npm/{package}@{pc.STOCK_PI_VERSION}"
+    digest = bytes.fromhex(pin["npm"]["sha512"])
+    assert "sha512-" + base64.b64encode(digest).decode() == pc.STOCK_PI_INTEGRITY
+    assert pc.DEFAULT_STOCK_PREFIX.name == f"pi-stock-{pc.STOCK_PI_VERSION}"
+
+
 def write_stock_lock(prefix: Path, version: str, integrity: str) -> None:
     """Write a stock-Pi `package-lock.json` locking `version` / `integrity`.
 
@@ -3841,6 +3852,9 @@ def test_verify_stock_pi_refuses_another_locked_artifact(tmp_path: Path, sandbox
     """
     write_stock_lock(tmp_path / "stock", "0.0.1", pc.STOCK_PI_INTEGRITY)
     with pytest.raises(pc.ContractError, match=r"is '0\.0\.1' / .*expected"):
+        pc.verify_stock_pi(tmp_path / "stock", tmp_path / "never-run-pi", sandbox)
+    write_stock_lock(tmp_path / "stock", pc.STOCK_PI_VERSION, OTHER_INTEGRITY)
+    with pytest.raises(pc.ContractError, match=re.escape(OTHER_INTEGRITY)):
         pc.verify_stock_pi(tmp_path / "stock", tmp_path / "never-run-pi", sandbox)
 
 
