@@ -879,6 +879,8 @@ def drive_packed_router(
     tools: Sequence[str] = ("subscription_usage",),
     stop: str | None = None,
     error: str | None = None,
+    reads: dict[str, int] | None = None,
+    edited: bool = False,
 ) -> list[str]:
     """Run `exercise_packed_router` against three recording providers and a Pi double that "dispatches".
 
@@ -891,6 +893,8 @@ def drive_packed_router(
         tools (Sequence[str]): Tools each recorded request declared.
         stop (str | None): Final `stopReason`; `error` for the inert terminal scenario, else `stop`.
         error (str | None): Terminal scenario `errorMessage`; defaults to the synthetic quota error.
+        reads (dict[str, int] | None): Usage reads the wrapper recorded; defaults to the two prewarm reads.
+        edited (bool): Add a `context_edit` entry event to the terminal run.
 
     Returns:
         list[str]: The physical attempts.
@@ -915,9 +919,11 @@ def drive_packed_router(
         events = [assistant_event(name, model) for name, model in answers]
         events[-1]["message"]["stopReason"] = stop or ("error" if mode == "recovery" else "stop")
         if mode == "recovery":
-            events[-1]["message"]["errorMessage"] = (
-                error if error is not None else f"insufficient_quota: {pc.TERMINAL_QUOTA_ERROR}"
-            )
+            events[-1]["message"]["errorMessage"] = error if error is not None else pc.TERMINAL_QUOTA_ERROR
+            recorded = {"anthropic": 1, "openai-codex": 1} if reads is None else reads
+            (ctx.work / "router-recovery-reads.json").write_text(json.dumps(recorded))
+            if edited:
+                events.append({"type": "entry_appended", "entry": {"type": "context_edit"}})
         return pi_run(*events)
 
     monkeypatch.setattr(pc, "run_pi", dispatching)
@@ -994,3 +1000,7 @@ def test_packed_router_rejects_recovery_past_a_terminal_error(
         drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")
     with pytest.raises(pc.ContractError, match="replaced the original quota error"):
         drive_packed_router(tmp_path, monkeypatch, "recovery", error="some other failure")
+    with pytest.raises(pc.ContractError, match="read usage after a terminal error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", reads={"anthropic": 2, "openai-codex": 1})
+    with pytest.raises(pc.ContractError, match="edited the context after a terminal error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", edited=True)

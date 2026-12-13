@@ -5245,8 +5245,8 @@ def scenario_router(ctx: Context) -> RouterEvidence:
     }
 
 
-TERMINAL_QUOTA_ERROR = "synthetic exhausted subscription"
-"""Text of the synthetic terminal quota error the packed router must leave in place (cut R1, #1720)."""
+TERMINAL_QUOTA_ERROR = "insufficient_quota: synthetic exhausted subscription"
+"""Full text of the synthetic terminal quota error the packed router must leave in place (cut R1, #1720)."""
 
 
 def exercise_packed_router(
@@ -5268,13 +5268,15 @@ def exercise_packed_router(
     """
     source = (REPO_ROOT / "scripts" / "router_contract.mjs").read_text()
     wrapper = ctx.work / f"router-{mode}.mjs"
+    reads_file = ctx.work / f"router-{mode}-reads.json"
     wrapper.write_text(
-        source.replace("PACKED_ROUTER_INDEX", json.dumps((ctx.installed / "src/index.ts").as_posix())[1:-1])
+        source.replace("PACKED_ROUTER_READS", reads_file.as_posix())
+        .replace("PACKED_ROUTER_INDEX", json.dumps((ctx.installed / "src/index.ts").as_posix())[1:-1])
         .replace("PACKED_ROUTER_USAGE", json.dumps((ctx.installed / "src/usage.ts").as_posix())[1:-1])
         .replace("CONTRACT_MODE", mode)
     )
     first: Step = (
-        ErrorStep(f"insufficient_quota: {TERMINAL_QUOTA_ERROR}")
+        ErrorStep(TERMINAL_QUOTA_ERROR)
         if mode == "recovery"
         else TextStep("a")
     )
@@ -5311,11 +5313,29 @@ def exercise_packed_router(
     )
     require_tools(result, ctx.artifact.contract, ctx.siblings, [*a.requests, *b.requests, *c.requests])
     if mode == "recovery":
+        # What cut R1 promises beyond the dispatch counts: the original error is carried, the router read
+        # no usage (the two prewarm reads are the only ones; confirmation would be a second anthropic read)
+        # and added no context edit, so it continued nothing. `errorMessage` is checked for the full original
+        # text, not for equality: how stock wraps a provider error frame is unmeasured. The packed run has no
+        # observable for marks or notices; with no confirmation read there is nothing that could mark.
         error = result.assistant_messages()[-1].get("errorMessage")
         require(
             isinstance(error, str) and TERMINAL_QUOTA_ERROR in error,
             f"packed router replaced the original quota error: {error!r}",
         )
+        reads = json.loads(reads_file.read_text()) if reads_file.exists() else {}
+        require(
+            reads == {"anthropic": 1, "openai-codex": 1},
+            f"packed router read usage after a terminal error: {reads}",
+        )
+        edits = [
+            event
+            for event in result.events
+            if event.get("type") == "entry_appended"
+            and isinstance(event.get("entry"), dict)
+            and event["entry"].get("type") == "context_edit"
+        ]
+        require(not edits, f"packed router edited the context after a terminal error: {edits}")
     final, unsettled = (
         ("error", "packed router recovered past a terminal error")
         if mode == "recovery"

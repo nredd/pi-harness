@@ -13,6 +13,18 @@ const CHAIN = [
 
 describe("router quota and goal settlement", () => {
 	let stack: GoalStack;
+
+	/** What cut R1 (#1720) promises for a terminal error: the error stands and the router did nothing at settle. */
+	function expectTerminalInert(h: Awaited<ReturnType<typeof start>>["h"]) {
+		const assistants = h
+			.eventsOfType("message_end")
+			.flatMap((e) => (e.message.role === "assistant" ? [e.message] : []));
+		expect(assistants.at(-1)).toMatchObject({ stopReason: "error", errorMessage: QUOTA });
+		expect(stack.usage.reads).toEqual([]);
+		expect(stack.tracker.active()).toEqual([]);
+		expect(h.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
+		expect(stack.notifications.filter((text) => text.startsWith("subscription-router:"))).toEqual([]);
+	}
 	afterEach(async () => {
 		await stack?.cleanup();
 	});
@@ -74,7 +86,7 @@ describe("router quota and goal settlement", () => {
 			expect(a.state.callCount).toBe(2);
 			expect(b.state.callCount).toBe(0);
 			// A terminal error is not confirmed at settle (cut R1, #1720): nothing is read, so the cache never turns exhausted.
-			expect(stack.usage.reads).toEqual([]);
+			expectTerminalInert(h);
 			expect(stack.usage.peek("spike-a")?.windows[0]?.usedPercent).not.toBe(100);
 			expect(h.eventsOfType("agent_settled")).toHaveLength(1);
 			expect(nudges(h)).toEqual([]);
@@ -129,7 +141,7 @@ describe("router quota and goal settlement", () => {
 		expect(messages.at(-1)?.errorMessage).toBe(QUOTA);
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
-		expect(stack.usage.reads).toEqual([]);
+		expectTerminalInert(h);
 		expect(h.eventsOfType("auto_retry_start")).toHaveLength(0);
 		expect(nudges(h)).toEqual([]);
 		expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error" });
@@ -157,6 +169,6 @@ describe("router quota and goal settlement", () => {
 		expect(b.state.callCount).toBe(0);
 		expect(spoken(h)).not.toContain("SHOULD NOT RUN");
 		// A terminal error is not confirmed at settle (cut R1, #1720): no read, and the loop and goal still spin no further.
-		expect(stack.usage.reads).toEqual([]);
+		expectTerminalInert(h);
 	});
 });

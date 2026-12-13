@@ -285,6 +285,11 @@ describe("uncollected metered providers fail over on inferred evidence", () => {
 		expect(messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: BILLING });
 		expect(s.tracker.active()).toEqual([]);
 		expect(s.notifications).toEqual([]);
+		expect(s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
+		// Only a fresh request dispatches again, and it routes from the unchanged evidence to the same first entry.
+		s.script(CARBON, OK);
+		await s.prompt();
+		expect(s.calls).toEqual(["google/gemini-4-carbon", "google/gemini-4-carbon"]);
 	});
 
 	it("auth failures surface and never mark, even when they mention quota", async () => {
