@@ -9,7 +9,7 @@ import type { QuotaObservation } from "../../src/stats/harness/common.ts";
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
 import { encodeShard, eventId, type Manifest, type Shard, type SnapshotEvent } from "../../src/stats/snapshot.ts";
 import { configFor } from "./session.ts";
-import type { TerminalFixture } from "./terminal.ts";
+import { CONTEXT_FOOTER, type TerminalFixture } from "./terminal.ts";
 
 export const MODELS = [
 	["anthropic", "claude-opus-5-5", 9],
@@ -140,7 +140,7 @@ export function footer(fixture: TerminalFixture): void {
 		rows.some((row) => TITLE.test(row)),
 		shown,
 	).toBe(false);
-	const indices = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+(?: \(auto\))?/.test(row) ? [i] : []));
+	const indices = rows.flatMap((row, i) => (CONTEXT_FOOTER.test(row) ? [i] : []));
 	expect(indices, shown).toHaveLength(1);
 	expect(rows.slice((indices[0] ?? -1) + 1).join("\n"), shown).toContain(STATUS);
 }

@@ -312,6 +312,7 @@ export interface StackOptions {
 	useModelRuntimeStream?: boolean;
 	withConfiguredAuth?: boolean;
 	sessionManager?: HarnessOptions["sessionManager"];
+	modelsJson?: HarnessOptions["modelsJson"];
 	mode?: "print" | "json" | "rpc" | "tui";
 	ui?: ExtensionUIContext;
 }

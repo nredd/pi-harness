@@ -16,7 +16,6 @@
       "prompts": [],
       "themes": []
     },
-    "npm:@gotgenes/pi-anthropic-auth@3.4.3",
     "npm:pi-web-access@0.43.0",
     "npm:@nredd/pi-todo@2.16.0",
     "npm:@nredd/pi-subagents@0.22.0-nredd.12",

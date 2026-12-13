@@ -13,6 +13,9 @@ import type { KitConfig } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { ScenarioFixture } from "./session.ts";
 
+/** Match the native context usage footer row. */
+export const CONTEXT_FOOTER = /\b(?:ctx )?\d+(\.\d+)?%\/\S+(?: \(auto\))?/;
+
 export const RESIZES = [
 	[60, 24],
 	[320, 60],
