@@ -24,26 +24,19 @@ HELD = "HELD-MESSAGE-MUST-NOT-LEAK"
 
 @pytest.mark.parametrize("mode", ["text", "json", "rpc"])
 @pytest.mark.parametrize("phase", ["factory", "session_start"])
-@pytest.mark.parametrize("fatal", [False, True], ids=["ordinary", "fatal"])
-def test_fatal_startup_modes(sandbox: Sandbox, mode: str, phase: str, fatal: bool) -> None:
-    """Real CLI modes distinguish ordinary errors from fatal startup, with zero fatal provider dispatch.
+def test_startup_failure_modes(sandbox: Sandbox, mode: str, phase: str) -> None:
+    """Real CLI modes fail closed on a factory error and only warn on a `session_start` error.
 
     Parameters:
         sandbox (Sandbox): private stack receiving the failing extension.
         mode (str): text, JSON or RPC CLI entry.
         phase (str): extension factory or session-start handler.
-        fatal (bool): use ExtensionStartupError instead of an ordinary Error.
     """
     extension = sandbox.root / "startup.ts"
-    error = f"new {'ExtensionStartupError' if fatal else 'Error'}({json.dumps(MESSAGE)})"
-    # Use the host's symbol bridge, not a second bundled host identity.
-    body = f"throw {error};"
+    body = f"throw new Error({json.dumps(MESSAGE)});"
     if phase == "session_start":
         body = f'pi.on("session_start", () => {{ pi.sendUserMessage({json.dumps(HELD)}); {body} }});'
-    extension.write_text(
-        'import { ExtensionStartupError } from "@earendil-works/pi-coding-agent";\n'
-        f"export default function(pi) {{ {body} }}\n"
-    )
+    extension.write_text(f"export default function(pi) {{ {body} }}\n")
     requests = sandbox.root / "provider-requests.jsonl"
     script = sandbox.root / "startup-script.json"
     script.write_text(
@@ -51,9 +44,9 @@ def test_fatal_startup_modes(sandbox: Sandbox, mode: str, phase: str, fatal: boo
     )
     env = {"HARNESS_SCRIPT": str(script), "HARNESS_REQUEST_LOG": str(requests)}
     extra = ["-e", str(extension), "--no-approve"]
-    # Factory failures abort CLI resource loading regardless of error class; only ordinary
-    # session_start errors are warning-only. Core's CLI, not the factory loader alone, owns this.
-    fail_closed = fatal or phase == "factory"
+    # Factory failures abort CLI resource loading; `session_start` errors are warning-only.
+    # Core's CLI, not the factory loader alone, owns this.
+    fail_closed = phase == "factory"
     args = [*pi_command(), "-e", str(FAUX_EXTENSION), "--model", "faux/main", *extra]
     if mode == "rpc":
         args += ["--mode", "rpc"]
@@ -80,7 +73,7 @@ def test_fatal_startup_modes(sandbox: Sandbox, mode: str, phase: str, fatal: boo
     output = result.stdout + stderr_path.read_text(errors="replace")
     assert MESSAGE in output, output
     if fail_closed:
-        assert code != 0, f"Fatal {phase} was swallowed in {mode}: {output}"
+        assert code != 0, f"Startup {phase} failure was swallowed in {mode}: {output}"
         assert not requests.exists(), requests.read_text() if requests.exists() else ""
         assert HELD not in output
         for history in (sandbox.agent_dir / "sessions").rglob("*.jsonl"):

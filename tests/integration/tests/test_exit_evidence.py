@@ -68,14 +68,14 @@ def test_startup_process_preserves_raw_stderr_and_failure(
     monkeypatch.setattr(startup.subprocess, "run", short_run)
     if timed_out:
         with pytest.raises(subprocess.TimeoutExpired):
-            startup.test_fatal_startup_modes(box, "rpc", "session_start", False)
+            startup.test_startup_failure_modes(box, "rpc", "session_start")
     elif exit_code:
         with pytest.raises(AssertionError, match="native panic"):
-            startup.test_fatal_startup_modes(box, "rpc", "session_start", False)
+            startup.test_startup_failure_modes(box, "rpc", "session_start")
         assert codes == [17]
     else:
         # Mutation control: changing only exit 17 -> 0 must remove the primary failure.
-        startup.test_fatal_startup_modes(box, "rpc", "session_start", False)
+        startup.test_startup_failure_modes(box, "rpc", "session_start")
         assert codes == [0]
     assert (box.root / "startup-rpc.stderr").read_bytes() == RAW_STDERR
 
