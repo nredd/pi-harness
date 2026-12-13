@@ -8,7 +8,7 @@ import { createDevTools } from "../../packages/dev-tools/src/index.ts";
 import { runTools } from "../../packages/dev-tools/tests/fixtures/session.ts";
 import { createSubscriptionRouter, type RouterUsage } from "../../packages/subscription-router/src/index.ts";
 import { agentStack, ask, closeAgentStack, jsonFile } from "./agents-support.ts";
-import { isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateStackHome, loadOwned } from "./support.ts";
 
 const ROUTER_USAGE: RouterUsage = {
 	get: async () => ({
@@ -41,7 +41,7 @@ beforeAll(async () => {
 	h = await agentStack(home.root, {
 		factories: [
 			createDevTools(),
-			await loadThirdParty("deferred"),
+			await loadOwned("@nredd/pi-deferred-context-engine"),
 			createSubscriptionRouter({
 				config: {
 					ok: true,

@@ -813,13 +813,7 @@ jobs:
   # an isolated directory, checks production output-failure propagation, and checks scoped exclusions
   # separately from shell selection.
   #
-  # Both assembled stacks use `npm:@gotgenes/pi-anthropic-auth@3.4.3`, with no Gitlink.
-  # `test_auth_transport.py` records direct Anthropic and `router/default` OAuth requests: native bearer
-  # and Pi user agent, exact versioned billing block, section-shaped system prompt retained in `system[]`
-  # and unchanged first user text. API-key and unconfigured custom-provider requests stay unshaped.
-  # Refresh persistence/refusal and the missing-Node-preload fail-closed branch remain covered. No live
-  # subscription is used. Explicit pi-ai compat dispatch and legacy loops without `streamFn` bypass the
-  # provider wrapper; compaction/modelRegistry coverage is upstream-documented, not asserted here.
+  # Fork removal cuts and verification limits are recorded in docs/releases.md.
   #
   # The `stack` job explicitly selects `tests/integration/scenarios/test_*.py`, marked `stack`, under
   # xdist `--dist loadfile`.
@@ -841,8 +835,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, stack: personal, platform: linux-x64}
-          - {os: ubuntu-24.04, stack: local, platform: linux-x64}
+          - {os: ubuntu-24.04, stack: personal}
+          - {os: ubuntu-24.04, stack: local}
     runs-on: &stack-runner ${{ needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
     defaults: &stack-defaults
       run:
@@ -928,7 +922,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-14, stack: local, platform: darwin-arm64}
+          - {os: macos-14, stack: local}
     concurrency:
       group: ${{ github.workflow }}-stack-macos-${{ matrix.os }}-${{ matrix.stack }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run || false }}

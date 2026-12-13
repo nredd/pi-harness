@@ -116,7 +116,7 @@ After D3 nothing in the extension ever wrote a mark, so `grep` found no producti
 `CodexResets`). Removed:
 - `src/exhaustion.ts`: `ExhaustionMark`, marks, backoff, projection, `blocking`, `active`, `reconcile`, `subscribe` and the clock
   constructor arguments. The tracker is now the provider denial latch only, `new ProviderDenialLatch(denialDir?)`;
-  `ExhaustionTracker` remains an alias for existing callers.
+  The legacy `ExhaustionTracker` alias has been removed.
 - `src/router.ts`: the confirmed-mark branch of `quotaFilters` and the `observeResets` hook (`UsageService.observeResets`,
   `UsageDecider.observeResets`). The always-passing `confirmed-quota` filter is kept so persisted decision JSON keeps its shape.
 - `src/failure.ts`: every non-denial class (`billing`, `daily`, `rolling`, `hinted`, `per-minute`, `unknown-quota`, `weak`, `not-quota`),

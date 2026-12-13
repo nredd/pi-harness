@@ -243,12 +243,12 @@ def test_generated_artifact_exclusions_need_not_be_owned_source(tmp_path: Path) 
 
 
 def test_pending_explicit_test_inventory_does_not_expand_test_globs(tmp_path: Path) -> None:
-    """Inventory an explicitly named pending test without treating test globs as source.
+    """Exclude explicitly named tests and test globs from source inventory.
 
     Parameters:
         tmp_path (Path): Disposable source and report root.
     Returns:
-        None: Only a literal pending test is included.
+        None: Tests are excluded from pending and measured inventory.
     Raises:
         AssertionError: Globs or measured packages include test paths.
     """
@@ -257,7 +257,8 @@ def test_pending_explicit_test_inventory_does_not_expand_test_globs(tmp_path: Pa
     package = policy().packages["example"]
     package.status = "pending"
     package.owned = ["src/probe.test.ts"]
-    assert inventory(tmp_path, package) == {"src/probe.test.ts"}
+    with pytest.raises(ValueError, match="Owned pattern matches no files"):
+        inventory(tmp_path, package)
     package.owned = ["src/*.ts"]
     assert inventory(tmp_path, package) == {"src/index.ts"}
     package.status = "measured"
@@ -460,9 +461,12 @@ def test_pending_test_cannot_replace_owned_source(tmp_path: Path, rust: bool) ->
     replacement = f"{package_root}/{test_path}"
     (tmp_path / replacement).parent.mkdir(parents=True)
     (tmp_path / "packages/example/src/index.ts").rename(tmp_path / replacement)
+    source = tmp_path / package_root / ("lib.rs" if rust else "src/index.ts")
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("export {};\n")
     current.packages["other"] = Package(
         root=package_root,
-        owned=[test_path],
+        owned=[source.relative_to(tmp_path / package_root).as_posix()],
         exclusions=[],
         status="pending",
         note="Test.",

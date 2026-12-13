@@ -75,11 +75,11 @@ CONTRACT_STEPS = (
     "Packed pi-dev-tools on exact stock Pi",
 )
 STACK_STEP = "Assembled D and E boundaries (explicit stack, no machine config)"
-# Cells that run a stack, as (system, stack, matrix platform).
+# Cells that run a stack, as (system, stack).
 STACK_CELLS = (
-    ("ubuntu-24.04", "personal", "linux-x64"),
-    ("ubuntu-24.04", "local", "linux-x64"),
-    ("macos-14", "local", "darwin-arm64"),
+    ("ubuntu-24.04", "personal"),
+    ("ubuntu-24.04", "local"),
+    ("macos-14", "local"),
 )
 
 
@@ -155,7 +155,7 @@ def expected_jobs() -> dict[str, set[str]]:
             expected[f"owned shard ({system}, {shard})"] = {OWNED_GATE_STEPS[gate] for gate in gates}
         expected[f"contracts ({system})"] = set(CONTRACT_STEPS)
     expected["owned (ubuntu-24.04)"] |= set(WINDOWS_FAN_IN_STEPS)
-    for system, stack, _ in STACK_CELLS:
+    for system, stack in STACK_CELLS:
         expected[f"stack ({system}, {stack})"] = {STACK_STEP}
     return expected
 
@@ -171,7 +171,7 @@ def expected_artifacts() -> dict[str, str]:
         **{f"coverage-{system}": f"owned ({system})" for system in SYSTEMS},
         WINDOWS_ARTIFACT: WINDOWS_JOB,
         **{f"contract-reports-{system}": f"contracts ({system})" for system in SYSTEMS},
-        **{f"stack-{system}-{stack}": f"stack ({system}, {stack})" for system, stack, _ in STACK_CELLS},
+        **{f"stack-{system}-{stack}": f"stack ({system}, {stack})" for system, stack in STACK_CELLS},
     }
 
 
