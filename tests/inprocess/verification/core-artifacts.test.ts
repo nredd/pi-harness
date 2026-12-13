@@ -121,16 +121,8 @@ describe("readAuthenticatedTarball", () => {
 		const bytes = Buffer.from("reviewed");
 		const { dir, integrity } = cache(bytes);
 		expect(readAuthenticatedTarball(integrity, undefined, [dir])).toEqual(bytes);
-		writeFileSync(
-			join(
-				dir,
-				"_cacache/content-v2/sha512",
-				createHash("sha512").update(bytes).digest("hex").slice(0, 2),
-				createHash("sha512").update(bytes).digest("hex").slice(2, 4),
-				createHash("sha512").update(bytes).digest("hex").slice(4),
-			),
-			"altered",
-		);
+		const hex = createHash("sha512").update(bytes).digest("hex");
+		writeFileSync(join(dir, "_cacache/content-v2/sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4)), "altered");
 		expect(() => readAuthenticatedTarball(integrity, undefined, [dir])).toThrow(/fails its sha512/);
 	});
 
@@ -270,6 +262,13 @@ describe("selectStockPin", () => {
 				name,
 			),
 		).toEqual({ resolved, integrity });
+	});
+
+	it("rejects a missing lock entry and missing or non-string tags", () => {
+		expect(() => selectStockPin({ packages: {} }, pin, "pi-tui")).toThrow(/disagrees/);
+		const { tag: _tag, ...withoutTag } = pin;
+		expect(() => selectStockPin(lock(url, integrity), withoutTag, "pi-tui")).toThrow(/No reviewed/);
+		expect(() => selectStockPin(lock(url, integrity), { ...pin, tag: 123 }, "pi-tui")).toThrow(/No reviewed/);
 	});
 
 	it("rejects altered URLs, lock integrities, subjects, and malformed reviewed digests", () => {

@@ -90,18 +90,23 @@ export function readAuthenticatedTarball(integrity: string, sha256: string | und
 /** Lockfile shape the pin selection reads. */
 export type CoreLock = { packages: Record<string, { resolved?: string; integrity?: string } | undefined> };
 
-/** Reviewed upstream registry identities, not a verification of provenance at runtime. */
+/** Reviewed registry identities; signer_workflow is deliberately unchecked and runtime provenance is not verified. */
 export type StockPin = {
-	tag: string;
+	tag?: unknown;
 	npm: { subject: string; sha512: string };
 	siblings: Record<string, { subject: string; sha512: string } | undefined>;
 };
 
-/** Select a stock registry artifact only when its URL, subject and SRI match the reviewed pin. */
+/**
+ * Select a stock registry artifact only when its URL, subject and SRI match the reviewed pin.
+ *
+ * Raises:
+ *   Error: the reviewed identity is missing or invalid, or the lockfile disagrees with it.
+ */
 export function selectStockPin(lock: CoreLock, pin: StockPin, name: string): { resolved: string; integrity: string } {
 	const key = `node_modules/@earendil-works/${name}`;
 	const { resolved, integrity } = lock.packages[key] ?? {};
-	const version = pin.tag.startsWith("v") ? pin.tag.slice(1) : "";
+	const version = typeof pin.tag === "string" && pin.tag.startsWith("v") ? pin.tag.slice(1) : "";
 	const reviewed = name === "pi-coding-agent" ? pin.npm : pin.siblings[key];
 	const subject = `pkg:npm/%40earendil-works/${name}@${version}`;
 	const url = `https://registry.npmjs.org/@earendil-works/${name}/-/${name}-${version}.tgz`;
@@ -121,7 +126,7 @@ export type CoreRelease = { artifacts?: { url: string; sha256: string }[] };
  * Pair a fork release URL in the lockfile with its exact release record digest.
  *
  * Raises:
- *   Error: the lock pins no `resolved`/`integrity`, or no release lists the exact URL, or listings disagree on the digest.
+ *   Error: the lock has no pin, its URL is not a fork release, or matching release digests are absent or ambiguous.
  */
 export function selectReleaseDigest(
 	lock: CoreLock,
