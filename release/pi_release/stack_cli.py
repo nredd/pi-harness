@@ -1,4 +1,4 @@
-"""CLI for syncing, verifying, caching and inspecting promoted Pi stack snapshots.
+"""CLI for syncing, verifying, caching and inspecting promoted or stock Pi stack snapshots.
 
 Reuses `pi_release.promotion` and `pi_release.release` so downstream consumers (such as
 dotfiles) keep only thin configuration glue rather than duplicating snapshot verification,
@@ -460,7 +460,7 @@ def _download_and_verify(
     expected_digest: str | None,
     network: _Network,
 ) -> tuple[bytes, StackPin]:
-    """Download, validate and verify public attestation for one promoted snapshot.
+    """Download, validate and verify public attestation for one promoted or stock snapshot.
 
     Parameters:
         source_sha (str): promoted `main` commit SHA.
@@ -591,7 +591,7 @@ def record_pin(
     fetch: FetchFn | None = None,
     verify: VerifyFn | None = None,
 ) -> StackPin:
-    """Download, attest, cache and record a new promoted stack pin.
+    """Download, attest, cache and record a new promoted or stock stack pin.
 
     Parameters:
         pin_path (Path): destination path for the pin JSON file.
@@ -807,7 +807,7 @@ def _parser() -> argparse.ArgumentParser:
     """Build the `pi-stack` argument parser."""
     parser = argparse.ArgumentParser(
         prog="pi-stack",
-        description="Sync, verify, cache and inspect promoted Pi stack snapshots.",
+        description="Sync, verify, cache and inspect promoted or stock Pi stack snapshots.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     show_parser = sub.add_parser("show", help="Print the verified cached stack snapshot as JSON")
@@ -827,7 +827,7 @@ def _parser() -> argparse.ArgumentParser:
 
     pin_parser = sub.add_parser("pin", help="Download, attest, cache and write a new stack pin")
     pin_parser.add_argument("--pin", type=Path, required=True, help="Path to stack pin JSON file")
-    pin_parser.add_argument("source_sha", help="Exact 40-character lowercase promoted commit SHA")
+    pin_parser.add_argument("source_sha", help="Exact 40-character lowercase promoted or stock commit SHA")
 
     overlay_parser = sub.add_parser("overlay", help="Print a validated enterprise manifest section")
     overlay_parser.add_argument("section", choices=("settings", "models", "subagents"))

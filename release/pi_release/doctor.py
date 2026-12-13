@@ -1,7 +1,7 @@
 """Read-only harness health checks for an installed Pi agent directory.
 
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
-verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
+digest-pinned promoted or stock stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
 `@nredd/pi-subscription-router` config and startup-order checks, and memory-pins) without touching
 credentials, network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
@@ -714,7 +714,7 @@ def check_owned_integrity(
     dev_bundle: bool = False,
     pin_supplied: bool = False,
 ) -> CheckResult:
-    """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
+    """Verify installed `@nredd/*` npm packages match the promoted or stock snapshot's SHA-512 evidence.
 
     The exact-pin shape of every owned `packages` entry needs no snapshot and is checked
     (fail closed) even when `owned_evidence` is `None`; only the evidence comparison is skipped.
@@ -1652,7 +1652,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "--agent-dir", help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
     )
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    source.add_argument(
+        "--pin", type=Path, help="Promoted or stock stack pin JSON file for owned integrity checks"
+    )
     source.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
     parser.add_argument(

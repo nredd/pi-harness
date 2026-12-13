@@ -1,4 +1,6 @@
-"""Tests for the authenticated stock snapshot contract and its `pi-stack` consumers.
+"""Tests for the digest-pinned stock snapshot contract and its `pi-stack` and doctor consumers.
+
+Stock installer, reviewed-pin and graph identities are declared claims here, not authenticated.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1715
@@ -183,7 +185,7 @@ def test_load_requires_pinned_digest_and_source() -> None:
 
 
 def test_bind_inputs_requires_installer_and_reviewed_pin() -> None:
-    """Independently authenticated installer and reviewed-pin bytes must match the snapshot."""
+    """Caller-supplied installer commit and reviewed-pin bytes must match the declared values."""
     raw, pin = make_stock_bytes()
     snapshot = load_stock_snapshot(raw, pin.source_sha, pin.snapshot_sha256)
     bind_stock_inputs(snapshot, installer_sha=INSTALLER_SHA, reviewed_pin_bytes=REVIEWED_PIN)
@@ -327,6 +329,7 @@ def stock_doctor_agent(
 ) -> tuple[Path, Path, dict[str, str]]:
     """Build an agent directory installed from the stock fixture, with its pin and cache."""
     raw, pin = make_stock_bytes()
+    tmp_path.mkdir(parents=True, exist_ok=True)
     pin_path = write_pin(tmp_path / "pin.json", pin)
     cache = tmp_path / "cache"
     cache.mkdir()

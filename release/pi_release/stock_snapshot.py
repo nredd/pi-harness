@@ -202,17 +202,20 @@ def load_stock_snapshot(contents: bytes, pinned_sha: str, pinned_digest: str) ->
 
 
 def bind_stock_inputs(snapshot: StockSnapshot, *, installer_sha: str, reviewed_pin_bytes: bytes) -> None:
-    """Require independently authenticated installer and reviewed-pin identities to match.
+    """Require caller-supplied installer and reviewed-pin identities to match the declared ones.
+
+    This only compares. The caller must have authenticated both values independently; nothing
+    here does, and no production consumer calls this yet.
 
     Parameters:
         snapshot (StockSnapshot): validated snapshot.
-        installer_sha (str): independently authenticated installer commit.
+        installer_sha (str): installer commit the caller authenticated independently.
         reviewed_pin_bytes (bytes): exact reviewed upstream pin bytes.
 
     Raises:
         ValueError: either identity differs from the snapshot's.
     """
     if snapshot.installer_sha != installer_sha:
-        raise ValueError("Stock snapshot installer differs from the authenticated installer")
+        raise ValueError("Stock snapshot installer differs from the supplied installer")
     if hashlib.sha256(reviewed_pin_bytes).hexdigest() != snapshot.reviewed_pin_sha256:
         raise ValueError("Stock snapshot reviewed pin differs from the supplied pin")
