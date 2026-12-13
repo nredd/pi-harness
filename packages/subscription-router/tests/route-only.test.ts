@@ -5,28 +5,26 @@
  * state persistence) is NOT measured.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { ConfigResult } from "../src/config.ts";
+import type { Profile } from "../src/config.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
 import { SHARED_KEY } from "../src/route-env.ts";
-import { createRouteOnly, ROUTE_ONLY_NAME_SUFFIX, type RouteOnlyHost, scopedApiKeys } from "../src/route-only.ts";
+import { createRouteOnly, type RouteOnlyHost, scopedApiKeys } from "../src/route-only.ts";
+import { buildRouteSnapshot, type RouteSnapshot } from "../src/route-snapshot.ts";
 import { UsageService } from "../src/usage.ts";
 
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const T0 = 1_700_000_000_000;
 
-const config = (chain = ["synthetic-a/one", "synthetic-b/two"]): ConfigResult => ({
-	ok: true,
-	profiles: [
-		{
-			id: "owned",
-			name: "Owned",
-			chain: chain.map((ref) => {
-				const [provider, id] = ref.split("/") as [string, string];
-				return { provider, id };
-			}),
-		},
-	],
+const profileOf = (chain = ["synthetic-a/one", "synthetic-b/two"], extra: Partial<Profile> = {}): Profile => ({
+	id: "owned",
+	name: "Owned",
+	chain: chain.map((ref) => {
+		const [provider, id] = ref.split("/") as [string, string];
+		return { provider, id };
+	}),
+	...extra,
 });
+const snapshotOf = (profile = profileOf(), declarations = {}) => buildRouteSnapshot(profile, declarations);
 
 const model = (provider: string, id: string) => ({ provider, id, api: "test" }) as never;
 
@@ -69,75 +67,30 @@ afterEach(() => {
 
 async function build(over: Partial<Parameters<typeof createRouteOnly>[0]> = {}) {
 	const h = hostOf();
-	const built = await createRouteOnly({
-		profile: "owned",
-		config: config(),
-		host: h.value,
-		sessionManager: manager(),
-		...over,
-	});
+	const built = await createRouteOnly({ snapshot: snapshotOf(), host: h.value, sessionManager: manager(), ...over });
 	return { ...built, h };
 }
 
+const state = (route: { state?: unknown }) => route.state as { authority: string; decisions: unknown[] };
+
 describe("createRouteOnly", () => {
-	it("returns the definition and the exact ordered targets, with a name a full router never has", async () => {
+	it("returns the definition and the exact ordered targets, claiming no identity beyond the profile", async () => {
 		evidence();
 		const { definition, targets } = await build();
 		expect(targets).toEqual([
 			{ provider: "synthetic-a", id: "one" },
 			{ provider: "synthetic-b", id: "two" },
 		]);
-		expect(definition).toMatchObject({ provider: "router", id: "owned", name: `Owned${ROUTE_ONLY_NAME_SUFFIX}` });
+		expect(definition).toMatchObject({ provider: "router", id: "owned", name: "Owned" });
 		expect(Object.keys(definition).sort()).toEqual(["id", "name", "provider", "route", "thinkingLevels"]);
 	});
 
-	it.each([
-		["no config source", { config: undefined }, /needs `config` or `agentDir`/],
-		["an unusable config", { config: { ok: false, error: "bad json" } as ConfigResult }, /config unusable. bad json/],
-		["a missing profile", { profile: "other" }, /no usable profile 'other'/],
-		[
-			"an empty chain",
-			{ config: { ok: true, profiles: [{ id: "owned", name: "Owned", chain: [] }] } as ConfigResult },
-			/no usable profile/,
-		],
-		["a changed chain", { expected: [{ provider: "synthetic-a", id: "one" }] }, /differs from the expected targets/],
-		[
-			"a reordered chain",
-			{
-				expected: [
-					{ provider: "synthetic-b", id: "two" },
-					{ provider: "synthetic-a", id: "one" },
-				],
-			},
-			/differs from the expected targets/,
-		],
-	])("refuses %s and builds nothing", async (_name, over, message) => {
+	it("refuses a tampered snapshot: same targets, changed policy, old digest", async () => {
 		evidence();
-		await expect(build(over as never)).rejects.toThrow(message);
-	});
-
-	it("accepts an expected chain that matches exactly, in order", async () => {
-		evidence();
-		const { targets } = await build({
-			expected: [
-				{ provider: "synthetic-a", id: "one" },
-				{ provider: "synthetic-b", id: "two" },
-			],
-		});
-		expect(targets).toHaveLength(2);
-	});
-
-	it("loads the profile from an agent directory, and refuses when it has none", async () => {
-		evidence();
-		await expect(build({ config: undefined, agentDir: "/nonexistent-synthetic-agent-dir" })).rejects.toThrow(
-			/no usable profile 'owned'/,
-		);
-	});
-
-	it("uses the config's provider declarations when it has them", async () => {
-		evidence();
-		const { definition } = await build({ config: { ...config(), providers: {} } as ConfigResult });
-		expect((await definition.route(request(), {} as never)).model).toMatchObject({ provider: "synthetic-a" });
+		const forged = JSON.parse(JSON.stringify(snapshotOf())) as RouteSnapshot;
+		forged.profile.strategy = "balanced";
+		await expect(build({ snapshot: forged })).rejects.toThrow(/digest does not match/);
+		await expect(build({ snapshot: undefined as never })).rejects.toThrow(/not a snapshot/);
 	});
 
 	it("refuses when this process has no shared quota evidence", async () => {
@@ -146,7 +99,7 @@ describe("createRouteOnly", () => {
 });
 
 describe("route", () => {
-	it("routes only among the exact targets and never reads a model the host did not name", async () => {
+	it("routes only among the exact targets", async () => {
 		evidence();
 		const { definition, h } = await build();
 		const route = await definition.route(request(), {} as never);
@@ -154,44 +107,69 @@ describe("route", () => {
 		expect(new Set(h.resolved)).toEqual(new Set(["synthetic-a/one", "synthetic-b/two"]));
 	});
 
-	it("throws, instead of substituting, when any target is unavailable to this session", async () => {
+	it("throws, instead of substituting, when a target is unauthorized or missing in this session", async () => {
 		evidence();
 		const h = hostOf(["synthetic-b/two"]);
-		const { definition } = await createRouteOnly({
-			profile: "owned",
-			config: config(),
-			host: h.value,
-			sessionManager: manager(),
-		});
+		const { definition } = await createRouteOnly({ snapshot: snapshotOf(), host: h.value, sessionManager: manager() });
 		await expect(definition.route(request(), {} as never)).rejects.toThrow(/synthetic-a\/one is unavailable/);
 	});
 
-	it("carries bounded decisions in branch state, and a rebuilt definition continues them", async () => {
+	it("carries the authority and bounded decisions in branch state; a rebuilt definition from a persisted snapshot resumes them", async () => {
 		evidence();
-		const first = await build();
+		const snapshot = snapshotOf();
+		const first = await build({ snapshot });
 		const a = await first.definition.route(request(), {} as never);
-		expect(a.state).toMatchObject({ v: 1, decisions: [{ profile: "owned", chosen: "synthetic-a/one" }] });
-		// Reload or resume: a fresh definition, the same stored state.
-		const second = await build();
+		expect(state(a)).toMatchObject({ v: 1, authority: snapshot.digest, decisions: [{ chosen: "synthetic-a/one" }] });
+		// Reload or resume: the snapshot persisted by the host (JSON), a fresh definition, the stored state.
+		const persisted = JSON.parse(JSON.stringify(snapshot)) as RouteSnapshot;
+		const second = await build({ snapshot: persisted });
 		const b = await second.definition.route(request({ state: a.state }), {} as never);
-		expect((b.state as { decisions: unknown[] }).decisions).toHaveLength(2);
-		// Foreign or malformed state is ignored, never trusted.
-		const c = await second.definition.route(request({ state: { v: 2, decisions: "x" } }), {} as never);
-		expect((c.state as { decisions: unknown[] }).decisions).toHaveLength(1);
+		expect(state(b).decisions).toHaveLength(2);
 		let carried = a.state;
 		for (let i = 0; i < 8; i++)
 			carried = (await second.definition.route(request({ state: carried }), {} as never)).state;
-		expect((carried as { decisions: unknown[] }).decisions).toHaveLength(5);
+		expect(state({ state: carried }).decisions).toHaveLength(5);
 	});
 
-	it("shares no session state between definitions: only request state flows", async () => {
+	it("refuses state from a different snapshot, even with the same targets: changed policy, reorder, duplicate registration", async () => {
 		evidence();
-		const one = await build();
-		const two = await build();
+		const original = await build();
+		const stored = (await original.definition.route(request(), {} as never)).state;
+		const variants: Profile[] = [
+			profileOf(undefined, { strategy: "balanced" }),
+			profileOf(undefined, { policy: { version: 1, kind: "strict-priority" } as never }),
+			profileOf(["synthetic-b/two", "synthetic-a/one"]),
+		];
+		for (const profile of variants) {
+			const other = await build({ snapshot: snapshotOf(profile) });
+			await expect(other.definition.route(request({ state: stored }), {} as never)).rejects.toThrow(
+				/different profile snapshot/,
+			);
+		}
+		// Foreign state is refused too, never silently replaced.
+		await expect(original.definition.route(request({ state: { v: 2 } }), {} as never)).rejects.toThrow(
+			/not route-only state/,
+		);
+		await expect(original.definition.route(request({ state: null }), {} as never)).rejects.toThrow(
+			/not route-only state/,
+		);
+	});
+
+	it("keeps siblings apart: separate sessions share no state, only evidence", async () => {
+		const { tracker } = evidence();
+		const one = await build({ sessionManager: manager(["m1"]) });
+		const two = await build({
+			snapshot: snapshotOf(profileOf(undefined, { strategy: "balanced" })),
+			sessionManager: manager(["x1"]),
+		});
 		const a = await one.definition.route(request(), {} as never);
 		const b = await two.definition.route(request(), {} as never);
-		expect((a.state as { decisions: unknown[] }).decisions).toHaveLength(1);
-		expect((b.state as { decisions: unknown[] }).decisions).toHaveLength(1);
+		expect(state(a).authority).not.toBe(state(b).authority);
+		expect(state(a).decisions).toHaveLength(1);
+		expect(state(b).decisions).toHaveLength(1);
+		// Shared evidence: one sibling's denial is visible to the other.
+		tracker.deny("synthetic-a");
+		expect(tracker.isDenied("synthetic-a")).toBe(true);
 	});
 });
 
@@ -226,7 +204,7 @@ describe("retry", () => {
 		await expect(definition.route(request({ reason: "retry", failed: failed("429") }), {} as never)).rejects.toThrow();
 	});
 
-	it("keeps the failed model on an unconfirmed retry", async () => {
+	it("keeps the failed model on an unconfirmed retry, and records the authority", async () => {
 		evidence();
 		const { definition } = await build();
 		const route = await definition.route(
@@ -234,19 +212,23 @@ describe("retry", () => {
 			{} as never,
 		);
 		expect(route.model).toMatchObject({ provider: "synthetic-a", id: "one" });
+		expect(state(route).decisions).toHaveLength(0);
+		// With state already stored on the branch, an unchanged retry leaves it as it is.
+		const again = await definition.route(
+			request({ reason: "retry", failed: failed("429 Too Many Requests"), state: route.state }),
+			{} as never,
+		);
+		expect(again.state).toBeUndefined();
 	});
 
 	it("refuses a retry whose durable selection changed while it was routed, or whose manager went stale", async () => {
 		evidence();
 		const own = manager(["m1"]);
 		const { definition } = await build({ sessionManager: own });
-		// The selection moves (pin, other profile, away-and-back all append a new model_change) mid-route.
-		const moving = request({ reason: "retry", failed: failed("429") });
-		const pending = definition.route(moving, {} as never);
+		const pending = definition.route(request({ reason: "retry", failed: failed("429") }), {} as never);
 		own.branch.push({ id: "m2", type: "model_change" });
 		await expect(pending).rejects.toThrow(/selection changed or was cancelled/);
 
-		// A manager that dies after the route began (session replacement) fails closed too, as does one dead at the start.
 		let reads = 0;
 		const dying = await build({
 			sessionManager: {

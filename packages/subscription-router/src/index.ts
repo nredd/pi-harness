@@ -35,6 +35,7 @@ import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
 import { type Confirmation, failureHistory, routeEnv, SHARED_KEY, selectedModelChangeId } from "./route-env.ts";
+import { answerProfileRequests, buildRouteSnapshot } from "./route-snapshot.ts";
 import { type Admission, formatDecision, type RouteDecision, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
@@ -310,6 +311,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const history = failureHistory(tracker);
 		const confirmation: Confirmation = { declarations, history };
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
+		// Hand route-only hosts the profile exactly as loaded here, never a reload of the config file.
+		answerProfileRequests(pi.events, (id) => {
+			const profile = profileById.get(id);
+			return profile && buildRouteSnapshot(profile, declarations);
+		});
 		/**
 		 * Child sessions share their parent's model runtime and each re-registers `router/*` into it,
 		 * so a registered route can outlive this session and serve its siblings and parent. Its

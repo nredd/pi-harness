@@ -1,7 +1,8 @@
 /**
  * Route-only router (#1720): the `VirtualModelDefinition` of one profile and its exact ordered
  * physical targets, for a host that registers the virtual model itself through the public
- * `ModelRuntime.registerVirtualModel` and loads no router extension (`extensions: false`).
+ * `ModelRuntime.registerVirtualModel` and loads no router extension (`extensions: false`). The profile is
+ * the parent router's loaded one, received as a `RouteSnapshot`; config is never reloaded here.
  *
  * It adds nothing else: no tools, commands, RPC or event handlers, and no session writes. Route state
  * travels in the stock branch state (`request.state` and the returned state), never in a cache keyed by a
@@ -14,17 +15,16 @@
 
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
-import { type ConfigResult, loadConfig, type Profile, ROUTER_PROVIDER, THINKING_LEVELS } from "./config.ts";
+import { ROUTER_PROVIDER, THINKING_LEVELS } from "./config.ts";
 import type { ExhaustionTracker } from "./exhaustion.ts";
 import { compilePolicy } from "./policy.ts";
 import { type Confirmation, failureHistory, routeEnv, SHARED_KEY, selectedModelChangeId } from "./route-env.ts";
+import { type RouteSnapshot, verifyRouteSnapshot } from "./route-snapshot.ts";
 import { type RouteDecision, Router } from "./router.ts";
 import type { UsageService } from "./usage.ts";
 
 /** Decisions kept in the branch state: diagnostics only, bounded like the extension's in-memory log. */
 const STATE_DECISIONS = 5;
-/** Suffix of the definition's name. A full router registers the plain profile name, so a replacement is visible. */
-export const ROUTE_ONLY_NAME_SUFFIX = " (route-only)";
 
 /** One physical target of the profile chain. */
 export interface RouteOnlyTarget {
@@ -41,16 +41,11 @@ export interface RouteOnlyHost {
 }
 
 export interface RouteOnlyOptions {
-	/** The profile id behind `router/<profile>`. */
-	profile: string;
-	/** Directory holding the router config, unless `config` is given. */
-	agentDir?: string;
-	config?: ConfigResult;
+	/** The parent router's loaded profile and provider declarations; verified, never reloaded. */
+	snapshot: RouteSnapshot;
 	host: RouteOnlyHost;
 	/** The requesting session's own manager, which must exist before registration. */
 	sessionManager: { getBranch(): readonly { id: string; type: string }[] };
-	/** When set, the loaded profile chain must equal this, in order; for authoritative reload and resume. */
-	expected?: readonly RouteOnlyTarget[];
 }
 
 export interface RouteOnly {
@@ -62,6 +57,8 @@ export interface RouteOnly {
 /** Router state stored on the session branch. */
 export interface RouteOnlyState {
 	v: 1;
+	/** Digest of the snapshot that routed this branch: a different authority on resume is refused. */
+	authority: string;
 	decisions: RouteDecision[];
 }
 
@@ -72,10 +69,15 @@ function sharedEvidence(): Shared | undefined {
 	return (globalThis as typeof globalThis & { [SHARED_KEY]?: Shared })[SHARED_KEY];
 }
 
-/** Previous state, or undefined when it is absent or not ours (state is diagnostics, never authority). */
-function priorDecisions(state: unknown): RouteDecision[] {
-	const candidate = state as Partial<RouteOnlyState> | undefined;
-	return candidate?.v === 1 && Array.isArray(candidate.decisions) ? candidate.decisions : [];
+/** The stored state if it is ours and from the same authority; absent state starts fresh; anything else throws. */
+function priorState(state: unknown, authority: string): RouteOnlyState | undefined {
+	if (state === undefined) return undefined;
+	const candidate = state as Partial<RouteOnlyState> | null;
+	if (candidate?.v !== 1 || !Array.isArray(candidate.decisions) || typeof candidate.authority !== "string")
+		throw new Error("subscription-router: route state refused, not route-only state");
+	if (candidate.authority !== authority)
+		throw new Error("subscription-router: route state refused, it belongs to a different profile snapshot");
+	return candidate as RouteOnlyState;
 }
 
 /** A key lookup that answers only for `providers`; anything else gets no key, never a lookup. */
@@ -89,21 +91,9 @@ export function scopedApiKeys(
 
 /** Build the route-only definition, or throw: nothing is registered on any doubt. */
 export async function createRouteOnly(options: RouteOnlyOptions): Promise<RouteOnly> {
-	const config = options.config ?? (options.agentDir ? await loadConfig(options.agentDir) : undefined);
-	if (!config) throw new Error("subscription-router: route-only needs `config` or `agentDir`");
-	if (!config.ok) throw new Error(`subscription-router: route-only refused, config unusable. ${config.error}`);
-	const profile: Profile | undefined = config.profiles.find((item) => item.id === options.profile);
-	if (!profile || profile.chain.length === 0)
-		throw new Error(`subscription-router: route-only refused, no usable profile '${options.profile}'`);
+	const snapshot = verifyRouteSnapshot(options.snapshot);
+	const { profile } = snapshot;
 	const targets = profile.chain.map(({ provider, id }) => ({ provider, id }));
-	if (
-		options.expected &&
-		(options.expected.length !== targets.length ||
-			options.expected.some((want, i) => want.provider !== targets[i]?.provider || want.id !== targets[i]?.id))
-	)
-		throw new Error(
-			`subscription-router: route-only refused, chain of '${profile.id}' differs from the expected targets`,
-		);
 	const evidence = sharedEvidence();
 	if (!evidence) throw new Error("subscription-router: route-only refused, no shared quota evidence in this process");
 	compilePolicy(profile);
@@ -118,14 +108,14 @@ export async function createRouteOnly(options: RouteOnlyOptions): Promise<RouteO
 		},
 	} as unknown as Parameters<typeof routeEnv>[0];
 	const confirmation: Confirmation = {
-		declarations: config.providers ?? {},
+		declarations: snapshot.providers,
 		history: failureHistory(evidence.tracker),
 	};
 
 	const definition: VirtualModelDefinition<RouteOnlyState> = {
 		provider: ROUTER_PROVIDER,
 		id: profile.id,
-		name: `${profile.name}${ROUTE_ONLY_NAME_SUFFIX}`,
+		name: profile.name,
 		thinkingLevels: THINKING_LEVELS,
 		route: async (request: ModelRouteRequest<RouteOnlyState>): Promise<ModelRoute<RouteOnlyState>> => {
 			// Strict: a target the session cannot use is an error, never a silent substitution.
@@ -146,6 +136,7 @@ export async function createRouteOnly(options: RouteOnlyOptions): Promise<RouteO
 				}
 				if (now !== selected) throw new Error("subscription-router: request selection changed or was cancelled");
 			};
+			const prior = priorState(request.state, snapshot.digest);
 			const made: RouteDecision[] = [];
 			const router = new Router(evidence.usage as never, evidence.tracker, Date.now, (decision) => made.push(decision));
 			const env = {
@@ -153,9 +144,9 @@ export async function createRouteOnly(options: RouteOnlyOptions): Promise<RouteO
 				assertCurrent,
 			};
 			const route = await router.route(profile, request, env);
-			if (made.length === 0) return route;
-			const decisions = [...priorDecisions(request.state), ...made].slice(-STATE_DECISIONS);
-			return { ...route, state: { v: 1, decisions } };
+			if (prior && made.length === 0) return route;
+			const decisions = [...(prior?.decisions ?? []), ...made].slice(-STATE_DECISIONS);
+			return { ...route, state: { v: 1, authority: snapshot.digest, decisions } };
 		},
 	};
 	return { definition, targets };

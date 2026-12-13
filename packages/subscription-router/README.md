@@ -56,27 +56,37 @@ are not yet reconciled (#1720).
 
 ### Route-only definition (#1720)
 
-`src/route-only.ts` exports `createRouteOnly({ profile, agentDir | config, host, sessionManager, expected? })` for a
-host that registers the virtual model itself through the public `ModelRuntime.registerVirtualModel` with no router
-extension loaded (`extensions: false`). It returns the `VirtualModelDefinition` and the exact ordered physical
-`targets`; the host validates every target and its auth before registering. Import it by path
-(`@nredd/pi-subscription-router/src/route-only.ts`): the module and everything it imports have no runtime import from
-the Pi host. It registers no tools, commands or handlers and writes no session entry.
+For a host that registers the virtual model itself through the public `ModelRuntime.registerVirtualModel` with no router
+extension loaded (`extensions: false`). Import by path (`@nredd/pi-subscription-router/src/route-snapshot.ts`,
+`.../src/route-only.ts`): both modules and everything they import have no runtime import from the Pi host.
 
-- `host.resolve(provider, id)` names the session's own authorized physical model; if any target resolves to
-  nothing, `route()` throws (no substitution). `host.apiKey` is asked only for providers of the targets.
-- Route state is the stock branch state: the last 5 decisions travel in `request.state` and the returned `state`,
-  so a rebuilt definition continues them after reload or resume. No cache is keyed by a session.
-- A retry captures the durable `model_change` identity of the caller's `sessionManager` and its signal, so a pin, another
-  profile, away-and-back, a stale manager or an abort refuses it. A provider denial on retry latches the provider
-  and throws, so there is no second dispatch.
-- `expected` (the chain the host saw when it first built the definition) makes a reload refuse a changed or reordered
-  chain. It needs this process's shared quota and denial evidence, which only the full extension creates; without it
-  construction throws. Only that evidence is shared.
-- The definition's name carries a ` (route-only)` suffix, so a host can notice a later registration that replaced it.
-  Stock replaces a duplicate virtual definition silently and has no getter, so a deliberate imitation is NOT detectable here.
+1. **Authority.** The full router in the parent answers `router:rpc:profile` on the extension event bus with a
+   `RouteSnapshot`: the profile exactly as that instance loaded it (complete policy included), the declarations of its
+   chain providers, and a SHA-256 digest of both. `requestRouteSnapshot(bus, profile)` collects replies for a short window and
+   throws when nobody answers, the profile is unknown, replies conflict, or a snapshot does not match its digest. Several
+   copies of the router that agree are accepted. The bus is shared by all extensions in the process: this detects
+   corruption and ambiguity between trusted extensions, it does not authenticate against a hostile one. The router never
+   reloads config for a child.
+2. **Persistence.** The host stores the snapshot (JSON) in its own session and passes it back on reload and resume
+   (`verifyRouteSnapshot` re-checks it).
+3. **Definition.** `createRouteOnly({ snapshot, host, sessionManager })` returns the `VirtualModelDefinition` (name is the
+   plain profile name, no identity marker) and the exact ordered physical `targets`; the host validates every target and its
+   auth before registering. It registers no tools, commands or handlers and writes no session entry.
+   - `host.resolve(provider, id)` names the session's own authorized model; any target that resolves to nothing makes
+     `route()` throw (no substitution). `host.apiKey` is asked only for providers of the targets.
+   - Route state is the stock branch state `{ v: 1, authority: <digest>, decisions }` (last 5 decisions). A resumed branch
+     whose state came from a different snapshot (changed policy or strategy, reordered chain, different declarations) or
+     from anything that is not route-only state is refused, never overwritten. No cache is keyed by a session.
+   - A retry captures the durable `model_change` identity of the caller's `sessionManager` and its signal, so a pin,
+     another profile, away-and-back, a stale manager or an abort refuses it. A provider denial on retry latches the provider
+     and throws, so there is no second dispatch.
+   - Construction needs this process's shared quota and denial evidence, which only the full extension creates; that
+     evidence is the only state shared with other sessions.
 
-The behavior the tests assume of stock (route call order, `request.failed`, branch state persistence) is not measured.
+Not detectable here: stock replaces a duplicate virtual definition silently and exposes no getter, so a replacement is
+caught only when the replacing definition has already written state under another authority. A host must register last
+after every bind. The stock behavior assumed above (route call order, `request.failed`, branch state persistence) is not
+measured.
 
 ### Legacy routing receipts
 
