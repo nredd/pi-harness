@@ -126,7 +126,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		try {
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,
-				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 				model,
 				onSessionCreated: (s) => {
 					active = s.getActiveToolNames();
@@ -510,7 +510,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			const reported: unknown[] = [];
 			try {
 				await runAgent(ctx, "e2e", "go", {
-					pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+					pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 					...(explicit ? { model: parent } : {}),
 					onModelFallback: (fallback) => reported.push(fallback),
 				});

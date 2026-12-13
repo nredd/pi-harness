@@ -100,6 +100,16 @@ describe("custom agent color runtime surfaces", () => {
 			expect(output).not.toContain("\u001b[49m");
 			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
 			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
+			// Expanded, the call also shows the prompt beneath the header.
+			const expanded = tool
+				.renderCall({ subagent_type: TYPE, description: "Review", prompt: "check the diff" }, theme, {
+					isPartial: false,
+					isError: false,
+					expanded: true,
+				})
+				.render(120)
+				.join("\n");
+			expect(expanded).toContain("check the diff");
 
 			const missingType = tool
 				.renderCall({ description: "Review this change" }, theme, { isPartial: false, isError: false })

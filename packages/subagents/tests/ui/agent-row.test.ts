@@ -121,6 +121,13 @@ describe("AgentCallView", () => {
 		const lines = new AgentCallView("Plan  plan the thing", "line one\nline two", theme).render(80);
 		expect(lines).toEqual(["Plan  plan the thing", "  line one", "  line two"]);
 	});
+
+	it("elides a prompt longer than the expanded cap", () => {
+		const prompt = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+		const lines = new AgentCallView("Plan  plan the thing", prompt, theme).render(80);
+		expect(lines).toHaveLength(32);
+		expect(lines.at(-1)).toContain("…");
+	});
 });
 
 describe("AgentResultView", () => {
