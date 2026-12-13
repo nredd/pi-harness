@@ -3,18 +3,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import {
-	type AgentSession,
-	type ExtensionAPI,
-	type ExtensionContext,
-	ModelRegistry,
-	ModelRuntime,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentSession, ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRememberAgents } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import type { AgentConfig } from "../src/types.ts";
+import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 
@@ -31,25 +26,7 @@ beforeEach(async ({ onTestFinished }) => {
 		models: [{ id: "model", reasoning: true }],
 		tokensPerSecond: 1000000,
 	});
-	registry = new ModelRegistry(
-		await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false }),
-	);
-	registry.registerProvider("lifecycle-faux", {
-		api: faux.api,
-		apiKey: "fixture-not-a-secret",
-		baseUrl: "http://localhost:1",
-		models: [
-			{
-				id: "model",
-				name: "Model",
-				reasoning: true,
-				input: ["text"],
-				contextWindow: 10000,
-				maxTokens: 100,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			},
-		],
-	});
+	registry = await fauxModelRegistry([faux], join(root, "agent"));
 });
 afterEach(() => {
 	session?.dispose();

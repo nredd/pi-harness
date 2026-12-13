@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { initTheme, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
@@ -33,6 +33,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { provideHostStartupError } from "./fixtures/host-startup-error.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
@@ -82,19 +83,7 @@ beforeEach(async () => {
 	sessionFile = join(env.dir, "parent.jsonl");
 	writeFileSync(sessionFile, "");
 	provider = registerFauxProvider({ provider: "index-final-lifecycle", models: [{ id: "child" }] });
-	const model = provider.getModel();
-	const runtime = await ModelRuntime.create({
-		authPath: join(env.dir, "auth.json"),
-		modelsPath: null,
-		refreshOnCreate: false,
-	});
-	registry = new ModelRegistry(runtime);
-	registry.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		api: provider.api,
-		apiKey: "faux",
-		models: provider.models,
-	});
+	registry = await fauxModelRegistry([provider]);
 });
 afterEach(async () => {
 	try {
@@ -1191,7 +1180,14 @@ describe("index retained lifecycle callbacks", () => {
 		configure({ notificationResultChars: 1_000 });
 		const bodies = Array.from({ length: 6 }, (_, i) => `S${i}-HEAD${"x".repeat(1_500)}S${i}-TAIL`);
 		const holds = bodies.map((body) => heldResponse(body));
-		provider.setResponses(holds.map((h) => h.response));
+		// Children start in any order: each step answers the survivor its own prompt names.
+		provider.setResponses(
+			holds.map(() => (context) => {
+				const prompt = JSON.stringify(context.messages.filter((m) => m.role === "user"));
+				const index = holds.findIndex((_, i) => prompt.includes(`survivor ${i}`));
+				return holds[index]!.response();
+			}),
+		);
 		const first = await bind();
 		const ids = await Promise.all(bodies.map((_, i) => spawn(first, `survivor ${i}`)));
 		await Promise.all(holds.map((h) => h.entered));

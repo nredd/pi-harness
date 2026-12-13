@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
-import { initTheme, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
@@ -15,6 +15,7 @@ import { createSubagentsExtension } from "../src/index.ts";
 import type { AgentRecord } from "../src/types.ts";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
+import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 let env: Hermetic;
@@ -47,19 +48,7 @@ beforeEach(async () => {
 		},
 	});
 	provider = registerFauxProvider({ provider: "index-generation", models: [{ id: "writer" }] });
-	const model = provider.getModel();
-	const runtime = await ModelRuntime.create({
-		authPath: join(env.dir, "auth.json"),
-		modelsPath: null,
-		refreshOnCreate: false,
-	});
-	const registry = new ModelRegistry(runtime);
-	registry.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		api: provider.api,
-		apiKey: "faux",
-		models: provider.models,
-	});
+	const registry = await fauxModelRegistry([provider]);
 	selections = ["Create new agent", "Project", "Generate with Claude (recommended)"];
 	inputs = ["Audit private configuration", "generated"];
 	notify.mockReset();
@@ -81,7 +70,7 @@ beforeEach(async () => {
 	createSubagentsExtension({ clock })(boot.pi);
 	context = ctx({
 		cwd: env.dir,
-		model: registry.find(model.provider, model.id),
+		model: registry.find(provider.getModel().provider, provider.getModel().id),
 		modelRegistry: registry,
 		isProjectTrusted: () => true,
 		ui: {

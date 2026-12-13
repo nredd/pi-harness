@@ -3,7 +3,11 @@
  * from configuration. A parent-side `registerProvider` is a runtime registration, which the child
  * refuses by design (#1719): never use it to give a child a model.
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { InMemoryModelsStore } from "@earendil-works/pi-ai";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 /** One `models.json` provider entry per registration, keyed by provider id. */
 export function fauxModelsJson(providers: readonly FauxProviderRegistration[]): { providers: Record<string, unknown> } {
@@ -29,4 +33,24 @@ export function fauxModelsJson(providers: readonly FauxProviderRegistration[]): 
 		}
 	}
 	return { providers: entries };
+}
+
+/**
+ * Write `models.json` into the agent dir a real child reads (`PI_CODING_AGENT_DIR`) and return a parent
+ * registry built from that same file, so parent and child resolve the providers identically.
+ */
+export async function fauxModelRegistry(
+	providers: readonly FauxProviderRegistration[],
+	agentDir = process.env.PI_CODING_AGENT_DIR,
+): Promise<ModelRegistry> {
+	if (!agentDir) throw new Error("PI_CODING_AGENT_DIR must name the agent dir the child reads");
+	mkdirSync(agentDir, { recursive: true });
+	const modelsPath = join(agentDir, "models.json");
+	writeFileSync(modelsPath, JSON.stringify(fauxModelsJson(providers)));
+	const runtime = await ModelRuntime.create({
+		authPath: join(agentDir, "auth.json"),
+		modelsPath,
+		modelsStore: new InMemoryModelsStore(),
+	});
+	return new ModelRegistry(runtime);
 }
