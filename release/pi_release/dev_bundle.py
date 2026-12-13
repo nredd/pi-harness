@@ -1,4 +1,4 @@
-"""Build a non-release bundle from an owned checkout and its core Gitlink.
+"""Build a non-release bundle from an owned checkout and exact stock Pi npm packages.
 
 References:
 - https://github.com/nredd/pi-harness/issues/888
@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,13 @@ from pi_release.stack import Stack, canonical_stack_bytes, stack_digest
 
 LOGGER = logging.getLogger(__name__)
 PACKED_MANIFEST_REFUSAL = "Packed `package.json` is not a readable JSON object"
-CORE_PACKAGES = ("coding-agent", "tui", "agent", "ai")
+CORE_PACKAGES = (
+    "@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-tui",
+    "@earendil-works/pi-agent-core",
+    "@earendil-works/pi-ai",
+)
+STOCK_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 PRESET_FILTERS = {"extensions/expanded-footer.ts": "src/index.ts"}
 COMPUTER_USE_PREBUILTS = tuple(f"prebuilt/macos/{arch}/bridge" for arch in ("arm64", "x64"))
 # The checkout's `release/` project, copied in because consumers outlive the throwaway build
@@ -72,7 +79,9 @@ class Bundle(BaseModel):
     schema_version: int = Field(default=MANIFEST_SCHEMA_VERSION, description="Manifest format version")
     source_sha: str = Field(description="Harness checkout HEAD")
     source: BuiltSource = Field(description="Built harness commit, validated full SHA")
-    core_sha: str = Field(description="Verified core Gitlink commit")
+    core_sha: str = Field(
+        description="Exact stock Pi version of the packed core (the field name predates the fork removal)"
+    )
     stack_sha256: str = Field(
         description=f"Canonical digest of `{STACK_FILE}`, as `stack_digest` computes it"
     )
@@ -114,20 +123,21 @@ def relative_entry(entry: str) -> str:
     return str(path)
 
 
-def pack_package(package: Path, output: Path) -> PackedPackage:
+def pack_package(package: Path | str, output: Path) -> PackedPackage:
     """Pack and audit the shipped manifest, never a dry-run file list.
 
     Parameters:
-        package (Path): package source directory.
+        package (Path | str): package source directory, or an exact registry spec such as
+            `@scope/name@1.2.3` (packed from the registry into `output`).
         output (Path): existing output directory.
     Returns:
         PackedPackage: validated tarball metadata.
     Raises:
         ValueError: declared extension is missing, unsafe or malformed.
     """
-    packed = json.loads(
-        run(package, "npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(output))
-    )
+    arguments = ["pack", *([package] if isinstance(package, str) else []), "--ignore-scripts", "--json"]
+    cwd = output if isinstance(package, str) else package
+    packed = json.loads(run(cwd, "npm", *arguments, "--pack-destination", str(output)))
     tarball = relative_entry(packed[0]["filename"])
     contents = (output / tarball).read_bytes()
     with tarfile.open(output / tarball) as archive:
@@ -172,47 +182,34 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
     )
 
 
-def build_core(core: Path, scratch: Path) -> None:
-    """Restore released model data and build offline, matching `Fork release`.
+def stock_version(root: Path) -> str:
+    """Read the exact stock Pi version the checkout pins in its root `overrides`.
 
     Parameters:
-        core (Path): initialized core checkout.
-        scratch (Path): temporary artifact directory.
+        root (Path): checkout root.
+    Returns:
+        str: exact `x.y.z` version of `@earendil-works/pi-coding-agent`.
+    Raises:
+        ValueError: the override is missing or not an exact version.
+        OSError: the root manifest cannot be read.
     """
-    run(core, "npm", "ci", "--ignore-scripts")
-    version = json.loads((core / "packages/ai/package.json").read_text())["version"]
-    data_dir = scratch / "model-data"
-    data_dir.mkdir()
-    packed = json.loads(
-        run(
-            core,
-            "npm",
-            "pack",
-            f"@earendil-works/pi-ai@{version}",
-            "--ignore-scripts",
-            "--json",
-            "--pack-destination",
-            str(data_dir),
-        )
-    )
-    with tarfile.open(data_dir / packed[0]["filename"]) as archive:
-        archive.extractall(data_dir, filter="data")
-    target = core / "packages/ai/src/providers/data"
-    shutil.rmtree(target, ignore_errors=True)
-    shutil.copytree(data_dir / "package/dist/providers/data", target)
-    run(core, "npm", "run", "build:offline")
+    overrides = json.loads((root / "package.json").read_text()).get("overrides", {})
+    version = overrides.get(CORE_PACKAGES[0])
+    if not isinstance(version, str) or STOCK_VERSION.fullmatch(version) is None:
+        raise ValueError(f"Root `overrides` must pin '{CORE_PACKAGES[0]}' to an exact version")
+    return version
 
 
 def build_bundle(root: Path, output: Path) -> Bundle:
     """Build atomically; a failure never leaves an apparently usable bundle.
 
     Parameters:
-        root (Path): initialized harness checkout, dependencies installed.
+        root (Path): harness checkout, dependencies installed; its root `overrides` name the stock version.
         output (Path): new bundle directory, outside the checkout.
     Returns:
         Bundle: persisted consumer manifest.
     Raises:
-        ValueError: checkout, Gitlink or output is invalid.
+        ValueError: checkout, stock pin or output is invalid.
         FileExistsError: output already exists.
     """
     root, output = root.resolve(), output.resolve()
@@ -220,13 +217,7 @@ def build_bundle(root: Path, output: Path) -> Bundle:
         raise FileExistsError(f"Bundle destination exists: '{output}'")
     if output.is_relative_to(root):
         raise ValueError("Bundle destination must be outside the source checkout")
-    core = root / "forks/pi"
-    gitlink = run(root, "git", "ls-tree", "HEAD", "forks/pi").split()
-    if len(gitlink) != 4 or gitlink[0] != "160000":
-        raise ValueError("Missing `forks/pi` Gitlink")
-    core_sha = run(core, "git", "rev-parse", "HEAD").strip()
-    if core_sha != gitlink[2] or run(core, "git", "status", "--porcelain").strip():
-        raise ValueError("Core checkout must be clean and match the Gitlink")
+    core_version = stock_version(root)
     owned = sorted((root / "packages").glob("*/package.json"))
     manifests: list[tuple[Path, dict[str, Any]]] = [
         (path.parent, json.loads(path.read_text())) for path in owned
@@ -241,16 +232,13 @@ def build_bundle(root: Path, output: Path) -> Bundle:
         staging = Path(scratch) / "bundle"
         staging.mkdir()
         run(root, "npm", "run", "build")
-        build_core(core, Path(scratch))
         shutil.copytree(root / RELEASE_PROJECT, staging / RELEASE_PROJECT, ignore=RELEASE_IGNORE)
         packages = {data["name"]: pack_package(path, staging) for path, data in manifests}
         core_deps: dict[str, str] = {}
         for name in CORE_PACKAGES:
-            path = core / "packages" / name
-            data = json.loads((path / "package.json").read_text())
-            record = pack_package(path, staging)
-            packages[data["name"]] = record
-            core_deps[data["name"]] = f"file:../{record.tarball}"
+            record = pack_package(f"{name}@{core_version}", staging)
+            packages[name] = record
+            core_deps[name] = f"file:../{record.tarball}"
         runtime = staging / "core"
         runtime.mkdir()
         (runtime / "package.json").write_text(
@@ -264,7 +252,7 @@ def build_bundle(root: Path, output: Path) -> Bundle:
         bundle = Bundle(
             source_sha=source_sha,
             source=BuiltSource(sha=source_sha),
-            core_sha=core_sha,
+            core_sha=core_version,
             stack_sha256=stack_digest(staging / STACK_FILE),
             packages=packages,
             core_bin=cli,
@@ -387,7 +375,8 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
     contained, SHA-256 and SHA-512 match, packed name and version match the manifest), that no
     link escapes the bundle, that `core_bin` is not the consumer-owned `core/pi` and the `core/`
     runtime provides the `node_modules/.bin/pi` shim, and that the core CLI reports the packed
-    coding-agent version. With `checkout`, `source_sha` and `core_sha` must match its HEADs.
+    coding-agent version. `core_sha` must equal that version. With `checkout`, `source_sha` must match its
+    HEAD and `core_sha` its root stock pin.
     This is UNATTESTED development evidence, never a release gate.
 
     Parameters:
@@ -422,6 +411,8 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
     if not shim.is_file() or not shim.resolve(strict=True).is_relative_to(root):
         raise ValueError("Core runtime lacks the `core/node_modules/.bin/pi` shim")
     expected = bundle.packages["@earendil-works/pi-coding-agent"].version
+    if bundle.core_sha != expected:
+        raise ValueError(f"Manifest `core_sha` '{bundle.core_sha}' differs from the packed core '{expected}'")
     reported = run(root, "node", str(cli), "--version").strip()
     if reported != expected:
         raise ValueError(f"Core CLI reports '{reported}', expected '{expected}'")
@@ -429,7 +420,7 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
         harness = checkout.resolve()
         for label, actual, claimed in (
             ("source_sha", run(harness, "git", "rev-parse", "HEAD").strip(), bundle.source_sha),
-            ("core_sha", run(harness / "forks/pi", "git", "rev-parse", "HEAD").strip(), bundle.core_sha),
+            ("core_sha", stock_version(harness), bundle.core_sha),
         ):
             if actual != claimed:
                 raise ValueError(f"Manifest `{label}` '{claimed}' differs from the checkout '{actual}'")

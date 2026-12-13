@@ -101,15 +101,12 @@ class Toolchain:
     """Synthetic subprocess boundary; packages still pass through real tar inspection."""
 
     def __init__(self, root: Path) -> None:
-        """Create a clean synthetic Gitlink and public-safe package inventory."""
+        """Create a synthetic checkout pinning stock Pi 1.9.0 and a public-safe package inventory."""
         self.root = root
-        self.gitlink = "160000 commit abc forks/pi"
-        self.core_sha = "abc"
-        self.dirty = ""
         self.cli = True
         self.shim = True
         self.shim_target = "../@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-        self.reported = "1.0.0"
+        self.reported = "1.9.0"
         self.commands: list[tuple[Path, list[str]]] = []
         self.entries: Any = ["./src/index.ts"]
         self.directory_manifest = False
@@ -136,14 +133,13 @@ class Toolchain:
             ("packages/computer-use", "@nredd/pi-computer-use"),
             ("packages/preset", "@nredd/pi-preset"),
             ("packages/unowned", "other-package"),
-            ("forks/pi/packages/coding-agent", "@earendil-works/pi-coding-agent"),
-            ("forks/pi/packages/tui", "@earendil-works/pi-tui"),
-            ("forks/pi/packages/agent", "@earendil-works/pi-agent-core"),
-            ("forks/pi/packages/ai", "@earendil-works/pi-ai"),
         ]:
             path = root / directory
             path.mkdir(parents=True)
             (path / "package.json").write_text(json.dumps({"name": name, "version": "1.0.0"}))
+        (root / "package.json").write_text(
+            json.dumps({"private": True, "overrides": {"@earendil-works/pi-coding-agent": "1.9.0"}})
+        )
 
     def __call__(self, cmd: list[str], *, cwd: Path, text: bool, stderr: int) -> str:
         """Emulate only external command results, writing actual packed bytes."""
@@ -151,21 +147,18 @@ class Toolchain:
         assert stderr == subprocess.STDOUT
         args = cmd[1:]
         self.commands.append((cwd, args))
-        if args[:2] == ["ls-tree", "HEAD"]:
-            return self.gitlink
         if args[-1:] == ["--version"]:
             return f"{self.reported}\n"
         if args == ["rev-parse", "HEAD"]:
-            return self.core_sha if cwd.name == "pi" else HARNESS_SHA
-        if args == ["status", "--porcelain"]:
-            return self.dirty
+            return HARNESS_SHA
         if self.fail:
             raise subprocess.CalledProcessError(1, cmd, output="synthetic build failure")
         if args[0] == "pack":
             destination = Path(args[-1])
             registry = args[1].startswith("@earendil")
+            name, _, version = args[1].rpartition("@") if registry else ("", "", "")
             data: dict[str, Any] = (
-                {"name": "models", "version": "1.0.0"}
+                {"name": name, "version": version}
                 if registry
                 else json.loads((cwd / "package.json").read_text())
             )
@@ -191,8 +184,6 @@ class Toolchain:
                             "package/prebuilt/macos/universal/pi-computer-use.app/Contents/MacOS/bridge",
                             b"release",
                         )
-                if registry:
-                    archive_file(archive, "package/dist/providers/data/models.json", b"{}")
             return json.dumps([{"filename": filename}])
         if args[0] == "install" and self.cli:
             cli = cwd / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
@@ -271,7 +262,7 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path, monkeypatch
         package.integrity == sri((output / package.tarball).read_bytes())
         for package in bundle.packages.values()
     )
-    assert bundle.core_sha == "abc"
+    assert bundle.core_sha == "1.9.0"
     assert set(bundle.packages) == {
         "@nredd/pi-preset",
         "@nredd/pi-computer-use",
@@ -291,7 +282,7 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path, monkeypatch
     }
     assert all((output / package.tarball).is_file() for package in bundle.packages.values())
     assert (toolchain.root, ["run", "build"]) in toolchain.commands
-    assert (toolchain.root / "forks/pi", ["run", "build:offline"]) in toolchain.commands
+    assert any(args[:2] == ["pack", "@earendil-works/pi-ai@1.9.0"] for _, args in toolchain.commands)
     runtime = json.loads((output / "core/package.json").read_text())
     assert len(runtime["overrides"]) == 4
     assert runtime["overrides"] == runtime["dependencies"]
@@ -370,7 +361,7 @@ def test_shadow_app_refuses_bundle(
 
 @pytest.mark.parametrize(
     "failure",
-    ["existing", "inside", "gitlink", "mismatch", "dirty", "empty", "cli", "command", "shim", "version"],
+    ["existing", "inside", "pin", "empty", "cli", "command", "shim", "version"],
 )
 def test_build_fails_closed(toolchain: Toolchain, tmp_path: Path, failure: str) -> None:
     """Reject invalid input or failed tools without publishing a manifest."""
@@ -379,12 +370,8 @@ def test_build_fails_closed(toolchain: Toolchain, tmp_path: Path, failure: str) 
         output.mkdir()
     if failure == "inside":
         output = toolchain.root / "bundle"
-    if failure == "gitlink":
-        toolchain.gitlink = ""
-    if failure == "mismatch":
-        toolchain.core_sha = "wrong"
-    if failure == "dirty":
-        toolchain.dirty = " M tracked-file"
+    if failure == "pin":
+        (toolchain.root / "package.json").write_text(json.dumps({"private": True, "overrides": {}}))
     if failure == "empty":
         (toolchain.root / "packages/preset/package.json").unlink()
         (toolchain.root / "packages/computer-use/package.json").unlink()
@@ -500,7 +487,7 @@ def test_manifest_records_versions_and_digests(toolchain: Toolchain, tmp_path: P
     manifest = json.loads((output / "manifest.json").read_text())
     for packed in manifest["packages"].values():
         contents = (output / packed["tarball"]).read_bytes()
-        assert packed["version"] == "1.0.0"
+        assert packed["version"] == ("1.9.0" if "earendil" in packed["tarball"] else "1.0.0")
         assert packed["sha256"] == hashlib.sha256(contents).hexdigest()
         assert packed["integrity"] == sri(contents)
 
@@ -813,12 +800,17 @@ def test_read_bundle_refuses_a_malformed_manifest(toolchain: Toolchain, tmp_path
 
 
 def test_verify_bundle_checks_checkout_shas(toolchain: Toolchain, tmp_path: Path) -> None:
-    """`source_sha` and `core_sha` must match the checkout they claim."""
+    """`source_sha` and `core_sha` must match the checkout they claim, and `core_sha` its own packed core."""
     output = built(toolchain, tmp_path)
-    toolchain.core_sha = "moved"
+    pin = toolchain.root / "package.json"
+    pin.write_text(json.dumps({"private": True, "overrides": {"@earendil-works/pi-coding-agent": "1.9.1"}}))
     with pytest.raises(ValueError, match="core_sha"):
         verify_bundle(output, checkout=toolchain.root)
-    toolchain.core_sha = "abc"
+    pin.write_text(json.dumps({"private": True, "overrides": {"@earendil-works/pi-coding-agent": "1.9.0"}}))
+    rewrite(output, lambda raw: raw.update(core_sha="1.9.1"))
+    with pytest.raises(ValueError, match="differs from the packed core"):
+        verify_bundle(output)
+    rewrite(output, lambda raw: raw.update(core_sha="1.9.0"))
     rewrite(output, lambda raw: raw.update(source_sha="d" * 40, source={"sha": "d" * 40}))
     with pytest.raises(ValueError, match="source_sha"):
         verify_bundle(output, checkout=toolchain.root)

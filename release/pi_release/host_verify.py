@@ -131,9 +131,8 @@ class Filesystem(StrEnum):
 
 
 REQUIRED_TOOLS = ("git", "node", "npm", "gh")
-# Fixed, so a receipt's `inputs` means the same thing everywhere. `forks/pi` is the core Gitlink.
-INPUT_PATHS = ("forks/pi", "packages", "release", "package.json", "package-lock.json")
-GITLINK_MODE = "160000"
+# Fixed, so a receipt's `inputs` means the same thing everywhere. The root manifest and lockfile pin stock Pi.
+INPUT_PATHS = ("packages", "release", "package.json", "package-lock.json")
 PUBLIC_REGISTRY = "https://registry.npmjs.org/"
 # Installer registry stand-in: nothing listens on the discard port, so a stray fetch fails fast.
 DEAD_REGISTRY = "http://127.0.0.1:9/"
@@ -450,11 +449,9 @@ def inputs_digest(runner: Runner, env: Mapping[str, str], root: Path, rev: str) 
         str: SHA-256 hex over `<path>\\0<object id or ->\\n` for each path in `INPUT_PATHS`.
 
     Raises:
-        StageError: git failed, or the revision has no core Gitlink.
+        StageError: git failed.
     """
     entries = tree_entries(runner, env, root, rev)
-    if entries.get("forks/pi", ("", ""))[0] != GITLINK_MODE:
-        raise StageError("revision has no core Gitlink")
     payload = "".join(f"{path}\0{entries.get(path, ('', '-'))[1]}\n" for path in INPUT_PATHS)
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -877,16 +874,12 @@ class Verification:
             raise StageError("candidate checkout differs from the source")
 
     def candidate_stage(self) -> None:
-        """Copy the root and its core into scratch so the build never writes the source checkout.
+        """Copy the root into scratch so the build never writes the source checkout.
 
         Raises:
             StageError: see `clone`.
         """
-        root = self.cfg.root
-        env = self.env(offline=True)
-        gitlink = tree_entries(self.runner, env, root, self.commit)["forks/pi"][1]
-        self.clone(root, self.candidate, self.commit)
-        self.clone(root / "forks/pi", self.candidate / "forks/pi", gitlink)
+        self.clone(self.cfg.root, self.candidate, self.commit)
 
     def entry(self, module: str, release: Path, *args: str, cwd: Path, env: dict[str, str]) -> Completed:
         """Run a `pi_release` entry point from a given `release/` directory with this interpreter.
