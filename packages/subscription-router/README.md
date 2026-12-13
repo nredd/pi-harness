@@ -50,9 +50,8 @@ marked or announced at the settle boundary, so the original error stands and onl
 marking and the per-turn recovery caps went with it. The removal does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
 
 Unchanged by R1: the retry route (upstream auto-retries, `reason: "retry"`) still confirms, marks and fails over exactly as before, with its
-selection guard; a route without a requester still writes through the registrant as before; the usage cache, in-flight read coalescing and the
-provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
-stays an open owner decision; nothing here claims it.
+selection guard; a route without a requester still writes through the registrant as before. R1 itself does not isolate credentials; that is
+the separate change in [Credential domains](#credential-domains).
 
 Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
 - Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
@@ -355,6 +354,38 @@ evidence: the caller uses the newest qualifying success in its supersession chai
 Cancellation never uses this fallback, and neither deadline fallback nor supersession extends the wait.
 Confirmation evaluates that exact returned snapshot, not a potentially different shared cache entry.
 
+### Credential domains
+
+Quota state is owned by a credential domain, never by the provider alone: `(provider, collector id, effective credential)`. A domain
+owns its usage cache, in-flight reads, failure backoff, confirmed marks, failure counts and durable denial markers
+(`<agentDir>/router-state/provider-denials/<domain id>/`). Two accounts of one provider never see each other's quota, marks or denials, and
+a credential change moves routing to another domain instead of reusing stale state. Implementation: `src/credential-domain.ts`.
+
+- Identity comes from Pi's own `modelRegistry.getApiKeyForProvider`, the lookup a collector already uses. Codex is identified by its ChatGPT
+  principal and account claims, so an OAuth refresh keeps its domain. Every other credential is identified by the resolved token. Only a
+  SHA-256 digest is held or persisted, never the token.
+- Resolution is asynchronous and routing is not, so each route, admission, tool, command, RPC and message handler resolves a scope for the
+  providers it touches, then routes through it. A read whose credential no longer matches its domain (rotation between resolve and read)
+  fails instead of caching the new credential's quota under the old one.
+- Domains are shared by every session in the process, as before, and only within one equivalent credential. `/stats`, the tool, the RPC
+  and `/router status` show the *current* domain of each provider, never another credential's marks.
+- `/router reset` clears every loaded domain and every durable marker, including old provider-wide ones.
+- Embedded routers that pass `usage`/`tracker` explicitly get one fixed domain; the embedder owns the credentials behind them.
+
+Limits (no silent degrade is intended; each is a consequence of what Pi exposes):
+- Pi exposes no stable account identity except for Codex. A rotated OAuth access token (or changed API key) for any other provider starts
+  a new, empty domain. The old one is never shared; its read-confirmed marks are re-derived by the new domain's first read, but an
+  *inferred* mark or a denial earned under the old token does not carry over (a denial stays on disk and returns if that token does).
+- A provider whose credential cannot be resolved (no credential, lookup error or a 10 second timeout) lands in an in-memory per-provider
+  `unresolved` domain: it never reads usage and never records marks (read- or failure-based), so nothing is attributed to a guessed
+  account. A denial seen there protects only that unresolved context.
+- Before the first `session_start` there is no registry to resolve a credential, so `router:rpc:admit` cannot consult quota. It still
+  refuses a provider denied in *any* domain (fail closed, which can over-block until `session_start`), and `router:rpc:usage` returns
+  nothing.
+- Provider-wide denial markers written before this change cannot be attributed to a credential. They keep denying every domain of that
+  provider until `/router reset`.
+- Domains per provider are capped at 8 in memory; an evicted domain's denial markers stay on disk.
+
 ### Terminal provider denial
 
 When the router receives a `403` with a recognized affirmative service denial for the credential,
@@ -364,8 +395,8 @@ checks skip that provider across profiles, including sticky continuations. Colle
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
 sessions also recheck it before handing off credentials. Other providers stay eligible.
 
-Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
-`<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
+Denials have no timer or quota reset, and apply to the credential that earned them (see [credential domains](#credential-domains)).
+Pi processes sharing `<agentDir>` share local markers under `<agentDir>/router-state/provider-denials/<domain id>/`. Markers contain no response bodies or credentials.
 Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
 change provider state. If the marker cannot be written, the process keeps the denial in memory.
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
@@ -510,8 +541,8 @@ Surfaces:
 - `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
 - `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session (of the process, on a core without request-owned routing). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
 - `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
-  - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
-  - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Before session start it remains cached-only. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
+  - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, quota is not consulted and a provider denied in any credential domain is refused
+  - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Snapshots and blocks belong to each provider's current credential domain. Before session start it returns no snapshots or blocks. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
 
 Usage and block state is process-global, so in-process subagent sessions share it. A newer
 confirmation read supersedes older in-flight reads for cache and backoff writes, even when the older

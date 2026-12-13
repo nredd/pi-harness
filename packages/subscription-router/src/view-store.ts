@@ -58,7 +58,12 @@ function snapshotFields(snapshot: UsageSnapshot) {
 	};
 }
 
-function displayName(usage: UsageService, snapshot: UsageSnapshot): string {
+/** What the view reads from usage state; a registry of per-credential services satisfies it too. */
+export type ViewUsage = Pick<UsageService, "cachedSnapshots" | "displayForSnapshot" | "subscribe">;
+/** What the view reads from marks. */
+export type ViewMarks = Pick<ExhaustionTracker, "active" | "subscribe">;
+
+function displayName(usage: Pick<UsageService, "displayForSnapshot">, snapshot: UsageSnapshot): string {
 	try {
 		const full = usage.displayForSnapshot(snapshot)?.full;
 		const trimmed = typeof full === "string" ? full.trim() : "";
@@ -76,7 +81,7 @@ function fitsBudget(row: string, bytes: number, hasRows: boolean): number | unde
 }
 
 /** Give each provider a separate budget; overflow in readings must not suppress current marks. */
-function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: ExhaustionMark[]): string {
+function encodeView(usage: Pick<UsageService, "displayForSnapshot">, snapshots: UsageSnapshot[], marks: ExhaustionMark[]): string {
 	const readings = new Map(snapshots.map((snapshot) => [snapshot.provider, snapshot]));
 	const providers = new Set([...readings.keys(), ...marks.map(({ provider }) => provider)]);
 	const rows: string[] = [];
@@ -113,7 +118,7 @@ export interface ViewStore {
 }
 
 /** Coalesce updates from the process-wide router; disk failures must not affect routing. */
-export function bindViewStore(agentDir: string, usage: UsageService, tracker: ExhaustionTracker): ViewStore {
+export function bindViewStore(agentDir: string, usage: ViewUsage, tracker: ViewMarks): ViewStore {
 	const root = join(agentDir, "router-state");
 	const dir = join(root, "v1");
 	let published = false;

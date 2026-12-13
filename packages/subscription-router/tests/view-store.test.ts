@@ -18,7 +18,7 @@ vi.mock("../src/builtin-collectors.ts", async (original) => {
 	return { BUILTIN_COLLECTORS: BUILTIN_COLLECTORS.filter(({ provider }) => provider !== "antigravity") };
 });
 
-const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
+const SHARED_KEY = Symbol.for("pi-subscription-router.shared.v2");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const statePath = (root: string) => join(root, "router-state", "v1");
 const NOW = 1_800_000_000_000;

@@ -195,11 +195,32 @@ export function canWait(exhaustion: Exhaustion | undefined, resetAt: number | un
 	return exhaustion?.maxWaitMs === undefined || resetAt - now <= exhaustion.maxWaitMs;
 }
 
-/** Stateless over requests; all quota state lives in the shared tracker and usage cache. */
+/**
+ * Refuse `ref` when every provider it can dispatch to is denied according to `isDenied`. Cold admission, before a
+ * credential can be resolved, passes a conservative any-credential check.
+ */
+export function admitDenialBy(
+	ref: string,
+	profiles: ReadonlyMap<string, Profile>,
+	isDenied: (provider: string) => boolean,
+): Admission | undefined {
+	const parsed = parseRef(ref);
+	if (!parsed) return undefined;
+	if (parsed.provider !== ROUTER_PROVIDER) return isDenied(parsed.provider) ? { ok: false, wait: false } : undefined;
+	const profile = profiles.get(parsed.id);
+	return profile?.chain.length && profile.chain.every((entry) => isDenied(entry.provider))
+		? { ok: false, wait: false }
+		: undefined;
+}
+
+/** The marks and denial latches routing touches; one credential domain's tracker, or a scope over several. */
+export type RouterTracker = Pick<ExhaustionTracker, "isDenied" | "deny" | "blocking" | "record">;
+
+/** Stateless over requests; all quota state lives in the tracker and usage cache of the credential domain. */
 export class Router {
 	constructor(
 		private readonly usage: UsageDecider,
-		private readonly tracker: ExhaustionTracker,
+		private readonly tracker: RouterTracker,
 		private readonly now: () => number = Date.now,
 		/** Called once per scored pick (not sticky continuations or same-model retries). */
 		private readonly onDecision?: (decision: RouteDecision) => void,
@@ -254,16 +275,9 @@ export class Router {
 		];
 	}
 
-	/** Registry-independent terminal boundary for both cold and warm admission. */
+	/** Terminal boundary for warm admission, against the credential domains this router was given. */
 	admitDenial(ref: string, profiles: ReadonlyMap<string, Profile>): Admission | undefined {
-		const parsed = parseRef(ref);
-		if (!parsed) return undefined;
-		if (parsed.provider !== ROUTER_PROVIDER)
-			return this.tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : undefined;
-		const profile = profiles.get(parsed.id);
-		return profile?.chain.length && profile.chain.every((entry) => this.tracker.isDenied(entry.provider))
-			? { ok: false, wait: false }
-			: undefined;
+		return admitDenialBy(ref, profiles, (provider) => this.tracker.isDenied(provider));
 	}
 
 	/**

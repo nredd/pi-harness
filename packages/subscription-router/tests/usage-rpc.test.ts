@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { type ExtensionCommandContext, type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CredentialDomains } from "../src/credential-domain.ts";
 import { type ConfigResult, loadConfig, type Profile } from "../src/config.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
 import subscriptionRouter from "../src/index.ts";
@@ -13,7 +14,7 @@ vi.mock("../src/config.ts", async (original) => ({
 	loadConfig: vi.fn(async () => ({ ok: true, profiles: [] })),
 }));
 
-const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
+const SHARED_KEY = Symbol.for("pi-subscription-router.shared.v2");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const MINUTE = 60_000;
 const T0 = 1_700_000_000_000;
@@ -41,7 +42,7 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 		() => now,
 		() => elapsed,
 	);
-	host[SHARED_KEY] = { usage, tracker };
+	host[SHARED_KEY] = { domains: CredentialDomains.fixed(usage, tracker, () => now), codex: new Map() };
 	const events = new EventEmitter();
 	const recording = createRecordingPi({
 		overrides: {

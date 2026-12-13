@@ -73,18 +73,28 @@ export class ExhaustionTracker {
 		private readonly now: () => number = Date.now,
 		private readonly monotonicNow: () => number = () => performance.now(),
 		private readonly denialDir?: string,
+		/**
+		 * Pre-isolation provider-wide markers, `<dir>/<sha256(provider)>`. They cannot be attributed to a
+		 * credential, so they still deny (fail closed) until an explicit reset; this tracker never writes them.
+		 */
+		private readonly legacyDenialDir?: string,
 	) {}
 
 	private denialPath(provider: string): string | undefined {
 		return this.denialDir && join(this.denialDir, createHash("sha256").update(provider).digest("hex"));
 	}
 
+	private legacyPath(provider: string): string | undefined {
+		return this.legacyDenialDir && join(this.legacyDenialDir, createHash("sha256").update(provider).digest("hex"));
+	}
+
 	/** Latches are separate from expiring quota evidence and shared by profiles in this agent directory. */
 	isDenied(provider: string): boolean {
 		if (this.localDenials.has(provider)) return true;
-		const path = this.denialPath(provider);
 		try {
-			return path !== undefined && statSync(path, { throwIfNoEntry: false }) !== undefined;
+			return [this.denialPath(provider), this.legacyPath(provider)].some(
+				(path) => path !== undefined && statSync(path, { throwIfNoEntry: false }) !== undefined,
+			);
 		} catch {
 			// An unreadable store might contain a marker from another process.
 			if (!this.warnedStore) {
