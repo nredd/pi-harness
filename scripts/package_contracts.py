@@ -515,6 +515,7 @@ CONTRACTS = (
             "src/stats/cli.ts",
             "src/stats/component.ts",
             "src/stats/days.ts",
+            "src/stats/estimate.ts",
             "src/stats/format.ts",
             "src/stats/freshness.ts",
             "src/stats/harness/claude-quota.ts",
@@ -531,6 +532,7 @@ CONTRACTS = (
             "src/stats/load.ts",
             "src/stats/nth.ts",
             "src/stats/palette.ts",
+            "src/stats/price-table.ts",
             "src/stats/pricing.ts",
             "src/stats/quota.ts",
             "src/stats/router-quota.ts",
@@ -621,8 +623,9 @@ CONTRACTS = (
 )
 
 # The preset is audited and packed like the plugins but is deliberately NOT in `CONTRACTS`: it is not
-# a standalone plugin (it relies on `packages/subagents` and `@nredd/pi-dev-tools` for its agents),
-# so the stock gate does not run it; `run_audit_gate` audits and installs it alone instead. Its
+# a standalone plugin (it relies on `packages/subagents` and `@nredd/pi-dev-tools` for its agents).
+# `check-package-contracts` already audits and installs it alone and loads its packed footer and skills
+# through the exact stock Pi resource loader, so a second per-package target adds no coverage. Its
 # themes are separately licensed, so the manifest must declare the full expression, and the license
 # texts plus `NOTICE.md` are required content rather than optional extras.
 PRESET_CONTRACT = PackageContract(
