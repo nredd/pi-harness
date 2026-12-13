@@ -1567,7 +1567,10 @@ Production:
   is no auto-refresh.
 - `unavailableToolHint` (`src/index.ts`, `config.features`): removed. Stock has no `tool_not_found` event, so the
   `search_tools` suggestion cannot be produced; Pi's default "Tool X not found" error applies. A leftover
-  `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored.
+  `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored. Dead code removed with it:
+  `displayToolName`, its name-length constants and the `node:util` import in `src/index.ts`.
+- `TOOL_NAMES` export of `src/monitor/index.ts`: removed, it had no caller outside tests (now
+  `tests/fixtures/monitor/helpers.ts`).
 
 Test-only (no coverage threshold changed):
 
