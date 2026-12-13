@@ -816,7 +816,7 @@ describe("router usage RPC", () => {
 			const notify = vi.fn();
 			const ctx = {
 				model: { provider: "router", id: "default" },
-				signal: cancelled ? AbortSignal.abort() : undefined,
+				signal: cancelled ? AbortSignal.abort() : new AbortController().signal,
 				scopedModels: [],
 				ui: { notify },
 				modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
@@ -857,6 +857,87 @@ describe("router usage RPC", () => {
 				);
 		},
 	);
+
+	/** A settle boundary after a terminal quota failure on the profile's only model. */
+	const settleEvent = () => ({
+		entries: [],
+		context: {
+			contextEntries: [
+				{
+					sourceEntry: { id: "failed", type: "message", message: {} },
+					messages: [
+						{
+							role: "assistant",
+							content: [],
+							provider: "anthropic",
+							model: "sonnet",
+							stopReason: "error",
+							errorMessage: "insufficient_quota",
+							timestamp: T0,
+						},
+					],
+				},
+			],
+		},
+	});
+
+	it.each(["absent", "throws"])(
+		"commits no recovery, notice or continuation when the settle signal is %s",
+		async (kind) => {
+			const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
+			const h = await harness(false, [profile]);
+			h.fetch.mockResolvedValue(
+				new Response(
+					JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(EXHAUSTED_RESET).toISOString() } }),
+				),
+			);
+			const notify = vi.fn();
+			const ctx = {
+				model: { provider: "router", id: "default" },
+				signal: undefined,
+				scopedModels: [],
+				ui: { notify },
+				modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
+			} as unknown as ExtensionContext;
+			// A stale context throws on read, unlike an older host that simply has no signal.
+			if (kind === "throws")
+				Object.defineProperty(ctx, "signal", {
+					get: () => {
+						throw new Error("stale extension context");
+					},
+				});
+			const onSettle = h.handlers.get("agent_before_settle") as (e: unknown, c: ExtensionContext) => Promise<unknown>;
+			expect(await onSettle(settleEvent(), ctx)).toBeUndefined();
+			// Unprovable cancellation: no confirmation read, no notice, no omission edit.
+			expect(h.fetch).not.toHaveBeenCalled();
+			expect(notify).not.toHaveBeenCalled();
+		},
+	);
+
+	it("a registrant that shut down never writes a decision to its session, and writes again once restarted", async () => {
+		const { h, ctx, notify, tick, route } = await routed();
+		h.handlers.get("session_start")?.({}, ctx as unknown as ExtensionContext);
+		tick(MINUTE);
+		await route();
+		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
+		await h.handlers.get("session_shutdown")?.({}, ctx as unknown as ExtensionContext);
+		h.advance(MINUTE);
+		await h.usage.get(ctx, "anthropic", { force: true });
+		h.fetch.mockImplementation(
+			async () => new Response(JSON.stringify({ five_hour: { utilization: 1 }, seven_day: { utilization: 1 } })),
+		);
+		tick(2 * MINUTE);
+		await h.usage.get(ctx, "anthropic", { force: true });
+		expect(await route()).toBe("anthropic/sonnet");
+		// Chosen model changed, so a live registrant would have written; the disposed one did not.
+		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
+		await h.status(ctx);
+		expect(notify.mock.calls.at(-1)?.[0]).toContain("router/default user -> anthropic/sonnet");
+		h.handlers.get("session_start")?.({}, ctx as unknown as ExtensionContext);
+		tick(MINUTE);
+		await route();
+		expect(h.pi.appendEntry).toHaveBeenCalledTimes(2);
+	});
 
 	it("runs the admission RPC only after session context exists", async () => {
 		const profile: Profile = {

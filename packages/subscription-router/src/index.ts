@@ -330,6 +330,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			state.codex ??= new CodexResets({ root: join(getAgentDir(), "router-codex-resets"), usage, tracker, now });
 			codexResets = state.codex;
 		}
+		/** False from this session's shutdown until its next start; a disposed registrant never writes. */
+		let registrantLive = true;
 		const registrantState: SessionDecisions = { recent: [], persisted: new Map() };
 		/**
 		 * Remember a decision for `/router status` and append it to the session log unless the profile
@@ -338,7 +340,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		 */
 		const log = (
 			stateOf: () => SessionDecisions,
-			append: (type: string, data: RouteDecision) => void,
+			append: ((type: string, data: RouteDecision) => void) | undefined,
 			decision: RouteDecision,
 		): void => {
 			// Logging must never fail a route, including a stale requester whose state lookup throws.
@@ -348,16 +350,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (state.recent.length > RECENT_DECISIONS) state.recent.shift();
 				if (state.persisted.get(decision.profile) === decision.chosen) return;
 				state.persisted.set(decision.profile, decision.chosen);
-				append(DECISION_ENTRY, decision);
+				append?.(DECISION_ENTRY, decision);
 			} catch {}
 		};
-		/** Older cores and raw runtime calls: the registrant logs, as before. */
+		/**
+		 * Older cores and raw runtime calls: the registrant logs, as before, but never after its own
+		 * session shut down. A disposed registrant owns nothing, so the decision stays in memory only.
+		 * Whether the registrant is also the requester is not provable here (the golden receipts pin
+		 * this path); see the #1720 notes in the package README.
+		 */
 		const record = (decision: RouteDecision): void =>
-			log(
-				() => registrantState,
-				(type, data) => pi.appendEntry(type, data),
-				decision,
-			);
+			log(() => registrantState, registrantLive ? (type, data) => pi.appendEntry(type, data) : undefined, decision);
 		/** Cores with request-owned routing log to the requester, never to a possibly disposed registrant. */
 		const recordFor = (requester: Required<RequesterContext>, decision: RouteDecision): void =>
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
@@ -412,6 +415,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		}
 
 		pi.on("session_start", (_event, ctx) => {
+			registrantLive = true;
 			selectionEpoch(ctx.sessionManager).generation++;
 			registry = { modelRegistry: ctx.modelRegistry };
 			// A new or resumed session has no durable decision yet; its first pick must persist.
@@ -453,6 +457,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			selectionEpoch(ctx.sessionManager).generation++;
 		});
 		pi.on("session_shutdown", async (_event, ctx) => {
+			registrantLive = false;
 			selectionEpoch(ctx.sessionManager).generation++;
 			await state.view?.flush();
 		});
@@ -460,7 +465,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		pi.on("agent_before_settle", async (event, ctx) => {
 			const profile = selectedProfile(ctx);
 			if (!profile) return undefined;
-			const signal = ctx.signal;
+			// A context from a replaced or disposed session throws on read; with no active-run signal there is
+			// no way to cancel a pending confirmation. Either way recovery is unsafe: return no drafts and no
+			// continuation, so the original error stands and only a fresh user request can retry.
+			let signal: AbortSignal | undefined;
+			try {
+				signal = ctx.signal;
+			} catch {
+				return undefined;
+			}
+			if (!signal) return undefined;
 			const current = captureSelection(ctx, signal);
 			const assertCurrent = (): void => {
 				if (!current()) throw new Error("subscription-router: settle selection changed or was cancelled");
