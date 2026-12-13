@@ -4,7 +4,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ExtensionStartupError } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, test, vi } from "vitest";
 import { makeTestTempDir } from "../../lib/src/temp-dir.ts";
 import guardAuthTransport from "./auth_guard.mjs";
@@ -139,7 +138,7 @@ test("without the redirect preload the transport check and the startup guard fai
 		() => undefined,
 		(error: unknown) => error,
 	);
-	assert.ok(failure instanceof ExtensionStartupError);
+	assert.ok(failure instanceof Error);
 	assert.match(failure.message, /^Auth transport guard failed: Error: Auth transport NOT RUN/);
 	vi.unstubAllEnvs();
 });

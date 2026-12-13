@@ -56,7 +56,7 @@ describe("private persistence boundaries", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const missing = join(root, "missing.md");
 		expect(
-			loadCustomAgents(root, true, { homeDir: root, packageDirs: [], packageFiles: [missing], projectTrusted: false }),
+			loadCustomAgents(root, { homeDir: root, packageDirs: [], packageFiles: [missing], projectTrusted: false }),
 		).toEqual(new Map());
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Skipping package agent ${missing}`));
 	});

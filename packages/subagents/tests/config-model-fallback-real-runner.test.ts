@@ -186,7 +186,7 @@ describe("real runAgent honors and discloses an unavailable agentModels override
 		});
 
 		function schedule(requestedModel?: string, maxTurns?: number) {
-			registerAgents(loadCustomAgents(cwd, false, { projectTrusted: true }));
+			registerAgents(loadCustomAgents(cwd, { projectTrusted: true }));
 			const pi = {
 				events: { emit: vi.fn(), on: vi.fn(() => vi.fn()) },
 				exec: async () => ({ code: 1, stdout: "", stderr: "" }),

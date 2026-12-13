@@ -205,7 +205,7 @@ type NestedRegistryScope = Pick<NestedToolContext, "homeDir" | "configCwd" | "pr
 
 function loadNestedRegistry(scope: NestedRegistryScope): Map<string, AgentConfig> {
 	return buildAgentRegistry(
-		loadCustomAgents(scope.configCwd, false, { projectTrusted: scope.projectTrusted, homeDir: scope.homeDir }),
+		loadCustomAgents(scope.configCwd, { projectTrusted: scope.projectTrusted, homeDir: scope.homeDir }),
 	);
 }
 

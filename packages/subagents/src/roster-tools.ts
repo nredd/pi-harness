@@ -37,7 +37,7 @@ export function createRosterTools(options: {
 		const run = runtime?.manager.roster?.runOf(runtime.parentAgentId);
 		if (cached && cached.run === run) return cached.types;
 		const registry = buildAgentRegistry(
-			loadCustomAgents(options.configCwd, false, { homeDir: options.homeDir, projectTrusted: options.projectTrusted }),
+			loadCustomAgents(options.configCwd, { homeDir: options.homeDir, projectTrusted: options.projectTrusted }),
 		);
 		const granted = grants === "all" ? undefined : new Set(grants.map((name) => resolveTypeIn(registry, name) ?? name));
 		const types = new Set(getAvailableTypesIn(registry).filter((name) => !granted || granted.has(name)));

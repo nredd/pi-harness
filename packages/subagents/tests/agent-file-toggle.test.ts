@@ -391,8 +391,7 @@ describe("findAgentFile", () => {
 // into a YAML scalar.
 //
 // That matters more than a formatting nit because of how a broken agent file is
-// handled since #212: it is SKIPPED with a warning (or aborts startup under
-// strictAgentFiles). So the wizard reports "Created <path>", and the agent the
+// handled since #212: it is SKIPPED with a warning. So the wizard reports "Created <path>", and the agent the
 // user just built silently does not exist.
 describe("buildNewAgentFile", () => {
 	const base = { tools: "read, grep", systemPrompt: "Do the thing.", description: "Scout" };

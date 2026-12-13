@@ -8,7 +8,6 @@ import { deferred } from "@nredd/pi-test-lib/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSubagentsExtension } from "../src/index.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
-import { provideHostStartupError } from "./fixtures/host-startup-error.ts";
 
 type Component = { render(width: number): string[]; handleInput(data: string): void };
 type Factory = (tui: unknown, theme: unknown, keys: unknown, done: (value: string | undefined) => void) => Component;
@@ -18,7 +17,6 @@ let context: ReturnType<typeof ctx>;
 const notify = vi.fn();
 
 beforeEach(async () => {
-	provideHostStartupError();
 	initTheme("dark");
 	env = hermeticDir({
 		settings: {
@@ -28,7 +26,6 @@ beforeEach(async () => {
 			workflowsEnabled: false,
 			packageAgents: false,
 			scopeModels: true,
-			strictAgentFiles: true,
 			disableDefaultAgents: true,
 			outputTranscript: false,
 			worktreeIsolation: false,
@@ -79,7 +76,6 @@ describe("settings dialog current values", () => {
 					"Scheduling",
 					"Package agents",
 					"Scope models",
-					"Strict agent files",
 					"Disable defaults",
 					"Output transcript",
 					"Worktree isolation",
@@ -95,7 +91,6 @@ describe("settings dialog current values", () => {
 			Scheduling: "off",
 			"Package agents": "off",
 			"Scope models": "on",
-			"Strict agent files": "on",
 			"Disable defaults": "on",
 			"Output transcript": "off",
 			"Worktree isolation": "off",
