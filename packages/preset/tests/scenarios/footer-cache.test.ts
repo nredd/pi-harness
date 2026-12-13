@@ -117,7 +117,8 @@ it("idle cache expiry repaints once and disposes", async () => {
 	});
 	expect(layout(160).rows[1]).toContain(" warm ");
 	const initialTime = fixture.clock.now();
-	await fixture.advance(45_049);
+	// `advance` forces a frame via the host's `settle`, which would repaint on its own. `tick` lets only the footer's timer repaint.
+	await fixture.tick(45_049);
 	expect(layout(160).rows[1]).toContain(" warm ");
 	const fired = fixture.clock.fired.length;
 	await fixture.advance(1);

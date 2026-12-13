@@ -1663,7 +1663,6 @@ test("settings defaults are a public-safe subset of keys Pi knows", () => {
 		"theme",
 		"tuiMode",
 		"fullscreenExitOutput",
-		"enableInstallTelemetry",
 		"hideThinkingBlock",
 		"outputPad",
 		"quietStartup",
@@ -1691,7 +1690,7 @@ test("settings defaults are a public-safe subset of keys Pi knows", () => {
 	]) {
 		assert.ok(!(forbidden in settings), forbidden);
 	}
-	assert.equal(settings.enableInstallTelemetry, false);
+	assert.ok(!("enableInstallTelemetry" in settings), "stock Pi 1.9.0 removed install telemetry");
 	assert.equal(settings.theme, "belafonte-day/tokyonight-storm");
 	for (const model of settings.enabledModels) {
 		assert.match(model, /^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/);
