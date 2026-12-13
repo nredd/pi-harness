@@ -243,19 +243,12 @@ export function createRunRecordStore(fs: PersistenceFsLayer) {
 			});
 		let total = [...cache.values()].reduce((n, v) => n + v.size, 0);
 		while (cache.size > MAX_CACHE_ENTRIES || total > MAX_CACHE_BYTES) {
-			const key = cache.keys().next().value as string;
-			total -= cache.get(key)?.size ?? 0;
+			const [key, oldest] = cache.entries().next().value as [string, Cached];
+			total -= oldest.size;
 			cache.delete(key);
 		}
 	}
 	function hydrate(path: string, head: Head): PersistedRunState {
-		if (
-			!Number.isSafeInteger(head.bytes) ||
-			head.bytes <= 0 ||
-			!Number.isSafeInteger(head.sequence) ||
-			head.sequence <= 0
-		)
-			throw new Error("Invalid run commit boundary");
 		const cached = cache.get(path);
 		if (
 			cached?.generation === head.generation &&
