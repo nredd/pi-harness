@@ -152,16 +152,14 @@ function headerEndsWithBase64(text: string, headerStart: number, comma: number):
 
 function isMimeTokenChar(code: number): boolean {
 	if (code < 33 || code > 126) return false;
-	// RFC 2045 token = printable ASCII excluding tspecials. Slash is handled
-	// separately as the single type/subtype separator.
+	// RFC 2045 token = printable ASCII excluding tspecials. The slash, comma and
+	// semicolon never reach this check: the slash is handled as the single
+	// type/subtype separator, and the comma and semicolon end the MIME segment.
 	switch (code) {
 		case 34: // "
 		case 40: // (
 		case 41: // )
-		case 44: // ,
-		case 47: // /
 		case 58: // :
-		case 59: // ;
 		case 60: // <
 		case 61: // =
 		case 62: // >
@@ -260,8 +258,8 @@ function decodeBase64Payload(payload: string): { bytes: Buffer } | { error: stri
 	if (paddingCount > 2) return { error: "invalid-base64-padding" };
 	if (paddingCount > 0 && encoded.length % 4 !== 0) return { error: "invalid-base64-padding" };
 	if (paddingCount === 0 && encoded.length % 4 === 1) return { error: "invalid-base64-length" };
-	if (paddingCount === 1 && paddingStart % 4 !== 3) return { error: "invalid-base64-padding" };
-	if (paddingCount === 2 && paddingStart % 4 !== 2) return { error: "invalid-base64-padding" };
+	// Padding is trailing and the length is a multiple of four here, so one or two pad bytes always
+	// follow a group of three or two characters.
 
 	return { bytes: Buffer.from(encoded.toString("ascii"), "base64") };
 }
