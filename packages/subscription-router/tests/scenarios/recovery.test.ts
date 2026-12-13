@@ -103,13 +103,11 @@ describe("router recovery through a real session", () => {
 		expect(effects).toBe(1);
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
-		// A terminal error is never confirmed at settle (approved fail-closed contract): nothing is read or marked.
-		// The retry row asserts no read or mark count: on a requester-carrying host the retry route may confirm, which
-		// is that path's behavior and not part of this case.
-		if (errorMessage === TERMINAL) {
-			expect(usage.reads).toEqual([]);
-			expect(scenario.tracker.active()).toEqual([]);
-		}
+		// A terminal error is never confirmed at settle (cut R1): nothing is read or marked. The retry route still confirms
+		// and marks, then refuses replay (unchanged by R1), so it keeps its one read and one mark.
+		const [reads, marks] = errorMessage === TERMINAL ? [0, 0] : [1, 1];
+		expect(usage.reads).toHaveLength(reads);
+		expect(scenario.tracker.active()).toHaveLength(marks);
 	});
 
 	it.each(["overloaded", "length", "overflow", "unconfirmed quota"] as const)(

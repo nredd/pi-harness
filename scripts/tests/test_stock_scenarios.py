@@ -859,7 +859,7 @@ RouterMode = Literal["balanced", "fallback", "recovery"]
 PACKED_DISPATCH: dict[RouterMode, list[tuple[str, str]]] = {
     "balanced": [("openai-codex", "m-b")],
     "fallback": [("local", "m-c")],
-    "recovery": [("anthropic", "m-a"), ("openai-codex", "m-b")],
+    "recovery": [("anthropic", "m-a")],
 }
 PROVIDER_INDEX = {"anthropic": 0, "openai-codex": 1, "local": 2}
 
@@ -872,7 +872,7 @@ def drive_packed_router(
     dispatch: Sequence[tuple[str, str]] | None = None,
     requested: Sequence[tuple[str, str]] | None = None,
     tools: Sequence[str] = ("subscription_usage",),
-    stop: str = "stop",
+    stop: str | None = None,
 ) -> list[str]:
     """Run `exercise_packed_router` against three recording providers and a Pi double that "dispatches".
 
@@ -883,7 +883,7 @@ def drive_packed_router(
         dispatch (Sequence[tuple[str, str]] | None): Assistant answers; defaults to the mode's contract.
         requested (Sequence[tuple[str, str]] | None): Providers that saw a request; defaults to `dispatch`.
         tools (Sequence[str]): Tools each recorded request declared.
-        stop (str): Final `stopReason`.
+        stop (str | None): Final `stopReason`; `error` for the inert terminal scenario, else `stop`.
 
     Returns:
         list[str]: The physical attempts.
@@ -906,7 +906,7 @@ def drive_packed_router(
             request = fp.RecordedRequest(model, ("user",), tuple(tools), "", route=None)
             RecordingProvider.created[PROVIDER_INDEX[name]].requests.append(request)
         events = [assistant_event(name, model) for name, model in answers]
-        events[-1]["message"]["stopReason"] = stop
+        events[-1]["message"]["stopReason"] = stop or ("error" if mode == "recovery" else "stop")
         return pi_run(*events)
 
     monkeypatch.setattr(pc, "run_pi", dispatching)
@@ -927,7 +927,7 @@ def drive_packed_router(
 def test_packed_router_dispatches_each_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RouterMode
 ) -> None:
-    """Balanced, fallback and recovery each reach exactly their contracted physical providers.
+    """Balanced and fallback reach their providers; a terminal quota error stays on the first (cut R1).
 
     Parameters:
         tmp_path (Path): Scratch root.
@@ -961,3 +961,23 @@ def test_packed_router_rejects(
     """
     with pytest.raises(pc.ContractError, match=message):
         drive_packed_router(tmp_path, monkeypatch, "balanced", **changes)
+
+
+def test_packed_router_rejects_recovery_past_a_terminal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second attempt or a successful final turn after the terminal error breaks the contract (cut R1).
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+    """
+    with pytest.raises(pc.ContractError, match=r"expected \['anthropic/m-a'\]"):
+        drive_packed_router(
+            tmp_path,
+            monkeypatch,
+            "recovery",
+            dispatch=[("anthropic", "m-a"), ("openai-codex", "m-b")],
+        )
+    with pytest.raises(pc.ContractError, match="recovered past a terminal error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")

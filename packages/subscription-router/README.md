@@ -54,13 +54,24 @@ selection guard; a route without a requester still writes through the registrant
 provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
 stays an open owner decision; nothing here claims it.
 
-Test-coverage consequences of R1: `src/recovery.ts` and `tests/recovery.test.ts` are deleted and the third receipt of
-`tests/policy-compatibility-edges.test.ts` (the `SettleRecovery` receipts) is archived; both are at immutable commit
-`3a0df3a9e71f987bf27d410bd514933a44078e9f`. The other two receipts of that file stay live and its snapshot is byte-identical (sha256 below),
-leaving the third entry as an obsolete record. The terminal-error scenarios now assert inertness (original error retained, no read, mark, edit,
-notice or second dispatch, and a fresh request dispatches again) instead of failover; the old terminal-recovers-to-B, S9/K3 switch, C9
-evidence-wait cancellation, C10 terminal-partial mark and terminal ownership variants are gone. The scenario files run on the fork host; nothing
-here has run on stock, and the existing settle-cancellation case has not been run first.
+Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
+- Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
+  `SettleRecovery` receipts), all kept at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`. The other two receipts stay live and the
+  snapshot is byte-identical (sha256 `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`, also listed under "Legacy routing
+  receipts"), leaving the third entry as an obsolete record.
+- Terminal cases now assert inertness (original error retained; no read, mark, edit, notice or second dispatch; a fresh request dispatches
+  again): `scenarios/{recovery,failover-bounds,inferred-evidence,policies,ownership}.test.ts`, `usage-rpc.test.ts`, and, in the root stack suite,
+  `tests/inprocess/quota-goal.test.ts` (terminal rows).
+- Moved to a retryable 429 so the retry route keeps the coverage (same dispatch, mutation, identity and concurrency assertions):
+  `scenarios/destination-context.test.ts`, `scenarios/concurrent-confirmation.test.ts` and `concurrent-deadline.test.ts` (an unconfirmed
+  confirmation now retries the same model once more, so those assertions count one extra `a` dispatch),
+  `tests/inprocess/{router-failover,router-ownership,model-tiers}.test.ts` and its fixture `fixtures/router-ownership.ts`. Their agent
+  directories now set a zero-delay retry, and ownership compares context edits before and after instead of expecting a settle edit.
+- The packed-router contract (`scripts/package_contracts.py`, `scripts/tests/test_stock_scenarios.py`): its `recovery` mode now asserts a
+  terminal error stays on the first provider (one attempt, final `stopReason` `error`); the packed run no longer exercises failover, and stock's
+  exit status for that failed run is unmeasured (it accepts 0 or 1).
+- The retry route's own read, mark and replay-refusal assertions are unchanged, including the retry row of `scenarios/recovery.test.ts`.
+All of these are unexecuted.
 
 ### Legacy routing receipts
 
@@ -778,7 +789,7 @@ reject group/other access and symlinks without repairing existing state.
 
 The `lint` and `format` commands run Biome on the package directory using the shared root configuration.
 
-`tests/scenarios/` covers terminal/retry/unconfirmed recovery, partial-stream refusal, cancellation,
+`tests/scenarios/` covers retry/unconfirmed recovery, terminal-error inertness (cut R1), partial-stream refusal, cancellation,
 bounded retries, direct `subscription_usage` execution, all six balanced cases and inferred-evidence
 failover (faux `google`, `google-vertex` and API-key `anthropic`) through the real router factory and
 core session harness, under Vitest and Bun. Policy tests add pre-calculus golden

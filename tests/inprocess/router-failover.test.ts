@@ -62,6 +62,8 @@ it("a routed @deep child mutates once and retains its result and identity when A
 		join(fixture.agentDir, "settings.json"),
 		JSON.stringify({
 			extensions: [fileURLToPath(new URL("./fixtures/tier-router.ts", import.meta.url))],
+			// Retryable error below: the retry route fails over (a terminal error is no longer recovered at settle, cut R1, #1720).
+			retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 },
 		}),
 	);
 	const target = join(fixture.root, "mutation.txt");
@@ -79,7 +81,11 @@ it("a routed @deep child mutates once and retains its result and identity when A
 	);
 	const a = fixture.physical("child-a", "first", [
 		fauxAssistantMessage(fauxToolCall("mutate", {}), { stopReason: "toolUse" }),
-		fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota", timestamp: clock.now() }),
+		fauxAssistantMessage("", {
+			stopReason: "error",
+			errorMessage: "429 Too Many Requests: rate_limit_error",
+			timestamp: clock.now(),
+		}),
 	]);
 	const b = fixture.physical(
 		"child-b",

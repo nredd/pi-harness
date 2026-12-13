@@ -1679,8 +1679,10 @@ class RouterEvidenceModel(BaseModel):
     fallback: list[Literal["local/m-c"]] = Field(
         min_length=1, max_length=1, description="Unmeasured fallback"
     )
-    recovery: list[Literal["anthropic/m-a", "openai-codex/m-b"]] = Field(
-        min_length=2, max_length=2, description="Confirmed quota recovery attempts"
+    recovery: list[Literal["anthropic/m-a"]] = Field(
+        min_length=1,
+        max_length=1,
+        description="Terminal quota error stays inert (cut R1, #1720): one attempt, no failover",
     )
 
 
@@ -5254,7 +5256,8 @@ def exercise_packed_router(
         mode (Literal["balanced", "fallback", "recovery"]): Scenario to execute.
 
     Returns:
-        list[str]: Physical assistant attempts, including the failed recovery attempt.
+        list[str]: Physical assistant attempts. In `recovery` mode a terminal quota error is inert
+            (cut R1, #1720), so the failed first attempt is the only one.
 
     Raises:
         ContractError: If provider dispatch, tool isolation or recovery differs from the contract.
@@ -5279,11 +5282,16 @@ def exercise_packed_router(
         result = run_pi(
             ctx.pi_bin, ctx.sandbox, wrapper, project, ["--model", "router/default", "--mode", "json", "go"]
         )
-    require_clean_run(result, f"packed router {mode}")
+    if mode == "recovery":
+        # The run ends on the provider error, so Pi may exit 1 here; stock's exit status for a failed final
+        # turn is unmeasured. The assertions below, not the exit status, carry the contract.
+        require(result.returncode in (0, 1), f"packed router {mode}: pi exited {result.returncode}")
+    else:
+        require_clean_run(result, f"packed router {mode}")
     expected = {
         "balanced": ["openai-codex/m-b"],
         "fallback": ["local/m-c"],
-        "recovery": ["anthropic/m-a", "openai-codex/m-b"],
+        "recovery": ["anthropic/m-a"],
     }[mode]
     attempts = [MessageEnvelope.model_validate(message) for message in result.assistant_messages()]
     physical = [f"{message.provider}/{message.model}" for message in attempts]
@@ -5293,15 +5301,17 @@ def exercise_packed_router(
         == {
             "balanced": [0, 1, 0],
             "fallback": [0, 0, 1],
-            "recovery": [1, 1, 0],
+            "recovery": [1, 0, 0],
         }[mode],
         f"packed router {mode}: unexpected provider request count",
     )
     require_tools(result, ctx.artifact.contract, ctx.siblings, [*a.requests, *b.requests, *c.requests])
-    require(
-        result.assistant_messages()[-1].get("stopReason") == "stop",
-        "packed router did not settle successfully",
+    final, unsettled = (
+        ("error", "packed router recovered past a terminal error")
+        if mode == "recovery"
+        else ("stop", "packed router did not settle successfully")
     )
+    require(result.assistant_messages()[-1].get("stopReason") == final, unsettled)
     return physical
 
 

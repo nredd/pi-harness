@@ -31,7 +31,8 @@ it.each([
 	await prompt(scenario);
 	expect(scenario.providers[1].state.callCount).toBe(0);
 	expect(scenario.providers[0].state.callCount).toBeLessThanOrEqual(4);
-	expect(usage.reads).toHaveLength(errorMessage.includes("billing") ? 1 : 0);
+	// None of these is retried by core, and a terminal error is no longer confirmed at settle (cut R1, #1720), so no row reads.
+	expect(usage.reads).toEqual([]);
 	expect(scenario.tracker.active()).toEqual([]);
 });
 
