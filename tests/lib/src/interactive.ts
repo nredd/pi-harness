@@ -258,17 +258,24 @@ export async function createInteractiveHarness({
 		}
 
 		let tui: TUI | undefined;
+		function requireOpen() {
+			if (closing) throw new Error("Cannot complete terminal operation: terminal is closing");
+		}
 		async function settle() {
 			await new Promise<void>((resolve) => process.nextTick(resolve));
 			// The stock editor resumes after the public command promise. Fence its continuation before rendering.
 			await replacing;
 			await reload;
 			await new Promise<void>((resolve) => process.nextTick(resolve));
+			requireOpen();
 			if (commandFailure) throw commandFailure;
 			if (!tui) throw new Error("Interactive session did not bind its UI");
 			// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
 			tui.requestRender(true);
-			await new Promise<void>((resolve) => process.nextTick(() => emulator.write("", resolve)));
+			await new Promise<void>((resolve) => process.nextTick(resolve));
+			requireOpen();
+			await drain();
+			requireOpen();
 		}
 		initTheme("dark");
 		const interactive = new InteractiveMode(runtime, { terminal });
@@ -335,7 +342,7 @@ export async function createInteractiveHarness({
 			},
 			/** Submit only the scenarios' idle editor lines. Propagate prompt errors instead of printing them. */
 			async submit(text: string) {
-				if (closing) throw new Error("Cannot submit editor input to a closing terminal");
+				requireOpen();
 				const { session } = harness;
 				if (session.isStreaming || session.isCompacting) throw new Error("Editor submission requires an idle session");
 				// Mirror InteractiveMode.run() without entering its infinite process loop. Built-ins consume raw input instead.
@@ -343,11 +350,12 @@ export async function createInteractiveHarness({
 				this.input(text);
 				this.input("\r");
 				const line = await submitted;
-				if (closing) throw new Error("Cannot dispatch an editor prompt to a closing terminal");
+				requireOpen();
 				if (line !== text) throw new Error(`Unexpected editor submission '${line}'`);
 				await session.prompt(line);
-				if (!closing) await session.waitForIdle();
-				if (!closing) await settle();
+				requireOpen();
+				await session.waitForIdle();
+				await settle();
 			},
 		};
 	} catch (error) {

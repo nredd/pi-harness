@@ -1513,7 +1513,7 @@ The host scopes Pi configuration to `harness.tempDir` through reload and session
 Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
 and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
 raw input, pending prompt dispatch and reload immediately, then restores the global theme aliases, keybindings and color level.
-Concurrent disposal calls share the same cleanup result.
+An interrupted submission rejects instead of reporting success. Concurrent disposal calls share the same cleanup result.
 
 The historical 38-case headless scope on Node and Bun covered these files: `tests/fixture-boundary.test.ts`,
 `tests/monitor/extension-boundaries.test.ts`, and `tests/scenarios/{goal,goal-restore,loop,monitor,
