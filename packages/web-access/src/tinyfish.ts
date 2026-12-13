@@ -190,8 +190,7 @@ async function tinyFishJsonRequest<T>(
 	}
 }
 
-function mapSearchResults(results: TinyFishSearchResult[] | undefined): SearchResponse["results"] {
-	if (!Array.isArray(results)) return [];
+function mapSearchResults(results: TinyFishSearchResult[]): SearchResponse["results"] {
 	return results.flatMap((item) => {
 		if (!item || typeof item.url !== "string" || item.url.trim().length === 0) return [];
 		const url = item.url.trim();
@@ -222,7 +221,7 @@ function fetchPerUrlTimeout(value: number | undefined): number {
 	return Math.max(1, Math.min(Math.floor(value), MAX_FETCH_PER_URL_TIMEOUT_MS));
 }
 
-function fetchBody(urls: string[], options: ExtractOptions = {}): Record<string, unknown> {
+function fetchBody(urls: string[], options: ExtractOptions): Record<string, unknown> {
 	const body: Record<string, unknown> = {
 		urls,
 		format: "markdown",
@@ -233,8 +232,7 @@ function fetchBody(urls: string[], options: ExtractOptions = {}): Record<string,
 	return body;
 }
 
-function findFetchError(errors: TinyFishFetchError[] | undefined, url: string): TinyFishFetchError | undefined {
-	if (!Array.isArray(errors)) return undefined;
+function findFetchError(errors: TinyFishFetchError[], url: string): TinyFishFetchError | undefined {
 	return errors.find((item) => item?.url === url) ?? errors[0];
 }
 
@@ -281,9 +279,7 @@ async function fetchInlineContent(urls: string[], apiKey: string, signal?: Abort
 			throw new Error("TinyFish Fetch API returned an unexpected response shape");
 		}
 		for (const url of batch) {
-			const result = Array.isArray(data.results)
-				? data.results.find((item) => item?.url === url || item?.final_url === url)
-				: undefined;
+			const result = data.results.find((item) => item?.url === url || item?.final_url === url);
 			const mapped = mapFetchResult(result, url);
 			if (mapped) content.push(mapped);
 		}
@@ -331,7 +327,7 @@ export async function searchWithTinyFish(query: string, options: TinyFishSearchO
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
@@ -368,7 +364,7 @@ export async function extractWithTinyFish(
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
