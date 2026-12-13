@@ -63,6 +63,7 @@ it.each([
 		expect(screen).toContain("earlier lines");
 		expect(screen).not.toContain("row-1");
 		expect(screen).toContain("row-8");
+		expect(host.wrappedRows()).toEqual([]);
 	};
 	preview();
 	await host.click(6, rowOf(host, /row-8/));
@@ -80,6 +81,9 @@ it.each([
 		expect(screen.join("\n")).toContain(["alpha", "gamma", "two"][index]);
 		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
+	// Positive control: an overlong line written to the emulator must set the wrap flag the checks rely on.
+	host.terminal.write("x".repeat(columns + 5));
+	expect(host.wrappedRows().length).toBeGreaterThan(0);
 });
 it("stock transcript composes real built-ins, errors, todo and held children", async () => {
 	stack = await GoalStack.create();
