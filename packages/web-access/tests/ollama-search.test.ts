@@ -139,7 +139,10 @@ test("extract transport failures are redacted and redirects drop credentials acr
 	stubFetch(() => {
 		throw `text ${KEY}`;
 	});
-	await assert.rejects(mod.extractWithOllama(url, undefined, options), (error: Error) => error instanceof Error && !error.message.includes(KEY));
+	await assert.rejects(
+		mod.extractWithOllama(url, undefined, options),
+		(error: Error) => error instanceof Error && !error.message.includes(KEY),
+	);
 	stubFetch(json({ title: "T", content: "signal only" }));
 	assert.equal((await mod.extractWithOllama(url, new AbortController().signal, options))?.content, "signal only");
 	const redirect = (location: string) => new Response(null, { status: 307, headers: { location } });
