@@ -1064,7 +1064,7 @@ export async function runWorkflow<T = unknown>(
 		return call;
 	};
 
-	const agentImpl = async (prompt: string, agentOptions: AgentOptions = {}) => {
+	const agentImpl = async (prompt: string, agentOptions: AgentOptions) => {
 		throwIfAborted();
 		validateThinkingLevel(agentOptions.thinking);
 
@@ -1293,8 +1293,9 @@ export async function runWorkflow<T = unknown>(
 
 			// The tracker keeps provisional estimates separate from committed usage,
 			// accumulates retries, and rejects callbacks from attempts that already settled.
+			// No closed-callbacks guard here: closing the run first commits and seals every pending attempt, and
+			// no attempt can start afterwards (the limiter body and the retry loop both bail on an aborted run).
 			const usageTracker = createAgentCallUsageTracker((update) => {
-				if (shared.agentCallbacksClosed) return;
 				if (update.committedUsage) {
 					shared.tokenUsage = sumAgentUsage(shared.tokenUsage, update.committedUsage);
 					shared.spent += update.committedUsage.total;
@@ -1335,16 +1336,13 @@ export async function runWorkflow<T = unknown>(
 						// winds down instead of running to completion on a doomed run. Both
 						// links are torn down per attempt in finally so listeners don't accrue.
 						const agentController = new AbortController();
-						if (isAborted()) {
-							agentController.abort();
-						} else {
-							if (externalSignal) {
-								onExternalAbort = () => agentController.abort();
-								externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-							}
-							onRunFatal = () => agentController.abort();
-							shared.runFatalController.signal.addEventListener("abort", onRunFatal, { once: true });
+						// throwIfAborted() above ran in this same synchronous stretch, so the run is not aborted yet.
+						if (externalSignal) {
+							onExternalAbort = () => agentController.abort();
+							externalSignal.addEventListener("abort", onExternalAbort, { once: true });
 						}
+						onRunFatal = () => agentController.abort();
+						shared.runFatalController.signal.addEventListener("abort", onRunFatal, { once: true });
 						runPromise = agentRunner.run(prompt, {
 							label,
 							// Identifiable name for persisted sessions (persistAgentSessions).
@@ -1559,13 +1557,12 @@ export async function runWorkflow<T = unknown>(
 						if (onRunFatal) shared.runFatalController.signal.removeEventListener("abort", onRunFatal);
 					}
 				}
-				return null;
 			} finally {
 				if (worktree?.isolated) {
 					if (agentOptions.keepWorktree === false) {
 						await removeWorktree(worktree);
 					} else {
-						log(`worktree kept: ${worktree.cwd}${worktree.branch ? ` (${worktree.branch})` : ""}`);
+						log(`worktree kept: ${worktree.cwd} (${worktree.branch})`);
 					}
 				}
 			}
@@ -2138,13 +2135,14 @@ export async function runWorkflow<T = unknown>(
 			throw shared.checkpointSuspension;
 		}
 
-		if (promptText === null) throw new Error("unreachable durable checkpoint branch");
+		// Every durable (object) input returned or threw above, so only a string prompt reaches here.
+		const confirmPrompt = promptText as string;
 		let reply: unknown;
 		if (options.confirm) {
-			reply = await options.confirm(promptText, checkpointOptions);
+			reply = await options.confirm(confirmPrompt, checkpointOptions);
 		} else if (checkpointOptions.headless === "abort") {
 			throw new WorkflowError(
-				`checkpoint "${promptText}" needs human input but none is available (headless run)`,
+				`checkpoint "${confirmPrompt}" needs human input but none is available (headless run)`,
 				WorkflowErrorCode.WORKFLOW_ABORTED,
 				{ recoverable: false },
 			);
@@ -2193,13 +2191,12 @@ export async function runWorkflow<T = unknown>(
 	});
 
 	const wrapped = `${DETERMINISM_PRELUDE}\n(async () => {\n${body}\n})()`;
-	let runSucceeded = false;
 	// The returned object is captured so the finally can refresh its tokenUsage
 	// AFTER the drain — agents settling during the drain commit usage last, and
 	// the result payload must reflect the true final total (audit2 #5).
 	let successResult: WorkflowRunResult<T> | undefined;
 	try {
-		const result = await new vm.Script(wrapped, { filename: `${meta.name || "workflow"}.js` }).runInContext(context);
+		const result = await new vm.Script(wrapped, { filename: `${meta.name}.js` }).runInContext(context);
 		// Even a script-level catch must not convert an accepted durable pause to
 		// completion. External cancellation retains priority over suspension.
 		if (shared.checkpointSuspension) throwIfAborted();
@@ -2210,7 +2207,6 @@ export async function runWorkflow<T = unknown>(
 			log(`Logs persisted to ${logFile}`);
 		}
 
-		runSucceeded = true;
 		successResult = {
 			meta,
 			result: result as T,
@@ -2312,14 +2308,13 @@ export async function runWorkflow<T = unknown>(
 		// Prefix mode deliberately never waits: its one-way frame boundary is
 		// byte-for-byte base behavior.
 		if (!isTopLevelRun && replayQuiescenceEnabled) {
-			let wakeAbort: () => void = () => {};
+			// One abort scope owns both wake listeners, so tearing the drain down detaches them together.
+			const wakeScope = new AbortController();
 			const abortWake = new Promise<"aborted">((resolve) => {
-				wakeAbort = () => resolve("aborted");
+				const wake = () => resolve("aborted");
+				options.signal?.addEventListener("abort", wake, { once: true, signal: wakeScope.signal });
+				shared.runFatalController.signal.addEventListener("abort", wake, { once: true, signal: wakeScope.signal });
 			});
-			const externalWake = () => wakeAbort();
-			const fatalWake = () => wakeAbort();
-			options.signal?.addEventListener("abort", externalWake, { once: true });
-			shared.runFatalController.signal.addEventListener("abort", fatalWake, { once: true });
 			// Deliberately ref'd (no unref), like the top-level drain's grace timer:
 			// when the only pending work is this drain and a hung, handle-less call,
 			// the timer is what keeps the process alive to fire.
@@ -2361,8 +2356,7 @@ export async function runWorkflow<T = unknown>(
 				}
 			} finally {
 				if (graceTimer) clearTimeout(graceTimer);
-				options.signal?.removeEventListener("abort", externalWake);
-				shared.runFatalController.signal.removeEventListener("abort", fatalWake);
+				wakeScope.abort();
 			}
 		} else if (
 			!isTopLevelRun &&
@@ -2429,14 +2423,12 @@ export async function runWorkflow<T = unknown>(
 			// Wakes the drain loop the moment the run aborts (either source), so a
 			// drain that started un-aborted re-enters promptly and the grace clock
 			// starts instead of blocking on allSettled forever.
-			let wakeAbort: () => void = () => {};
+			// Only the external signal can fire mid-drain here: the run-fatal controller seals in the top-level
+			// catch above, before this drain starts, so it is either already aborted (no wait) or never aborts.
+			const wakeScope = new AbortController();
 			const abortWake = new Promise<void>((resolve) => {
-				wakeAbort = resolve;
+				options.signal?.addEventListener("abort", () => resolve(), { once: true, signal: wakeScope.signal });
 			});
-			const externalWake = () => wakeAbort();
-			const fatalWake = () => wakeAbort();
-			options.signal?.addEventListener("abort", externalWake, { once: true });
-			shared.runFatalController.signal.addEventListener("abort", fatalWake, { once: true });
 			try {
 				while (shared.inFlight.size > 0) {
 					const pending = Array.from(shared.inFlight);
@@ -2461,7 +2453,7 @@ export async function runWorkflow<T = unknown>(
 						timer = setTimeout(() => resolve("timeout"), drainAbortGraceMs);
 					});
 					const winner = await Promise.race([Promise.allSettled(pending).then(() => "settled" as const), grace]);
-					if (timer) clearTimeout(timer);
+					clearTimeout(timer);
 					if (winner === "timeout") {
 						// Leave the calls behind. No rejection-swallowing needed here:
 						// every inFlight promise already carries a noop catch from its
@@ -2476,8 +2468,7 @@ export async function runWorkflow<T = unknown>(
 					}
 				}
 			} finally {
-				options.signal?.removeEventListener("abort", externalWake);
-				shared.runFatalController.signal.removeEventListener("abort", fatalWake);
+				wakeScope.abort();
 			}
 			// A bounded abort drain can intentionally leave a signal-ignoring runner
 			// in flight. Reconcile the latest terminal/provisional usage while the
@@ -2498,10 +2489,10 @@ export async function runWorkflow<T = unknown>(
 			// Success path only — error/abort accounting is owned by the catch
 			// paths (e.g. the provisional-usage rollback), and firing here would
 			// clobber their deliberately-empty records.
-			if (runSucceeded) {
+			if (successResult) {
 				// Refresh the result payload to the post-drain totals too — it was
 				// captured before the drain (audit2 #5's result-payload half).
-				if (successResult) successResult.tokenUsage = { ...shared.tokenUsage };
+				successResult.tokenUsage = { ...shared.tokenUsage };
 				try {
 					options.onTokenUsage?.(shared.tokenUsage);
 				} catch {
@@ -2562,11 +2553,7 @@ export function parseWorkflowScript(script: string): { meta: WorkflowMeta; body:
 			recoverable: false,
 		});
 	}
-	if (!declarator.init)
-		throw new WorkflowError("meta must have a literal value", WorkflowErrorCode.SCRIPT_VALIDATION_ERROR, {
-			recoverable: false,
-		});
-
+	// A `const` declaration without an initializer is a syntax error, so `init` is always present here.
 	const meta = evaluateLiteral(declarator.init, "meta");
 	validateMeta(meta);
 
@@ -2582,7 +2569,6 @@ function evaluateLiteral(node: AnyNode, path: string): unknown {
 			const out: Record<string, unknown> = {};
 			for (const prop of node.properties as AnyNode[]) {
 				if (prop.type === "SpreadElement") throw new Error(`spread not allowed in ${path}`);
-				if (prop.type !== "Property") throw new Error(`only plain properties allowed in ${path}`);
 				if (prop.computed) throw new Error(`computed keys not allowed in ${path}`);
 				if (prop.kind !== "init" || prop.method) throw new Error(`methods/accessors not allowed in ${path}`);
 				const key = propertyKey(prop.key as AnyNode, path);
@@ -2603,7 +2589,7 @@ function evaluateLiteral(node: AnyNode, path: string): unknown {
 			return node.value;
 		case "TemplateLiteral":
 			if (node.expressions.length > 0) throw new Error(`template interpolation not allowed in ${path}`);
-			return node.quasis.map((quasi: AnyNode) => quasi.value.cooked ?? quasi.value.raw).join("");
+			return node.quasis.map((quasi: AnyNode) => quasi.value.cooked).join("");
 		case "UnaryExpression":
 			if (node.operator === "-" && node.argument?.type === "Literal" && typeof node.argument.value === "number") {
 				return -node.argument.value;
@@ -2907,6 +2893,6 @@ async function withTimeout<T>(
 	try {
 		return await Promise.race([promise, timeoutPromise]);
 	} finally {
-		if (timeoutId) clearTimeout(timeoutId);
+		clearTimeout(timeoutId);
 	}
 }

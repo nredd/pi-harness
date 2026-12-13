@@ -159,10 +159,7 @@ export function registerWorkflowCommands(
 
 			switch (sub) {
 				case "run": {
-					const prompt = args
-						.trim()
-						.slice(parts[0].length)
-						.trim();
+					const prompt = args.trim().slice(parts[0].length).trim();
 					if (!prompt) {
 						ctx.ui.notify(RUN_USAGE, "warning");
 						return;
