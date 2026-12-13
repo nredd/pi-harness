@@ -1,0 +1,65 @@
+/** Shared in-process helpers: a disposable agent directory, fresh module loads and a scripted `fetch`. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { onTestFinished, vi } from "vitest";
+
+/** Environment variables a provider reads credentials or routing from; every harness run starts without them. */
+const AMBIENT_KEYS = /(_API_KEY|_TOKEN|_ENDPOINT|_URL|_ZONE)$/;
+
+/**
+ * Point `PI_CODING_AGENT_DIR` at a fresh directory holding `web-search.json`, and restore everything afterwards.
+ *
+ * @param config The config object (or raw text, for malformed-file cases); `undefined` writes no file.
+ * @param env Extra environment variables; `undefined` values delete the variable.
+ * @returns The agent directory.
+ */
+export function withConfig(config?: unknown, env: Record<string, string | undefined> = {}): string {
+	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-test-"));
+	const saved = { ...process.env };
+	for (const key of Object.keys(process.env)) if (AMBIENT_KEYS.test(key)) delete process.env[key];
+	process.env.PI_CODING_AGENT_DIR = dir;
+	delete process.env.XDG_CONFIG_HOME;
+	if (config !== undefined) {
+		writeFileSync(join(dir, "web-search.json"), typeof config === "string" ? config : JSON.stringify(config));
+	}
+	for (const [key, value] of Object.entries(env)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	onTestFinished(() => {
+		for (const key of Object.keys(process.env)) delete process.env[key];
+		Object.assign(process.env, saved);
+		rmSync(dir, { recursive: true, force: true });
+	});
+	return dir;
+}
+
+/** Load a source module with no cached state, so module-level config caches start empty. */
+export async function freshImport<T = Record<string, any>>(path: string): Promise<T> {
+	vi.resetModules();
+	return (await import(/* @vite-ignore */ new URL(`../../src/${path}`, import.meta.url).pathname)) as T;
+}
+
+/** One scripted reply: a `Response`, a thrown error, or a function deciding from the request. */
+export type FetchReply = Response | Error | ((url: string, init?: RequestInit) => Response | Promise<Response>);
+
+/**
+ * Replace `fetch` with a recorder that answers from `replies` in order (the last reply repeats).
+ *
+ * @returns The recorded `{ url, init }` calls.
+ */
+export function stubFetch(...replies: FetchReply[]): { url: string; init?: RequestInit }[] {
+	const calls: { url: string; init?: RequestInit }[] = [];
+	vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input instanceof Request ? input.url : input);
+		calls.push({ url, init });
+		const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
+		if (reply instanceof Error) throw reply;
+		return typeof reply === "function" ? reply(url, init) : reply.clone();
+	});
+	return calls;
+}
+
+/** A JSON `Response`. */
+export const json = (body: unknown, status = 200): Response => Response.json(body, { status });

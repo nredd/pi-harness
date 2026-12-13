@@ -39,10 +39,10 @@ async function withProxy(_t, respond = (_request, response) => response.end("ok"
 	return { calls, fetch: (input, init) => runWithProxy(proxy, () => fetch(input, init)) };
 }
 
-// @ts-expect-error -- untyped upstream test double
 // Bun's Request differs from undici's on body consumption, multipart content types and stream cancellation.
 const bunRequestSkip = Boolean(process.versions.bun);
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request retains its method, headers and JSON body", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const request = new Request(target, {
@@ -138,9 +138,8 @@ test("proxied Request inherits body and content type when init only overrides me
 	assert.equal(proxy.calls[0].body.toString(), "query=a+b");
 });
 
-// @ts-expect-error -- untyped upstream test double
 test("proxied Request keeps multipart headers and bytes from the same body", {
-	skip: curlSkip || bunRequestSkip,
+	skip: Boolean(curlSkip) || bunRequestSkip,
 }, async (t) => {
 	const proxy = await withProxy(t);
 	const form = new FormData();
@@ -218,10 +217,9 @@ test("proxied Request aborts a running curl request", { timeout: 5000, skip: cur
 	await rejected;
 });
 
-// @ts-expect-error -- untyped upstream test double
 test("proxied Request cancels body buffering when its signal aborts", {
 	timeout: 5000,
-	skip: curlSkip || bunRequestSkip,
+	skip: Boolean(curlSkip) || bunRequestSkip,
 }, async (t) => {
 	const proxy = await withProxy(t);
 	let cancelled = false;
@@ -248,9 +246,8 @@ test("proxied Request cancels body buffering when its signal aborts", {
 	assert.equal(proxy.calls.length, 0);
 });
 
-// @ts-expect-error -- untyped upstream test double
 test("proxied Request rejects a consumed body before sending a request", {
-	skip: curlSkip || bunRequestSkip,
+	skip: Boolean(curlSkip) || bunRequestSkip,
 }, async (t) => {
 	const proxy = await withProxy(t);
 	const request = new Request(target, { method: "POST", body: "used" });

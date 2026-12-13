@@ -44,8 +44,7 @@ function loadConfig(): WebSearchConfig {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${CONFIG_PATH}: ${errorMessage(err)}`);
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error(`Invalid config in ${CONFIG_PATH}: expected a JSON object`);
@@ -112,9 +111,7 @@ function appendSearchItems(
 	if (content) inlineContent.push({ url, title, content, error: null });
 }
 
-function parseErrors(value: unknown): string | null {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-	const envelope = value as Record<string, unknown>;
+function parseErrors(envelope: Record<string, unknown>): string | null {
 	const rawErrors = envelope.errors ?? envelope.error;
 	if (!Array.isArray(rawErrors)) return null;
 	const messages = rawErrors.map((entry) => {
@@ -130,9 +127,9 @@ function parseSearchResponse(value: unknown): {
 	inlineContent: ExtractedContent[];
 } {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
-	const message = parseErrors(value);
-	if (message) throw invalidResponse(message);
 	const envelope = value as Record<string, unknown>;
+	const message = parseErrors(envelope);
+	if (message) throw invalidResponse(message);
 	const results: SearchResponse["results"] = [];
 	const inlineContent: ExtractedContent[] = [];
 	const data = envelope.data;
@@ -145,9 +142,9 @@ function parseSearchResponse(value: unknown): {
 function parseExtractResponse(value: unknown, requestedUrl: string): ExtractedContent | null {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		throw invalidResponse("expected extract object envelope");
-	const message = parseErrors(value);
-	if (message) throw invalidResponse(message);
 	const envelope = value as Record<string, unknown>;
+	const message = parseErrors(envelope);
+	if (message) throw invalidResponse(message);
 	const candidates = Array.isArray(envelope.data) ? envelope.data : [envelope.data ?? envelope];
 	for (const candidate of candidates) {
 		if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
