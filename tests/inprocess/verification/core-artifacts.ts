@@ -66,13 +66,13 @@ export function unpackTarball(gz: Buffer): Map<string, Buffer> {
  *
  * Parameters:
  *   integrity (string): lockfile `sha512-` SRI; also the cache key.
- *   sha256 (string): release record digest the bytes must also match.
+ *   sha256 (string | undefined): fork release digest; omitted only for a reviewed stock SHA-512 pin.
  *   cacheDirs (string[]): candidate npm cache roots, first hit wins.
  *
  * Raises:
- *   Error: no cache holds the artifact, or the bytes fail either digest.
+ *   Error: no cache holds the artifact, or the bytes fail an expected digest.
  */
-export function readAuthenticatedTarball(integrity: string, sha256: string, cacheDirs: string[]): Buffer {
+export function readAuthenticatedTarball(integrity: string, sha256: string | undefined, cacheDirs: string[]): Buffer {
 	const hex = Buffer.from(integrity.replace(/^sha512-/, ""), "base64").toString("hex");
 	const relative = join("content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
 	const found = cacheDirs.map((dir) => join(dir, "_cacache", relative)).find((path) => existsSync(path));
@@ -81,7 +81,7 @@ export function readAuthenticatedTarball(integrity: string, sha256: string, cach
 	if (`sha512-${createHash("sha512").update(bytes).digest("base64")}` !== integrity) {
 		throw new Error(`Cached artifact fails its sha512 integrity ${integrity}`);
 	}
-	if (createHash("sha256").update(bytes).digest("hex") !== sha256) {
+	if (sha256 !== undefined && createHash("sha256").update(bytes).digest("hex") !== sha256) {
 		throw new Error(`Cached artifact ${integrity} fails the release record sha256 ${sha256}`);
 	}
 	return bytes;
@@ -89,6 +89,30 @@ export function readAuthenticatedTarball(integrity: string, sha256: string, cach
 
 /** Lockfile shape the pin selection reads. */
 export type CoreLock = { packages: Record<string, { resolved?: string; integrity?: string } | undefined> };
+
+/** Reviewed upstream registry identities, not a verification of provenance at runtime. */
+export type StockPin = {
+	tag: string;
+	npm: { subject: string; sha512: string };
+	siblings: Record<string, { subject: string; sha512: string } | undefined>;
+};
+
+/** Select a stock registry artifact only when its URL, subject and SRI match the reviewed pin. */
+export function selectStockPin(lock: CoreLock, pin: StockPin, name: string): { resolved: string; integrity: string } {
+	const key = `node_modules/@earendil-works/${name}`;
+	const { resolved, integrity } = lock.packages[key] ?? {};
+	const version = pin.tag.startsWith("v") ? pin.tag.slice(1) : "";
+	const reviewed = name === "pi-coding-agent" ? pin.npm : pin.siblings[key];
+	const subject = `pkg:npm/%40earendil-works/${name}@${version}`;
+	const url = `https://registry.npmjs.org/@earendil-works/${name}/-/${name}-${version}.tgz`;
+	if (!version || !reviewed || reviewed.subject !== subject || !/^[0-9a-f]{128}$/.test(reviewed.sha512)) {
+		throw new Error(`No reviewed stock identity for ${name}`);
+	}
+	const expected = `sha512-${Buffer.from(reviewed.sha512, "hex").toString("base64")}`;
+	if (resolved !== url || integrity !== expected)
+		throw new Error(`Stock lockfile disagrees with reviewed pin for ${name}`);
+	return { resolved, integrity };
+}
 
 /** Release record shape the pin selection reads. */
 export type CoreRelease = { artifacts?: { url: string; sha256: string }[] };
