@@ -21,7 +21,7 @@ describe("router quota and goal settlement", () => {
 			.flatMap((e) => (e.message.role === "assistant" ? [e.message] : []));
 		expect(assistants.at(-1)).toMatchObject({ stopReason: "error", errorMessage: QUOTA });
 		expect(stack.usage.reads).toEqual([]);
-		expect(stack.tracker.active()).toEqual([]);
+		expect(stack.tracker.isDenied("spike-a")).toBe(false);
 		expect(h.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
 		expect(stack.notifications.filter((text) => text.startsWith("subscription-router:"))).toEqual([]);
 	}
@@ -94,7 +94,7 @@ describe("router quota and goal settlement", () => {
 		});
 	}
 
-	it("router owns retry recovery before goal", async () => {
+	it("retry stays on the failed model before the goal pauses", async () => {
 		const errorMessage = RETRY;
 		const { h, a, b } = await start();
 		a.setResponses([
@@ -113,16 +113,15 @@ describe("router quota and goal settlement", () => {
 		await h.session.prompt("/goal finish quota work --turns 4");
 		await h.session.prompt("go");
 		const messages = h.eventsOfType("message_end").flatMap((e) => (e.message.role === "assistant" ? [e.message] : []));
-		expect(messages.map((m) => m.provider)).toEqual(["spike-a", "spike-a", "spike-b", "spike-b"]);
+		expect(messages.map((m) => m.provider)).toEqual(["spike-a", "spike-a", "spike-a"]);
 		expect(messages[1]?.errorMessage).toBe(errorMessage);
-		expect(stack.usage.reads).toMatchObject([{ provider: "spike-a", options: { fresh: true } }]);
-		expect(stack.usage.peek("spike-a")?.windows[0]?.usedPercent).toBe(100);
+		expect(stack.usage.reads).toEqual([]);
 		expect(h.eventsOfType("auto_retry_start")).toHaveLength(1);
-		expect(users).toEqual([1, 2]);
-		expect(nudges(h)).toHaveLength(1);
-		expect(goalStates(h).at(-1)).toMatchObject({ status: "budget", turns: 4 });
-		expect(a.state.callCount).toBe(2);
-		expect(b.state.callCount).toBe(2);
+		expect(users).toEqual([]);
+		expect(nudges(h)).toHaveLength(0);
+		expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error" });
+		expect(a.state.callCount).toBe(3);
+		expect(b.state.callCount).toBe(0);
 	});
 
 	it("a terminal error stays on its model and pauses the goal: the router recovers nothing at settle (cut R1)", async () => {

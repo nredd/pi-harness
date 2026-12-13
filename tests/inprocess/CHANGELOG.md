@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove two `#581` rebinding tests that route through an unstarted, disposed extension context, a test-only cut approved for stock Pi (#1715).
+- Replace retry quota-mark expectations with same-model retry and provider-denial assertions after router cuts R2-R6 and D3-D4 (#1715).
+
 - Exercise mixed-provider stats with synthetic Google usage and document the missing Pi recorded-cost gap (#1178).
 - Capture faux SDK requests in a structural byte ledger across manual compaction and a foreground child spawn (#1004).
 - Attribute a real extension message and a child's inherited parent context in the SDK ledger (#1070).

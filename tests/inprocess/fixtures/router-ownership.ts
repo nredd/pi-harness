@@ -114,7 +114,7 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 		expect(sibling).toMatchObject({ status: "completed", result: "SIBLING RECOVERED" });
 		expect(edits(pinSession)).toEqual(pinnedBefore);
 		expect(edits(siblingSession)).toEqual(siblingBefore);
-		expect(tracker.active()).toMatchObject([{ provider: "concurrent-a" }]);
+		expect(tracker.isDenied("concurrent-a")).toBe(false);
 	} finally {
 		release.resolve();
 		await fixture.dispose();
