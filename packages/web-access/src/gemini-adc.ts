@@ -155,8 +155,8 @@ function parseTokenExchangeResponse(text: string, context: string): CachedToken 
 	try {
 		raw = JSON.parse(text);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`${context} returned invalid JSON: ${message}`);
+		// `JSON.parse` only ever throws a `SyntaxError`.
+		throw new Error(`${context} returned invalid JSON: ${(err as Error).message}`);
 	}
 	const parsed = objectRecord(raw);
 	if (!parsed) throw new Error(`${context} returned a non-object response`);
@@ -178,8 +178,8 @@ async function loadAdcFile(): Promise<AdcFile> {
 	try {
 		return parseAdcFile(raw);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse Google Application Default Credentials file at ${path}: ${message}`);
+		// `parseAdcFile` throws only `SyntaxError` (from `JSON.parse`) and `Error`.
+		throw new Error(`Failed to parse Google Application Default Credentials file at ${path}: ${(err as Error).message}`);
 	}
 }
 
@@ -213,9 +213,10 @@ function throwOnTokenExchangeFailure(_res: Response, detail: string, status: num
 
 async function exchangeRefreshToken(cfg: AdcFile, signal?: AbortSignal): Promise<CachedToken> {
 	const body = new URLSearchParams({
-		client_id: cfg.client_id ?? "",
-		client_secret: cfg.client_secret ?? "",
-		refresh_token: cfg.refresh_token ?? "",
+		// `parseAdcFile` guarantees all three for an `authorized_user` file.
+		client_id: cfg.client_id as string,
+		client_secret: cfg.client_secret as string,
+		refresh_token: cfg.refresh_token as string,
 		grant_type: "refresh_token",
 	});
 	const res = await fetch(TOKEN_ENDPOINT, {
@@ -232,13 +233,13 @@ async function exchangeRefreshToken(cfg: AdcFile, signal?: AbortSignal): Promise
 }
 
 async function exchangeServiceAccountJwt(cfg: AdcFile, signal?: AbortSignal): Promise<CachedToken> {
-	if (!cfg.client_email || !cfg.private_key) {
-		throw new Error("Gemini ADC service_account file is missing client_email or private_key");
-	}
+	// `parseAdcFile` guarantees `client_email` and `private_key` for a `service_account` file.
+	const clientEmail = cfg.client_email as string;
+	const privateKey = cfg.private_key as string;
 	const now = Math.floor(Date.now() / 1000);
 	const header = { alg: "RS256", typ: "JWT" };
 	const claims = {
-		iss: cfg.client_email,
+		iss: clientEmail,
 		scope: "https://www.googleapis.com/auth/cloud-platform",
 		aud: TOKEN_ENDPOINT,
 		iat: now,
@@ -249,7 +250,7 @@ async function exchangeServiceAccountJwt(cfg: AdcFile, signal?: AbortSignal): Pr
 	const signer = createSign("RSA-SHA256");
 	signer.update(assertion);
 	signer.end();
-	const signature = signer.sign(cfg.private_key, "base64url");
+	const signature = signer.sign(privateKey, "base64url");
 	const jwt = `${assertion}.${signature}`;
 
 	const body = new URLSearchParams({
@@ -301,7 +302,8 @@ export async function getAdcAccessToken(signal?: AbortSignal): Promise<string> {
 		return cachedToken.token;
 	}
 	const cfg = await loadAdcFile();
-	const type = cfg.type ?? "authorized_user";
+	// `parseAdcFile` always sets `type`, defaulting a missing one to `authorized_user`.
+	const type = cfg.type;
 	if (type === "authorized_user") {
 		cachedToken = await exchangeRefreshToken(cfg, signal);
 	} else if (type === "service_account") {
