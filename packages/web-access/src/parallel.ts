@@ -145,25 +145,15 @@ function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-function activityContext(
-	url: string,
-	body: Record<string, unknown>,
-): { type: "api" | "fetch"; query?: string; url?: string } {
+function activityContext(body: Record<string, unknown>): { type: "api" | "fetch"; query?: string; url?: string } {
 	if (typeof body.objective === "string" && body.objective.trim().length > 0) {
 		return { type: "api", query: body.objective };
 	}
 
+	// Search bodies always carry `search_queries`; every other body is an extract request with a `urls` array.
 	const searchQueries = body.search_queries;
-	if (Array.isArray(searchQueries) && typeof searchQueries[0] === "string") {
-		return { type: "api", query: searchQueries[0] };
-	}
-
-	const urls = body.urls;
-	if (Array.isArray(urls) && typeof urls[0] === "string") {
-		return { type: "fetch", url: urls[0] };
-	}
-
-	return url.includes("/search") ? { type: "api", query: "Parallel search" } : { type: "fetch", url };
+	if (Array.isArray(searchQueries)) return { type: "api", query: searchQueries[0] as string };
+	return { type: "fetch", url: (body.urls as string[])[0] };
 }
 
 function recencyToAfterDate(filter: string): string {
@@ -192,7 +182,7 @@ function mapDomainFilter(domainFilter: string[] | undefined): {
 	};
 }
 
-function buildSearchRequestBody(query: string, options: ParallelSearchOptions = {}): Record<string, unknown> {
+function buildSearchRequestBody(query: string, options: ParallelSearchOptions): Record<string, unknown> {
 	const numResults = Math.max(1, Math.min(Math.floor(options.numResults ?? 5), 20));
 	const sourcePolicy = {
 		...mapDomainFilter(options.domainFilter),
@@ -269,11 +259,7 @@ function mapExtractResult(result: V1ExtractResult | undefined | null): Extracted
 	};
 }
 
-function buildExtractRequestBody(
-	url: string,
-	options: ExtractOptions = {},
-	fullContent = false,
-): Record<string, unknown> {
+function buildExtractRequestBody(url: string, options: ExtractOptions, fullContent = false): Record<string, unknown> {
 	const body: Record<string, unknown> = { urls: [url] };
 	const prompt = options.prompt?.trim();
 	if (prompt) body.objective = prompt;
@@ -338,7 +324,7 @@ async function parallelFetch(
 	signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
 	const apiKey = await getApiKey(signal);
-	const activityId = activityMonitor.logStart(activityContext(url, body));
+	const activityId = activityMonitor.logStart(activityContext(body));
 	let response: Response;
 	try {
 		response = await fetch(url, {
