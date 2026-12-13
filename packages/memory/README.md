@@ -1,6 +1,22 @@
 # pi-memory
 
-This snapshot comes from unreleased upstream main at [`842727466171c9e50209ed6fe53463a952e5a5f6`](https://github.com/jayzeng/pi-memory/commit/842727466171c9e50209ed6fe53463a952e5a5f6), not the npm 0.4.2 release. The upstream MIT license is retained.
+Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported to stock Pi 1.9.0. The upstream MIT license is retained in `LICENSE`.
+
+## Lineage
+
+- Upstream: [`jayzeng/pi-memory`](https://github.com/jayzeng/pi-memory), unreleased `main` at [`842727466171c9e50209ed6fe53463a952e5a5f6`](https://github.com/jayzeng/pi-memory/commit/842727466171c9e50209ed6fe53463a952e5a5f6), 13 commits after `v0.4.2`
+- Baseline release: `pi-memory@0.4.2`, npm integrity `sha512-voH+1MalADyVN23p79g4atdtPxzr1bDcfk1y0uCJL0xfodiSzNA5V5CcmODBTtHlrQzDT+AgasYPlgNWg8YPRQ==`
+- Imported snapshot: the GitHub archive of that commit, `sha512-KGZBVXMYoMK71eTaUn1R10DG5sQot6Bd6+hqZeVjauHcuv8pnWkpmUkHkrY4csBZ8YSWRPo8K0UwTHtHOPtICw==` (sha256 `7e11c226bd724247decf493244503a41cd667ed4c14237401d64a65eb5edd438`) as fetched on 2026-12-13. GitHub does not promise byte-stable archives, so the commit SHA is the identity
+- Import order in git history: the `0.4.2` import, the `main` snapshot, then the layout and stock Pi port commits
+
+## Differences from upstream
+
+- Package layout follows nredd/pi-harness#860: `src/`, `tests/` (non-test files in `tests/fixtures/`), `changes/`; upstream build config, `bun.lock`, `biome.json`, postinstall script and CI workflows are dropped
+- Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.9.0 requires
+- `before_agent_start` reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`), so per-turn search works for custom-message runs too
+- Exit summaries authenticate with `modelRegistry.getApiKeyAndHeaders` and forward the provider headers; the old `getApiKey` / `getApiKeyForProvider` feature detection is gone
+- Tests run under vitest on node and bun at 100% statements, branches, functions and lines. The upstream unit tests are kept; the upstream workflow files they assert on live in `tests/fixtures/upstream-workflows/`, and the live-model scripts (`tests/fixtures/e2e.ts`, `tests/fixtures/eval-recall.ts`) are typechecked but not run, since they need a real `pi` and credentials
+- Packed contract: `make check-memory-package-contract`
 
 [![npm version](https://img.shields.io/npm/v/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
 [![npm downloads](https://img.shields.io/npm/dm/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
