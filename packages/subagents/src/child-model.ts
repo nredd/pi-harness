@@ -87,14 +87,14 @@ export async function childModelFor(
 		);
 	if (!selected) throw unavailable();
 	const { provider, id } = selected;
+	// A provider the parent registered at runtime is parent-process code a child cannot inherit: refuse,
+	// naming it, rather than substituting a model or claiming the child's own copy is the same provider.
+	if (parent.getRegisteredProviderConfig(provider) || parent.getRegisteredNativeProvider(provider))
+		throw new Error(
+			`Child model '${provider}/${id}' is unavailable: provider '${provider}' was registered at runtime in the parent (an extension or native provider), and a child does not inherit runtime registrations. Configure it in models.json instead.`,
+		);
 	const model = child.getModel(provider, id);
-	if (
-		!model ||
-		!matches(selected, model) ||
-		parent.getRegisteredProviderConfig(provider) ||
-		parent.getRegisteredNativeProvider(provider)
-	)
-		throw unavailable();
+	if (!model || !matches(selected, model)) throw unavailable();
 	if (!parent.hasConfiguredAuth(selected)) throw unavailable();
 	if (parent.getProviderAuthStatus(provider).source === "runtime") {
 		const key = await parent.getApiKeyForProvider(provider);

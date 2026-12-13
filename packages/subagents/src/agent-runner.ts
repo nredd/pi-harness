@@ -129,7 +129,7 @@ const BLOCKED_IN_SUBAGENT: ReadonlySet<string> = new Set([SUBAGENT_TOOL_NAMES.WO
  * one. The scope hook blocks the call with `NESTED_WORKFLOW_ERROR`; the throw
  * covers a session without that hook.
  */
-function createWorkflowRefusalTool(reason: string) {
+export function createWorkflowRefusalTool(reason: string) {
 	return defineTool({
 		name: SUBAGENT_TOOL_NAMES.WORKFLOW,
 		label: "SubagentWorkflow",

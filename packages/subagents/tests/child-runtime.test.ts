@@ -66,7 +66,10 @@ it.each(["selection", "catalog", "registration", "reload", "duplicate", "native"
 		const model = { provider: "fixture", id: "selected", api: "test", baseUrl: "fixture" };
 		const guard = childSelection(model as never);
 		const peer = childSelection(model as never);
-		const abort = vi.fn(async () => {});
+		// A failing abort must not surface: invalidation latches regardless.
+		const abort = vi.fn(async () => {
+			if (kind === "selection") throw new Error("abort failed");
+		});
 		const runtime = {
 			getModel: () => model,
 			hasConfiguredAuth: () => true,
@@ -148,3 +151,56 @@ it.each(["direct", "nested", "deferred", "hidden", "late"])(
 		expect(count).toBe(1);
 	},
 );
+
+it.each([
+	["a provider config", { getRegisteredProviderConfig: () => ({}) }],
+	["a native provider", { getRegisteredNativeProvider: () => ({}) }],
+])(
+	"refuses a model whose provider the parent registered at runtime as %s, naming the provider",
+	async (_name, extra) => {
+		const model = { provider: "runtime-registered", id: "selected", api: "example" };
+		const parent = {
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			hasConfiguredAuth: () => true,
+			getProviderAuthStatus: () => ({ source: "stored" }),
+			...extra,
+		};
+		// The child even has a model of that id: equal metadata is not proof of the same provider.
+		const child = { getModel: () => model, hasConfiguredAuth: () => true };
+		await expect(childModelFor(parent as never, child as never, model as never)).rejects.toThrow(
+			"provider 'runtime-registered' was registered at runtime in the parent",
+		);
+	},
+);
+
+it("refuses an unconfigured parent model and a runtime credential the child cannot take", async () => {
+	const model = { provider: "fixture", id: "selected", api: "example" };
+	const parent = {
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
+		hasConfiguredAuth: vi.fn(() => true),
+		getProviderAuthStatus: vi.fn(() => ({ source: "runtime" })),
+		getApiKeyForProvider: vi.fn<() => Promise<string | undefined>>(async () => "synthetic"),
+	};
+	const child = {
+		getModel: () => model,
+		hasConfiguredAuth: vi.fn(() => true),
+		getProviderAuthStatus: vi.fn(() => ({ source: "runtime" })),
+		setRuntimeApiKey: vi.fn(async () => {}),
+	};
+	const resolve = () => childModelFor(parent as never, child as never, model as never);
+	await expect(resolve()).resolves.toBe(model);
+
+	parent.hasConfiguredAuth.mockReturnValueOnce(false);
+	await expect(resolve()).rejects.toThrow("unavailable");
+	parent.getApiKeyForProvider.mockResolvedValueOnce(undefined);
+	await expect(resolve()).rejects.toThrow("unavailable");
+	// The runtime override vanished between the status check and the key read.
+	parent.getProviderAuthStatus.mockReturnValueOnce({ source: "runtime" }).mockReturnValueOnce({ source: "stored" });
+	await expect(resolve()).rejects.toThrow("unavailable");
+	child.setRuntimeApiKey.mockRejectedValueOnce(new Error("synthetic failure"));
+	await expect(resolve()).rejects.toThrow("unavailable");
+	child.hasConfiguredAuth.mockReturnValueOnce(false);
+	await expect(resolve()).rejects.toThrow("unavailable");
+});

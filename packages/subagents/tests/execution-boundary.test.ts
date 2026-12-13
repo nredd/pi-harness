@@ -362,6 +362,16 @@ describe("earlyVetoHandler", () => {
 		expect(handler({ toolName: "bash", input: { command: "pwd" } }, {})).toBeUndefined();
 	});
 
+	it("fails closed on a decision that throws a non-Error", () => {
+		const handler = earlyVetoHandler(
+			() => {
+				throw "plain string";
+			},
+			() => identity,
+		);
+		expect(handler({ toolName: "bash", input: {} }, {})).toEqual({ block: true, reason: "plain string" });
+	});
+
 	it("fails closed on an unclonable input or a throwing decision", () => {
 		const handler = earlyVetoHandler(
 			() => {

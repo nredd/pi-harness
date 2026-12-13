@@ -201,6 +201,7 @@ vi.mock("../src/nested-tools.ts", () => ({
 }));
 
 import {
+	createWorkflowRefusalTool,
 	extensionCanonicalName,
 	extensionCanonicalNames,
 	getAgentConversation,
@@ -218,6 +219,7 @@ import {
 } from "../src/agent-runner.ts";
 import { guardDefinition, isGuarded } from "../src/execution-boundary.ts";
 import { selectModel } from "../src/model-selection.ts";
+import { queryPlanPolicy } from "../src/plan-mode-children.ts";
 import { compileJsonSchema } from "../src/workflow/json-schema.ts";
 import { runAgent as runSelectedAgent } from "./fixtures/run-selected-agent.ts";
 
@@ -4250,6 +4252,73 @@ describe("child execution boundary", () => {
 			});
 		return (toolName: string) => handler?.({ toolName, input: {} }, { cwd: "/tmp" });
 	}
+
+	it("admits owned built-ins and SDK tools by identity under the static allowlist", async () => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false }));
+		vi.mocked(getToolNamesForType).mockReturnValueOnce(["read"]);
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED });
+		await expect(boundaryVerdict("read")).resolves.toBeUndefined();
+		await expect(boundaryVerdict("StructuredOutput")).resolves.toBeUndefined();
+	});
+
+	it("invalidates the child when the model selection changes through the scope extension", async () => {
+		configure();
+		const { session } = createSession("OK");
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		const handlers = new Map<string, (event: unknown) => void>();
+		const factories = lastLoaderOpts().extensionFactories as Array<{ name: string; factory: (api: unknown) => void }>;
+		factories
+			.find((f) => f.name === "pi-subagents-scope")
+			?.factory({ on: (event: string, fn: (event: unknown) => void) => handlers.set(event, fn) });
+		session.abort.mockResolvedValue(undefined);
+		handlers.get("model_select")!({ model: { provider: "other", id: "model" } });
+		expect(session.abort).toHaveBeenCalled();
+	});
+
+	it("judges required tools under the fallback Plan policy with owned built-in provenance", async () => {
+		configure();
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		const policy = queryPlanPolicy({
+			emit(_channel, data) {
+				(data as { reply: (value: unknown) => void }).reply({ version: 1, active: true });
+			},
+		});
+		await expect(
+			runAgent(ctx, "Explore", "go", { pi, planGate: { policy }, requiredTools: ["read"] }),
+		).resolves.toBeDefined();
+	});
+
+	it("refuses a tool whose winning extension is no longer loaded", async () => {
+		configure();
+		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		await expect(boundaryVerdict("foo_tool")).resolves.toBeUndefined();
+		const registered = loaderExtensionsRef.current.extensions[0]!.tools.get("foo_tool") as {
+			sourceInfo: { path: string };
+		};
+		registered.sourceInfo.path = "/ext/gone.ts";
+		await expect(boundaryVerdict("foo_tool")).resolves.toMatchObject({ block: true });
+	});
+
+	it("shuts the child session down and rethrows when binding extensions fails", async () => {
+		configure();
+		const { session } = createSession("OK");
+		session.bindExtensions.mockRejectedValueOnce(new Error("bind failed"));
+		createAgentSession.mockResolvedValue({ session });
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("bind failed");
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("keeps the workflow refusal body as the answer when no scope hook intercepts first", async () => {
+		const tool = createWorkflowRefusalTool("Nesting is disabled here.");
+		await expect(tool.execute("id", {}, undefined, undefined, {} as never)).rejects.toThrow(
+			"Nesting is disabled here.",
+		);
+	});
 
 	it("refuses a name won by an unselected extension even when the built-in of that name is in scope", async () => {
 		configure({ extSelectors: ["ext:foo"] });
