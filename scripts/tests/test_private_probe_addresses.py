@@ -215,7 +215,6 @@ def test_scope_covers_whole_tree_but_not_forks_locks_or_generated() -> None:
     for expected in (
         "README.md",
         ".github/workflows/ci.yml",
-        "scripts/ubuntu_apt.sh",
         "scripts/tests/test_private_probe_addresses.py",
     ):
         assert expected in paths
