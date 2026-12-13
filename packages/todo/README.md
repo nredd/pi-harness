@@ -1015,11 +1015,11 @@ missing-task refusal through the session. Select that exact file with
 `bun` for the second engine). Stock verification uses an isolated dependency tree with all Pi siblings
 pinned to `1.5.2`; it does not replace the complete fork gate or claim the remaining tests stock-compatible.
 
-Stock Pi 1.9.0 exposes the settle hooks and shared tool renderer state, but not the fork's
-interactive testing entry points. `tests/todo-settled-row.test.ts` drives the registered call and
-result renderers with synthetic rows. A subject change must invalidate snapshot-less update/delete
-rows and refresh their text. Valid historical snapshots stay fixed. This does not prove terminal
-redraw or packed extension discovery. Both need the credential-free hosted stock candidate.
+`tests/todo-settled-row.test.ts` drives the registered call and result renderers with synthetic rows,
+and `tests/todo-settled-terminal.test.ts` mounts the same snapshot-less update/delete rows in stock
+`InteractiveMode` via `@nredd/pi-test-lib/interactive` and checks the painted xterm viewport. A subject
+change must invalidate the cached row and refresh its text. Valid historical snapshots stay fixed.
+Neither test proves packed extension discovery. That needs the credential-free hosted stock candidate.
 
 ## Package layout
 
