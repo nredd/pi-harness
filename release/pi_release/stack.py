@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Literal, Self, get_args
+from typing import Any, Literal, Protocol, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -103,6 +103,20 @@ class PackageSource(BaseModel):
     skills: list[str] = Field(default_factory=list, description="Pi skill filters, if supplied")
     prompts: list[str] = Field(default_factory=list, description="Pi prompt filters, if supplied")
     themes: list[str] = Field(default_factory=list, description="Pi theme filters, if supplied")
+
+
+class SourceSelection(Protocol):
+    """The ordered sources and exclusions shared by a `Stack` and a stock snapshot."""
+
+    @property
+    def sources(self) -> list[str | PackageSource]:
+        """Ordered declared sources."""
+        ...
+
+    @property
+    def disabled_extensions(self) -> dict[str, str]:
+        """Source -> exclusion reason."""
+        ...
 
 
 def source_string(package: str | PackageSource) -> str:
@@ -415,7 +429,7 @@ def install_overrides(stack: Stack, package: str | PackageSource) -> dict[str, s
     return {}
 
 
-def package_declarations(stack: Stack, sources: list[str]) -> list[str | dict[str, Any]]:
+def package_declarations(stack: SourceSelection, sources: list[str]) -> list[str | dict[str, Any]]:
     """Return the `settings.json` `packages` entries that reproduce a stack, in stack order.
 
     `pi install` accepts a source string and persists its own declaration. The stack's exact
@@ -473,7 +487,7 @@ def installed_identities(stack: Stack, sources: list[str], agent_dir: Path) -> l
     return identities
 
 
-def package_agents_policy(stack: Stack) -> dict[str, bool]:
+def package_agents_policy(stack: SourceSelection) -> dict[str, bool]:
     """Return the `subagents.json` setting a stack's resource filters depend on.
 
     Pi's four source filters do not control pi-subagents' separate package-agent loader, so any

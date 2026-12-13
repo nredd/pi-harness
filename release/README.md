@@ -373,3 +373,18 @@ world-readable files fail closed.
   Dotfiles retains machine and personal checks: `brew-pin`, `scratch-routing`, `chezmoi-diff`,
   `trusted-roots`, `plan-prefixes`, `deferred-pins`, `managed-settings`, `workflow-keyword`,
   `subagent-models`, `quiet-startup`, and the personal `retired-settings` checks.
+
+`pi_release.stock_snapshot.StockSnapshot` is the stock sibling of the promoted `StackSnapshot`: a
+distinct `schema_version` 2 document with no fork core identity. It binds the exact ordered npm
+`sources` (an omitted filter inherits, `[]` disables), `settings`, `disabled_extensions`, owned
+package integrity, the installer commit, the reviewed upstream pin digest and every platform's
+core and agent graph digest. `stack_sha256` is the digest of the canonical ordered selection, so
+declarations and the package-agent policy derive from one bound source. `pi-stack show`, `sync`,
+`repin` and `record_pin` dispatch on an explicit integer schema 2 and otherwise use the unchanged
+promoted parser; a malformed schema 2 document never falls back, and the pin shape is unchanged.
+Stock summaries carry `"mode": "stock"` and no `core`. `load_stock_snapshot` proves only the
+pinned bytes and source commit; `bind_stock_inputs` separately checks an independently
+authenticated installer commit and the reviewed pin bytes. Download reuses the existing snapshot
+attestation identity, which is not yet a stock producer: nothing publishes schema 2 documents. The
+doctor loader (`load_cached_snapshot`) refuses stock pins, and the private `_StockSnapshot` in
+`upstream_plan.py` is untouched (held with #1751) and still needs to adopt this schema.

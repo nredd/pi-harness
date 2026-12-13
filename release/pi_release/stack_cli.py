@@ -43,6 +43,7 @@ from pi_release.promotion import (
 )
 from pi_release.release import FetchError, child_environment, fetch_bytes, verify_public_attestation
 from pi_release.stack import (
+    SourceSelection,
     Stack,
     canonical_stack_bytes,
     package_agents_policy,
@@ -50,6 +51,7 @@ from pi_release.stack import (
     source_string,
     validate_shipped_stack,
 )
+from pi_release.stock_snapshot import StockSnapshot, is_stock_snapshot, load_stock_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -226,8 +228,47 @@ def _verified_snapshot(contents: bytes, pin: StackPin) -> StackSnapshot:
     return snapshot
 
 
-def _summarize(snapshot: StackSnapshot, snapshot_sha256: str) -> dict[str, Any]:
+def _verified_selection(contents: bytes, pin: StackPin) -> StackSnapshot | StockSnapshot:
+    """Validate snapshot bytes against `pin`, dispatching on the declared schema.
+
+    Only an explicit schema 2 document takes the stock path. Everything else, including
+    malformed bytes, goes through the promoted parser and its errors; there is no fallback
+    between the two.
+
+    Parameters:
+        contents (bytes): raw `stack-snapshot.json` bytes.
+        pin (StackPin): expected commit and digest pin.
+
+    Returns:
+        StackSnapshot | StockSnapshot: the validated snapshot.
+
+    Raises:
+        StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
+    """
+    if not is_stock_snapshot(contents):
+        return _verified_snapshot(contents, pin)
+    try:
+        return load_stock_snapshot(contents, pin.source_sha, pin.snapshot_sha256)
+    except (ValidationError, ValueError) as exc:
+        raise StackCliError(f"Invalid stock snapshot: {type(exc).__name__} (details withheld)") from exc
+
+
+def _summarize(snapshot: StackSnapshot | StockSnapshot, snapshot_sha256: str) -> dict[str, Any]:
     """Return the consumer-ready JSON summary of a verified snapshot."""
+    if isinstance(snapshot, StockSnapshot):
+        return {
+            "mode": "stock",
+            **_summarize_selection(
+                snapshot,
+                snapshot.settings,
+                snapshot.source_sha,
+                snapshot_sha256,
+                [item.model_dump(mode="json") for item in snapshot.owned_packages],
+            ),
+            "installer_sha": snapshot.installer_sha,
+            "reviewed_pin_sha256": snapshot.reviewed_pin_sha256,
+            "graph_sha256": snapshot.graph_sha256,
+        }
     return _summarize_stack(
         snapshot.stack,
         snapshot.source_sha,
@@ -240,24 +281,40 @@ def _summarize_stack(
     stack: Stack, source_sha: str | None, digest: str, owned_packages: list[dict[str, str]]
 ) -> dict[str, Any]:
     """Return the consumer-ready JSON summary of one stack and its identity."""
-    sources = [source_string(entry) for entry in stack.sources]
-    pins = {source_identity(source): source for source in sources}
-    policy = package_agents_policy(stack)
+    summary = _summarize_selection(stack, stack.settings, source_sha, digest, owned_packages)
     return {
-        "source_sha": source_sha,
-        "snapshot_sha256": digest,
+        "source_sha": summary.pop("source_sha"),
+        "snapshot_sha256": summary.pop("snapshot_sha256"),
         "core": {
             "tag": stack.core.tag,
             "integrity": dict(stack.core.integrity),
         },
+        **summary,
+    }
+
+
+def _summarize_selection(
+    selection: SourceSelection,
+    settings: dict[str, Any],
+    source_sha: str | None,
+    digest: str,
+    owned_packages: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Return the identity-free summary shared by promoted and stock selections."""
+    sources = [source_string(entry) for entry in selection.sources]
+    pins = {source_identity(source): source for source in sources}
+    policy = package_agents_policy(selection)
+    return {
+        "source_sha": source_sha,
+        "snapshot_sha256": digest,
         "sources": [
             entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
-            for entry in stack.sources
+            for entry in selection.sources
         ],
         "pins": pins,
-        "settings": stack.settings,
-        "disabled_extensions": stack.disabled_extensions,
-        "declarations": package_declarations(stack, sources),
+        "settings": settings,
+        "disabled_extensions": selection.disabled_extensions,
+        "declarations": package_declarations(selection, sources),
         **({"package_agents": policy["packageAgents"]} if policy else {}),
         "owned_packages": owned_packages,
     }
@@ -322,10 +379,10 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
     Raises:
         StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
     """
-    return _summarize(_verified_snapshot(contents, pin), pin.snapshot_sha256)
+    return _summarize(_verified_selection(contents, pin), pin.snapshot_sha256)
 
 
-def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot:
+def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot | StockSnapshot:
     """Re-verify the cached snapshot for `pin` without touching the network.
 
     Parameters:
@@ -333,7 +390,7 @@ def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot:
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        StackSnapshot: the verified snapshot.
+        StackSnapshot | StockSnapshot: the verified snapshot.
 
     Raises:
         StackCliError: the cache file cannot be read.
@@ -347,7 +404,7 @@ def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot:
     except OSError as exc:
         raise StackCliError(f"Cannot read cached snapshot '{cached}': {exc}") from exc
     try:
-        return _verified_snapshot(contents, pin)
+        return _verified_selection(contents, pin)
     except StackCliError as exc:
         raise CacheMissError(f"Cached stack rejected: {exc}") from exc
 
@@ -363,10 +420,14 @@ def load_cached_snapshot(pin_path: Path, env: Mapping[str, str] | None = None) -
         StackSnapshot: validated promoted snapshot.
 
     Raises:
-        StackCliError: the pin is invalid or the cache file cannot be read.
+        StackCliError: the pin is invalid, the cache file cannot be read, or the pinned snapshot
+            is a stock snapshot, which has no promoted stack for this consumer.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    return _load_cached(read_pin(pin_path), env)
+    snapshot = _load_cached(read_pin(pin_path), env)
+    if isinstance(snapshot, StockSnapshot):
+        raise StackCliError("Pinned snapshot is a stock snapshot, not a promoted stack")
+    return snapshot
 
 
 def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -414,7 +475,7 @@ def _download_and_verify(
 
     digest = hashlib.sha256(contents).hexdigest()
     pin = StackPin(schema_version=1, source_sha=source_sha, snapshot_sha256=expected_digest or digest)
-    _verified_snapshot(contents, pin)
+    _verified_selection(contents, pin)
 
     with tempfile.TemporaryDirectory(prefix="pi-stack-") as temp_dir:
         verified_file = Path(temp_dir) / f"verified-{SNAPSHOT_ASSET}"
