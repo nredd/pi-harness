@@ -14,7 +14,7 @@
 	"scenarios/test_monitor_lifetime.py::test_children_die_when_pi_quits_mid_monitor": "Real process groups and pidfiles reaped on EOF/stop; quiet after stop and foreign owner refused",
 	"scenarios/test_monitor_lifetime.py::test_next_session_sweeps_only_dead_owners": "SIGKILL orphan sweep kills dead-owner descendants but preserves live owners",
 	"scenarios/test_print_output.py::test_diff_prints_the_stat_outside_the_tui": "Real diff/bad-ref/stats commands reach text and JSON output channels",
-	"scenarios/test_startup.py::test_fatal_startup_modes": "Ordinary/fatal factory and session-start errors across CLI modes; fatal exit, no provider or held-message leak",
+	"scenarios/test_startup.py::test_startup_failure_modes": "Factory and session-start errors across CLI modes; factory failure exits nonzero, no provider or held-message leak",
 	"../inprocess/fleet-plan.test.ts": "Real running child fleet survives raw Plan start/exit on VirtualTerminal with one injected subagents clock",
 	"../inprocess/workflow-trigger.test.ts": "Workflow mentions do not arm keyword-disabled orchestration",
 	"../inprocess/nesting.test.ts": "Real child pipeline denies nested workflow/background Agent calls",

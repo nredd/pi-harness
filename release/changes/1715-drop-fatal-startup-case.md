@@ -1,0 +1,1 @@
+- Drop the `fatal` ExtensionStartupError case of the startup scenario; stock Pi 1.9.0 has no such error, the ordinary-error cases stay: owner approved test-only cut (#1715).
