@@ -1120,6 +1120,36 @@ TODO_CONTRACT = PackageContract(
 )
 
 
+MEMORY_CONTRACT = PackageContract(
+    name="@nredd/pi-memory",
+    directory="memory",
+    packed_files=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/index.ts",
+    ),
+    required=("CHANGELOG.md", "LICENSE", "README.md", "package.json", "src/index.ts"),
+    allowed=(
+        re.compile(r"^(CHANGELOG\.md|LICENSE|README\.md|package\.json)$"),
+        re.compile(r"^src/.+\.ts$"),
+    ),
+    exposes_tools=frozenset(
+        {
+            "memory_forget",
+            "memory_read",
+            "memory_restore",
+            "memory_search",
+            "memory_status",
+            "memory_write",
+            "scratchpad",
+        }
+    ),
+    own_license=True,
+)
+
+
 ALL_CONTRACTS = (
     *CONTRACTS,
     RESOURCE_SAMPLER_CONTRACT,
@@ -1128,6 +1158,7 @@ ALL_CONTRACTS = (
     SUBAGENTS_CONTRACT,
     PLAN_MODE_CONTRACT,
     TODO_CONTRACT,
+    MEMORY_CONTRACT,
 )
 
 
@@ -1636,6 +1667,14 @@ class TodoEvidence(TypedDict):
     subject: str
 
 
+class MemoryEvidence(TypedDict):
+    """Return shape of `scenario_memory`."""
+
+    tools: list[str]
+    marker: str
+    failure_path: str
+
+
 ScenarioEvidence = (
     DevToolsEvidence
     | SessionKitEvidence
@@ -1643,6 +1682,7 @@ ScenarioEvidence = (
     | SubagentsEvidence
     | PlanModeEvidence
     | TodoEvidence
+    | MemoryEvidence
     | ComputerUseEvidence
 )
 
@@ -1741,6 +1781,17 @@ class TodoEvidenceModel(BaseModel):
     subject: NonEmptyText = Field(description="Subject persisted by the exercised todo call")
 
 
+class MemoryEvidenceModel(BaseModel):
+    model_config = STRICT_MODEL
+    tools: list[NonEmptyText] = Field(
+        min_length=7, description="Memory tools offered by the packed extension"
+    )
+    marker: NonEmptyText = Field(
+        description="Text written with `memory_write` and read back with `memory_read`"
+    )
+    failure_path: NonEmptyText = Field(description="Error text of the rejected `memory_forget` call")
+
+
 EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-computer-use": ComputerUseEvidenceModel,
     "@nredd/pi-subagents": SubagentsEvidenceModel,
@@ -1749,6 +1800,7 @@ EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-subscription-router": RouterEvidenceModel,
     "@nredd/pi-plan-mode": PlanModeEvidenceModel,
     "@nredd/pi-todo": TodoEvidenceModel,
+    "@nredd/pi-memory": MemoryEvidenceModel,
 }
 
 
@@ -1789,6 +1841,7 @@ class PackageReport(BaseModel):
         | SubagentsEvidenceModel
         | PlanModeEvidenceModel
         | TodoEvidenceModel
+        | MemoryEvidenceModel
         | ComputerUseEvidenceModel
     ) = Field(description="Scenario evidence for this package")
 
@@ -5565,6 +5618,65 @@ def scenario_todo(ctx: Context) -> TodoEvidence:
         f"todo result details.tasks[0] did not persist '{subject}': {record.get('result')}",
     )
     return {"tools": ["todo"], "subject": subject}
+
+
+def scenario_memory(ctx: Context) -> MemoryEvidence:
+    """Write, read back and reject a memory call through stock Pi, against the sandbox home.
+
+    One run calls `memory_write` (long term), `memory_read` and `memory_forget` with a blank match. The
+    write must land in the sandbox's own `MEMORY.md` and come back through `memory_read`; the blank
+    `memory_forget` must be an error result; the marker is still on disk after it, since the file is read
+    only once the whole run is over.
+
+    Parameters:
+        ctx (Context): Scenario context.
+
+    Returns:
+        MemoryEvidence: Registered tools, the marker round-tripped through the file, and the error text.
+
+    Raises:
+        ContractError: If a tool is absent, the write is not persisted and read back, or the blank
+            `memory_forget` is not an error.
+    """
+    marker = "stock contract memory marker"
+    project = ctx.work / "project"
+    project.mkdir(exist_ok=True)
+    memory_file = ctx.sandbox.root / "home" / ".pi" / "agent" / "memory" / "MEMORY.md"
+    script = [
+        ToolStep("memory_write", {"target": "long_term", "content": marker, "mode": "append"}),
+        ToolStep("memory_read", {"target": "long_term"}),
+        ToolStep("memory_forget", {"match": "   "}),
+        TextStep("done"),
+    ]
+    with ctx.provider_session(script) as provider:
+        result = run_pi(
+            ctx.pi_bin,
+            ctx.sandbox,
+            ctx.installed,
+            project,
+            ["--model", f"{PROVIDER}/{PHYSICAL_MODEL}", "--mode", "json", "go"],
+        )
+    require_clean_run(result, "memory write, read and rejected forget")
+    require_tools(result, ctx.artifact.contract, ctx.siblings, provider.requests, all_tools=True)
+    written = result.single_tool_result("memory_write")
+    require(not tool_is_error(written), f"memory_write failed: {tool_text(written)}")
+    require(
+        memory_file.is_file() and marker in memory_file.read_text(),
+        f"memory_write did not persist '{marker}' in the sandbox home: {written.get('result')}",
+    )
+    read = result.single_tool_result("memory_read")
+    require(not tool_is_error(read), f"memory_read failed: {tool_text(read)}")
+    require(marker in tool_text(read), f"memory_read omitted '{marker}': {read.get('result')}")
+    failed = result.single_tool_result("memory_forget")
+    require(
+        tool_is_error(failed),
+        f"memory_forget with a blank match must be an error result: {failed.get('result')}",
+    )
+    return {
+        "tools": sorted(ctx.artifact.contract.exposes_tools),
+        "marker": marker,
+        "failure_path": tool_text(failed)[:200],
+    }
 
 
 def scenario_plan_mode(ctx: Context) -> PlanModeEvidence:

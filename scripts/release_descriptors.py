@@ -160,6 +160,17 @@ DESCRIPTORS = (
         stock_gate=pc.scenario_todo,
     ),
     ReleaseDescriptor(
+        name="@nredd/pi-memory",
+        workspace=PurePosixPath("packages/memory"),
+        verify_commands=(
+            ("npm", "ci", "--ignore-scripts"),
+            ("npm", "run", "check", "--workspace", "@nredd/pi-memory"),
+        ),
+        contract=pc.MEMORY_CONTRACT,
+        contract_gates=("stock",),
+        stock_gate=pc.scenario_memory,
+    ),
+    ReleaseDescriptor(
         name="@nredd/pi-preset",
         workspace=PurePosixPath("packages/preset"),
         verify_commands=(
