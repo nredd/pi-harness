@@ -80,6 +80,14 @@ const pi = {
 } as unknown as ExtensionAPI;
 
 describe("real child lifecycle boundaries", () => {
+	beforeEach(({ onTestFinished }) => {
+		// Stock Pi resolves its home from `process.env.HOME`, so the injected home must be the process home.
+		vi.stubEnv("HOME", root);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+	});
+
 	it("uses the canonical fallback prompt for a direct runner call with an unknown type", async () => {
 		registerAgents(new Map());
 		faux.setResponses([fauxAssistantMessage("fallback completed")]);

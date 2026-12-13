@@ -1,11 +1,20 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createHomeResourceLoader, normalizeResourceSettings } from "../src/resource-loader.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	createHomePackageManager,
+	createHomeResourceLoader,
+	normalizeResourceSettings,
+} from "../src/resource-loader.ts";
 
 let root: string;
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 beforeEach(({ onTestFinished }) => {
 	root = makeTestTempDir("pi-resource-loader-", onTestFinished);
@@ -48,6 +57,7 @@ describe("createHomeResourceLoader", () => {
 		);
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ skills: ["~/my-skills"] }));
+		vi.stubEnv("HOME", home);
 		const loader = createHomeResourceLoader({ cwd: root, agentDir, noExtensions: true }, home);
 
 		await loader.reload();
@@ -58,7 +68,27 @@ describe("createHomeResourceLoader", () => {
 
 	it("wraps a supplied settings manager so its readers see the injected home", () => {
 		const settingsManager = SettingsManager.inMemory({ extensions: ["~/ext"] });
+		vi.stubEnv("HOME", "/injected/home");
 		createHomeResourceLoader({ cwd: root, agentDir: join(root, "agent"), settingsManager }, "/injected/home");
 		expect(settingsManager.getGlobalSettings().extensions).toEqual([join("/injected/home", "ext")]);
+	});
+
+	it("refuses a home that is not the process home, for the loader and the package manager", () => {
+		vi.stubEnv("HOME", join(root, "process-home"));
+		const distinct = join(root, "other-home");
+		const options = { cwd: root, agentDir: join(root, "agent") };
+		expect(() => createHomeResourceLoader(options, distinct)).toThrow(/does not support a distinct child home/);
+		expect(() =>
+			createHomePackageManager({ ...options, settingsManager: SettingsManager.inMemory() }, distinct),
+		).toThrow(/does not support a distinct child home/);
+	});
+
+	it("accepts the process home, falling back to the OS home when HOME is unset", () => {
+		vi.stubEnv("HOME", join(root, "process-home"));
+		expect(() =>
+			createHomeResourceLoader({ cwd: root, agentDir: join(root, "agent") }, join(root, "process-home")),
+		).not.toThrow();
+		vi.stubEnv("HOME", "");
+		expect(() => createHomeResourceLoader({ cwd: root, agentDir: join(root, "agent") }, homedir())).not.toThrow();
 	});
 });

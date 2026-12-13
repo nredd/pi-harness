@@ -74,6 +74,8 @@ beforeEach(async () => {
 			toolDescriptionMode: "full",
 		},
 	});
+	// Stock Pi resolves its home from `process.env.HOME`, so the injected home must be the process home.
+	vi.stubEnv("HOME", env.dir);
 	bindings = [];
 	releases = [];
 	clock = new FakeClock();
@@ -104,6 +106,7 @@ afterEach(async () => {
 		provider.unregister();
 		Reflect.deleteProperty(globalThis, managerKey);
 		resetBudgetForTests();
+		vi.unstubAllEnvs();
 		env.restore();
 	}
 });

@@ -3865,6 +3865,11 @@ describe("agent-runner injected home forwarding", () => {
 
 	beforeEach(({ onTestFinished }) => {
 		homeDir = makeTestTempDir("runner-home-", onTestFinished);
+		// Stock Pi resolves its home from `process.env.HOME`, so the injected home must be the process home.
+		vi.stubEnv("HOME", homeDir);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
 		previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 		previousSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;
 		delete process.env.PI_CODING_AGENT_DIR;

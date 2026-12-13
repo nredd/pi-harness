@@ -1,12 +1,27 @@
 /** Normalize explicit settings paths before Pi's real package manager resolves them. */
+
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { DefaultPackageManager, DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { normalizeHomePath } from "./home-paths.ts";
 
 /**
- * `homeDir` is a fork-core option (nredd/pi#13). Upstream 1.5 does not declare it and ignores it at runtime, so it is
- * typed here to compile against both cores; on upstream the automatic `<home>/.agents/skills` root is not redirected.
+ * `homeDir` was a fork-core option (nredd/pi#13). Stock Pi neither declares nor honors it: its automatic
+ * `<home>/.agents/skills` root always follows `process.env.HOME`, which this package never mutates. A child
+ * is therefore only built for a home that already is the process home; any other is refused.
  */
 type HomeOption = { homeDir?: string };
+
+/** Throw unless stock Pi, which reads `process.env.HOME`, would see `homeDir` as the home. */
+export function assertHomeHonored(homeDir: string | undefined): void {
+	if (homeDir === undefined) return;
+	const processHome = process.env.HOME || homedir();
+	if (resolve(homeDir) === resolve(processHome)) return;
+	throw new Error(
+		`Cannot build a child for home ${homeDir}: stock Pi resolves its home from the process (${processHome}) and ` +
+			"does not support a distinct child home. Run the child under that home instead.",
+	);
+}
 type ResourceLoaderOptions = ConstructorParameters<typeof DefaultResourceLoader>[0];
 type ResourceSettings = ReturnType<SettingsManager["getGlobalSettings"]>;
 
@@ -58,6 +73,7 @@ function normalizeHomeResourceSettings(settingsManager: SettingsManager, homeDir
 
 /** Build Pi's package manager with injected-home settings normalization. */
 export function createHomePackageManager(options: PackageManagerOptions, homeDir?: string): DefaultPackageManager {
+	assertHomeHonored(homeDir);
 	if (homeDir === undefined) return new DefaultPackageManager(options);
 	// `homeDir` also redirects Pi's automatic `<home>/.agents/skills` root (nredd/pi#13).
 	return new DefaultPackageManager({
@@ -69,6 +85,7 @@ export function createHomePackageManager(options: PackageManagerOptions, homeDir
 
 /** Use the real loader/manager while preventing ambient-home expansion of explicit settings. */
 export function createHomeResourceLoader(options: ResourceLoaderOptions, homeDir?: string): DefaultResourceLoader {
+	assertHomeHonored(homeDir);
 	if (homeDir === undefined) return new DefaultResourceLoader(options);
 	const settingsManager = options.settingsManager ?? SettingsManager.create(options.cwd, options.agentDir);
 	return new DefaultResourceLoader({
