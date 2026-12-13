@@ -110,6 +110,12 @@ describe("custom agent color runtime surfaces", () => {
 				.render(120)
 				.join("\n");
 			expect(expanded).toContain("check the diff");
+			// Without a description the header is just the agent name.
+			const bare = tool
+				.renderCall({ subagent_type: TYPE }, theme, { isPartial: false, isError: false })
+				.render(120)
+				.join("\n");
+			expect(bare).toContain(DISPLAY_NAME);
 
 			const missingType = tool
 				.renderCall({ description: "Review this change" }, theme, { isPartial: false, isError: false })

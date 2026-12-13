@@ -123,6 +123,13 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 
 		let active: string[] = [];
 		lastSession = undefined;
+		// Stock Pi resolves its home from `process.env.HOME`, so an injected home must be the process home.
+		if (runOpts.homeDir) {
+			vi.stubEnv("HOME", runOpts.homeDir);
+			onTestFinished(() => {
+				vi.unstubAllEnvs();
+			});
+		}
 		try {
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,

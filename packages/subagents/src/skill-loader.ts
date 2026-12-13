@@ -100,10 +100,7 @@ export async function preloadSkills(
 			// Only restore a user candidate Pi collapsed behind a rejected project alias.
 			// Other fallback user resources could bypass Pi's project filters.
 			...fallbackResources.skills.filter(isBehindRejectedAlias),
-		].filter(
-			(resource) =>
-				resource.enabled && isTier(resource, "user") && !isAmbientUserAgentsSkill(resource, options.homeDir),
-		),
+		].filter((resource) => resource.enabled && isTier(resource, "user")),
 		cwd,
 		options.agentDir,
 	);
@@ -112,10 +109,7 @@ export async function preloadSkills(
 			...primaryResources.skills,
 			// Only restore a package candidate Pi collapsed behind a rejected project alias.
 			...recoveredPackages,
-		].filter(
-			(resource) =>
-				resource.enabled && isTier(resource, "package") && !isAmbientUserAgentsSkill(resource, options.homeDir),
-		),
+		].filter((resource) => resource.enabled && isTier(resource, "package")),
 		cwd,
 		options.agentDir,
 	);
@@ -307,19 +301,6 @@ function canonicalPath(path: string): string | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/** Exclude Pi's ambient user root when a caller supplies a distinct injected home. */
-export function isAmbientUserAgentsSkill(
-	resource: ResolvedResource,
-	homeDir?: string,
-	runtimeHome = homedir(),
-): boolean {
-	if (homeDir === undefined || resource.metadata.scope !== "user" || resource.metadata.source !== "auto") return false;
-	const injectedRoot = join(resolve(homeDir), ".agents", "skills");
-	return (
-		!isPathWithin(injectedRoot, resource.path) && isPathWithin(join(runtimeHome, ".agents", "skills"), resource.path)
-	);
 }
 
 /** Reject project symlinks before accepting their resources or resolving collisions. Callers pass project-tier resources only. */

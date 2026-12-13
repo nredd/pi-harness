@@ -59,7 +59,10 @@ const extension = createSubagentsExtension({ clock });
 
 `SubagentsExtensionOptions` accepts `clock?: Clock` and `homeDir?: string`. An explicit home binds
 user-scoped discovery, settings and child-session paths without mutating `HOME`; omitted homes keep
-call-time host defaults. Explicit agent/session directory overrides still win.
+call-time host defaults. Explicit agent/session directory overrides still win. Stock Pi resolves its own
+home (e.g. the automatic `<home>/.agents/skills` root) from `process.env.HOME` and has no per-child home, so
+a child, mention clone or skill preload for a `homeDir` that is not the process home is refused with
+`does not support a distinct child home`; there is no per-child home isolation.
 
 The exported clock contract matches session-kit's scheduling boundary:
 

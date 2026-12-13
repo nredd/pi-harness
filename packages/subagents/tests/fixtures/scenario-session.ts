@@ -56,6 +56,8 @@ export class ScenarioSession {
 	readonly providers: FauxProviderRegistration[] = [];
 	readonly admission = deferred();
 	private readonly previousCwd = process.cwd();
+	/** Stock Pi reads `process.env.HOME` and ignores an injected home, so the injected home must be the process home. */
+	private readonly previousHome = process.env.HOME;
 	private h?: Harness;
 	host?: InteractiveHarness;
 	pi?: ExtensionAPI;
@@ -65,6 +67,7 @@ export class ScenarioSession {
 	constructor(settings: Record<string, unknown> = {}) {
 		mkdirSync(this.cwd, { recursive: true });
 		process.chdir(this.cwd);
+		process.env.HOME = this.root;
 		this.settings(settings);
 	}
 
@@ -268,6 +271,8 @@ export class ScenarioSession {
 			for (const p of this.providers) p.unregister();
 			Reflect.deleteProperty(globalThis, "__subagentScenarioHold");
 			process.chdir(this.previousCwd);
+			if (this.previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = this.previousHome;
 			this.agentSandbox.restore();
 			this.cleanupRoot?.();
 		}
