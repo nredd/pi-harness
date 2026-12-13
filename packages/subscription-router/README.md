@@ -23,8 +23,7 @@ graph. The Node/Bun scope for the pinned fork and stock Pi `1.5.2` was the route
 `tests/scenarios/` files, which still run in the full fork suite. Its 494-case count predates cut R1 (see
 "Cancellation ownership") and has not been recounted:
 
-- `core-settle-cancellation.test.ts` is a core-only contract check with no router: an active-run `ctx.signal`
-  in `agent_before_settle` that aborts while a handler awaits. The router no longer registers that handler.
+- `core-settle-cancellation.test.ts` was deleted (see "Approved test-only cut T1" below).
 - `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
   away-and-back), shutdown or abort invalidates an in-flight retry confirmation.
 - `recovery.test.ts` runs the retry-recovery cases and pins that a terminal error stays inert.
@@ -50,9 +49,65 @@ marked or announced at the settle boundary, so the original error stands and onl
 marking and the per-turn recovery caps went with it. The removal does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
 
 Unchanged by R1: the retry route (upstream auto-retries, `reason: "retry"`) still confirms, marks and fails over exactly as before, with its
-selection guard; a route without a requester still writes through the registrant as before; the usage cache, in-flight read coalescing and the
+selection guard; a route without a requester that is not a retry still writes through the registrant as before (retries: R2-R4 below); the usage cache, in-flight read coalescing and the
 provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
 stays an open owner decision; nothing here claims it.
+
+**Approved cuts R2-R4 (production feature, owner-approved, #1720): requesterless retry.** Stock passes `route()` the registering session's
+context and no requester, and the router cannot tell whether that session is the one asking or which credential the request used. For a
+`retry` carrying a failed model on such a route (`Router.retain`):
+- R2: no failure-inferred block and no physical-model switch. The failed model is kept, after the abort and denial checks; a failed model
+  outside the profile is refused rather than replaced. Nothing is picked, so nothing is silently substituted.
+- R3: no read-confirmed mark and no usage read, because the credential domain cannot be established; no cross-credential quota data is used.
+- R4: no policy trace (`router:decision`) is recorded; the retained model is still visible in the returned route.
+- Kept: a provider denial is latched and refused, a latched provider is refused, and an aborted request is refused. These are the same
+  checks the requester route runs (`refuseDenied`); nothing new is introduced.
+- Known ambiguity, unresolved: the denial latch is keyed by provider, never by credential. A denial seen on a requesterless retry latches
+  the provider for every credential in the process, so one credential's denial can refuse another's requests until `/router reset`. This
+  is existing behavior, shared with the requester route and `message_end`; it is not changed or fixed here, and credential isolation
+  remains an open owner decision.
+- Unchanged: a retry with a requester, and a requesterless route that is not a retry, route and write as before.
+
+**Approved cut R5 (production feature, owner-approved, #1720): refuse requesterless partial replay on any quota-shaped error.** A
+requesterless retry whose failed message is quota-shaped (`isQuotaError`) and already emitted output (nonempty text/thinking or a tool call)
+is refused with `PARTIAL_REPLAY_REFUSED`, without any exhaustion confirmation, because none can run there. Possible false positives: a
+transient per-minute throttle, a plain `429`, or any text matching the quota pattern is refused although the quota was never exhausted,
+where the requester route would confirm first and replay on the same model if unconfirmed. The user must retry explicitly. A non-quota
+failure with output still replays on the same model. R5 is separate from R2-R4.
+
+**Approved cut R6 (production feature, owner-approved, #1715): refuse a requesterless retry with no identified failed model.** Stock can
+omit `failed` (e.g. routing itself failed). With no requester and no failed model there is nothing to keep, and routing normally would pick
+another model without the credential domain being known. The route is refused with `RETRY_TARGET_UNKNOWN` and no model is substituted; the
+user retries explicitly. This also applies when a quota-shaped error already emitted output, even if exhaustion is unconfirmed. Separate from R2-R5.
+
+Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
+assertion was removed or weakened. Both are unexecuted.
+
+**Dropped production feature D1 (owner-approved, #1715): cross-credential isolation.** The credentials candidate
+(`nredd/stock-router-credentials-1715@74d3bb77`) is dropped wholesale and nothing from it is ported: there are no per-credential domains and no
+cold admit or usage refusal. Usage state stays provider-keyed and process-wide, exactly as on `35020bf6` (the usage cache, in-flight read
+coalescing and the provider denial latch), so one credential's quota data or denial can affect another's requests in the same process until
+`/router reset`. This is a production cut, separate from R1-R6 and from the test-only cuts below.
+
+**Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
+requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
+behavior changes and no threshold was lowered; R2-R4 behavior is covered by `tests/retry-target.test.ts` and `tests/extension-retry.test.ts`.
+Deleted files:
+- `tests/scenarios/ownership.test.ts` (stale selection after pin, other profile, away-and-back, shutdown, abort during confirmation) and its `tests/fixtures/ownership.ts` (plus the `fixture-boundary.test.ts` assertion on it)
+- `tests/scenarios/concurrent-confirmation.test.ts` (concurrent confirmation recovery, 3 orderings)
+- `tests/scenarios/destination-context.test.ts` (provider switch on retry then destination overflow)
+- `tests/concurrent-deadline.test.ts` (R1 at 20s with R2 still fetching)
+Deleted tests:
+- `tests/scenarios/inferred-evidence.test.ts`: P2/S5/K1/L3 daily 429, S6/L1/L2 95s hint, two-hour hint cap, S8/L7 unknown 429 backoff, P5 anthropic API key, S1 fresh read, S6 raised `minHintSeconds`, S3 `fallbackOnReadError`, declared evidence without `read`, C1/C3, C1 earliest reset, C4, C6, C8, both C9 cancellation cases, both C9 selection-change cases, C10 partial output marked
+- `tests/scenarios/shared-runtime.test.ts`: "invalidates a requester without its own router extension" (both cases)
+- `tests/scenarios/policies.test.ts`: "new policy trace records unconfirmed retry affinity", and the `retry` row of "empty-output $failure error"
+- `tests/scenarios/recovery.test.ts`: the `retry` case of "does not replay emitted text or tool calls", the `unconfirmed quota` case of "preserves core same-model recovery after partial %s", and "retry quota error recovers to B"
+- `tests/policy-compatibility-edges.test.ts`: the `confirmed-retry` state, with its snapshot entries removed
+
+**Approved test-only cut T1 (coverage, owner-approved, #1715): delete `tests/scenarios/core-settle-cancellation.test.ts`.** It was a core-only
+contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.signal` aborting while a handler awaits). Cut R1 removed the
+router's use of that hook, and `tests/scenarios/recovery.test.ts` and `tests/usage-rpc.test.ts:806` pin that no handler is registered. No
+production behavior changes; this is separate from the production cuts R1-R6. No coverage threshold was lowered.
 
 Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
 - Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the

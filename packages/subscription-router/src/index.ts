@@ -36,7 +36,14 @@ import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import {
+	type Admission,
+	formatDecision,
+	RETRY_TARGET_UNKNOWN,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+} from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -385,7 +392,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const { session, appendEntry } = ctx as RequesterContext;
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
 					if (!session || !appendEntry || !("sessionManager" in session)) {
-						// Registrant context: `ctx` only serves the gap before session_start, when this session cannot have been disposed.
+						// No requester in the context (cuts R2-R4, #1720): stock builds `ctx` for the session that REGISTERED the route, which may
+						// not be the asker, so a retry keeps its failed model (`Router.retain`): no read, mark, switch or decision.
+						if (request.reason === "retry") {
+							// No identified failed model means nothing to keep, and picking one would be a silent substitution: refuse.
+							if (!request.failed) throw new Error(RETRY_TARGET_UNKNOWN);
+							return router.retain(profile, request.failed, request);
+						}
+						// Otherwise `ctx` only serves the gap before session_start, when this session cannot have been disposed.
 						return router.route(profile, request, routeEnv(registry ?? ctx, usage, confirmation));
 					}
 					const requester = { session, appendEntry };
