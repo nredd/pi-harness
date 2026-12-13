@@ -1,4 +1,9 @@
-/** Ports terminal/retry/unconfirmed from e2e/run.sh through the real settle/retry machinery. */
+/**
+ * Retry recovery through the real retry machinery, and the fail-closed terminal contract (#1720): the
+ * router registers no `agent_before_settle` handler, so a terminal quota error is never confirmed,
+ * edited or continued and only a fresh user request dispatches again. The pre-#1720 terminal cases
+ * live at the baseline in README "Legacy routing receipts".
+ */
 import { fauxAssistantMessage, fauxToolCall, getAssistantTexts } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
@@ -98,9 +103,11 @@ describe("router recovery through a real session", () => {
 		expect(effects).toBe(1);
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
-		// C10: both paths confirm and mark the exhausted scope, then refuse replay.
-		expect(usage.reads).toHaveLength(1);
-		expect(scenario.tracker.active()).toHaveLength(1);
+		// A terminal error is never confirmed at settle (cut R1): nothing is read or marked. The retry route still confirms
+		// and marks, then refuses replay (unchanged by R1), so it keeps its one read and one mark.
+		const [reads, marks] = errorMessage === TERMINAL ? [0, 0] : [1, 1];
+		expect(usage.reads).toHaveLength(reads);
+		expect(scenario.tracker.active()).toHaveLength(marks);
 	});
 
 	it.each(["overloaded", "length", "overflow", "unconfirmed quota"] as const)(
@@ -149,25 +156,52 @@ describe("router recovery through a real session", () => {
 		},
 	);
 
-	it("cancellation during settle confirmation prevents another physical dispatch", async () => {
-		const clock = new Clock();
-		const usage = new CachedUsage(clock);
-		usage.set("spike-a", 0);
-		usage.set("spike-b", 0);
-		scenario = await startRouter(usage);
-		const running = scenario;
-		usage.onRefresh = (provider) => {
-			usage.set(provider, 100);
-			void running.harness.session.abort();
-		};
-		scenario.providers[0].setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: TERMINAL, timestamp: clock.now() }),
-		]);
-		scenario.providers[1].setResponses([fauxAssistantMessage("must not run")]);
-		await prompt(scenario);
-		expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
-		// Core #112 keeps ctx.signal active through settlement: canceled recovery drafts cannot commit.
-		expect(scenario.tracker.active()).toEqual([]);
+	it("a terminal error stays inert, with or without an abort, and only a fresh request dispatches again", async () => {
+		for (const abort of [false, true]) {
+			const clock = new Clock();
+			const usage = new CachedUsage(clock);
+			usage.set("spike-a", 0);
+			usage.set("spike-b", 0);
+			// If anything still confirmed at settle, this would read, mark and move on to B.
+			usage.onRefresh = (provider) => usage.set(provider, 100);
+			scenario = await startRouter(usage);
+			const [a, b] = scenario.providers;
+			const terminal = fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: TERMINAL,
+				timestamp: clock.now(),
+			});
+			a.setResponses([
+				// With `abort`, cancel from inside the first dispatch so the abort cannot precede it.
+				abort
+					? () => {
+							void scenario?.harness.session.abort();
+							return terminal;
+						}
+					: terminal,
+				fauxAssistantMessage("fresh request"),
+			]);
+			b.setResponses([fauxAssistantMessage("must not run")]);
+			await scenario.harness.session.prompt("one");
+			expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
+			expect(usage.reads).toEqual([]);
+			expect(scenario.tracker.active()).toEqual([]);
+			expect(scenario.notifications).toEqual([]);
+			expect(scenario.harness.session.sessionManager.getBranch().filter((e) => e.type === "context_edit")).toEqual([]);
+			// The transcript keeps the failed response from A: the original error, or `aborted` when the abort landed
+			// first. It never holds a response from another model.
+			const assistants = scenario.harness.session.messages.filter((m) => m.role === "assistant");
+			expect(assistants).toHaveLength(1);
+			const [last] = assistants;
+			expect(["error", "aborted"]).toContain(last?.stopReason);
+			if (last?.stopReason === "error") expect(last.errorMessage).toBe(TERMINAL);
+			if (!abort) expect(last).toMatchObject({ stopReason: "error", errorMessage: TERMINAL });
+			await prompt(scenario);
+			expect(a.state.callCount).toBe(2);
+			expect(b.state.callCount).toBe(0);
+			scenario.cleanup();
+			scenario = undefined;
+		}
 	});
 
 	it("unconfirmed transient failures exhaust the core retry budget on the same model", async () => {
@@ -187,21 +221,6 @@ describe("router recovery through a real session", () => {
 		expect(scenario.tracker.active()).toEqual([]);
 	});
 
-	it("terminal quota error recovers to B", async () => {
-		const { harness, tracker, notifications, b, roles, messages, clock } = await exercise(TERMINAL, true);
-		expect(messages.map((message) => message.provider)).toEqual(["spike-a", "spike-a", "spike-b"]);
-		expect(getAssistantTexts(harness)).toContain("RECOVERED on spike-b/terra-b");
-		expect(b.state.callCount).toBe(1);
-		expect(roles).toEqual([["system", "user", "assistant", "toolResult"]]);
-		expect(notifications).toEqual([
-			"subscription-router: spike-a/sonnet-a is out of quota, continuing on spike-b/terra-b",
-		]);
-		expect(harness.eventsOfType("auto_retry_start")).toHaveLength(0);
-		expect(tracker.active()).toMatchObject([{ provider: "spike-a", until: clock.now() + 3_600_000 }]);
-		clock.advance(3_600_000);
-		expect(tracker.active()).toEqual([]);
-	});
-
 	it("retry quota error recovers to B", async () => {
 		const { harness, tracker, b, roles, messages } = await exercise(RETRY, true);
 		expect(messages.map((message) => message.provider)).toEqual(["spike-a", "spike-a", "spike-b"]);
@@ -210,18 +229,5 @@ describe("router recovery through a real session", () => {
 		expect(b.state.callCount).toBe(1);
 		expect(roles).toEqual([["system", "user", "assistant", "toolResult"]]);
 		expect(tracker.active()).toMatchObject([{ provider: "spike-a" }]);
-	});
-
-	it("unconfirmed quota error does not recover", async () => {
-		const { harness, tracker, b, roles, messages, notifications } = await exercise(TERMINAL, false);
-		expect(messages.map((message) => message.provider)).toEqual(["spike-a", "spike-a"]);
-		expect(messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: TERMINAL });
-		expect(getAssistantTexts(harness).join("\n")).not.toContain("RECOVERED");
-		expect(b.state.callCount).toBe(0);
-		expect(b.getPendingResponseCount()).toBe(4);
-		expect(roles).toEqual([]);
-		expect(tracker.active()).toEqual([]);
-		expect(notifications).toEqual([]);
-		expect(harness.eventsOfType("auto_retry_start")).toHaveLength(0);
 	});
 });

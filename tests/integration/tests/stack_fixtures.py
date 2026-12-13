@@ -92,3 +92,54 @@ def write_pin(path: Path, pin: StackPin) -> Path:
     """Write a `StackPin` document to `path`."""
     path.write_text(json.dumps(pin.model_dump(mode="json")) + "\n", encoding="utf-8")
     return path
+
+
+REVIEWED_PIN = b'{"reviewed":"synthetic upstream pin"}\n'
+INSTALLER_SHA = "c" * 40
+STOCK_PLATFORMS = ("darwin-arm64", "linux-x64", "linux-arm64")
+
+
+def refresh_stock_digest(document: dict[str, object]) -> None:
+    """Recompute `stack_sha256` from the document's own raw selection, as an independent producer would."""
+    selection = {key: document[key] for key in ("sources", "settings", "disabled_extensions")}
+    canonical = json.dumps(selection, sort_keys=True, separators=(",", ":")).encode()
+    document["stack_sha256"] = hashlib.sha256(canonical).hexdigest()
+
+
+def make_stock_document(**overrides: object) -> dict[str, object]:
+    """Build a valid stock snapshot document, with top-level fields replaced by `overrides`."""
+    sources: list[str | dict[str, object]] = [
+        "npm:@nredd/pi-subagents@0.22.0-nredd.10",
+        {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]},
+        {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []},
+        "npm:example@1.0.0",
+    ]
+    settings: dict[str, object] = {"quietStartup": "header"}
+    disabled: dict[str, str] = {}
+    document: dict[str, object] = {
+        "schema_version": 2,
+        "source_sha": SOURCE_SHA,
+        "installer_sha": INSTALLER_SHA,
+        "reviewed_pin_sha256": hashlib.sha256(REVIEWED_PIN).hexdigest(),
+        "sources": sources,
+        "settings": settings,
+        "disabled_extensions": disabled,
+        "owned_packages": [
+            {"package": "@nredd/pi-subagents@0.22.0-nredd.10", "integrity": INTEGRITY_A},
+            {"package": "@nredd/pi-preset@1.0.0", "integrity": INTEGRITY_B},
+            {"package": "@nredd/pi-todo@1.0.0", "integrity": INTEGRITY_A},
+        ],
+        "graph_sha256": {platform: {"core": "d" * 64, "agent": "e" * 64} for platform in STOCK_PLATFORMS},
+    }
+    document |= overrides
+    if "stack_sha256" not in overrides:
+        refresh_stock_digest(document)
+    return document
+
+
+def make_stock_bytes(**overrides: object) -> tuple[bytes, StackPin]:
+    """Build stock snapshot bytes and their matching `StackPin`."""
+    raw = json.dumps(make_stock_document(**overrides), sort_keys=True, separators=(",", ":")).encode()
+    return raw, StackPin(
+        schema_version=1, source_sha=SOURCE_SHA, snapshot_sha256=hashlib.sha256(raw).hexdigest()
+    )

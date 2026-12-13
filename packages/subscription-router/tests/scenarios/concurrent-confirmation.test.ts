@@ -1,9 +1,12 @@
-/** Two real Pi sessions share the production collector/cache while confirmations overlap. */
+/** Two real Pi sessions share the production collector/cache while retry confirmations overlap. */
 import { createHarness, fauxAssistantMessage, type Harness, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
 import { ExhaustionTracker } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { UsageService } from "../../src/usage.ts";
+
+/** Retryable, so the retry route confirms: terminal errors are no longer confirmed at settle (cut R1, #1720). */
+const RETRY = "429 Too Many Requests: rate_limit_error";
 
 it.each([
 	{ newerFails: false, olderFirst: true },
@@ -47,6 +50,7 @@ it.each([
 		for (let i = 0; i < 2; i++) {
 			const harness = await createHarness({
 				useModelRuntimeStream: true,
+				settings: { retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } },
 				extensionFactories: [
 					createSubscriptionRouter({
 						config: {
@@ -87,11 +91,11 @@ it.each([
 		const b = providers[1];
 		if (!a || !b || !sessions[0] || !sessions[1]) throw new Error("Missing session fixture");
 		a.setResponses(
-			[0, 1].map(
+			[0, 1, 2, 3].map(
 				() => () =>
 					fauxAssistantMessage("", {
 						stopReason: "error",
-						errorMessage: "insufficient_quota",
+						errorMessage: RETRY,
 						timestamp: now,
 					}),
 			),
@@ -115,7 +119,8 @@ it.each([
 			pending[1]?.(response(100));
 		}
 		await Promise.all([first, second]);
-		expect(a.state.callCount).toBe(2);
+		// An unconfirmed retry stays on `a` and is retried once more; a confirmed one switches to `b` after one call.
+		expect(a.state.callCount).toBe(newerFails ? 3 : 2);
 		expect(b.state.callCount).toBe(newerFails ? 1 : 2);
 		if (newerFails) {
 			expect(usage.peek("anthropic")).toMatchObject({ status: "stale", windows: [{ usedPercent: 0 }] });

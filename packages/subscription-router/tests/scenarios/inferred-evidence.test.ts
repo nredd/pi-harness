@@ -277,18 +277,19 @@ describe("uncollected metered providers fail over on inferred evidence", () => {
 		expect(s.tracker.active()).toEqual([]);
 	});
 
-	it("S9/K3: a 402 blocks the whole provider and leaves google-vertex untouched", async () => {
+	it("S9/K3: a terminal 402 is not confirmed at settle: the error stands, nothing is marked or switched (#1720)", async () => {
 		const s = await run({ chain: [CARBON, NEON, VERTEX] });
 		s.script(CARBON, fail(BILLING));
 		const messages = await s.prompt();
-		expect(s.calls).toEqual(["google/gemini-4-carbon", "google-vertex/gemini-4-carbon"]);
-		expect(messages.at(-1)).toMatchObject({ provider: "google-vertex", stopReason: "stop" });
-		expect(s.tracker.active()).toMatchObject([
-			{ provider: "google", families: undefined, window: "inferred:billing", cause: "billing", expiry: "backoff" },
-		]);
-		expect(s.notifications).toEqual([
-			"subscription-router: google/gemini-4-carbon is out of quota, continuing on google-vertex/gemini-4-carbon",
-		]);
+		expect(s.calls).toEqual(["google/gemini-4-carbon"]);
+		expect(messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: BILLING });
+		expect(s.tracker.active()).toEqual([]);
+		expect(s.notifications).toEqual([]);
+		expect(s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
+		// Only a fresh request dispatches again, and it routes from the unchanged evidence to the same first entry.
+		s.script(CARBON, OK);
+		await s.prompt();
+		expect(s.calls).toEqual(["google/gemini-4-carbon", "google/gemini-4-carbon"]);
 	});
 
 	it("auth failures surface and never mark, even when they mention quota", async () => {
@@ -548,7 +549,7 @@ describe("chain situations", () => {
 	});
 
 	it.each([true, false])(
-		"C9: cancellation during the evidence wait (%s) writes no mark and no context edit",
+		"C9: cancellation during the retry evidence wait (%s) writes no mark, and without it the retry route infers and switches",
 		async (abort) => {
 			const s = await run({
 				chain: [SONNET, NEON],
@@ -559,30 +560,43 @@ describe("chain situations", () => {
 			const before = s.fetches.length;
 			s.usage = { status: 500 };
 			if (abort) s.onFetch = () => void s.harness.session.abort();
-			s.script(SONNET, fail(BILLING));
+			s.script(SONNET, fail(DAILY));
 			await s.prompt();
 			expect(s.fetches.length).toBe(before + 1);
-			const switched = s.notifications.filter((text) => text.includes("out of quota"));
-			const edits = s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit");
-			expect(edits).toHaveLength(abort ? 0 : 1);
+			// The retry route never announces a switch (only the removed settle handler did), cancelled or not.
+			expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
 			if (abort) {
 				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
 				expect(s.tracker.active()).toEqual([]);
-				expect(switched).toEqual([]);
-				expect(s.harness.eventsOfType("message_end").at(-1)?.message).toMatchObject({ errorMessage: BILLING });
 			} else {
-				// Control: the same failure without cancellation is inferred and recovered.
+				// Control: the same retryable failure without cancellation is inferred and switched by the retry route.
 				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-				expect(s.tracker.active()).toMatchObject([{ provider: "anthropic", window: "inferred:billing" }]);
-				expect(switched).toHaveLength(1);
+				expect(s.tracker.active()).toMatchObject([{ provider: "anthropic", evidence: "inferred" }]);
 			}
 		},
 	);
 
+	it("C9: a terminal failure starts no evidence read, so there is nothing to cancel and no edit or mark", async () => {
+		const s = await run({
+			chain: [SONNET, NEON],
+			tokens: { anthropic: "synthetic-oauth" },
+			providers: { anthropic: { fallbackOnReadError: true } },
+		});
+		await s.harness.session.prompt("/router refresh");
+		const before = s.fetches.length;
+		s.usage = { status: 500 };
+		s.script(SONNET, fail(BILLING));
+		await s.prompt();
+		expect(s.fetches.length).toBe(before);
+		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
+		expect(s.tracker.active()).toEqual([]);
+		expect(s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
+		expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
+		expect(s.harness.eventsOfType("message_end").at(-1)?.message).toMatchObject({ errorMessage: BILLING });
+	});
+
 	it.each([
-		["terminal settle", fail(BILLING)],
 		["retry", fail(DAILY)],
-		["terminal partial", { kind: "partial", partial: "visible", error: BILLING } as Step],
 		["retry partial", { kind: "partial", partial: "visible", error: DAILY } as Step],
 	])(
 		"C9: a selection change during the evidence wait (%s) writes no inferred mark and no edit",
@@ -627,18 +641,18 @@ describe("chain situations", () => {
 		expect(s.tracker.active()).toMatchObject([{ window: "inferred:daily", evidence: "inferred" }]);
 	});
 
-	it("C10: a terminal failure with partial output is marked, but never edited or continued", async () => {
+	it("C10: a terminal failure with partial output is not confirmed, edited, continued or marked (#1720)", async () => {
 		const s = await run({ chain: [CARBON, VERTEX] });
 		s.script(CARBON, { kind: "partial", partial: "visible", error: BILLING });
 		const messages = await s.prompt();
 		expect(s.calls).toEqual(["google/gemini-4-carbon"]);
 		expect(messages.at(-1)).toMatchObject({ stopReason: "error", errorMessage: BILLING });
-		expect(s.tracker.active()).toMatchObject([{ provider: "google", window: "inferred:billing" }]);
+		expect(s.tracker.active()).toEqual([]);
 		expect(s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
 		expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
-		// The next prompt skips the provider the partial failure exhausted.
+		// Nothing was marked, so the next request routes to the same first entry again.
 		await s.prompt();
-		expect(s.calls.at(-1)).toBe("google-vertex/gemini-4-carbon");
+		expect(s.calls.at(-1)).toBe("google/gemini-4-carbon");
 	});
 
 	it("/router reset forgets failure counts", async () => {

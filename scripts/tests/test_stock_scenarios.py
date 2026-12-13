@@ -11,6 +11,7 @@ References:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -53,18 +54,23 @@ def tool_event(
     return {"type": "tool_execution_end", "toolName": name, "isError": is_error, "result": result}
 
 
-def assistant_event(provider: str, model: str, stop: str = "stop") -> dict[str, Any]:
+def assistant_event(
+    provider: str, model: str, stop: str = "stop", error: str | None = None
+) -> dict[str, Any]:
     """Build a finished assistant `message_end` event.
 
     Parameters:
         provider (str): Serving provider.
         model (str): Serving model.
         stop (str): `stopReason`.
+        error (str | None): `errorMessage` of a failed message.
 
     Returns:
         dict[str, Any]: The event.
     """
     message = {"role": "assistant", "provider": provider, "model": model, "stopReason": stop}
+    if error is not None:
+        message["errorMessage"] = error
     return {"type": "message_end", "message": message}
 
 
@@ -859,7 +865,7 @@ RouterMode = Literal["balanced", "fallback", "recovery"]
 PACKED_DISPATCH: dict[RouterMode, list[tuple[str, str]]] = {
     "balanced": [("openai-codex", "m-b")],
     "fallback": [("local", "m-c")],
-    "recovery": [("anthropic", "m-a"), ("openai-codex", "m-b")],
+    "recovery": [("anthropic", "m-a")],
 }
 PROVIDER_INDEX = {"anthropic": 0, "openai-codex": 1, "local": 2}
 
@@ -872,7 +878,10 @@ def drive_packed_router(
     dispatch: Sequence[tuple[str, str]] | None = None,
     requested: Sequence[tuple[str, str]] | None = None,
     tools: Sequence[str] = ("subscription_usage",),
-    stop: str = "stop",
+    stop: str | None = None,
+    error: str | None = None,
+    reads: dict[str, int] | None = None,
+    edited: bool = False,
 ) -> list[str]:
     """Run `exercise_packed_router` against three recording providers and a Pi double that "dispatches".
 
@@ -883,7 +892,10 @@ def drive_packed_router(
         dispatch (Sequence[tuple[str, str]] | None): Assistant answers; defaults to the mode's contract.
         requested (Sequence[tuple[str, str]] | None): Providers that saw a request; defaults to `dispatch`.
         tools (Sequence[str]): Tools each recorded request declared.
-        stop (str): Final `stopReason`.
+        stop (str | None): Final `stopReason`; `error` for the inert terminal scenario, else `stop`.
+        error (str | None): Terminal scenario `errorMessage`; defaults to the synthetic quota error.
+        reads (dict[str, int] | None): Usage reads the wrapper recorded; defaults to the two prewarm reads.
+        edited (bool): Add a `context_edit` entry event to the terminal run.
 
     Returns:
         list[str]: The physical attempts.
@@ -906,7 +918,13 @@ def drive_packed_router(
             request = fp.RecordedRequest(model, ("user",), tuple(tools), "", route=None)
             RecordingProvider.created[PROVIDER_INDEX[name]].requests.append(request)
         events = [assistant_event(name, model) for name, model in answers]
-        events[-1]["message"]["stopReason"] = stop
+        events[-1]["message"]["stopReason"] = stop or ("error" if mode == "recovery" else "stop")
+        if mode == "recovery":
+            events[-1]["message"]["errorMessage"] = error if error is not None else pc.TERMINAL_QUOTA_ERROR
+            recorded = {"anthropic": 1, "openai-codex": 1} if reads is None else reads
+            (ctx.work / "router-recovery-reads.json").write_text(json.dumps(recorded))
+            if edited:
+                events.append({"type": "entry_appended", "entry": {"type": "context_edit"}})
         return pi_run(*events)
 
     monkeypatch.setattr(pc, "run_pi", dispatching)
@@ -920,6 +938,12 @@ def drive_packed_router(
     assert (ctx.installed / "src/index.ts").as_posix() in wrapper
     assert (ctx.installed / "src/usage.ts").as_posix() in wrapper
     assert "PACKED_ROUTER_" not in wrapper
+    # The substituted reads path appears once, as the constant, and the write is guarded by "is a path",
+    # not by comparing against the placeholder (a global replace would make such a comparison always false).
+    reads_path = (ctx.work / f"router-{mode}-reads.json").as_posix()
+    assert wrapper.count(reads_path) == 1
+    assert f"const readsFile = {json.dumps(reads_path)};" in wrapper
+    assert "if (isAbsolute(readsFile)) writeFileSync(readsFile," in wrapper
     return physical
 
 
@@ -927,7 +951,7 @@ def drive_packed_router(
 def test_packed_router_dispatches_each_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RouterMode
 ) -> None:
-    """Balanced, fallback and recovery each reach exactly their contracted physical providers.
+    """Balanced and fallback reach their providers; a terminal quota error stays on the first (cut R1).
 
     Parameters:
         tmp_path (Path): Scratch root.
@@ -961,3 +985,61 @@ def test_packed_router_rejects(
     """
     with pytest.raises(pc.ContractError, match=message):
         drive_packed_router(tmp_path, monkeypatch, "balanced", **changes)
+
+
+def test_packed_router_rejects_recovery_past_a_terminal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second attempt or a successful final turn after the terminal error breaks the contract (cut R1).
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+    """
+    with pytest.raises(pc.ContractError, match=r"expected \['anthropic/m-a'\]"):
+        drive_packed_router(
+            tmp_path,
+            monkeypatch,
+            "recovery",
+            dispatch=[("anthropic", "m-a"), ("openai-codex", "m-b")],
+        )
+    with pytest.raises(pc.ContractError, match="recovered past a terminal error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")
+    with pytest.raises(pc.ContractError, match="replaced the original quota error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", error="some other failure")
+    with pytest.raises(pc.ContractError, match="recorded usage reads"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", reads={"anthropic": 2, "openai-codex": 1})
+    with pytest.raises(pc.ContractError, match="context_edit entry event after a terminal error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", edited=True)
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ["/plain/work", '/with "quotes"/work', "/back\\slash/work", "/new\nline/work", "/ünïcode/work"],
+    ids=["plain", "quotes", "backslash", "newline", "unicode"],
+)
+def test_router_wrapper_substitutes_paths_as_javascript_literals(directory: str) -> None:
+    """Quotes, backslashes, newlines and non-ASCII in a path cannot break the wrapper source.
+
+    Parameters:
+        directory (str): Directory used for the installed router and the reads file.
+    """
+    source = (pc.REPO_ROOT / "scripts" / "router_contract.mjs").read_text()
+    reads = Path(directory) / "reads.json"
+    wrapper = pc.render_router_wrapper(
+        source,
+        index=Path(directory) / "src/index.ts",
+        usage=Path(directory) / "src/usage.ts",
+        mode="recovery",
+        reads_file=reads,
+    )
+    assert "PACKED_ROUTER_" not in wrapper
+    literal = re.search(r"^const readsFile = (.*);$", wrapper, re.MULTILINE)
+    assert literal is not None
+    assert json.loads(literal.group(1)) == reads.as_posix()
+    imports = re.findall(r'^import .* from (".*");$', wrapper, re.MULTILINE)
+    assert [json.loads(item) for item in imports if "index.ts" in item or "usage.ts" in item] == [
+        (Path(directory) / "src/index.ts").as_posix(),
+        (Path(directory) / "src/usage.ts").as_posix(),
+    ]
+    assert 'const mode = "recovery";' in wrapper

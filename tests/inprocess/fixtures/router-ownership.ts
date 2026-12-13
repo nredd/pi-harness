@@ -53,13 +53,20 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 		join(fixture.agentDir, "settings.json"),
 		JSON.stringify({
 			extensions: [fileURLToPath(new URL("./tier-router.ts", import.meta.url))],
+			// Retryable errors below: retry confirmation is what a pin or abort invalidates (terminal errors are no longer
+			// confirmed at settle, cut R1, #1720). A zero delay keeps native timers out of the run.
+			retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 },
 		}),
 	);
 	const a = fixture.physical(
 		"concurrent-a",
 		"first",
 		Array.from({ length: 2 }, () =>
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota", timestamp: clock.now() }),
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "429 Too Many Requests: rate_limit_error",
+				timestamp: clock.now(),
+			}),
 		),
 	);
 	const b = fixture.physical("concurrent-b", "second", [answer("SIBLING RECOVERED")]);
@@ -84,6 +91,17 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 	const pinSession = pinned.session;
 	const siblingSession = sibling.session;
 	if (!pinSession || !siblingSession) throw new Error("Missing live child session");
+	// Core omits a retryable failure itself before it asks for the retry route; the router must add no edit of its own.
+	// Compare the edit entries themselves, not just their number: the same count with different targets is a change too.
+	const edits = (session: typeof pinSession) =>
+		session.sessionManager
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "context_edit"
+					? [{ id: entry.id, targetId: entry.targetId, replacement: entry.replacement }]
+					: [],
+			);
+	const [pinnedBefore, siblingBefore] = [edits(pinSession), edits(siblingSession)];
 	try {
 		const cancellation = change === "abort" ? pinSession.abort() : pinSession.setModel(b.getModel());
 		if (change === "pin") await cancellation;
@@ -94,8 +112,8 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 		expect(sibling.session).toBe(siblingSession);
 		expect(["error", "stopped"]).toContain(pinned.status);
 		expect(sibling).toMatchObject({ status: "completed", result: "SIBLING RECOVERED" });
-		expect(pinSession.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
-		expect(siblingSession.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toHaveLength(1);
+		expect(edits(pinSession)).toEqual(pinnedBefore);
+		expect(edits(siblingSession)).toEqual(siblingBefore);
 		expect(tracker.active()).toMatchObject([{ provider: "concurrent-a" }]);
 	} finally {
 		release.resolve();

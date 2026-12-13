@@ -605,12 +605,21 @@ describe("model-tier/router stack", () => {
 	it("discloses a mid-run switch inside the same tier", async () => {
 		stack = await GoalStack.create();
 		configure();
+		// A retryable error: the retry route switches (a terminal error is no longer recovered at settle, cut R1, #1720).
+		// The child reads its retry settings from the agent directory; a zero delay keeps native timers out of the run.
+		writeFileSync(
+			join(stack.home.root, "agent", "settings.json"),
+			JSON.stringify({
+				extensions: [fileURLToPath(new URL("./fixtures/tier-router.ts", import.meta.url))],
+				retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 },
+			}),
+		);
 		const physical = stack.registerPhysical(CHAIN);
 		const h = await stack.start([await stack.subagents(), router()], { useModelRuntimeStream: true });
 		physical[0]?.setResponses([
 			fauxAssistantMessage("", {
 				stopReason: "error",
-				errorMessage: "insufficient_quota",
+				errorMessage: "429 Too Many Requests: rate_limit_error",
 				timestamp: stack.clock.now(),
 			}),
 		]);
