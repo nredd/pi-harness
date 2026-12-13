@@ -200,7 +200,7 @@ describe("verifyInstalledPackage", () => {
 });
 
 describe("selectReleaseDigest", () => {
-	const url = "https://registry.example/@earendil-works/pi-tui/-/pi-tui-1.3.0.tgz";
+	const url = "https://github.com/nredd/pi/releases/download/v1.3.0-nredd.13/pi-tui-1.3.0.tgz";
 	const lock = (entry: object | undefined) => ({ packages: { "node_modules/@earendil-works/pi-tui": entry } });
 	const pinned = { resolved: url, integrity: "sha512-abc" };
 	const release = (...artifacts: { url: string; sha256: string }[]) => ({ artifacts });
@@ -211,6 +211,13 @@ describe("selectReleaseDigest", () => {
 			...pinned,
 			sha256: "a",
 		});
+	});
+
+	it("rejects a non-fork manifest URL even when its lock and manifest agree", () => {
+		const other = "https://example.org/releases/pi-tui-1.3.0.tgz";
+		expect(() =>
+			selectReleaseDigest(lock({ ...pinned, resolved: other }), [release({ url: other, sha256: "a" })], "pi-tui"),
+		).toThrow(/Not a fork release URL/);
 	});
 
 	it("accepts the same digest listed by several releases", () => {

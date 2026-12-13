@@ -118,7 +118,7 @@ export function selectStockPin(lock: CoreLock, pin: StockPin, name: string): { r
 export type CoreRelease = { artifacts?: { url: string; sha256: string }[] };
 
 /**
- * Pair a lockfile pin with the release record digest for exactly the same URL.
+ * Pair a fork release URL in the lockfile with its exact release record digest.
  *
  * Raises:
  *   Error: the lock pins no `resolved`/`integrity`, or no release lists the exact URL, or listings disagree on the digest.
@@ -130,6 +130,9 @@ export function selectReleaseDigest(
 ): { resolved: string; integrity: string; sha256: string } {
 	const { resolved, integrity } = lock.packages[`node_modules/@earendil-works/${name}`] ?? {};
 	if (!resolved || !integrity) throw new Error(`Lockfile pins no resolved/integrity for ${name}`);
+	if (!/^https:\/\/github\.com\/nredd\/pi\/releases\/download\/v[\w.-]+\//.test(resolved)) {
+		throw new Error(`Not a fork release URL for ${name}: ${resolved}`);
+	}
 	const digests = releases
 		.flatMap((release) => release.artifacts ?? [])
 		.filter((artifact) => artifact.url === resolved)
