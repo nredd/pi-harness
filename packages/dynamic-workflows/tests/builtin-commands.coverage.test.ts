@@ -194,7 +194,7 @@ test("captureCommandPrefix reports a signal termination", async () => {
 test("captureCommandPrefix rejects when the command cannot be spawned", async () => {
 	await assert.rejects(
 		captureCommandPrefix("definitely-not-a-real-binary-xyz", [], { cwd: process.cwd(), maxChars: 10 }),
-		/ENOENT/,
+		/ENOENT|Executable not found/,
 	);
 });
 
