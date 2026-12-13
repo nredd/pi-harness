@@ -137,7 +137,8 @@ export function throwIfProviderLimit(messages: unknown[], label?: string): void 
 	const { matched, resetHint } = classifyProviderLimit(err.errorMessage);
 	if (!matched) return;
 	throw new WorkflowError(
-		err.errorMessage ?? "Provider usage/quota limit reached",
+		// `matched` is only true for non-empty text, so the message is always present here.
+		err.errorMessage as string,
 		WorkflowErrorCode.PROVIDER_USAGE_LIMIT,
 		{ recoverable: false, agentLabel: label, resetHint },
 	);
@@ -393,6 +394,12 @@ export interface WorkflowAgentOptions {
 let fallbackRuntimePromise: Promise<ModelRegistry> | undefined;
 let fallbackRegistry: ModelRegistry | undefined;
 
+/** Forget the process-wide disk-backed fallback registry so the next lookup rebuilds it (test seam). */
+export function resetFallbackRegistry(): void {
+	fallbackRuntimePromise = undefined;
+	fallbackRegistry = undefined;
+}
+
 function ensureFallbackRegistry(): Promise<ModelRegistry> {
 	if (!fallbackRuntimePromise) {
 		const dir = getAgentDir();
@@ -408,13 +415,12 @@ function ensureFallbackRegistry(): Promise<ModelRegistry> {
 			// Dynamic import on purpose: discoverAuthStorage exists only in omp's
 			// bundled pi; a static named import would fail to resolve on stock pi,
 			// and the host shape must be feature-detected at runtime.
-			const ompExports = (await import("@earendil-works/pi-coding-agent").catch(() => undefined)) as
-				| {
-						discoverAuthStorage?: (dir: string) => Promise<unknown>;
-						ModelRuntime?: { create?: (options?: unknown) => Promise<ModelRuntime> };
-				  }
-				| undefined;
-			if (typeof ompExports?.discoverAuthStorage === "function") {
+			// The host package is already loaded (static imports above), so this import cannot reject.
+			const ompExports = (await import("@earendil-works/pi-coding-agent")) as {
+				discoverAuthStorage?: (dir: string) => Promise<unknown>;
+				ModelRuntime?: { create?: (options?: unknown) => Promise<ModelRuntime> };
+			};
+			if (typeof ompExports.discoverAuthStorage === "function") {
 				const authStorage = (await ompExports.discoverAuthStorage(dir)) as ConstructorParameters<
 					typeof ModelRegistry
 				>[0];
@@ -426,7 +432,7 @@ function ensureFallbackRegistry(): Promise<ModelRegistry> {
 				}
 			).create;
 			if (typeof legacyCreate === "function") return legacyCreate({ dir });
-			const runtimeCreate = ompExports?.ModelRuntime?.create;
+			const runtimeCreate = ompExports.ModelRuntime?.create;
 			if (typeof runtimeCreate === "function") {
 				// No options: defaults to getAgentDir()/auth.json and models.json —
 				// the same disk layout the omp and legacy paths read.
@@ -898,9 +904,8 @@ export class WorkflowAgent {
 
 	private pruneSharedResourceLoaders(): void {
 		while (this.resourceLoaders.size > WorkflowAgent.MAX_SHARED_RESOURCE_LOADERS) {
-			const oldest = this.resourceLoaders.keys().next().value;
-			if (oldest === undefined) return;
-			this.resourceLoaders.delete(oldest);
+			// The loop condition guarantees a first key.
+			this.resourceLoaders.delete(this.resourceLoaders.keys().next().value as string);
 		}
 	}
 
@@ -1115,7 +1120,7 @@ export class WorkflowAgent {
 
 	private async runTurn<TSchemaDef extends TSchema | undefined = undefined>(
 		prompt: string,
-		options: AgentRunOptions<TSchemaDef> = {},
+		options: AgentRunOptions<TSchemaDef>,
 	): Promise<AgentRunResult<TSchemaDef>> {
 		const capture: StructuredOutputCapture<any> = { called: false, value: undefined };
 		// Per-call cwd (e.g. a worktree) needs coding tools bound to that directory,
@@ -1236,8 +1241,8 @@ export class WorkflowAgent {
 					const message = policySelectedSpec
 						? `Model "${modelSpec}" selected by preSpawnModel policy was not found. Use /workflows-models to choose an available model.`
 						: options.model
-							? (resolved.error ??
-								`Model "${modelSpec}" not found. Use /workflows-models to choose an available model.`)
+							? // A failed resolution always carries its own error (see resolveModelSpecWithThinking).
+								(resolved.error as string)
 							: `tier "${options.tier}" from model-tiers.json resolves to "${modelSpec}", which is not available. Use /workflows-models to choose an available model.`;
 					throw new WorkflowError(message, WorkflowErrorCode.MODEL_NOT_FOUND, {
 						recoverable: false,
@@ -1257,11 +1262,9 @@ export class WorkflowAgent {
 				resolvedThinkingLevel = resolved.thinkingLevel ?? options.thinking;
 				options.onModelResolved?.(
 					resolved.thinkingLevel !== undefined || options.thinking === undefined
-						? (resolved.resolvedSpec ?? canonicalModelSpec(resolved.model))
-						: formatModelSpecWithThinking(
-								resolved.resolvedSpec ?? canonicalModelSpec(resolved.model),
-								options.thinking,
-							),
+						? // A resolved model always carries its canonical spec (see resolveModelSpecWithThinking).
+							(resolved.resolvedSpec as string)
+						: formatModelSpecWithThinking(resolved.resolvedSpec as string, options.thinking),
 				);
 			}
 		}
