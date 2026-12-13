@@ -131,6 +131,8 @@ DEAD_PROXY = "http://127.0.0.1:9"
 # Overrides that let one npm invocation reach the registry; every other install stays offline or dead-proxied.
 SUBAGENTS_CHILD_MARKER = "pi-harness-subagents-child"
 SUBAGENTS_CHILD_TEXT = "subagents child ok"
+DYNAMIC_WORKFLOWS_CHILD_MARKER = "pi-harness-dynamic-workflows-child"
+DYNAMIC_WORKFLOWS_CHILD_TEXT = "dynamic workflows child ok"
 REGISTRY_ENV = {"HTTP_PROXY": "", "HTTPS_PROXY": ""}
 
 IMPORT_AUDIT = Path(__file__).with_name("import_audit.ts")
@@ -1120,6 +1122,130 @@ TODO_CONTRACT = PackageContract(
 )
 
 
+DYNAMIC_WORKFLOWS_CONTRACT = PackageContract(
+    name="@nredd/pi-dynamic-workflows",
+    directory="dynamic-workflows",
+    resource_directories=("skills",),
+    packed_files=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "skills/workflow-authoring/SKILL.md",
+        "skills/workflow-authoring/examples/adversarial-verification.js",
+        "skills/workflow-authoring/examples/bounded-semantic-retry.js",
+        "skills/workflow-authoring/examples/classify-and-act.js",
+        "skills/workflow-authoring/examples/defensive-json-parsing.js",
+        "skills/workflow-authoring/examples/fan-out-and-synthesize.js",
+        "skills/workflow-authoring/examples/generate-and-filter.js",
+        "skills/workflow-authoring/examples/loop-until-done.js",
+        "skills/workflow-authoring/examples/phased-budgets.js",
+        "skills/workflow-authoring/examples/saved-nested-workflows.js",
+        "skills/workflow-authoring/examples/structured-output.js",
+        "skills/workflow-authoring/examples/tournament.js",
+        "skills/workflow-authoring/examples/validated-gate.js",
+        "skills/workflow-authoring/references/capabilities.md",
+        "skills/workflow-authoring/references/capability-details.md",
+        "skills/workflow-authoring/references/common-helpers.md",
+        "skills/workflow-authoring/references/debugging.md",
+        "skills/workflow-authoring/references/focused-recipes.md",
+        "skills/workflow-authoring/references/helpers.md",
+        "skills/workflow-authoring/references/lifecycle.md",
+        "skills/workflow-authoring/references/pattern-selection.md",
+        "skills/workflow-authoring/references/quality-helpers.md",
+        "skills/workflow-authoring/references/registry-ownership.md",
+        "skills/workflow-authoring/references/retry-helper.md",
+        "skills/workflow-authoring/references/review.md",
+        "skills/workflow-authoring/references/runtime.md",
+        "skills/workflow-authoring/references/specialized-helpers.md",
+        "skills/workflow-authoring/references/versions.md",
+        "skills/workflow-patterns/SKILL.md",
+        "src/accept-workflow-guidance.ts",
+        "src/adversarial-review.ts",
+        "src/agent-history.ts",
+        "src/agent-registry.ts",
+        "src/agent-usage.ts",
+        "src/agent.ts",
+        "src/builtin-commands.ts",
+        "src/builtin-workflows.ts",
+        "src/child-cache-retention.ts",
+        "src/cli/accept-workflow-guidance.ts",
+        "src/cli/check-workflow-release.ts",
+        "src/cli/generate-workflow-capabilities.ts",
+        "src/cli/generate-workflow-context-measurement.ts",
+        "src/cli/generate-workflow-guidance-baseline.ts",
+        "src/cli/run-workflow-comprehension.ts",
+        "src/cli/run-workflow-delivery-choice.ts",
+        "src/code-review.ts",
+        "src/command-registry.ts",
+        "src/config.ts",
+        "src/deep-research.ts",
+        "src/display.ts",
+        "src/effort-command.ts",
+        "src/enums.ts",
+        "src/errors.ts",
+        "src/extension-reload.ts",
+        "src/fs-persistence.ts",
+        "src/generated/workflow-context-surfaces.json",
+        "src/generated/workflow-guidance-baseline.json",
+        "src/index.ts",
+        "src/logger.ts",
+        "src/model-routing.ts",
+        "src/model-spec.ts",
+        "src/model-tier-config.ts",
+        "src/pi-extension.ts",
+        "src/pre-spawn-model.ts",
+        "src/run-agent-settlement.ts",
+        "src/run-persistence.ts",
+        "src/run-record-store.ts",
+        "src/saved-commands.ts",
+        "src/shared-store.ts",
+        "src/structured-output.ts",
+        "src/task-panel.ts",
+        "src/usage-limit-scheduler.ts",
+        "src/web-tools.ts",
+        "src/workflow-authoring-coverage.ts",
+        "src/workflow-authoring-reference.ts",
+        "src/workflow-capability-contract.ts",
+        "src/workflow-commands.ts",
+        "src/workflow-comprehension.ts",
+        "src/workflow-context-measurement.ts",
+        "src/workflow-control-tool.ts",
+        "src/workflow-delivery-choice.ts",
+        "src/workflow-editor.ts",
+        "src/workflow-manager.ts",
+        "src/workflow-paths.ts",
+        "src/workflow-progress.ts",
+        "src/workflow-release-gate.ts",
+        "src/workflow-saved.ts",
+        "src/workflow-settings.ts",
+        "src/workflow-tool.ts",
+        "src/workflow-ui.ts",
+        "src/workflow.ts",
+        "src/workflows-models-command.ts",
+        "src/worktree.ts",
+    ),
+    required=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/index.ts",
+        "src/pi-extension.ts",
+        "skills/workflow-authoring/SKILL.md",
+        "skills/workflow-patterns/SKILL.md",
+    ),
+    allowed=(
+        re.compile(r"^(CHANGELOG\.md|LICENSE|README\.md|package\.json)$"),
+        re.compile(r"^src/.+\.(ts|json)$"),
+        re.compile(r"^skills/.+\.(md|js)$"),
+    ),
+    exposes_tools=frozenset({"workflow", "workflow_control"}),
+    runtime_dependencies=(("acorn", "^8.16.0"),),
+    own_license=True,
+)
+
+
 ALL_CONTRACTS = (
     *CONTRACTS,
     RESOURCE_SAMPLER_CONTRACT,
@@ -1128,6 +1254,7 @@ ALL_CONTRACTS = (
     SUBAGENTS_CONTRACT,
     PLAN_MODE_CONTRACT,
     TODO_CONTRACT,
+    DYNAMIC_WORKFLOWS_CONTRACT,
 )
 
 
@@ -1604,6 +1731,14 @@ class SubagentsEvidence(TypedDict):
     child_text: str
 
 
+class DynamicWorkflowsEvidence(TypedDict):
+    """Return shape of `scenario_dynamic_workflows`."""
+
+    tools: list[str]
+    child_text: str
+    failure_path: str
+
+
 class ComputerUseEvidence(TypedDict):
     """Stock-Pi declaration evidence, explicitly excluding native desktop execution."""
 
@@ -1643,6 +1778,7 @@ ScenarioEvidence = (
     | SubagentsEvidence
     | PlanModeEvidence
     | TodoEvidence
+    | DynamicWorkflowsEvidence
     | ComputerUseEvidence
 )
 
@@ -1741,6 +1877,19 @@ class TodoEvidenceModel(BaseModel):
     subject: NonEmptyText = Field(description="Subject persisted by the exercised todo call")
 
 
+class DynamicWorkflowsEvidenceModel(BaseModel):
+    model_config = STRICT_MODEL
+    tools: list[NonEmptyText] = Field(
+        min_length=2, description="Workflow tools offered by the packed extension"
+    )
+    child_text: NonEmptyText = Field(
+        description="Answer a workflow `agent()` call returned from its child session"
+    )
+    failure_path: NonEmptyText = Field(
+        description="Error text of the workflow tool call with an invalid script"
+    )
+
+
 EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-computer-use": ComputerUseEvidenceModel,
     "@nredd/pi-subagents": SubagentsEvidenceModel,
@@ -1749,6 +1898,7 @@ EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-subscription-router": RouterEvidenceModel,
     "@nredd/pi-plan-mode": PlanModeEvidenceModel,
     "@nredd/pi-todo": TodoEvidenceModel,
+    "@nredd/pi-dynamic-workflows": DynamicWorkflowsEvidenceModel,
 }
 
 
@@ -1789,6 +1939,7 @@ class PackageReport(BaseModel):
         | SubagentsEvidenceModel
         | PlanModeEvidenceModel
         | TodoEvidenceModel
+        | DynamicWorkflowsEvidenceModel
         | ComputerUseEvidenceModel
     ) = Field(description="Scenario evidence for this package")
 
@@ -4404,6 +4555,67 @@ def scenario_subagents(ctx: Context) -> SubagentsEvidence:
         f"subagents `Agent` result lacks the child's answer: '{text[-300:]}'\n{result.stderr[-1000:]}",
     )
     return {"tools": sorted(ctx.artifact.contract.exposes_tools), "child_text": SUBAGENTS_CHILD_TEXT}
+
+
+def scenario_dynamic_workflows(ctx: Context) -> DynamicWorkflowsEvidence:
+    """Run one workflow with a real child `agent()` session, then one with an invalid script, in stock Pi.
+
+    The first foreground `workflow` call starts a child session that a routed faux model answers, so the
+    spawn path, structured result and the stock `createAgentSession` wiring execute from the installed
+    tarball. The second call carries a script that fails validation and must come back as a tool error.
+
+    Parameters:
+        ctx (Context): Scenario context.
+
+    Returns:
+        DynamicWorkflowsEvidence: Evidence recorded in the report.
+
+    Raises:
+        ContractError: If a tool is not offered, the child answer is lost, or the invalid script is accepted.
+    """
+    project = ctx.work / "project"
+    project.mkdir(exist_ok=True)
+    probe = (
+        "export const meta = { name: 'contract_probe', description: 'stock contract probe' }\n"
+        f"const answer = await agent('{DYNAMIC_WORKFLOWS_CHILD_MARKER}: reply with one word.', "
+        "{ label: 'probe' })\n"
+        "return { answer }\n"
+    )
+    invalid = (
+        "export const meta = { name: 'contract_invalid', description: 'invalid script' }\nreturn await (\n"
+    )
+    good = ToolStep("workflow", {"script": probe, "background": False})
+    bad = ToolStep("workflow", {"script": invalid, "background": False})
+    routes = [Route(DYNAMIC_WORKFLOWS_CHILD_MARKER, [TextStep(DYNAMIC_WORKFLOWS_CHILD_TEXT)])]
+    with ctx.provider_session([good, bad, TextStep("done")], routes) as provider:
+        result = run_pi(
+            ctx.pi_bin,
+            ctx.sandbox,
+            ctx.installed,
+            project,
+            ["--model", f"{PROVIDER}/{PHYSICAL_MODEL}", "--mode", "json", "go"],
+        )
+    require_clean_run(result, "dynamic-workflows load")
+    require_tools(result, ctx.artifact.contract, ctx.siblings, provider.requests, all_tools=True)
+    records = result.tool_results("workflow")
+    require(
+        len(records) == 2, f"expected two `workflow` results, got {len(records)}\n{result.stderr[-1000:]}"
+    )
+    answered, rejected = records
+    require(
+        not tool_is_error(answered),
+        f"dynamic-workflows `workflow` failed: {tool_text(answered)[-500:]}\n{result.stderr[-1000:]}",
+    )
+    require(
+        DYNAMIC_WORKFLOWS_CHILD_TEXT in tool_text(answered),
+        f"dynamic-workflows result lacks the child's answer: '{tool_text(answered)[-300:]}'",
+    )
+    require(tool_is_error(rejected), f"an invalid workflow script was accepted: {tool_text(rejected)[-300:]}")
+    return {
+        "tools": sorted(ctx.artifact.contract.exposes_tools),
+        "child_text": DYNAMIC_WORKFLOWS_CHILD_TEXT,
+        "failure_path": tool_text(rejected)[-300:],
+    }
 
 
 COMPUTER_USE_DESKTOP_TOOLS = frozenset({"desktop_screenshot", "desktop_input"})
