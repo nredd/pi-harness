@@ -204,7 +204,7 @@ export class ScenarioSession {
 		if (options.terminal) {
 			// Keep the terminal adapter and xterm out of the headless graph.
 			const { createInteractiveHarness } = await import("./scenario-terminal.ts");
-			this.host = await createInteractiveHarness(config);
+			this.host = await createInteractiveHarness({ ...config, columns: 160, rows: 40 });
 			this.h = this.host.harness;
 		} else {
 			this.h = await createHarness(config);
