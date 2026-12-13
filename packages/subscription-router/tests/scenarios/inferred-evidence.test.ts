@@ -563,6 +563,8 @@ describe("chain situations", () => {
 			s.script(SONNET, fail(DAILY));
 			await s.prompt();
 			expect(s.fetches.length).toBe(before + 1);
+			// The retry route never announces a switch (only the removed settle handler did), cancelled or not.
+			expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
 			if (abort) {
 				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
 				expect(s.tracker.active()).toEqual([]);

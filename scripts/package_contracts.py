@@ -5245,6 +5245,29 @@ def scenario_router(ctx: Context) -> RouterEvidence:
     }
 
 
+def render_router_wrapper(source: str, *, index: Path, usage: Path, mode: str, reads_file: Path) -> str:
+    """Substitute the packed-router fixture's placeholders with JavaScript-safe literals.
+
+    Parameters:
+        source (str): `scripts/router_contract.mjs`.
+        index (Path): Installed router entry point.
+        usage (Path): Installed usage module.
+        mode (str): Scenario name.
+        reads_file (Path): Where the fixture records usage read counts.
+
+    Returns:
+        str: The wrapper source. Paths are escaped as JSON string contents, and the reads path replaces the
+            whole quoted placeholder with a complete JSON string literal, so quotes and backslashes cannot
+            break it.
+    """
+    return (
+        source.replace('"PACKED_ROUTER_READS"', json.dumps(reads_file.as_posix()))
+        .replace("PACKED_ROUTER_INDEX", json.dumps(index.as_posix())[1:-1])
+        .replace("PACKED_ROUTER_USAGE", json.dumps(usage.as_posix())[1:-1])
+        .replace("CONTRACT_MODE", mode)
+    )
+
+
 TERMINAL_QUOTA_ERROR = "insufficient_quota: synthetic exhausted subscription"
 """Full text of the synthetic terminal quota error the packed router must leave in place (cut R1, #1720)."""
 
@@ -5270,10 +5293,13 @@ def exercise_packed_router(
     wrapper = ctx.work / f"router-{mode}.mjs"
     reads_file = ctx.work / f"router-{mode}-reads.json"
     wrapper.write_text(
-        source.replace("PACKED_ROUTER_READS", reads_file.as_posix())
-        .replace("PACKED_ROUTER_INDEX", json.dumps((ctx.installed / "src/index.ts").as_posix())[1:-1])
-        .replace("PACKED_ROUTER_USAGE", json.dumps((ctx.installed / "src/usage.ts").as_posix())[1:-1])
-        .replace("CONTRACT_MODE", mode)
+        render_router_wrapper(
+            source,
+            index=ctx.installed / "src/index.ts",
+            usage=ctx.installed / "src/usage.ts",
+            mode=mode,
+            reads_file=reads_file,
+        )
     )
     first: Step = (
         ErrorStep(TERMINAL_QUOTA_ERROR)
@@ -5313,11 +5339,11 @@ def exercise_packed_router(
     )
     require_tools(result, ctx.artifact.contract, ctx.siblings, [*a.requests, *b.requests, *c.requests])
     if mode == "recovery":
-        # What cut R1 promises beyond the dispatch counts: the original error is carried, the router read
-        # no usage (the two prewarm reads are the only ones; confirmation would be a second anthropic read)
-        # and added no context edit, so it continued nothing. `errorMessage` is checked for the full original
-        # text, not for equality: how stock wraps a provider error frame is unmeasured. The packed run has no
-        # observable for marks or notices; with no confirmation read there is nothing that could mark.
+        # Observed beyond the dispatch counts: the original error text is carried, the fixture recorded
+        # exactly its two prewarm usage reads (one per provider), and no `context_edit` entry event appeared
+        # in the JSON stream. `errorMessage` is checked for the full original text, not equality (stock's
+        # wrapping of a provider error frame is unmeasured), and the event check is vacuous if stock's JSON
+        # mode does not emit `entry_appended`. The packed run observes no marks and no notices.
         error = result.assistant_messages()[-1].get("errorMessage")
         require(
             isinstance(error, str) and TERMINAL_QUOTA_ERROR in error,
@@ -5326,7 +5352,7 @@ def exercise_packed_router(
         reads = json.loads(reads_file.read_text()) if reads_file.exists() else {}
         require(
             reads == {"anthropic": 1, "openai-codex": 1},
-            f"packed router read usage after a terminal error: {reads}",
+            f"packed router recorded usage reads {reads} after a terminal error, expected only the two prewarm reads",
         )
         edits = [
             event
@@ -5335,7 +5361,7 @@ def exercise_packed_router(
             and isinstance(event.get("entry"), dict)
             and event["entry"].get("type") == "context_edit"
         ]
-        require(not edits, f"packed router edited the context after a terminal error: {edits}")
+        require(not edits, f"packed router run showed a context_edit entry event after a terminal error: {edits}")
     final, unsettled = (
         ("error", "packed router recovered past a terminal error")
         if mode == "recovery"

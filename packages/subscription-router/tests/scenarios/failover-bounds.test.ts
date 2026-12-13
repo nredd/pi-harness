@@ -109,6 +109,7 @@ it("repeated terminal errors never read quota, mark a scope or move destinations
 	for (let request = 0; request < 3; request++) await prompt(scenario);
 	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([3, 0, 0]);
 	expect(usage.reads).toEqual([]);
+	expect(scenario.tracker.active()).toEqual([]);
 	expect(scenario.notifications).toEqual([]);
 	expect(scenario.harness.eventsOfType("auto_retry_start")).toEqual([]);
 });

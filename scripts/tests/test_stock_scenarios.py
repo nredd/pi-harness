@@ -11,6 +11,7 @@ References:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -941,7 +942,7 @@ def drive_packed_router(
     # not by comparing against the placeholder (a global replace would make such a comparison always false).
     reads_path = (ctx.work / f"router-{mode}-reads.json").as_posix()
     assert wrapper.count(reads_path) == 1
-    assert f'const readsFile = "{reads_path}";' in wrapper
+    assert f"const readsFile = {json.dumps(reads_path)};" in wrapper
     assert "if (isAbsolute(readsFile)) writeFileSync(readsFile," in wrapper
     return physical
 
@@ -1006,7 +1007,39 @@ def test_packed_router_rejects_recovery_past_a_terminal_error(
         drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")
     with pytest.raises(pc.ContractError, match="replaced the original quota error"):
         drive_packed_router(tmp_path, monkeypatch, "recovery", error="some other failure")
-    with pytest.raises(pc.ContractError, match="read usage after a terminal error"):
+    with pytest.raises(pc.ContractError, match="recorded usage reads"):
         drive_packed_router(tmp_path, monkeypatch, "recovery", reads={"anthropic": 2, "openai-codex": 1})
-    with pytest.raises(pc.ContractError, match="edited the context after a terminal error"):
+    with pytest.raises(pc.ContractError, match="context_edit entry event after a terminal error"):
         drive_packed_router(tmp_path, monkeypatch, "recovery", edited=True)
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ["/plain/work", '/with "quotes"/work', "/back\\slash/work", "/new\nline/work", "/ünïcode/work"],
+    ids=["plain", "quotes", "backslash", "newline", "unicode"],
+)
+def test_router_wrapper_substitutes_paths_as_javascript_literals(directory: str) -> None:
+    """Quotes, backslashes, newlines and non-ASCII in a path cannot break the wrapper source.
+
+    Parameters:
+        directory (str): Directory used for the installed router and the reads file.
+    """
+    source = (pc.REPO_ROOT / "scripts" / "router_contract.mjs").read_text()
+    reads = Path(directory) / "reads.json"
+    wrapper = pc.render_router_wrapper(
+        source,
+        index=Path(directory) / "src/index.ts",
+        usage=Path(directory) / "src/usage.ts",
+        mode="recovery",
+        reads_file=reads,
+    )
+    assert "PACKED_ROUTER_" not in wrapper
+    literal = re.search(r"^const readsFile = (.*);$", wrapper, re.MULTILINE)
+    assert literal is not None
+    assert json.loads(literal.group(1)) == reads.as_posix()
+    imports = re.findall(r'^import .* from (".*");$', wrapper, re.MULTILINE)
+    assert [json.loads(item) for item in imports if "index.ts" in item or "usage.ts" in item] == [
+        (Path(directory) / "src/index.ts").as_posix(),
+        (Path(directory) / "src/usage.ts").as_posix(),
+    ]
+    assert 'const mode = "recovery";' in wrapper
