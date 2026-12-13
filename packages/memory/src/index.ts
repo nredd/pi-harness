@@ -182,7 +182,7 @@ function normalizeContent(content: string): string {
 	return content.trim();
 }
 
-function truncateLines(lines: string[], maxLines: number, mode: TruncateMode) {
+export function truncateLines(lines: string[], maxLines: number, mode: TruncateMode) {
 	if (maxLines <= 0 || lines.length <= maxLines) {
 		return { lines, truncated: false };
 	}
@@ -204,7 +204,7 @@ function truncateLines(lines: string[], maxLines: number, mode: TruncateMode) {
 	return { lines: lines.slice(0, maxLines), truncated: true };
 }
 
-function truncateText(text: string, maxChars: number, mode: TruncateMode) {
+export function truncateText(text: string, maxChars: number, mode: TruncateMode) {
 	if (maxChars <= 0 || text.length <= maxChars) {
 		return { text, truncated: false };
 	}
@@ -229,7 +229,7 @@ function truncateText(text: string, maxChars: number, mode: TruncateMode) {
 	return { text: text.slice(0, maxChars), truncated: true };
 }
 
-function buildPreview(
+export function buildPreview(
 	content: string,
 	options: { maxLines: number; maxChars: number; mode: TruncateMode },
 ): PreviewResult {
@@ -254,7 +254,7 @@ function buildPreview(
 	const charResult = truncateText(text, options.maxChars, options.mode);
 	const preview = charResult.text;
 
-	const previewLines = preview ? preview.split("\n").length : 0;
+	const previewLines = preview.split("\n").length;
 	const previewChars = preview.length;
 
 	return {
@@ -267,7 +267,7 @@ function buildPreview(
 	};
 }
 
-function formatPreviewBlock(label: string, content: string, mode: TruncateMode) {
+export function formatPreviewBlock(label: string, content: string, mode: TruncateMode) {
 	const result = buildPreview(content, {
 		maxLines: RESPONSE_PREVIEW_MAX_LINES,
 		maxChars: RESPONSE_PREVIEW_MAX_CHARS,
@@ -285,7 +285,13 @@ function formatPreviewBlock(label: string, content: string, mode: TruncateMode) 
 	return `${meta}\n\n${result.preview}${note}`;
 }
 
-function formatContextSection(label: string, content: string, mode: TruncateMode, maxLines: number, maxChars: number) {
+export function formatContextSection(
+	label: string,
+	content: string,
+	mode: TruncateMode,
+	maxLines: number,
+	maxChars: number,
+) {
 	const result = buildPreview(content, { maxLines, maxChars, mode });
 	if (!result.preview) {
 		return "";
@@ -304,13 +310,13 @@ interface ExitSummaryResult {
 	hasMessages: boolean;
 }
 
-function formatExitSummaryReason(reason: ExitSummaryReason): string {
+export function formatExitSummaryReason(reason: ExitSummaryReason): string {
 	if (reason === "ctrl+d") return "ctrl+d";
 	if (reason === "slash-quit") return "/quit";
 	return "session-end";
 }
 
-function truncateConversationForSummary(conversationText: string): {
+export function truncateConversationForSummary(conversationText: string): {
 	text: string;
 	truncated: boolean;
 	totalChars: number;
@@ -327,7 +333,7 @@ function truncateConversationForSummary(conversationText: string): {
 	};
 }
 
-function buildExitSummaryPrompt(conversationText: string, truncated: boolean, totalChars: number): string {
+export function buildExitSummaryPrompt(conversationText: string, truncated: boolean, totalChars: number): string {
 	const lines = [
 		"Review the conversation and extract important decisions, lessons learned, notes, and follow-ups for a daily log.",
 		"Return markdown only with these exact headings:",
@@ -348,7 +354,7 @@ function buildExitSummaryPrompt(conversationText: string, truncated: boolean, to
 	return lines.join("\n");
 }
 
-function formatExitSummaryEntry(
+export function formatExitSummaryEntry(
 	summary: string,
 	reason: ExitSummaryReason,
 	sessionId: string,
@@ -476,7 +482,7 @@ async function generateExitSummary(ctx: ExtensionContext): Promise<ExitSummaryRe
 	}
 }
 
-function getQmdUpdateMode(): "background" | "manual" | "off" {
+export function getQmdUpdateMode(): "background" | "manual" | "off" {
 	const mode = (process.env.PI_MEMORY_QMD_UPDATE ?? "background").toLowerCase();
 	if (mode === "manual" || mode === "off" || mode === "background") {
 		return mode;
@@ -740,7 +746,7 @@ function recoveryPath(recoveryId: string): string | null {
 	return path.join(RECOVERY_DIR, `${recoveryId}.json`);
 }
 
-function isRecoveryRecord(value: unknown): value is RecoveryRecord {
+export function isRecoveryRecord(value: unknown): value is RecoveryRecord {
 	if (!value || typeof value !== "object") return false;
 	const record = value as Partial<RecoveryRecord>;
 	return (
@@ -764,9 +770,10 @@ function writeRecoveryRecord(target: MemoryTarget, date: string | undefined, rem
 		...(date ? { date } : {}),
 		removedContent,
 	};
-	const filePath = recoveryPath(record.id);
-	if (!filePath) throw new Error("Failed to create a valid recovery ID.");
-	fs.writeFileSync(filePath, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf-8", flag: "wx" });
+	fs.writeFileSync(path.join(RECOVERY_DIR, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`, {
+		encoding: "utf-8",
+		flag: "wx",
+	});
 	return record;
 }
 
@@ -805,7 +812,7 @@ export function buildMemoryContext(searchResults?: string): string {
 				CONTEXT_SCRATCHPAD_MAX_LINES,
 				CONTEXT_SCRATCHPAD_MAX_CHARS,
 			);
-			if (section) sections.push(section);
+			sections.push(section);
 		}
 	}
 
@@ -821,7 +828,7 @@ export function buildMemoryContext(searchResults?: string): string {
 			CONTEXT_DAILY_MAX_LINES,
 			CONTEXT_DAILY_MAX_CHARS,
 		);
-		if (section) sections.push(section);
+		sections.push(section);
 	}
 
 	if (searchResults?.trim()) {
@@ -832,7 +839,7 @@ export function buildMemoryContext(searchResults?: string): string {
 			CONTEXT_SEARCH_MAX_LINES,
 			CONTEXT_SEARCH_MAX_CHARS,
 		);
-		if (section) sections.push(section);
+		sections.push(section);
 	}
 
 	const longTerm = readFileSafe(MEMORY_FILE);
@@ -844,7 +851,7 @@ export function buildMemoryContext(searchResults?: string): string {
 			CONTEXT_LONG_TERM_MAX_LINES,
 			CONTEXT_LONG_TERM_MAX_CHARS,
 		);
-		if (section) sections.push(section);
+		sections.push(section);
 	}
 
 	const yesterdayContent = readFileSafe(dailyPath(yesterday));
@@ -856,27 +863,25 @@ export function buildMemoryContext(searchResults?: string): string {
 			CONTEXT_DAILY_MAX_LINES,
 			CONTEXT_DAILY_MAX_CHARS,
 		);
-		if (section) sections.push(section);
+		sections.push(section);
 	}
 
 	if (sections.length === 0) {
 		return "";
 	}
 
-	const context = `# Memory\n\n${sections.join("\n\n---\n\n")}`;
-	if (context.length > CONTEXT_MAX_CHARS) {
-		const result = buildPreview(context, {
-			maxLines: Number.POSITIVE_INFINITY,
-			maxChars: CONTEXT_MAX_CHARS,
-			mode: "start",
-		});
-		const note = result.truncated
-			? `\n\n[truncated overall context: showing ${result.previewChars}/${result.totalChars} chars]`
-			: "";
-		return `${result.preview}${note}`;
-	}
+	return capContext(`# Memory\n\n${sections.join("\n\n---\n\n")}`);
+}
 
-	return context;
+/** Bound the assembled context to `CONTEXT_MAX_CHARS`, noting the cut. The per-section limits keep today's sections under it. */
+export function capContext(context: string): string {
+	if (context.length <= CONTEXT_MAX_CHARS) return context;
+	const result = buildPreview(context, {
+		maxLines: Number.POSITIVE_INFINITY,
+		maxChars: CONTEXT_MAX_CHARS,
+		mode: "start",
+	});
+	return `${result.preview}\n\n[truncated overall context: showing ${result.previewChars}/${result.totalChars} chars]`;
 }
 
 // ---------------------------------------------------------------------------
@@ -885,8 +890,7 @@ export function buildMemoryContext(searchResults?: string): string {
 
 type ExecFileFn = typeof execFile;
 
-function isQmdCommand(file: string | URL): boolean {
-	if (typeof file !== "string") return false;
+function isQmdCommand(file: string): boolean {
 	const basename = file.replace(/\\/g, "/").split("/").pop()?.toLowerCase();
 	return basename === "qmd" || basename === "qmd.cmd" || basename === "qmd.exe";
 }
@@ -944,14 +948,14 @@ export function buildQmdEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
 	return qmdEnv;
 }
 
-const execFileWithQmdOptions: ExecFileFn = ((
+export const execFileWithQmdOptions: ExecFileFn = ((
 	file: string,
 	args: readonly string[],
 	options: ExecFileOptions,
 	callback: (...args: unknown[]) => void,
 ) => {
 	const qmdJs = process.platform === "win32" && isQmdCommand(file) ? resolveQmdJsPath() : null;
-	const spawn = buildQmdSpawn(file, args ?? [], process.platform, qmdJs);
+	const spawn = buildQmdSpawn(file, args, process.platform, qmdJs);
 	const execOptions = isQmdCommand(file) ? { ...options, env: buildQmdEnv(options.env ?? process.env) } : options;
 	return execFile(spawn.file, spawn.args, execOptions, callback as Parameters<typeof execFile>[3]);
 }) as ExecFileFn;
@@ -1269,15 +1273,15 @@ export interface QmdSearchResult {
 	[key: string]: unknown;
 }
 
-function getQmdResultPath(r: QmdSearchResult): string | undefined {
+export function getQmdResultPath(r: QmdSearchResult): string | undefined {
 	return r.path ?? r.file;
 }
 
-function getQmdResultText(r: QmdSearchResult): string {
+export function getQmdResultText(r: QmdSearchResult): string {
 	return r.content ?? r.chunk ?? r.snippet ?? "";
 }
 
-function stripAnsi(text: string): string {
+export function stripAnsi(text: string): string {
 	// qmd may emit spinners/progress bars even with --json, especially on first model download.
 	// Strip ANSI CSI/OSC sequences so we can reliably find and parse JSON payloads.
 	// CSI parameter bytes include private-mode sequences such as ESC[?25l / ESC[?25h.
@@ -1285,7 +1289,7 @@ function stripAnsi(text: string): string {
 	return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007]*(\u0007|\u001b\\)/g, "");
 }
 
-function parseQmdJson(stdout: string): unknown {
+export function parseQmdJson(stdout: string): unknown {
 	const trimmed = stdout.trim();
 	if (!trimmed) return [];
 	if (trimmed === "No results found." || trimmed === "No results found") return [];
@@ -1300,9 +1304,7 @@ function parseQmdJson(stdout: string): unknown {
 		throw new Error(`Failed to parse qmd output: ${trimmed.slice(0, 200)}`);
 	}
 
-	const jsonText = lines.slice(startLine).join("\n").trim();
-	if (!jsonText) return [];
-	return JSON.parse(jsonText);
+	return JSON.parse(lines.slice(startLine).join("\n").trim());
 }
 
 export type QmdSearchMode = "keyword" | "semantic" | "deep";
@@ -1335,11 +1337,8 @@ export function runQmdSearch(
 				const results = Array.isArray(parsed) ? parsed : (envelope.results ?? envelope.hits ?? []);
 				resolve({ results, stderr: stderr ?? "" });
 			} catch (parseErr) {
-				if (parseErr instanceof Error) {
-					reject(parseErr);
-					return;
-				}
-				reject(new Error(`Failed to parse qmd output: ${stdout.slice(0, 200)}`));
+				// `parseQmdJson` only ever throws an `Error` (its own or `JSON.parse`'s `SyntaxError`).
+				reject(parseErr as Error);
 			}
 		});
 	});
@@ -1370,11 +1369,10 @@ export async function probeEmbeddings(): Promise<"ready" | "missing" | "unknown"
 				timer = setTimeout(() => reject(new Error("timeout")), probeTimeoutMs);
 			}),
 		]);
-		return /need embeddings/i.test(stderr ?? "") ? "missing" : "ready";
+		return /need embeddings/i.test(stderr) ? "missing" : "ready";
 	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		if (/need embeddings/i.test(msg)) return "missing";
-		return "unknown";
+		// Both rejections (`runQmdSearch` and the timeout race) are `Error`s.
+		return /need embeddings/i.test((err as Error).message) ? "missing" : "unknown";
 	} finally {
 		clearTimeout(timer);
 	}
@@ -1434,7 +1432,7 @@ function refreshMemorySnapshot(reason: string) {
 	snapshotDirty = false;
 }
 
-function getSnapshotMode(): "stable" | "refresh" | "per-turn" {
+export function getSnapshotMode(): "stable" | "refresh" | "per-turn" {
 	const mode = (process.env.PI_MEMORY_SNAPSHOT ?? "stable").toLowerCase();
 	if (mode === "per-turn") return "per-turn";
 	if (mode === "refresh") return "refresh";
@@ -1520,38 +1518,36 @@ export default function (pi: ExtensionAPI) {
 
 		let summaryTimer: ReturnType<typeof setTimeout> | undefined;
 		try {
-			if (reason) {
-				ensureDirs();
-				// Race the summary against a self-imposed timeout: pi core awaits
-				// shutdown handlers with no timeout, so a hanging provider would
-				// otherwise block quitting indefinitely. On expiry nothing is
-				// persisted (the late result, if any, is simply dropped).
-				const summaryWork = generateExitSummary(ctx);
-				const expired = new Promise<null>((resolve) => {
-					summaryTimer = setTimeout(() => resolve(null), getExitSummaryTimeoutMs());
-				});
-				const result = await Promise.race([summaryWork, expired]);
-				// Only persist real summaries. The old fallback appended an
-				// all-"None." boilerplate block on every failed summarization
-				// (no API key, empty response, …), polluting the daily log —
-				// which is then re-injected into context every session start.
-				// Successful-but-empty summaries (every section "None.") are
-				// filtered out for the same reason.
-				if (result?.hasMessages && result.summary && !isExitSummaryEmpty(result.summary)) {
-					const summary = result.summary;
-					const sid = shortSessionId(ctx.sessionManager.getSessionId());
-					const ts = nowTimestamp();
-					const entry = formatExitSummaryEntry(summary, reason, sid, ts);
-					const filePath = dailyPath(todayStr());
-					const existing = readFileSafe(filePath) ?? "";
-					const separator = existing.trim() ? "\n\n" : "";
-					fs.writeFileSync(filePath, existing + separator + entry, "utf-8");
-					await ensureQmdAvailableForUpdate();
-					await runQmdUpdateNow();
-				}
+			ensureDirs();
+			// Race the summary against a self-imposed timeout: pi core awaits
+			// shutdown handlers with no timeout, so a hanging provider would
+			// otherwise block quitting indefinitely. On expiry nothing is
+			// persisted (the late result, if any, is simply dropped).
+			const summaryWork = generateExitSummary(ctx);
+			const expired = new Promise<null>((resolve) => {
+				summaryTimer = setTimeout(() => resolve(null), getExitSummaryTimeoutMs());
+			});
+			const result = await Promise.race([summaryWork, expired]);
+			// Only persist real summaries. The old fallback appended an
+			// all-"None." boilerplate block on every failed summarization
+			// (no API key, empty response, …), polluting the daily log —
+			// which is then re-injected into context every session start.
+			// Successful-but-empty summaries (every section "None.") are
+			// filtered out for the same reason.
+			if (result?.hasMessages && result.summary && !isExitSummaryEmpty(result.summary)) {
+				const summary = result.summary;
+				const sid = shortSessionId(ctx.sessionManager.getSessionId());
+				const ts = nowTimestamp();
+				const entry = formatExitSummaryEntry(summary, reason, sid, ts);
+				const filePath = dailyPath(todayStr());
+				const existing = readFileSafe(filePath) ?? "";
+				const separator = existing.trim() ? "\n\n" : "";
+				fs.writeFileSync(filePath, existing + separator + entry, "utf-8");
+				await ensureQmdAvailableForUpdate();
+				await runQmdUpdateNow();
 			}
 		} finally {
-			if (summaryTimer) clearTimeout(summaryTimer);
+			clearTimeout(summaryTimer);
 			if (updateTimer) {
 				clearTimeout(updateTimer);
 				updateTimer = null;
@@ -1603,7 +1599,7 @@ export default function (pi: ExtensionAPI) {
 					memorySnapshot === null ? "before_agent_start" : snapshotDirty ? "long_term_write" : "day_rollover";
 				refreshMemorySnapshot(reason);
 			}
-			memoryContext = memorySnapshot ?? "";
+			memoryContext = memorySnapshot as string;
 			// Deliberately carries no timestamp and no reason word: both change
 			// between turns without the memory itself changing, which is enough on
 			// its own to invalidate the cache this branch is trying to preserve.
@@ -2335,7 +2331,7 @@ export default function (pi: ExtensionAPI) {
 
 			try {
 				const { results, stderr } = await runQmdSearch(mode, params.query, limit);
-				const needsEmbed = /need embeddings/i.test(stderr ?? "");
+				const needsEmbed = /need embeddings/i.test(stderr);
 				// Self-heal: any "need embeddings" warning (even with partial
 				// results) kicks off an incremental background embed.
 				const embedStarted = needsEmbed ? ensureQmdEmbed() : false;
@@ -2394,7 +2390,7 @@ export default function (pi: ExtensionAPI) {
 					content: [
 						{
 							type: "text",
-							text: `memory_search error: ${err instanceof Error ? err.message : String(err)}`,
+							text: `memory_search error: ${(err as Error).message}`,
 						},
 					],
 					isError: true,

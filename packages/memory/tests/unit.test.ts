@@ -13,6 +13,7 @@ const mock = vi.fn;
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 import {
 	_clearEmbedInFlight,
@@ -68,9 +69,10 @@ type Loose = any;
 // ---------------------------------------------------------------------------
 
 let tmpDir: string;
+let removeTmpDir: () => void;
 
 function setupTmpDir() {
-	tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-memory-test-"));
+	({ dir: tmpDir, remove: removeTmpDir } = makeOwnedTempDir("pi-memory-test-"));
 	_setBaseDir(tmpDir);
 }
 
@@ -78,7 +80,7 @@ function cleanupTmpDir() {
 	_resetBaseDir();
 	_setQmdAvailable(false);
 	_clearUpdateTimer();
-	fs.rmSync(tmpDir, { recursive: true, force: true });
+	removeTmpDir();
 }
 
 /** Create a mock ExtensionAPI and capture registered tools/hooks. */
@@ -319,12 +321,13 @@ describe("buildQmdSpawn", () => {
 
 describe("resolveQmdJsPath", () => {
 	let scratchDir: string;
+	let removeScratchDir: () => void;
 	beforeEach(() => {
-		scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-memory-qmd-resolve-"));
+		({ dir: scratchDir, remove: removeScratchDir } = makeOwnedTempDir("pi-memory-qmd-resolve-"));
 		_resetQmdJsResolutionForTest();
 	});
 	afterEach(() => {
-		fs.rmSync(scratchDir, { recursive: true, force: true });
+		removeScratchDir();
 		_resetQmdJsResolutionForTest();
 	});
 
