@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 FetchFn = Callable[[str], bytes]
 VerifyFn = Callable[[Path, str, str, str], None]
 CACHE_MISS_EXIT_CODE = 3
+MAX_DEV_STOCK_BYTES = 1024 * 1024
 OWNED_MARKER = "nredd"
 OWNED_NPM_SCOPE = f"@{OWNED_MARKER}/"
 NPM_SCHEME = "npm:"
@@ -313,23 +314,27 @@ def load_dev_stack(stack_path: Path) -> dict[str, Any]:
 def load_dev_stock(stock_path: Path) -> dict[str, Any]:
     """Summarize a local stock snapshot file for development ONLY. UNVERIFIED.
 
-    Nothing here is verified: there is no pin, digest check, cache, attestation, producer
-    identity or binding of the declared installer, reviewed pin or graphs. The summary is
-    labelled `"mode": "dev-stock"`, `owned_packages` is empty (no gate verified any package)
-    and every identity the file claims is reported only under `declared`. No pin, sync, repin
+    Nothing here is verified: there is no pin, cache, attestation, producer identity or
+    binding of the declared installer, reviewed pin or graphs. The only checks are that the
+    file is well formed and that its own `stack_sha256` matches its own selection, which is
+    self-consistency of author-provided bytes, not authentication. The summary is labelled
+    `"mode": "dev-stock"`, `owned_packages` is empty (no gate verified any package) and
+    every identity the file claims is reported only under `declared`. No pin, sync, repin
     or doctor path accepts a stock snapshot; they reject it as an invalid promoted snapshot.
 
     Parameters:
-        stock_path (Path): local schema 2 snapshot; a regular file, never a symlink.
+        stock_path (Path): local schema 2 snapshot of at most `MAX_DEV_STOCK_BYTES`. The final
+            path component must be a regular file, not a symlink; parent directories are not
+            checked.
 
     Returns:
         dict[str, Any]: the labelled development summary.
 
     Raises:
-        StackCliError: the path is not a regular file, or the document is invalid.
+        StackCliError: the file is not regular, is too large, or the document is invalid.
     """
     try:
-        contents = read_regular_bytes(stock_path)
+        contents = read_regular_bytes(stock_path, limit=MAX_DEV_STOCK_BYTES)
         snapshot = StockSnapshot.model_validate_json(contents)
     except (OSError, ValueError, RecursionError) as exc:
         raise StackCliError(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from pi_release.doctor import npm_root, run_doctor
 from pi_release.stack import PackageSource
 from pi_release.stack_cli import (
     CACHE_MISS_EXIT_CODE,
+    MAX_DEV_STOCK_BYTES,
     CacheMissError,
     StackCliError,
     load_cached_snapshot,
@@ -200,6 +202,7 @@ def test_dev_stock_unfiltered_and_disabled_extension(tmp_path: Path) -> None:
 def test_dev_stock_fails_closed_on_bad_input(tmp_path: Path) -> None:
     """Missing, nonregular, symlinked, malformed, invalid and hostile files are all refused."""
     good = write_stock(tmp_path)
+    raw = good.read_bytes()
     link = tmp_path / "link.json"
     link.symlink_to(good)
     invalid = json.dumps(make_stock_document(stack_sha256="0" * 64)).encode()
@@ -210,6 +213,7 @@ def test_dev_stock_fails_closed_on_bad_input(tmp_path: Path) -> None:
         write_stock(tmp_path, b"not json", "malformed.json"),
         write_stock(tmp_path, DEEP, "deep.json"),
         write_stock(tmp_path, invalid, "invalid.json"),
+        write_stock(tmp_path, raw + b" " * MAX_DEV_STOCK_BYTES, "oversized.json"),
     ):
         with pytest.raises(StackCliError, match="Invalid dev stock snapshot"):
             load_dev_stock(path)
@@ -238,7 +242,9 @@ def stock_cache(tmp_path: Path) -> tuple[bytes, Path, dict[str, str], Any]:
     return raw, pin_path, {"PI_STACK_CACHE": str(cache)}, pin
 
 
-def test_production_pin_consumers_reject_schema_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_production_pin_consumers_reject_schema_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Even with a matching digest pin and a populated cache, no pin consumer accepts stock."""
     raw, pin_path, env, pin = stock_cache(tmp_path)
     with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
@@ -248,6 +254,7 @@ def test_production_pin_consumers_reject_schema_2(tmp_path: Path, capsys: pytest
     with pytest.raises(CacheMissError, match="Cached stack rejected"):
         load_cached_snapshot(pin_path, env)
     assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    monkeypatch.setattr("sys.stdin", io.StringIO("[]"))
     assert main(["repin", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
     capsys.readouterr()
 

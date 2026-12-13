@@ -56,17 +56,21 @@ def read_regular(path: Path, *, follow: bool) -> str | None:
         return handle.read()
 
 
-def read_regular_bytes(path: Path) -> bytes:
+def read_regular_bytes(path: Path, *, limit: int | None = None) -> bytes:
     """Read raw diagnostic bytes without following a final link or blocking on a FIFO.
+
+    Only the final path component is checked; parent directories may be symlinks.
 
     Parameters:
         path (Path): candidate file; parent policy belongs to the calling collector.
+        limit (int | None): maximum accepted size in bytes, or `None` for unbounded.
 
     Returns:
         bytes: unmodified contents of the opened regular file.
 
     Raises:
         NonRegularFileError: the entry or opened descriptor is not regular.
+        ValueError: the file is larger than `limit`.
         OSError: the path disappears or opening/reading fails.
     """
     if entry_kind(path) != "file":
@@ -75,7 +79,12 @@ def read_regular_bytes(path: Path) -> bytes:
     with os.fdopen(os.open(path, flags), "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise NonRegularFileError("Diagnostic candidate stopped being a regular file")
-        return handle.read()
+        if limit is None:
+            return handle.read()
+        data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"Diagnostic candidate exceeds {limit} bytes")
+        return data
 
 
 def entry_kind(path: Path) -> str | None:

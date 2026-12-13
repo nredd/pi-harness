@@ -106,7 +106,7 @@ class PackageSource(BaseModel):
 
 
 class SourceSelection(Protocol):
-    """The ordered sources and exclusions shared by a `Stack` and a stock snapshot."""
+    """The read-only ordered sources and exclusions a `Stack` or a dev stock document provides."""
 
     @property
     def sources(self) -> list[str | PackageSource]:
@@ -438,7 +438,8 @@ def package_declarations(stack: SourceSelection, sources: list[str]) -> list[str
     stays installed and declared, with `extensions: []` so Pi never loads it.
 
     Parameters:
-        stack (Stack): validated filters and exclusions.
+        stack (SourceSelection): ordered sources with filters, and exclusions; a `Stack` or any
+            object with the same `sources` and `disabled_extensions`.
         sources (list[str]): resolved install arguments, one per `stack.sources` entry.
 
     Returns:
@@ -495,7 +496,7 @@ def package_agents_policy(stack: SourceSelection) -> dict[str, bool]:
     unfiltered stack (e.g. local) keeps full-preset agent discovery on purpose.
 
     Parameters:
-        stack (Stack): validated stack document.
+        stack (SourceSelection): ordered sources; a `Stack` or any object with the same `sources`.
 
     Returns:
         dict[str, bool]: `{"packageAgents": False}` for a filtered stack, otherwise empty.

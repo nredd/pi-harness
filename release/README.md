@@ -377,12 +377,13 @@ world-readable files fail closed.
 `pi_release.stock_snapshot.StockSnapshot` is a local, DEVELOPMENT-ONLY, UNVERIFIED `schema_version` 2
 document with no fork core identity. It declares ordered exact npm `sources` (an omitted filter
 inherits, `[]` disables), `settings`, `disabled_extensions`, owned package integrity, an installer
-commit, a reviewed upstream pin digest and per-platform graph digests, with `stack_sha256` covering
-the canonical selection. Every one of those is a claim: no stock producer identity exists, nothing
+commit, a reviewed upstream pin digest and per-platform graph digests, with an author-provided `stack_sha256`
+over the canonical selection, which only checks the file against itself. Every one of those is a claim: no stock producer identity exists, nothing
 binds the declared installer, reviewed pin or graphs to authenticated inputs, and no digest pin or
 attestation applies. Authenticated producer identity and input binding are deferred work.
 
-`pi-stack show --stock-dev FILE` is the only reader. It prints `"mode": "dev-stock"` and
+`pi-stack show --stock-dev FILE` is the only reader. The file is capped at 1 MiB; only its final path
+component must be a regular, non-symlink file (parent directories are not checked), as for other dev inputs. It prints `"mode": "dev-stock"` and
 `"verified": false`, an empty `owned_packages` and no `core`, with every claimed identity under
 `declared`, like `--stack` for dev stacks. It is not a source for pins, `sync`, `pin`, `repin`,
 `pi-doctor`, the installer or promotion: all of those parse only promoted schema 1 and reject

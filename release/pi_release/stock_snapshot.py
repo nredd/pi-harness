@@ -40,7 +40,7 @@ SHA256_PATTERN = re.compile(rf"[0-9a-f]{{{SHA256_HEX_LENGTH}}}")
 
 
 class StockSnapshot(BaseModel):
-    """One stock selection and the identities it is bound to."""
+    """One stock selection and the installer, pin and graph identities it declares (unverified)."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     schema_version: Literal[2] = Field(description="Stock snapshot schema; promoted snapshots are schema 1")
@@ -49,11 +49,12 @@ class StockSnapshot(BaseModel):
         pattern=rf"^[0-9a-f]{{{GIT_SHA_LENGTH}}}$", description="Frozen installer commit"
     )
     reviewed_pin_sha256: str = Field(
-        pattern=rf"^[0-9a-f]{{{SHA256_HEX_LENGTH}}}$", description="Reviewed upstream pin byte digest"
+        pattern=rf"^[0-9a-f]{{{SHA256_HEX_LENGTH}}}$",
+        description="Declared digest of the reviewed upstream pin bytes (a claim)",
     )
     stack_sha256: str = Field(
         pattern=rf"^[0-9a-f]{{{SHA256_HEX_LENGTH}}}$",
-        description="SHA-256 of the canonical `sources`, `settings` and `disabled_extensions` JSON",
+        description="Author-provided SHA-256 of the canonical selection; a self-check only",
     )
     sources: list[str | PackageSource] = Field(
         min_length=1, description="Ordered exact npm sources; an omitted filter inherits, `[]` disables"
@@ -63,7 +64,7 @@ class StockSnapshot(BaseModel):
         description="Source -> documented headless exclusion; still installed"
     )
     owned_packages: list[OwnedPackageEvidence] = Field(
-        description="Verified `@nredd/` package versions and registry integrity, exactly the owned sources"
+        description="Claimed `@nredd/` versions and registry integrity, covering exactly the owned sources"
     )
     graph_sha256: dict[str, dict[str, str]] = Field(
         description="Exact graph byte SHA-256 per platform and `core`/`agent` root"
@@ -88,7 +89,7 @@ class StockSnapshot(BaseModel):
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
-        """Fail closed on ambiguous sources, unbound digests and incomplete evidence.
+        """Fail closed on ambiguous sources, malformed digests and incomplete declarations.
 
         Returns:
             Self: the validated snapshot.
