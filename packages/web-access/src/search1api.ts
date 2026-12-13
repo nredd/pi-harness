@@ -185,8 +185,7 @@ function mapSearchResults(results: Search1APISearchResult[] | undefined): Search
 	});
 }
 
-function mapInlineContent(results: Search1APISearchResult[] | undefined): ExtractedContent[] {
-	if (!Array.isArray(results)) return [];
+function mapInlineContent(results: Search1APISearchResult[]): ExtractedContent[] {
 	return results.flatMap((item) => {
 		if (!item || typeof item.link !== "string" || item.link.trim().length === 0) return [];
 		if (typeof item.content !== "string" || item.content.trim().length === 0) return [];
@@ -219,7 +218,7 @@ export async function searchWithSearch1API(
 		const results = mapSearchResults(data.results);
 		const response: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 		if (options.includeContent) {
-			const inlineContent = mapInlineContent(data.results);
+			const inlineContent = mapInlineContent(data.results as Search1APISearchResult[]);
 			if (inlineContent.length > 0) response.inlineContent = inlineContent;
 		}
 		activityMonitor.logComplete(activityId, 200);
@@ -231,7 +230,7 @@ export async function searchWithSearch1API(
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
@@ -277,7 +276,7 @@ export async function extractWithSearch1API(
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
