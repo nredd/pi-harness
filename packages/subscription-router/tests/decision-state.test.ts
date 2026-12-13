@@ -1,0 +1,66 @@
+/** Branch-stored routing history (#1720). Plain module and plain objects only: no Pi host, fork or stock runtime. */
+import { describe, expect, it } from "vitest";
+import { HISTORY_LIMIT, historyFromBranch, nextHistory, ROUTE_STATE_ENTRY } from "../src/decision-state.ts";
+import type { RouteDecision } from "../src/router.ts";
+
+const decision = (chosen: string, at = 1): RouteDecision =>
+	({ at, profile: "p", strategy: "ordered", reason: "user", chosen, candidates: [], blocked: [] }) as RouteDecision;
+const entry = (modelId: string, state: unknown, provider = "router") => ({
+	type: "custom",
+	customType: ROUTE_STATE_ENTRY,
+	data: { provider, modelId, state },
+});
+
+describe("nextHistory", () => {
+	it("stores a profile's first decision and each change of chosen model, not every route", () => {
+		const first = nextHistory(undefined, [decision("a/one")]);
+		expect(first).toEqual({ v: 1, decisions: [decision("a/one")] });
+		expect(nextHistory(first, [decision("a/one", 2)])).toBeUndefined();
+		const second = nextHistory(first, [decision("a/one", 2), decision("b/two", 3)]);
+		expect(second?.decisions.map((d) => d.chosen)).toEqual(["a/one", "b/two"]);
+	});
+
+	it("returns nothing when no decision was made, so no state entry is appended", () => {
+		expect(nextHistory(undefined, [])).toBeUndefined();
+		expect(nextHistory({ v: 1, decisions: [decision("a/one")] }, [])).toBeUndefined();
+	});
+
+	it("keeps only the last five and treats unreadable state as empty, never as authority", () => {
+		let state = nextHistory(undefined, [decision("m0")]);
+		for (let i = 1; i < 9; i++) state = nextHistory(state, [decision(`m${i}`, i)]);
+		expect(state?.decisions.map((d) => d.chosen)).toEqual(["m4", "m5", "m6", "m7", "m8"]);
+		expect(HISTORY_LIMIT).toBe(5);
+		for (const bad of [null, "x", 3, { v: 2, decisions: [] }, { v: 1, decisions: "x" }])
+			expect(nextHistory(bad, [decision("a/one")])?.decisions).toHaveLength(1);
+	});
+});
+
+describe("historyFromBranch", () => {
+	it("returns the latest stored state of each profile of the provider, oldest first, capped", () => {
+		const branch = [
+			entry("fast", { v: 1, decisions: [decision("a", 1)] }),
+			entry("fast", { v: 1, decisions: [decision("a", 1), decision("b", 4)] }),
+			entry("deep", { v: 1, decisions: [decision("c", 2), decision("d", 3)] }),
+			entry("other", { v: 1, decisions: [decision("x", 9)] }, "elsewhere"),
+			{ type: "custom", customType: "something-else", data: { provider: "router", modelId: "fast", state: {} } },
+			{ type: "message" },
+			entry("bad", "not a history"),
+		];
+		expect(historyFromBranch(branch, "router").map((d) => d.chosen)).toEqual(["a", "c", "d", "b"]);
+	});
+
+	it("caps at the last five and is empty without a branch", () => {
+		const many = { v: 1, decisions: Array.from({ length: 5 }, (_v, i) => decision(`m${i}`, i)) };
+		const other = { v: 1, decisions: [decision("late", 99)] };
+		const got = historyFromBranch([entry("a", many), entry("b", other)], "router");
+		expect(got.map((d) => d.chosen)).toEqual(["m1", "m2", "m3", "m4", "late"]);
+		expect(historyFromBranch(undefined, "router")).toEqual([]);
+	});
+
+	it("a resumed branch continues from its stored history", () => {
+		const stored = nextHistory(undefined, [decision("a/one", 1)]);
+		const resumed = historyFromBranch([entry("fast", stored)], "router");
+		expect(nextHistory({ v: 1, decisions: resumed }, [decision("a/one", 2)])).toBeUndefined();
+		expect(nextHistory({ v: 1, decisions: resumed }, [decision("b/two", 3)])?.decisions).toHaveLength(2);
+	});
+});

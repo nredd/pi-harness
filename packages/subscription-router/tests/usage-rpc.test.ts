@@ -648,6 +648,36 @@ describe("router usage RPC", () => {
 		).resolves.toMatchObject({ model: { provider: "openai-codex", id: "terra" } });
 	});
 
+	it("stores decision history in the returned branch state and status reads it back after a reload (#1720)", async () => {
+		const { h, ctx, notify, tick } = await routed();
+		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
+		tick(MINUTE);
+		const first = await registration?.route({ reason: "user", thinkingLevel: "off" } as never, ctx as never);
+		expect(first?.state).toMatchObject({ v: 1, decisions: [{ chosen: "openai-codex/terra" }] });
+		// Same choice again: the stored state is left alone (no new branch entry).
+		tick(MINUTE);
+		const again = await registration?.route(
+			{ reason: "user", thinkingLevel: "off", state: first?.state } as never,
+			ctx as never,
+		);
+		expect(again?.state).toBeUndefined();
+		// A reload keeps no in-memory log; the branch entry stock stored is what `/router status` shows.
+		const branch = [
+			{
+				type: "custom",
+				customType: "pi.virtual-model-state",
+				data: { provider: "router", modelId: "default", state: first?.state },
+			},
+		];
+		const reloaded = await harness(false, [
+			{ id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] },
+		]);
+		const text = vi.fn();
+		await reloaded.status({ ...ctx, ui: { notify: text }, sessionManager: { getBranch: () => branch } } as never);
+		expect(String(text.mock.calls[0]?.[0])).toContain("router/default user -> openai-codex/terra");
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("refuses a retry on a registrant context whose selection changed or whose session went stale", async () => {
 		const { h, ctx } = await routed();
 		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];

@@ -50,7 +50,10 @@ error stands and only a fresh user request retries. Likewise a route without a p
 writes. Neither depends on `ctx.signal`: its presence does not prove cancellation safety. The removed handler and
 `src/recovery.ts` (with their unit tests) are at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`;
 re-enabling needs a host measurement of abort, requester-ownership and late-confirmation behavior. Retry routing
-(`reason: "retry"`) still confirms inside `route()` under the selection guards in `tests/scenarios/ownership.test.ts`. A retry on a registrant context (stock passes no requester) is guarded by that context's own session manager and
+(`reason: "retry"`) still confirms inside `route()` under the selection guards in `tests/scenarios/ownership.test.ts`. Decision history rides in stock's per-branch virtual-model state: a route returns `state: { v: 1, decisions }` (a profile's first
+decision and each change of chosen model, last 5), stock stores it on the requesting branch and hands it back as `request.state`, and
+`/router status` falls back to the entries stored on the branch, so history survives reload and resume without any requester
+write. That stock behavior is read from the pinned declarations, not measured. A retry on a registrant context (stock passes no requester) is guarded by that context's own session manager and
 refuses on a changed selection or a stale session.
 The real-child in-process proofs (`tests/inprocess/router-*.test.ts`) were written for the retired contract and
 are not yet reconciled (#1720).

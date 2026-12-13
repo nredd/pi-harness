@@ -14,6 +14,7 @@ import {
 	type ExtensionContext,
 	type ExtensionFactory,
 	getAgentDir,
+	type ModelRoute,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CODEX_PROVIDER } from "./codex-contract.ts";
@@ -29,6 +30,7 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
+import { historyFromBranch, nextHistory } from "./decision-state.ts";
 import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify } from "./failure.ts";
@@ -395,15 +397,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				name: profile.name,
 				thinkingLevels: THINKING_LEVELS,
 				route: async (request, ctx) => {
+					// Decisions of this request, kept in the branch's stock route state besides the in-memory log.
+					const made: RouteDecision[] = [];
+					const stored = (route: ModelRoute): ModelRoute => {
+						const state = nextHistory(request.state, made);
+						return state ? { ...route, state } : route;
+					};
 					const { session, appendEntry } = ctx as RequesterContext;
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
 					if (!session || !appendEntry || !("sessionManager" in session)) {
 						// No requester in the context (stock builds `ctx` per request for the session that registered the route).
 						// A retry is only valid while that session's selection is unchanged; a stale context fails closed.
 						const env = routeEnv(registry ?? ctx, usage, confirmation);
-						if (request.reason !== "retry") return router.route(profile, request, env);
-						const current = retryGuard(ctx, request.signal);
-						return router.route(profile, request, { ...env, assertCurrent: current });
+						const onDecision = (decision: RouteDecision): void => {
+							record(decision);
+							made.push(decision);
+						};
+						const guarded =
+							request.reason === "retry" ? { ...env, assertCurrent: retryGuard(ctx, request.signal) } : env;
+						return stored(await router.route(profile, request, guarded, onDecision));
 					}
 					const requester = { session, appendEntry };
 					const current = request.reason === "retry" ? captureSelection(session, request.signal) : () => true;
@@ -411,11 +423,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						if (!current()) throw new Error("subscription-router: request selection changed or was cancelled");
 					};
 					// Shared confirmation may finish, but only its original requester can commit a route.
-					return router.route(
-						profile,
-						request,
-						{ ...routeEnv(registry ?? ctx, usage, confirmation), assertCurrent },
-						(decision) => recordFor(requester, decision),
+					return stored(
+						await router.route(
+							profile,
+							request,
+							{ ...routeEnv(registry ?? ctx, usage, confirmation), assertCurrent },
+							(decision) => {
+								recordFor(requester, decision);
+								made.push(decision);
+							},
+						),
 					);
 				},
 			});
@@ -608,7 +625,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
 				}
 				const own = sessionDecisions(ctx.sessionManager).recent;
-				const decisions = own.length > 0 ? own : registrantState.recent;
+				// This session's live log, else the history stored on its branch (survives reload and resume), else the registrant's.
+				const stored = own.length > 0 ? [] : historyFromBranch(ctx.sessionManager?.getBranch?.(), ROUTER_PROVIDER);
+				const decisions = own.length > 0 ? own : stored.length > 0 ? stored : registrantState.recent;
 				if (decisions.length > 0) {
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
