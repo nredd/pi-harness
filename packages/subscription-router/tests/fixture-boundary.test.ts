@@ -46,7 +46,6 @@ it("router tests reach the real public SDK harness without fork testing exports"
 	const { metafile } = await testGraph(globSync("**/*.test.ts", { cwd: testDir }).map((path) => `./${path}`));
 	const inputs = Object.keys(metafile.inputs);
 	expect(inputs).toContain("fixtures/router.ts");
-	expect(inputs).toContain("fixtures/ownership.ts");
 	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
 	expect(inputs.some((path) => path.endsWith("tests/lib/src/resources.ts"))).toBe(true);
 });

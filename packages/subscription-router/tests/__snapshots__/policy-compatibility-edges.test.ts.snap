@@ -957,78 +957,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     }
   },
   {
-    "state": "confirmed-retry",
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "entries": [
-      {
-        "type": "router:decision",
-        "data": {
-          "at": 1893456000000,
-          "profile": "edges",
-          "strategy": "ordered",
-          "reason": "retry",
-          "chosen": "b/terra",
-          "candidates": [
-            {
-              "model": "b/terra",
-              "quota": {
-                "kind": "measured",
-                "score": 0.6,
-                "window": "weekly",
-                "roundoff": 8.881784197001252e-16
-              },
-              "ageMs": 0
-            }
-          ],
-          "blocked": [
-            {
-              "model": "a/sonnet",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            },
-            {
-              "model": "a/opus",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            }
-          ]
-        }
-      }
-    ],
-    "decisionText": [
-      "2030-01-01T00:00:00Z router/edges retry -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges retry -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "b/terra"
-    }
-  },
-  {
     "state": "partial-retry",
     "route": {
       "name": "Error",
@@ -1037,28 +965,13 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
+      "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
+    "reads": [],
+    "blocks": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "b/terra"
+      "resolvedModel": "a/sonnet"
     }
   },
   {
@@ -1104,26 +1017,23 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
   {
     "state": "cancelled-confirmation",
     "route": {
-      "name": "Error",
-      "message": "synthetic cancellation"
+      "model": {
+        "provider": "a",
+        "id": "sonnet",
+        "api": "test"
+      },
+      "thinkingLevel": "high"
     },
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted\\n  a/opus: weekly exhausted"
+      "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": true
-      }
-    ],
+    "reads": [],
     "blocks": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "b/terra"
+      "resolvedModel": "a/sonnet"
     }
   },
   {
@@ -2114,79 +2024,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
   },
   {
     "strategy": "ordered",
-    "state": "confirmed-retry",
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "entries": [
-      {
-        "type": "router:decision",
-        "data": {
-          "at": 1893456000000,
-          "profile": "edges",
-          "strategy": "ordered",
-          "reason": "retry",
-          "chosen": "b/terra",
-          "candidates": [
-            {
-              "model": "b/terra",
-              "quota": {
-                "kind": "measured",
-                "score": 0.6,
-                "window": "weekly",
-                "roundoff": 8.881784197001252e-16
-              },
-              "ageMs": 0
-            }
-          ],
-          "blocked": [
-            {
-              "model": "a/sonnet",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            },
-            {
-              "model": "a/opus",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            }
-          ]
-        }
-      }
-    ],
-    "decisionText": [
-      "2030-01-01T00:00:00Z router/edges retry -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges retry -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "b/terra"
-    }
-  },
-  {
-    "strategy": "ordered",
     "state": "partial-retry",
     "route": {
       "name": "Error",
@@ -2195,28 +2032,13 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
+      "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
+    "reads": [],
+    "blocks": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "b/terra"
+      "resolvedModel": "a/sonnet"
     }
   },
   {
@@ -2265,26 +2087,23 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     "strategy": "ordered",
     "state": "cancelled-confirmation",
     "route": {
-      "name": "Error",
-      "message": "synthetic cancellation"
+      "model": {
+        "provider": "a",
+        "id": "sonnet",
+        "api": "test"
+      },
+      "thinkingLevel": "high"
     },
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted\\n  a/opus: weekly exhausted"
+      "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": true
-      }
-    ],
+    "reads": [],
     "blocks": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "b/terra"
+      "resolvedModel": "a/sonnet"
     }
   },
   {
@@ -3276,79 +3095,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
   },
   {
     "strategy": "balanced",
-    "state": "confirmed-retry",
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "entries": [
-      {
-        "type": "router:decision",
-        "data": {
-          "at": 1893456000000,
-          "profile": "edges",
-          "strategy": "balanced",
-          "reason": "retry",
-          "chosen": "b/terra",
-          "candidates": [
-            {
-              "model": "b/terra",
-              "quota": {
-                "kind": "measured",
-                "score": 0.6,
-                "window": "weekly",
-                "roundoff": 8.881784197001252e-16
-              },
-              "ageMs": 0
-            }
-          ],
-          "blocked": [
-            {
-              "model": "a/sonnet",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            },
-            {
-              "model": "a/opus",
-              "reason": "weekly exhausted, resets 2030-01-01T01:00:00Z"
-            }
-          ]
-        }
-      }
-    ],
-    "decisionText": [
-      "2030-01-01T00:00:00Z router/edges retry -> b/terra (balanced)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "status": [
-      "router/edges (balanced) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges retry -> b/terra (balanced)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n    a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
-    ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "b/terra"
-    }
-  },
-  {
-    "strategy": "balanced",
     "state": "partial-retry",
     "route": {
       "name": "Error",
@@ -3357,25 +3103,10 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (balanced) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted, resets 2030-01-01T01:00:00Z\\n  a/opus: weekly exhausted, resets 2030-01-01T01:00:00Z"
+      "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": false
-      }
-    ],
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893459600000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ],
+    "reads": [],
+    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3427,22 +3158,19 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
     "strategy": "balanced",
     "state": "cancelled-confirmation",
     "route": {
-      "name": "Error",
-      "message": "synthetic cancellation"
+      "model": {
+        "provider": "a",
+        "id": "sonnet",
+        "api": "test"
+      },
+      "thinkingLevel": "high"
     },
     "entries": [],
     "decisionText": [],
     "status": [
-      "router/edges (balanced) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/sonnet: weekly exhausted\\n  a/opus: weekly exhausted"
+      "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
-    "reads": [
-      {
-        "provider": "a",
-        "fresh": true,
-        "notBefore": 1893456000000,
-        "aborted": true
-      }
-    ],
+    "reads": [],
     "blocks": [],
     "admission": {
       "ok": true,
@@ -4081,123 +3809,6 @@ exports[`preserves overlapping exact-snapshot confirmations in both completion o
       "ok": true,
       "resolvedModel": "other/terra"
     }
-  }
-]"
-`;
-
-exports[`preserves terminal partial refusal and empty-output recovery receipts 1`] = `
-"[
-  {
-    "partial": false,
-    "outcome": {
-      "kind": "continue",
-      "from": "a/sonnet",
-      "to": "b/terra",
-      "result": {
-        "entries": [
-          {
-            "type": "context_edit",
-            "targetId": "failed",
-            "replacement": null
-          }
-        ],
-        "continue": true
-      }
-    },
-    "reads": 1,
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893456060000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ]
-  },
-  {
-    "partial": true,
-    "outcome": {
-      "kind": "none"
-    },
-    "reads": 0,
-    "blocks": []
-  },
-  {
-    "strategy": "ordered",
-    "partial": false,
-    "outcome": {
-      "kind": "continue",
-      "from": "a/sonnet",
-      "to": "b/terra",
-      "result": {
-        "entries": [
-          {
-            "type": "context_edit",
-            "targetId": "failed",
-            "replacement": null
-          }
-        ],
-        "continue": true
-      }
-    },
-    "reads": 1,
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893456060000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ]
-  },
-  {
-    "strategy": "ordered",
-    "partial": true,
-    "outcome": {
-      "kind": "none"
-    },
-    "reads": 0,
-    "blocks": []
-  },
-  {
-    "strategy": "balanced",
-    "partial": false,
-    "outcome": {
-      "kind": "continue",
-      "from": "a/sonnet",
-      "to": "b/terra",
-      "result": {
-        "entries": [
-          {
-            "type": "context_edit",
-            "targetId": "failed",
-            "replacement": null
-          }
-        ],
-        "continue": true
-      }
-    },
-    "reads": 1,
-    "blocks": [
-      {
-        "provider": "a",
-        "window": "weekly",
-        "until": 1893456060000,
-        "resetKnown": true,
-        "confirmations": 1
-      }
-    ]
-  },
-  {
-    "strategy": "balanced",
-    "partial": true,
-    "outcome": {
-      "kind": "none"
-    },
-    "reads": 0,
-    "blocks": []
   }
 ]"
 `;

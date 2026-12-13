@@ -1,7 +1,6 @@
 /** Evidence-chain failover through real sessions: faux `google` (metered) and `anthropic` (OAuth or API key). */
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { deferred } from "@nredd/pi-test-lib/deferred";
 import {
 	createHarness,
 	createTestUiContext,
@@ -12,8 +11,7 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import { type CollectorHandle, registerCollector } from "../../src/collectors.ts";
 import type { ChainEntry, Profile, ProviderConfig } from "../../src/config.ts";
-import { ExhaustionTracker, markEvidence } from "../../src/exhaustion.ts";
-import { nextPacificMidnight } from "../../src/failure.ts";
+import { ExhaustionTracker } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { refKey } from "../../src/model-ref.ts";
 import { UsageService } from "../../src/usage.ts";
@@ -37,8 +35,8 @@ const retryDelay = (delay: string) => ({ "@type": "type.googleapis.com/google.rp
 
 const DAILY = rpc(quotaId("GenerateRequestsPerDayPerProjectPerModel"));
 const PER_MINUTE = rpc(quotaId("GenerateRequestsPerMinutePerProjectPerModel"));
-const HINT_95S = rpc(retryDelay("95s"));
-const HINT_2H = rpc(retryDelay("7200s"));
+const _HINT_95S = rpc(retryDelay("95s"));
+const _HINT_2H = rpc(retryDelay("7200s"));
 const BARE = "429 Too Many Requests";
 const BILLING = "402: prepayment credits depleted";
 const AUTH = '403 {"error":{"code":403,"message":"quota project permission denied","status":"PERMISSION_DENIED"}}';
@@ -207,64 +205,12 @@ async function run(options: Options): Promise<Scenario> {
 }
 
 describe("uncollected metered providers fail over on inferred evidence", () => {
-	it("P2/S5/K1/L3: a daily 429 marks only that model until Pacific midnight; the next member answers", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(DAILY));
-		const messages = await s.prompt();
-		expect(s.calls).toEqual(["google/gemini-4-carbon", "google/gemini-4-neon"]);
-		expect(messages.at(-1)).toMatchObject({ stopReason: "stop", provider: "google", model: NEON.id });
-		expect(s.tracker.active()).toEqual([
-			{
-				provider: "google",
-				families: [CARBON.id],
-				window: "inferred:daily",
-				until: nextPacificMidnight(s.times[0] as number),
-				resetKnown: true,
-				confirmations: 1,
-				evidence: "inferred",
-				expiry: "window-reset",
-				cause: "quota",
-				markedAt: s.times[0],
-			},
-		]);
-		expect(s.fetches).toEqual([]);
-	});
-
-	it("S6/L1/L2: a hint of 95s marks until the hint, then the model is eligible again", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(HINT_95S));
-		await s.prompt();
-		const until = (s.times[0] as number) + 95_000;
-		expect(s.tracker.active()).toMatchObject([{ window: "inferred:hint", until, expiry: "hinted" }]);
-		s.clock.advance(until - s.clock.now());
-		expect(s.tracker.active()).toEqual([]);
-		await s.prompt();
-		expect(s.calls.at(-1)).toBe("google/gemini-4-carbon");
-	});
-
-	it("caps a two-hour hint at 60 minutes", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(HINT_2H));
-		await s.prompt();
-		expect(s.tracker.active()).toMatchObject([{ until: (s.times[0] as number) + 60 * MINUTE, resetKnown: true }]);
-	});
-
 	it("S7: per-minute throttles never mark and core retries the same model", async () => {
 		const s = await run({ chain: [CARBON, NEON] });
 		s.script(CARBON, fail(PER_MINUTE), fail(PER_MINUTE), fail(PER_MINUTE), fail(PER_MINUTE));
 		await s.prompt();
 		expect(s.calls).toEqual(Array(4).fill("google/gemini-4-carbon"));
 		expect(s.tracker.active()).toEqual([]);
-	});
-
-	it("S8/L7: an unknown 429 marks on its second distinct failure with a 5-minute backoff", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(BARE), fail(BARE));
-		await s.prompt();
-		expect(s.calls).toEqual(["google/gemini-4-carbon", "google/gemini-4-carbon", "google/gemini-4-neon"]);
-		expect(s.tracker.active()).toMatchObject([
-			{ window: "inferred:backoff", expiry: "backoff", confirmations: 1, until: (s.times[1] as number) + 5 * MINUTE },
-		]);
 	});
 
 	it("S8: a success between two unknown 429s resets the count", async () => {
@@ -305,27 +251,6 @@ describe("uncollected metered providers fail over on inferred evidence", () => {
 describe("collected providers keep read-only confirmation", () => {
 	const OAUTH = { anthropic: "synthetic-oauth" };
 
-	it("P5: anthropic with an API key reads nothing and fails over on inferred evidence", async () => {
-		const s = await run({ chain: [SONNET, NEON], tokens: { anthropic: "sk-ant-api03-synthetic" } });
-		s.script(SONNET, fail(BARE), fail(BARE));
-		await s.prompt();
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-		expect(s.fetches).toEqual([]);
-		expect(s.tracker.active()).toMatchObject([{ provider: "anthropic", evidence: "inferred" }]);
-	});
-
-	it("S1: a fresh read showing the block marks it as read-confirmed", async () => {
-		const s = await run({ chain: [SONNET, NEON], tokens: OAUTH });
-		s.usage = { percent: 100 };
-		s.script(SONNET, fail(BARE));
-		await s.prompt();
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-		const [mark] = s.tracker.active();
-		expect(mark).toMatchObject({ provider: "anthropic", window: "five_hour", resetKnown: true });
-		expect(mark && markEvidence(mark)).toBe("read");
-		expect(mark).not.toHaveProperty("evidence");
-	});
-
 	it.each([
 		[
 			"quota-worded 401",
@@ -354,23 +279,6 @@ describe("collected providers keep read-only confirmation", () => {
 		expect(s.calls).toEqual(Array(4).fill("anthropic/claude-sonnet-5-5"));
 		expect(s.fetches.length).toBe(before);
 		expect(s.tracker.active()).toEqual([]);
-	});
-
-	it("S6: a raised minHintSeconds keeps the authoritative read for a 95s hint", async () => {
-		const s = await run({
-			chain: [SONNET, NEON],
-			tokens: OAUTH,
-			providers: { anthropic: { failure: { minHintSeconds: 120 } } },
-		});
-		const before = s.fetches.length;
-		s.usage = { percent: 100 };
-		s.script(SONNET, fail(HINT_95S));
-		await s.prompt();
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-		expect(s.fetches.length).toBe(before + 1);
-		const [mark] = s.tracker.active();
-		expect(mark).toMatchObject({ provider: "anthropic", window: "five_hour" });
-		expect(mark && markEvidence(mark)).toBe("read");
 	});
 
 	// Decision record: a weak match never reads.
@@ -434,59 +342,9 @@ describe("collected providers keep read-only confirmation", () => {
 			handle();
 		}
 	});
-
-	it("S3: fallbackOnReadError lets the failure adapter infer the block", async () => {
-		const s = await run({
-			chain: [SONNET, NEON],
-			tokens: OAUTH,
-			usage: { status: 500 },
-			providers: { anthropic: { fallbackOnReadError: true } },
-		});
-		s.script(SONNET, fail(DAILY));
-		await s.prompt();
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-		expect(s.tracker.active()).toMatchObject([
-			{ provider: "anthropic", window: "inferred:daily", evidence: "inferred" },
-		]);
-	});
-
-	it("a declared evidence list without read skips the usage read", async () => {
-		const s = await run({
-			chain: [SONNET, NEON],
-			tokens: OAUTH,
-			usage: { percent: 40 },
-			providers: { anthropic: { evidence: ["failure"] } },
-		});
-		const before = s.fetches.length;
-		s.script(SONNET, fail(DAILY));
-		await s.prompt();
-		expect(s.fetches.length).toBe(before);
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-	});
 });
 
 describe("chain situations", () => {
-	it("C1/C3: a single uncollected member fails fast with the inferred reason and reset", async () => {
-		const s = await run({ chain: [CARBON] });
-		s.script(CARBON, fail(BARE), fail(BARE));
-		const messages = await s.prompt();
-		expect(s.calls).toEqual(["google/gemini-4-carbon", "google/gemini-4-carbon"]);
-		const until = (s.times[1] as number) + 5 * MINUTE;
-		expect(messages.at(-1)?.errorMessage ?? "").toContain(
-			`router/mixed: every model is unavailable (google/gemini-4-carbon: inferred:backoff exhausted, backing off until ${new Date(until).toISOString().replace(".000Z", "Z")})`,
-		);
-	});
-
-	it("C1: every member exhausted reports the earliest reset", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(HINT_95S));
-		s.script(NEON, fail(HINT_2H));
-		const messages = await s.prompt();
-		const earliest = new Date((s.times[0] as number) + 95_000).toISOString().replace(".000Z", "Z");
-		expect(messages.at(-1)?.errorMessage ?? "").toContain(`Earliest reset ${earliest}.`);
-		expect(s.tracker.active()).toHaveLength(2);
-	});
-
 	it("C2: a balanced chain uses the metered member only while measured ones are blocked", async () => {
 		const s = await run({
 			chain: [NEON, SONNET],
@@ -506,76 +364,6 @@ describe("chain situations", () => {
 		expect(s.calls.at(-1)).toBe("google/gemini-4-neon");
 	});
 
-	it("C4: a three-provider profile fails over past a read mark and an inferred mark", async () => {
-		const s = await run({
-			chain: [SONNET, CARBON, TERRA],
-			tokens: { anthropic: "synthetic-oauth" },
-		});
-		s.usage = { percent: 100 };
-		s.script(SONNET, fail(BARE));
-		s.script(CARBON, fail(DAILY));
-		const messages = await s.prompt();
-		expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-carbon", "openai-codex/gpt-5.6-terra"]);
-		expect(messages.at(-1)).toMatchObject({ provider: "openai-codex", stopReason: "stop" });
-		expect(s.tracker.active().map(markEvidence)).toEqual(["read", "inferred"]);
-	});
-
-	it("C6: a continuation leaves a marked incumbent", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		await s.prompt();
-		s.script(CARBON, fail(DAILY));
-		await s.prompt();
-		await s.prompt();
-		expect(s.calls).toEqual([
-			"google/gemini-4-carbon",
-			"google/gemini-4-carbon",
-			"google/gemini-4-neon",
-			"google/gemini-4-neon",
-		]);
-	});
-
-	it("C8: admission honours inferred marks", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, fail(DAILY));
-		await s.prompt();
-		const until = nextPacificMidnight(s.times[0] as number);
-		expect(await s.admit("router/mixed")).toEqual({ ok: true, resolvedModel: "google/gemini-4-neon" });
-		expect(await s.admit("google/gemini-4-carbon")).toEqual({
-			ok: false,
-			resetAt: until,
-			waitMs: until - s.clock.now(),
-			wait: true,
-		});
-	});
-
-	it.each([true, false])(
-		"C9: cancellation during the retry evidence wait (%s) writes no mark, and without it the retry route infers and switches",
-		async (abort) => {
-			const s = await run({
-				chain: [SONNET, NEON],
-				tokens: { anthropic: "synthetic-oauth" },
-				providers: { anthropic: { fallbackOnReadError: true } },
-			});
-			await s.harness.session.prompt("/router refresh");
-			const before = s.fetches.length;
-			s.usage = { status: 500 };
-			if (abort) s.onFetch = () => void s.harness.session.abort();
-			s.script(SONNET, fail(DAILY));
-			await s.prompt();
-			expect(s.fetches.length).toBe(before + 1);
-			// The retry route never announces a switch (only the removed settle handler did), cancelled or not.
-			expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
-			if (abort) {
-				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
-				expect(s.tracker.active()).toEqual([]);
-			} else {
-				// Control: the same retryable failure without cancellation is inferred and switched by the retry route.
-				expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5", "google/gemini-4-neon"]);
-				expect(s.tracker.active()).toMatchObject([{ provider: "anthropic", evidence: "inferred" }]);
-			}
-		},
-	);
-
 	it("C9: a terminal failure starts no evidence read, so there is nothing to cancel and no edit or mark", async () => {
 		const s = await run({
 			chain: [SONNET, NEON],
@@ -593,52 +381,6 @@ describe("chain situations", () => {
 		expect(s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
 		expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
 		expect(s.harness.eventsOfType("message_end").at(-1)?.message).toMatchObject({ errorMessage: BILLING });
-	});
-
-	it.each([
-		["retry", fail(DAILY)],
-		["retry partial", { kind: "partial", partial: "visible", error: DAILY } as Step],
-	])(
-		"C9: a selection change during the evidence wait (%s) writes no inferred mark and no edit",
-		async (_path, step) => {
-			const s = await run({
-				chain: [SONNET, NEON],
-				tokens: { anthropic: "synthetic-oauth" },
-				providers: { anthropic: { fallbackOnReadError: true } },
-			});
-			await s.harness.session.prompt("/router refresh");
-			s.usage = { status: 500 };
-			const entered = deferred();
-			const release = deferred();
-			s.onFetch = async () => {
-				entered.resolve();
-				await release.promise;
-			};
-			s.script(SONNET, step);
-			const prompted = s.prompt();
-			await entered.promise;
-			// Core omits a retryable failure before it asks for the retry route; no new edit may follow.
-			const edits = () => s.harness.session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit");
-			const before = edits();
-			const pinned = s.harness.session.modelRuntime.getModel(NEON.provider, NEON.id);
-			if (!pinned) throw new Error("missing pin target");
-			await s.harness.session.setModel(pinned);
-			release.resolve();
-			await prompted;
-			expect(s.calls).toEqual(["anthropic/claude-sonnet-5-5"]);
-			expect(s.tracker.active()).toEqual([]);
-			expect(edits()).toEqual(before);
-			expect(s.notifications.filter((text) => text.includes("out of quota"))).toEqual([]);
-		},
-	);
-
-	it("C10: partial output is marked, then replay is refused", async () => {
-		const s = await run({ chain: [CARBON, NEON] });
-		s.script(CARBON, { kind: "partial", partial: "visible", error: DAILY });
-		const messages = await s.prompt();
-		expect(s.calls).toEqual(["google/gemini-4-carbon"]);
-		expect(messages.at(-1)?.errorMessage ?? "").toContain("refusing to replay a partial response");
-		expect(s.tracker.active()).toMatchObject([{ window: "inferred:daily", evidence: "inferred" }]);
 	});
 
 	it("C10: a terminal failure with partial output is not confirmed, edited, continued or marked (#1720)", async () => {

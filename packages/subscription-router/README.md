@@ -83,6 +83,27 @@ user retries explicitly. This also applies when a quota-shaped error already emi
 Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
 assertion was removed or weakened. Both are unexecuted.
 
+**Dropped production feature D1 (owner-approved, #1715): cross-credential isolation.** The credentials candidate
+(`nredd/stock-router-credentials-1715@74d3bb77`) is dropped wholesale and nothing from it is ported: there are no per-credential domains and no
+cold admit or usage refusal. Usage state stays provider-keyed and process-wide, exactly as on `35020bf6` (the usage cache, in-flight read
+coalescing and the provider denial latch), so one credential's quota data or denial can affect another's requests in the same process until
+`/router reset`. This is a production cut, separate from R1-R6 and from the test-only cuts below.
+
+**Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
+requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
+behavior changes and no threshold was lowered; R2-R4 behavior is covered by `tests/retry-target.test.ts` and `tests/extension-retry.test.ts`.
+Deleted files:
+- `tests/scenarios/ownership.test.ts` (stale selection after pin, other profile, away-and-back, shutdown, abort during confirmation) and its `tests/fixtures/ownership.ts` (plus the `fixture-boundary.test.ts` assertion on it)
+- `tests/scenarios/concurrent-confirmation.test.ts` (concurrent confirmation recovery, 3 orderings)
+- `tests/scenarios/destination-context.test.ts` (provider switch on retry then destination overflow)
+- `tests/concurrent-deadline.test.ts` (R1 at 20s with R2 still fetching)
+Deleted tests:
+- `tests/scenarios/inferred-evidence.test.ts`: P2/S5/K1/L3 daily 429, S6/L1/L2 95s hint, two-hour hint cap, S8/L7 unknown 429 backoff, P5 anthropic API key, S1 fresh read, S6 raised `minHintSeconds`, S3 `fallbackOnReadError`, declared evidence without `read`, C1/C3, C1 earliest reset, C4, C6, C8, both C9 cancellation cases, both C9 selection-change cases, C10 partial output marked
+- `tests/scenarios/shared-runtime.test.ts`: "invalidates a requester without its own router extension" (both cases)
+- `tests/scenarios/policies.test.ts`: "new policy trace records unconfirmed retry affinity", and the `retry` row of "empty-output $failure error"
+- `tests/scenarios/recovery.test.ts`: the `retry` case of "does not replay emitted text or tool calls", the `unconfirmed quota` case of "preserves core same-model recovery after partial %s", and "retry quota error recovers to B"
+- `tests/policy-compatibility-edges.test.ts`: the `confirmed-retry` state, with its snapshot entries removed
+
 **Approved test-only cut T1 (coverage, owner-approved, #1715): delete `tests/scenarios/core-settle-cancellation.test.ts`.** It was a core-only
 contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.signal` aborting while a handler awaits). Cut R1 removed the
 router's use of that hook, and `tests/scenarios/recovery.test.ts` and `tests/usage-rpc.test.ts:806` pin that no handler is registered. No
