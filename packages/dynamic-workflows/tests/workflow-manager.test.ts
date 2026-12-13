@@ -6645,6 +6645,7 @@ test(
 		assert.deepEqual(current?.agents, [
 			{
 				id: "foreign-agent",
+				prompt: "foreign prompt",
 				callId: "foreign-call",
 				label: "foreign",
 				status: "running",

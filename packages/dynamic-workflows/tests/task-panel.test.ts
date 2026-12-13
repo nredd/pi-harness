@@ -2672,7 +2672,7 @@ describe("installResultDelivery", () => {
 		);
 	});
 
-	it("triggerTurn non-streaming routes through _runAgentPrompt (T4)", async () => {
+	it("triggerTurn non-streaming routes through _startRun (T4)", async () => {
 		const pi = createMockPi();
 		const manager = createMockManager(makeRun());
 		const prompted: unknown[] = [];
@@ -2741,6 +2741,19 @@ describe("installResultDelivery", () => {
 			},
 		};
 		idleSession._emit = () => {};
+		// Stock Pi 1.9 sendCustomMessage({ triggerTurn }) -> _startRun(custom trigger). Supply the run seams
+		// _startRun touches around agent.prompt; the starting message is the trigger's own app message.
+		Object.assign(idleSession, {
+			_prepareRun: async (trigger: { message: unknown }) => trigger.message,
+			_flushPendingBashMessages: () => {},
+			_flushPendingCustomMessages: () => {},
+			_recordSelection: () => {},
+			_handlePostAgentRun: async () => false,
+			_runBeforeSettleBoundary: async () => false,
+			_emitAgentSettled: async () => {
+				settled.push("agent_settled");
+			},
+		});
 		mod._registerHostSessionForTests(idleSession as never);
 
 		mod.installResultDelivery(pi as unknown as ExtensionAPI, manager);
@@ -2748,7 +2761,7 @@ describe("installResultDelivery", () => {
 		mod.bindSessionDelivery(SESSION, pi as unknown as ExtensionAPI, { manager });
 		manager.emit("complete", { runId: "test-run-1" });
 
-		// The thenable ACK resolves only after _runAgentPrompt settles.
+		// The thenable ACK resolves only after _startRun settles.
 		for (let i = 0; i < 20; i++) await Promise.resolve();
 		assert.equal(prompted.length, 1, "triggerTurn delivery must start an agent prompt");
 		const appMessage = prompted[0] as { customType?: string; content?: unknown; display?: boolean };

@@ -14,8 +14,8 @@
  */
 
 import assert from "node:assert/strict";
-import { readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, it, vi } from "vitest";
@@ -155,7 +155,7 @@ describe("installWorkflowKeywordArming - tool availability", () => {
 		assert.deepEqual(result, { action: "continue" });
 		const beforeHandlers = mockPi.handlers.before_agent_start;
 		assert.ok(beforeHandlers, "before_agent_start handler should be registered");
-		const beforeResult = beforeHandlers[0]({ prompt, systemPrompt: "BASE" });
+		const beforeResult = beforeHandlers[0]({ messageType: "user", prompt, systemPrompt: "BASE" });
 		assert.equal(
 			beforeResult.systemPrompt,
 			`BASE\n\n${buildArmedWorkflowDirective()}`,
@@ -440,6 +440,7 @@ describe("workflow extension - control tool availability", () => {
 		if (!sessionFile) {
 			// Open a persisted native session so custom entries are written even
 			// before an assistant turn (a new Pi session normally defers that write).
+			mkdirSync(dirname(file), { recursive: true });
 			writeFileSync(file, `${JSON.stringify(session.getHeader())}\n`);
 			session = SessionManager.open(file);
 		}

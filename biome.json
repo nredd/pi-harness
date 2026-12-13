@@ -71,7 +71,7 @@
       }
     },
     {
-      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js"],
+      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js", "packages/dynamic-workflows/src/generated/*.json"],
       "formatter": { "enabled": false },
       "linter": { "enabled": false },
       "assist": { "enabled": false }

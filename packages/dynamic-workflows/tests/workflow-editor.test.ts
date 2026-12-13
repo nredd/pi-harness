@@ -769,7 +769,7 @@ describe("installWorkflowKeywordArming", () => {
 
 		assert.deepEqual(result, { action: "continue" });
 		const beforeHandler = captured.find((h) => h.event === "before_agent_start")?.handler;
-		const beforeResult = beforeHandler?.({ prompt: text, systemPrompt: "BASE" });
+		const beforeResult = beforeHandler?.({ messageType: "user", prompt: text, systemPrompt: "BASE" });
 		assert.equal(
 			(beforeResult as { systemPrompt?: string }).systemPrompt,
 			`BASE\n\n${mod.buildArmedWorkflowDirective()}`,
@@ -935,7 +935,7 @@ describe("installWorkflowKeywordArming", () => {
 				action: "continue",
 			});
 			assert.equal(
-				beforeHandler({ prompt, systemPrompt: "BASE" }),
+				beforeHandler({ messageType: "user", prompt, systemPrompt: "BASE" }),
 				undefined,
 				`${streamingBehavior} must not leave a pending keyword directive`,
 			);
@@ -966,9 +966,9 @@ describe("installWorkflowKeywordArming", () => {
 		assert.deepEqual(inputHandler({ source: "interactive", text: prompt }, { hasUI: true }), {
 			action: "continue",
 		});
-		assert.equal(beforeHandler({ prompt: "different prompt", systemPrompt: "BASE" }), undefined);
+		assert.equal(beforeHandler({ messageType: "user", prompt: "different prompt", systemPrompt: "BASE" }), undefined);
 		assert.equal(
-			beforeHandler({ prompt, systemPrompt: "BASE" }),
+			beforeHandler({ messageType: "user", prompt, systemPrompt: "BASE" }),
 			undefined,
 			"mismatch must consume the pending directive",
 		);
@@ -977,13 +977,21 @@ describe("installWorkflowKeywordArming", () => {
 			action: "continue",
 		});
 		sessionStartHandler({ type: "session_start" });
-		assert.equal(beforeHandler({ prompt, systemPrompt: "BASE" }), undefined, "session_start clears pending state");
+		assert.equal(
+			beforeHandler({ messageType: "user", prompt, systemPrompt: "BASE" }),
+			undefined,
+			"session_start clears pending state",
+		);
 
 		assert.deepEqual(inputHandler({ source: "interactive", text: prompt }, { hasUI: true }), {
 			action: "continue",
 		});
 		shutdownHandler({ type: "session_shutdown" });
-		assert.equal(beforeHandler({ prompt, systemPrompt: "BASE" }), undefined, "session_shutdown clears pending state");
+		assert.equal(
+			beforeHandler({ messageType: "user", prompt, systemPrompt: "BASE" }),
+			undefined,
+			"session_shutdown clears pending state",
+		);
 	});
 
 	it("input handler ignores non-interactive sources", async () => {

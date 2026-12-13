@@ -18,7 +18,7 @@ function sha256(source: string): string {
 }
 
 function manifestEntry(path: string, hash: string): string {
-	return `    path: ${JSON.stringify(path)},\n    sha256: ${JSON.stringify(hash)},`;
+	return `\t\tpath: ${JSON.stringify(path)},\n\t\tsha256: ${JSON.stringify(hash)},`;
 }
 
 /**

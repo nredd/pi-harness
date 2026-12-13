@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantMessage, Model, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -1064,8 +1064,12 @@ export class WorkflowAgent {
 		return manager;
 	}
 
-	/** Best-effort write probe: throws if the session directory isn't actually writable. */
+	/**
+	 * Best-effort write probe: throws if the session directory isn't actually writable. Stock Pi creates
+	 * the session directory lazily, on the first persisted entry, so make it before probing.
+	 */
 	private assertSessionDirWritable(dir: string): void {
+		mkdirSync(dir, { recursive: true });
 		const probePath = join(dir, `.write-probe-${randomUUID()}`);
 		writeFileSync(probePath, "");
 		unlinkSync(probePath);

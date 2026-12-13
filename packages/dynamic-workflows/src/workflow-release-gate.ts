@@ -283,7 +283,7 @@ function validateAuthoringCoverage(
 				diagnostic(
 					WorkflowReleaseDiagnosticCode.PROTECTED_GUIDANCE_DRIFT,
 					entry.id,
-					`Protected guidance for ${entry.id} no longer matches the ${failedChecks.join(" and ")} in ${drifted.path}. Restore it to undo an accidental change. For an intentional change, inspect the coverage manifest and relevant behavioral/provider evidence before deliberately updating the corresponding anchor/text in src/workflow-authoring-coverage.ts. See CONTRIBUTING.md#protected-workflow-authoring-guidance.`,
+					`Protected guidance for ${entry.id} no longer matches the ${failedChecks.join(" and ")} in ${drifted.path}. Restore it to undo an accidental change. For an intentional change, inspect the coverage manifest and relevant behavioral/provider evidence before deliberately updating the corresponding anchor/text in src/workflow-authoring-coverage.ts. See the README section "Protected workflow-authoring guidance".`,
 				),
 			);
 		}
@@ -302,7 +302,7 @@ function validateFrozenGuidanceFiles(
 				diagnostic(
 					WorkflowReleaseDiagnosticCode.PROTECTED_GUIDANCE_DRIFT,
 					path,
-					`Protected workflow-authoring file is missing: ${path}. Restore an accidental deletion. An intentional removal requires review of the coverage manifest and relevant behavioral/provider evidence, followed by deliberate updates to authoring coverage and package resources. See CONTRIBUTING.md#protected-workflow-authoring-guidance.`,
+					`Protected workflow-authoring file is missing: ${path}. Restore an accidental deletion. An intentional removal requires review of the coverage manifest and relevant behavioral/provider evidence, followed by deliberate updates to authoring coverage and package resources. See the README section "Protected workflow-authoring guidance".`,
 				),
 			];
 		}
@@ -313,7 +313,7 @@ function validateFrozenGuidanceFiles(
 					diagnostic(
 						WorkflowReleaseDiagnosticCode.PROTECTED_GUIDANCE_DRIFT,
 						path,
-						`Protected workflow-authoring file changed: ${path}. Its SHA-256 is an explicit review checkpoint for guidance with partial behavioral coverage. Revert accidental changes. For an intentional change, inspect the coverage manifest and relevant behavioral tests, plus provider evidence when needed, then run npm run guidance:accept -- ${path}. This updates the matching sha256 in WORKFLOW_AUTHORING_FROZEN_FILES (src/workflow-authoring-coverage.ts). See CONTRIBUTING.md#protected-workflow-authoring-guidance.`,
+						`Protected workflow-authoring file changed: ${path}. Its SHA-256 is an explicit review checkpoint for guidance with partial behavioral coverage. Revert accidental changes. For an intentional change, inspect the coverage manifest and relevant behavioral tests, plus provider evidence when needed, then run npx tsx src/cli/accept-workflow-guidance.ts ${path}. This updates the matching sha256 in WORKFLOW_AUTHORING_FROZEN_FILES (src/workflow-authoring-coverage.ts). See the README section "Protected workflow-authoring guidance".`,
 					),
 				];
 	});

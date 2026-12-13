@@ -134,7 +134,7 @@ test("release gate blocks drift in guidance frozen outside provider-backed compr
 	assert.match(drift.message, /Restore.*accidental/i);
 	assert.match(drift.message, /intentional.*coverage manifest.*behavioral\/provider evidence/is);
 	assert.match(drift.message, /src\/workflow-authoring-coverage\.ts/);
-	assert.match(drift.message, /CONTRIBUTING\.md#protected-workflow-authoring-guidance/);
+	assert.match(drift.message, /README section "Protected workflow-authoring guidance"/);
 });
 
 test("release gate requires explicit acceptance for mixed guidance files with partial behavioral coverage", () => {
@@ -153,11 +153,11 @@ test("release gate requires explicit acceptance for mixed guidance files with pa
 	assert.match(drift.message, /skills\/workflow-authoring\/references\/pattern-selection\.md/);
 	assert.match(drift.message, /SHA-256.*explicit review checkpoint.*partial behavioral coverage/i);
 	assert.match(drift.message, /Revert accidental changes/i);
-	assert.match(drift.message, /intentional change.*npm run guidance:accept --.*pattern-selection\.md/is);
+	assert.match(drift.message, /intentional change.*npx tsx src\/cli\/accept-workflow-guidance\.ts.*pattern-selection\.md/is);
 	assert.doesNotMatch(drift.message, /anti-overfitting|autoresearch|manually update/i);
 	assert.match(drift.message, /WORKFLOW_AUTHORING_FROZEN_FILES/);
 	assert.match(drift.message, /src\/workflow-authoring-coverage\.ts/);
-	assert.match(drift.message, /CONTRIBUTING\.md#protected-workflow-authoring-guidance/);
+	assert.match(drift.message, /README section "Protected workflow-authoring guidance"/);
 });
 
 test("release gate blocks deletion of routing to guidance-frozen capabilities", () => {
@@ -182,38 +182,29 @@ test("release gate blocks deletion of routing to guidance-frozen capabilities", 
 	);
 });
 
-test("contributor docs explain the protected workflow-authoring guidance gate", () => {
-	const contributing = readFileSync(new URL("../CONTRIBUTING.md", import.meta.url), "utf8");
+test("the README explains the protected workflow-authoring guidance gate", () => {
+	const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 
-	assert.match(contributing, /^## Protected workflow-authoring guidance$/m);
-	assert.match(contributing, /keep.*guidance accurate.*runtime.*changes/is);
-	assert.match(contributing, /detailed.*on-demand.*skill.*permanent.*prompt/is);
-	assert.match(contributing, /context checks.*growing unnoticed/is);
-	assert.match(contributing, /full-file SHA-256 hashes.*explicit review checkpoints/is);
-	assert.match(contributing, /mixed or partially behavior-covered guidance/i);
-	assert.match(contributing, /WORKFLOW_AUTHORING_FROZEN_FILES.*src\/workflow-authoring-coverage\.ts/is);
-	assert.match(contributing, /housekeeping.*deterministic checks and review/is);
-	assert.match(contributing, /semantic guidance change.*behavioral tests.*provider evidence when needed/is);
-	assert.match(contributing, /required anchors.*required text.*deliberate updates/is);
-	assert.match(contributing, /npm run guidance:accept --.*skills\/workflow-authoring/is);
-	assert.match(contributing, /updates only explicitly named frozen files/is);
-	assert.match(contributing, /guidance:generate.*does not update protected hashes/is);
-	assert.doesNotMatch(contributing, /anti-overfitting|autoresearch/i);
-	assert.match(contributing, /npm run docs:check/);
-	assert.match(contributing, /npm run context:check/);
-	assert.match(contributing, /npm run guidance:check/);
-	assert.match(contributing, /npm run release:verify/);
-});
-
-test("repository instructions route agents to workflow guidance maintenance rules", () => {
-	const agentInstructions = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
-
-	assert.match(agentInstructions, /CONTRIBUTING\.md#protected-workflow-authoring-guidance/);
-	assert.match(agentInstructions, /workflow runtime.*tool API.*workflow-authoring.*skill/is);
-	assert.match(agentInstructions, /stable capability facts.*executable capability contract/is);
-	assert.match(agentInstructions, /detailed authoring guidance.*on-demand skill.*always-on prompt/is);
-	assert.match(agentInstructions, /npm run context:check/);
-	assert.match(agentInstructions, /npm run guidance:accept -- <path>/);
+	assert.match(readme, /^## Protected workflow-authoring guidance$/m);
+	assert.match(readme, /keep.*guidance accurate.*runtime.*changes/is);
+	assert.match(readme, /detailed.*on-demand.*skill.*permanent.*prompt/is);
+	assert.match(readme, /context checks.*growing unnoticed/is);
+	assert.match(readme, /full-file SHA-256 hashes.*explicit review checkpoints/is);
+	assert.match(readme, /mixed or partially behavior-covered guidance/i);
+	assert.match(readme, /WORKFLOW_AUTHORING_FROZEN_FILES.*src\/workflow-authoring-coverage\.ts/is);
+	assert.match(readme, /housekeeping.*deterministic checks and review/is);
+	assert.match(readme, /semantic guidance change.*behavioral tests.*provider evidence when needed/is);
+	assert.match(readme, /required anchors.*required text.*deliberate updates/is);
+	assert.match(readme, /src\/cli\/accept-workflow-guidance\.ts skills\/workflow-authoring/is);
+	assert.match(readme, /updates only explicitly named frozen files/is);
+	assert.match(readme, /generate-workflow-guidance-baseline\.ts.*does not update protected hashes/is);
+	assert.doesNotMatch(readme, /anti-overfitting|autoresearch/i);
+	assert.match(readme, /generate-workflow-capabilities\.ts --check/);
+	assert.match(readme, /generate-workflow-context-measurement\.ts --check/);
+	assert.match(readme, /generate-workflow-guidance-baseline\.ts --check/);
+	assert.match(readme, /check-workflow-release\.ts/);
+	assert.match(readme, /Before changing the workflow runtime, the tool API, the capability contract/i);
+	assert.match(readme, /never copy live model or agent-type catalogues into static guidance/i);
 });
 
 test("release gate rejects unprotected guidance and invented comprehension coverage", () => {

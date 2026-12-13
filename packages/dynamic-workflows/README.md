@@ -399,6 +399,31 @@ npm test --workspace @nredd/pi-dynamic-workflows   # Vitest on Node with coverag
 npm run check --workspace @nredd/pi-dynamic-workflows  # contract, Biome, tsc, Node and Bun
 ```
 
+## Protected workflow-authoring guidance
+
+The goal is to keep workflow guidance accurate as the runtime changes without bloating the context sent to every model. Stable capability facts come from the executable capability contract and generated documentation. Detailed authoring guidance lives in the on-demand `workflow-authoring` skill instead of the permanent prompt. Context checks keep these surfaces from growing unnoticed. Before changing the workflow runtime, the tool API, the capability contract or the `workflow-authoring` skill, read this section, and never copy live model or agent-type catalogues into static guidance.
+
+Some files under `skills/workflow-authoring/` contain mixed or partially behavior-covered guidance. Their full-file SHA-256 hashes in `WORKFLOW_AUTHORING_FROZEN_FILES` (`src/workflow-authoring-coverage.ts`) are explicit review checkpoints, not proof that the wording is correct.
+
+If `PROTECTED_GUIDANCE_DRIFT` reports an accidental change, revert it. For housekeeping such as a typo, link, formatting, or version update, deterministic checks and review are enough. For a semantic guidance change, inspect the affected coverage manifest entry, update relevant behavioral tests, and review provider evidence when needed. Required anchors and required text in the manifest may also need deliberate updates.
+
+After that review, explicitly accept each changed frozen file:
+
+```bash
+npx tsx src/cli/accept-workflow-guidance.ts skills/workflow-authoring/path/to/file
+```
+
+The command updates only explicitly named frozen files and prints each old and new hash for review. It does not update protected anchors or required text. `npx tsx src/cli/generate-workflow-guidance-baseline.ts` refreshes only the non-contractual prose baseline; it does not update protected hashes. Validate the accepted change with exactly:
+
+```bash
+npx tsx src/cli/generate-workflow-capabilities.ts --check
+npx tsx src/cli/generate-workflow-context-measurement.ts --check
+npx tsx src/cli/generate-workflow-guidance-baseline.ts --check
+npx tsx src/cli/check-workflow-release.ts
+```
+
+Run `npx tsx src/cli/generate-workflow-capabilities.ts` and `npx tsx src/cli/generate-workflow-context-measurement.ts` without `--check` to regenerate the capability publications and the context measurement.
+
 ### Optional model-comprehension evidence
 
 The comprehension harness is manual and never runs in normal CI, `npm test`, or the release gate. Select an available model explicitly; the harness never embeds or chooses from a static model or agent-type catalogue.
