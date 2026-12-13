@@ -1626,7 +1626,7 @@ export default function (pi: ExtensionAPI) {
 						if (shouldCurate) {
 							closeCurator(callId);
 
-							let resolvePromise: (value: AgentToolResult<Record<string, unknown>>) => void = () => {};
+							let resolvePromise!: (value: AgentToolResult<Record<string, unknown>>) => void;
 							const promise = new Promise<AgentToolResult<Record<string, unknown>>>((resolve) => {
 								resolvePromise = resolve;
 							});
@@ -1658,6 +1658,30 @@ export default function (pi: ExtensionAPI) {
 							};
 							const summaryModelChoices = await loadSummaryModelChoices(summaryContext);
 
+							const onAbort = () => closeCurator(callId);
+							const finish = (value: AgentToolResult<Record<string, unknown>>) => {
+								cancelled = true;
+								pc.abortSearches();
+								signal?.removeEventListener("abort", onAbort);
+								pendingCurates.delete(callId);
+								resolvePromise(value);
+							};
+
+							const cancel = (reason: "user" | "stale" = "stale") => {
+								if (cancelled) return;
+								const conn = activeCurators.get(callId)?.getConnectionState();
+								finish(
+									buildCurationCancelledReturn(reason, {
+										queries: orderedSearchResults(searchResults),
+										queryCount: queryList.length,
+										browserConnected: conn?.browserConnected,
+										lastHeartbeatAgeMs: conn?.lastHeartbeatAgeMs,
+										curatorUrl: pc.curatorUrl,
+										browserOpenError: pc.browserOpenError,
+									}),
+								);
+							};
+
 							const pc: PendingCurate = {
 								phase: "searching",
 								workflow: curatorWorkflow,
@@ -1682,37 +1706,10 @@ export default function (pi: ExtensionAPI) {
 								onUpdate: onUpdate as PendingCurate["onUpdate"],
 								signal,
 								abortSearches: () => searchAbort.abort(),
-								finish: () => {},
-								cancel: () => {},
+								finish,
+								cancel,
 							};
 
-							const finish = (value: AgentToolResult<Record<string, unknown>>) => {
-								cancelled = true;
-								pc.abortSearches();
-								signal?.removeEventListener("abort", onAbort);
-								pendingCurates.delete(callId);
-								resolvePromise(value);
-							};
-
-							const cancel = (reason: "user" | "stale" = "stale") => {
-								if (cancelled) return;
-								const conn = activeCurators.get(callId)?.getConnectionState();
-								finish(
-									buildCurationCancelledReturn(reason, {
-										queries: orderedSearchResults(searchResults),
-										queryCount: queryList.length,
-										browserConnected: conn?.browserConnected,
-										lastHeartbeatAgeMs: conn?.lastHeartbeatAgeMs,
-										curatorUrl: pc.curatorUrl,
-										browserOpenError: pc.browserOpenError,
-									}),
-								);
-							};
-
-							pc.finish = finish;
-							pc.cancel = cancel;
-
-							const onAbort = () => closeCurator(callId);
 							pendingCurates.set(callId, pc);
 							signal?.addEventListener("abort", onAbort, { once: true });
 							pc.browserPromise = openCuratorBrowser(callId, pc, ctx);
@@ -2588,11 +2585,11 @@ export default function (pi: ExtensionAPI) {
 				const curatorTimeoutSeconds = bootstrap.timeoutSeconds;
 				let _currentProvider: SearchProvider = initialProvider;
 				const commandConfig = loadConfig();
-				const rawSearchProvider =
-					normalizeProviderInput(
-						commandConfig.searchProvider ?? commandConfig.provider ?? "auto",
-						`provider in ${WEB_SEARCH_CONFIG_PATH}`,
-					) ?? "auto";
+				// Never undefined: the input falls back to "auto" before it is normalized.
+				const rawSearchProvider = normalizeProviderInput(
+					commandConfig.searchProvider ?? commandConfig.provider ?? "auto",
+					`provider in ${WEB_SEARCH_CONFIG_PATH}`,
+				) as SearchProviderSelection;
 				let currentSearchProvider: SearchProviderSelection = Array.isArray(rawSearchProvider)
 					? rawSearchProvider
 					: rawSearchProvider === "auto"

@@ -1016,3 +1016,47 @@ test("a glimpse window that throws a non-Error value falls back to the browser",
 	one.callbacks.onCancel("user");
 	await promise;
 });
+
+test("a launch that fails after the curate already ended leaves nothing to close", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const { fake, webSearch } = await setup();
+	let failLaunch: (reason: unknown) => void = () => {};
+	fake.exec.mockImplementation(() => new Promise((_resolve, reject) => (failLaunch = reject)));
+	const promise = webSearch.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
+	const one = await waitForServer(captured.length + 1);
+	await vi.waitFor(() => expect(fake.exec).toHaveBeenCalled());
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	one.callbacks.onCancel("user");
+	failLaunch(new Error("too late"));
+	assert.equal((await promise).details.cancelled, true);
+});
+
+test("a configured summary model that resolves through a different identity is not duplicated", async () => {
+	const available = { provider: "anthropic", id: "claude-haiku-4-5" };
+	const registry = {
+		getAvailable: () => [available],
+		find: (provider: string, id: string) => (provider === "z" && id === "current" ? available : undefined),
+	};
+	const { promise, server } = await curated(
+		{ summaryModel: "z/current" },
+		makeCtx({ modelRegistry: registry, model: { provider: "z", id: "current" } }),
+	);
+	assert.equal(server.opts.defaultSummaryModel, "z/current");
+	assert.equal(server.opts.summaryModels.filter((m: any) => m.value === "z/current").length, 1);
+	server.callbacks.onCancel("user");
+	await promise;
+});
+
+test("a provider change that cannot be persisted logs a non-Error failure", async () => {
+	const { promise, server, dir } = await curated({}, makeCtx());
+	assert.ok(dir);
+	const core = await import("../src/web-tool-core.ts");
+	vi.spyOn(core, "parseConfigRoot").mockImplementationOnce(() => {
+		throw "string persist failure";
+	});
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	server.callbacks.onProviderChange("brave");
+	expect(error).toHaveBeenCalledWith("Failed to persist default provider: string persist failure");
+	server.callbacks.onCancel("user");
+	await promise;
+});

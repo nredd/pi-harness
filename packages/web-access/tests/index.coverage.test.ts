@@ -503,3 +503,48 @@ test("the curator command toggles, sets and rejects workflows and reports save f
 	const parse = await import("../src/web-tool-core.ts");
 	assert.ok(parse);
 });
+
+test("render branches for short lists, missing counts and unset shortcuts", async () => {
+	const { fake } = await setup();
+	const search = fake.tools.get("web_search");
+	const render = (tool: any, res: any, expanded = false, isPartial = false) =>
+		renderText(tool.renderResult(res, { expanded, isPartial }, theme));
+	assert.match(
+		render(search, result({ phase: "curating", shortcut: "ctrl+x", timeoutSeconds: 3 }), false, true),
+		/ctrl\+x reopens/,
+	);
+	const base = { queryCount: 1, successfulQueries: 1, totalResults: 1 };
+	const few = [{ query: "q", provider: "exa", answer: null, error: null, sources: [] }];
+	assert.match(render(search, result({ ...base, curated: true, curatedQueries: few }), true), /1 of 1 queries kept/);
+	assert.match(render(search, result({ ...base, curatedQueries: few }), false), /"q"/);
+	assert.doesNotMatch(render(search, result({ ...base, curatedQueries: few }), false), /and \d+ more/);
+	assert.doesNotMatch(
+		render(search, result({ ...base, fetchUrls: ["https://a.test", "https://b.test"] }), true),
+		/and \d+ more/,
+	);
+
+	const fetch = fake.tools.get("fetch_content");
+	assert.match(renderText(fetch.renderCall({ url: "https://a.test", prompt: "short prompt" }, theme)), /short prompt/);
+	assert.doesNotMatch(
+		render(fetch, result({ error: "bad", urls: ["https://a.test", "https://b.test"] }), true),
+		/and \d+ more/,
+	);
+	assert.match(render(fetch, result({ urlCount: 2 })), /undefined\/2 URLs/);
+	assert.match(render(fetch, result({ urlCount: 2 })), /<error>/);
+
+	const noStore = (await setup({ tools: { getSearchContent: { enabled: false } } })).fake.tools.get("fetch_content");
+	assert.match(render(noStore, result({ urlCount: 2, successful: 2 })), /content fetched/);
+});
+
+test("session start re-subscribes a visible activity widget to the new context", async () => {
+	const { fake } = await setup({ shortcuts: { activity: "ctrl+j" } });
+	const { activityMonitor } = await import("../src/activity.ts");
+	const first = makeCtx();
+	await fake.shortcuts.get("ctrl+j").handler(first);
+	const second = makeCtx();
+	await fake.emit("session_start", {}, second);
+	(second.ui.setWidget as any).mockClear();
+	activityMonitor.logStart({ type: "api", query: "q" });
+	expect(second.ui.setWidget).toHaveBeenCalledWith("web-activity", expect.any(Array));
+	await fake.emit("session_shutdown", {}, second);
+});

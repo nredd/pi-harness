@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
 	generateSummaryDraft: vi.fn(),
 	rewriteSearchQuery: vi.fn(),
 	execFileSync: vi.fn(),
+	spawn: vi.fn(),
 	platform: vi.fn(),
 	isGeminiWebAvailable: vi.fn(),
 	getActiveGoogleEmail: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("../src/query-rewrite.ts", () => ({ rewriteSearchQuery: h.rewriteSearchQ
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
 	execFileSync: h.execFileSync,
+	spawn: h.spawn,
 }));
 vi.mock("node:os", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:os")>();
@@ -517,4 +519,98 @@ test("/search lists, views and deletes the results this session owns", async () 
 		return undefined;
 	});
 	await command.handler("", ctx);
+});
+
+test("/websearch persists a provider change and reports a failure that is not an Error", async () => {
+	const run = await websearch({}, "");
+	run.server.callbacks.onProviderChange("brave");
+	assert.equal(JSON.parse(readFileSync(join(run.dir, "web-search.json"), "utf8")).provider, "brave");
+	const core = await import("../src/web-tool-core.ts");
+	vi.spyOn(core, "parseConfigRoot").mockImplementationOnce(() => {
+		throw "string persist failure";
+	});
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	run.server.callbacks.onProviderChange("exa");
+	expect(error).toHaveBeenCalledWith("Failed to persist default provider: string persist failure");
+	run.server.callbacks.onCancel("user");
+	const second = await websearch({}, "");
+	const freshCore = await import("../src/web-tool-core.ts");
+	vi.spyOn(freshCore, "parseConfigRoot").mockImplementationOnce(() => {
+		throw new Error("error persist failure");
+	});
+	second.server.callbacks.onProviderChange("exa");
+	expect(error).toHaveBeenCalledWith("Failed to persist default provider: error persist failure");
+	second.server.callbacks.onCancel("user");
+});
+
+test("/websearch on linux opens the browser with xdg-open", async () => {
+	h.platform.mockReturnValue("linux");
+	h.spawn.mockImplementation(() => {
+		const child = {
+			once(event: string, fn: (code?: number) => void) {
+				if (event === "exit") queueMicrotask(() => fn(0));
+			},
+			unref: vi.fn(),
+		};
+		return child;
+	});
+	const run = await websearch({}, "");
+	expect(h.spawn).toHaveBeenCalledWith("xdg-open", [run.server.handle.url], { detached: true, stdio: "ignore" });
+	run.server.callbacks.onCancel("user");
+});
+
+test("/websearch ignores queries that start after cancellation and searches that finish late", async () => {
+	const pending: Array<{ resolve: () => void; reject: () => void }> = [];
+	h.search.mockImplementation(
+		() =>
+			new Promise((resolve, reject) => {
+				pending.push({
+					resolve: () => resolve({ answer: "late", results: [], provider: "exa" }),
+					reject: () => reject(new Error("late failure")),
+				});
+			}),
+	);
+	const run = await websearch({}, "a, b, c, d, e");
+	await vi.waitFor(() => expect(pending.length).toBe(3));
+	run.server.callbacks.onCancel("user");
+	pending[0].resolve();
+	pending[1].reject();
+	pending[2].resolve();
+	await settle();
+	assert.equal(pending.length, 3);
+	expect(run.server.handle.pushResult).not.toHaveBeenCalled();
+	expect(run.server.handle.pushError).not.toHaveBeenCalled();
+	expect(run.server.handle.searchesDone).not.toHaveBeenCalled();
+});
+
+test("/websearch rejects an added search that finishes after the curator was closed", async () => {
+	const run = await websearch({}, "");
+	let finish: (value: unknown) => void = () => {};
+	h.search.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+	const added = run.server.callbacks.onAddSearch("late", undefined);
+	await vi.waitFor(() => expect(typeof finish).toBe("function"));
+	run.server.callbacks.onCancel("user");
+	finish({ answer: "a", results: [], provider: "exa" });
+	await assert.rejects(added, /no longer active/);
+});
+
+test("/websearch with no queries does not signal completion once closed during launch", async () => {
+	const env = await setup({});
+	let finishLaunch: (value: unknown) => void = () => {};
+	env.fake.exec.mockImplementation(() => new Promise((resolve) => (finishLaunch = resolve)));
+	const done = env.fake.commands.get("websearch").handler("", makeCtx());
+	await vi.waitFor(() => expect(env.fake.exec).toHaveBeenCalled());
+	captured[0].callbacks.onCancel("user");
+	finishLaunch({ code: 0 });
+	await done;
+	expect(captured[0].handle.searchesDone).not.toHaveBeenCalled();
+});
+
+test("/websearch persists non-Error failures when the curator cannot be opened or launched", async () => {
+	const env = await setup({});
+	const ctx = makeCtx();
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	env.fake.exec.mockRejectedValue("string launch failure");
+	await env.fake.commands.get("websearch").handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("did not open automatically"), "info");
 });
