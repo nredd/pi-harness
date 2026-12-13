@@ -18,10 +18,11 @@ import { createInterface } from "node:readline";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { registerAgents } from "../../src/agent-types.ts";
+import { resolveAgentDir } from "../../src/home-paths.ts";
 import { heldClaimRefusal } from "../../src/transcript-claim.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { fauxModelBackend } from "./faux-model-backend.ts";
-import { registerFauxProvider } from "./pi-ai.ts";
+import { registerFauxProvider, writeChildFauxModel } from "./pi-ai.ts";
 import { runAgent } from "./run-selected-agent.ts";
 
 const [file = "", release = "", name = ""] = process.argv.slice(2);
@@ -41,6 +42,7 @@ function holdUntilReleased(): undefined {
 
 const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
 faux.setResponses([fauxAssistantMessage(`reply ${name}`)]);
+writeChildFauxModel(resolveAgentDir(), faux);
 const model = faux.getModel();
 const backend = fauxModelBackend(model);
 registerAgents(

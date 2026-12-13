@@ -46,16 +46,10 @@ it.each([
 			schemas.push(getCurrentTools(ctx.messages).map((t) => t.name));
 			return fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" });
 		});
-		steps.push((ctx) => {
-			schemas.push(getCurrentTools(ctx.messages).map((t) => t.name));
-			return fauxAssistantMessage("INCOMPLETE: src/example.ts:7 -- bounded search findings");
-		});
-		const answer = await ask(h, type, steps, { max_turns: maxTurns });
-		expect(answer).toContain("INCOMPLETE: src/example.ts:7");
-		expect(schemas).toHaveLength(cap + 6);
+		await ask(h, type, steps, { max_turns: maxTurns }, "incomplete");
+		expect(schemas).toHaveLength(cap + 5);
 		expect(steeringSeen[0]).toBe(cap + 1);
-		for (const before of schemas.slice(0, -1)) expect(before).toContain(tool);
-		expect(schemas.at(-1)).toEqual([]);
+		for (const allowed of schemas) expect(allowed).toContain(tool);
 	},
 );
 
@@ -125,15 +119,8 @@ it("forced child report cannot regain deferred tools", async () => {
 			stopReason: "toolUse",
 		});
 	});
-	steps.push((ctx) => {
-		schemas.push(getCurrentTools(ctx.messages).map((t) => t.name));
-		return fauxAssistantMessage("FINAL REPORT 11: every finding, with paths");
-	});
-	const answer = await ask(h, "general-purpose", steps, { max_turns: 2 });
-	expect(answer).toContain("FINAL REPORT 11");
-	expect(answer).not.toContain("Now let me check");
-	expect(answer.toLowerCase()).not.toContain("aborted");
-	expect(schemas).toHaveLength(8);
-	for (const before of schemas.slice(0, -1)) expect(before).toContain("bash");
-	expect(schemas.at(-1)).toEqual([]);
+	await ask(h, "general-purpose", steps, { max_turns: 2 }, "incomplete");
+	expect(schemas).toHaveLength(7);
+	for (const allowed of schemas) expect(allowed).toContain("bash");
+	expect(h.session.getLastAssistantText()).toBe("PARENT DONE");
 });

@@ -11,13 +11,14 @@ import {
 	type AgentSession,
 	type AgentSessionEvent,
 	createAgentSession,
+	createAgentSessionServices,
 	createCodemodeExtension,
 	createMcpExtension,
 	createToolSearchExtension,
-	type DefaultResourceLoader,
 	defineTool,
 	type ExtensionAPI,
 	type InlineExtension,
+	type ResourceLoader,
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -25,12 +26,12 @@ import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import type { BackgroundWake } from "./background-wake.ts";
-import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
+import { runInChildSessionContext } from "./child-context.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
 import { detectEnv } from "./env.ts";
-import { normalizeHomePath, resolveAgentDir } from "./home-paths.ts";
+import { normalizeHomePath, requireProcessHome, resolveAgentDir } from "./home-paths.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.ts";
 import { withMemoryTools } from "./memory-tools.ts";
@@ -54,7 +55,7 @@ import {
 	validateSessionRequiredTools,
 	validateStaticChildTools,
 } from "./required-tools.ts";
-import { createHomeResourceLoader } from "./resource-loader.ts";
+import { createHomePackageManager } from "./resource-loader.ts";
 import { type ReviewContext, reviewContextLine } from "./review-context.ts";
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
@@ -153,8 +154,6 @@ export function extensionCanonicalName(extPath: string): string {
  * co-located file to `pi-subagents`.
  */
 function extensionPackageName(extPath: string): string | undefined {
-	// `builtin:<name>` names no file; climbing from it would read the process cwd's manifest.
-	if (extPath.startsWith("builtin:")) return undefined;
 	const entry = resolve(extPath);
 	const indexDir = /^index\.(ts|js)$/.test(basename(entry)) ? dirname(entry) : undefined;
 	let dir = dirname(extPath);
@@ -198,8 +197,25 @@ function extensionPackageName(extPath: string): string | undefined {
  */
 export function extensionCanonicalNames(extPath: string): string[] {
 	const canonical = extensionCanonicalName(extPath);
+	if (canonical.startsWith("builtin:")) return [canonical, canonical.slice("builtin:".length)];
 	const pkg = extensionPackageName(extPath);
 	return pkg && pkg !== canonical ? [canonical, pkg] : [canonical];
+}
+
+/** Select enabled extension paths before their factories run; explicit exclusions always win. */
+export function selectChildExtensionPaths(
+	resources: ReadonlyArray<{ path: string; enabled: boolean }>,
+	keepNames: ReadonlySet<string>,
+	excludeNames: ReadonlySet<string>,
+	loadAll: boolean,
+): string[] {
+	return resources
+		.filter(({ path, enabled }) => {
+			if (!enabled) return false;
+			const names = extensionCanonicalNames(path);
+			return !names.some((name) => excludeNames.has(name)) && (loadAll || names.some((name) => keepNames.has(name)));
+		})
+		.map(({ path }) => path);
 }
 
 /**
@@ -310,7 +326,7 @@ export function parseExtSelectors(entries: string[]): {
 export function installExtensionToolScope(
 	session: AgentSession,
 	ctx: {
-		loader: DefaultResourceLoader;
+		loader: ResourceLoader;
 		toolNames: string[];
 		disallowedSet: Set<string> | undefined;
 		extNames: Set<string>;
@@ -402,31 +418,17 @@ export function installExtensionToolScope(
 	nestedCallGate.allows = (name) => inScope().has(name);
 	registerSessionToolScope(session, inScope);
 
-	const priorBeforeToolCall = session.agent.beforeToolCall;
-	session.agent.beforeToolCall = async (context, signal) => {
-		// Ahead of the scope check so a workflow tool registered by another
-		// extension gets the reason, not "not available": it is loaded here like
-		// any extension tool, and would otherwise run and report to a dead session.
-		if (BLOCKED_IN_SUBAGENT.has(context.toolCall.name)) {
-			return { block: true, reason: workflowError };
-		}
-		if (!inScope().has(context.toolCall.name)) {
-			return {
-				block: true,
-				reason: `Tool "${context.toolCall.name}" is not available to this subagent.`,
-			};
-		}
-		return priorBeforeToolCall?.(context, signal);
-	};
+	nestedCallGate.workflowError = workflowError;
 }
 
 /**
  * Set once the child's tool scope (and, while planning, its Plan check) is
- * installed; until then the gate admits everything.
+ * installed; until then the gate refuses calls.
  */
 type NestedCallGate = {
 	allows?: (name: string) => boolean;
 	planReason?: (toolName: string, input: unknown, cwd: string) => string | undefined;
+	workflowError?: string;
 };
 
 /**
@@ -444,11 +446,15 @@ function scopeGateExtension(gate: NestedCallGate): InlineExtension {
 		hidden: true,
 		factory: (ext) => {
 			ext.on("tool_call", (event, ctx) => {
-				if (gate.allows?.(event.toolName) === false) {
+				const reason = gate.planReason?.(event.toolName, event.input, ctx.cwd);
+				if (reason !== undefined) return { block: true, reason };
+				if (gate.workflowError && BLOCKED_IN_SUBAGENT.has(event.toolName)) {
+					return { block: true, reason: gate.workflowError };
+				}
+				if (gate.allows?.(event.toolName) !== true) {
 					return { block: true, reason: `Tool "${event.toolName}" is not available to this subagent.` };
 				}
-				const reason = gate.planReason?.(event.toolName, event.input, ctx.cwd);
-				return reason === undefined ? undefined : { block: true, reason };
+				return undefined;
 			});
 		},
 	};
@@ -511,16 +517,6 @@ export function getGraceTurns(): number {
 export function setGraceTurns(n: number): void {
 	graceTurns = Math.max(1, n);
 }
-
-/**
- * Sent as a tool-less turn when a turn cap or its grace wrap-up fired, so the
- * result is a report rather than whatever the agent last narrated before it
- * was cut off ("Now let me check the tests...").
- */
-const FINAL_REPORT_PROMPT =
-	"You are out of turns and have no tools left. Do NOT call any tool or say what you would do next. " +
-	"Write your complete final report now: everything you found, concrete file paths and line numbers, " +
-	"what you changed or concluded, and anything unfinished or unverified.";
 
 /** Info about a tool event in the subagent. */
 export interface ToolActivity {
@@ -794,46 +790,6 @@ function endedWithReport(session: AgentSession, startIndex: number): boolean {
 	return false;
 }
 
-/** The reason a tool call gets during the forced report turn. */
-const FINAL_REPORT_TOOL_BLOCKED = "No tools are available for the final report. Write the report as text now.";
-
-/**
- * Prompt the session once more with its tools switched off and ask for the full
- * report. Returns whether that produced assistant text. Never throws: the run
- * keeps whatever it had if the extra turn fails.
- *
- * Clearing the active set alone is not enough: `prompt()` fires
- * `before_agent_start`, and an extension may re-activate its tools there
- * (pi-deferred-context-engine re-pins its always-active spine), after which the
- * turn's tools are snapshotted. So for this turn the loadout is pinned empty by
- * shadowing `setActiveToolsByName` (the path `pi.setActiveTools` takes), and any
- * call that still gets through (a tool activated by a registry refresh) is
- * blocked with `terminate`, which ends the loop after that batch. The caller's
- * turn hook is the hard stop behind both.
- */
-async function forceFinalReport(session: AgentSession, startIndex: number, signal?: AbortSignal): Promise<boolean> {
-	const previousTools = session.getActiveToolNames();
-	const setActiveTools = session.setActiveToolsByName;
-	const priorBeforeToolCall = session.agent.beforeToolCall;
-	try {
-		await session.waitForIdle?.();
-		// A stop can arrive while an aborted tool batch drains. Never start a new
-		// prompt after that stop just because the report was already scheduled.
-		if (signal?.aborted) return false;
-		setActiveTools.call(session, []);
-		session.setActiveToolsByName = () => setActiveTools.call(session, []);
-		session.agent.beforeToolCall = async () => ({ block: true, terminate: true, reason: FINAL_REPORT_TOOL_BLOCKED });
-		await session.prompt(FINAL_REPORT_PROMPT);
-	} catch {
-		return false;
-	} finally {
-		session.setActiveToolsByName = setActiveTools;
-		session.agent.beforeToolCall = priorBeforeToolCall;
-		session.setActiveToolsByName(previousTools);
-	}
-	return endedWithReport(session, startIndex);
-}
-
 /**
  * Error message of THIS invocation's final assistant message, when that turn
  * failed. Two failure shapes, both keyed off how the final turn STOPPED:
@@ -967,24 +923,15 @@ type RunObserverOptions = Pick<
 function observeRun(session: AgentSession, options: RunObserverOptions) {
 	let turnCount = 0;
 	let currentMessageText = "";
-	let finalizingTurns = 0;
 	const run = {
 		steered: false,
 		aborted: false,
-		finalizing: false,
 	};
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "turn_end") {
 			turnCount++;
 			options.onTurnEnd?.(turnCount);
-			if (run.finalizing) {
-				// The report gets one tool-free turn, even if an extension promotes tools.
-				finalizingTurns++;
-				if (finalizingTurns > 1 || (event.toolResults?.length ?? 0) > 0) {
-					run.aborted = true;
-					session.abort();
-				}
-			} else if (options.maxTurns != null) {
+			if (options.maxTurns != null) {
 				if (!run.steered && turnCount >= options.maxTurns) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
@@ -1092,6 +1039,7 @@ export async function runAgent(
 	prompt: string,
 	options: RunOptions,
 ): Promise<RunResult> {
+	requireProcessHome(options.homeDir);
 	const claims: TranscriptClaim[] = [];
 	try {
 		return await runClaimedAgent(ctx, type, prompt, options, claims);
@@ -1231,8 +1179,7 @@ async function runClaimedAgent(
 	// - false → none (noExtensions)
 	// - string[] → loader-level allowlist. Bare names keep the matching
 	//   default-discovered extension; path entries load that extension fresh;
-	//   "*" keeps all default-discovered extensions. Excluded extensions never
-	//   bind handlers or register tools (their factory still runs once).
+	//   "*" keeps all default-discovered extensions. Selection precedes factory execution.
 	//
 	// Suppress AGENTS.md/CLAUDE.md and APPEND_SYSTEM.md — upstream's
 	// buildSystemPrompt() re-appends both AFTER systemPromptOverride, which
@@ -1251,25 +1198,33 @@ async function runClaimedAgent(
 		: undefined;
 	const keepNames = extensionsSpec?.names ?? new Set<string>();
 	// `exclude_extensions:` is a denylist applied AFTER the include set — exclude wins.
-	// Plain canonical names only (case-insensitive). Note: excluded extensions'
-	// factories still run once during reload() (see comment above) — exclusion
-	// suppresses handler binding and tool registration; it is not a sandbox.
+	// Plain canonical names only (case-insensitive). Excluded factories do not execute.
 	const excludeNames = new Set((excludeExtensions ?? []).map((n) => n.toLowerCase()));
 	const hasExcludes = excludeNames.size > 0;
 	// The override filters loaded extensions down to `keepNames` minus `excludeNames`.
 	// It's only needed when we're neither loading everything without excludes
 	// (`extensions: true` or a `"*"` wildcard) nor nothing (`noExtensions`).
 	const loadAll = extensions === true || extensionsSpec?.wildcard === true;
-	const additionalExtensionPaths = extensionsSpec?.paths.length ? extensionsSpec.paths : undefined;
+	const packageManager = createHomePackageManager(
+		{ cwd: configCwd, agentDir, settingsManager, builtinExtensions: ["codemode", "tool-search", "mcp"] },
+		options.homeDir,
+	);
+	const configuredExtensions = noExtensions ? [] : (await packageManager.resolve()).extensions;
+	const explicitExtensions = extensionsSpec?.paths.length
+		? (await packageManager.resolveExtensionSources(extensionsSpec.paths, { temporary: true })).extensions
+		: [];
+	const discoveredExtensions = [...explicitExtensions, ...configuredExtensions];
+	const additionalExtensionPaths = [
+		...new Set(selectChildExtensionPaths(discoveredExtensions, keepNames, excludeNames, loadAll)),
+	];
 	// Pre-filter discovered set, captured by the override — the exclude-typo warning
 	// must compare against this, not the surviving set (absence from survivors is
 	// an exclude *succeeding*).
-	let discoveredNames: Set<string> | undefined;
+	const discoveredNames = new Set(discoveredExtensions.flatMap((e) => extensionCanonicalNames(e.path)));
 	const extensionsOverride: ((base: LoadExtensionsResult) => LoadExtensionsResult) | undefined =
 		noExtensions || (loadAll && !hasExcludes)
 			? undefined
 			: (base) => {
-					discoveredNames = new Set(base.extensions.flatMap((e) => extensionCanonicalNames(e.path)));
 					return {
 						...base,
 						extensions: base.extensions.filter((e) => {
@@ -1294,43 +1249,49 @@ async function runClaimedAgent(
 				});
 	const nestedCallGate: NestedCallGate = {};
 
-	const loader = createHomeResourceLoader(
-		{
-			settingsManager,
-			// pi's CLI hands its built-in extensions to the loader it builds; this one starts
-			// with none. Forwarded as `builtin:` resources they load as in the main session —
-			// default-on, disabled by `-builtin:<name>` in settings — and the per-agent
-			// allowlist filters them like any other extension. pi's `llama.cpp` built-in is
-			// CLI-only (not exported). Fresh factories per spawn: MCP state lives in the closure.
-			extensionFactories: [
-				{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
-				{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
-				{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-				// Under `noExtensions` the static allowlist gates the registry itself.
-				...(noExtensions ? [] : [scopeGateExtension(nestedCallGate)]),
-			],
-			// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
-			// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
-			disabledBuiltinExtensions: process.argv.some((a) => a === "--no-extensions" || a === "-ne")
-				? ["codemode", "tool-search", "mcp"]
-				: process.argv.includes("--no-mcp")
-					? ["mcp"]
-					: undefined,
+	const services = await runInChildSessionContext(() =>
+		createAgentSessionServices({
 			cwd: configCwd,
 			agentDir,
-			noExtensions,
-			additionalExtensionPaths,
-			extensionsOverride,
-			noSkills,
-			noPromptTemplates: true,
-			noThemes: true,
-			noContextFiles: true,
-			systemPromptOverride: () => systemPrompt,
-			appendSystemPromptOverride: () => [],
-		},
-		options.homeDir,
+			settingsManager,
+			resourceLoaderOptions: {
+				// pi's CLI hands its built-in extensions to the loader it builds; this one starts
+				// with none. Forwarded as `builtin:` resources they load as in the main session —
+				// default-on, disabled by `-builtin:<name>` in settings — and the per-agent
+				// allowlist filters them like any other extension. pi's `llama.cpp` built-in is
+				// CLI-only (not exported). Fresh factories per spawn: MCP state lives in the closure.
+				extensionFactories: [
+					{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
+					{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
+					{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
+					scopeGateExtension(nestedCallGate),
+				],
+				// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
+				// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
+				disabledBuiltinExtensions: process.argv.some((a) => a === "--no-extensions" || a === "-ne")
+					? ["codemode", "tool-search", "mcp"]
+					: process.argv.includes("--no-mcp")
+						? ["mcp"]
+						: undefined,
+				// All discovered paths were selected before reload can execute factories.
+				noExtensions: true,
+				additionalExtensionPaths,
+				extensionsOverride,
+				noSkills,
+				noPromptTemplates: true,
+				noThemes: true,
+				noContextFiles: true,
+				systemPromptOverride: () => systemPrompt,
+				appendSystemPromptOverride: () => [],
+			},
+		}),
 	);
-	await bindChildResourceLoader(loader).reload();
+	const loader = services.resourceLoader;
+	if (!loader.getExtensions().extensions.some((extension) => extension.path === `<inline:${SCOPE_GATE_NAME}>`)) {
+		throw new Error("Child tool admission extension did not load; refusing to run the subagent.");
+	}
+	const serviceError = services.diagnostics.find((diagnostic) => diagnostic.type === "error");
+	if (serviceError) throw new Error(`Child runtime initialization failed: ${serviceError.message}`);
 
 	// A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
 	// than aborts. Two distinct misconfigurations to catch:
@@ -1351,7 +1312,7 @@ async function runClaimedAgent(
 	// Exclude typo check: compares against the PRE-filter discovered set (an excluded
 	// name absent from the surviving set is the exclude working as intended). Also
 	// flags path-like and "*" entries — excludes are plain names only.
-	if (hasExcludes && discoveredNames) {
+	if (hasExcludes && !noExtensions) {
 		for (const name of excludeNames) {
 			if (!discoveredNames.has(name)) {
 				options.onToolActivity?.({
@@ -1554,25 +1515,16 @@ async function runClaimedAgent(
 				})()
 			: SessionManager.inMemory(effectiveCwd);
 
-	// Pi 0.80.8 replaced createAgentSession's modelRegistry option with
-	// modelRuntime, but ExtensionContext still exposes only the registry facade.
-	// Pass both so the full supported Pi range retains the parent's providers.
-	const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: unknown }).runtime;
-	const sessionOpts: Parameters<typeof createAgentSession>[0] & {
-		modelRegistry: ExtensionContext["modelRegistry"];
-		modelRuntime?: unknown;
-	} = {
+	const childModel = model && services.modelRuntime.getModel(model.provider, model.id);
+	if (!childModel)
+		throw new Error(`Child model '${model?.provider ?? "unknown"}/${model?.id ?? "unknown"}' is unavailable.`);
+	const sessionOpts: Parameters<typeof createAgentSession>[0] = {
 		cwd: effectiveCwd,
 		agentDir,
 		sessionManager,
 		settingsManager: sessionSettingsManager,
-		modelRegistry: ctx.modelRegistry,
-		// `as never` is what keeps this assignable across the supported Pi range:
-		// pre-0.80.8 the field exists only via the `modelRuntime?: unknown` shim
-		// above, while newer Pi types it as `ModelRuntime` — a shape an opaque
-		// `unknown` read off the private facade field can never satisfy.
-		...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime as never }),
-		model,
+		modelRuntime: services.modelRuntime,
+		model: childModel,
 		tools: sessionTools,
 		customTools: [...nestedTools, ...structuredTools, ...refusalTools],
 		resourceLoader: loader,
@@ -1593,6 +1545,7 @@ async function runClaimedAgent(
 	// (e.g. loading credentials, setting up state). Tool gating already happened
 	// at session construction via the `tools:` allowlist above — no separate
 	// post-bind filter is needed. All ExtensionBindings fields are optional.
+	// Leave command actions unbound: command-context reload must not rebuild a live child.
 	await session.bindExtensions({
 		onError: (err) => {
 			options.onToolActivity?.({
@@ -1619,6 +1572,9 @@ async function runClaimedAgent(
 			nestedCallGate,
 			workflowError,
 		});
+	} else {
+		const allowed = new Set(sessionTools);
+		nestedCallGate.allows = (name) => allowed.has(name);
 	}
 
 	// Verify caller-declared required tools against the actual bound session
@@ -1649,12 +1605,6 @@ async function runClaimedAgent(
 		const planReason = (toolName: string, input: unknown, cwd: string) =>
 			planGateReason(planGate, { toolName, input, cwd }, () => session.getAllTools(), planExemptToolNames);
 		nestedCallGate.planReason = planReason;
-		const priorBeforeToolCall = session.agent.beforeToolCall;
-		session.agent.beforeToolCall = async (context, signal) => {
-			const reason = planReason(context.toolCall.name, context.args, effectiveCwd);
-			if (reason !== undefined) return { block: true, reason };
-			return priorBeforeToolCall?.(context, signal);
-		};
 	}
 
 	options.onSessionCreated?.(session);
@@ -1680,6 +1630,7 @@ async function runClaimedAgent(
 	// on counts as this run's output (a fresh session, so usually 0).
 	const startLen = session.messages.length;
 	let structuredRetried = false;
+	let incomplete = false;
 	try {
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
@@ -1687,16 +1638,9 @@ async function runClaimedAgent(
 		if (options.signal?.aborted !== true) await session.prompt(effectivePrompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 
-		// A cap fired. The wrap-up steer is only a request: a model deep in a tool
-		// loop keeps calling tools through the grace turns and is then aborted
-		// mid-turn, leaving its last narration as the "result". Demand the report
-		// in a turn that cannot call tools.
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			const reported = await forceFinalReport(session, startLen, options.signal);
-			// A delivered report is a wrap-up, not a failure: the agent did hand back
-			// its findings, just later than it would have chosen.
-			if (reported) run.aborted = false;
+		if (run.steered && !endedWithReport(session, startLen)) {
+			incomplete = true;
+			run.aborted = true;
 		}
 
 		// One more prompt when a schema was asked for and nothing usable came back
@@ -1733,7 +1677,11 @@ async function runClaimedAgent(
 				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
-	const failure = stale?.failure ?? finalTurnError(session, startLen) ?? structuredFailure;
+	const failure =
+		stale?.failure ??
+		(incomplete ? "The agent reached its turn limit without a complete report." : undefined) ??
+		finalTurnError(session, startLen) ??
+		structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure
@@ -1827,13 +1775,14 @@ async function resumeClaimedAgent(
 		maxTurns: resolveEffectiveMaxTurns(options.maxTurns, getAgentConfig(options.type)?.maxTurns),
 	});
 
+	let incomplete = false;
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await session.prompt(prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			if (await forceFinalReport(session, startLen, options.signal)) run.aborted = false;
+		if (run.steered && !endedWithReport(session, startLen)) {
+			incomplete = true;
+			run.aborted = true;
 		}
 	} finally {
 		collector.unsubscribe();
@@ -1842,7 +1791,10 @@ async function resumeClaimedAgent(
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
-	const failure = stale?.failure ?? finalTurnError(session, startLen);
+	const failure =
+		stale?.failure ??
+		(incomplete ? "The agent reached its turn limit without a complete report." : undefined) ??
+		finalTurnError(session, startLen);
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {

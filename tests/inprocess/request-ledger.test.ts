@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { outcomes } from "@nredd/pi-test-lib/faux";
 import {
-	createHarness,
 	type FauxResponseFactory,
 	fauxAssistantMessage,
 	fauxThinking,
@@ -16,7 +15,7 @@ import {
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
-import { isolateStackHome, loadFork } from "./support.ts";
+import { isolateStackHome, loadFork, startStack } from "./support.ts";
 
 const ByteCount = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const PrefixBytes = Type.Union([ByteCount, Type.Null()]);
@@ -339,11 +338,11 @@ async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }
 			join(agents, "ledger-child.md"),
 			`---\nname: ledger-child\ndescription: Ledger fixture\ntools: read\nextensions: [${JSON.stringify(probe)}]\n---\nRead-only ledger fixture.\n`,
 		);
-		const h = await createHarness({
+		const h = await startStack({
 			cwd,
 			fauxProvider: provider,
 			useModelRuntimeStream: true,
-			extensionFactories: [await loadFork("pi-subagents"), provenanceObserver(observed)],
+			factories: [await loadFork("pi-subagents"), provenanceObserver(observed)],
 			settings: {
 				retry: { enabled: false },
 				compaction: { enabled: false, keepRecentTokens: 1 },
@@ -351,7 +350,6 @@ async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }
 		});
 		session = h.session;
 		cleanup = h.cleanup;
-		await session.bindExtensions({ mode: "print" });
 		const model = provider.getModel();
 		const original: Capture[] = [];
 		const parent = recorder(

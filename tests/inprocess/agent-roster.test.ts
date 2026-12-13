@@ -403,7 +403,7 @@ it("isolates two real roots even when they share a process and model runtime", a
 		cwd: fixture.cwd,
 		modelRuntime: first.session.modelRuntime,
 		extensionFactories: [
-			createSubagentsExtension({ clock: fixture.clock, homeDir: fixture.root }),
+			createSubagentsExtension({ clock: fixture.clock }),
 			(pi) => {
 				pi.events.on("router:rpc:admit", (raw) => {
 					const { requestId } = raw as { requestId: string };

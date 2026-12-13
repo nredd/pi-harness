@@ -17,7 +17,7 @@ import {
 	type UsageTransport,
 } from "../../packages/subscription-router/src/usage.ts";
 import { freezeNativeTimers } from "./native-timers.ts";
-import { assertHostIdentity, isolateStackHome, startStack } from "./support.ts";
+import { assertHostIdentity, isolateStackHome, seedStackChildProviders, startStack } from "./support.ts";
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { nextEvent, outcomes, toolCall as tool } from "@nredd/pi-test-lib/faux";
@@ -128,12 +128,14 @@ export class GoalStack {
 
 	/** Own physical transports and quota seeds; callers keep scenario responses and assertions. */
 	registerPhysical(chain: Profile["chain"], usedPercent = 0): FauxProviderRegistration[] {
-		return chain.map(({ provider, id }) => {
+		const registered = chain.map(({ provider, id }) => {
 			this.usage.set(provider, usedPercent);
 			const registration = registerFauxProvider({ provider, models: [{ id }] });
 			this.physical.push(registration);
 			return registration;
 		});
+		seedStackChildProviders(join(this.home.root, "agent"), this.physical);
+		return registered;
 	}
 
 	/**
@@ -188,6 +190,7 @@ export class GoalStack {
 		const h = await startStack({
 			cwd,
 			factories,
+			childProviders: this.physical,
 			withConfiguredAuth: true,
 			ui: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },

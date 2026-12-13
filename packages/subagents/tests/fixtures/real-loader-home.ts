@@ -26,9 +26,9 @@ async function main(): Promise<void> {
 	const scope = process.env.PI_HOME_FIXTURE_SCOPE;
 	const bypass = process.env.PI_HOME_FIXTURE_BYPASS as AmbientAccessBypass | undefined;
 	if (!root || !mode || !scope) throw new Error("Expected root, runner|clone|preload|child and global|project");
-	const ambient = join(root, "ambient");
-	if (process.env.HOME !== ambient) throw new Error("Probe must start with disposable HOME");
-	const home = join(root, "injected");
+	const home = join(root, "ambient");
+	if (process.env.HOME !== home) throw new Error("Probe must start with disposable HOME");
+	const ambient = join(root, "decoy");
 	const cwd = join(root, "project");
 	const agentDir = join(home, ".pi", "agent");
 	const marker = join(root, "loaded.jsonl");

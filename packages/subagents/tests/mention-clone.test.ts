@@ -18,8 +18,10 @@ import { inChildSessionContext } from "../src/child-context.ts";
 
 // Hoisted: vi.mock's factory is lifted above the imports, so it cannot close
 // over ordinary top-level consts.
-const { createAgentSession, inMemory, loaders } = vi.hoisted(() => ({
+const { createAgentSession, inMemory, loaders, childModels, serviceState } = vi.hoisted(() => ({
 	createAgentSession: vi.fn(),
+	childModels: new Map<string, { id: string }>(),
+	serviceState: { diagnostic: undefined as string | undefined },
 	inMemory: vi.fn(),
 	loaders: [] as any[],
 }));
@@ -29,6 +31,25 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 	return {
 		...actual,
 		createAgentSession,
+		createAgentSessionServices: async (options: any) => {
+			const loader = {
+				options: { ...options.resourceLoaderOptions, cwd: options.cwd, agentDir: options.agentDir },
+				reloaded: vi.fn(async () => inChildSessionContext()),
+			};
+			loaders.push(loader);
+			await loader.reloaded();
+			for (const factory of options.resourceLoaderOptions.extensionFactories ?? []) {
+				factory({
+					registerVirtualModel: (model: { provider: string; id: string }) =>
+						childModels.set(`${model.provider}/${model.id}`, model),
+				});
+			}
+			return {
+				resourceLoader: loader,
+				modelRuntime: { getModel: (provider: string, id: string) => childModels.get(`${provider}/${id}`) },
+				diagnostics: serviceState.diagnostic ? [{ type: "error", message: serviceState.diagnostic }] : [],
+			};
+		},
 		// Records its options; a real one would read the user's agent dir.
 		DefaultResourceLoader: class {
 			// `runMentionClone` rebinds `reload`, so keep the underlying spy reachable.
@@ -59,13 +80,16 @@ beforeEach(() => {
 	inMemory.mockReset();
 	inMemory.mockReturnValue({ kind: "in-memory-session-manager" } as any);
 	loaders.length = 0;
+	childModels.clear();
+	serviceState.diagnostic = undefined;
+	childModels.set("fixture/main-model", { id: "main-model" });
 });
 
 /** The main session's context — the one the spawn must be attributed to. */
 function mainCtx(overrides: Record<string, unknown> = {}) {
 	return {
 		cwd: "/repo",
-		model: { id: "main-model" },
+		model: { provider: "fixture", id: "main-model" },
 		thinkingLevel: "high",
 		modelRegistry: { runtime: { kind: "runtime" } },
 		getSystemPrompt: vi.fn(() => "the live system prompt"),
@@ -223,13 +247,11 @@ describe("cloning the conversation", () => {
 		expect(loaders[0].options.systemPromptOverride("from SYSTEM.md")).toBe("the live system prompt");
 	});
 
-	it("reloads the clone's loader in the child session context, also after construction (#548)", async () => {
-		// A session reload re-runs extension factories; they must still see the marker.
+	it("loads the clone in the child session context without wrapping future reloads", async () => {
 		cloneSession(callsAgent());
-
 		await runMentionClone(opts());
-		expect(await loaders[0].reload()).toBe(true);
-		expect(loaders[0].reloaded).toHaveBeenCalledTimes(2);
+		expect(await loaders[0].reloaded.mock.results[0].value).toBe(true);
+		expect(loaders[0].reloaded).toHaveBeenCalledTimes(1);
 		expect(inChildSessionContext()).toBe(false);
 	});
 
@@ -248,7 +270,7 @@ describe("cloning the conversation", () => {
 		expect(loaders[0].options.appendSystemPromptOverride(["addendum"])).toEqual([]);
 	});
 
-	it("inherits the parent's model, thinking level and providers", async () => {
+	it("uses the selected model and thinking level in a child-owned runtime", async () => {
 		cloneSession(callsAgent());
 
 		await runMentionClone(opts());
@@ -256,7 +278,19 @@ describe("cloning the conversation", () => {
 		const built = createAgentSession.mock.calls[0]![0];
 		expect(built.model).toEqual({ id: "main-model" });
 		expect(built.thinkingLevel).toBe("high");
-		expect(built.modelRuntime).toEqual({ kind: "runtime" });
+		expect(built.modelRuntime).toHaveProperty("getModel");
+		expect(built.modelRuntime).not.toEqual({ kind: "runtime" });
+	});
+
+	it("loads an explicitly selected virtual route and refuses it when absent", async () => {
+		cloneSession(callsAgent());
+		const context = mainCtx({ model: { provider: "route", id: "virtual" } });
+		const selected = (api: any) => api.registerVirtualModel({ provider: "route", id: "virtual" });
+		expect(await runMentionClone(opts({ ctx: context, extensionFactories: [selected] }))).toEqual({ spawned: true });
+		childModels.delete("route/virtual");
+		const result = await runMentionClone(opts({ ctx: context }));
+		expect(result.spawned).toBe(false);
+		expect(result.error).toContain("route/virtual' is unavailable");
 	});
 
 	it("gives the clone the Agent tool and nothing else", async () => {
@@ -395,6 +429,14 @@ describe("attributing the spawn to the real session", () => {
 });
 
 describe("when the clone cannot deliver", () => {
+	it("reports child runtime initialization errors without starting a session", async () => {
+		serviceState.diagnostic = "broken child catalog";
+		expect(await runMentionClone(opts())).toEqual({
+			spawned: false,
+			error: expect.stringContaining("broken child catalog"),
+		});
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
 	it("reports a turn that never called the tool", async () => {
 		// The model answering in prose is a real outcome, and a silent one — the
 		// caller needs it to fall back rather than leave the mention unanswered.

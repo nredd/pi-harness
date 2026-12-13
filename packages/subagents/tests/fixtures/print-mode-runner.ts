@@ -42,6 +42,8 @@
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type AssistantMessage,
@@ -55,6 +57,7 @@ import {
 	type Model,
 	type ToolCall,
 } from "@earendil-works/pi-ai";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -66,6 +69,8 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { createSubagentsExtension } from "../../src/index.ts";
+import { installChildFauxRuntime } from "./child-faux-runtime.ts";
 import { fauxModelBackend } from "./faux-model-backend.ts";
 import { getModel, registerFauxProvider } from "./pi-ai.ts";
 
@@ -144,6 +149,8 @@ export interface RunPrintModeOptions {
 	 * `createSubagentsExtension({ homeDir })` bound to an injected home.
 	 */
 	subagentsFactory?: ExtensionFactory;
+	/** Exercise CLI discovery rather than the inline test factory. */
+	useExtensionPath?: boolean;
 	/** Called once after the real parent session is created and extensions are bound. */
 	onParentSession?: (session: AgentSession, manager: ManagerHandle | undefined) => void;
 	/**
@@ -312,6 +319,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 			throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
 		}
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		registerCleanup(installChildFauxRuntime(faux));
 		model = faux.getModel();
 		// Structural faux registry + runtime (see faux-model-backend.ts): the parent
 		// session uses `model` directly; subagents inherit it via ctx.model since
@@ -339,15 +347,40 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	// --- build the parent host session with the extension loaded ---
 	// Resolved after globals are isolated, so it honors the hermetic dir.
 	const agentDir = getAgentDir();
+	if (!live && options.useExtensionPath && faux && model) {
+		const transport = getApiProvider(faux.api);
+		if (!transport) throw new Error("Missing synthetic transport");
+		const native = await import(import.meta.resolve("@earendil-works/pi-ai/compat"));
+		const source = `print-fixture-${faux.api}`;
+		native.registerApiProvider(transport, source);
+		registerCleanup(() => native.unregisterApiProviders(source));
+		writeFileSync(
+			join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					[model.provider]: {
+						api: faux.api,
+						apiKey: "faux",
+						baseUrl: model.baseUrl,
+						models: faux.models,
+					},
+				},
+			}),
+		);
+	}
 	const loader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
 		additionalExtensionPaths: [
-			...(options.subagentsFactory ? [] : [EXTENSION_PATH]),
+			...(options.subagentsFactory || (!live && !options.useExtensionPath) ? [] : [EXTENSION_PATH]),
 			...(options.extensionPaths ?? []),
 		],
 		extensionFactories: [
-			...(options.subagentsFactory ? [options.subagentsFactory] : []),
+			...(options.subagentsFactory
+				? [options.subagentsFactory]
+				: live || options.useExtensionPath
+					? []
+					: [createSubagentsExtension()]),
 			...(options.extensionFactories ?? []),
 		],
 		systemPromptOverride: () => options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,

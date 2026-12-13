@@ -4,6 +4,7 @@
  * `tests/inprocess/plan-mode-children.test.ts` (#867).
  */
 import { fileURLToPath } from "node:url";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
@@ -24,16 +25,33 @@ interface HookedSession {
 }
 const notBlocked = (verdict: unknown): boolean => !(verdict as { block?: boolean } | undefined)?.block;
 
+function seedChild(faux: ReturnType<typeof registerFauxProvider>): void {
+	const model = faux.getModel();
+	const create = ModelRuntime.create.bind(ModelRuntime);
+	vi.spyOn(ModelRuntime, "create").mockImplementation(async (options) => {
+		const runtime = await create(options);
+		runtime.registerProvider(model.provider, {
+			baseUrl: model.baseUrl,
+			apiKey: "synthetic",
+			api: faux.api,
+			models: faux.models,
+		});
+		return runtime;
+	});
+}
+
 describe("the child's Plan gate (#437)", () => {
 	let cwd: string | undefined;
 	let faux: ReturnType<typeof registerFauxProvider> | undefined;
 	afterEach(() => {
+		vi.restoreAllMocks();
 		faux?.unregister();
 	});
 
 	it("vetoes model calls and nested executeTool calls, reads the gate per call, and briefs the child", async () => {
 		cwd = makeTestTempDir("plan-gate-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		seedChild(faux);
 		registerAgents(
 			new Map([
 				[
@@ -112,6 +130,7 @@ describe("the child's Plan gate (#437)", () => {
 	it("refuses a spawn whose required tool the Plan gate blocks, before the first prompt (#1535)", async () => {
 		cwd = makeTestTempDir("plan-gate-required-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		seedChild(faux);
 		registerAgents(
 			new Map([
 				[

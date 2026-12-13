@@ -183,10 +183,14 @@ describe("model-tier/router stack", () => {
 				expect(result?.isError, JSON.stringify(result)).toBe(true);
 				expect(result?.text).toContain(`@cheap is ${kind}`);
 				expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
+			} else if (kind === "routed") {
+				// Explore disables extensions, so the parent-only virtual route must not be borrowed.
+				expect(result?.text).toContain("Child model 'router/cheap' is unavailable");
+				expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
 			} else {
 				expect(result?.isError).toBe(false);
 				expect(result?.text).toContain(`Model: @cheap -> ${ref(0)}`);
-				expect(result?.text).toContain(kind === "routed" ? "via router/cheap" : "(static");
+				expect(result?.text).toContain("(static");
 				expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
 				expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
 			}

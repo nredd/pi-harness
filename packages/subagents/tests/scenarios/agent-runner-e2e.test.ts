@@ -23,9 +23,11 @@
  * provider registers in a different `pi-ai` module instance than the one
  * pi-coding-agent streams through, which is brittle and orthogonal to gating.)
  */
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { extensionCanonicalName } from "../../src/agent-runner.ts";
@@ -33,6 +35,7 @@ import { registerAgents } from "../../src/agent-types.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi, hermeticDir } from "../fixtures/boot-extension.ts";
+import { installChildFauxRuntime } from "../fixtures/child-faux-runtime.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -58,14 +61,17 @@ const BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 describe("agent-runner end-to-end (real pi-mono session + real extension)", () => {
 	let cwd: string;
 	let faux: ReturnType<typeof registerFauxProvider>;
+	let restoreRuntime: () => void;
 
 	beforeEach(({ onTestFinished }) => {
 		cwd = makeTestTempDir("subagents-e2e-", onTestFinished);
 		// Only used as a valid Model object for createAgentSession; we never rely
 		// on it actually streaming (we assert on the pre-prompt gated tool set).
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		restoreRuntime = installChildFauxRuntime(faux);
 	});
 	afterEach(() => {
+		restoreRuntime();
 		faux.unregister();
 	});
 
@@ -144,7 +150,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	it("does not initialize a second subagents extension in an SDK child", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+		const homeDir = homedir();
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -163,20 +169,25 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		}
 	});
 
-	it("keeps the subagents extension inert when an SDK child session is reloaded (#548)", async () => {
+	it("keeps child command reload unbound and preserves tool scope (#548)", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
 		const extension = resolve(fileURLToPath(new URL("../../src/index.ts", import.meta.url)));
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [extension] }));
+		const probe = resolve(fileURLToPath(new URL("../fixtures/child-reload-probe.mjs", import.meta.url)));
+		const key = Symbol.for("subagents:child-reload-probe");
+		const state = { factories: 0, returned: 0, starts: 0, shutdowns: 0, reload_allowed: 0, reload_denied: 0 };
+		Reflect.set(globalThis, key, state);
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [extension, probe] }));
 		try {
-			await activeToolsFor({ extensions: true }, true, { homeDir });
-			// A reload (e.g. an extension calling `ctx.reload()`) re-runs every
-			// factory outside the async context that `runAgent` established.
-			await lastSession.reload();
+			await activeToolsFor({ extensions: true, disallowedTools: ["reload_denied"] }, true, { homeDir: homedir() });
+			const lifecycle = { starts: state.starts, shutdowns: state.shutdowns };
+			await lastSession.prompt("/child-reload-probe");
+			expect({ starts: state.starts, shutdowns: state.shutdowns }).toEqual(lifecycle);
+			expect(state.factories).toBe(1);
+			expect(state.returned).toBe(1);
 			const loaded = lastSession.resourceLoader.getExtensions().extensions;
 			const subagents = loaded.find((entry: { resolvedPath: string }) => entry.resolvedPath === extension);
 			expect(subagents).toBeDefined();
@@ -185,7 +196,15 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			expect(
 				lastSession.getAllTools().filter((tool: { name: string }) => tool.name === "SubagentWorkflow"),
 			).toHaveLength(1);
+			faux.setResponses([
+				fauxAssistantMessage([fauxToolCall("reload_allowed", {}), fauxToolCall("reload_denied", {})]),
+				fauxAssistantMessage("done"),
+			]);
+			await lastSession.prompt("exercise tools");
+			expect(state.reload_allowed).toBe(1);
+			expect(state.reload_denied).toBe(0);
 		} finally {
+			Reflect.deleteProperty(globalThis, key);
 			cwd = originalCwd;
 			hermetic.restore();
 		}
@@ -212,7 +231,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			// fixture is discoverable under the exact settings the default uses.
 			const originalCwd = cwd;
 			const hermetic = hermeticDir();
-			const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+			const homeDir = homedir();
 			cwd = hermetic.dir;
 			const agentDir = process.env.PI_CODING_AGENT_DIR;
 			if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -245,6 +264,25 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			}
 		},
 	);
+
+	it("does not execute an excluded extension factory", async () => {
+		const directory = join(cwd, ".pi", "extensions");
+		mkdirSync(directory, { recursive: true });
+		const selected = join(cwd, "selected-marker");
+		const excluded = join(cwd, "excluded-marker");
+		for (const [name, marker] of [
+			["selected", selected],
+			["excluded", excluded],
+		]) {
+			writeFileSync(
+				join(directory, `${name}.js`),
+				`import { writeFileSync } from "node:fs"; export default () => writeFileSync(${JSON.stringify(marker)}, "ran");`,
+			);
+		}
+		await activeToolsFor({ extensions: true, excludeExtensions: ["excluded"] });
+		expect(existsSync(selected)).toBe(true);
+		expect(existsSync(excluded)).toBe(false);
+	});
 
 	it("disallowedTools removes a real extension tool from the live session", async () => {
 		const active = await activeToolsFor({ extensions: [FIXTURE], disallowedTools: [EXT_TOOL] });

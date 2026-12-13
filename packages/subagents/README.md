@@ -57,9 +57,14 @@ declare const clock: Clock;
 const extension = createSubagentsExtension({ clock });
 ```
 
-`SubagentsExtensionOptions` accepts `clock?: Clock` and `homeDir?: string`. An explicit home binds
-user-scoped discovery, settings and child-session paths without mutating `HOME`; omitted homes keep
-call-time host defaults. Explicit agent/session directory overrides still win.
+`SubagentsExtensionOptions` accepts `clock?: Clock` and `homeDir?: string`. Child sessions require
+an omitted home or the Pi process home; a distinct home is refused before child startup. Explicit
+agent/session directory overrides still win. Children share the process resource and credential
+trust domain: separate child runtimes are not credential sandboxes. A parent-only virtual model is
+not copied into a child or mention clone: its exact route must be registered by selected child
+configuration or a selected factory, otherwise startup reports the model unavailable. Model-mode
+mentions can then fall back to direct delegation, which does not preserve their conversation-derived
+prompt.
 
 The exported clock contract matches session-kit's scheduling boundary:
 
@@ -659,7 +664,7 @@ A few rules the examples don't make obvious:
 - An installed **package** extension matches by its package short name (`@scope/pi-subagents` → `[pi-subagents]`), in addition to its path-derived name (a package whose entry is `src/index.ts` also answers to `[src]`). A directory entry counts too: `pi-web-access` declares `./dist`, pi loads `dist/index.js`, and it answers to `[pi-web-access]` as well as `[dist]`. Prefer the package name — the path-derived one is incidental.
 - Plain `tools:` typos refuse before the child starts work: `tools: reed, grep` fails spawn and resume with an error naming the unknown built-in(s) instead of starting an under-tooled agent.
 - `exclude_extensions:` wins over `extensions:` and over `ext:` selectors — an excluded extension never loads and a `tools: ext:` entry can't pull it back. Plain names only (no paths, no `*`); a name matching nothing fires an `extension-error:…` warning.
-- `exclude_extensions:` is **not a sandbox**: excluded extensions' factory code still executes once during loading. Exclusion suppresses their tools and their bound lifecycle hooks (`pi.on` handlers like `session_start` only fire for extensions bound to the session), but not other load-time side effects — a factory that subscribes directly to the shared `pi.events` bus stays live. Don't rely on it to contain an untrusted extension.
+- Extension paths are selected before their factories execute. Excluded factories are not loaded; selected extensions are trusted with the child's model and credential configuration. This selection is not an OS sandbox.
 - Array and string forms are equivalent: `[a, b]` == `"a, b"`.
 
 **How an agent's scope is advertised.** The Agent tool description lists every available agent with a `(Tools: …)` suffix, and that suffix is what the orchestrator reads when deciding where to route work. It names the **built-in scope** and the extension tools the agent declares through `ext:` selectors. An agent that declares none is flagged `+ extension tools` without a list (extensions may register lazily, see above, so undeclared tools can't be enumerated when the description is built):
@@ -1226,7 +1231,7 @@ Turn `all` on for tools that genuinely emit Markdown, and off again for a diff o
 
 Leaving it unset is not quite the same as `true`. Unset means *auto*: on, unless another extension already provides a workflow tool, in which case this one warns and stands down for the session. Two orchestrators in one tool spec is a worse default than none — the model has to guess which to call and pays for both descriptions to find out — and the extension that was installed on purpose is the one that should survive. Setting `workflowsEnabled` explicitly pins the answer: `true` keeps ours whatever else is loaded, `false` is off regardless.
 
-Child sessions do not start a second subagents manager, even when their extension loader imports a separate copy of the package. Their SDK refusal tool still explains why nested workflows are unavailable; the parent keeps its own workflow tool and manager. This holds across a child session's `reload()` too.
+Child sessions do not start a second subagents manager, even when their extension loader imports a separate copy of the package. Their SDK refusal tool still explains why nested workflows are unavailable; the parent keeps its own workflow tool and manager. A running child keeps its startup extension set: a child extension's command-context reload does not reload it. Start or rebuild a child to apply changes; stop the existing child for immediate revocation. Parent `/reload` does not stop running children.
 
 The match is on the exact tool names `Workflow` (Claude Code's) and `SubagentWorkflow` (ours), never a substring, so a `list_workflows` or `github_workflow_run` from some CI integration does not silently take the feature down. The check runs at `session_start` and nowhere earlier, because `getAllTools` throws during extension loading and load order means a check at registration time could not see an extension that has not loaded yet — so the tool is registered first and withdrawn from the active set through `setActiveTools`, which rebuilds the system prompt before any turn runs. When the other extension took the `SubagentWorkflow` name itself, pi's first-registration-wins rule already dropped ours, so there is nothing to withdraw and only the menu and the CLI flag come down.
 

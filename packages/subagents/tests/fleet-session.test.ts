@@ -501,7 +501,7 @@ async function thinkTags(
 	const stream = fixture.holdStream(physical);
 	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	fixture.virtual({
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",
@@ -605,7 +605,7 @@ async function twoTurnTags(
 	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
 	const models = [one.getModel(), two.getModel()];
 	let routed = 0;
-	h.session.modelRuntime.registerVirtualModel({
+	fixture.virtual({
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",

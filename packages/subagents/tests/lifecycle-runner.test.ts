@@ -14,11 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRememberAgents } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import type { AgentConfig } from "../src/types.ts";
+import { installChildFauxRuntime } from "./fixtures/child-faux-runtime.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 
 let root: string;
 let faux: ReturnType<typeof registerFauxProvider>;
+let restoreRuntime: () => void;
 let session: AgentSession | undefined;
 let registry: ModelRegistry;
 beforeEach(async ({ onTestFinished }) => {
@@ -30,6 +32,7 @@ beforeEach(async ({ onTestFinished }) => {
 		models: [{ id: "model", reasoning: true }],
 		tokensPerSecond: 1000000,
 	});
+	restoreRuntime = installChildFauxRuntime(faux);
 	registry = new ModelRegistry(
 		await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false }),
 	);
@@ -53,6 +56,7 @@ beforeEach(async ({ onTestFinished }) => {
 afterEach(() => {
 	session?.dispose();
 	session = undefined;
+	restoreRuntime();
 	faux.unregister();
 	registerAgents(new Map());
 	setRememberAgents(true);
@@ -85,7 +89,6 @@ describe("real child lifecycle boundaries", () => {
 		faux.setResponses([fauxAssistantMessage("fallback completed")]);
 		const result = await runAgent(context(), "missing-direct-runner-type", "work", {
 			pi,
-			homeDir: root,
 			onSessionCreated: (child) => {
 				session = child;
 			},
@@ -126,7 +129,6 @@ describe("real child lifecycle boundaries", () => {
 		const onToolActivity = vi.fn();
 		const result = await runAgent(context(), config.name, "new task", {
 			pi,
-			homeDir: root,
 			inheritContext: true,
 			thinkingLevel: "low",
 			onToolActivity,
@@ -147,7 +149,6 @@ describe("real child lifecycle boundaries", () => {
 		faux.setResponses([fauxAssistantMessage("control completed")]);
 		const control = await runAgent(context(), config.name, "control task", {
 			pi,
-			homeDir: root,
 			onSessionCreated: (child) => {
 				session = child;
 			},

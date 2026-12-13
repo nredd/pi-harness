@@ -23,7 +23,7 @@ import { ScheduleStore } from "../src/schedule-store.ts";
 import { bootPi, flush, startSession, textOf } from "./fixtures/boot-extension.ts";
 import { fauxModelBackend } from "./fixtures/faux-model-backend.ts";
 import subagentsExtension from "./fixtures/home-extension.ts";
-import { registerFauxProvider } from "./fixtures/pi-ai.ts";
+import { registerFauxProvider, writeChildFauxModel } from "./fixtures/pi-ai.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -72,6 +72,8 @@ beforeEach(({ onTestFinished }) => {
 	process.chdir(cwd);
 	process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
 	faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+	// The scheduler opens a real child runtime, independent of the parent fixture.
+	writeChildFauxModel(join(cwd, "agent-dir"), faux);
 });
 
 afterEach(() => {

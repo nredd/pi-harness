@@ -18,23 +18,17 @@ afterEach(async () => fixture?.dispose());
 /** A `vroute/default` model whose route always dies stale, counting every attempt. */
 async function deadRoute() {
 	fixture = new ScenarioSession();
-	const physical = fixture.physical("fauxphys", "physical", [answer("never reached")]);
+	fixture.physical("fauxphys", "physical", [answer("never reached")]);
 	let routes = 0;
-	const h = await fixture.start({
-		factories: [
-			(pi) => {
-				pi.registerVirtualModel({
-					provider: "vroute",
-					id: "default",
-					name: "vroute default",
-					route: async () => {
-						routes++;
-						void physical;
-						throw new Error(STALE);
-					},
-				});
-			},
-		],
+	const h = await fixture.start();
+	fixture.virtual({
+		provider: "vroute",
+		id: "default",
+		name: "vroute default",
+		route: async () => {
+			routes++;
+			throw new Error(STALE);
+		},
 	});
 	const model = h.session.modelRuntime.getModel("vroute", "default");
 	if (!model || !fixture.pi) throw new Error("virtual model or pi missing");

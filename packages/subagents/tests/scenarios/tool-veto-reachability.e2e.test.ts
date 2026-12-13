@@ -45,6 +45,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
+import { installChildFauxRuntime } from "../fixtures/child-faux-runtime.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -66,6 +67,7 @@ describe("tool veto reachability against real pi-mono", () => {
 			provider: "faux",
 			models: [{ id: "faux-1", contextWindow: 200_000 }],
 		});
+		onTestFinished(installChildFauxRuntime(faux));
 	});
 	afterEach(() => {
 		faux.unregister();

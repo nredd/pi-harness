@@ -59,20 +59,46 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 });
 
 import { runMentionClone } from "../../src/mention-clone.ts";
+import { installChildFauxRuntime } from "../fixtures/child-faux-runtime.ts";
 import { fauxModelBackend } from "../fixtures/faux-model-backend.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 
 describe("mention clone tool reachability against real pi-mono", () => {
 	let cwd: string;
 	let faux: ReturnType<typeof registerFauxProvider>;
+	let restoreRuntime: () => void;
 
 	beforeEach(({ onTestFinished }) => {
 		sessions.length = 0;
 		cwd = makeTestTempDir("subagents-mention-clone-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		restoreRuntime = installChildFauxRuntime(faux);
 	});
 	afterEach(() => {
+		restoreRuntime();
 		faux.unregister();
+	});
+
+	it("uses only an explicitly selected factory for a virtual route", async () => {
+		const physical = faux.getModel();
+		const virtual = { ...physical, provider: "test-route", id: "selected" };
+		const ctx: any = { cwd, model: virtual, getSystemPrompt: () => "PARENT", sessionManager: { getBranch: () => [] } };
+		const agentTool = { name: "Agent", execute: vi.fn() } as any;
+		const missing = await runMentionClone({ ctx, type: "Explore", message: "go", agentTool });
+		expect(missing.spawned).toBe(false);
+		expect(missing.error).toContain("test-route/selected' is unavailable");
+		expect(sessions).toHaveLength(0);
+		const factory = (pi: any) =>
+			pi.registerVirtualModel({
+				provider: "test-route",
+				id: "selected",
+				name: "selected",
+				route: async () => ({ model: physical }),
+			});
+		await runMentionClone({ ctx, type: "Explore", message: "go", agentTool, extensionFactories: [factory] });
+		expect(sessions).toHaveLength(1);
+		expect(sessions[0].model.provider).toBe("test-route");
+		expect(sessions[0].model.id).toBe("selected");
 	});
 
 	it("the clone's Agent tool is live on the real session, and it is the only one", async () => {

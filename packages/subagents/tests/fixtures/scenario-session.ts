@@ -10,17 +10,25 @@ import {
 	registerFauxProvider,
 	unregisterApiProviders,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionFactory,
+	ModelRuntime,
+	type VirtualModelDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { vi } from "vitest";
 import { createSubagentsExtension } from "../../src/index.ts";
 import type { AgentRecord } from "../../src/types.ts";
 import type { InteractiveHarness } from "./scenario-terminal.ts";
 
 export { fauxAssistantMessage as answer } from "@nredd/pi-test-lib/harness";
+
+const createModelRuntime = ModelRuntime.create.bind(ModelRuntime);
 
 /** Shared observations only; the terminal host owns its fork-specific credential store. */
 type ScenarioHarness = Omit<Harness, "credentials">;
@@ -62,6 +70,8 @@ export class ScenarioSession {
 	host?: InteractiveHarness;
 	pi?: ExtensionAPI;
 	private releases: (() => void)[] = [];
+	private restoreChildRuntime?: () => void;
+	private readonly routes: VirtualModelDefinition[] = [];
 	private readonly transports = new Map<string, NonNullable<ReturnType<typeof getApiProvider>>>();
 
 	constructor(settings: Record<string, unknown> = {}) {
@@ -97,6 +107,13 @@ export class ScenarioSession {
 		this.transports.set(p.api, transport);
 		if (this.h) this.installProvider(this.h, p);
 		return p;
+	}
+
+	/** Register a synthetic route separately in the parent and child catalogs. */
+	virtual(definition: VirtualModelDefinition) {
+		if (!this.h) throw new Error("Start the parent before registering a virtual model");
+		this.h.session.modelRuntime.registerVirtualModel(definition);
+		this.routes.push(definition);
 	}
 
 	/** Hold an open provider stream with start already visible to the production observer. */
@@ -175,10 +192,38 @@ export class ScenarioSession {
 		options: {
 			terminal?: boolean;
 			noRouter?: boolean;
+			childModelsFromDisk?: boolean;
 			factories?: NonNullable<HarnessOptions["extensionFactories"]>;
 			harness?: HarnessOptions;
 		} = {},
 	) {
+		if (!this.restoreChildRuntime) {
+			const spy = vi.spyOn(ModelRuntime, "create").mockImplementation(async (opts) => {
+				const runtime = await createModelRuntime(opts);
+				if (opts?.modelsPath === join(this.agentDir, "models.json")) {
+					for (const route of this.routes) runtime.registerVirtualModel(route);
+					const providers = options.childModelsFromDisk ? [] : [...this.providers];
+					if (
+						!options.childModelsFromDisk &&
+						this.h &&
+						!providers.some((provider) => provider.getModel().provider === this.h!.faux.getModel().provider)
+					) {
+						providers.push(this.h.faux);
+					}
+					for (const provider of providers) {
+						const model = provider.getModel();
+						runtime.registerProvider(model.provider, {
+							baseUrl: model.baseUrl,
+							apiKey: "faux",
+							api: provider.api,
+							models: provider.models,
+						});
+					}
+				}
+				return runtime;
+			});
+			this.restoreChildRuntime = () => spy.mockRestore();
+		}
 		const observer: ExtensionFactory = (pi) => {
 			this.pi = pi;
 			pi.events.on("router:rpc:admit", (raw) => {
@@ -197,11 +242,7 @@ export class ScenarioSession {
 				fullscreenWheelScrollLines: 3,
 				fullscreenScrollbar: "hidden",
 			},
-			extensionFactories: [
-				createSubagentsExtension({ clock: this.clock, homeDir: this.root }),
-				observer,
-				...(options.factories ?? []),
-			],
+			extensionFactories: [createSubagentsExtension({ clock: this.clock }), observer, ...(options.factories ?? [])],
 			...options.harness,
 		};
 		if (options.terminal) {
@@ -264,6 +305,7 @@ export class ScenarioSession {
 			process.chdir(this.previousCwd);
 			if (this.previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = this.previousAgentDir;
+			this.restoreChildRuntime?.();
 			this.cleanupRoot?.();
 		}
 	}

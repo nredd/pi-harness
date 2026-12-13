@@ -48,7 +48,7 @@ afterAll(() => {
 describe("real resource-loader settings home", () => {
 	for (const mode of ["runner", "clone"]) {
 		it.each(["global", "project"])(
-			`${mode} isolates %s settings from a decoy ambient home`,
+			`${mode} resolves %s settings from the process home, not a decoy`,
 			(scope) => {
 				const root = makeTestTempDir("real-loader-home-", onTestFinished);
 				const ambient = join(root, "ambient");
@@ -83,7 +83,7 @@ describe("real resource-loader settings home", () => {
 });
 
 it(
-	"keeps ambient user skill content out of an injected-home preload",
+	"keeps decoy user skill content out of a process-home preload",
 	() => {
 		const root = makeTestTempDir("real-loader-home-", onTestFinished);
 		const ambient = join(root, "ambient");
@@ -117,7 +117,7 @@ it(
 );
 
 it(
-	"builds a real child prompt from the injected private package, not an ambient decoy",
+	"builds a real child prompt from the process-home package, not a decoy",
 	() => {
 		const fixture = hermeticDir();
 		const root = makeTestTempDir("real-loader-home-", onTestFinished);
@@ -158,7 +158,7 @@ it(
 );
 
 it(
-	"keeps a native-disabled skill out of a real injected-home child prompt",
+	"keeps a native-disabled skill out of a real child prompt",
 	() => {
 		const fixture = hermeticDir();
 		const root = makeTestTempDir("real-loader-home-", onTestFinished);

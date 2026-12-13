@@ -38,6 +38,18 @@ describe("normalizeResourceSettings on Windows", () => {
 });
 
 describe("createHomeResourceLoader", () => {
+	it("uses the supplied settings unchanged when no home override is requested", async () => {
+		const settingsManager = SettingsManager.inMemory({ skills: [] });
+		const loader = createHomeResourceLoader({
+			cwd: root,
+			agentDir: join(root, "agent"),
+			settingsManager,
+			noExtensions: true,
+		});
+		await loader.reload();
+		expect(loader.getExtensions().extensions).toEqual([]);
+		expect(settingsManager.getGlobalSettings().skills).toEqual([]);
+	});
 	it("builds its own settings manager from cwd and agentDir when none is given", async () => {
 		const agentDir = join(root, "agent");
 		const home = join(root, "home");

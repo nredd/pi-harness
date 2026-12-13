@@ -24,7 +24,7 @@ it("workflow card relabels thinking after routing, while running and after settl
 	);
 	const h = await fixture.start({ terminal: true });
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	fixture.virtual({
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",

@@ -106,6 +106,7 @@ export async function ask(
 	type: string,
 	steps: Step[],
 	extra: Record<string, unknown> = {},
+	outcome: "completed" | "incomplete" = "completed",
 ): Promise<string> {
 	const before = h.eventsOfType("tool_execution_end").length;
 	h.setResponses([
@@ -130,6 +131,10 @@ export async function ask(
 	const text = getMessageText(end.result);
 	expect(end.isError, text).toBe(false);
 	expect(h.getPendingResponseCount(), text).toBe(0);
+	if (outcome === "incomplete") {
+		expect(text).toMatch(/aborted at the turn limit.*the task is unfinished/u);
+		return text;
+	}
 	// Skip any model-disclosure lead-in plus the "Agent completed in ..." status line.
 	const status = /(?:^|\n\n)Agent completed[^\n]*\n\n/.exec(text);
 	assert.ok(status, text);

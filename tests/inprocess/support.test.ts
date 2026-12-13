@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,7 @@ import {
 	loadFork,
 	loadOwned,
 	resolveHost,
+	seedStackChildProviders,
 	startStack,
 	stopWake,
 } from "./support.ts";
@@ -65,6 +66,28 @@ it("keeps spawn-time HOME while isolating each Pi and XDG fixture", async () => 
 	expect(process.env.PI_CODING_AGENT_DIR).toBe(join(home.root, "agent"));
 	expect(process.env.XDG_CONFIG_HOME).toBe(join(home.root, ".config"));
 	expect(tmpdir()).toBe(join(home.root, "tmp"));
+});
+
+it("seeds only owned child catalogs and permits explicitly unconfigured authentication", async () => {
+	const unowned = join(home.root, "unowned");
+	expect(() => seedStackChildProviders(unowned, [])).toThrow("Cannot seed a non-fixture agent directory");
+	const withoutAuth = await startStack({ factories: [], withConfiguredAuth: false });
+	try {
+		const agentDir = join(home.root, "agent");
+		expect(JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8"))).toEqual({ providers: {} });
+	} finally {
+		withoutAuth.cleanup();
+	}
+	const owned = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = unowned;
+	try {
+		const stack = await startStack({ factories: [] });
+		stack.cleanup();
+		expect(existsSync(join(unowned, "models.json"))).toBe(false);
+	} finally {
+		if (owned === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = owned;
+	}
 });
 
 it("loads real fork and owned entries against one host", async () => {

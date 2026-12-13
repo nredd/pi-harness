@@ -1,7 +1,8 @@
 /** Real git worktrees and real child tools, hosted by core's exported in-process session harness. */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, relative } from "node:path";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { afterEach, describe, expect, it } from "vitest";
@@ -101,7 +102,9 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
 			fixture = new ScenarioSession();
 			const target = repo();
 			expect(() => git(fixture.cwd, "rev-parse", "--is-inside-work-tree")).toThrow();
-			const { h, result } = await run({ cwd: kind === "home" ? "~/code/target/pkg" : join(target, "pkg") });
+			const { h, result } = await run({
+				cwd: kind === "home" ? `~/${relative(homedir(), join(target, "pkg"))}` : join(target, "pkg"),
+			});
 			expect(result.isError, result.text).toBe(false);
 			expect(result.text).toContain(CHILD_MARKER);
 			expect(result.text).toContain(`in \`${realpathSync(target)}\``);

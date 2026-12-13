@@ -15,12 +15,14 @@ import { createSubagentsExtension } from "../src/index.ts";
 import type { AgentRecord } from "../src/types.ts";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "../src/worktree.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
+import { installChildFauxRuntime } from "./fixtures/child-faux-runtime.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 let env: Hermetic;
 let boot: BootedPi;
 let context: ReturnType<typeof ctx>;
 let provider: FauxProviderRegistration;
+let restoreChildRuntime: () => void;
 let clock: FakeClock;
 let selections: (string | undefined)[];
 let inputs: (string | undefined)[];
@@ -47,6 +49,7 @@ beforeEach(async () => {
 		},
 	});
 	provider = registerFauxProvider({ provider: "index-generation", models: [{ id: "writer" }] });
+	restoreChildRuntime = installChildFauxRuntime(provider);
 	const model = provider.getModel();
 	const runtime = await ModelRuntime.create({
 		authPath: join(env.dir, "auth.json"),
@@ -100,6 +103,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	await boot.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, context);
+	restoreChildRuntime();
 	provider.unregister();
 	env.restore();
 });

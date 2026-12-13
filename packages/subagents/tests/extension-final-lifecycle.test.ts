@@ -31,6 +31,8 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { installChildFauxRuntime } from "./fixtures/child-faux-runtime.ts";
+import { promptResponses } from "./fixtures/prompt-responses.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -46,6 +48,7 @@ interface Bound {
 }
 let env: Hermetic;
 let provider: FauxProviderRegistration;
+let restoreChildRuntime: () => void;
 let registry: ModelRegistry;
 let sessionFile: string;
 let clock: FakeClock;
@@ -79,6 +82,7 @@ beforeEach(async () => {
 	sessionFile = join(env.dir, "parent.jsonl");
 	writeFileSync(sessionFile, "");
 	provider = registerFauxProvider({ provider: "index-final-lifecycle", models: [{ id: "child" }] });
+	restoreChildRuntime = installChildFauxRuntime(provider);
 	const model = provider.getModel();
 	const runtime = await ModelRuntime.create({
 		authPath: join(env.dir, "auth.json"),
@@ -100,6 +104,7 @@ afterEach(async () => {
 		await flush();
 		for (const bound of [...bindings].reverse()) if (!bound.stopped) await shutdown(bound, "quit");
 	} finally {
+		restoreChildRuntime();
 		provider.unregister();
 		Reflect.deleteProperty(globalThis, managerKey);
 		resetBudgetForTests();
@@ -127,7 +132,7 @@ async function bind(
 	bus.on("router:rpc:admit", ({ requestId }: { requestId: string }) =>
 		bus.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: true } }),
 	);
-	createSubagentsExtension({ clock, homeDir: env.dir })(boot.pi);
+	createSubagentsExtension({ clock })(boot.pi);
 	const context = ctx({
 		cwd: env.dir,
 		model: registry.find(provider.getModel().provider, "child"),
@@ -1187,7 +1192,9 @@ describe("index retained lifecycle callbacks", () => {
 		configure({ notificationResultChars: 1_000 });
 		const bodies = Array.from({ length: 6 }, (_, i) => `S${i}-HEAD${"x".repeat(1_500)}S${i}-TAIL`);
 		const holds = bodies.map((body) => heldResponse(body));
-		provider.setResponses(holds.map((h) => h.response));
+		provider.setResponses(
+			promptResponses(Object.fromEntries(holds.map((hold, i) => [`survivor ${i}`, hold.response]))),
+		);
 		const first = await bind();
 		const ids = await Promise.all(bodies.map((_, i) => spawn(first, `survivor ${i}`)));
 		await Promise.all(holds.map((h) => h.entered));
@@ -1215,7 +1222,7 @@ describe("index retained lifecycle callbacks", () => {
 	it("restores both members of a held grouped completion once after reload", async () => {
 		const a = heldResponse("alpha private result");
 		const b = heldResponse("beta private result");
-		provider.setResponses([a.response, b.response]);
+		provider.setResponses(promptResponses({ alpha: a.response, beta: b.response }));
 		const first = await bind();
 		const ids = await Promise.all([spawn(first, "alpha"), spawn(first, "beta")]);
 		await Promise.all([a.entered, b.entered]);

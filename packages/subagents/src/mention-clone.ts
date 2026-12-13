@@ -53,19 +53,19 @@
  * an invisible turn with the full toolset could do invisible work.
  */
 
-import type { Model } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
+	createAgentSessionServices,
 	type ExtensionContext,
 	type ExtensionToolContext,
+	type InlineExtension,
 	SessionManager,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
+import { runInChildSessionContext } from "./child-context.ts";
 import { errorMessage } from "./error-message.ts";
-import { resolveAgentDir } from "./home-paths.ts";
+import { requireProcessHome, resolveAgentDir } from "./home-paths.ts";
 import { agentMentionReminder } from "./mention.ts";
-import { createHomeResourceLoader } from "./resource-loader.ts";
 import type { SubagentType } from "./types.ts";
 
 export interface MentionCloneOptions {
@@ -80,6 +80,8 @@ export interface MentionCloneOptions {
 	message: string;
 	/** The registered `Agent` tool, reused so the spawn is an ordinary one. */
 	agentTool: ToolDefinition;
+	/** Explicitly selected factories that register child-owned model routes. */
+	extensionFactories?: InlineExtension[];
 }
 
 export interface MentionCloneResult {
@@ -131,10 +133,7 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 
 	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
 	try {
-		// Pi 0.80.8 moved createAgentSession from modelRegistry to modelRuntime;
-		// agent-runner.ts carries the same shim for the same reason — pass both so
-		// the clone keeps the parent's providers across the supported range.
-		const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: unknown }).runtime;
+		requireProcessHome(opts.homeDir);
 		// Absent when the session has no level of its own; the clone then takes the
 		// settings level, which is what a session that never ran `/think` is on.
 		const thinkingLevel = ctx.thinkingLevel;
@@ -144,21 +143,29 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 		// rendered prompt, so it is suppressed, as agent-runner does.
 		const systemPrompt = ctx.getSystemPrompt();
 		const agentDir = resolveAgentDir(opts.homeDir);
-		const loader = createHomeResourceLoader(
-			{
+		const services = await runInChildSessionContext(() =>
+			createAgentSessionServices({
 				cwd: ctx.cwd,
 				agentDir,
-				noExtensions: true,
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-				noContextFiles: true,
-				systemPromptOverride: (base: string | undefined) => systemPrompt || base,
-				appendSystemPromptOverride: () => [],
-			},
-			opts.homeDir,
+				resourceLoaderOptions: {
+					extensionFactories: opts.extensionFactories,
+					noExtensions: true,
+					noSkills: true,
+					noPromptTemplates: true,
+					noThemes: true,
+					noContextFiles: true,
+					systemPromptOverride: (base: string | undefined) => systemPrompt || base,
+					appendSystemPromptOverride: () => [],
+				},
+			}),
 		);
-		await bindChildResourceLoader(loader).reload();
+		const diagnostic = services.diagnostics.find((entry) => entry.type === "error");
+		if (diagnostic) throw new Error(`Mention clone runtime initialization failed: ${diagnostic.message}`);
+		const model = ctx.model && services.modelRuntime.getModel(ctx.model.provider, ctx.model.id);
+		if (!model)
+			throw new Error(
+				`Mention clone model '${ctx.model?.provider ?? "unknown"}/${ctx.model?.id ?? "unknown"}' is unavailable.`,
+			);
 		const created = await runInChildSessionContext(() =>
 			createAgentSession({
 				cwd: ctx.cwd,
@@ -169,11 +176,10 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 				// so nothing about the copy is persisted and the real session stays
 				// untouched.
 				sessionManager: SessionManager.inMemory(ctx.cwd, undefined, ctx.sessionManager.getBranch()),
-				resourceLoader: loader,
-				model: ctx.model as Model<never> | undefined,
+				resourceLoader: services.resourceLoader,
+				model,
 				...(thinkingLevel && { thinkingLevel }),
-				modelRegistry: ctx.modelRegistry,
-				...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime as never }),
+				modelRuntime: services.modelRuntime,
 				// An allowlist naming exactly the clone's own tool. NOT `noTools:
 				// "all"`, whose doc comment ("start with no tools enabled") reads like
 				// it spares custom tools and does not: it resolves to an EMPTY

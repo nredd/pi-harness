@@ -32,6 +32,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getAgentConfig, registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
 import { resolveAgentInvocationConfig } from "../../src/invocation-config.ts";
+import { installChildFauxRuntime } from "../fixtures/child-faux-runtime.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -72,6 +73,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 	let prevAgentDir: string | undefined;
 	let cleanupDir: (() => void) | undefined;
 	let faux: ReturnType<typeof registerFauxProvider>;
+	let restoreRuntime: (() => void) | undefined;
 
 	beforeAll(() => {
 		// Isolate global discovery (getAgentDir / ~/.pi) so the dev's real agents
@@ -83,6 +85,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 		process.env.PI_CODING_AGENT_DIR = hermeticDir;
 
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		restoreRuntime = installChildFauxRuntime(faux);
 
 		// Load the templates through the REAL loader (project agents come from
 		// <cwd>/.pi/agents → FIXTURES_DIR/.pi/agents) and install them in the
@@ -91,6 +94,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 	});
 
 	afterAll(() => {
+		restoreRuntime?.();
 		faux?.unregister();
 		if (prevAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;

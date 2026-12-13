@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
-import { normalizeHomePath } from "../src/home-paths.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeHomePath, requireProcessHome } from "../src/home-paths.ts";
 
 const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
@@ -9,6 +9,24 @@ function setPlatform(value: NodeJS.Platform): void {
 }
 
 afterEach(() => Object.defineProperty(process, "platform", realPlatform));
+
+describe("requireProcessHome", () => {
+	it("uses the OS home when HOME is unset", () => {
+		vi.stubEnv("HOME", "");
+		try {
+			expect(() => requireProcessHome(homedir())).not.toThrow();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("allows omitted and current process homes, but refuses a distinct home", () => {
+		const home = process.env.HOME || homedir();
+		expect(() => requireProcessHome()).not.toThrow();
+		expect(() => requireProcessHome(home)).not.toThrow();
+		expect(() => requireProcessHome(`${home}/different`)).toThrow("distinct from the Pi process home");
+	});
+});
 
 describe("normalizeHomePath", () => {
 	it("expands a bare tilde against the native home when none is injected", () => {
