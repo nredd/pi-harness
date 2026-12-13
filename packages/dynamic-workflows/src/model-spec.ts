@@ -27,14 +27,9 @@ export interface ResolvedModelSpec {
 	error?: string;
 }
 
-interface ParseModelPatternOptions {
-	allowInvalidThinkingLevelFallback?: boolean;
-}
-
 interface ParsedModelPattern {
 	model?: Model<Api>;
 	thinkingLevel?: ModelThinkingLevel;
-	warning?: string;
 }
 
 const DEFAULT_MODEL_PER_PROVIDER: Record<string, string> = {
@@ -169,12 +164,16 @@ function tryMatchModel(
 	return datedVersions[0];
 }
 
+/**
+ * Match a pattern with an optional trailing `:thinking` suffix. An invalid suffix never falls back to the
+ * default level: the whole pattern simply fails to match (Pi CLI `--model` semantics for workflow specs).
+ */
 function parseModelPattern(
 	pattern: string,
 	availableModels: Model<Api>[],
-	options?: ParseModelPatternOptions & { preferredProvider?: string },
+	preferredProvider?: string,
 ): ParsedModelPattern {
-	const exactMatch = tryMatchModel(pattern, availableModels, options?.preferredProvider);
+	const exactMatch = tryMatchModel(pattern, availableModels, preferredProvider);
 	if (exactMatch) return { model: exactMatch };
 
 	const lastColonIndex = pattern.lastIndexOf(":");
@@ -182,29 +181,15 @@ function parseModelPattern(
 
 	const prefix = pattern.slice(0, lastColonIndex);
 	const suffix = pattern.slice(lastColonIndex + 1);
-	if (isThinkingLevel(suffix)) {
-		const result = parseModelPattern(prefix, availableModels, options);
-		if (!result.model) return result;
-		return {
-			model: result.model,
-			thinkingLevel: result.warning ? undefined : suffix,
-			warning: result.warning,
-		};
-	}
+	if (!isThinkingLevel(suffix)) return {};
 
-	if (options?.allowInvalidThinkingLevelFallback === false) return {};
-
-	const result = parseModelPattern(prefix, availableModels, options);
-	if (!result.model) return result;
-	return {
-		model: result.model,
-		warning: `Invalid thinking level "${suffix}" in pattern "${pattern}". Using default instead.`,
-	};
+	const result = parseModelPattern(prefix, availableModels, preferredProvider);
+	return result.model ? { model: result.model, thinkingLevel: suffix } : result;
 }
 
-function buildFallbackModel(provider: string, modelId: string, availableModels: Model<Api>[]): Model<Api> | undefined {
+/** Clone a provider's default (else first) model under a custom id. The provider always has a model: it came from the registry. */
+function buildFallbackModel(provider: string, modelId: string, availableModels: Model<Api>[]): Model<Api> {
 	const providerModels = availableModels.filter((model) => model.provider === provider);
-	if (providerModels.length === 0) return undefined;
 	const defaultId = DEFAULT_MODEL_PER_PROVIDER[provider];
 	const baseModel = defaultId
 		? (providerModels.find((model) => model.id === defaultId) ?? providerModels[0])
@@ -266,10 +251,11 @@ export function resolveModelSpecWithThinking(
 	}
 
 	const candidates = provider ? availableModels.filter((model) => model.provider === provider) : availableModels;
-	const { model, thinkingLevel, warning } = parseModelPattern(pattern, candidates, {
-		allowInvalidThinkingLevelFallback: false,
-		...(provider === undefined ? { preferredProvider: options?.preferredProvider } : {}),
-	});
+	const { model, thinkingLevel } = parseModelPattern(
+		pattern,
+		candidates,
+		provider === undefined ? options?.preferredProvider : undefined,
+	);
 	if (model) {
 		// The provider was inferred from a slash prefix (e.g. "moonshotai/kimi-k3"),
 		// but "moonshotai" can be BOTH a real provider name and the vendor segment of
@@ -297,7 +283,6 @@ export function resolveModelSpecWithThinking(
 			requestedSpec,
 			model,
 			thinkingLevel,
-			warning,
 			resolvedSpec: formatModelSpecWithThinking(canonicalModelSpec(model), thinkingLevel),
 		};
 	}
@@ -308,16 +293,12 @@ export function resolveModelSpecWithThinking(
 			return { requestedSpec, model: exact, resolvedSpec: canonicalModelSpec(exact) };
 		}
 
-		const fallback = parseModelPattern(requestedSpec, availableModels, {
-			allowInvalidThinkingLevelFallback: false,
-			preferredProvider: options?.preferredProvider,
-		});
+		const fallback = parseModelPattern(requestedSpec, availableModels, options?.preferredProvider);
 		if (fallback.model) {
 			return {
 				requestedSpec,
 				model: fallback.model,
 				thinkingLevel: fallback.thinkingLevel,
-				warning: fallback.warning,
 				resolvedSpec: formatModelSpecWithThinking(canonicalModelSpec(fallback.model), fallback.thinkingLevel),
 			};
 		}
@@ -336,26 +317,20 @@ export function resolveModelSpecWithThinking(
 		}
 
 		const fallbackModel = buildFallbackModel(provider, fallbackPattern, availableModels);
-		if (fallbackModel) {
-			const modelWithReasoning =
-				fallbackThinking && fallbackThinking !== "off" ? { ...fallbackModel, reasoning: true } : fallbackModel;
-			const fallbackWarning = warning
-				? `${warning} Model "${fallbackPattern}" not found for provider "${provider}". Using custom model id.`
-				: `Model "${fallbackPattern}" not found for provider "${provider}". Using custom model id.`;
-			return {
-				requestedSpec,
-				model: modelWithReasoning,
-				thinkingLevel: fallbackThinking,
-				warning: fallbackWarning,
-				resolvedSpec: formatModelSpecWithThinking(canonicalModelSpec(modelWithReasoning), fallbackThinking),
-			};
-		}
+		const modelWithReasoning =
+			fallbackThinking && fallbackThinking !== "off" ? { ...fallbackModel, reasoning: true } : fallbackModel;
+		return {
+			requestedSpec,
+			model: modelWithReasoning,
+			thinkingLevel: fallbackThinking,
+			warning: `Model "${fallbackPattern}" not found for provider "${provider}". Using custom model id.`,
+			resolvedSpec: formatModelSpecWithThinking(canonicalModelSpec(modelWithReasoning), fallbackThinking),
+		};
 	}
 
-	const display = provider ? `${provider}/${pattern}` : requestedSpec;
+	// Only a spec without a known provider reaches here: a known provider always yields a custom-id fallback.
 	return {
 		requestedSpec,
-		warning,
-		error: `Model "${display}" not found. Use /workflows-models to choose an available model.`,
+		error: `Model "${requestedSpec}" not found. Use /workflows-models to choose an available model.`,
 	};
 }

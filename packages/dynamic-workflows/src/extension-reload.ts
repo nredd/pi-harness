@@ -51,9 +51,8 @@ function setSlot(slot: HandoffSlot | null): void {
 	(globalThis as HandoffRoot)[RELOAD_HANDOFF_KEY] = slot;
 }
 
-function clearSlot(expected?: HandoffSlot | null): void {
+function clearSlot(): void {
 	const current = getSlot();
-	if (expected && current !== expected) return;
 	if (current) clearTimeout(current.timer);
 	setSlot(null);
 }
@@ -128,7 +127,7 @@ export function takeWorkflowRuntime(cwd?: string): WorkflowReloadRuntime | undef
 			return undefined;
 		}
 	}
-	clearSlot(slot);
+	clearSlot();
 	return slot.runtime;
 }
 
@@ -200,5 +199,5 @@ export function discardWorkflowRuntime(_cwd?: string, runtime?: WorkflowReloadRu
 	const slot = getSlot();
 	if (!slot) return;
 	if (runtime && slot.runtime !== runtime) return;
-	clearSlot(slot);
+	clearSlot();
 }

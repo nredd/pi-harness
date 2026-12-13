@@ -165,9 +165,6 @@ export default function extension(pi: ExtensionAPI) {
 		getManager,
 		getCwd,
 		getStorage,
-		get manager() {
-			return manager;
-		},
 		get cwd() {
 			return cwd;
 		},
@@ -300,13 +297,9 @@ export default function extension(pi: ExtensionAPI) {
 			disposeControlToolActivation = activateControlToolOnRunStart(manager);
 			usageLimitScheduler.dispose();
 			usageLimitScheduler = new UsageLimitScheduler(manager);
-		} else if (cwd !== sessionCwd) {
-			// Manager already owns the session project; just align the local cwd/storage.
-			cwd = sessionCwd;
-			storage = createWorkflowStorage(cwd);
-			managerOptions = buildManagerOptions(cwd, storage);
-			manager.reconfigureAfterReload(managerOptions);
 		}
+		// Otherwise the manager already owns the session project, and so does `cwd`: it is always the resolved
+		// manager.getCwd() (set from the claimed or newly built manager, and again on every rebuild).
 
 		// Factory-time process.cwd() can be the launch directory after /resume.
 		// Initialize only once, after ctx.cwd has selected the actual project, so

@@ -189,19 +189,16 @@ export function wrapError(error: unknown, context?: { agentLabel?: string }): Wo
 	if (isWorkflowError(error)) return error;
 
 	if (isAbortError(error)) {
-		return new WorkflowError(
-			error instanceof Error ? error.message : "Workflow was aborted",
-			WorkflowErrorCode.WORKFLOW_ABORTED,
-			{ recoverable: true },
-		);
+		// isAbortError only matches Error instances, so the message is always present.
+		return new WorkflowError((error as Error).message, WorkflowErrorCode.WORKFLOW_ABORTED, { recoverable: true });
 	}
 
 	if (isTimeoutError(error)) {
-		return new WorkflowError(
-			error instanceof Error ? error.message : "Agent timed out",
-			WorkflowErrorCode.AGENT_TIMEOUT,
-			{ recoverable: true, agentLabel: context?.agentLabel },
-		);
+		// isTimeoutError only matches Error instances, so the message is always present.
+		return new WorkflowError((error as Error).message, WorkflowErrorCode.AGENT_TIMEOUT, {
+			recoverable: true,
+			agentLabel: context?.agentLabel,
+		});
 	}
 
 	// Defense-in-depth: today the SDK buries provider usage/quota limits in an
