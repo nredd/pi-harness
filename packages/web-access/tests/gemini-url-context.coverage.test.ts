@@ -143,9 +143,9 @@ test("url_context rethrows credential and config parse failures", async () => {
 	const { extractWithUrlContext } = await load();
 	const { CredentialResolutionError } = await import("../src/credential-source.ts");
 	world.reply = () => {
-		throw new CredentialResolutionError("bad credential");
+		throw new CredentialResolutionError("Gemini", "oauth-credential-rejected");
 	};
-	await assert.rejects(extractWithUrlContext("https://example.com/x"), /bad credential/);
+	await assert.rejects(extractWithUrlContext("https://example.com/x"), /credential resolution failed/);
 	world.reply = () => {
 		throw new Error("Failed to parse /x/web-search.json: oops");
 	};
@@ -200,8 +200,8 @@ test("gemini web extraction rethrows credential errors and logs the rest", async
 	const { extractWithGeminiWeb } = await load();
 	const { CredentialResolutionError } = await import("../src/credential-source.ts");
 	world.webCookies = { a: "b" };
-	world.queryError = new CredentialResolutionError("cookie policy");
-	await assert.rejects(extractWithGeminiWeb("https://example.com/x"), /cookie policy/);
+	world.queryError = new CredentialResolutionError("Gemini", "oauth-credential-rejected");
+	await assert.rejects(extractWithGeminiWeb("https://example.com/x"), /credential resolution failed/);
 	world.queryError = new Error("request Aborted");
 	assert.equal(await extractWithGeminiWeb("https://example.com/x"), null);
 	assert.deepEqual(lastEvent(), ["complete", "id1", 0]);
