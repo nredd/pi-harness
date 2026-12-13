@@ -292,8 +292,6 @@ test("an unregister that throws never replaces the construction error or skips r
 test("reload restores a transport the registry reset dropped", async () => {
 	const h = await start({ extensionFactories: [echo] });
 	await h.session.reload();
-	// The loader's own reload does not reset the registry, so the transport is already present.
-	await h.session.resourceLoader.reload();
 	h.setResponses([fauxAssistantMessage([fauxText("after reload")])]);
 	await h.session.prompt("hi");
 	expect(getAssistantTexts(h)).toEqual(["after reload"]);
@@ -446,10 +444,14 @@ test("payload and response hooks pass through when no extension handles them", a
 	await h.session.agent.onResponse?.({ status: 200, headers: {} }, h.getModel());
 });
 
-test("a supplied resource loader replaces the factory loader", async () => {
+test("a supplied resource loader keeps the faux transport usable after session reload", async () => {
 	const resourceLoader = createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([echo]) });
 	const h = await start({ resourceLoader });
 	await h.session.bindExtensions({ mode: "print" });
+	await h.session.reload();
+	h.setResponses([fauxAssistantMessage([fauxText("custom loader")])]);
+	await h.session.prompt("hi");
+	expect(getAssistantTexts(h)).toEqual(["custom loader"]);
 	expect(h.session.getAllTools().map((tool) => tool.name)).toContain("echo");
 });
 
