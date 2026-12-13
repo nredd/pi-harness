@@ -220,7 +220,7 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
 
 - `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
-  through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
+  through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
 - `skills/`: `code-review` (with `scripts/evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree sweep, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
@@ -257,7 +257,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `orchestrator`, `principal-investigator` and `researcher`
 
-Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The forked
+Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The pinned
 pi-subagents strips the npm scope when it matches package names (`@nredd/pi-dev-tools` ->
 `pi-dev-tools`). Do **not** change these to `ext:@nredd/pi-dev-tools/...`: the selector parser
 splits on the first `/`, and a scoped string in `extensions:` is read as a path. Tests reject any

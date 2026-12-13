@@ -239,7 +239,7 @@ export interface Harness {
 	session: AgentSession;
 	sessionManager: SessionManager;
 	settingsManager: SettingsManager;
-	/** In-memory credential store behind the model runtime (the fork export called this `authStorage`). */
+	/** In-memory credential store behind the model runtime. */
 	credentials: InMemoryCredentialStore;
 	faux: FauxProviderRegistration;
 	models: [Model<string>, ...Model<string>[]];
