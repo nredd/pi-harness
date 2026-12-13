@@ -994,8 +994,9 @@ make check
 ```
 
 The workspace check runs Biome, strict TypeScript and the full Vitest suite on Node and pinned Bun,
-including upstream cases and both real interactive settled-row regressions. The development host is
-core `v1.3.0-nredd.13` release tarballs, not a live Pi process. From `packages/todo`, target tests with:
+including upstream cases and the settled-row regressions. Tests resolve the stock Pi `1.9.0`
+packages pinned in `package-lock.json`. Interactive cases run stock `InteractiveMode` in-process on a
+headless xterm with the faux provider, not a launched `pi` process. From `packages/todo`, target tests with:
 
 ```sh
 node ../../scripts/run-vitest.ts node tests/home-injection.test.ts tests/todo-parallel-guidance.test.ts
@@ -1008,12 +1009,10 @@ back. `home-injection.test.ts` checks zero real-home probes. Setup retains upstr
 and config cleanup; the JSON loader stays upstream's `loadJsonConfig`.
 
 `tests/todo-prompt-composition.test.ts` uses `@nredd/pi-test-lib/harness` with the real
-`DefaultResourceLoader`, active `todo` tool and composed system prompt. Its fixed headless scope runs
-unchanged on fork tarballs and stock Pi `1.5.2`, on Node and pinned Bun, including a real `list` and
-missing-task refusal through the session. Select that exact file with
+`DefaultResourceLoader`, active `todo` tool and composed system prompt. Its headless scope covers a real
+`list` and missing-task refusal through the session. Select that exact file with
 `node ../../scripts/run-vitest.ts node tests/todo-prompt-composition.test.ts` (replace `node` with
-`bun` for the second engine). Stock verification uses an isolated dependency tree with all Pi siblings
-pinned to `1.5.2`; it does not replace the complete fork gate or claim the remaining tests stock-compatible.
+`bun` for the second engine).
 
 `tests/todo-settled-row.test.ts` drives the registered call and result renderers with synthetic rows,
 and `tests/todo-settled-terminal.test.ts` mounts the same snapshot-less update/delete rows in stock
