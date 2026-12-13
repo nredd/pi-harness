@@ -10,6 +10,7 @@ import {
 	npmCacheDirs,
 	readAuthenticatedTarball,
 	selectReleaseDigest,
+	selectStockPin,
 	unpackTarball,
 	verifyCoreScope,
 	verifyInstalledPackage,
@@ -116,6 +117,23 @@ describe("readAuthenticatedTarball", () => {
 		expect(readAuthenticatedTarball(integrity, sha256, [temp(), dir])).toEqual(bytes);
 	});
 
+	it("authenticates stock bytes against the reviewed SRI without a fork release digest", () => {
+		const bytes = Buffer.from("reviewed");
+		const { dir, integrity } = cache(bytes);
+		expect(readAuthenticatedTarball(integrity, undefined, [dir])).toEqual(bytes);
+		writeFileSync(
+			join(
+				dir,
+				"_cacache/content-v2/sha512",
+				createHash("sha512").update(bytes).digest("hex").slice(0, 2),
+				createHash("sha512").update(bytes).digest("hex").slice(2, 4),
+				createHash("sha512").update(bytes).digest("hex").slice(4),
+			),
+			"altered",
+		);
+		expect(() => readAuthenticatedTarball(integrity, undefined, [dir])).toThrow(/fails its sha512/);
+	});
+
 	it("fails when no cache holds the artifact", () => {
 		expect(() => readAuthenticatedTarball("sha512-AAAA", "0", [temp()])).toThrow(/not in the npm cache/);
 	});
@@ -217,6 +235,55 @@ describe("selectReleaseDigest", () => {
 		["conflicting digests", [release({ url, sha256: "a" }), release({ url, sha256: "b" })]],
 	])("rejects %s", (_label, releases) => {
 		expect(() => selectReleaseDigest(lock(pinned), releases, "pi-tui")).toThrow(/No unambiguous release digest/);
+	});
+});
+
+describe("selectStockPin", () => {
+	const sha512 = createHash("sha512").update("reviewed").digest("hex");
+	const integrity = `sha512-${Buffer.from(sha512, "hex").toString("base64")}`;
+	const url = "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.9.0.tgz";
+	const entry = { subject: "pkg:npm/%40earendil-works/pi-tui@1.9.0", sha512 };
+	const pin = { tag: "v1.9.0", npm: entry, siblings: { "node_modules/@earendil-works/pi-tui": entry } };
+	const lock = (resolved: string, sri: string) => ({
+		packages: { "node_modules/@earendil-works/pi-tui": { resolved, integrity: sri } },
+	});
+
+	it("binds a registry URL and SRI to the reviewed sibling", () => {
+		expect(selectStockPin(lock(url, integrity), pin, "pi-tui")).toEqual({ resolved: url, integrity });
+	});
+
+	it("binds the coding-agent to the npm subject", () => {
+		const name = "pi-coding-agent";
+		const resolved = `https://registry.npmjs.org/@earendil-works/${name}/-/${name}-1.9.0.tgz`;
+		const agentPin = { ...pin, npm: { ...entry, subject: `pkg:npm/%40earendil-works/${name}@1.9.0` } };
+		expect(
+			selectStockPin(
+				{ packages: { [`node_modules/@earendil-works/${name}`]: { resolved, integrity } } },
+				agentPin,
+				name,
+			),
+		).toEqual({ resolved, integrity });
+	});
+
+	it("rejects altered URLs, lock integrities, subjects, and malformed reviewed digests", () => {
+		expect(() => selectStockPin(lock(`${url}?other`, integrity), pin, "pi-tui")).toThrow(/disagrees/);
+		expect(() => selectStockPin(lock(url, "sha512-wrong"), pin, "pi-tui")).toThrow(/disagrees/);
+		expect(() => selectStockPin(lock(url, integrity), { ...pin, siblings: {} }, "pi-tui")).toThrow(/No reviewed/);
+		expect(() => selectStockPin(lock(url, integrity), { ...pin, tag: "1.9.0" }, "pi-tui")).toThrow(/No reviewed/);
+		expect(() =>
+			selectStockPin(
+				lock(url, integrity),
+				{ ...pin, siblings: { "node_modules/@earendil-works/pi-tui": { ...entry, subject: "other" } } },
+				"pi-tui",
+			),
+		).toThrow(/No reviewed/);
+		expect(() =>
+			selectStockPin(
+				lock(url, integrity),
+				{ ...pin, siblings: { "node_modules/@earendil-works/pi-tui": { ...entry, sha512: "bad" } } },
+				"pi-tui",
+			),
+		).toThrow(/No reviewed/);
 	});
 });
 
