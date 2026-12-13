@@ -479,7 +479,7 @@
     },
     "dynamic-workflows": {
       "root": "packages/dynamic-workflows",
-      "owned": ["src/**/*.ts"],
+      "owned": ["src/**/*.ts", "skills/workflow-authoring/examples/*.js"],
       "exclusions": [],
       "status": "measured",
       "note": "Branch cap 0 on primary and bun: stock Pi 1.9.0 port of upstream pi-dynamic-workflows 3.14.0 (#1715); measured on darwin locally, Linux to be confirmed by hosted CI",
