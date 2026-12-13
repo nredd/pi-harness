@@ -583,16 +583,37 @@ def _stock_consent(plan: install.Plan, consent: Callable[[install.Plan], None]) 
         raise ValueError("Stock consent changed the approval plan")
 
 
+def _launcher_traverses(launcher: Path, trees: tuple[Path, ...]) -> bool:
+    """Follow every launcher path component, refusing replacement-tree hops and symlink loops."""
+    launcher = launcher.absolute()
+    current = Path(launcher.anchor)
+    pending = list(launcher.parts[1:])
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        current /= part
+        if any(current.is_relative_to(tree) for tree in trees):
+            return True
+        if current.is_symlink():
+            links += 1
+            if links > 40:
+                raise ValueError("Stock launcher has too many symbolic links")
+            target = current.readlink()
+            current = Path(target.anchor) if target.is_absolute() else current.parent
+            pending = list(target.parts[1:] if target.is_absolute() else target.parts) + pending
+    return False
+
+
 def _stock_layout_guard(layout: Layout) -> None:
     """Refuse overlapping installer roots or a launcher inside a replaced tree."""
     root, agent = layout.root.resolve(), layout.agent_dir.resolve()
     if root.is_relative_to(agent) or agent.is_relative_to(root):
         raise ValueError("Stock installer and agent roots overlap")
-    launcher = layout.link
-    if any(
-        launcher.is_relative_to(tree) or launcher.resolve().is_relative_to(tree.resolve())
-        for tree in (layout.agent_dir / name for name in install.PACKAGE_TREES)
-    ):
+    trees = tuple(layout.agent_dir / name for name in install.PACKAGE_TREES)
+    if _launcher_traverses(layout.link, (*trees, *(tree.resolve() for tree in trees))):
         raise ValueError("Stock launcher overlaps a package tree")
 
 

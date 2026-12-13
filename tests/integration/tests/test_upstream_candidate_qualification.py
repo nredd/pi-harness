@@ -90,7 +90,17 @@ def test_stock_rejects_mutated_consent(
 
 
 @pytest.mark.parametrize(
-    "case", ["namespace", "journal-path", "agent-under-root", "root-under-agent", "launcher", "target"]
+    "case",
+    [
+        "namespace",
+        "journal-path",
+        "agent-under-root",
+        "root-under-agent",
+        "launcher",
+        "target",
+        "indirect-npm",
+        "indirect-git",
+    ],
 )
 def test_stock_rejects_unsafe_layout_before_staging(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -109,6 +119,12 @@ def test_stock_rejects_unsafe_layout_before_staging(
     elif case == "target":
         layout.bin_dir.mkdir(parents=True)
         layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
+    elif case.startswith("indirect-"):
+        tree = layout.agent_dir / case.removeprefix("indirect-")
+        tree.mkdir(parents=True)
+        (tree / "forward").symlink_to(tmp_path / "external-pi")
+        layout.bin_dir.mkdir(parents=True)
+        layout.link.symlink_to(tree / "forward")
     kwargs["layout"] = layout
     snapshot, pin = stock_bytes(document, "a")
     with install.locked(layout) as anchors:
@@ -128,6 +144,14 @@ def test_stock_rejects_unsafe_layout_before_staging(
             )
     assert not (layout.root / "staging/test").exists()
     assert not layout.journal.exists()
+
+
+def test_stock_launcher_rejects_symlink_loop(tmp_path: Path) -> None:
+    """Fail closed when a launcher resolution chain never terminates."""
+    launcher = tmp_path / "pi"
+    launcher.symlink_to("pi")
+    with pytest.raises(ValueError, match="too many symbolic links"):
+        upstream_plan._launcher_traverses(launcher, (tmp_path / "npm",))
 
 
 def test_stock_packages_only_linux_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,7 +334,7 @@ def test_stock_packages_only_failure_paths(
     assert not layout.journal.exists()
 
 
-@pytest.mark.parametrize("case", ["core", "launcher"])
+@pytest.mark.parametrize("case", ["core", "launcher", "indirect"])
 def test_stock_packages_only_rechecks_ownership(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -322,6 +346,10 @@ def test_stock_packages_only_rechecks_ownership(
     monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "aarch64")
     snapshot, pin = stock_bytes(document, "a")
     original_install = upstream_plan.install_graph
+    if case == "indirect":
+        tree = layout.agent_dir / "npm"
+        tree.mkdir(parents=True)
+        (tree / "forward").symlink_to(tmp_path / "external-pi")
 
     def mutate(*args: Any, **extra: Any) -> None:
         original_install(*args, **extra)
@@ -330,7 +358,10 @@ def test_stock_packages_only_rechecks_ownership(
             (layout.root / "core/old").touch()
         else:
             layout.bin_dir.mkdir(parents=True, exist_ok=True)
-            layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
+            if case == "indirect":
+                layout.link.symlink_to(layout.agent_dir / "npm/forward")
+            else:
+                layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
 
     monkeypatch.setattr(upstream_plan, "install_graph", mutate)
     with install.locked(layout) as anchors:
