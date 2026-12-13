@@ -1,4 +1,4 @@
-// Real Pi 1.3.0 resource discovery over this package, as a configured local package.
+// Real stock Pi 1.9.0 resource discovery over this package, as a configured local package.
 // No model calls, no auth: only the resource loader and package manager run, against a temporary
 // agent directory and project, so nothing under the real `~/.pi` is read or written.
 import assert from "node:assert/strict";
@@ -47,8 +47,9 @@ const THEMES = ["belafonte-day", "tokyonight-storm"];
  * the env redirection is a second layer, not the only one.
  *
  * Limit: this runs in the test process, after `@earendil-works/pi-coding-agent` was imported, so a
- * constant computed at import time would not see the redirection. Pi 1.3.0 computes none of the
- * paths used here at import time (verified in `dist/config.js` and `dist/core/package-manager.js`).
+ * constant computed at import time would not see the redirection. Pi 1.3.0 computed none of the
+ * paths used here at import time (historical observation in `dist/config.js` and
+ * `dist/core/package-manager.js`; not re-verified on 1.9.0).
  * A different Pi version would need a subprocess with a clean env instead.
  */
 const ISOLATED_ENV = [
@@ -136,9 +137,9 @@ test("sandbox redirects every env var that can move Pi's reads, and restores the
 	);
 });
 
-test("host is the declared Pi 1.3.0 release", () => {
-	assert.equal(VERSION, "1.3.0");
-	assert.match(manifest().devDependencies["@earendil-works/pi-coding-agent"] ?? "", new RegExp(`-${VERSION}\\.tgz$`));
+test("host is the declared stock Pi 1.9.0 release", () => {
+	assert.equal(VERSION, "1.9.0");
+	assert.equal(manifest().devDependencies["@earendil-works/pi-coding-agent"], VERSION);
 });
 
 test("resource loader discovers the footer, skills, and themes without diagnostics", () =>
