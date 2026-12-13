@@ -51,7 +51,7 @@ if (!step.noFiles) {
 if (step.stderr) process.stderr.write(step.stderr);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 (async () => {
-  for (let i = 0; i < (step.stderrBigChunks ?? 0); i++) { process.stderr.write("e".repeat(3000)); await sleep(80); }
+  for (let i = 0; i < (step.stderrBigChunks ?? 0); i++) { process.stderr.write("e".repeat(5000)); await sleep(150); }
   if (step.delayMs) await sleep(step.delayMs);
   if (step.selfKill) process.kill(process.pid, "SIGKILL");
   process.stdout.write(step.stdout ?? "");
@@ -400,7 +400,7 @@ test("proxy fetch reports curl failures without leaking proxy credentials", asyn
 			return true;
 		});
 	});
-	await fakeCurl([{ exit: 9, noFiles: true, stderrBigChunks: 10 }]);
+	await fakeCurl([{ exit: 9, noFiles: true, stderrBigChunks: 8 }]);
 	await viaProxy(u, PROXY, async () => {
 		await assert.rejects(fetch("https://a.example/"), /curl exited with code 9 via http:\/\/proxy\.test:3128\/: e+$/);
 	});
