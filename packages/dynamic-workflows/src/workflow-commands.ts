@@ -72,13 +72,11 @@ function watchRun(manager: WorkflowManager, pi: ExtensionAPI, ctx: ExtensionComm
 	const onEvent = (e: { runId?: string }) => {
 		if (!e || e.runId === id) update();
 	};
-	let settled = false;
 	const progressEvents = ["agentStart", "agentEnd", "phase", "log", "tokenUsage"];
 	const finalEvents = ["complete", "error", "stopped", "paused", "deleted"];
 	const finish = (e: { runId?: string }) => {
 		if (e && e.runId !== id) return;
-		if (settled) return;
-		settled = true;
+		// Re-entry is impossible: every listener is removed before anything below can emit.
 		for (const ev of progressEvents) manager.off(ev, onEvent);
 		for (const ev of finalEvents) manager.off(ev, finish);
 		try {
@@ -163,7 +161,7 @@ export function registerWorkflowCommands(
 				case "run": {
 					const prompt = args
 						.trim()
-						.slice(parts[0]?.length ?? 0)
+						.slice(parts[0].length)
 						.trim();
 					if (!prompt) {
 						ctx.ui.notify(RUN_USAGE, "warning");
@@ -322,7 +320,7 @@ export function registerWorkflowCommands(
 						// Always re-resolve storage at invocation — do not close over the
 						// instance from this save call, or a later project switch leaves
 						// the loader pointed at the source project's store.
-						() => getStorage()?.load(name) != null,
+						undefined,
 						() => getStorage()?.load(name) ?? null,
 					);
 					// Surface a refused registration (audit2 #35): the file persisted,

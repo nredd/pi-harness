@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { describe, it, onTestFinished } from "vitest";
+import { describe, it, onTestFinished, vi } from "vitest";
 import { generateMultiPerspectiveWorkflow } from "../src/adversarial-review.js";
 import { loadAgentRegistry, parseAgentDefinition } from "../src/agent-registry.js";
 import { createAgentCallUsageTracker, createEmptyAgentUsage } from "../src/agent-usage.js";
@@ -100,6 +100,36 @@ describe("agent registry", () => {
 		writeFileSync(join(user, "u.md"), "---\nname: u\n---\nUser agent");
 		const registry = loadAgentRegistry(root, { projectDir: project, userDir: user, legacyUserDir: user });
 		assert.deepEqual([...registry.keys()], ["u"]);
+	});
+});
+
+describe("project agent directory", () => {
+	it("keeps the first of two definitions that share a name", () => {
+		const root = makeTestTempDir("dw-registry-dup-", onTestFinished);
+		const project = join(root, "project");
+		mkdirSync(project);
+		writeFileSync(join(project, "a.md"), "---\nname: same\n---\nFirst");
+		writeFileSync(join(project, "b.md"), "---\nname: same\n---\nSecond");
+		const registry = loadAgentRegistry(root, { projectDir: project, userDir: project, legacyUserDir: project });
+		assert.equal(registry.get("same")?.prompt, "First");
+	});
+});
+
+describe("legacy agent directory", () => {
+	it("warns once however many legacy definitions it loads", () => {
+		const root = makeTestTempDir("dw-registry-legacy-", onTestFinished);
+		const legacy = join(root, "legacy");
+		mkdirSync(legacy);
+		writeFileSync(join(legacy, "one.md"), "---\nname: one\n---\nFirst");
+		writeFileSync(join(legacy, "two.md"), "---\nname: two\n---\nSecond");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const registry = loadAgentRegistry(root, {
+			projectDir: join(root, "none-a"),
+			userDir: join(root, "none-b"),
+			legacyUserDir: legacy,
+		});
+		assert.deepEqual([...registry.keys()].sort(), ["one", "two"]);
+		assert.equal(warn.mock.calls.length, 1);
 	});
 });
 
