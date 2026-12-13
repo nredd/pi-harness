@@ -992,7 +992,7 @@ export default function (pi: ExtensionAPI) {
 			return {
 				model: null,
 				durationMs: 0,
-				tokenEstimate: normalizedText.length > 0 ? Math.max(1, Math.ceil(normalizedText.length / 4)) : 0,
+				tokenEstimate: Math.max(1, Math.ceil(normalizedText.length / 4)),
 				fallbackUsed: false,
 				edited: false,
 			};
@@ -1004,9 +1004,7 @@ export default function (pi: ExtensionAPI) {
 			tokenEstimate:
 				Number.isFinite(meta.tokenEstimate) && meta.tokenEstimate >= 0
 					? meta.tokenEstimate
-					: normalizedText.length > 0
-						? Math.max(1, Math.ceil(normalizedText.length / 4))
-						: 0,
+					: Math.max(1, Math.ceil(normalizedText.length / 4)),
 			fallbackUsed: meta.fallbackUsed === true,
 			fallbackReason: meta.fallbackReason,
 			phase: meta.phase,
@@ -1031,7 +1029,7 @@ export default function (pi: ExtensionAPI) {
 					query: q.query,
 					provider: q.provider ?? null,
 					error: q.error,
-					resultCount: q.results?.length ?? 0,
+					resultCount: q.results.length,
 				}))
 			: undefined;
 		const extraLines: string[] = [];
@@ -1228,7 +1226,6 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function openCuratorBrowser(callId: string, pc: PendingCurate, ctx: ExtensionContext): Promise<void> {
-		if (pendingCurates.get(callId) !== pc) return;
 		let handle: CuratorServerHandle | null = null;
 		const sendCuratorFallbackUpdate = (message: string, curatorUrl: string) => {
 			pc.onUpdate?.({
