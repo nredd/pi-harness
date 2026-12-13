@@ -1,7 +1,6 @@
 /** Assumed (unverified) stock behavior: it paints a separate result below the call. Neither click nor Ctrl+O should add batch detail. */
 import { expect, it } from "vitest";
-import { rowOf } from "./interactive.ts";
-import { FINAL, TodoFixture, todo, turn } from "./todo-support.ts";
+import { FINAL, rowOf, TodoFixture, todo, turn } from "./todo-support.ts";
 
 it("batch result with no extra detail stays flat on stock", async () => {
 	const fixture = await TodoFixture.create();

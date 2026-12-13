@@ -4,14 +4,14 @@ import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
 import { deferred, GoalStack, outcomes, routePhysical, tool } from "./goal-support.ts";
-import { type InteractiveHost, rowOf, startInteractive } from "./interactive.ts";
 import { loadFork } from "./support.ts";
-import { FINAL } from "./todo-support.ts";
+import { FINAL, reload, rowOf } from "./todo-support.ts";
 
 let stack: GoalStack;
-let host: InteractiveHost;
+let host: InteractiveHarness;
 const releases: (() => void)[] = [];
 afterEach(async () => {
 	for (const release of releases.splice(0)) release();
@@ -27,7 +27,7 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
 	writeFileSync(join(cwd, "notes.txt"), "alpha\nbeta\n");
-	host = await startInteractive({
+	host = await createInteractiveHarness({
 		cwd,
 		columns,
 		rows,
@@ -81,10 +81,6 @@ it.each([
 		expect(screen.join("\n")).toContain(["alpha", "gamma", "two"][index]);
 		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
-	// Positive control: an overlong line written to the emulator must set the wrap flag the checks rely on.
-	host.terminal.write("x".repeat(columns + 5));
-	await host.drain();
-	expect(host.wrappedRows().length).toBeGreaterThan(0);
 });
 it("stock transcript composes real built-ins, errors, todo and held children", async () => {
 	stack = await GoalStack.create();
@@ -287,7 +283,7 @@ it.each([
 	assertRows();
 	expect(rendered.has(loads)).toBe(true);
 	const before = loads;
-	await host.reload();
+	await reload(host);
 	expect(loads).toBeGreaterThan(before);
 	expect(rendered.has(loads)).toBe(true);
 	assertRows();

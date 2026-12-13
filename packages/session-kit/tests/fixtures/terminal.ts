@@ -1,13 +1,13 @@
-/** Fork-only interactive host. Headless fixtures must never import this module. */
+/** Stock interactive host. Headless fixtures must never import this module. */
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { StdinBuffer } from "@earendil-works/pi-tui";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import {
 	createInteractiveHarness,
 	type InteractiveHarness,
 	type InteractiveHarnessOptions,
-} from "@earendil-works/pi-coding-agent/testing/interactive";
-import { StdinBuffer } from "@earendil-works/pi-tui";
-import { FakeClock } from "@nredd/pi-test-lib/clock";
-import { deferred } from "@nredd/pi-test-lib/deferred";
+} from "@nredd/pi-test-lib/interactive";
 import { STATUS } from "@nredd/pi-test-lib/terminal";
 import type { KitConfig } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
@@ -55,7 +55,7 @@ export class TerminalFixture extends ScenarioFixture {
 				...(options.extensionFactories ?? []),
 			],
 		});
-		// VirtualTerminal sends chunks verbatim; ProcessTerminal uses this parser before TUI input.
+		// The injected terminal sends chunks verbatim; ProcessTerminal uses this parser before TUI input.
 		// Flush incomplete input because fixture calls supply whole keys (including a lone Escape).
 		const input = this.host.input;
 		const parser = new StdinBuffer();
@@ -71,14 +71,7 @@ export class TerminalFixture extends ScenarioFixture {
 	async open(command: string, raw = false): Promise<void> {
 		const host = this.requireHost();
 		this.mounted = deferred<void>();
-		if (raw) {
-			host.input(command);
-			host.input("\r");
-			await this.mounted.promise;
-			await host.settle();
-			return;
-		}
-		this.command = host.harness.session.prompt(command);
+		this.command = raw ? host.submit(command) : host.harness.session.prompt(command);
 		const outcome = await Promise.race([
 			this.mounted.promise.then(() => "mounted"),
 			this.command.then(() => "finished"),

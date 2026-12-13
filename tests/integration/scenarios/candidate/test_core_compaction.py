@@ -1,4 +1,4 @@
-"""Assembled direct/routed child compaction against the built candidate core.
+"""Assembled direct/routed child compaction against the built owned subagents package on stock Pi.
 
 References:
     https://github.com/nredd/pi-harness/issues/1020
@@ -16,44 +16,26 @@ from harness.sandbox import build_sandbox
 ROOT = Path(__file__).resolve().parents[4]
 
 
-def test_candidate_core_child_compaction(tmp_path: Path) -> None:
-    """Type-check against candidate sources, then run both probes without inherited credentials.
+def test_stock_child_compaction(tmp_path: Path) -> None:
+    """Run the direct and routed child-compaction probe without inherited credentials.
 
     Parameters:
         tmp_path (Path): Private scenario directory.
     """
     node = shutil.which("node")
-    assert node is not None, "Candidate compaction requires Node on PATH"
-    resolver = ROOT / "forks/pi/packages/coding-agent/src/experimental/source-resolver.ts"
-    assert resolver.is_file(), "Initialize and build the candidate `forks/pi` before running this scenario"
-    assert (ROOT / "forks/pi/packages/coding-agent/dist/index.js").is_file(), "Build the candidate core first"
+    assert node is not None, "Child compaction requires Node on PATH"
     assert (ROOT / "packages/subagents/dist/index.ts").is_file(), "Run `make build` before child probes"
-    box = build_sandbox(tmp_path / "candidate")
+    box = build_sandbox(tmp_path / "stock")
     probes = ROOT / "tests/integration/probes"
-    typecheck = subprocess.run(
-        [
-            node,
-            str(ROOT / "node_modules/typescript/bin/tsc"),
-            "-p",
-            str(probes / "tsconfig.candidate-compaction.json"),
-        ],
-        cwd=ROOT,
-        env=box.env(),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert typecheck.returncode == 0, typecheck.stdout + typecheck.stderr
     result = subprocess.run(
         [
             node,
-            "--import",
-            str(resolver),
-            "--test",
-            "--test-concurrency=1",
-            "--test-timeout=120000",
-            str(probes / "compaction-children.test.ts"),
+            str(ROOT / "scripts/run-vitest.ts"),
+            "node",
+            "--config",
+            str(probes / "vitest.compaction.config.ts"),
+            "--root",
+            str(probes),
         ],
         cwd=ROOT,
         env=box.env(

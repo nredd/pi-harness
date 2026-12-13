@@ -1,7 +1,6 @@
 /** The real todo widget receives heading clicks and wheel input from the stock interactive host. */
 import { expect, it } from "vitest";
-import { rowOf, wheel } from "./interactive.ts";
-import { TodoFixture, todo, turn } from "./todo-support.ts";
+import { rowOf, TodoFixture, todo, turn, wheel } from "./todo-support.ts";
 
 const SUBJECTS = ["Alpha task", "Bravo task"];
 const EXPANDED = /^\s*▾ [●○] Todos \(2 open\)/;

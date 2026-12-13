@@ -13,6 +13,7 @@
   },
   "files": [
     "anthropic-block-types.test.ts",
+    "compaction-children.test.ts",
     "latency.test.ts",
     "latency.ts",
     "process-lifecycle.test.ts",
@@ -26,6 +27,7 @@
     "stack-resources.ts",
     "transcript-types.ts",
     "transcript-types.test.ts",
+    "vitest.compaction.config.ts",
     "vitest.config.ts"
   ]
 }

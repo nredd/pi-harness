@@ -72,33 +72,6 @@ class HTTPBody(io.BytesIO):
     headers = Message()
 
 
-# The root overrides' core release: the first non-legacy (attested) tag. Each asset maps to the
-# sha256 its release `SHA256SUMS` publishes and the npm SRI sha512 of the same downloaded bytes.
-# Re-derive both from one download: `gh release download <tag> --repo nredd/pi -p <asset>`, then
-# `shasum -a 256 <asset>` and `printf 'sha512-%s' "$(openssl dgst -sha512 -binary <asset> | base64)"`.
-ROOT_OVERRIDE_TAG = "v1.3.0-nredd.13"
-ROOT_OVERRIDE_DIGESTS = MappingProxyType(
-    {
-        "earendil-works-pi-coding-agent-1.3.0.tgz": (
-            "17374c272841b6d688020d1b7b6fa8412afd59d45d4e9529075ea716cf5107e4",
-            "sha512-awhGLXGRGVT8RDExBKT3XSs3T0BXBh3z+ZN5vs784XMhuK3wZ8PpuHoTTIDfSQJBLmHhzFdRKXAqUVkOMwQIvQ==",
-        ),
-        "earendil-works-pi-tui-1.3.0.tgz": (
-            "882a979b8c26be39f5f63cf5f905b1ebe423ab48417b35e2812840e5654a2f57",
-            "sha512-oT/3Lq24JnYPdCKaO533o7o6ZRt90FnIs7x4JS1WmvzO9EQ5mKNlSoZDnnZqkQA0TfiQTqpE5m1gPkxtxED7qw==",
-        ),
-        "earendil-works-pi-agent-core-1.3.0.tgz": (
-            "c28b52160d62b902ff25322d10b279f97b7378f065d79ae8c1260f4e14246655",
-            "sha512-rMqFVJ6z2ZkxTlj8j8a+KUWKA/SV69LgbV9UFQwJIV6GzMn72tpFzqeYhjeeoqt5uzQ/sCGkE6ps8BadTjwjZg==",
-        ),
-        "earendil-works-pi-ai-1.3.0.tgz": (
-            "b2a16082dcbb9e7895b186492c0a8220b2dae61cf0f715ec0f93f740dd563cf9",
-            "sha512-sLiOeLXHlAQllMWyRbGqo8C1TFR7wRBoBRhYyBBnSo7Yf29eFLNKMJceXfZRzHgqE3Wza/tsogMoJaR8RZ0ydA==",
-        ),
-    }
-)
-
-
 def checksums_for(tag: str, contents: bytes) -> dict[str, str]:
     """Record one digest for every package a new release must publish.
 
@@ -887,37 +860,6 @@ class _Installed(Exception):
     """Raised by the stubbed installer once every asset verified."""
 
 
-def test_root_overrides_stay_tied_to_the_attested_core_release() -> None:
-    """npm resolves the root overrides from the lockfile, NOT through `fetch_release`.
-
-    Each override tarball is covered only by the lockfile's sha512. Require all four nredd/pi
-    overrides to name the one recorded non-legacy release, match the lockfile `resolved` URL,
-    and carry an `integrity` equal to the sha512 of the very bytes whose sha256 that release's
-    `SHA256SUMS` publishes. `verify_root_overrides` re-downloads them against `SHA256SUMS` plus
-    `fork-release.yml` provenance before every install; this pin keeps the two paths from
-    silently diverging. Legacy checksum-only tags are no longer accepted here.
-    """
-    root = Path(__file__).resolve().parents[3]
-    overrides = json.loads((root / "package.json").read_text())["overrides"]
-    lock = json.loads((root / "package-lock.json").read_text())["packages"]
-    prefix = "https://github.com/nredd/pi/releases/download/"
-    pinned = {name: url for name, url in overrides.items() if isinstance(url, str) and url.startswith(prefix)}
-    assert set(pinned) == {f"@earendil-works/{package}" for package in RELEASE_PACKAGES}
-    assert ROOT_OVERRIDE_TAG not in release.LEGACY_RELEASE_TAGS
-    assert set(ROOT_OVERRIDE_DIGESTS) == set(release_tarballs(ROOT_OVERRIDE_TAG))
-    for name, url in pinned.items():
-        tag, asset = url.removeprefix(prefix).split("/")
-        assert tag == ROOT_OVERRIDE_TAG, f"{name} moved to {tag}: verify it and update the pin first"
-        assert asset in ROOT_OVERRIDE_DIGESTS, f"{name}: {tag} never shipped {asset}"
-        entry = lock[f"node_modules/{name}"]
-        assert entry["resolved"] == url
-        assert entry["integrity"] == ROOT_OVERRIDE_DIGESTS[asset][1]
-    core = json.loads((root / "release" / "stacks" / "personal.json").read_text())["core"]
-    if core["tag"] == ROOT_OVERRIDE_TAG:
-        for asset, sha256 in core["integrity"].items():
-            assert sha256 == ROOT_OVERRIDE_DIGESTS[asset][0], f"stack and override pins disagree on {asset}"
-
-
 @pytest.fixture
 def no_backoff(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Record retry delays instead of sleeping.
@@ -1537,6 +1479,225 @@ def test_root_override_gate_rejects_unexpected_override_shapes(
         match = "overrides|Override"
     with pytest.raises(ValueError, match=match):
         verify_root_overrides(root)
+
+
+FIXTURE_STOCK_VERSION = "1.9.0"
+CORE_KEY = "node_modules/@earendil-works/"
+LOCK, MANIFEST = "package-lock.json", "package.json"
+PIN = f"release/upstream/pi-{FIXTURE_STOCK_VERSION}.json"
+FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
+STOCK_PACKAGES = ("pi-agent-core", "pi-ai", "pi-codemode", "pi-coding-agent", "pi-mcp", "pi-tui")
+
+
+def write_stock_root(root: Path) -> None:
+    """Write a stock root: exact-version overrides, a reviewed pin and a lock matching it.
+
+    Parameters:
+        root (Path): repository root fixture.
+
+    Returns:
+        None: the fixture files are written in place.
+    """
+    digests = {package: hashlib.sha512(package.encode()).hexdigest() for package in STOCK_PACKAGES}
+    pin = {
+        "tag": f"v{FIXTURE_STOCK_VERSION}",
+        "npm": {"sha512": digests["pi-coding-agent"]},
+        "siblings": {
+            f"node_modules/@earendil-works/{package}": {"sha512": digest}
+            for package, digest in digests.items()
+            if package != "pi-coding-agent"
+        },
+    }
+    (root / "release" / "upstream").mkdir(parents=True)
+    (root / "release" / "upstream" / f"pi-{FIXTURE_STOCK_VERSION}.json").write_text(json.dumps(pin))
+    overrides = {f"@earendil-works/{package}": FIXTURE_STOCK_VERSION for package in release.RELEASE_PACKAGES}
+    (root / "package.json").write_text(json.dumps({"overrides": overrides}))
+    packages = {
+        f"node_modules/@earendil-works/{package}": {
+            "version": FIXTURE_STOCK_VERSION,
+            "resolved": f"https://registry.npmjs.org/@earendil-works/{package}/-/{package}-{FIXTURE_STOCK_VERSION}.tgz",
+            "integrity": "sha512-" + base64.b64encode(bytes.fromhex(digest)).decode(),
+        }
+        for package, digest in digests.items()
+    }
+    (root / "package-lock.json").write_text(json.dumps({"packages": packages}))
+
+
+@pytest.fixture
+def stock_root(tmp_path: Path) -> Path:
+    """Build a passing stock root fixture.
+
+    Parameters:
+        tmp_path (Path): root fixture parent.
+
+    Returns:
+        Path: the fixture root.
+    """
+    write_stock_root(tmp_path)
+    return tmp_path
+
+
+def test_stock_root_gate_passes_offline_against_the_reviewed_pin(
+    monkeypatch: pytest.MonkeyPatch, stock_root: Path
+) -> None:
+    """Exact-version overrides verify from the lock and reviewed pin alone, with no download or `gh`."""
+    monkeypatch.setattr(release, "urlopen", lambda *_a, **_k: pytest.fail("stock gate must stay offline"))
+    monkeypatch.setattr(subprocess, "check_output", lambda *_a, **_k: pytest.fail("no `gh` for stock"))
+    verify_root_overrides(stock_root)
+
+
+def test_stock_root_gate_ignores_unrelated_entries_with_non_string_fields(stock_root: Path) -> None:
+    """Booleans, lists and dependency tables that never touch a fork URL or a reviewed name are fine."""
+    unrelated = {"dev": True, "bin": ["a"], "dependencies": {"left-pad": "1.0.0", "n": 1}}
+    rewrite(
+        stock_root / "package-lock.json",
+        merge_at("packages", values={"node_modules/left-pad": unrelated, "node_modules/junk": "text"}),
+    )
+    verify_root_overrides(stock_root)
+
+
+def test_real_repository_root_passes_the_stock_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checked-in manifest selects the stock path, and it agrees with lock and pin, offline."""
+    root = Path(__file__).resolve().parents[3]
+    assert release._stock_override_version(json.loads((root / "package.json").read_text())) is not None
+    monkeypatch.setattr(release, "urlopen", lambda *_a, **_k: pytest.fail("stock gate must stay offline"))
+    verify_root_overrides(root)
+
+
+@pytest.mark.parametrize(
+    ("target", "edit", "match"),
+    [
+        pytest.param(
+            LOCK,
+            merge_at("packages", CORE_KEY + "pi-ai", values={"integrity": sri(b"x")}),
+            r"`integrity` for '@earendil-works/pi-ai'.*reviewed",
+            id="integrity",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", CORE_KEY + "pi-mcp", values={"integrity": sri(b"x")}),
+            r"`integrity` for '@earendil-works/pi-mcp'",
+            id="sibling_integrity",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", CORE_KEY + "pi-tui", values={"resolved": "https://e/x.tgz"}),
+            r"`resolved` for '@earendil-works/pi-tui'",
+            id="resolved",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", CORE_KEY + "pi-tui", values={"version": "1.3.0"}),
+            r"`version` for '@earendil-works/pi-tui'",
+            id="version",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", values={"x": {"resolved": FORK_SPEC}}),
+            r"still reference fork release assets",
+            id="fork_resolved",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at(
+                "packages", values={"packages/w": {"devDependencies": {"@earendil-works/pi-ai": FORK_SPEC}}}
+            ),
+            r"\['packages/w'\] still reference fork release assets",
+            id="fork_workspace_dev_dependency",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", values={"": {"overrides": {"@earendil-works/pi-ai": [FORK_SPEC]}}}),
+            r"still reference fork release assets",
+            id="fork_nested_list",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", values={"node_modules/a/" + CORE_KEY + "pi-ai": {}}),
+            r"Nested lock entries",
+            id="nested",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at("packages", values={"node_modules/alias": {"name": "@earendil-works/pi-ai"}}),
+            r"alias or duplicate a reviewed Pi package",
+            id="alias_name",
+        ),
+        pytest.param(
+            LOCK,
+            merge_at(
+                "packages",
+                values={"packages/w": {"dependencies": {"x": "npm:@earendil-works/pi-ai@1.3.0"}}},
+            ),
+            r"alias or duplicate a reviewed Pi package",
+            id="alias_spec",
+        ),
+        *[
+            pytest.param(
+                LOCK,
+                merge_at(
+                    "packages",
+                    values={"packages/w": {table: {"x": "npm:@earendil-works/pi-ai@1.3.0"}}},
+                ),
+                r"alias or duplicate a reviewed Pi package",
+                id=f"alias_in_{table}",
+            )
+            for table in release.SPEC_TABLES
+            if table != "dependencies"
+        ],
+        pytest.param(
+            LOCK,
+            lambda doc: doc["packages"].pop(CORE_KEY + "pi-codemode"),
+            r"no `packages` entry for 'node_modules/@earendil-works/pi-codemode'",
+            id="missing_entry",
+        ),
+        pytest.param(LOCK, lambda doc: doc.pop("packages"), r"no `packages` metadata", id="no_packages"),
+        pytest.param(PIN, merge_at("npm", values={"sha512": "zz"}), r"has no SHA-512", id="bad_digest"),
+        pytest.param(PIN, merge_at(values={"tag": "v1.3.0"}), r"not a `v1.9.0` pin", id="wrong_tag"),
+        pytest.param(
+            PIN,
+            lambda doc: doc["siblings"].pop(CORE_KEY + "pi-ai"),
+            r"does not review overrides",
+            id="unreviewed",
+        ),
+        pytest.param(
+            MANIFEST,
+            merge_at("overrides", values={"@earendil-works/pi-mcp": "1.9.0"}),
+            r"overrides must be exactly .* found",
+            id="extra_scoped",
+        ),
+        pytest.param(
+            MANIFEST,
+            merge_at("overrides", values={"@earendil-works/pi-foo": {".": "x"}}),
+            r"overrides must be exactly .* found",
+            id="extra_scoped_object",
+        ),
+    ],
+)
+def test_stock_root_gate_rejects_drift_from_the_reviewed_pin(
+    stock_root: Path, target: str, edit: Edit, match: str
+) -> None:
+    """Any lock, pin or override disagreement fails closed."""
+    rewrite(stock_root / target, edit)
+    with pytest.raises(ValueError, match=match):
+        verify_root_overrides(stock_root)
+
+
+def test_stock_root_gate_requires_a_reviewed_pin_file(stock_root: Path) -> None:
+    """An exact version with no `release/upstream/pi-<version>.json` cannot pass."""
+    (stock_root / "release/upstream/pi-1.9.0.json").unlink()
+    with pytest.raises(ValueError, match="Could not read JSON"):
+        verify_root_overrides(stock_root)
+
+
+def test_mixed_or_blanket_overrides_fall_through_to_the_fork_shape_check(stock_root: Path) -> None:
+    """Mixed versions or non-string overrides are never stock; the fork verifier names the problem."""
+    rewrite(stock_root / "package.json", merge_at("overrides", values={"@earendil-works/pi-tui": "1.8.0"}))
+    with pytest.raises(ValueError, match="Override '@earendil-works/pi-coding-agent' must be a"):
+        verify_root_overrides(stock_root)
+    rewrite(stock_root / "package.json", merge_at("overrides", values={"@earendil-works/pi-tui": "latest"}))
+    with pytest.raises(ValueError, match="must be a"):
+        verify_root_overrides(stock_root)
 
 
 def test_root_override_gate_runs_before_install_and_blocks_it(tmp_path: Path) -> None:

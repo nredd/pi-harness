@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { expect, it, vi } from "vitest";
-import { TodoFixture, todo, turn } from "./todo-support.ts";
+import { reload as reloadHost, TodoFixture, todo, turn } from "./todo-support.ts";
 
 it("stock reload and resize retain historical row subjects", async () => {
 	const fixture = await TodoFixture.create();
@@ -44,7 +44,7 @@ it("stock reload and resize retain historical row subjects", async () => {
 		const session = host.harness.session;
 		const reload = vi.spyOn(session.resourceLoader, "reload");
 		records.length = 0;
-		await host.reload();
+		await reloadHost(host);
 		expect(reload).toHaveBeenCalledTimes(1);
 		expect(loads).toBe(2);
 		expect(host.harness.session).toBe(session);

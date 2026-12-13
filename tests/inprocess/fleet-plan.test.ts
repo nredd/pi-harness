@@ -3,16 +3,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, it } from "vitest";
 import { deferred, GoalStack, nextEvent, outcomes, routePhysical, tool } from "./goal-support.ts";
-import { type InteractiveHost, startInteractive } from "./interactive.ts";
 import { loadFork } from "./support.ts";
 
 const MAIN = /^\s+[●○] main\s*$/m;
 const CHILD = /^\s+[●○] general-purpose\s+probe child/m;
 
 /** Persisted production state proves the command ran, not just an old transcript mention. */
-function planEnabled(host: InteractiveHost): boolean | undefined {
+function planEnabled(host: InteractiveHarness): boolean | undefined {
 	const states = host.harness.sessionManager
 		.getBranch()
 		.flatMap((entry) =>
@@ -25,7 +25,7 @@ function planEnabled(host: InteractiveHost): boolean | undefined {
 
 it("Plan round trip preserves running fleet", async () => {
 	const stack = await GoalStack.create();
-	let host: InteractiveHost | undefined;
+	let host: InteractiveHarness | undefined;
 	const entered = deferred<void>();
 	const release = deferred<void>();
 	const completed = deferred<void>();
@@ -61,7 +61,7 @@ it("Plan round trip preserves running fleet", async () => {
 				completed.resolve();
 			});
 		};
-		host = await startInteractive({
+		host = await createInteractiveHarness({
 			cwd,
 			columns: 160,
 			rows: 40,
