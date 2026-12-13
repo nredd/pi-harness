@@ -278,18 +278,15 @@ function createSession(finalText: string) {
 		// extension registering after bind by mutating `loaderExtensionsRef`.
 		getAllTools: vi.fn((): Array<{ name: string; sourceInfo?: { path: string; source: string } }> => {
 			const opts = createAgentSession.mock.calls[0]?.[0];
-			return opts ? mockRegistry(opts).map((name) => ({ name })) : [];
+			return opts
+				? mockRegistry(opts).map((name) => ({ name, sourceInfo: registryWinner(opts, name).sourceInfo }))
+				: [];
 		}),
-		// Every registered tool is owned by the child's execution boundary.
-		getToolDefinition: vi.fn((name: string): Record<string, unknown> | undefined =>
-			session.getAllTools().some((tool: { name: string }) => tool.name === name)
-				? guardDefinition(
-						{ name, execute: () => "ok" },
-						() => ({ path: `<test:${name}>`, source: "test" }),
-						() => undefined,
-					)
-				: undefined,
-		),
+		// The winning definition, as stock resolves it: SDK custom tools, then extensions in load order.
+		getToolDefinition: vi.fn((name: string): Record<string, unknown> | undefined => {
+			const opts = createAgentSession.mock.calls[0]?.[0];
+			return opts && mockRegistry(opts).includes(name) ? registryWinner(opts, name).definition : undefined;
+		}),
 		// pi's Agent; `beforeToolCall` is an optional, assignable hook the scope
 		// installer wraps to block out-of-scope calls on turn 1.
 		agent: { beforeToolCall: undefined } as {
@@ -375,13 +372,14 @@ describe("child service admission", () => {
 		await runAgent(ctx, "Explore", "go", { pi });
 		const filter = lastLoaderOpts().extensionsOverride as (base: any) => any;
 		const gate = { path: "<inline:pi-subagents-scope>", tools: new Map() };
-		expect(
-			filter({
-				extensions: [gate, { path: "/blocked.ts", tools: new Map() }, { path: "/denied.ts", tools: new Map() }],
-				errors: [],
-				runtime: {},
-			}).extensions,
-		).toEqual([gate]);
+		const paths = filter({
+			extensions: [gate, { path: "/blocked.ts", tools: new Map() }, { path: "/denied.ts", tools: new Map() }],
+			errors: [],
+			runtime: emptyRuntime(),
+		}).extensions.map((extension: { path: string }) => extension.path);
+		// Owned built-ins are appended after the selected extensions; nothing else survives.
+		expect(paths[0]).toBe(gate.path);
+		expect(paths.slice(1).every((path: string) => path.startsWith("builtin:"))).toBe(true);
 	});
 
 	it("refuses startup when the scope gate is missing", async () => {
@@ -1216,7 +1214,32 @@ function withExtensions(spec: Record<string, string[]>) {
 			tools: new Map(tools.map((n) => [n, registeredTool(n, path)])),
 		})),
 		errors: [],
-		runtime: {},
+		runtime: emptyRuntime(),
+	};
+}
+
+/** The winning registry entry for `name`: an SDK custom tool, else the first loaded extension's. */
+function registryWinner(
+	opts: Record<string, any>,
+	name: string,
+): { definition: Record<string, unknown>; sourceInfo: { path: string; source: string } } {
+	const custom = (opts.customTools ?? []).find((tool: any) => tool.name === name);
+	if (custom) return { definition: custom, sourceInfo: { path: `<sdk:${name}>`, source: "sdk" } };
+	for (const extension of loaderExtensionsRef.current.extensions) {
+		const registered = extension.tools.get(name) as any;
+		if (registered)
+			return {
+				definition: registered.definition,
+				sourceInfo: registered.sourceInfo ?? { path: extension.path, source: "extension" },
+			};
+	}
+	return {
+		definition: guardDefinition(
+			{ name, execute: () => "ok" },
+			() => ({ path: `<test:${name}>`, source: "test" }),
+			() => undefined,
+		),
+		sourceInfo: { path: `<test:${name}>`, source: "test" },
 	};
 }
 
@@ -1300,12 +1323,21 @@ function lastToolsPassed(): string[] {
 }
 
 /** The loader override always guards tools; with no filter in play it must drop no extension. */
+/** A loader runtime with no pending registrations, as stock hands the override. */
+function emptyRuntime() {
+	return {
+		pendingVirtualModelRegistrations: [],
+		pendingNativeProviderRegistrations: [],
+		pendingProviderRegistrations: [],
+	};
+}
+
 function expectOverrideFiltersNothing(override: unknown): void {
 	const unlisted = { path: "/ext/unlisted.ts", tools: new Map() };
 	const result = (override as (loaded: unknown) => { extensions: unknown[] })({
 		extensions: [unlisted],
 		errors: [],
-		runtime: {},
+		runtime: emptyRuntime(),
 	});
 	expect(result.extensions).toContain(unlisted);
 }
@@ -2642,7 +2674,8 @@ describe("agent-runner extension allowlist", () => {
 
 		const opts = lastLoaderOpts();
 		expectOverrideFiltersNothing(opts.extensionsOverride);
-		expect(opts.additionalExtensionPaths).toBeUndefined();
+		// Stock autoload is never used: even `['*']` passes the configured paths explicitly.
+		expect(opts.additionalExtensionPaths).toEqual(["/ext/a.ts"]);
 		expect(lastToolsPassed()).toContain("tool_a");
 	});
 
@@ -3161,6 +3194,9 @@ describe("agent-runner requiredTools", () => {
 		const { session } = createSession("OK");
 		session.bindExtensions.mockImplementation(async () => {
 			withExtensions({ "/ext/early.ts": ["early_tool"] });
+			// Stock registers into the guarded maps; the loader override is how the mock reaches them.
+			const override = lastLoaderOpts().extensionsOverride as (loaded: unknown) => typeof loaderExtensionsRef.current;
+			loaderExtensionsRef.current = override(loaderExtensionsRef.current);
 		});
 		createAgentSession.mockResolvedValue({ session });
 		const ok = await runAgent(ctx, "Explore", "go", { pi, requiredTools: ["early_tool"] });
