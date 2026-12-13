@@ -125,9 +125,7 @@ function skillFiles(root: string): string[] {
 	const absoluteRoot = join(root, SKILL_ROOT);
 	const pending = [absoluteRoot];
 	const files: string[] = [];
-	while (pending.length > 0) {
-		const directory = pending.pop();
-		if (!directory) continue;
+	for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
 		for (const entry of readdirSync(directory, { withFileTypes: true })) {
 			const absolute = join(directory, entry.name);
 			if (entry.isDirectory()) pending.push(absolute);
@@ -185,10 +183,8 @@ function skillDiscoveryEntry(root: string, skillRoot: string): string {
 
 function median(values: number[]): number {
 	const sorted = [...values].sort((left, right) => left - right);
-	const middle = sorted.length / 2;
-	return sorted.length % 2 === 0
-		? ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
-		: (sorted[Math.floor(middle)] ?? 0);
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
 /** Measures permanent, discovery, corpus, and canonical on-demand workflow context surfaces. */

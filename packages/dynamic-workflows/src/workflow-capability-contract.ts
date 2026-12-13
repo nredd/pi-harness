@@ -260,7 +260,7 @@ const GATE_OPTIONS: OptionShape = {
 };
 
 interface RuntimeDescriptorOptions {
-	signature?: string;
+	signature: string;
 	discovery?: DiscoveryPlacement;
 	support?: CapabilitySupport;
 	optionShape?: OptionShape["id"];
@@ -269,7 +269,7 @@ interface RuntimeDescriptorOptions {
 	allowsUndefined?: true;
 }
 
-const runtimeGlobal = (name: string, options: RuntimeDescriptorOptions = {}): CapabilityDescriptor => ({
+const runtimeGlobal = (name: string, options: RuntimeDescriptorOptions): CapabilityDescriptor => ({
 	id: `workflow.runtime.${name}`,
 	label: name,
 	classification: CapabilityClassification.RUNTIME_GLOBAL,
@@ -277,7 +277,7 @@ const runtimeGlobal = (name: string, options: RuntimeDescriptorOptions = {}): Ca
 	discovery: options.discovery ?? DiscoveryPlacement.COMPACT_GUIDANCE,
 	origin: CapabilityOrigin.PROJECT,
 	lifecycle: PRESENT_AT,
-	signature: options.signature ?? name,
+	signature: options.signature,
 	optionShape: options.optionShape ?? null,
 	constraints: options.constraints ?? noOptions,
 	enforcementOwner: "runWorkflow context assembly",
@@ -770,20 +770,22 @@ export function defineWorkflowCapabilityContract(definition: WorkflowCapabilityD
 		},
 		projectStaticReferenceFacts() {
 			return definition.capabilities
-				.filter((capability) => capability.staticReference !== null)
+				.filter(
+					(capability): capability is CapabilityDescriptor & { staticReference: { path: string; anchor: string } } =>
+						capability.staticReference !== null,
+				)
 				.map((capability) => ({
 					id: capability.id,
 					label: capability.label,
 					classification: capability.classification,
 					support: capability.support,
 					signature: capability.signature,
-					options: capability.optionShape ? (optionShapes.get(capability.optionShape) ?? null) : null,
+					// validateDefinition rejected any unknown option shape or dynamic reference above.
+					options: capability.optionShape ? (optionShapes.get(capability.optionShape) as OptionShape) : null,
 					constraints: capability.constraints,
-					reference: capability.staticReference
-						? `${capability.staticReference.path}#${capability.staticReference.anchor}`
-						: null,
+					reference: `${capability.staticReference.path}#${capability.staticReference.anchor}`,
 					dynamicReference: capability.dynamicReference
-						? (dynamicReferences.get(capability.dynamicReference) ?? null)
+						? (dynamicReferences.get(capability.dynamicReference) as DynamicReferenceDescriptor)
 						: null,
 				}));
 		},
