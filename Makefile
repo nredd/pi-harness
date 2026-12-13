@@ -116,7 +116,7 @@ check-import-audit:  ## Offline import audit: Biome + strict tsc, then independe
 	cd scripts && env -i PATH="$$PATH" HOME="$$sandbox" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1 \
 	  node run-vitest.ts bun --coverage.reportsDirectory=scripts/coverage/bun
 
-check-package-contracts: check-resource-sampler-contract  ## Pack, audit, install and exercise each @nredd/pi-* tarball alone through exact stock Pi 1.3.0, plus audit+install of the packed preset (npm registry on first run)
+check-package-contracts: check-resource-sampler-contract  ## Pack, audit, install and exercise each @nredd/pi-* tarball alone through exact stock Pi 1.9.0, plus audit+install of the packed preset (npm registry on first run)
 	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py $(if $(REPORT),--report $(REPORT))
 	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py --audit-preset $(if $(REPORT),--report $(basename $(REPORT))-preset.json)
 
@@ -124,16 +124,16 @@ check-resource-sampler-contract:  ## Pack, audit, install and exercise the indep
 	npm run build --workspace @nredd/pi-resource-sampler
 	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py --audit-resource-sampler $(if $(REPORT),--report $(basename $(REPORT))-resource-sampler.json)
 
-check-plan-mode-package-contract:  ## Packed @nredd/pi-plan-mode through exact stock Pi 1.3.0
+check-plan-mode-package-contract:  ## Packed @nredd/pi-plan-mode through exact stock Pi 1.9.0
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-plan-mode $(if $(REPORT),--report $(REPORT))
 
 check-computer-use-package-contract:  ## Packed @nredd/pi-computer-use through exact stock Pi; postinstall and native desktop behavior are reported NOT RUN
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-computer-use $(if $(REPORT),--report $(REPORT))
 
-check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoid from the npm registry) through exact stock Pi 1.3.0, incl. one faux `Agent` call
+check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoid from the npm registry) through exact stock Pi 1.9.0, incl. one faux `Agent` call
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-subagents $(if $(REPORT),--report $(REPORT))
 
-check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.3.0
+check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.9.0
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-todo $(if $(REPORT),--report $(REPORT))
 
 .PHONY: check-changelog-fragments fold-changelog

@@ -263,6 +263,38 @@ def test_audit_gate_packs_audits_and_installs_the_preset(tmp_path: Path) -> None
     assert "agents/code-reviewer.md" in evidence["files"]  # ty: ignore[unsupported-operator]
 
 
+def test_preset_audit_passes_pinned_version_to_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The synthetic probe receives the verified stock SDK and expected version in argv."""
+    artifact = pc.PackedArtifact(
+        pc.PRESET_CONTRACT, tmp_path / "preset.tgz", "1.0.0", "sha512-x", "0" * 40, 1, ()
+    )
+    installed = tmp_path / "installed"
+    probe = Mock()
+    ensure = Mock()
+    monkeypatch.setattr(pc, "select_artifact", lambda *_args: artifact)
+    monkeypatch.setattr(pc, "audit_tarball", lambda *_args: [])
+    monkeypatch.setattr(pc, "install_alone", lambda *_args: installed)
+    monkeypatch.setattr(pc, "ensure_stock_pi", ensure)
+    monkeypatch.setattr(pc, "run", probe)
+
+    pc.run_audit_gate(tmp_path, pc.PRESET_CONTRACT)
+
+    ensure.assert_called_once()
+    assert ensure.call_args.args[0] == pc.DEFAULT_STOCK_PREFIX
+    probe.assert_called_once()
+    argv = probe.call_args.args[0]
+    assert argv[1:3] == ["--input-type=module", "-e"]
+    assert "const [sdk, installed, cwd, agentDir, expectedVersion] = process.argv.slice(1);" in argv[3]
+    assert "assert.equal(VERSION, expectedVersion);" in argv[3]
+    assert argv[4:] == [
+        str(pc.DEFAULT_STOCK_PREFIX / "node_modules" / pc.STOCK_PI_PACKAGE / "dist/index.js"),
+        str(installed),
+        str(tmp_path / "install"),
+        str(tmp_path / "base" / "agent"),
+        pc.STOCK_PI_VERSION,
+    ]
+
+
 def test_audit_gate_rejects_a_tarball_missing_required_files(tmp_path: Path) -> None:
     """A supplied preset tarball that lacks contract files fails the audit instead of installing.
 
@@ -3820,7 +3852,7 @@ def test_locate_executable_refuses_a_missing_tool(monkeypatch: pytest.MonkeyPatc
 
 def test_stock_pi_matches_reviewed_npm_pin() -> None:
     """The contract must select the reviewed upstream tarball, not just its version."""
-    pin = json.loads((pc.REPO_ROOT / "release/upstream/pi-1.9.0.json").read_text())
+    pin = json.loads((pc.REPO_ROOT / f"release/upstream/pi-{pc.STOCK_PI_VERSION}.json").read_text())
     assert pin["tag"] == f"v{pc.STOCK_PI_VERSION}"
     package = pc.STOCK_PI_PACKAGE.replace("@", "%40")
     assert pin["npm"]["subject"] == f"pkg:npm/{package}@{pc.STOCK_PI_VERSION}"
