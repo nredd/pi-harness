@@ -111,7 +111,7 @@ Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13
 ```sh
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)
 make check                   # owned-code gate: check-commits check-ts check-scripts check-integration
-make check-package-contracts # packed tarballs through exact stock Pi; not part of `make check`
+make check-package-contracts # packed tarballs through stock Pi 1.9.0 (npm SHA-512 pinned); not part of `make check`
 make help                    # every target
 ```
 
