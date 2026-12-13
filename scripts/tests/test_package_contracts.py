@@ -1927,7 +1927,7 @@ def test_validate_report_accepts_every_scenario_evidence() -> None:
                 "dispatched": "local/m",
                 "balanced": ["openai-codex/m-b"],
                 "fallback": ["local/m-c"],
-                "recovery": ["anthropic/m-a", "openai-codex/m-b"],
+                "recovery": ["anthropic/m-a"],
             },
         },
     }
