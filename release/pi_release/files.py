@@ -70,9 +70,11 @@ def read_regular_bytes(path: Path, *, limit: int | None = None) -> bytes:
 
     Raises:
         NonRegularFileError: the entry or opened descriptor is not regular.
-        ValueError: the file is larger than `limit`.
+        ValueError: `limit` is negative, or the file is larger than `limit`.
         OSError: the path disappears or opening/reading fails.
     """
+    if limit is not None and limit < 0:
+        raise ValueError("`limit` must not be negative")
     if entry_kind(path) != "file":
         raise NonRegularFileError("Diagnostic candidate is not a regular file")
     flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW

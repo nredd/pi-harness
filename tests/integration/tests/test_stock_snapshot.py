@@ -17,6 +17,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pi_release import files
 from pi_release.doctor import npm_root, run_doctor
 from pi_release.stack import PackageSource
 from pi_release.stack_cli import (
@@ -315,3 +316,31 @@ def test_doctor_does_not_verify_a_stock_pin(tmp_path: Path) -> None:
         assert rows["stack-pin"] == "fail"
         assert rows["stack-shape"] != "pass"
         assert rows["owned-integrity"] != "pass"
+
+
+def test_read_regular_bytes_cap_is_exact_and_rejects_negative_limits(tmp_path: Path) -> None:
+    """A file of exactly `limit` bytes reads; one more byte or a negative limit is refused."""
+    path = tmp_path / "data"
+    path.write_bytes(b"x" * 8)
+    assert files.read_regular_bytes(path, limit=8) == b"x" * 8
+    assert files.read_regular_bytes(path) == b"x" * 8
+    with pytest.raises(ValueError, match="exceeds 7 bytes"):
+        files.read_regular_bytes(path, limit=7)
+    with pytest.raises(ValueError, match="must not be negative"):
+        files.read_regular_bytes(path, limit=-1)
+    with pytest.raises(ValueError, match="must not be negative"):
+        files.read_regular_bytes(tmp_path / "missing", limit=-1)
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert files.read_regular_bytes(empty, limit=0) == b""
+
+
+def test_dev_stock_cap_boundary(tmp_path: Path) -> None:
+    """The dev cap is inclusive: a valid document padded to exactly the cap loads, one more byte fails."""
+    raw = make_stock_bytes()[0]
+    exact = write_stock(tmp_path, raw + b" " * (MAX_DEV_STOCK_BYTES - len(raw)), "exact.json")
+    assert exact.stat().st_size == MAX_DEV_STOCK_BYTES
+    assert load_dev_stock(exact)["mode"] == "dev-stock"
+    over = write_stock(tmp_path, exact.read_bytes() + b" ", "over.json")
+    with pytest.raises(StackCliError, match="Invalid dev stock snapshot"):
+        load_dev_stock(over)

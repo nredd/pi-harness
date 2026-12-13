@@ -314,13 +314,10 @@ def load_dev_stack(stack_path: Path) -> dict[str, Any]:
 def load_dev_stock(stock_path: Path) -> dict[str, Any]:
     """Summarize a local stock snapshot file for development ONLY. UNVERIFIED.
 
-    Nothing here is verified: there is no pin, cache, attestation, producer identity or
-    binding of the declared installer, reviewed pin or graphs. The only checks are that the
-    file is well formed and that its own `stack_sha256` matches its own selection, which is
-    self-consistency of author-provided bytes, not authentication. The summary is labelled
-    `"mode": "dev-stock"`, `owned_packages` is empty (no gate verified any package) and
-    every identity the file claims is reported only under `declared`. No pin, sync, repin
-    or doctor path accepts a stock snapshot; they reject it as an invalid promoted snapshot.
+    Nothing here is verified; see `pi_release.stock_snapshot` for the trust statement. The
+    summary is labelled `"mode": "dev-stock"` with `owned_packages` empty, and every claimed
+    identity is reported only under `declared`. No pin, sync, repin or doctor path accepts a
+    stock snapshot.
 
     Parameters:
         stock_path (Path): local schema 2 snapshot of at most `MAX_DEV_STOCK_BYTES`. The final
@@ -798,7 +795,11 @@ def _parser() -> argparse.ArgumentParser:
         description="Sync, verify, cache and inspect promoted Pi stack snapshots.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    show_parser = sub.add_parser("show", help="Print the verified cached stack snapshot as JSON")
+    show_parser = sub.add_parser(
+        "show",
+        help="Print a stack summary as JSON: `--pin` prints the verified cached snapshot; "
+        "`--stack` and `--stock-dev` are DEV ONLY and UNVERIFIED",
+    )
     show_source = show_parser.add_mutually_exclusive_group(required=True)
     show_source.add_argument("--pin", type=Path, help="Path to stack pin JSON file")
     show_source.add_argument(
