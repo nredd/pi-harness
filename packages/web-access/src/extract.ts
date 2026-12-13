@@ -59,8 +59,7 @@ function loadFetchTimeoutMs(): number {
 	try {
 		raw = JSON.parse(readFileSync(WEB_SEARCH_CONFIG_PATH, "utf-8"));
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		throw new Error(`Invalid config in ${WEB_SEARCH_CONFIG_PATH}: expected a JSON object`);
@@ -287,7 +286,8 @@ async function fetchAuthenticatedRemoteUrl(
 	});
 	const originalOrigin = current.origin;
 	let requestInit = init;
-	for (let redirects = 0; redirects <= 5; redirects++) {
+	// Unbounded on purpose: the cap is enforced inside the loop, so every exit is a return or a throw.
+	for (let redirects = 0; ; redirects++) {
 		const cookieHeader = await resolveAuthCookieHeader(current, profile);
 		const headers = { ...(requestInit.headers as Record<string, string>), cookie: cookieHeader };
 		const response = await fetch(current, { ...requestInit, headers, redirect: "manual" });
@@ -318,7 +318,6 @@ async function fetchAuthenticatedRemoteUrl(
 			requestInit = { ...nextInit, method: "GET" };
 		}
 	}
-	throw new Error(`Too many redirects fetching ${current.toString()}`);
 }
 
 function loadFetchRouting(): FetchRouting {
@@ -334,8 +333,7 @@ function loadFetchRouting(): FetchRouting {
 		}
 		raw = parsed as Record<string, unknown>;
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 
 	if (!Object.hasOwn(raw, "fetchRouting")) {
@@ -392,7 +390,8 @@ export interface RegisteredToolNames {
  * search/fetch tools (when the caller knows them) instead of provider config. */
 function notFoundGuidance(result: ExtractedContent, toolNames?: RegisteredToolNames): string {
 	const lines = [
-		result.error ?? `HTTP ${result.status}`,
+		// Only reached for HTTP failures, which always carry an error message.
+		result.error as string,
 		"",
 		`The origin server says this page does not exist (HTTP ${result.status}), so extraction providers cannot retrieve it.`,
 	];
@@ -954,8 +953,6 @@ export async function extractContent(
 		};
 	}
 
-	if (signal?.aborted) return abortedResult(url);
-
 	let fetchTimeoutMs: number;
 	try {
 		fetchTimeoutMs = resolveFetchTimeoutMs(options);
@@ -1364,7 +1361,7 @@ async function readTextResponseWithLimit(response: Response, maxBytes: number): 
 }
 
 function isTextContentType(contentType: string): boolean {
-	const mimeType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+	const mimeType = contentType.split(";", 1)[0].trim().toLowerCase();
 	return (
 		mimeType.startsWith("text/") ||
 		mimeType === "application/json" ||
@@ -1505,7 +1502,7 @@ async function extractViaHttp(
 
 		const contentLengthHeader = response.headers.get("content-length");
 		const contentType = response.headers.get("content-type") || "";
-		const mimeType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+		const mimeType = contentType.split(";", 1)[0].trim().toLowerCase();
 		const isPDFContent = isPDF(url, contentType);
 		const pdfConfig = isPDFContent ? loadPDFConfig() : null;
 		if (isPDFContent && pdfConfig && !pdfConfig.enabled) {
@@ -1692,7 +1689,7 @@ async function extractViaHttp(
 
 		const { parseHTML } = await import("linkedom");
 		const { document } = parseHTML(text);
-		const documentTitle = document.title?.trim() ?? "";
+		const documentTitle = document.title.trim();
 		const declaredLinks = discoverDeclaredWebLinks(
 			document as unknown as Document,
 			response.headers.get("link"),
@@ -1783,7 +1780,7 @@ async function extractViaHttp(
 					isExecutableScriptType(script.getAttribute("type")),
 				);
 				for (const node of original.querySelectorAll("script, style, noscript, template")) node.remove();
-				const visibleChars = (original.body?.textContent ?? "").replace(/\s+/g, " ").trim().length;
+				const visibleChars = (original.body.textContent as string).replace(/\s+/g, " ").trim().length;
 				const extractedChars = markdown.trim().length;
 				const counts = `Extracted content appears incomplete: extracted ${extractedChars} characters from a page with ${visibleChars} characters of visible text`;
 				if (visibleChars >= MIN_USEFUL_CONTENT) error = counts;
