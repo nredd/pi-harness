@@ -813,13 +813,7 @@ jobs:
   # an isolated directory, checks production output-failure propagation, and checks scoped exclusions
   # separately from shell selection.
   #
-  # Both assembled stacks use `npm:@gotgenes/pi-anthropic-auth@3.4.3`, with no Gitlink.
-  # `test_auth_transport.py` records direct Anthropic and `router/default` OAuth requests: native bearer
-  # and Pi user agent, exact versioned billing block, section-shaped system prompt retained in `system[]`
-  # and unchanged first user text. API-key and unconfigured custom-provider requests stay unshaped.
-  # Refresh persistence/refusal and the missing-Node-preload fail-closed branch remain covered. No live
-  # subscription is used. Explicit pi-ai compat dispatch and legacy loops without `streamFn` bypass the
-  # provider wrapper; compaction/modelRegistry coverage is upstream-documented, not asserted here.
+  # Fork removal cuts and verification limits are recorded in docs/releases.md.
   #
   # The `stack` job explicitly selects `tests/integration/scenarios/test_*.py`, marked `stack`, under
   # xdist `--dist loadfile`.
