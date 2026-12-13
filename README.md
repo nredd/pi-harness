@@ -112,11 +112,8 @@ Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)
 make check                   # owned-code gate: check-commits check-ts check-scripts check-integration
 make check-package-contracts # packed tarballs through stock Pi 1.9.0 (npm SHA-512 pinned); not part of `make check`
-<<<<<<< ours
 make check-session-kit-package-contract         # packed monitor and stats contract in isolation
 make check-subscription-router-package-contract # packed router contract in isolation
-=======
->>>>>>> theirs
 make help                    # every target
 ```
 
