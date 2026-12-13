@@ -118,7 +118,7 @@ export function captureCommandPrefix(
 				resolve({ stdout, totalChars });
 				return;
 			}
-			const reason = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+			const reason = signal ? `signal ${signal}` : `exit code ${code}`;
 			const detail = stderr.trim();
 			const truncationNote = stderrTruncated ? " [stderr truncated]" : "";
 			reject(new Error(`${command} failed with ${reason}${detail ? `: ${detail}${truncationNote}` : ""}`));
@@ -152,9 +152,6 @@ export function parseDiffNumstat(output: string): DiffNumstatEntry[] {
 			if (!binary && (!/^\d+$/.test(addedText) || !/^\d+$/.test(deletedText))) {
 				throw new Error(`git numstat record ${index + 1} has invalid line counts`);
 			}
-			if (!binary && (addedText === "-" || deletedText === "-")) {
-				throw new Error(`git numstat record ${index + 1} has inconsistent binary markers`);
-			}
 
 			const addedLines = binary ? null : Number.parseInt(addedText, 10);
 			const deletedLines = binary ? null : Number.parseInt(deletedText, 10);
@@ -186,7 +183,7 @@ export function classifyCodeReviewArtifact(path: string): string | undefined {
 		}
 	}
 
-	const basename = segments.at(-1)?.toLowerCase() ?? "";
+	const basename = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 	if (/\.(?:[cm]?js|css)\.map$/.test(basename)) return "source map";
 	if (/\.(?:min|bundle)\.(?:[cm]?js|css)$/.test(basename)) return "compiled bundle";
 	if (basename.endsWith(".tsbuildinfo")) return "compiler state";
@@ -268,7 +265,7 @@ function alreadyRegistered(pi: ExtensionAPI, name: string): boolean {
 function tokenizeArgs(input: string): string[] {
 	const tokens: string[] = [];
 	for (const m of input.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
-		tokens.push(m[1] ?? m[2] ?? m[3] ?? "");
+		tokens.push(m[1] ?? m[2] ?? m[3]);
 	}
 	return tokens;
 }
@@ -383,7 +380,7 @@ export function registerBuiltinWorkflows(
 		const saved = getStorage().load(name);
 		if (!saved) return false;
 		const parsed = parseCommandArgs(rawArgs, saved.parameters);
-		const raw = typeof parsed._raw === "string" ? parsed._raw.trim() : "";
+		const raw = String(parsed._raw).trim();
 		// An explicit `key=value` for the primary beats the positional mapping;
 		// the user's bare positional beats a declared parameter default.
 		const wholeKey = SHADOW_WHOLE_STRING_PRIMARY[name];
