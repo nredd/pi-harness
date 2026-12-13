@@ -140,7 +140,7 @@ export function footer(fixture: TerminalFixture): void {
 		rows.some((row) => TITLE.test(row)),
 		shown,
 	).toBe(false);
-	const indices = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+ \(auto\)/.test(row) ? [i] : []));
+	const indices = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+(?: \(auto\))?/.test(row) ? [i] : []));
 	expect(indices, shown).toHaveLength(1);
 	expect(rows.slice((indices[0] ?? -1) + 1).join("\n"), shown).toContain(STATUS);
 }

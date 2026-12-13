@@ -38,7 +38,6 @@ SEMANTICS_PATHS = (
     ".github/workflows/ci.yml",
     "coverage/policy.json",
     "scripts/*",
-    "forks/pi",
     "packages/*/scripts/*",
     # Launcher environment and setup/runner hooks for the owned Vitest configurations.
     "tests/lib/src/isolated-home.ts",

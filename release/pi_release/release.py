@@ -55,7 +55,7 @@ from urllib.request import (
     build_opener,
 )
 
-from pi_release.paths import GH_BIN, GIT_BIN, NPM_BIN, REPO_ROOT
+from pi_release.paths import GH_BIN, NPM_BIN, REPO_ROOT
 
 LOGGER = logging.getLogger(__name__)
 CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=None)
@@ -877,48 +877,6 @@ def child_environment(
     return result | {"PATH": path}
 
 
-def gitlink_tag(directory: Path) -> str:
-    """Require an exact release tag on the supplied Gitlink checkout.
-
-    Parameters:
-        directory (Path): initialized core fork.
-
-    Returns:
-        str: exact tag, never a nearest ancestor or installed-version guess.
-
-    Raises:
-        RuntimeError: the Gitlink is untagged.
-    """
-    try:
-        # Match the sandbox's explicit-environment/isolated-HOME policy. No inherited GIT_*,
-        # askpass, credential configuration, XDG config, or token can redirect this checkout.
-        with tempfile.TemporaryDirectory(prefix="pi-gitlink-home-") as home:
-            return subprocess.check_output(
-                [GIT_BIN, "-C", str(directory), "describe", "--tags", "--exact-match"],
-                env=child_environment(
-                    os.environ,
-                    overrides={
-                        "PATH": os.defpath,
-                        "HOME": home,
-                        "XDG_CONFIG_HOME": home,
-                        "GIT_CONFIG_NOSYSTEM": "1",
-                        "GIT_TERMINAL_PROMPT": "0",
-                    },
-                ),
-                text=True,
-                stderr=subprocess.STDOUT,
-            ).strip()
-    except (OSError, subprocess.SubprocessError) as error:
-        detail = error.output if isinstance(error, subprocess.CalledProcessError) else str(error)
-        failure = detached_exception(
-            RuntimeError(
-                f"Core Gitlink at '{directory}' is untagged; release it before gating pins: {detail}"
-            ),
-            error,
-        )
-    raise failure from failure.__cause__
-
-
 def release_asset_url(tag: str, name: str) -> str:
     """Return the GitHub release download URL of one core fork asset.
 
@@ -1738,7 +1696,7 @@ def fetch_release(
 
 
 def main() -> None:
-    """Fetch a supplied tag or Gitlink tag, or verify the root overrides before `npm ci`.
+    """Fetch a supplied tag, or verify the root overrides before `npm ci`.
 
     Returns:
         None: the requested installation or verification completed.
@@ -1751,13 +1709,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0] if __doc__ else None)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--tag")
-    source.add_argument("--gitlink", type=Path)
     source.add_argument(
         "--verify-root-overrides",
         action="store_true",
         help="verify the root `package.json` core overrides against the lockfile and release",
     )
-    parser.add_argument("--prefix", type=Path, help="empty install prefix (with --tag or --gitlink)")
+    parser.add_argument("--prefix", type=Path, help="empty install prefix (with --tag)")
     parser.add_argument(
         "--root", type=Path, default=REPO_ROOT, help="repository root for --verify-root-overrides"
     )
@@ -1775,9 +1732,8 @@ def main() -> None:
             return
         raise failure from failure.__cause__
     if args.prefix is None:
-        parser.error("`--prefix` is required with `--tag` or `--gitlink`")
-    tag = args.tag or gitlink_tag(args.gitlink.resolve())
-    fetch_release(tag, args.prefix.resolve())
+        parser.error("`--prefix` is required with `--tag`")
+    fetch_release(args.tag, args.prefix.resolve())
 
 
 if __name__ == "__main__":

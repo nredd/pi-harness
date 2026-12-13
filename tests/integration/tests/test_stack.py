@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import runpy
 import subprocess
@@ -348,7 +347,7 @@ def test_shipped_stack_setting_keys_are_in_schema(name: str, source: str, digest
     assert checked.status == "pass", f"{name} ({source}): {checked.reason}"
 
 
-def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> None:
+def test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline() -> None:
     """Validate exact pins, exclusions, core identity and the generated local selection."""
     root = Path(__file__).resolve().parents[1]
     personal_path = root.parents[1] / "release/stacks/personal.json"
@@ -356,16 +355,8 @@ def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> N
     local = load_stack(root.parents[1] / "release/stacks/local.json")
 
     validate_shipped_stack(personal)
-    # Read the committed gitlink, not the potentially absent or unrelated submodule checkout.
-    entry = subprocess.check_output(
-        ["/usr/bin/git", "--no-replace-objects", "-C", str(root.parents[1]), "ls-tree", "HEAD", "forks/pi"],
-        env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
     manifest = _fork_baseline()
     (fork,) = manifest["forks"]
-    assert entry == f"160000 commit {fork['commit']}\tforks/pi\n"
     checksums = {item["url"]: item["sha256"] for item in manifest["artifacts"]}
     assert len(checksums) == 4
     validate_release_identity(personal, fork["tag"], checksums)

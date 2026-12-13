@@ -219,7 +219,7 @@ function pair(state: Input) {
 	const currentAbort = controller();
 	const oracleAbort = controller();
 	const model = (ref: ModelRef): Model<Api> => ({ ...ref, api: "test" }) as unknown as Model<Api>;
-	const env = (calls: string[], abort: AbortController): RouteEnv => ({
+	const env = (calls: string[], abort: AbortController): RouteEnv & { refresh: NonNullable<RouteEnv["refresh"]> } => ({
 		resolve: (entry) => {
 			calls.push(`resolve ${refKey(entry)}`);
 			return state.unavailable.includes(refKey(entry)) ? undefined : model(entry);

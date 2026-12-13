@@ -71,9 +71,9 @@ export interface RouteEnv {
 	/**
 	 * Confirming evidence for the failure at `notBefore`: a block decision, or undefined when
 	 * nothing confirms it. `failed` is the failed message, for failure-inferred evidence.
-	 * Must not reject.
+	 * Must not reject. Absent when the host never confirms (stock retries keep the failed model), which confirms nothing.
 	 */
-	refresh(
+	refresh?(
 		model: ModelRef,
 		signal: AbortSignal | undefined,
 		notBefore: number,
@@ -109,6 +109,13 @@ export interface Ineligible {
 export function isoSeconds(ms: number): string {
 	return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
+
+/** Why a quota failure that already emitted output is not retried. */
+export const PARTIAL_REPLAY_REFUSED = "subscription-router: refusing to replay a partial response; retry explicitly.";
+
+/** Why a requesterless retry that names no failed model is refused rather than routed. */
+export const RETRY_TARGET_UNKNOWN =
+	"subscription-router: refusing a retry with no identified failed model; no other model is substituted. Retry explicitly.";
 
 /** Eligible candidates, including the diagnostics used by selection. */
 export interface Candidate {
@@ -395,7 +402,7 @@ export class Router {
 		failed?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">,
 	): Promise<boolean> {
 		if (this.tracker.isDenied(model.provider)) return false;
-		const decision = await env.refresh(model, signal, failedAt, failed);
+		const decision = await env.refresh?.(model, signal, failedAt, failed);
 		if (
 			!decision?.block ||
 			signal?.aborted ||
@@ -409,6 +416,43 @@ export class Router {
 		// currency; an aborted signal writes neither kind (the guard above).
 		if (decision.evidence !== undefined && !isCurrent(env)) return false;
 		return this.tracker.record(model, decision) !== undefined;
+	}
+
+	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */
+	private refuseDenied(failed: NonNullable<ModelRouteRequest["failed"]>): void {
+		const { provider } = failed.model;
+		if (
+			failed.message.stopReason === "error" &&
+			classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
+		) {
+			const first = this.denyProvider(provider);
+			throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
+		}
+		if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
+	}
+
+	/**
+	 * Retry route for a request with no provable requester (cuts R2-R4, #1720): keep the model that failed, never
+	 * pick. Reads no usage, evidence or cached quota (which credential the request used is unknown, so nothing is
+	 * confirmed or marked) and records no decision. A denial is latched and refused, a latched provider is refused, a
+	 * failed model outside `profile` has nothing to keep and is refused, and a quota failure that already emitted
+	 * output is refused, since it cannot be confirmed here and visible output is not replayed.
+	 * Callers pass retries that carry a failed model.
+	 */
+	retain(
+		profile: Profile,
+		failed: NonNullable<ModelRouteRequest["failed"]>,
+		request: Pick<ModelRouteRequest, "signal" | "thinkingLevel">,
+	): ModelRoute {
+		request.signal?.throwIfAborted();
+		this.refuseDenied(failed);
+		const entry = profile.chain.find((item) => sameModel(item, failed.model));
+		if (!entry)
+			throw new Error(
+				`subscription-router: retry refused, failed model ${refKey(failed.model)} is not in profile '${profile.id}'`,
+			);
+		if (isQuotaError(failed.message) && hasPartialOutput(failed.message)) throw new Error(PARTIAL_REPLAY_REFUSED);
+		return this.toRoute(entry, failed.model, request.thinkingLevel);
 	}
 
 	/**
@@ -429,14 +473,7 @@ export class Router {
 		const { reason, previous, failed } = request;
 		if (reason === "retry" && failed) {
 			const { provider } = failed.model;
-			if (
-				failed.message.stopReason === "error" &&
-				classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
-			) {
-				const first = this.denyProvider(provider);
-				throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
-			}
-			if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
+			this.refuseDenied(failed);
 			const entry = profile.chain.find((item) => sameModel(item, failed.model));
 			if (entry) {
 				const confirmed =
@@ -453,7 +490,7 @@ export class Router {
 					return this.toRoute(entry, failed.model, request.thinkingLevel);
 				}
 				if (hasPartialOutput(failed.message)) {
-					throw new Error("subscription-router: refusing to replay a partial response; retry explicitly.");
+					throw new Error(PARTIAL_REPLAY_REFUSED);
 				}
 			}
 		}

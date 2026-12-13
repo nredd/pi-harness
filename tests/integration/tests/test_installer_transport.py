@@ -62,7 +62,7 @@ DOCUMENTED_TESTS = (
 SPAWNS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 INSTALLER_SPAWNS = {
     "install.py": {"node_version", "run_pi_version"},
-    "release.py": {"gitlink_tag", "verify_attestation", "fetch_release"},
+    "release.py": {"verify_attestation", "fetch_release"},
     "runtime_lock.py": {"run_npm", "replay_source"},
 }
 

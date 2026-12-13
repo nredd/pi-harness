@@ -508,3 +508,30 @@ Recovery:
   original artifact, not reproduce it. If it expired, recover the exact files from an existing GitHub
   release or escalate to the maintainer; do not manufacture a new artifact. Fix source/workflow bugs in
   a reviewed PR and cut a new version/tag when a new publication is needed.
+
+## Fork removal cuts (#1715)
+
+Owner direction: Pi is no longer forked; `forks/pi`, `.gitmodules` and every fork automation go. Cuts recorded here are approved by that direction unless noted. Production and test-only cuts are listed separately.
+
+Production and automation cuts:
+
+- Delete `.github/workflows/forks.yml` and the `release-core` job in `ci.yml` (frozen-candidate core gate, `core (forks/pi)` check). Owner approved workflow edits for fork removal
+- Delete `scripts/ci_fork_check.py` and `scripts/forks_apt.sh` (+ `scripts/ubuntu_apt.sh`, only sourced by it): the fork's check list mirror and its apt bootstrap
+- Delete `scripts/ci_standalone.py` and `tests/integration/harness/standalone_diagnostics.py`: the Bun standalone build of the fork source, its reproducibility check and failure diagnostics
+- Drop from the `stack` job in `ci.yml` the `forks/pi` submodule init, Gitlinked release fetch, Bun setup, standalone build and startup steps and both "Standalone D and E" runs. `PI_BIN` is now `node_modules/.bin/pi` (stock Pi 1.9.0). Required check names are unchanged. NOT RUN now: Bun standalone D/E
+- Drop the `forks/pi` submodule init from the `owned` shards
+- Remove `pi_release.release --gitlink` and `gitlink_tag` (core tag read from a `forks/pi` checkout); `--tag` and `--verify-root-overrides` stay
+- Remove the `release-core / core (forks/pi)` job and the `Standalone D and E`, startup-diagnostics and `standalone-*` artifact requirements from `pi_release.release_gate`
+- Drop `forks/pi` from the coverage semantics hash inputs and the temp-dir scan exclusion
+
+Test-only coverage cuts (tests of deleted code):
+
+- `scripts/tests/test_ci_fork_check.py` (6 tests) and `scripts/tests/fixtures/fork-check.bash.txt`
+- `scripts/tests/test_forks_apt.py` (4 tests)
+- `scripts/tests/test_ci_standalone.py` (4 tests)
+- `tests/integration/tests/test_standalone_diagnostics.py` (41 tests)
+- `scripts/tests/test_ci_guest_matrix.py`: `test_dispatched_core_gates_never_cancel_each_other`, `test_forks_callee_contract`, `test_local_cells_own_standalone_local` (4 params), `test_standalone_uploads_cannot_collide_between_stack_cells`; the standalone and `release-core` assertions in `test_all_original_cases_and_new_applicable_gates_share_the_boundary`
+- `tests/integration/tests/test_release.py`: `test_exact_gitlink_tag_or_clear_failure`, `test_gitlink_tag_scrubs_hostile_environment`, `test_gitlink_tag_ignores_decoy_git_dir_and_home`; the `--gitlink` case of the CLI test; the `gitlink` boundary in `test_installer_diagnostics.py`
+- `tests/integration/tests/test_release_gate.py`: `test_fork_check_step_invokes_drift_guard_in_core_directory` and the `release-core` job assertions
+- `tests/integration/tests/test_stack.py`: the committed-Gitlink assertion in `test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline`
+- Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`

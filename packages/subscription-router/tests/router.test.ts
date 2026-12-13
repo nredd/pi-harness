@@ -113,6 +113,12 @@ describe("Router.route", () => {
 		expect(await router.confirm(model(SONNET_55), env, undefined, T0)).toBe(false);
 	});
 
+	it("confirms nothing when the host supplies no evidence refresh", async () => {
+		const { router, env } = harness();
+		const { refresh: _refresh, ...withoutRefresh } = env;
+		expect(await router.confirm(model(SONNET_55), withoutRefresh, undefined, T0)).toBe(false);
+	});
+
 	it("stops a retry if denial arrives during quota confirmation", async () => {
 		const { router, tracker, env } = harness();
 		const racing = {

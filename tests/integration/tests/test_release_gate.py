@@ -245,7 +245,6 @@ def test_required_job_names_are_pinned() -> None:
         "stack (ubuntu-24.04, personal)",
         "stack (ubuntu-24.04, local)",
         "stack (macos-14, local)",
-        "release-core / core (forks/pi)",
         "computer-use Rust (windows-x64)",
     }
     assert gate.expected_jobs()["owned (ubuntu-24.04)"] == {
@@ -259,12 +258,6 @@ def test_required_job_names_are_pinned() -> None:
         "Preserve Windows source-bound native reports",
     }
     assert set(gate.expected_artifacts()) >= {"computer-use-rust-windows-x64-<attempt>"}
-    assert gate.expected_jobs()["release-core / core (forks/pi)"] == {
-        "Build",
-        "Check without rewriting",
-        "Build the pi-env daemon",
-        "Test (isolated HOME, no credentials)",
-    }
 
 
 @pytest.mark.parametrize(
@@ -415,11 +408,10 @@ def test_workflow_execution_names_and_barriers() -> None:
         None: Step contracts and before-write workflow ordering agree.
     """
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    fork = yaml.safe_load((ROOT / ".github/workflows/forks.yml").read_text())
     for name, required in gate.expected_jobs().items():
-        job = fork["jobs"]["core"] if name.startswith("release-core") else ci["jobs"][ci_job(name)]
+        job = ci["jobs"][ci_job(name)]
         assert required <= {step.get("name") for step in job["steps"]}
-    assert ci["jobs"]["release-core"]["uses"] == "./.github/workflows/forks.yml"
+    assert "release-core" not in ci["jobs"]
     for workflow, job_names in [("publish.yml", ["verify", "publish"]), ("promote-stack.yml", ["verify"])]:
         cfg = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
         for name in job_names:
@@ -436,20 +428,6 @@ def test_workflow_execution_names_and_barriers() -> None:
                 or "-m pi_release.promotion_verify" in step.get("run", "")
             ]
             assert all(barriers[0] < index for index in protected)
-
-
-def test_fork_check_step_invokes_drift_guard_in_core_directory() -> None:
-    """Check the workflow invocation and path filters, not the selected checkout's commands."""
-    fork = yaml.safe_load((ROOT / ".github/workflows/forks.yml").read_text())
-    step = next(
-        item for item in fork["jobs"]["core"]["steps"] if item.get("name") == "Check without rewriting"
-    )
-    assert fork["jobs"]["core"]["defaults"]["run"]["working-directory"] == "forks/pi"
-    assert "working-directory" not in step
-    assert step["run"] == "python3 ../../scripts/ci_fork_check.py"
-    for event in ("pull_request", "push"):
-        assert "scripts/ci_fork_check.py" in fork[True][event]["paths"]  # PyYAML's YAML 1.1 `on` key
-    assert (ROOT / "scripts/ci_fork_check.py").is_file()
 
 
 def test_stack_cells_are_exactly_the_executing_matrix() -> None:

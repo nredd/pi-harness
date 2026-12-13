@@ -30,7 +30,6 @@ const STATES = [
 	"stale-unlimited",
 	"family-overlap",
 	"all-blocked",
-	"confirmed-retry",
 	"partial-retry",
 	"nonquota-retry",
 	"cancelled",
@@ -111,7 +110,7 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 			}
 			const controller = new AbortController();
 			if (state === "cancelled") controller.abort(new Error("synthetic cancellation"));
-			if (["confirmed-retry", "partial-retry", "cancelled-confirmation"].includes(state))
+			if (["partial-retry", "cancelled-confirmation"].includes(state))
 				usage.onRefresh = (provider) => {
 					usage.set(provider, 100);
 					if (state === "cancelled-confirmation") controller.abort(new Error("synthetic cancellation"));
