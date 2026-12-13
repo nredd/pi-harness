@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isString } from "./decode.ts";
+import { readOnlyFlags } from "./fs-flags.ts";
 
 const installDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -60,7 +61,7 @@ export function detectAgentConfigKind(argv: unknown = process.argv, execPath = p
 
 // Inspect the opened descriptor before reading; a FIFO must not block the host.
 export function readConfigText(file: string): string {
-	const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+	const fd = fs.openSync(file, readOnlyFlags());
 
 	try {
 		if (!fs.fstatSync(fd).isFile()) throw new Error(`Config path is not a regular file: ${file}`);
@@ -117,7 +118,7 @@ function onlyPreferred(pi: boolean, omp: boolean, piPath: string, ompPath: strin
 }
 
 /** Env override, agent root, install, binary, settings, existing file, then Pi heritage. */
-export function userConfigPath(): string {
+export function userConfigPath(installDirectory: string = installDir): string {
 	const override = process.env.PI_DEFERRED_TOOLS_CONFIG || process.env.OMP_DEFERRED_TOOLS_CONFIG;
 
 	if (override) return override;
@@ -125,7 +126,7 @@ export function userConfigPath(): string {
 
 	if (root) return root;
 	const paths = standardConfigPaths();
-	const fromInstall = inferKindFromInstallPath();
+	const fromInstall = inferKindFromInstallPath(installDirectory);
 	const kind = fromInstall !== "unknown" ? fromInstall : detectAgentConfigKind();
 
 	if (kind !== "unknown") return paths[kind];

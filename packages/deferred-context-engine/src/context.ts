@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isObject, isString } from "./decode.ts";
+import { readOnlyFlags } from "./fs-flags.ts";
 import type { Config, ContextFileLike, PromptOptions, SkillLike, ToolLike } from "./types.ts";
 
 const SKILL_PREFIX = [
@@ -16,7 +17,7 @@ function isPromptHiddenSkill(skill: SkillLike | null | undefined): boolean {
 	return skill?.disableModelInvocation === true || skill?.hide === true;
 }
 
-function visibleSkills(skills: SkillLike[] = []): SkillLike[] {
+function visibleSkills(skills: SkillLike[]): SkillLike[] {
 	return skills.filter((skill) => !isPromptHiddenSkill(skill));
 }
 
@@ -65,7 +66,7 @@ function wrappedNames(names: string[]): string[] {
 		} else buffer += piece;
 	}
 
-	if (buffer.length > 2) lines.push(buffer);
+	lines.push(buffer);
 
 	return lines;
 }
@@ -84,7 +85,7 @@ export function formatCompressedSkillIndex(skills: SkillLike[] = []): string {
 		groups.set(root, list);
 	}
 
-	const sortedGroups = [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	const sortedGroups = [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
 	const lines = ["", "", COMPRESSED_SKILL_HEADER];
 
 	for (const [root, names] of sortedGroups) {
@@ -134,12 +135,9 @@ function deduplicatePrompt(prompt: string, files: ContextFileLike[]) {
 	return { prompt, duplicateFiles, duplicateContextChars };
 }
 
+/** The text as written (LF) and with CRLF line endings; callers only pass non-empty multi-line text. */
 function newlineVariants(text: string): string[] {
-	if (!text) return [];
-
-	const crlf = text.replace(/\n/g, "\r\n");
-
-	return crlf === text ? [text] : [text, crlf];
+	return [text, text.replace(/\n/g, "\r\n")];
 }
 
 function findSkillIndex(prompt: string, skills: SkillLike[]): { text: string; at: number } | null {
@@ -253,7 +251,7 @@ export function readSkill(skill: SkillLike, requested: unknown): string {
 
 	const maxBytes = requested as number;
 
-	const file = fs.openSync(skill.filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+	const file = fs.openSync(skill.filePath, readOnlyFlags());
 	const overflow = (size: number) => new Error(`Skill exceeds maxSkillBytes (${size} > ${maxBytes}): ${skill.name}`);
 
 	try {

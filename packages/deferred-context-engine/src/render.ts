@@ -7,10 +7,10 @@ type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2
 
 const FRAMES = Symbol("deferred.frames");
 
-function displayText(value: unknown): string {
+function displayText(value: string): string {
 	// Terminal controls are display-only: model content/details remain verbatim.
 	return (
-		stripVTControlCharacters(String(value ?? ""))
+		stripVTControlCharacters(value)
 			.replace(/\r\n?/g, "\n")
 			// biome-ignore lint/suspicious/noControlCharactersInRegex: executable terminal controls are deliberately excluded.
 			.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
@@ -21,7 +21,7 @@ function preview(text: string, limit: number): string {
 	if (text.length <= limit) return text;
 	let end = limit - 3;
 
-	if ((text.codePointAt(end - 1) ?? 0) > 0xffff) end--;
+	if ((text.codePointAt(end - 1) as number) > 0xffff) end--;
 
 	return `${text.slice(0, end)}...`;
 }
@@ -30,7 +30,7 @@ function callText(name: string, args: unknown, expanded: boolean, theme: Theme):
 	const title = theme.fg("toolTitle", theme.bold(name));
 
 	if (args == null) return title;
-	const entries = isObject(args) ? Object.entries(args) : [["args", args]];
+	const entries: [string, unknown][] = isObject(args) ? Object.entries(args) : [["args", args]];
 
 	if (!entries.length) return title;
 
@@ -41,7 +41,7 @@ function callText(name: string, args: unknown, expanded: boolean, theme: Theme):
 	}
 
 	const lines = entries.map(([key, value]) => {
-		const text = displayText(isString(value) ? value : (JSON.stringify(value, null, 2) ?? String(value)));
+		const text = displayText(isString(value) ? (value as string) : (JSON.stringify(value, null, 2) ?? String(value)));
 
 		return `  ${displayText(key)}: ${text.replace(/\t/g, "   ").split("\n").join("\n    ")}`;
 	});

@@ -1,4 +1,4 @@
-import { isFunction } from "./decode.ts";
+import { errorMessage, isFunction } from "./decode.ts";
 import type { HostTools } from "./types.ts";
 
 /** Host write confirmation and serial queue, independent of DCE pin/block policy. */
@@ -54,13 +54,13 @@ export function createToolTransitions(pi: HostTools, normalizeActiveNames: (name
 
 				if (maybe != null && isFunction(maybe.then)) {
 					return Promise.resolve(maybe).then(observe, (error: unknown) => {
-						lastSetError = error instanceof Error ? error.message : String(error);
+						lastSetError = errorMessage(error);
 
 						return observe();
 					});
 				}
 			} catch (error) {
-				lastSetError = error instanceof Error ? error.message : String(error);
+				lastSetError = errorMessage(error);
 			}
 		} else {
 			// Identical content, no host round-trip: current already equals

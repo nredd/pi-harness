@@ -59,8 +59,15 @@ export function parseSearchToolsParams(
 	return limit.ok ? { ok: true, value: { query: params.query, limit: limit.value, kind } } : limit;
 }
 
+export interface UnblockCommand {
+	ok: true;
+	value: "unblock";
+	names: string[];
+	persist: boolean;
+}
+
 export type DeferredCommand =
-	| { ok: true; value: "unblock"; names: string[]; persist: boolean }
+	| UnblockCommand
 	| {
 			ok: true;
 			value: "status" | "audit" | "apply" | "reload" | "config" | "blocked";

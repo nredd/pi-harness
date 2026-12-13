@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePromotionLifetime, parseUserConfig } from "./config-parse.ts";
 import { readConfigText, userConfigPath } from "./config-paths.ts";
-import { isString, uniqueNames as uniqueStrings } from "./decode.ts";
+import { errorMessage, isString, uniqueNames as uniqueStrings } from "./decode.ts";
 import type { Config, Dict, UserConfig } from "./types.ts";
 
 export { KNOWN_CONFIG_KEYS, parsePromotionLifetime, parseUserConfig } from "./config-parse.ts";
@@ -236,7 +236,7 @@ export function loadConfig(
 		return mergeConfig(defaults, parsed.value);
 	} catch (error) {
 		if (strict) {
-			const message = error instanceof Error ? error.message : String(error);
+			const message = errorMessage(error);
 			throw new Error(`Invalid deferred-tools config at ${configPath}: ${message}`);
 		}
 

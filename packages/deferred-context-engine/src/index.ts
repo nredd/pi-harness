@@ -9,7 +9,7 @@ import {
 	projectPromptResources,
 	projectSystemPrompt,
 } from "./context.ts";
-import { isFunction, isObject } from "./decode.ts";
+import { errorMessage, isFunction, isObject } from "./decode.ts";
 import { createDeferredController } from "./engine.ts";
 import { prioritizeContext, prioritizePayload, toolPriorityGuidance, toolPriorityText } from "./routing.ts";
 import { registerDeferredTools } from "./tools.ts";
@@ -227,10 +227,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			);
 		} catch (error) {
 			if (revision !== sessionRevision) return;
-			ctx.ui.notify(
-				`deferred keep-promotion failed: ${error instanceof Error ? error.message : String(error)}`,
-				"error",
-			);
+			ctx.ui.notify(`deferred keep-promotion failed: ${errorMessage(error)}`, "error");
 		}
 	}
 

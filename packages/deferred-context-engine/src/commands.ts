@@ -14,9 +14,9 @@ import {
 	projectPromptResources,
 	schemaAudit,
 } from "./context.ts";
-import { isFunction } from "./decode.ts";
+import { errorMessage, isFunction } from "./decode.ts";
 import type { createDeferredController, StateResult } from "./engine.ts";
-import { type DeferredCommand, parseDeferredCommand } from "./params.ts";
+import { type DeferredCommand, parseDeferredCommand, type UnblockCommand } from "./params.ts";
 import type { Config, HostContext, HostTools, NotifyLevel, PromptOptions } from "./types.ts";
 
 type Controller = ReturnType<typeof createDeferredController>;
@@ -43,7 +43,7 @@ function stateText(verb: string, state: StateResult): string {
 		" deferred=" +
 		state.deferred.length +
 		" blocked=" +
-		(state.blocked?.length ?? 0)
+		state.blocked.length
 	);
 }
 
@@ -142,17 +142,17 @@ export function createDeferredCommand(
 	}
 
 	async function unblock(parsed: DeferredCommand, ctx: CommandContext) {
-		const names = parsed.ok ? (parsed.names ?? []) : [];
+		const { names, persist } = parsed as UnblockCommand;
 
 		if (names.length === 0) return unblockUsage(controller, ctx);
 
-		if (parsed.ok && parsed.persist) return persistUnblock(names, ctx);
+		if (persist) return persistUnblock(names, ctx);
 		const session = await controller.sessionUnblock(names, { activate: true });
 
 		notifyTransition(
 			ctx,
 			"session unblock " +
-				JSON.stringify({ ...sessionSummary(session), activated: session.promotion?.added || [] }) +
+				JSON.stringify({ ...sessionSummary(session), activated: session.promotion.added }) +
 				" (new session or reload clears; --persist to edit config)",
 			session.promotion,
 		);
@@ -256,7 +256,7 @@ export function createDeferredCommand(
 		try {
 			await handlers[parsed.value](parsed, ctx);
 		} catch (error) {
-			ctx.ui.notify(`deferred error: ${error instanceof Error ? error.message : String(error)}`, "error");
+			ctx.ui.notify(`deferred error: ${errorMessage(error)}`, "error");
 		}
 	};
 }

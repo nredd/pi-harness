@@ -432,7 +432,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		const active = new Set(activeNames());
 
 		for (const tool of allTools()) {
-			const name = tool.name ?? "";
+			const name = tool.name;
 
 			if (tool.exposure === "hidden" || active.has(name) || !deferred.has(name) || nameIsBlocked(name)) continue;
 
@@ -455,7 +455,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		let count = 0;
 
 		for (const tool of allTools()) {
-			const name = tool.name ?? "";
+			const name = tool.name;
 
 			if (tool.exposure === "hidden" || active.has(name) || blocked.has(name) || !deferred.has(name)) continue;
 

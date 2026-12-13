@@ -82,7 +82,7 @@ function prioritizeText(text: string, policy: string): string {
 
 	if (!policy) return stripped;
 
-	return stripped.endsWith(policy) ? stripped : `${stripped}\n\n${policy}`;
+	return `${stripped}\n\n${policy}`;
 }
 
 function prioritizeContent(content: unknown, policy: string): unknown {

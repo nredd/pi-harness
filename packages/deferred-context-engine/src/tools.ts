@@ -3,7 +3,7 @@ import { type TSchema, Type } from "typebox";
 import { descriptionPreview, filterRows, rankCapabilities } from "./catalog.ts";
 import { SPINE_NAMES } from "./config.ts";
 import { effectivePolicy, partitionSkills, readSkill } from "./context.ts";
-import { isObject, isString } from "./decode.ts";
+import { errorMessage, isObject, isString } from "./decode.ts";
 import type { createDeferredController } from "./engine.ts";
 import {
 	LIST_CAPABILITY_STATES,
@@ -44,15 +44,12 @@ function skillRows(skills: SkillLike[], config: Config): CatalogRow[] {
 
 function partitionMatches(matches: ReturnType<typeof rankCapabilities>) {
 	const toolNames: string[] = [];
-	const skillNames: string[] = [];
 	let topSkill: SkillLike | null = null;
 	let topSkillScore = -1;
 
 	for (const match of matches) {
 		if (match.kind === "tool") toolNames.push(match.name);
 		else {
-			skillNames.push(match.name);
-
 			if (match.score > topSkillScore) {
 				topSkillScore = match.score;
 				topSkill = match.item as SkillLike;
@@ -60,7 +57,7 @@ function partitionMatches(matches: ReturnType<typeof rankCapabilities>) {
 		}
 	}
 
-	return { toolNames, skillNames, topSkill };
+	return { toolNames, topSkill };
 }
 
 function promotionSection(promotion: PromotionResult): string {
@@ -89,7 +86,7 @@ function promotionSection(promotion: PromotionResult): string {
 	return "";
 }
 
-function skillSection(topSkill: SkillLike | null, skillNames: string[], maxSkillBytes: number) {
+function skillSection(topSkill: SkillLike | null, maxSkillBytes: number) {
 	if (topSkill) {
 		try {
 			const content = readSkill(topSkill, maxSkillBytes);
@@ -103,7 +100,7 @@ function skillSection(topSkill: SkillLike | null, skillNames: string[], maxSkill
 				},
 			};
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
+			const message = errorMessage(error);
 
 			return {
 				text: `Matched skill ${topSkill.name} but failed to load: ${message}`,
@@ -112,10 +109,7 @@ function skillSection(topSkill: SkillLike | null, skillNames: string[], maxSkill
 		}
 	}
 
-	return {
-		text: skillNames.length > 0 ? `Related deferred skills: ${skillNames.join(", ")}` : "",
-		loadedSkill: null,
-	};
+	return { text: "", loadedSkill: null };
 }
 
 export function registerDeferredTools(
@@ -227,7 +221,7 @@ export function registerDeferredTools(
 
 			const partition = partitionMatches(matches);
 			const promotion = await Promise.resolve(controller.promote(partition.toolNames));
-			const skill = skillSection(partition.topSkill, partition.skillNames, getConfig().maxSkillBytes);
+			const skill = skillSection(partition.topSkill, getConfig().maxSkillBytes);
 			const sections = [promotionSection(promotion), skill.text].filter(Boolean);
 			const publicMatches = matches.map(({ item: _item, ...match }) => match);
 

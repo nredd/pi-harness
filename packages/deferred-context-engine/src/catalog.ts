@@ -36,7 +36,7 @@ export function descriptionPreview(value: unknown, limit: number): string {
 		.trim();
 
 	if (text.length <= limit) return text;
-	const end = (text.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit;
+	const end = (text.codePointAt(limit - 1) as number) > 0xffff ? limit - 1 : limit;
 
 	return text.slice(0, end);
 }
@@ -159,44 +159,49 @@ function prepareQuery(query: unknown) {
 
 /** Per-tool text prep, reused while the tool definition is unchanged. */
 interface PreparedTool {
+	/** The raw fields the text was derived from; the cache is valid while all of them are unchanged. */
+	source: Pick<ToolLike, "name" | "label" | "description" | "promptSnippet" | "promptGuidelines">;
 	name: string;
 	normalizedName: string;
 	nameTerms: Set<string>;
 	label: string;
 	description: string;
 	prompt: string;
-	promptSnippet: unknown;
-	promptGuidelines: unknown;
 }
 
 const preparedTools = new WeakMap<object, PreparedTool>();
 
 function prepareTool(tool: ToolLike): PreparedTool {
-	const cached = typeof tool === "object" && tool !== null ? preparedTools.get(tool) : undefined;
+	const cached = preparedTools.get(tool);
 
 	if (
 		cached &&
-		cached.name === tool.name &&
-		cached.label === tool.label &&
-		cached.description === tool.description &&
-		cached.promptSnippet === tool.promptSnippet &&
-		cached.promptGuidelines === tool.promptGuidelines
+		cached.source.name === tool.name &&
+		cached.source.label === tool.label &&
+		cached.source.description === tool.description &&
+		cached.source.promptSnippet === tool.promptSnippet &&
+		cached.source.promptGuidelines === tool.promptGuidelines
 	)
 		return cached;
 	const name = optionalText(tool.name);
 	const normalizedName = name.replace(/[_-]+/g, " ");
-	const prepared = {
+	const prepared: PreparedTool = {
+		source: {
+			name: tool.name,
+			label: tool.label,
+			description: tool.description,
+			promptSnippet: tool.promptSnippet,
+			promptGuidelines: tool.promptGuidelines,
+		},
 		name,
 		normalizedName,
 		nameTerms: new Set(terms(normalizedName)),
 		label: optionalText(tool.label),
 		description: optionalText(tool.description),
 		prompt: [tool.promptSnippet, ...(tool.promptGuidelines || [])].filter(Boolean).join(" ").toLowerCase(),
-		promptSnippet: tool.promptSnippet,
-		promptGuidelines: tool.promptGuidelines,
 	};
 
-	if (typeof tool === "object" && tool !== null) preparedTools.set(tool, prepared);
+	preparedTools.set(tool, prepared);
 
 	return prepared;
 }
