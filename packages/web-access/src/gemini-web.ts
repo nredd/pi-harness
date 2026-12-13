@@ -243,16 +243,8 @@ async function runGeminiWebOnce(
 	try {
 		return parseStreamGenerateResponse(rawText);
 	} catch (err) {
-		let errorCode: number | undefined;
-		try {
-			const json = JSON.parse(trimJsonEnvelope(rawText));
-			errorCode = extractErrorCode(json);
-		} catch {}
-		return {
-			text: "",
-			errorCode,
-			errorMessage: err instanceof Error ? err.message : String(err),
-		};
+		// Parsing failed on the envelope or its JSON, so no error code can be read from the same text either.
+		return { text: "", errorMessage: (err as Error).message };
 	}
 }
 
@@ -464,7 +456,8 @@ function parseStreamGenerateResponse(rawText: string): GeminiWebResult {
 	const responseJson = JSON.parse(trimJsonEnvelope(rawText));
 	const errorCode = extractErrorCode(responseJson);
 
-	const parts = Array.isArray(responseJson) ? responseJson : [];
+	// trimJsonEnvelope returns a bracketed slice, so the parsed value is always an array.
+	const parts = responseJson as unknown[];
 	let firstCandidateSeen: unknown;
 	let latestNonEmptyText = "";
 
