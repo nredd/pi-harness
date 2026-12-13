@@ -101,8 +101,8 @@ export async function childModelFor(
 		if (!key || parent.getProviderAuthStatus(provider).source !== "runtime") throw unavailable();
 		try {
 			await child.setRuntimeApiKey(provider, key);
-		} catch {
-			throw unavailable();
+		} catch (cause) {
+			throw new Error("Failed to set child runtime API key.", { cause });
 		}
 		if (child.getProviderAuthStatus(provider).source !== "runtime") throw unavailable();
 	}

@@ -204,15 +204,18 @@ export function renderTodoCall(
  * `todo.ts:533-565`.
  */
 export function renderTodoResult(
-	result: { details?: unknown },
+	result: { details?: unknown; content?: Array<{ type: string; text?: string }> },
 	theme: Theme,
-	options: { expanded?: boolean } = {},
+	options: { expanded?: boolean; isError?: boolean } = {},
 ): Text {
 	const details = result.details as TaskDetails | undefined;
 	// A rejected call must never echo the status it asked for: a refused
 	// `completed` rendered as `● completed` is exactly a false "done".
-	if (details?.error) {
-		return new Text(theme.fg("error", `✗ ${sanitizeTerminalText(details.error)}`), 0, 0);
+	if (details?.error || options.isError) {
+		const message = details?.error ?? result.content?.find((item) => item.type === "text")?.text ?? "";
+		const newline = message.indexOf("\n");
+		const firstLine = sanitizeTerminalText(newline < 0 ? message : message.slice(0, newline));
+		return new Text(theme.fg("error", firstLine ? `✗ ${firstLine}` : "✗"), 0, 0);
 	}
 	let status: TaskStatus | undefined;
 	if (details) {

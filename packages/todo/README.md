@@ -46,6 +46,8 @@ Run the [development gate](#standalone-test-support). Tests use temporary homes 
 not operator credentials. Valid settled-result snapshots preserve their historical subjects;
 legacy/error rows without a valid snapshot follow live state through `context.invalidate()`.
 Weak subscriptions do not retain discarded rows, and render probes have no effects.
+Rejected calls display a failure mark and the first line of the error, including Pi validation
+failures; the model-facing result is unchanged.
 
 ## Install
 

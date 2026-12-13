@@ -1,10 +1,11 @@
 /** Real git worktrees and real child tools, hosted by core's exported in-process session harness. */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join, relative } from "node:path";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { NOTIFICATION_HOLD_MS } from "../../src/completion-outbox.ts";
 import { setWorktreeIsolationEnabled } from "../../src/worktree.ts";
@@ -29,9 +30,7 @@ function git(cwd: string, ...args: string[]): string {
 
 /** This test's unique directory under the launcher's disposable process home. */
 function homeScratch(): string {
-	const dir = join(homedir(), basename(fixture.root));
-	if (!existsSync(dir)) onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-	return dir;
+	return makeTestTempDir("subagents-worktree-", onTestFinished, { baseDir: homedir() });
 }
 
 /** A committed pkg subtree, so isolation has a HEAD and subdirectory scoping to preserve. */
@@ -111,7 +110,7 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
 			const target = repo();
 			expect(() => git(fixture.cwd, "rev-parse", "--is-inside-work-tree")).toThrow();
 			const { h, result } = await run({
-				cwd: kind === "home" ? `~/${basename(fixture.root)}/code/target/pkg` : join(target, "pkg"),
+				cwd: kind === "home" ? `~/${relative(homedir(), target)}/pkg` : join(target, "pkg"),
 			});
 			expect(result.isError, result.text).toBe(false);
 			expect(result.text).toContain(CHILD_MARKER);
