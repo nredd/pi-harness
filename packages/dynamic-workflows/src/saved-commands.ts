@@ -127,13 +127,6 @@ export function registerAllSavedWorkflows(
 	const getCwd = typeof cwd === "function" ? cwd : () => cwd;
 	for (const workflow of getStorage().list()) {
 		const name = workflow.name;
-		registerSavedWorkflow(
-			pi,
-			getCwd,
-			workflow,
-			manager,
-			undefined,
-			() => getStorage().load(name),
-		);
+		registerSavedWorkflow(pi, getCwd, workflow, manager, undefined, () => getStorage().load(name));
 	}
 }

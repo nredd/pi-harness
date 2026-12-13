@@ -165,7 +165,7 @@ export function parseResetHintMs(hint?: string, nowMs: number = Date.now()): num
 		else if (unit.startsWith("d")) totalMs += value * 86_400_000;
 		else if (unit.startsWith("h")) totalMs += value * 3_600_000;
 		else if (unit.startsWith("m")) totalMs += value * 60_000;
-		else if (unit.startsWith("s")) totalMs += value * 1_000;
+		else totalMs += value * 1_000;
 	}
 	return found ? totalMs : undefined;
 }
@@ -543,7 +543,6 @@ export class UsageLimitScheduler {
 	 * pause-settle persist that follows this event reads the live field.
 	 */
 	private persistAttempts(runId: string, attempts: number): void {
-		if (this.disposed) return;
 		try {
 			this.manager.recordAutoResumeAttempts(runId, attempts);
 		} catch (err) {
