@@ -66,24 +66,3 @@ export async function turn(host: InteractiveHost, steps: TodoStep[]): Promise<vo
 	expect(host.harness.eventsOfType("tool_execution_end").map((event) => event.isError)).not.toContain(true);
 	expect(host.viewport().join("\n")).toContain(FINAL);
 }
-
-/** Locate an actual painted row, rejecting absent targets instead of clicking arbitrary coordinates. */
-export function rowOf(host: InteractiveHost, pattern: RegExp): number {
-	const rows = host.viewport();
-	const row = rows.findIndex((text) => pattern.test(text));
-	if (row < 0) throw new Error(`Missing row ${pattern}:\n${rows.join("\n")}`);
-	return row;
-}
-
-/** Raw SGR press/release at zero-based coordinates, through the real mouse dispatch path. */
-export async function click(host: InteractiveHost, column: number, row: number): Promise<void> {
-	host.input(`\x1b[<0;${column + 1};${row + 1}M`);
-	host.input(`\x1b[<0;${column + 1};${row + 1}m`);
-	await host.settle();
-}
-
-/** Raw SGR wheel at zero-based coordinates, one rendered frame per gesture. */
-export async function wheel(host: InteractiveHost, column: number, row: number, down: boolean): Promise<void> {
-	host.input(`\x1b[<${down ? 65 : 64};${column + 1};${row + 1}M`);
-	await host.settle();
-}

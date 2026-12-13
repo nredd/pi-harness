@@ -6,9 +6,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
 import { deferred, GoalStack, outcomes, routePhysical, tool } from "./goal-support.ts";
-import { type InteractiveHost, startInteractive } from "./interactive.ts";
+import { type InteractiveHost, rowOf, startInteractive } from "./interactive.ts";
 import { loadFork } from "./support.ts";
-import { click, FINAL, rowOf } from "./todo-support.ts";
+import { FINAL } from "./todo-support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHost;
@@ -65,9 +65,9 @@ it.each([
 		expect(screen).toContain("row-8");
 	};
 	preview();
-	await click(host, 6, rowOf(host, /row-8/));
+	await host.click(6, rowOf(host, /row-8/));
 	expect(host.viewport().join("\n")).toContain("row-1");
-	await click(host, 6, rowOf(host, /row-8/));
+	await host.click(6, rowOf(host, /row-8/));
 	preview();
 	for (const [index, name] of ["read", "edit", "write"].entries()) {
 		const step = builtins()[index + 1];
@@ -122,7 +122,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		tool("Agent", {
 			subagent_type: "general-purpose",
 			description,
-			prompt: "work",
+			prompt: background ? "work" : "foreground prompt proof",
 			model: "kid/child",
 			run_in_background: background,
 		});
@@ -175,7 +175,22 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	expect(screen).toContain("boom");
 	expect(screen).toContain(FINAL);
 	expect(child.state.callCount).toBe(3);
-	expect(screen).not.toContain("row-1");
+	const disclosure = (bash: boolean, agent: boolean) => {
+		const view = host.viewport().join("\n");
+		expect(view).toContain("row-8");
+		expect(view).toContain("foreground child");
+		expect(view.includes("row-1")).toBe(bash);
+		expect(view.includes("foreground prompt proof")).toBe(agent);
+	};
+	disclosure(false, false);
+	await host.click(6, rowOf(host, /row-8/));
+	disclosure(true, false);
+	await host.click(6, rowOf(host, /foreground child/));
+	disclosure(true, true);
+	await host.click(6, rowOf(host, /row-8/));
+	disclosure(false, true);
+	await host.click(6, rowOf(host, /foreground child/));
+	disclosure(false, false);
 	host.input("\x0f");
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("row-1");
@@ -191,10 +206,38 @@ it.each([
 	stack = await GoalStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	if (!child) throw new Error("Missing child provider");
+	let loads = 0;
+	const rendered = new Set<number>();
+	const observe: ExtensionFactory = (pi) => {
+		const generation = ++loads;
+		pi.registerToolRenderer((name, next) => {
+			const renderers = next();
+			if (name !== "Agent" || !renderers?.renderCall) return renderers;
+			const render = renderers.renderCall;
+			return {
+				...renderers,
+				renderCall(args, theme, context) {
+					const component = render(args, theme, context);
+					if (
+						component &&
+						args &&
+						typeof args === "object" &&
+						"description" in args &&
+						"prompt" in args &&
+						args.description === "timestamp child" &&
+						args.prompt === "historical child prompt"
+					)
+						rendered.add(generation);
+					return component;
+				},
+			};
+		});
+	};
 	const h = await start(columns, rows, [
 		await stack.subagents(),
 		stack.router([{ provider: "kid", id: "child" }]),
 		await loadFork("rpiv-todo"),
+		observe,
 	]);
 	await routePhysical(h.session.modelRuntime, child);
 	child.setResponses([fauxAssistantMessage("CHILD TIMESTAMP PROOF")]);
@@ -232,7 +275,11 @@ it.each([
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};
 	assertRows();
+	expect(rendered.has(loads)).toBe(true);
+	const before = loads;
 	await host.reload();
+	expect(loads).toBeGreaterThan(before);
+	expect(rendered.has(loads)).toBe(true);
 	assertRows();
 	expect(host.viewport().join("\n")).not.toContain("historical child prompt");
 	host.input("\x0f");
@@ -248,6 +295,9 @@ it.each([
 	await host.settle();
 	assertRows();
 	expect(host.viewport().join("\n")).not.toContain("historical child prompt");
+	host.resize(columns, rows);
+	await host.settle();
+	assertRows();
 	expect(child.state.callCount).toBe(1);
 	expect(
 		h.sessionManager.getBranch().flatMap((entry) => {

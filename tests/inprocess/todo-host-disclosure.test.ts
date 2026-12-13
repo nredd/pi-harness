@@ -1,6 +1,7 @@
 /** Stock paints a separate result below the call. Neither click nor Ctrl+O should add batch detail. */
 import { expect, it } from "vitest";
-import { click, FINAL, rowOf, TodoFixture, todo, turn } from "./todo-support.ts";
+import { rowOf } from "./interactive.ts";
+import { FINAL, TodoFixture, todo, turn } from "./todo-support.ts";
 
 it("batch result with no extra detail stays flat in core", async () => {
 	const fixture = await TodoFixture.create();
@@ -36,7 +37,7 @@ it("batch result with no extra detail stays flat in core", async () => {
 		};
 		assertFlat();
 		expect([...expansions]).toEqual([false]);
-		await click(host, 2, rowOf(host, /^\s*✓\s*$/));
+		await host.click(2, rowOf(host, /^\s*✓\s*$/));
 		assertFlat();
 		expect(expansions.has(true)).toBe(true);
 		expansions.clear();

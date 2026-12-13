@@ -1,6 +1,7 @@
 /** The real todo widget receives heading clicks and wheel input from core's interactive host. */
 import { expect, it } from "vitest";
-import { click, rowOf, TodoFixture, todo, turn, wheel } from "./todo-support.ts";
+import { rowOf, wheel } from "./interactive.ts";
+import { TodoFixture, todo, turn } from "./todo-support.ts";
 
 const SUBJECTS = ["Alpha task", "Bravo task"];
 const EXPANDED = /^\s*▾ [●○] Todos \(2 open\)/;
@@ -25,7 +26,7 @@ it("heading click hides and restores tasks", async () => {
 		expect(rowOf(host, EXPANDED)).toBeGreaterThanOrEqual(0);
 		tasksListed(host.viewport().join("\n"), true);
 
-		await click(host, 6, rowOf(host, EXPANDED));
+		await host.click(6, rowOf(host, EXPANDED), COLLAPSED);
 		const collapsedRow = rowOf(host, COLLAPSED);
 		const collapsed = host.viewport().join("\n");
 		// A heading that is no longer painted is refused, never resolved to an arbitrary row.
@@ -35,7 +36,7 @@ it("heading click hides and restores tasks", async () => {
 		expect(host.viewport()[collapsedRow + 1]?.trim()).toBe("");
 		expect(collapsed).not.toMatch(/(?:to expand|collapsed)/);
 
-		await click(host, 6, rowOf(host, COLLAPSED));
+		await host.click(6, rowOf(host, COLLAPSED), EXPANDED);
 		expect(rowOf(host, EXPANDED)).toBeGreaterThanOrEqual(0);
 		tasksListed(host.viewport().join("\n"), true);
 	} finally {

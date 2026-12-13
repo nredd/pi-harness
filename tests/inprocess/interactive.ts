@@ -35,8 +35,8 @@ export async function startInteractive({
 			...extensionFactories,
 			(pi) => {
 				pi.on("session_start", (_, ctx) => {
-					// Stock invokes the widget factory synchronously. Reacquire on each bind and remove it before layout.
-					tui = undefined;
+					// Stock supplies a stable TUI proxy across reloads. Remove the widget before layout.
+					if (tui) return;
 					ctx.ui.setWidget("test-frame", (screen) => {
 						tui = screen;
 						return { render: () => [], invalidate() {} };
@@ -66,6 +66,7 @@ export async function startInteractive({
 	let resized: (() => void) | undefined;
 	// Return xterm's device-attribute replies so stock color negotiation can finish without a timer.
 	emulator.onData((data) => receive?.(data));
+	let onPaint: (() => void) | undefined;
 	const terminal: Terminal = {
 		get columns() {
 			return emulator.cols;
@@ -83,7 +84,7 @@ export async function startInteractive({
 			resized = undefined;
 		},
 		write(data) {
-			emulator.write(data);
+			emulator.write(data, onPaint);
 		},
 		moveBy(n) {
 			if (n) this.write(`\x1b[${Math.abs(n)}${n > 0 ? "B" : "A"}`);
@@ -153,6 +154,21 @@ export async function startInteractive({
 			viewport,
 			settle,
 			dispose,
+			/** Deliver a raw SGR click. An expected row waits for native repaint instead of forcing a frame. */
+			async click(column: number, row: number, painted?: RegExp) {
+				const frame = painted ? deferred() : undefined;
+				if (painted)
+					onPaint = () => {
+						if (viewport().some((line) => painted.test(line))) frame?.resolve();
+					};
+				try {
+					input(`\x1b[<0;${column + 1};${row + 1}M`);
+					input(`\x1b[<0;${column + 1};${row + 1}m`);
+					await (frame?.promise ?? settle());
+				} finally {
+					onPaint = undefined;
+				}
+			},
 			resize(width: number, height: number) {
 				emulator.resize(width, height);
 				resized?.();
@@ -198,4 +214,18 @@ export async function startInteractive({
 		if (offline === undefined) delete process.env.PI_OFFLINE;
 		else process.env.PI_OFFLINE = offline;
 	}
+}
+
+/** Locate an actual painted row, rejecting absent targets instead of clicking arbitrary coordinates. */
+export function rowOf(host: InteractiveHost, pattern: RegExp): number {
+	const rows = host.viewport();
+	const row = rows.findIndex((text) => pattern.test(text));
+	if (row < 0) throw new Error(`Missing row ${pattern}:\n${rows.join("\n")}`);
+	return row;
+}
+
+/** Raw SGR wheel at zero-based coordinates, one rendered frame per gesture. */
+export async function wheel(host: InteractiveHost, column: number, row: number, down: boolean): Promise<void> {
+	host.input(`\x1b[<${down ? 65 : 64};${column + 1};${row + 1}M`);
+	await host.settle();
 }
