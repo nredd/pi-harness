@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from pi_release.doctor import check_settings_keys
-from pi_release.release import gitlink_tag, release_asset_url, release_checksums
+from pi_release.release import release_asset_url, release_checksums, verify_root_overrides
 from pi_release.stack import (
     PRESET_IDENTITY,
     LocalStackDocument,
@@ -38,6 +38,7 @@ from pi_release.stack import (
     validate_release_identity,
     validate_shipped_stack,
 )
+from pi_release.upstream_inputs import ReviewedPin
 from pydantic import ValidationError
 
 from harness import sandbox
@@ -274,31 +275,52 @@ def test_stack_file_resolves_relative_to_document_not_cwd(tmp_path: Path) -> Non
         Stack.model_validate(stack_document(sources=["./missing"])).resolved_sources(path)
 
 
+def test_published_fork_checksums_match_baseline() -> None:
+    """Keep the published release check separate from offline stack validation."""
+    root = Path(__file__).resolve().parents[3]
+    manifest = json.loads((root / "release/manifests/2026-11-18-core-nredd.13.json").read_bytes())
+    published = release_checksums(manifest["forks"][0]["tag"])
+    for item in manifest["artifacts"]:
+        assert published[item["url"]] == item["sha256"]
+
+
+def test_stock_root_matches_reviewed_settings_source() -> None:
+    """Bind the compatibility schema to the reviewed stock commit and locked root graph."""
+    root = Path(__file__).resolve().parents[3]
+    pin = ReviewedPin.model_validate_json((root / "release/upstream/pi-1.9.0.json").read_bytes())
+    assert (pin.repository, pin.commit, pin.tag) == (
+        "earendil-works/pi",
+        "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
+        "v1.9.0",
+    )
+    overrides = json.loads((root / "package.json").read_bytes())["overrides"]
+    assert overrides["@earendil-works/pi-coding-agent"] == "1.9.0"
+    verify_root_overrides(root)
+
+
 @pytest.mark.parametrize("name", ["personal", "local"])
-def test_shipped_stack_settings_match_selected_core(
-    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Check each shipped stack against its selected tag using the doctor's settings check.
+@pytest.mark.parametrize(
+    ("source", "digest"),
+    [
+        ("fork", "3e5cd4672d1fff30c6e0059dbad9b77a898826945668508fc79185dbbbf358ac"),
+        ("stock", "3a8e441d447b328b4e371873eb8646e4b41885f25444c8531f426930e0db4fec"),
+    ],
+)
+def test_shipped_stack_settings_match_both_schemas(name: str, source: str, digest: str) -> None:
+    """Check selected fork settings and stock compatibility with the doctor's settings check.
 
     Parameters:
         name (str): shipped stack name.
-        tmp_path (Path): scratch directory for the tagged settings schema.
-        monkeypatch (pytest.MonkeyPatch): inject an unrelated Git repository.
+        source (str): schema origin documented in the integration README.
+        digest (str): exact schema SHA-256 at the reviewed commit.
     """
     root = Path(__file__).resolve().parents[3]
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "wrong-git-dir"))
     stack = load_stack(root / "release/stacks" / f"{name}.json")
-    schema_ref = f"refs/tags/{stack.core.tag}:packages/coding-agent/schemas/settings.schema.json"
-    schema = tmp_path / "settings.schema.json"
-    schema.write_bytes(
-        subprocess.check_output(
-            ["/usr/bin/git", "--no-replace-objects", "-C", str(root / "forks/pi"), "show", schema_ref],
-            stderr=subprocess.STDOUT,
-            env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-        )
-    )
+    assert stack.core.tag == "v1.3.0-nredd.13"
+    schema = Path(__file__).parent / "fixtures" / f"{source}-settings.schema.json"
+    assert hashlib.sha256(schema.read_bytes()).hexdigest() == digest
     checked = check_settings_keys(stack.settings, schema)
-    assert checked.status == "pass", f"{name} ({stack.core.tag}): {checked.reason}"
+    assert checked.status == "pass", f"{name} ({source}): {checked.reason}"
 
 
 def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> None:
@@ -309,12 +331,22 @@ def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> N
     local = load_stack(root.parents[1] / "release/stacks/local.json")
 
     validate_shipped_stack(personal)
-    validate_release_identity(
-        personal,
-        gitlink_tag(root.parents[1] / "forks/pi"),
-        release_checksums(personal.core.tag),
+    # Read the committed gitlink, not the potentially absent or unrelated submodule checkout.
+    entry = subprocess.check_output(
+        ["/usr/bin/git", "--no-replace-objects", "-C", str(root.parents[1]), "ls-tree", "HEAD", "forks/pi"],
+        env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        text=True,
     )
-    assert release_checksums(personal.core.tag)
+    baseline = (root.parents[1] / "release/manifests/2026-11-18-core-nredd.13.json").read_bytes()
+    assert hashlib.sha256(baseline).hexdigest() == (
+        "4677bbe17d069787f11b7cc22e99061bf9351e6d301d624caedd4a7df9a49f84"
+    )
+    manifest = json.loads(baseline)
+    (fork,) = manifest["forks"]
+    assert entry == f"160000 commit {fork['commit']}\tforks/pi\n"
+    checksums = {item["url"]: item["sha256"] for item in manifest["artifacts"]}
+    assert len(checksums) == 4
+    validate_release_identity(personal, fork["tag"], checksums)
     # Local is personal with each owned npm package and each nredd fork tag swapped for its
     # workspace path, in order, except the footer-only preset: local moves the full unfiltered
     # preset last.
