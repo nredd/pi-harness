@@ -226,8 +226,8 @@ export function formatTierFallbackNotice(
 		.join("  ");
 	return (
 		`[workflow] An agent requested opts.tier but no model-tiers.json is configured, so tiers currently ` +
-		`fall back to ${fallback}. Run /workflows-models to configure them` +
-		(mapping ? `. Suggested mapping from your available models: ${mapping}` : ".")
+		`fall back to ${fallback}. Run /workflows-models to configure them. ` +
+		`Suggested mapping from your available models: ${mapping}`
 	);
 }
 
@@ -289,8 +289,8 @@ export function loadModelTierConfig(configPathOrOptions?: string | ModelTierConf
 	const project = readTierConfig(projectPath);
 	if (!project) return global;
 	if (!global) return project;
-	const merged = { tiers: { ...global.tiers, ...project.tiers } };
-	return isValidTiersMap(merged.tiers) ? merged : null;
+	// Both files were validated by readTierConfig, so the union is a valid map too.
+	return { tiers: { ...global.tiers, ...project.tiers } };
 }
 
 /**
