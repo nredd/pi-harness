@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Load the in-repo `@nredd/pi-memory` and `@nredd/pi-deferred-context-engine` through `loadOwned` instead of the npm `pi-memory@0.4.2` and `pi-deferred-context-engine@0.5.0` (test-only change, #1715).
+- Assert in `resume-tool-history.test.ts` that the request omits a demoted tool's removal while the persisted transcript records it, and run `memory-deferred-kit.test.ts` in `PI_MEMORY_SNAPSHOT=refresh` mode (test-only change, #1715).
+
 - Replace seven forced tool-free final-report assertions with bounded incomplete-settlement checks after the approved child-runtime cut (test-only change, #1719).
 
 - Replace the routed `Explore` success assertion with refusal when its extension-disabled child cannot register the virtual route (test-only cut, #1719).

@@ -17,7 +17,7 @@ import { configFor } from "../../packages/session-kit/tests/fixtures/session.ts"
 import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
 import { jsonFile } from "./agents-support.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "./goal-support.ts";
-import { isolateStackHome, loadThirdParty, startStack } from "./support.ts";
+import { isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 const ROUTINE_TOOLS = [
 	"git_status",
@@ -50,7 +50,7 @@ beforeAll(async () => {
 			createDevTools(),
 			createSessionKit({ config: configFor("goal", "monitor"), agentDir: join(home.root, "agent") }),
 			createSubscriptionRouter(),
-			await loadThirdParty("deferred"),
+			await loadOwned("@nredd/pi-deferred-context-engine"),
 		],
 	});
 });
@@ -139,7 +139,7 @@ it("keeps routine tools active in the provider request triggered by a real child
 					clock: stack.clock,
 				}),
 				stack.router([{ provider: "kid", id: "child" }]),
-				await loadThirdParty("deferred"),
+				await loadOwned("@nredd/pi-deferred-context-engine"),
 				(pi) => {
 					pi.registerTool({
 						name: "hold",
@@ -233,7 +233,7 @@ it("does not override an explicit SessionKit monitor disable", async () => {
 			cwd: disabledHome.root,
 			factories: [
 				createSessionKit({ config: configFor("goal"), agentDir: join(disabledHome.root, "agent") }),
-				await loadThirdParty("deferred"),
+				await loadOwned("@nredd/pi-deferred-context-engine"),
 			],
 		});
 		const tools = await observeTools(disabled, "inspect disabled monitor");
@@ -260,7 +260,7 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 				clock: stack.clock,
 			}),
 			createSubscriptionRouter(),
-			await loadThirdParty("deferred"),
+			await loadOwned("@nredd/pi-deferred-context-engine"),
 		]);
 		const offered: string[][] = [];
 		const observe = (ctx: ProviderContext) => {

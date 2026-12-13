@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const [root, prefix, subagents] = process.argv.slice(2);
 const modules = join(prefix, "node_modules");
 const require = createRequire(import.meta.url);
 const { createJiti } = require(join(modules, "jiti"));
 const jiti = createJiti(import.meta.url);
+const { fauxModelsJson } = jiti(
+	fileURLToPath(new URL("../../../../packages/subagents/tests/fixtures/faux-models-json.ts", import.meta.url)),
+);
 const { registerFauxProvider } = await import(
 	pathToFileURL(join(modules, "@earendil-works/pi-ai/dist/compat.js")).href
 );
@@ -72,26 +75,7 @@ writeFileSync(
 );
 const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200000 }] });
 const model = faux.getModel();
-json(join(agent, "models.json"), {
-	providers: {
-		[model.provider]: {
-			baseUrl: model.baseUrl,
-			apiKey: "faux",
-			api: faux.api,
-			models: [
-				{
-					id: model.id,
-					name: model.name,
-					reasoning: model.reasoning,
-					input: model.input,
-					cost: model.cost,
-					contextWindow: model.contextWindow,
-					maxTokens: model.maxTokens,
-				},
-			],
-		},
-	},
-});
+json(join(agent, "models.json"), fauxModelsJson([faux]));
 const modelRegistry = {
 	find: () => model,
 	getAll: () => [model],

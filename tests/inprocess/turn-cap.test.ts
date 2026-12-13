@@ -1,12 +1,11 @@
 /** The real child loop is bounded and reports incomplete work after its grace turns. */
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { nextEvent, toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall, getMessageText, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile, type Step } from "./agents-support.ts";
-import { isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let h: Harness;
@@ -18,8 +17,8 @@ beforeAll(async () => {
 	});
 	h = await agentStack(home.root, {
 		subagents: { defaultMaxTurns: 9 },
-		factories: [await loadThirdParty("deferred")],
-		packages: [fileURLToPath(new URL("./", import.meta.resolve("pi-deferred-context-engine")))],
+		factories: [await loadOwned("@nredd/pi-deferred-context-engine")],
+		packages: [ownedPackageDir("@nredd/pi-deferred-context-engine")],
 	});
 });
 afterAll(async () => {

@@ -11,9 +11,6 @@ import { join } from "node:path";
 
 export const PROVIDER_DENIED = "Provider service denied for this credential; explicit reset required.";
 
-/** Legacy name retained for existing external callers; new code uses `ProviderDenialLatch`. */
-export { ProviderDenialLatch as ExhaustionTracker };
-
 /** Tracks terminal provider denials so routing never reaches a denied credential. */
 export class ProviderDenialLatch {
 	/** Isolated trackers and failed persistence writes retain their latch in memory. */

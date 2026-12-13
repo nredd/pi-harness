@@ -12,8 +12,8 @@ endef
 help:  ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-24s\033[0m %s\n", $$1, $$2}'
 
-# Standard library only, so it runs before `uv sync`. Non-legacy core tags also need `gh` >= 2.49 (authenticated).
-verify-root-overrides:  ## Verify root core overrides: stock versions offline against the reviewed upstream pin, fork URLs against the lockfile, SHA256SUMS/legacy pins and provenance
+# Standard library only, so the stock root override check runs before `uv sync`.
+verify-root-overrides:  ## Verify stock root overrides and lock metadata against the reviewed upstream pin
 	PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
 
 install: install-owned  ## Install everything `make check` needs
@@ -161,7 +161,7 @@ check-changelog-fragments:  ## Validate enrolled fragment names, issue attributi
 fold-changelog: check-changelog-fragments  ## Explicitly fold enrolled fragments into Unreleased, without publishing or releasing
 	uv run --locked --project tests/integration python scripts/changelog_fragments.py --fold
 
-release-manifest:  ## Generate release/manifests/<release-id>.json from Gitlinks and package manifests
+release-manifest:  ## Generate release/manifests/<release-id>.json from package manifests
 	cd scripts && uv run --locked --project ../tests/integration python release_manifest.py $(ARGS)
 
 clean:  ## Remove caches and build output

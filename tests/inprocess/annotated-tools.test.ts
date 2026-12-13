@@ -11,7 +11,7 @@ import { runTools } from "../../packages/dev-tools/tests/fixtures/session.ts";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
 import { createSubscriptionRouter, type RouterUsage } from "../../packages/subscription-router/src/index.ts";
-import { isolateStackHome, loadFactory, loadFork, loadThirdParty, startStack } from "./support.ts";
+import { isolateStackHome, loadFactory, loadFork, loadOwned, startStack } from "./support.ts";
 
 const SSH = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
 const SCP = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
@@ -244,7 +244,7 @@ describe("Plan consumes stack annotations", () => {
 		const deferredPath = join(home.root, "agent", "deferred-tools.json");
 		writeFileSync(deferredPath, JSON.stringify({ promotionLifetime: "session", alwaysActive: ["search_tools"] }));
 		try {
-			const deferred = await open([await loadThirdParty("deferred"), router()]);
+			const deferred = await open([await loadOwned("@nredd/pi-deferred-context-engine"), router()]);
 			await deferred.session.prompt("/plan start");
 			const [searched] = await runTools(deferred, [
 				{ name: "search_tools", args: { query: "subscription_usage quota windows", kind: "tool" } },

@@ -10,7 +10,7 @@ import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
 import { jsonFile } from "./agents-support.ts";
 import { deferred, GoalStack } from "./goal-support.ts";
-import { loadThirdParty } from "./support.ts";
+import { loadOwned } from "./support.ts";
 
 /** Inspect schemas supplied to the real parent model request. */
 async function request(h: Harness): Promise<string[]> {
@@ -57,7 +57,7 @@ it("keeps a promoted monitor callable across parent and subagent notification tu
 					pi.events.on("router:rpc:admit", () => admission.resolve());
 					pi.events.on("subagents:completed", () => completed.resolve());
 				},
-				await loadThirdParty("deferred"),
+				await loadOwned("@nredd/pi-deferred-context-engine"),
 			],
 			{ useModelRuntimeStream: true },
 		);

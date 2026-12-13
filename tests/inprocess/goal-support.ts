@@ -11,7 +11,7 @@ import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
 import { fauxModelsJson } from "../../packages/subagents/tests/fixtures/faux-models-json.ts";
 import type { Profile } from "../../packages/subscription-router/src/config.ts";
-import { ExhaustionTracker } from "../../packages/subscription-router/src/exhaustion.ts";
+import { ProviderDenialLatch } from "../../packages/subscription-router/src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
 import {
 	type UsageGetOptions,
@@ -116,7 +116,7 @@ export class GoalStack {
 	readonly nativeTimers = freezeNativeTimers();
 	readonly clock = new FakeClock();
 	readonly usage = new StackUsage(this.clock);
-	readonly tracker = new ExhaustionTracker();
+	readonly tracker = new ProviderDenialLatch();
 	readonly notifications: string[] = [];
 	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];
