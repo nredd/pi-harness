@@ -781,6 +781,9 @@ jobs:
       - name: Packed pi-todo with its registry dependencies on exact stock Pi
         if: steps.plan.outputs.run == 'true'
         run: make check-todo-package-contract REPORT="$RUNNER_TEMP/todo-package-contracts.json"
+      - name: Packed pi-dev-tools on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-dev-tools-package-contract REPORT="$RUNNER_TEMP/dev-tools-package-contracts.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.plan.outputs.run == 'true'
         with:

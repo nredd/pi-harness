@@ -72,6 +72,7 @@ CONTRACT_STEPS = (
     "Packed pi-computer-use on exact stock Pi (native desktop not run)",
     "Packed pi-subagents with its registry dependencies on exact stock Pi",
     "Packed pi-todo with its registry dependencies on exact stock Pi",
+    "Packed pi-dev-tools on exact stock Pi",
 )
 STACK_STEP = "Assembled D and E boundaries (explicit stack, no machine config)"
 # Cells that run a stack, as (system, stack, matrix platform).
