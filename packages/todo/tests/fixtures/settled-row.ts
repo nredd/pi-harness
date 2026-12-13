@@ -44,7 +44,13 @@ export async function settledRow(action: "update" | "delete") {
 		await ui.settle();
 		return { ui, change, screen: () => ui.viewport().join("\n") };
 	} catch (error) {
-		await ui.dispose();
+		try {
+			await ui.dispose();
+		} catch (cleanup) {
+			throw new AggregateError([error, cleanup], "Settled row setup failed and cleanup also failed", {
+				cause: error,
+			});
+		}
 		throw error;
 	}
 }
