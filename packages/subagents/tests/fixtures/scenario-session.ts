@@ -254,10 +254,10 @@ export class ScenarioSession {
 			const manager = Reflect.get(globalThis, Symbol.for("pi-subagents:manager")) as
 				| { waitForAll(): Promise<void> }
 				| undefined;
-			const children = manager?.waitForAll();
-			if (this.host) await this.host.dispose(children);
+			const childrenDone = manager?.waitForAll();
+			if (this.host) await this.host.dispose(childrenDone);
 			else {
-				await children;
+				await childrenDone;
 				if (this.h) {
 					await this.h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 					this.h.cleanup();

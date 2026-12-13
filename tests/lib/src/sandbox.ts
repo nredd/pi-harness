@@ -46,7 +46,7 @@ const agentSandboxes = new WeakSet<object>();
 export function activeAgentDir(handle: ReturnType<typeof sandboxAgentDir>): string {
 	if (!agentSandboxes.has(handle)) throw new Error("Cannot resolve agent directory: unknown or restored sandbox");
 	if (handle.dir !== process.env.PI_CODING_AGENT_DIR)
-		throw new Error("Cannot resolve agent directory: inactive sandbox");
+		throw new Error(`Cannot resolve agent directory: inactive sandbox ${JSON.stringify(handle.dir)}`);
 	return handle.dir;
 }
 

@@ -62,8 +62,8 @@ export async function createInteractiveHarness({
 			else process.env.PI_OFFLINE = offline;
 		},
 	];
-	function dispose(children?: Promise<void>) {
-		if (!closing && children) cleanup.push(() => children);
+	function dispose(childrenDone?: Promise<void>) {
+		if (!closing && childrenDone) cleanup.push(() => childrenDone);
 		closing ??= Promise.resolve().then(releaseHost);
 		return closing;
 	}
@@ -335,6 +335,7 @@ export async function createInteractiveHarness({
 			},
 			/** Submit only the scenarios' idle editor lines. Propagate prompt errors instead of printing them. */
 			async submit(text: string) {
+				if (closing) throw new Error("Cannot submit editor input to a closing terminal");
 				const { session } = harness;
 				if (session.isStreaming || session.isCompacting) throw new Error("Editor submission requires an idle session");
 				// Mirror InteractiveMode.run() without entering its infinite process loop. Built-ins consume raw input instead.
