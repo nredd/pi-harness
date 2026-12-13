@@ -50,9 +50,24 @@ marked or announced at the settle boundary, so the original error stands and onl
 marking and the per-turn recovery caps went with it. The removal does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
 
 Unchanged by R1: the retry route (upstream auto-retries, `reason: "retry"`) still confirms, marks and fails over exactly as before, with its
-selection guard; a route without a requester still writes through the registrant as before; the usage cache, in-flight read coalescing and the
+selection guard; a route without a requester that is not a retry still writes through the registrant as before (retries: R2-R4 below); the usage cache, in-flight read coalescing and the
 provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
 stays an open owner decision; nothing here claims it.
+
+**Approved cuts R2-R4 (production feature, owner-approved, #1720): requesterless retry.** Stock passes `route()` the registering session's
+context and no requester, and the router cannot tell whether that session is the one asking or which credential the request used. For a
+`retry` carrying a failed model on such a route (`Router.retain`):
+- R2: no failure-inferred block and no physical-model switch. The failed model is kept, after the abort and denial checks; a failed model
+  outside the profile is refused rather than replaced. Nothing is picked, so nothing is silently substituted.
+- R3: no read-confirmed mark and no usage read, because the credential domain cannot be established; no cross-credential quota data is used.
+- R4: no policy trace (`router:decision`) is recorded; the retained model is still visible in the returned route.
+- Kept: a provider denial is latched and refused, a latched provider is refused, an aborted request is refused, and a quota failure that
+  already emitted output is refused (it cannot be confirmed here, and visible output is not replayed). A non-quota failure with output
+  replays on the same model as before. This partial-output rule is a conservative stand-in for the confirmed-quota refusal; the owner
+  has not separately reviewed its exact trigger (any quota-shaped failure, `isQuotaError`).
+- Unchanged: a retry with a requester, and a requesterless route that is not a retry with a failed model, route and write as before.
+Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
+assertion was removed or weakened. Both are unexecuted.
 
 Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
 - Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
