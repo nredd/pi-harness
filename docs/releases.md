@@ -520,6 +520,8 @@ Production and automation cuts:
 - Delete `scripts/ci_standalone.py` and `tests/integration/harness/standalone_diagnostics.py`: the Bun standalone build of the fork source, its reproducibility check and failure diagnostics
 - Drop from the `stack` job in `ci.yml` the `forks/pi` submodule init, Gitlinked release fetch, Bun setup, standalone build and startup steps and both "Standalone D and E" runs. `PI_BIN` is now `node_modules/.bin/pi` (stock Pi 1.9.0). Required check names are unchanged. NOT RUN now: Bun standalone D/E
 - Drop the `forks/pi` submodule init from the `owned` shards
+- Remove `pi_release.release --gitlink` and `gitlink_tag` (core tag read from a `forks/pi` checkout); `--tag` and `--verify-root-overrides` stay
+- Remove the `release-core / core (forks/pi)` job and the `Standalone D and E`, startup-diagnostics and `standalone-*` artifact requirements from `pi_release.release_gate`
 - Drop `forks/pi` from the coverage semantics hash inputs and the temp-dir scan exclusion
 
 Test-only coverage cuts (tests of deleted code):
@@ -529,4 +531,7 @@ Test-only coverage cuts (tests of deleted code):
 - `scripts/tests/test_ci_standalone.py` (4 tests)
 - `tests/integration/tests/test_standalone_diagnostics.py` (41 tests)
 - `scripts/tests/test_ci_guest_matrix.py`: `test_dispatched_core_gates_never_cancel_each_other`, `test_forks_callee_contract`, `test_local_cells_own_standalone_local` (4 params), `test_standalone_uploads_cannot_collide_between_stack_cells`; the standalone and `release-core` assertions in `test_all_original_cases_and_new_applicable_gates_share_the_boundary`
+- `tests/integration/tests/test_release.py`: `test_exact_gitlink_tag_or_clear_failure`, `test_gitlink_tag_scrubs_hostile_environment`, `test_gitlink_tag_ignores_decoy_git_dir_and_home`; the `--gitlink` case of the CLI test; the `gitlink` boundary in `test_installer_diagnostics.py`
+- `tests/integration/tests/test_release_gate.py`: `test_fork_check_step_invokes_drift_guard_in_core_directory` and the `release-core` job assertions
+- `tests/integration/tests/test_stack.py`: the committed-Gitlink assertion in `test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline`
 - Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`

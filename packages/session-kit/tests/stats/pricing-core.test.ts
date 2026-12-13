@@ -1,9 +1,9 @@
-/** Release gate against the host's real shared estimator, never an injected pricing stub. */
+/** Release gate against the package's real estimator, never an injected pricing stub. */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import * as modelApi from "@earendil-works/pi-ai";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { estimateTokenCost } from "../../src/stats/estimate.ts";
 import { opaqueId } from "../../src/stats/load.ts";
 import { createValuer, valuation } from "../../src/stats/pricing.ts";
 import { exportStats, importStats, loadCombined, machineIdentity, makeSnapshot } from "../../src/stats/snapshot.ts";
@@ -16,15 +16,27 @@ const rates = PRICING_RATES;
 const model = PRICING_MODEL;
 const event = call(date, model.provider, model.id, 0, 0, { cost: 99 });
 beforeEach(() => {
+	// Assessments expire after 90 days, so default-date pricing needs a pinned clock.
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(`${PRICING_DATE}T12:00:00Z`);
 	vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network forbidden in offline pricing gate"));
 });
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
-// nredd/pi-harness#799: the installed peer must ship `estimateTokenCost`; a peer without it fails loudly here.
-it("resolves the real shared estimator from the installed pi-ai peer", () => {
-	expect(typeof Reflect.get(modelApi, "estimateTokenCost")).toBe("function");
+// nredd/pi-harness#1715: stock pi-ai ships no estimator, so the package-local one must be the default.
+it("resolves the package-local estimator, independent of the pi-ai peer", () => {
+	expect(typeof estimateTokenCost).toBe("function");
+});
+it("leaves a stock-shaped model without a pricing assessment unknown, never zero", () => {
+	const stock = { provider: "example-provider", id: "stock", cost: { ...rates } };
+	const stockEvent = call(date, stock.provider, stock.id, 1000000, 0, { cost: 99 });
+	expect(createValuer([stock])(stockEvent)).toEqual({
+		cost: null,
+		reason: "Rates have not been verified.",
+	});
 });
 
 describe("matching-core pricing contract", () => {

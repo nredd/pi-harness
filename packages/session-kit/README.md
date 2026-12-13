@@ -55,10 +55,9 @@ This release exports and imports only the compact v3 snapshot format. Update por
 pins only after publication, using the published tarball's SHA-256; stack promotion and
 exporter deployment are separate from this release preparation.
 
-`0.12.0` adds the host-supplied `@earendil-works/pi-ai` peer. Current-rate estimates need
-its `estimateTokenCost` export (core `v1.3.0-nredd.12`); older hosts without it retain
-recorded costs and show unknown estimates. This remains a pre-1.0 minor release, not a
-requirement to upgrade the host for existing tools.
+`0.12.0` added current-rate estimates. They now use a package-local estimator (no host
+`estimateTokenCost` export needed, so stock `@earendil-works/pi-ai` works); models without a
+verified pricing `assessment` retain recorded costs and show unknown estimates.
 
 Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
 
@@ -1445,21 +1444,36 @@ Current-rate API-equivalent value:
 
 - `Recorded cost` is the saved observation: never overwritten, never a current-rate fallback, not
   subscription spend. Transcripts, snapshots, event IDs, dedup and deleted-file history are unchanged.
-- `/stats` also estimates each retained physical event with `estimateTokenCost` from the host's
-  `@earendil-works/pi-ai`, over already-loaded models only (no catalogue refresh, auth or network).
+- `/stats` also estimates each retained physical event with the package-local `estimateTokenCost`
+  (`src/stats/estimate.ts`, a port of the fork's estimator; stock `@earendil-works/pi-ai` exports none),
+  over already-loaded models only (no catalogue refresh, auth or network).
   Context tiers apply per event before summing.
 - Overview and Models show the range/filter estimate and priced/unpriced event and token coverage;
   print mode adds a per-model column. Machines adds source, checked date, units, conditions and
   unpriced reasons. A partial sum reads `priced subset only`; no priced events reads `unknown`, never
   $0. Verified free events price at zero.
-- Lookups are exact provider/model identities with assessed rates; aliases are never guessed. A host
-  without the estimator, unavailable models, non-token charges and unassessed rates stay unpriced.
+- Lookups are exact provider/model identities with assessed rates; aliases are never guessed. Unavailable
+  models, non-token charges and unassessed rates stay unpriced. Stock pi-ai catalog rows carry no
+  `cost.assessment`, so `src/stats/price-table.ts` supplies one for exactly the identities verified on
+  2026-12-13 against first-party pages (OpenAI API pricing; Anthropic pricing, models overview and
+  deprecations; Gemini Developer API pricing; Cerebras inference docs). A model that already carries its
+  own assessment, e.g. a custom `models.json` entry, is never overridden. Custom `baseUrl` proxies are not
+  distinguished, so a proxied listed id is priced at the first-party list rate.
+- Assessments expire: a `checkedAt` that is not a real date, or older than 90 days at the evaluation date,
+  is unpriced. Refresh the table and `PRICE_TABLE_CHECKED_AT` from the official pages to extend it.
+- Deliberately unpriced (unknown, not guessed): `openai-codex` (API equivalence unverified),
+  `amazon-bedrock`, xAI (long-context threshold unpublished), OpenAI ids absent from the current page,
+  Google models whose audio rate differs from text, and OpenRouter / Vercel AI Gateway rows (owner-approved
+  omissions, #1715). The fork's
+  archived gateway feed data is third-party and the fork's MIT license covers its code, not that data, so
+  it is not ported.
 - It is list-price value, not request-date billing or an invoice. Bedrock uses published Standard,
   global cross-region, US East (N. Virginia) USD per million tokens as a baseline, not actual routing.
 - Snapshots do not keep cache-write lifetime, service mode, region or provenance, so a write with
   unknown TTL stays unpriced. Classifier/image calls reported inside tool results are not counted.
 - The exporter/importer carries recorded values only; no snapshot migration.
-- `tests/stats/pricing-core.test.ts` runs in the normal suite against the real estimator.
+- `tests/stats/pricing-core.test.ts` and `tests/stats/estimate.test.ts` run in the normal suite against the real
+  package-local estimator.
 
 Harness API:
 
@@ -1497,7 +1511,7 @@ monitor wakes/cursors/caps/timeouts, diffs, stats and resource views without ope
 Cross-extension Plan/subagent/todo behavior remains in the root integration tier.
 
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
-`tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/lib/src/interactive.ts).
+`tests/fixtures/terminal.ts` imports the stock terminal fixture (`tests/lib/src/interactive.ts` in the repository).
 The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
 Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
 and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
@@ -1546,6 +1560,11 @@ Owner-approved cuts for stock Pi 1.9.0. Production and test-only cuts are listed
 
 Production:
 
+- Price table (owner-approved): unpriced rather than ported are `openai-codex`, `amazon-bedrock`, xAI, the old
+  OpenAI ids (`gpt-5` family, `o3`), Google audio-rate models and the OpenRouter / Vercel feeds; an
+  assessment older than 90 days is unpriced; fork rows for Sonnet 4.5, undated `claude-haiku-4-5` and
+  `gemini-2.5-flash` are not carried; custom `baseUrl` proxies are priced at the first-party list rate; there
+  is no auto-refresh.
 - `unavailableToolHint` (`src/index.ts`, `config.features`): removed. Stock has no `tool_not_found` event, so the
   `search_tools` suggestion cannot be produced; Pi's default "Tool X not found" error applies. A leftover
   `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored.

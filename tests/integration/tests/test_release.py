@@ -51,7 +51,6 @@ from pi_release.release import (
     AttestationRateLimitedError,
     attestation_bundle,
     fetch_release,
-    gitlink_tag,
     prune_native,
     release_checksums,
     release_package_urls,
@@ -87,139 +86,6 @@ def checksums_for(tag: str, contents: bytes) -> dict[str, str]:
         base + f"earendil-works-{package}-1.3.0.tgz": hashlib.sha256(contents).hexdigest()
         for package in RELEASE_PACKAGES
     }
-
-
-def test_exact_gitlink_tag_or_clear_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Require an exact tag and retain git diagnostics plus exception chaining on failure.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute successful and failing git output.
-        tmp_path (Path): explicit Gitlink directory.
-
-    Returns:
-        None: exact lookup succeeds and failures retain sanitized diagnostic causes.
-
-    Raises:
-        AssertionError: the command, operation message or detached cause contract changes.
-    """
-    calls = []
-
-    def tagged(argv: list[str], **kwargs: Any) -> str:
-        """Return an exact tag while recording the requested git command.
-
-        Parameters:
-            argv (list[str]): git command and arguments.
-            **kwargs (Any): subprocess capture options.
-
-        Returns:
-            str: simulated tagged git output.
-
-        Raises:
-            AssertionError: subprocess capture options differ from the contract.
-        """
-        calls.append(argv)
-        assert kwargs["text"]
-        assert kwargs["stderr"] == subprocess.STDOUT
-        return "v1.3.0-nredd.4\n"
-
-    monkeypatch.setattr(subprocess, "check_output", tagged)
-    assert gitlink_tag(tmp_path) == "v1.3.0-nredd.4"
-    assert calls[0][-3:] == ["describe", "--tags", "--exact-match"]
-
-    def untagged(*args: Any, **kwargs: Any) -> str:
-        """Simulate git's diagnostic for an untagged checkout.
-
-        Parameters:
-            *args (Any): subprocess positional arguments.
-            **kwargs (Any): subprocess capture options.
-
-        Returns:
-            str: never returned by this failure fixture.
-
-        Raises:
-            subprocess.CalledProcessError: exact tag lookup failed with captured output.
-        """
-        raise subprocess.CalledProcessError(128, args[0], output="fatal: no tag exactly matches")
-
-    monkeypatch.setattr(subprocess, "check_output", untagged)
-    with pytest.raises(RuntimeError, match=r"untagged; release it.*fatal: no tag exactly matches") as caught:
-        gitlink_tag(tmp_path)
-    assert isinstance(caught.value.__cause__, RuntimeError)
-    assert "CalledProcessError" in str(caught.value.__cause__)
-    assert caught.value.__context__ is None
-
-
-def test_gitlink_tag_scrubs_hostile_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An independent literal denylist catches Git redirects, askpass and credentials in the child."""
-    hostile = (
-        "GH_TOKEN",
-        "GITHUB_TOKEN",
-        "GH_ENTERPRISE_TOKEN",
-        "GITHUB_ENTERPRISE_TOKEN",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_KEY_0",
-        "GIT_CONFIG_VALUE_0",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_ASKPASS",
-        "SSH_ASKPASS",
-    )
-    binary = tmp_path / "git"
-    binary.write_text(
-        f"#!{sys.executable}\nimport os,pathlib\n"
-        f"assert not set(os.environ).intersection({hostile!r})\n"
-        f"assert os.environ['HOME'] != {str(tmp_path)!r}\n"
-        "assert list(pathlib.Path(os.environ['HOME']).iterdir()) == []\n"
-        "assert os.environ['XDG_CONFIG_HOME'] == os.environ['HOME']\n"
-        "assert os.environ['GIT_CONFIG_NOSYSTEM'] == '1'\n"
-        "assert os.environ['GIT_TERMINAL_PROMPT'] == '0'\n"
-        "print('v1.3.0-nredd.7')\n"
-    )
-    binary.chmod(0o700)
-    monkeypatch.setattr(release, "GIT_BIN", str(binary))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for name in hostile:
-        monkeypatch.setenv(name, "sentinel-not-a-real-token")
-    assert gitlink_tag(tmp_path) == "v1.3.0-nredd.7"
-
-
-@pytest.mark.parametrize("poison_home", [False, True])
-def test_gitlink_tag_ignores_decoy_git_dir_and_home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, poison_home: bool
-) -> None:
-    """Real git must describe the requested core, never GIT_DIR's differently tagged decoy or HOME config."""
-    home, core, decoy = (tmp_path / name for name in ("home", "core", "decoy"))
-    home.mkdir()
-    env = {"PATH": os.defpath, "HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
-    for repo, tag in ((core, "v1.3.0-nredd.7"), (decoy, "v9.9.9-nredd.99")):
-        repo.mkdir()
-        for args in (
-            ["init", "-q"],
-            [
-                "-c",
-                "user.name=fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "fixture",
-            ],
-            ["-c", "tag.gpgsign=false", "tag", tag],
-        ):
-            subprocess.check_output(
-                [release.GIT_BIN, "-C", str(repo), *args], env=env, text=True, stderr=subprocess.STDOUT
-            )
-    if poison_home:
-        (home / ".gitconfig").write_text("[invalid config\n")
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("GIT_DIR", str(decoy / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(decoy))
-    assert gitlink_tag(core) == "v1.3.0-nredd.7"
 
 
 def test_verify_asset_fails_closed(tmp_path: Path) -> None:
@@ -2665,28 +2531,25 @@ def test_fetch_release_requires_the_selected_npm(tmp_path: Path) -> None:
 def test_cli_verifies_root_overrides_or_fetches_the_selected_tag(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A clean verification returns; `--tag`/`--gitlink` need `--prefix` and install the resolved tag."""
+    """A clean verification returns; `--tag` needs `--prefix` and installs it."""
     calls: list[tuple[str, Path]] = []
     monkeypatch.setattr(release, "verify_root_overrides", lambda root: calls.append(("verify", root)))
-    monkeypatch.setattr(release, "gitlink_tag", lambda directory: f"tag-of-{directory.name}")
     monkeypatch.setattr(release, "fetch_release", lambda tag, prefix: calls.append((tag, prefix)))
     for argv in (
         ["--verify-root-overrides", "--root", str(tmp_path)],
         ["--tag", "v1.3.0-nredd.8", "--prefix", str(tmp_path / "a")],
-        ["--gitlink", str(tmp_path / "pi"), "--prefix", str(tmp_path / "b")],
     ):
         monkeypatch.setattr(sys, "argv", ["release", *argv])
         release.main()
     assert calls == [
         ("verify", tmp_path.resolve()),
         ("v1.3.0-nredd.8", (tmp_path / "a").resolve()),
-        ("tag-of-pi", (tmp_path / "b").resolve()),
     ]
     monkeypatch.setattr(sys, "argv", ["release", "--tag", "v1.3.0-nredd.8"])
     with pytest.raises(SystemExit) as caught:
         release.main()
     assert caught.value.code == 2
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_module_entrypoint_rejects_a_fetch_without_prefix(
@@ -2698,7 +2561,7 @@ def test_module_entrypoint_rejects_a_fetch_without_prefix(
     with pytest.raises(SystemExit) as caught:
         runpy.run_module("pi_release.release", run_name="__main__")
     assert caught.value.code == 2
-    assert "`--prefix` is required with `--tag` or `--gitlink`" in capsys.readouterr().err
+    assert "`--prefix` is required with `--tag`" in capsys.readouterr().err
 
 
 def test_staged_packages_are_release_packages() -> None:
