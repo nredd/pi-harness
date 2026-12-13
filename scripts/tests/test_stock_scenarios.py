@@ -711,7 +711,7 @@ def test_session_kit_scenario_rejects(
 
 def router_runs(
     *,
-    listed: str = "router/default",
+    listed: str = "router  default  128k",
     answers: Sequence[dict[str, Any]] | None = None,
     rejected: pc.PiRun | None = None,
 ) -> list[pc.PiRun]:
@@ -803,8 +803,8 @@ class OtherModelProvider(StubProvider):
         (router_runs(answers=[]), None, "expected one assistant message, got 0"),
         (router_runs(answers=[assistant_event("other", "m")]), None, "dispatched to other/m"),
         (router_runs(rejected=pi_run(returncode=1)), None, "must not crash Pi"),
-        (router_runs(rejected=pi_run(stdout="router/default")), None, "rejected config registered models"),
-        (router_runs(rejected=pi_run(stdout="Bad Id")), None, "rejected config registered models"),
+        (router_runs(rejected=pi_run(stdout="router  default  128k")), None, "rejected config registered models"),
+        (router_runs(rejected=pi_run(stdout="router  bad-id  128k")), None, "rejected config registered models"),
     ],
     ids=["unlisted", "other-model", "no-answer", "wrong-dispatch", "crash", "kept-default", "registered-bad"],
 )

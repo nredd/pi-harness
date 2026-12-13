@@ -585,7 +585,6 @@ CONTRACTS = (
             "src/collector-reading.ts",
             "src/collectors.ts",
             "src/config.ts",
-            "src/evidence.ts",
             "src/exhaustion.ts",
             "src/failure.ts",
             "src/index.ts",
@@ -5215,7 +5214,7 @@ def scenario_router(ctx: Context) -> RouterEvidence:
         listing = run_pi(ctx.pi_bin, ctx.sandbox, ctx.installed, project, ["--list-models", "router"])
         routed = run_pi(ctx.pi_bin, ctx.sandbox, ctx.installed, project, ["--model", "router/default", *base])
     require(
-        listing.returncode == 0 and "default" in listing.stdout,
+        listing.returncode == 0 and re.search(r"(?m)^router\s+default(?:\s|$)", listing.stdout) is not None,
         f"router/default not listed:\n{listing.stdout}{listing.stderr}",
     )
     require_clean_run(routed, "router dispatch")
@@ -5236,7 +5235,7 @@ def scenario_router(ctx: Context) -> RouterEvidence:
         rejected = run_pi(ctx.pi_bin, ctx.sandbox, ctx.installed, project, ["--list-models", "router"])
     require(rejected.returncode == 0, f"a rejected router config must not crash Pi:\n{rejected.stderr}")
     require(
-        "default" not in rejected.stdout and "Bad Id" not in rejected.stdout,
+        re.search(r"(?m)^router\s+\S+", rejected.stdout) is None,
         f"rejected config registered models:\n{rejected.stdout}",
     )
     return {
@@ -5304,11 +5303,7 @@ def exercise_packed_router(
             reads_file=reads_file,
         )
     )
-    first: Step = (
-        ErrorStep(TERMINAL_QUOTA_ERROR)
-        if mode == "recovery"
-        else TextStep("a")
-    )
+    first: Step = ErrorStep(TERMINAL_QUOTA_ERROR) if mode == "recovery" else TextStep("a")
     with FauxProvider([first]) as a, FauxProvider([TextStep("b")]) as b, FauxProvider([TextStep("c")]) as c:
         providers = {}
         for server, name, model in [(a, "anthropic", "m-a"), (b, "openai-codex", "m-b"), (c, "local", "m-c")]:
