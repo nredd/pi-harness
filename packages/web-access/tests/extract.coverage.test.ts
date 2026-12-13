@@ -126,7 +126,7 @@ vi.mock("@mozilla/readability", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@mozilla/readability")>();
 	class Readability extends actual.Readability {
 		override parse() {
-			return x.readability ? (x.readability() as ReturnType<InstanceType<typeof actual.Readability>["parse"]>) : super.parse();
+			return x.readability ? (x.readability() as never) : super.parse();
 		}
 	}
 	return { ...actual, Readability };
