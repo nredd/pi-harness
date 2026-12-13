@@ -16,8 +16,8 @@ The full managed preset is still not a supported release: no installer, no profi
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
 
-Tested hosts: the package tests run on core `v1.3.0-nredd.10` (upstream `1.3.0` plus the fork's patch queue,
-the release tarballs pinned in `devDependencies`); `make check-package-contracts` installs the packed
+Tested hosts: `devDependencies` pin stock Pi `1.9.0`, but the package tests have not been run against it (see
+[Development](#development)); `make check-package-contracts` installs the packed
 preset into exact stock Pi `1.9.0` and loads its footer and skills through that host's resource loader. Peers are `*` per Pi's package rules.
 
 ## Install only the footer
@@ -208,9 +208,10 @@ Runtime TypeScript lives in `src/`. Tests live in `tests/`, with helper code in
 Interactive footer scenarios are wired to the shared stock `InteractiveMode` host from
 `@nredd/pi-test-lib/interactive` (sandboxed agent directory, xterm cells, `/new` opt-in);
 `tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
-This wiring is NOT yet verified: no stock 1.9.0 runtime, test or typecheck run covers it.
-The three `footer-headless.test.ts` cases (RPC, print and JSON bindings) last ran on stock Pi
-`1.5.2` under Node and Bun, before this port; they have not been re-run on 1.9.0. Run `npm run check` for lint, types, Node and Bun tests plus the
+Unverified: no stock 1.9.0 runtime, test or typecheck run covers this port, the footer scenarios
+or the headless cases. The historical #967 report (`ab9057aa`) says the three `footer-headless.test.ts`
+cases (RPC, print and JSON bindings) passed on stock Pi `1.5.2` under Node and Bun; there is no
+independent run receipt, and they have not been re-run on 1.9.0. Run `npm run check` for lint, types, Node and Bun tests plus the
 packed-file contract. `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes under `[Unreleased]` and
 [changelog fragments](#changelog-fragments);
 earlier history remains in the root `docs/releases.md`. Pi resource directories and license texts keep their names.
@@ -558,9 +559,9 @@ known managed copies only during explicit activation. Tests never read a deploym
 
 ## Evidence and what is pending
 
-The [development gate](#development) covers footer helpers, real interactive footer scenarios
+The [development gate](#development) is meant to cover footer helpers, real interactive footer scenarios
 (quota, cache, widths, lifecycle), headless bindings, resource/schema/privacy/dependency checks,
-packed-file allowlist/licenses and real Pi 1.3.0 resource discovery in a temporary home/agent directory.
+packed-file allowlist/licenses and real Pi resource discovery in a temporary home/agent directory.
 Node and Bun run the tests without live model calls or operator auth. Quota assertions use the
 current reset-time/OpenAI-window contract above, not the retired helper's display strings.
 
@@ -572,7 +573,7 @@ ignored) is exercised against real children from these sources by
 `tests/inprocess/{reviewer,specialists}.test.ts`.
 
 Pending, not claimed: profile resolution, model roles, activation, the full assembled-stack check,
-Bun compiled-artifact behavior, any other fork commit or Pi version, `pi install npm:@nredd/pi-preset` through a live Pi, and npm provenance attestation.
+Bun compiled-artifact behavior, stock `1.9.0` runs of the package tests (see [Development](#development)), any other Pi version, `pi install npm:@nredd/pi-preset` through a live Pi, and npm provenance attestation.
 
 ## Development
 
@@ -583,7 +584,7 @@ npm ci --ignore-scripts
 npm run check -w @nredd/pi-preset   # biome, strict tsc, full Vitest on Node and Bun 1.4.4
 ```
 
-- `tests/scenarios/`: real core `createInteractiveHarness`/`VirtualTerminal` footer scenarios and mode-correct headless binds, run under Vitest and Bun; no Pi process, timer preloads or wall-clock waits.
+- `tests/scenarios/`: footer scenarios on the shared stock `InteractiveMode` host and mode-correct headless binds, run under Vitest and Bun; no Pi process, timer preloads or wall-clock waits.
 - `createExpandedFooter({ clock, timeZone, homeDir })` optionally injects one clock, an IANA zone pinning reset labels, and a home for cwd presentation (all default to process values) for deferred startup, quota polling/staleness and cache expiry. Its local `FooterClock`/`TimerHandle` interfaces mirror `packages/session-kit/src/clock.ts`: `now()` reads time; `setTimeout()` and `setInterval()` return handles owning `cancel()`. The default uses unreferenced real timers, 60s polls, 12s replies and the 50ms cache repaint margin.
 - `tests/*.test.ts` and `tests/fixtures/` are checked by strict TypeScript, including the migrated footer helper assertions. Everything under `src/` and `tests/` is Biome-formatted.
 - The footer provides the optional factory/clock seam and routed physical model/thinking labels. `src/footer-quota.ts` additionally drops OpenAI 5h, shows Anthropic 5h only when reported, adds reset times, router window-identity handling and width-fitting rows; `src/footer-cache.ts` remains byte-identical. The migrated helper tests use static sibling imports and Vitest instead of `node:test`.
