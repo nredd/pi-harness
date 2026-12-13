@@ -49,14 +49,6 @@ the in-process stack suite, `tests/inprocess/router-{failover,ownership}.test.ts
 Core's ordinary retry omission happens *before* retry routing; invalidating that retry prevents
 new recovery edits, not rollback of an earlier committed edit.
 
-`createSubscriptionRouter({ ..., ownership })` selects the host contract (#1720). `legacy` (default) is the
-fork behavior the golden receipts pin, unchanged. `requester-owned` is for hosts where requester ownership
-and cancellation safety are unproven: a route writes `router:decision` only through the requester it carries
-(a requesterless route stays in memory for `/router status`), and `agent_before_settle` never confirms, edits
-or continues, even with a live signal, so the original error stands and a fresh user request is required.
-`tests/requester-owned.test.ts` defines it with synthetic doubles. Nothing selects it on a host yet, and none of
-this is stock evidence.
-
 ### Legacy routing receipts
 
 Both golden suites use the original implementation at
