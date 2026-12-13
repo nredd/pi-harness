@@ -74,6 +74,19 @@ function must<T>(value: T | undefined): T {
 }
 const external = () => manifest().piPreset.externalResources;
 
+test("code review discovers every documented standard and includes named sources", () => {
+	const skill = readText("skills/code-review/SKILL.md");
+	assert.ok(skill.includes("Search the repo for every file that documents how code should be written"));
+	assert.ok(skill.includes("When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list"));
+});
+
+test("TDD warns about mock drift and independent dependency contracts", () => {
+	const skill = readText("skills/tdd/SKILL.md");
+	assert.ok(skill.includes("**Mock drift**"));
+	assert.ok(skill.includes("the real dependency never would"));
+	assert.ok(skill.includes("a recorded response, the dependency's docs or types, a contract test"));
+});
+
 test("exactly the nine agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
 		walk("agents").map((p) => p.replace(/^agents\/|\.md$/g, "")),
