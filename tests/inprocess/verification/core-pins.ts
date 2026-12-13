@@ -19,7 +19,7 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
  * Authenticate the lockfile's fork artifact against its release record, or stock against the reviewed upstream pin.
  *
  * Raises:
- *   Error: pin selection fails (`selectReleaseDigest`), or the cached bytes fail either digest.
+ *   Error: `selectStockPin` or `selectReleaseDigest` rejects the pin, or cached bytes fail an expected digest.
  */
 export function pinnedCoreTarball(name: string): { tarball: Buffer; resolved: string; integrity: string } {
 	const lock: CoreLock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"));
