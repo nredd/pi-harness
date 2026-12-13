@@ -15,6 +15,10 @@ const TOKEN_PATTERN =
 	/\b(?:sk|pk)-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{36,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}/;
 const STOCK_HOST_VERSION = "1.9.0";
 
+test("manifest names no fork release tarball or Pi fork URL", () => {
+	assert.doesNotMatch(JSON.stringify(manifest()), /\.tgz|nredd\/pi\/releases/);
+});
+
 test("metadata: public, versioned, correctly attributed", () => {
 	const pkg = manifest();
 	assert.equal(pkg.name, "@nredd/pi-preset");
