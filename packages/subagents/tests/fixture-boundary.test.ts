@@ -9,6 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
@@ -48,6 +49,7 @@ function testGraph(entryPoints: string[], options: { lazyTerminal?: boolean; inj
 					if (options.injectFork)
 						builder.onLoad({ filter: /tests[\\/]lib[\\/]src[\\/]interactive\.ts$/ }, ({ path }) => ({
 							loader: "ts",
+							resolveDir: dirname(path),
 							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
 						}));
 					if (options.lazyTerminal) {
@@ -83,9 +85,9 @@ it("headless stale-ctx and restart tests reach the shared public-SDK harness wit
 });
 
 it("rejects an injected fork terminal import", async () => {
-	await expect(testGraph(["./fixtures/scenario-terminal.ts"], { injectFork: true })).rejects.toThrow(
-		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
-	);
+	await expect(testGraph(["./fixtures/scenario-terminal.ts"], { injectFork: true })).rejects.toMatchObject({
+		errors: [{ text: "fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive" }],
+	});
 });
 
 it("terminal fixtures reach the shared harness without fork testing exports", async () => {
