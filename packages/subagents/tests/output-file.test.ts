@@ -136,13 +136,13 @@ describe("streamToOutputFile", () => {
 		const user = { role: "user", content: "do the thing" };
 		const first = { role: "assistant", content: "before" };
 		const second = { role: "assistant", content: "after" };
-		session.fire({ type: "message_recorded", entry: { type: "message", message: user } });
-		session.fire({ type: "message_recorded", entry: { type: "message", message: first } });
+		session.fire({ type: "message_end", message: user });
+		session.fire({ type: "message_end", message: first });
 		session.push(user, first);
 		session.fire({ type: "compaction_start" });
 		session.replaceAll([]);
 		session.fire({ type: "compaction_end", result: {} });
-		session.fire({ type: "message_recorded", entry: { type: "message", message: second } });
+		session.fire({ type: "message_end", message: second });
 		session.fire({ type: "turn_end" });
 		cleanup();
 		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
@@ -201,13 +201,10 @@ describe("streamToOutputFile", () => {
 	it("omits custom message records in recorded mode", () => {
 		const session = makeFakeSession();
 		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
-		session.fire({ type: "message_recorded", entry: { type: "message", message: { role: "user", content: "go" } } });
+		session.fire({ type: "message_end", message: { role: "user", content: "go" } });
 		const message = { role: "custom", customType: "notice", content: "finished", display: true };
-		session.fire({ type: "message_recorded", message, entry: { type: "custom_message" } });
-		session.fire({
-			type: "message_recorded",
-			entry: { type: "message", message: { role: "assistant", content: "done" } },
-		});
+		session.fire({ type: "message_end", message });
+		session.fire({ type: "message_end", message: { role: "assistant", content: "done" } });
 		cleanup();
 		expect(readEntries().map((entry) => entry.type)).toEqual(["user", "assistant"]);
 	});
@@ -221,7 +218,7 @@ describe("streamToOutputFile", () => {
 			const message = { role: "assistant", content: "first" };
 			session.push(message);
 			session.fire({ type: "compaction_start" });
-			session.fire({ type: "message_recorded", entry: { type: "message", message } });
+			session.fire({ type: "message_end", message });
 			session.fire({ type: "turn_end" });
 			cleanup();
 			expect(readEntries()).toHaveLength(2);
@@ -244,8 +241,8 @@ describe("streamToOutputFile", () => {
 		session.fire({ type: "compaction_end", result: {} });
 		const resumed = { role: "user", content: "resume" };
 		const retried = { role: "assistant", content: "retried" };
-		session.fire({ type: "message_recorded", entry: { type: "message", message: resumed } });
-		session.fire({ type: "message_recorded", entry: { type: "message", message: retried } });
+		session.fire({ type: "message_end", message: resumed });
+		session.fire({ type: "message_end", message: retried });
 		session.fire({ type: "turn_end" });
 		cleanup();
 		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
@@ -298,7 +295,7 @@ describe("streamToOutputFile", () => {
 		session.push({ role: "assistant", content: [{ type: "text", text: "x" }] });
 		session.fire({ type: "message_start" });
 		session.fire({ type: "tool_call" });
-		session.fire({ type: "message_end" });
+		session.fire({ type: "message_update" });
 
 		expect(readEntries()).toHaveLength(1);
 	});

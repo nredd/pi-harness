@@ -31,6 +31,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { provideHostStartupError } from "./fixtures/host-startup-error.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -494,6 +495,7 @@ describe("index scheduler and file errors", () => {
 	});
 
 	it("fails the canonical strict bind on malformed project frontmatter without starting a child", async () => {
+		provideHostStartupError();
 		configure({ strictAgentFiles: true });
 		const dir = join(env.dir, ".pi", "agents");
 		mkdirSync(dir);
