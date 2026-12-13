@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Correct the README for stock Pi `1.9.0`: name the one exact registry runtime dependency (`@nredd/pi-resource-sampler`, not bundled), call Plan mode the `@nredd/pi-plan-mode` extension, and state that the stock session-fixture run is unverified until a hosted stock run.
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
