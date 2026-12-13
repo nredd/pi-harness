@@ -434,7 +434,7 @@ function isConfiguredRemoteDnsProxy(url: URL, proxy: string | null): boolean {
 	);
 }
 
-function assertPublicAddress(address: string, hostname: string, allowRanges: ParsedCidr[] = []): void {
+function assertPublicAddress(address: string, hostname: string, allowRanges: ParsedCidr[]): void {
 	const normalized = normalizeHostname(address);
 	const ipVersion = net.isIP(normalized);
 	if (ipVersion === 0) throw new Error(`Resolved non-IP address for ${hostname}: ${address}`);
