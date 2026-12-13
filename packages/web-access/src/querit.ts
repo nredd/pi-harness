@@ -173,7 +173,7 @@ function crawlTimeoutSeconds(value: number | undefined): number {
 	return Math.max(1, Math.min(Math.ceil(value / 1_000), 60));
 }
 
-function buildContentsBody(urls: string[], options: ExtractOptions = {}): Record<string, unknown> {
+function buildContentsBody(urls: string[], options: ExtractOptions): Record<string, unknown> {
 	return {
 		urls,
 		format: "markdown",
@@ -277,11 +277,11 @@ function findContentResult(
 	index: number,
 	requestedCount: number,
 ): QueritContentResult | undefined {
-	if (!Array.isArray(data.results)) return undefined;
-	const exact = data.results.find((item) => item?.url === requestedUrl || item?.extrasMeta?.url === requestedUrl);
+	const results = data.results as QueritContentResult[];
+	const exact = results.find((item) => item?.url === requestedUrl || item?.extrasMeta?.url === requestedUrl);
 	if (exact) return exact;
-	if (requestedCount === 1) return data.results[0];
-	return data.results.length === requestedCount ? data.results[index] : undefined;
+	if (requestedCount === 1) return results[0];
+	return results.length === requestedCount ? results[index] : undefined;
 }
 
 function failedContentStatus(
@@ -289,8 +289,8 @@ function failedContentStatus(
 	result: QueritContentResult | undefined,
 	index: number,
 ): boolean {
-	if (!Array.isArray(data.statuses)) return false;
-	const status = result?.id ? data.statuses.find((item) => item?.id === result.id) : data.statuses[index];
+	const statuses = data.statuses as NonNullable<QueritContentsResponse["statuses"]>;
+	const status = result?.id ? statuses.find((item) => item?.id === result.id) : statuses[index];
 	return status?.status === "failed";
 }
 
@@ -362,7 +362,7 @@ export async function searchWithQuerit(query: string, options: QueritSearchOptio
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
@@ -394,7 +394,7 @@ export async function extractWithQuerit(
 		else activityMonitor.logError(activityId, redactedMessage);
 		if (redactedMessage === message) throw err;
 		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
+		redactedError.name = (err as Error).name;
 		throw redactedError;
 	}
 }
