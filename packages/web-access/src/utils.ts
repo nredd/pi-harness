@@ -273,8 +273,8 @@ export function loadConfiguredProxy(): string | null {
 		try {
 			raw = JSON.parse(readFileSync(path, "utf-8"));
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			throw new Error(`Failed to load proxy config from ${path}: ${message}`);
+			// readFileSync and JSON.parse only ever throw Error instances.
+			throw new Error(`Failed to load proxy config from ${path}: ${(err as Error).message}`);
 		}
 		if (raw && typeof raw === "object" && !Array.isArray(raw)) configured = (raw as { proxy?: unknown }).proxy;
 	}
