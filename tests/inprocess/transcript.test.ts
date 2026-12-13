@@ -114,11 +114,13 @@ it.each([
 		// Edit: exactly one deletion and one addition, in stock's "-N text" / "+N text" diff rows.
 		if (name === "edit") {
 			const diff = body();
-			// Every body row is a numbered diff row, so stray output rows are rejected without assuming a rule glyph.
+			// Unverified stock diff format ("-N text", "+N text", context "N text", per stock's diff component docs).
+			// Only the removed, added and single context line of the two-line fixture are allowed, so stray rows fail.
+			const allowed = [/^-\s*\d+\s+beta$/, /^\+\s*\d+\s+gamma$/, /^1\s+alpha$/];
 			expect(
-				diff.every((line) => /^[-+]?\s*\d+\s/.test(line)),
+				diff.filter((line) => !allowed.some((pattern) => pattern.test(line))),
 				diff.join("\n"),
-			).toBe(true);
+			).toEqual([]);
 			expect(diff.flatMap((line) => line.match(/^-\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["beta"]);
 			expect(diff.flatMap((line) => line.match(/^\+\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["gamma"]);
 		}
@@ -251,7 +253,8 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	];
 	const missing = headers.filter((pattern) => !pattern.test(screen));
 	expect(missing, screen).toEqual([]);
-	expect(headers.length).toBeGreaterThan(10);
+	// The run itself must have executed more than ten tools, so the painted list above cannot be a constant.
+	expect(h.eventsOfType("tool_execution_end").length).toBeGreaterThan(10);
 	expect(screen).toContain("boom");
 	expect(screen).toContain(FINAL);
 	expect(child.state.callCount).toBe(3);
