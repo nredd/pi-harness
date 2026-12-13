@@ -17,7 +17,7 @@ const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const MINUTE = 60_000;
 const T0 = 1_700_000_000_000;
-const EXHAUSTED_RESET = T0 + MINUTE;
+const _EXHAUSTED_RESET = T0 + MINUTE;
 
 /** Exercise the registered event-bus RPC with the real cache and injected transport. */
 async function harness(startSession = true, profiles: Profile[] = [], config: ConfigResult = { ok: true, profiles }) {
@@ -37,10 +37,7 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 		monotonicNow: () => elapsed,
 		getAccessToken: async () => "fake-token",
 	});
-	const tracker = new ExhaustionTracker(
-		() => now,
-		() => elapsed,
-	);
+	const tracker = new ExhaustionTracker();
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
 	const recording = createRecordingPi({
@@ -70,13 +67,11 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 	}
 	let nextId = 0;
 	const rpc = (params: Record<string, unknown> = {}) =>
-		new Promise<{ success: boolean; data: { snapshots: UsageSnapshot[]; blocks: unknown[] }; error?: string }>(
-			(resolve) => {
-				const requestId = String(++nextId);
-				events.once(`router:rpc:usage:reply:${requestId}`, resolve);
-				events.emit("router:rpc:usage", { ...params, requestId });
-			},
-		);
+		new Promise<{ success: boolean; data: { snapshots: UsageSnapshot[] }; error?: string }>((resolve) => {
+			const requestId = String(++nextId);
+			events.once(`router:rpc:usage:reply:${requestId}`, resolve);
+			events.emit("router:rpc:usage", { ...params, requestId });
+		});
 	/** Send an admission request and resolve only the matching `router:rpc:admit` envelope. */
 	const admit = (params: Record<string, unknown> = {}) =>
 		new Promise<{ success: boolean; data: unknown }>((resolve) => {
@@ -166,27 +161,6 @@ describe("router usage RPC", () => {
 		expect(h.fetch).toHaveBeenCalledTimes(count + 1);
 	});
 
-	it("expires a confirmed no-reset block by elapsed time after rollback", async () => {
-		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
-		const h = await harness(true, [profile]);
-		h.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true });
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
-		h.setWall(T0 - MINUTE);
-		h.setElapsed(5 * MINUTE);
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
-	});
-	it("keeps confirmed no-reset backoff across wall jumps until elapsed expiry", async () => {
-		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
-		const h = await harness(true, [profile]);
-		h.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true });
-		h.setWall(T0 + 5 * MINUTE);
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
-		h.setElapsed(5 * MINUTE);
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
-		h.setWall(T0 - MINUTE);
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
-	});
-
 	it("reports elapsed-expired usage stale and does not revive admission after rollback", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(true, [profile]);
@@ -273,18 +247,12 @@ describe("router usage RPC", () => {
 			await held;
 			return new Response(JSON.stringify({ five_hour: { utilization: 10 } }));
 		});
-		h.tracker.mark(
-			{ provider: "anthropic", id: "sample" },
-			{ block: true, window: "weekly", resetAt: Date.now() + MINUTE },
-		);
-		const blocks = h.tracker.active();
 		const warm = h.usage.get(ctx, "anthropic");
 		await ready;
 		const command = h.status(ctx, "resets refresh");
 		release();
 		await Promise.all([warm, command]);
 		expect(h.fetch).toHaveBeenCalledTimes(1);
-		expect(h.tracker.active()).toEqual(blocks);
 		expect(h.pi.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({ content: expect.stringContaining("10% used") }),
 			{ triggerTurn: false },
@@ -312,7 +280,6 @@ describe("router usage RPC", () => {
 		const message = vi.mocked(h.pi.sendMessage).mock.calls.at(-1)?.[0];
 		expect(message?.content).toContain("24% used");
 		expect(message?.content).toContain("stale");
-		expect(h.tracker.active()).toEqual([]);
 		expect(h.pi.appendEntry).not.toHaveBeenCalled();
 	});
 
@@ -715,7 +682,7 @@ describe("router usage RPC", () => {
 	});
 	it("keeps omitted refresh cached-only, including expired snapshots", async () => {
 		const h = await harness();
-		expect((await h.rpc()).data).toEqual({ snapshots: [], blocks: [] });
+		expect((await h.rpc()).data).toEqual({ snapshots: [] });
 		expect(h.fetch).not.toHaveBeenCalled();
 		await h.rpc({ refresh: true });
 		h.advance(6 * MINUTE);
@@ -869,16 +836,6 @@ describe("router usage RPC", () => {
 		expect((await cold.admit({ model: "malformed", refresh: true })).data).toEqual({ ok: true });
 		expect(cold.fetch).toHaveBeenCalledTimes(2);
 
-		// Advance past resetAt in wall clock without advancing tracker's clock to verify 0 clamp.
-		const clamped = await harness(true, []);
-		clamped.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true, window: "five_hour" });
-		vi.setSystemTime(T0 + 10 * MINUTE);
-		expect((await clamped.admit({ model: "anthropic/sonnet" })).data).toEqual({
-			ok: false,
-			resetAt: T0 + 5 * MINUTE,
-			waitMs: 0,
-			wait: true,
-		});
 		// A cached block with no resetAt omits waitMs.
 		vi.setSystemTime(T0);
 		const noReset = await harness(true, []);
@@ -910,7 +867,7 @@ describe("router usage RPC", () => {
 		expect(section.includes("tool-search facility")).toBe(named);
 	});
 
-	it("renders active blocks in the tool and executes router command actions", async () => {
+	it("renders the tool and executes router command actions", async () => {
 		const profile: Profile = {
 			id: "default",
 			name: "Default",
@@ -922,12 +879,6 @@ describe("router usage RPC", () => {
 			ui: { notify: vi.fn() },
 			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
 		} as unknown as ExtensionCommandContext;
-		h.tracker.mark({ provider: "anthropic", id: "sonnet" } as never, {
-			block: true,
-			window: "five_hour",
-			scope: "provider",
-			resetAt: EXHAUSTED_RESET,
-		});
 		const registration = vi.mocked(h.pi.registerTool).mock.calls.find(([tool]) => tool.name === "subscription_usage");
 		if (!registration) throw new Error("subscription_usage registration missing");
 		const result = await registration[0].execute(
@@ -937,11 +888,10 @@ describe("router usage RPC", () => {
 			() => {},
 			ctx as never,
 		);
-		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("blocked anthropic: five_hour") });
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("anthropic:") });
 		await h.status(ctx, "refresh");
 		expect(h.fetch).toHaveBeenCalledTimes(2);
 		await h.status(ctx, "reset");
-		expect(h.tracker.active()).toEqual([]);
 		await h.status(ctx, "invalid");
 		expect(vi.mocked(ctx.ui.notify)).toHaveBeenLastCalledWith(
 			expect.stringContaining('unknown action "invalid"'),
@@ -986,13 +936,7 @@ describe("router usage RPC", () => {
 	it("admits a dispatch whose model is not a string as an unknown ref, never coercing it", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(true, [profile]);
-		h.tracker.mark(
-			{ provider: "anthropic", id: "sonnet" },
-			{ block: true, window: "five_hour", resetAt: EXHAUSTED_RESET },
-		);
-		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
 		expect((await h.admit({ model: 42 })).data).toEqual({ ok: true });
-		// `String(["anthropic/sonnet"])` would name the blocked model.
 		expect((await h.admit({ model: ["anthropic/sonnet"] })).data).toEqual({ ok: true });
 	});
 
@@ -1011,19 +955,6 @@ describe("router usage RPC", () => {
 		const text = await h.tool({}, ctx);
 		expect(text.split("\n").map((line) => line.split(":")[0])).toEqual(["anthropic", "openai-codex"]);
 		expect(h.fetch).toHaveBeenCalledTimes(2);
-	});
-
-	it("tool names the families of a model-scoped block", async () => {
-		const h = await harness(true, []);
-		h.tracker.mark(
-			{ provider: "anthropic", id: "claude-opus-5-5" },
-			{ block: true, window: "seven_day_opus", scope: "model", families: ["opus"], resetAt: Date.now() + MINUTE },
-		);
-		const text = await h.tool({ provider: "anthropic" }, {
-			scopedModels: [],
-			ui: { notify: vi.fn() },
-		} as unknown as ExtensionContext);
-		expect(text).toContain("blocked anthropic opus: seven_day_opus until ");
 	});
 
 	it("treats a blank /router argument as status and reports a chain without credentials as exhausted", async () => {

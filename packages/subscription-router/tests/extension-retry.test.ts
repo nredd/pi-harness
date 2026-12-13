@@ -22,7 +22,7 @@ async function setup() {
 	usage.set("a", 50);
 	usage.set("b", 40);
 	usage.onRefresh = (provider) => usage.set(provider, 100);
-	const tracker = new ExhaustionTracker(clock.now);
+	const tracker = new ExhaustionTracker();
 	const recording = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
 	await createSubscriptionRouter({ config: { ok: true, profiles: [profile] }, usage, tracker, now: clock.now })(
 		recording.pi,
@@ -49,7 +49,6 @@ describe("requesterless retry through the extension", () => {
 		const route = await s.route(s.retry("a", "429 Too Many Requests"));
 		expect(route.model).toMatchObject({ provider: "a", id: "sonnet" });
 		expect(s.usage.reads).toEqual([]);
-		expect(s.tracker.active()).toEqual([]);
 		expect(s.pi.appendEntry).not.toHaveBeenCalled();
 	});
 
@@ -62,7 +61,6 @@ describe("requesterless retry through the extension", () => {
 			"is not in profile 'edges'",
 		);
 		expect(s.usage.reads).toEqual([]);
-		expect(s.tracker.active()).toEqual([]);
 	});
 
 	it("refuses a retry that carries no failed model instead of picking another", async () => {
@@ -70,7 +68,6 @@ describe("requesterless retry through the extension", () => {
 		const { failed: _failed, ...request } = s.retry("a", "429");
 		await expect(s.route(request)).rejects.toThrow("no identified failed model");
 		expect(s.usage.reads).toEqual([]);
-		expect(s.tracker.active()).toEqual([]);
 		expect(s.pi.appendEntry).not.toHaveBeenCalled();
 	});
 });

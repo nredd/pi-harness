@@ -38,7 +38,7 @@ it("a routed @deep child mutates once and retains its result and identity when A
 		await release.promise;
 		usage.set(provider, 100);
 	};
-	const tracker = new ExhaustionTracker(clock.now);
+	const tracker = new ExhaustionTracker();
 	const options: SubscriptionRouterOptions = {
 		config: {
 			ok: true,

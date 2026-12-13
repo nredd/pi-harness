@@ -44,9 +44,7 @@ it("preserves legacy routes, diagnostics, errors and admissions byte for byte", 
 						api: "test",
 					}) as unknown as Model<Api>;
 				const decisions: RouteDecision[] = [];
-				const router = new Router(usage, new ExhaustionTracker(clock.now), clock.now, (decision) =>
-					decisions.push(decision),
-				);
+				const router = new Router(usage, new ExhaustionTracker(), clock.now, (decision) => decisions.push(decision));
 				const reads: string[] = [];
 				const env = {
 					resolve: (entry: { provider: string }) => model(entry.provider),

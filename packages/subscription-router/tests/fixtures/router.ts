@@ -100,7 +100,7 @@ export async function startRouter(
 	const register = ([provider, id]: (typeof PHYSICAL)[number]): FauxProviderRegistration =>
 		registerFauxProvider({ provider, models: [{ id }] });
 	const providers = [register(PHYSICAL[0]), register(PHYSICAL[1]), register(PHYSICAL[2])] as const;
-	const tracker = new ExhaustionTracker(usage.clock.now);
+	const tracker = new ExhaustionTracker();
 	const notifications: string[] = [];
 	const profile: Profile = {
 		id: "spike",

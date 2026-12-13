@@ -31,7 +31,7 @@ export interface RedemptionResult {
 export interface CodexResetOptions {
 	root: string;
 	usage: Pick<UsageService, "get"> & Partial<Pick<UsageService, "invalidate">>;
-	tracker?: Pick<ExhaustionTracker, "reconcile"> & Partial<Pick<ExhaustionTracker, "isDenied">>;
+	tracker?: Partial<Pick<ExhaustionTracker, "isDenied">>;
 	now?: () => number;
 	getToken?: (ctx: ExtensionContext) => Promise<string | undefined>;
 	open?: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<CodexSession>;
@@ -293,7 +293,6 @@ export class CodexResets {
 						});
 						await session.checkIdentity();
 						quotaRefreshed = isFreshReading(refreshed, this.now());
-						if (quotaRefreshed) this.options.tracker?.reconcile(refreshed);
 					} catch {
 						/* Redemption remains confirmed even when identity/refresh subsequently fails. */
 					}

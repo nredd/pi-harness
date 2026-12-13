@@ -11,7 +11,6 @@ import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { scoreQuota as observedScore } from "../src/selection.ts";
 import { isFreshReading, UsageService, type UsageSnapshot, type UsageTransport } from "../src/usage.ts";
-import { describe as describeViews } from "../src/view.ts";
 
 const T0 = 1_700_000_000_000;
 
@@ -209,7 +208,6 @@ describe("antigravity collector", () => {
 			compact: "Gem",
 			footer: { show: [{ name: "5h" }, { name: "7d" }], placeholder: true },
 		});
-		expect(describeViews(["antigravity"], [], [])[0]?.display).toEqual(antigravity?.display);
 		expect(() => registerCollector({ provider: "antigravity", kind: "custom", read: async () => undefined })).toThrow(
 			'Cannot register collector "antigravity": ID is reserved for a built-in.',
 		);
@@ -387,14 +385,7 @@ describe("antigravity balanced routing", () => {
 			"https://api.anthropic.com/api/oauth/usage": anthropic(sonnetUsed),
 		});
 		await Promise.all([usage.get(ctx, "antigravity"), usage.get(ctx, "anthropic")]);
-		const router = new Router(
-			usage,
-			new ExhaustionTracker(
-				() => clock.now,
-				() => clock.now - T0,
-			),
-			() => clock.now,
-		);
+		const router = new Router(usage, new ExhaustionTracker(), () => clock.now);
 		const env: RouteEnv = { resolve: model };
 		return (await router.route(profile, request(), env)).model;
 	}
@@ -414,14 +405,7 @@ describe("antigravity balanced routing", () => {
 	it("admission parks only Gemini dispatches on a cached exhausted Gemini 5h window", async () => {
 		const { usage, clock } = service({ [URL]: summary(0, 0.9) });
 		await usage.get(ctx, "antigravity");
-		const router = new Router(
-			usage,
-			new ExhaustionTracker(
-				() => clock.now,
-				() => clock.now - T0,
-			),
-			() => clock.now,
-		);
+		const router = new Router(usage, new ExhaustionTracker(), () => clock.now);
 		const env: RouteEnv = { resolve: model };
 		const profiles = new Map([[profile.id, profile]]);
 		expect(router.admit("antigravity/gemini-4-neon", profiles, env)).toEqual({

@@ -452,9 +452,8 @@ export class UsageService {
 	}
 
 	/** Subscribe to changes in cached readings. */
-	subscribe(listener: () => void): () => void {
+	subscribe(listener: () => void): void {
 		this.listeners.add(listener);
-		return () => void this.listeners.delete(listener);
 	}
 
 	/** Read the current cache without refreshing credentials or making requests. */
@@ -480,15 +479,6 @@ export class UsageService {
 		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
 			? cached
 			: this.withStale(cached, provider, now, "Cached usage data is stale.");
-	}
-
-	/** Observe cached reset budgets even when a confirmed mark takes precedence. */
-	observeResets(provider: string): void {
-		const cached = this.cache.get(provider);
-		if (!cached) return;
-		const now = this.transport.now();
-		cached[READING_FRESHNESS]?.(now);
-		for (const window of cached.windows) this.resets.get(window)?.(now);
 	}
 
 	/**

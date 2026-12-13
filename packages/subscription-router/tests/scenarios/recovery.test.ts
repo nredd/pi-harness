@@ -103,11 +103,8 @@ describe("router recovery through a real session", () => {
 		expect(effects).toBe(1);
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
-		// A terminal error is never confirmed at settle (cut R1): nothing is read or marked. The retry route still confirms
-		// and marks, then refuses replay (unchanged by R1), so it keeps its one read and one mark.
-		const [reads, marks] = errorMessage === TERMINAL ? [0, 0] : [1, 1];
-		expect(usage.reads).toHaveLength(reads);
-		expect(scenario.tracker.active()).toHaveLength(marks);
+		// Nothing is read or marked on either path (cuts R1, R2-R4).
+		expect(usage.reads).toHaveLength(0);
 	});
 
 	it.each(["overloaded", "length", "overflow"] as const)(
@@ -179,7 +176,6 @@ describe("router recovery through a real session", () => {
 			await scenario.harness.session.prompt("one");
 			expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
 			expect(usage.reads).toEqual([]);
-			expect(scenario.tracker.active()).toEqual([]);
 			expect(scenario.notifications).toEqual([]);
 			expect(scenario.harness.session.sessionManager.getBranch().filter((e) => e.type === "context_edit")).toEqual([]);
 			// The transcript keeps the failed response from A: the original error, or `aborted` when the abort landed
@@ -212,6 +208,5 @@ describe("router recovery through a real session", () => {
 		await prompt(scenario);
 		expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([4, 0, 0]);
 		expect(scenario.harness.eventsOfType("auto_retry_start")).toHaveLength(3);
-		expect(scenario.tracker.active()).toEqual([]);
 	});
 });
