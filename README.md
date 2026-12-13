@@ -420,11 +420,10 @@ See [releases](docs/releases.md) for the artifact and provenance details.
 - `make check` is not the core gate. `forks.yml` runs the core suite at the exact Gitlink and
   the ordinary `tests/integration/scenarios/candidate/test_core_compaction.py` pytest scenario runs the
   assembled direct/routed child probes after authenticated root installation and `make build`.
-  The scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
-  (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`. That stock run
-  and the type-check of the probe by `check-probes` are not yet verified. The old `targetTokens`
-  assertion is replaced by `reserveTokens` thresholds; any production `targetTokens` loss is a
-  separate, unapproved decision. It requires the built `packages/subagents`, fails rather than skips when
+  That scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
+  (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`; the stock run
+  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds; any
+  production `targetTokens` loss is a separate, unapproved decision. The scenario requires the built `packages/subagents`, fails rather than skips when
   missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
   `make check-probes` still lints the whole probe directory and type-checks the other probes against
   the released host. The fork gate's non-rewriting
