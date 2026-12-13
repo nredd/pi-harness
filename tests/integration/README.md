@@ -65,7 +65,7 @@ Structural request ledger (`Refs #1004`, wire path):
 
 Boundary inventory:
 
-- Child compaction: `scenarios/candidate/test_core_compaction.py` runs `probes/compaction-children.test.ts` through `scripts/run-vitest.ts` and `probes/vitest.compaction.config.ts` against the built owned `subagents` package on stock Pi (`@nredd/pi-test-lib/harness`); `vitest.config.ts` does not list it because it needs `make build`. `Forks` runs `uv run --locked --project tests/integration pytest tests/integration/scenarios/candidate/test_core_compaction.py` after authenticated root overrides, owned install and `make build`. No stack or environment opt-in, no skip for missing builds. The scenario uses `harness.sandbox.build_sandbox` for scrubbed private HOME/auth/XDG/tmp plus offline/no-local-LLM flags. Direct/routed children compact or not on their own `reserveTokens` (stock has no `targetTokens`; see the approved cuts below), unchanged parent policy and full response consumption remain asserted. `check-probes` lints the whole directory and type-checks this file through `tsconfig.probes.json`, but never runs it. Unverified: execution on stock, and import resolution of the type-check.
+- Child compaction: the `candidate/test_core_compaction.py` scenario and its `probes/compaction-children.test.ts` probe were dropped (owner-approved test-only cut, #1715; see `docs/releases.md`), so child compaction on stock Pi is not tested here. Production behavior is unchanged: stock `reserveTokens` governs compaction.
 - Approved cut 1 (test coverage, owner-approved, #1715): the fork's `compaction.targetTokens` assertion (`auto` versus an explicit absolute target, `getCompactionTargetTokens()`) is no longer tested. Replaced by child-local `reserveTokens` thresholds on the same direct/routed scenarios (19000 compacts, 2000 does not, on a 20000-token physical window).
 - Approved cut 2 (production feature, separately owner-approved, #1715): the fork-only `compaction.targetTokens` setting is dropped, because stock v1.9 has no such setting. Stock `reserveTokens` remains. This approval is distinct from cut 1, and no other cut is approved. Unmeasured: stock child compaction against the real build (the probe has not run on stock; no Bun run).
 
@@ -77,17 +77,16 @@ Boundary inventory:
 - `F`: `scenarios/bench/`, serial and quiet-runner only. Existing baselines are historical, not re-recorded on hosted runners. CI visibly reports NOT RUN until a quiet runner and one evidenced rebaseline exist. `make bench RUNTIME=bun-standalone STACK=../../release/stacks/personal.json` passes the runtime selection explicitly (default `node`).
 - `G`: `scenarios/live/`, never CI, opt-in with `HARNESS_LIVE=1` and explicit `HARNESS_AUTH_FILE=/absolute/auth.json`. Credentials are linked only from that supplied path; refresh writes through. The shared cost cap remains $0.50. The ledger records unpriced calls separately from its priced subtotal and refuses further spend when either events or child-session files contain unknown spend, since the cap cannot then be enforced
 - `D`: `scenarios/test_extension_coverage.py` adds installed memory write/read/path rejection, workflow registry/search/list/missing-run handling, raw web fetch refused-loopback tool error and a surviving faux reply. A test-only registry observer checks registered tools/commands separately from the active-schema golden. Computer-use must have installed extension entries and an evidenced `extensions: []` exclusion, no desktop tools and no GUI app. Sources/pins come only from the selected stack. qmd is a failing fixture shim; web requests use only loopback, not live providers
-- No unported non-boundary functions remain in the Python stack scenarios. Stack CI selects the root `stack` files with `-m stack`; `candidate/test_core_compaction.py` is selected by no CI job since `forks.yml` was removed (owner decision pending). Bench/live remain explicitly excluded
+- No unported non-boundary functions remain in the Python stack scenarios. Stack CI selects the root `stack` files with `-m stack`. Bench/live remain explicitly excluded
 - Thirteen machine-specific static rows and their schema/pin/Brew parser/discovery units are removed.
   Owner-local install and render checks belong to the consumer, not this repository.
 
-Excluded scenario files (paths below are relative to `scenarios/`; the `stack` files above are selected by stack CI, while `candidate/test_core_compaction.py` is currently selected by no CI job):
+Excluded scenario files (paths below are relative to `scenarios/`; the `stack` files above are selected by stack CI):
 
 | Files | Reason excluded from `stack` |
 | --- | --- |
 | `bench/test_fanout.py`, `bench/test_startup.py`, `bench/test_typed_vs_bash.py` | `F` measurements/instrumentation require a quiet runner and explicit baseline; hosted CI reports bench as not run. |
 | `bench/test_throttled_pty.py` | Synthetic PTY backpressure measurement, run serially on a quiet runner. Driver and calibration behavior are tested by `make check-integration`. |
-| `candidate/test_core_compaction.py` | Child compaction needs the built owned `packages/subagents` (`make build`) on stock Pi, not an installed stack, and no fork; has no CI job since `forks.yml` was removed (run `pytest tests/integration/scenarios/candidate/test_core_compaction.py` by hand), never in `stack` or `make check-integration` |
 | `live/test_live.py` | `G` requires explicit credentials and opt-in; never CI |
 | `installer/test_installer.py` | Real one-shot installer against a published `stack/<sha>` (network, real `gh`/npm, throwaway HOMEs); runs in `.github/workflows/installer.yml` and `make installer`, never in `stack` |
 

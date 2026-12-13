@@ -421,15 +421,7 @@ See [releases](docs/releases.md) for the artifact and provenance details.
 - Order: core fork PR with its native gate and both reviews, publish the reviewed commit and
   release, then a parent PR that moves the Gitlink, root `overrides`, `release/stacks/personal.json`
   and the lockfiles together
-- `make check` is not the core gate. `forks.yml` runs the core suite at the exact Gitlink and
-  the ordinary `tests/integration/scenarios/candidate/test_core_compaction.py` pytest scenario runs the
-  assembled direct/routed child probes after authenticated root installation and `make build`.
-  That scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
-  (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`; the stock run
-  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds (approved cut 1), and the
-  fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately
-  approved cut 2); see `tests/integration/README.md`. The scenario requires the built `packages/subagents`, fails rather than skips when
-  missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
+- Child compaction: the `candidate/test_core_compaction.py` scenario and `compaction-children.test.ts` probe were dropped (owner-approved test-only cut, #1715; see [releases](docs/releases.md)). The old `targetTokens` assertion became `reserveTokens` thresholds (approved cut 1) before that, and the fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately approved cut 2); see `tests/integration/README.md`
   `make check-probes` still lints the whole probe directory and type-checks the other probes against
   the released host. The fork gate's non-rewriting
   check runs through measured `scripts/ci_fork_check.py`. It refuses drift from the selected core
