@@ -16,6 +16,7 @@ const {
 	createAgentSession,
 	defaultResourceLoaderCtor,
 	loaderExtensionsRef,
+	servicesRef,
 	getAgentDir,
 	sessionManagerInMemory,
 	sessionManagerCreate,
@@ -32,6 +33,7 @@ const {
 			runtime: Record<string, unknown>;
 		},
 	},
+	servicesRef: { gate: true, diagnostic: undefined as string | undefined, missingModel: false },
 	getAgentDir: vi.fn(() => "/mock/agent-dir"),
 	sessionManagerInMemory: vi.fn(() => ({ kind: "memory-session-manager" })),
 	sessionManagerCreate: vi.fn(() => ({ kind: "persistent-session-manager" })),
@@ -42,19 +44,75 @@ const {
 		getSessionDir: settingsManagerGetSessionDir,
 		getGlobalSettings: () => ({}),
 		getProjectSettings: () => ({}),
+		getImageAutoResize: () => true,
+		getShellCommandPrefix: () => undefined,
+		getShellPath: () => undefined,
 	})),
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createAgentSession,
+	createAgentSessionServices: async (options: any) => {
+		const opts = {
+			...options.resourceLoaderOptions,
+			cwd: options.cwd,
+			agentDir: options.agentDir,
+			settingsManager: options.settingsManager,
+		};
+		defaultResourceLoaderCtor(opts);
+		const selected = new Set(opts.additionalExtensionPaths ?? []);
+		loaderExtensionsRef.current = {
+			...loaderExtensionsRef.current,
+			extensions: loaderExtensionsRef.current.extensions.filter(({ path }) => selected.has(path)),
+		};
+		Object.assign(loaderExtensionsRef.current.runtime, {
+			pendingVirtualModelRegistrations: [],
+			pendingNativeProviderRegistrations: [],
+			pendingProviderRegistrations: [],
+		});
+		if (opts.extensionsOverride) loaderExtensionsRef.current = opts.extensionsOverride(loaderExtensionsRef.current);
+		return {
+			resourceLoader: {
+				reload: async () => {},
+				getExtensions: () => ({
+					...loaderExtensionsRef.current,
+					extensions: [
+						...loaderExtensionsRef.current.extensions,
+						...(servicesRef.gate ? [{ path: "<inline:pi-subagents-scope>", tools: new Map() }] : []),
+					],
+				}),
+			},
+			modelRuntime: {
+				hasConfiguredAuth: () => true,
+				getModel: (provider: string, id: string) => (servicesRef.missingModel ? undefined : { provider, id }),
+			},
+			diagnostics: servicesRef.diagnostic ? [{ type: "error", message: servicesRef.diagnostic }] : [],
+		};
+	},
 	// The runner forwards these to the child loader's `extensionFactories`. Stubbed
 	// to the shape pi returns: a factory that registers nothing.
 	createMcpExtension: () => () => {},
 	createCodemodeExtension: () => () => {},
 	createToolSearchExtension: () => () => {},
+	// Stock built-in definitions: named, executable, source-less, as the child shadows them.
+	...Object.fromEntries(
+		["Read", "Bash", "PowerShell", "Edit", "Write", "Grep", "Find", "Ls"].map((name) => [
+			`create${name}ToolDefinition`,
+			() => ({ name: name.toLowerCase(), execute: () => "ok" }),
+		]),
+	),
 	// Identity, as pi's own is: `defineTool` exists for the type inference, and
 	// the structured-output tool is built through it.
 	defineTool: (definition: unknown) => definition,
+	DefaultPackageManager: class {
+		async resolve() {
+			return { extensions: loaderExtensionsRef.current.extensions.map(({ path }) => ({ path, enabled: true })) };
+		}
+
+		async resolveExtensionSources(paths: string[]) {
+			return { extensions: paths.map((path) => ({ path, enabled: true })) };
+		}
+	},
 	// Mock loader simulates pi-mono: reload() applies additionalExtensionPaths
 	// (an unknown path becomes an error row, mirroring a failed load) and then
 	// runs extensionsOverride over the result.
@@ -70,8 +128,11 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 			// entirely. Otherwise tests pre-register the extensions a path should
 			// resolve to; an unregistered path simply yields no extension (a failed load).
 			if (this.opts.noExtensions) {
-				loaderExtensionsRef.current = { extensions: [], errors: [], runtime: {} };
-				return;
+				const selected = new Set(this.opts.additionalExtensionPaths ?? []);
+				loaderExtensionsRef.current = {
+					...loaderExtensionsRef.current,
+					extensions: loaderExtensionsRef.current.extensions.filter(({ path }) => selected.has(path)),
+				};
 			}
 			if (this.opts.extensionsOverride) {
 				loaderExtensionsRef.current = this.opts.extensionsOverride(loaderExtensionsRef.current);
@@ -134,12 +195,9 @@ vi.mock("../src/nested-tools.ts", () => ({
 	NESTED_WORKFLOW_NO_AGENT_ERROR: "Workflows are not available inside a subagent: mocked. Nesting is disabled.",
 	getMaxSubagentDepth: vi.fn(() => 2),
 	hasNestableTypes: vi.fn(() => true),
-	createNestedSubagentTools: vi.fn(() => [
-		{ name: "Agent" },
-		{ name: "get_subagent_result" },
-		{ name: "steer_subagent" },
-		{ name: "stop_subagent" },
-	]),
+	createNestedSubagentTools: vi.fn(() =>
+		["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"].map((name) => ({ name, execute: () => "ok" })),
+	),
 }));
 
 import {
@@ -153,10 +211,12 @@ import {
 	resolveEffectiveMaxTurns,
 	resumeAgent,
 	SUBAGENT_TOOL_NAMES,
+	selectChildExtensionPaths,
 	setDefaultMaxTurns,
 	setGraceTurns,
 	setRememberAgents,
 } from "../src/agent-runner.ts";
+import { guardDefinition, isGuarded } from "../src/execution-boundary.ts";
 import { selectModel } from "../src/model-selection.ts";
 import { compileJsonSchema } from "../src/workflow/json-schema.ts";
 import { runAgent as runSelectedAgent } from "./fixtures/run-selected-agent.ts";
@@ -188,6 +248,13 @@ function createSession(finalText: string) {
 	// (agent-session.js `defaultActiveToolNames`).
 	let activeToolNames: string[] = ["read", "bash", "edit", "write"];
 	const session = {
+		model: { provider: "fixture", id: "model" },
+		modelRuntime: {
+			getModel: () => session.model,
+			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+		},
 		messages: [] as any[],
 		subscribe: vi.fn((listener: (event: any) => void) => {
 			listeners.push(listener);
@@ -209,18 +276,38 @@ function createSession(finalText: string) {
 		}),
 		// pi's tool REGISTRY (`_toolDefinitions`), read live so tests can simulate an
 		// extension registering after bind by mutating `loaderExtensionsRef`.
-		getAllTools: vi.fn(() => {
+		getAllTools: vi.fn((): Array<{ name: string; sourceInfo?: { path: string; source: string } }> => {
 			const opts = createAgentSession.mock.calls[0]?.[0];
 			return opts ? mockRegistry(opts).map((name) => ({ name })) : [];
 		}),
-		getToolDefinition: vi.fn((_name: string): Record<string, unknown> | undefined => undefined),
+		// Every registered tool is owned by the child's execution boundary.
+		getToolDefinition: vi.fn((name: string): Record<string, unknown> | undefined =>
+			session.getAllTools().some((tool: { name: string }) => tool.name === name)
+				? guardDefinition(
+						{ name, execute: () => "ok" },
+						() => ({ path: `<test:${name}>`, source: "test" }),
+						() => undefined,
+					)
+				: undefined,
+		),
 		// pi's Agent; `beforeToolCall` is an optional, assignable hook the scope
 		// installer wraps to block out-of-scope calls on turn 1.
 		agent: { beforeToolCall: undefined } as {
 			beforeToolCall?: (context: any, signal?: any) => Promise<any>;
 		},
 		setSessionName: vi.fn(),
-		bindExtensions: vi.fn(async () => {}),
+		bindExtensions: vi.fn(async () => {
+			const options = defaultResourceLoaderCtor.mock.lastCall![0];
+			const scope = options.extensionFactories.find((entry: any) => entry.name === "pi-subagents-scope");
+			const prior = session.agent.beforeToolCall;
+			scope.factory({
+				on: (_event: string, handler: any) => {
+					session.agent.beforeToolCall = async (call, signal) =>
+						(await handler({ toolName: call.toolCall.name, input: call.args }, { cwd: options.cwd })) ??
+						prior?.(call, signal);
+				},
+			});
+		}),
 	};
 	lastSession = session;
 	return { session, listeners };
@@ -228,8 +315,15 @@ function createSession(finalText: string) {
 
 const ctx = {
 	cwd: "/tmp",
-	model: undefined,
-	modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
+	model: { provider: "fixture", id: "model" },
+	modelRegistry: {
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
+		hasConfiguredAuth: () => true,
+		getProviderAuthStatus: () => ({ source: "stored" }),
+		find: vi.fn(),
+		getAvailable: vi.fn(() => []),
+	},
 	getSystemPrompt: vi.fn(() => "parent prompt"),
 	isProjectTrusted: vi.fn(() => true),
 	sessionManager: {
@@ -256,7 +350,69 @@ beforeEach(() => {
 	vi.mocked(createNestedSubagentTools).mockClear();
 	vi.mocked(hasNestableTypes).mockClear();
 	loaderExtensionsRef.current = { extensions: [], errors: [], runtime: {} };
+	Object.assign(servicesRef, { gate: true, diagnostic: undefined, missingModel: false });
 	lastSession = undefined;
+});
+
+describe("child home", () => {
+	it("rejects a distinct home before starting child services", async () => {
+		await expect(runAgent(ctx, "Explore", "go", { pi, homeDir: `${process.env.HOME}/other` })).rejects.toThrow(
+			"distinct from the Pi process home",
+		);
+		expect(defaultResourceLoaderCtor).not.toHaveBeenCalled();
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
+});
+
+describe("child service admission", () => {
+	it("preserves the inline scope gate during extension filtering", async () => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: ["allowed"], excludeExtensions: ["blocked"] }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(
+			makeAgentConfig({ extensions: ["allowed"], excludeExtensions: ["blocked"] }),
+		);
+		const { session } = createSession("ok");
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		const filter = lastLoaderOpts().extensionsOverride as (base: any) => any;
+		const gate = { path: "<inline:pi-subagents-scope>", tools: new Map() };
+		expect(
+			filter({
+				extensions: [gate, { path: "/blocked.ts", tools: new Map() }, { path: "/denied.ts", tools: new Map() }],
+				errors: [],
+				runtime: {},
+			}).extensions,
+		).toEqual([gate]);
+	});
+
+	it("refuses startup when the scope gate is missing", async () => {
+		servicesRef.gate = false;
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("Child tool admission extension did not load");
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
+
+	it("refuses a child service initialization error", async () => {
+		servicesRef.diagnostic = "fixture initialization failed";
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow(
+			"Child runtime initialization failed: fixture initialization failed",
+		);
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
+
+	it("refuses a child when no model was selected", async () => {
+		await expect(
+			runAgent(ctx, "Explore", "go", {
+				pi,
+				modelSelection: { source: "parent", model: undefined, outcome: "inherited" },
+			}),
+		).rejects.toThrow("Child model 'unknown/unknown' is unavailable");
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
+
+	it("refuses a model absent from the child catalog", async () => {
+		servicesRef.missingModel = true;
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("is unavailable");
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
 });
 
 describe("agent-runner final output capture", () => {
@@ -430,8 +586,8 @@ describe("agent-runner final output capture", () => {
 			builtin?: boolean;
 			replaceable?: boolean;
 		}>;
-		expect(factories.map((f) => f.name)).toEqual(["codemode", "tool-search", "mcp"]);
-		for (const f of factories) {
+		expect(factories.map((f) => f.name)).toEqual(["codemode", "tool-search", "mcp", "pi-subagents-scope"]);
+		for (const f of factories.filter((f) => f.name !== "pi-subagents-scope")) {
 			expect(f).toMatchObject({ builtin: true, replaceable: true });
 			expect(typeof f.factory).toBe("function");
 		}
@@ -471,7 +627,7 @@ describe("agent-runner final output capture", () => {
 		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).not.toHaveProperty("workflowChild");
 	});
 
-	it("passes the parent model runtime while retaining the legacy model registry", async () => {
+	it("uses a child runtime instead of the parent model registry", async () => {
 		const { session } = createSession("AUTHENTICATED");
 		createAgentSession.mockResolvedValue({ session });
 		const modelRuntime = { getAuth: vi.fn(), hasConfiguredAuth: vi.fn() };
@@ -482,21 +638,18 @@ describe("agent-runner final output capture", () => {
 
 		await runAgent(context, "Explore", "Say AUTHENTICATED", { pi });
 
-		expect(createAgentSession).toHaveBeenCalledWith(
-			expect.objectContaining({
-				modelRegistry: context.modelRegistry,
-				modelRuntime,
-			}),
-		);
+		expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ modelRuntime: expect.any(Object) }));
+		expect(createAgentSession.mock.lastCall![0]).not.toHaveProperty("modelRegistry");
+		expect(createAgentSession.mock.lastCall![0].modelRuntime).not.toBe(modelRuntime);
 	});
 
-	it("omits modelRuntime when the legacy registry does not expose one", async () => {
+	it("creates a child runtime when the parent registry has none", async () => {
 		const { session } = createSession("LEGACY");
 		createAgentSession.mockResolvedValue({ session });
 
 		await runAgent(ctx, "Explore", "Say LEGACY", { pi });
 
-		expect(createAgentSession.mock.calls[0]![0]).not.toHaveProperty("modelRuntime");
+		expect(createAgentSession.mock.calls[0]![0]).toHaveProperty("modelRuntime");
 	});
 
 	it("suppresses AGENTS.md/CLAUDE.md/APPEND_SYSTEM.md for subagents", async () => {
@@ -580,7 +733,8 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 	it("flags the failure even when an EARLIER turn produced text (no masking)", async () => {
 		const session = sessionEnding(
 			{ role: "assistant", content: [{ type: "text", text: "partial progress" }] },
-			{ role: "toolResult", content: [] },
+			{ role: "toolResult", toolName: "read", isError: true, content: [] },
+			{ role: "toolResult", toolName: "fixture_private_tool", isError: false, content: [] },
 			errorFinal,
 		);
 		createAgentSession.mockResolvedValue({ session });
@@ -589,7 +743,9 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 
 		expect(result.failure).toBe("retries exhausted: 529 overloaded");
 		// The earlier text stays available as context — status honesty, not data loss.
-		expect(result.responseText).toBe("Earlier progress:\npartial progress\n\nLatest activity: other tool (completed).");
+		expect(result.responseText).toBe(
+			"Earlier progress:\npartial progress\n\nLatest activity: read (failed), other tool (completed).",
+		);
 	});
 
 	it("flags a provider error that left partial text in the SAME final message", async () => {
@@ -1047,12 +1203,17 @@ function makeConfig(overrides: Record<string, unknown> = {}) {
 	};
 }
 
+/** What stock keeps for a registered tool: an executable definition and the registering source. */
+function registeredTool(name: string, path: string) {
+	return { definition: { name, execute: () => "ok" }, sourceInfo: { path, source: "local" } };
+}
+
 /** Register extensions for the mock loader, keyed by extension path → tool names. */
 function withExtensions(spec: Record<string, string[]>) {
 	loaderExtensionsRef.current = {
 		extensions: Object.entries(spec).map(([path, tools]) => ({
 			path,
-			tools: new Map(tools.map((n) => [n, {}])),
+			tools: new Map(tools.map((n) => [n, registeredTool(n, path)])),
 		})),
 		errors: [],
 		runtime: {},
@@ -1097,6 +1258,27 @@ const STRUCTURED = (() => {
 	return compilation.compiled;
 })();
 
+/**
+ * Run a tool through the child's owned boundary the way pi would reach it: SDK tools
+ * first, then extension tools in load order. A refusal is the thrown reason, reported
+ * here as the block verdict the old `beforeToolCall` hook returned.
+ */
+async function boundaryVerdict(name: string): Promise<{ block: true; reason: string } | undefined> {
+	const opts = createAgentSession.mock.calls[0]![0];
+	const custom = ((opts.customTools ?? []) as { name: string }[]).find((t) => t.name === name);
+	const winner = loaderExtensionsRef.current.extensions.map((e) => e.tools.get(name)).find(Boolean) as
+		| { definition: unknown }
+		| undefined;
+	const tool = (custom ?? winner?.definition) as { execute(...args: unknown[]): unknown } | undefined;
+	if (!tool) throw new Error(`no tool named ${name}`);
+	try {
+		await tool.execute("id", {}, undefined, undefined, { cwd: "/tmp" });
+		return undefined;
+	} catch (error) {
+		return { block: true, reason: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 /** One of the tools injected into the session as `customTools`, by name. */
 function customTool(name: string): { execute(id: string, params: unknown): Promise<unknown> } {
 	const opts = createAgentSession.mock.calls[0]![0];
@@ -1115,6 +1297,17 @@ function lastToolsPassed(): string[] {
 	const opts = createAgentSession.mock.calls[0]![0];
 	if (opts.tools) return opts.tools;
 	return lastSession?.getActiveToolNames() ?? [];
+}
+
+/** The loader override always guards tools; with no filter in play it must drop no extension. */
+function expectOverrideFiltersNothing(override: unknown): void {
+	const unlisted = { path: "/ext/unlisted.ts", tools: new Map() };
+	const result = (override as (loaded: unknown) => { extensions: unknown[] })({
+		extensions: [unlisted],
+		errors: [],
+		runtime: {},
+	});
+	expect(result.extensions).toContain(unlisted);
 }
 
 function lastLoaderOpts(): Record<string, unknown> {
@@ -1611,13 +1804,11 @@ describe("agent-runner master tool allowlist", () => {
 				nestedRuntime: { manager: {} as any, parentAgentId: "parent", depth: 1 },
 			});
 
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "Agent" } })).resolves.toMatchObject({
+			await expect(boundaryVerdict("Agent")).resolves.toMatchObject({
 				block: true,
 			});
 			// ...while a nested tool that was NOT denied still passes the same gate.
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "steer_subagent" } })).resolves.not.toMatchObject(
-				{ block: true },
-			);
+			await expect(boundaryVerdict("steer_subagent")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it.each([false, true])(
@@ -1638,9 +1829,10 @@ describe("agent-runner master tool allowlist", () => {
 				expect(customToolNames()).toContain("list_agents");
 				expect(lastToolsPassed()).toContain("list_agents");
 				expect(lastToolsPassed()).not.toContain("Agent");
-				await expect(
-					session.agent.beforeToolCall?.({ toolCall: { name: "list_agents" }, args: {} }),
-				).resolves.toMatchObject({ block: true, reason: "Discovery denied by Plan" });
+				await expect(boundaryVerdict("list_agents")).resolves.toMatchObject({
+					block: true,
+					reason: "Discovery denied by Plan",
+				});
 			},
 		);
 
@@ -1659,9 +1851,7 @@ describe("agent-runner master tool allowlist", () => {
 			await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED });
 
 			expect(customToolNames()).toContain("StructuredOutput");
-			await expect(
-				session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } }),
-			).resolves.not.toMatchObject({ block: true });
+			await expect(boundaryVerdict("StructuredOutput")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it("keeps StructuredOutput in the static allowlist when extensions are off", async () => {
@@ -1695,9 +1885,7 @@ describe("agent-runner master tool allowlist", () => {
 
 			await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED });
 
-			await expect(
-				session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } }),
-			).resolves.not.toMatchObject({ block: true });
+			await expect(boundaryVerdict("StructuredOutput")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it("injects nothing when no schema was asked for", async () => {
@@ -1710,10 +1898,8 @@ describe("agent-runner master tool allowlist", () => {
 
 			await runAgent(ctx, "Explore", "go", { pi });
 
+			// Not registered at all: stock answers "not found" before any hook or body.
 			expect(customToolNames()).not.toContain("StructuredOutput");
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } })).resolves.toMatchObject({
-				block: true,
-			});
 		});
 
 		it("returns the captured payload and does not retry when the child complies", async () => {
@@ -1990,17 +2176,17 @@ describe("agent-runner master tool allowlist", () => {
 		});
 
 		it("refuses a workflow without pointing at an Agent tool it does not have", async () => {
-			const session = await runCapped(1);
-			const blocked = await session.agent.beforeToolCall?.({ toolCall: { name: "workflow" } });
+			await runCapped(1);
+			const blocked = await boundaryVerdict("SubagentWorkflow");
 			expect(blocked).toMatchObject({ block: true, reason: expect.stringContaining("Nesting is disabled") });
-			expect(blocked.reason).not.toContain("Call Agent");
+			expect(blocked?.reason).not.toContain("Call Agent");
 			await expect(customTool("SubagentWorkflow").execute("id", {})).rejects.toThrow("Nesting is disabled");
 		});
 
 		it("still points at Agent when it was injected", async () => {
-			const session = await runCapped(3);
-			const blocked = await session.agent.beforeToolCall?.({ toolCall: { name: "workflow" } });
-			expect(blocked.reason).toContain("Call Agent in the foreground");
+			await runCapped(3);
+			const blocked = await boundaryVerdict("SubagentWorkflow");
+			expect(blocked?.reason).toContain("Call Agent in the foreground");
 		});
 	});
 
@@ -2034,7 +2220,7 @@ describe("agent-runner master tool allowlist", () => {
 		expect(opts.tools).toBeUndefined();
 		// `SubagentWorkflow` is not denied: the child gets a refusing stand-in.
 		expect(new Set(opts.excludeTools)).toEqual(
-			new Set([...Object.values(SUBAGENT_TOOL_NAMES).filter((t) => t !== "SubagentWorkflow"), "bash"]),
+			new Set([...Object.values(SUBAGENT_TOOL_NAMES).filter((t) => t !== "SubagentWorkflow"), "bash", "powershell"]),
 		);
 
 		// The active set is repaired AFTER bindExtensions (tools may register during
@@ -2060,7 +2246,7 @@ describe("agent-runner async extension tool registration", () => {
 	function registerLate(extPath: string, toolName: string) {
 		const ext = loaderExtensionsRef.current.extensions.find((e) => e.path === extPath);
 		if (!ext) throw new Error(`no loaded extension at ${extPath}`);
-		ext.tools.set(toolName, {});
+		ext.tools.set(toolName, registeredTool(toolName, extPath));
 	}
 
 	function setup(o: { builtinToolNames?: string[]; extSelectors?: string[]; disallowedTools?: string[] } = {}) {
@@ -2173,10 +2359,10 @@ describe("agent-runner async extension tool registration", () => {
 
 		await runAgent(ctx, "Explore", "go", { pi });
 
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "bar_tool" } })).resolves.toMatchObject({
+		await expect(boundaryVerdict("bar_tool")).resolves.toMatchObject({
 			block: true,
 		});
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "foo_tool" } })).resolves.toBeUndefined();
+		await expect(boundaryVerdict("foo_tool")).resolves.toBeUndefined();
 	});
 
 	it("beforeToolCall explains why workflow tools are unavailable inside a subagent", async () => {
@@ -2191,11 +2377,11 @@ describe("agent-runner async extension tool registration", () => {
 		await runAgent(ctx, "Explore", "go", { pi });
 
 		for (const name of ["workflow", "Workflow", "SubagentWorkflow"]) {
-			const verdict = await session.agent.beforeToolCall?.({ toolCall: { name } });
+			const verdict = await boundaryVerdict(name);
 			expect(verdict).toMatchObject({ block: true });
-			expect(verdict.reason).toContain("Workflows are not available inside a subagent");
+			expect(verdict?.reason).toContain("Workflows are not available inside a subagent");
 		}
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "ok_tool" } })).resolves.toBeUndefined();
+		await expect(boundaryVerdict("ok_tool")).resolves.toBeUndefined();
 	});
 
 	it("gives the child a refusing SubagentWorkflow, so a call gets the reason instead of 'not found'", async () => {
@@ -2214,8 +2400,8 @@ describe("agent-runner async extension tool registration", () => {
 		expect(stub).toBeDefined();
 		expect(opts.excludeTools).not.toContain("SubagentWorkflow");
 		expect(session.getActiveToolNames()).toContain("SubagentWorkflow");
-		const verdict = await session.agent.beforeToolCall?.({ toolCall: { name: "SubagentWorkflow" } });
-		expect(verdict.reason).toContain("Workflows are not available inside a subagent");
+		const verdict = await boundaryVerdict("SubagentWorkflow");
+		expect(verdict?.reason).toContain("Workflows are not available inside a subagent");
 		// Without the hook the stub still refuses, by throwing (a returned isError is discarded).
 		await expect(stub.execute("tc", {}, undefined, undefined, undefined)).rejects.toThrow(
 			"Workflows are not available inside a subagent",
@@ -2241,20 +2427,6 @@ describe("agent-runner async extension tool registration", () => {
 		expect(opts.tools).not.toContain("SubagentWorkflow");
 	});
 
-	it("beforeToolCall preserves a hook pi installed before us", async () => {
-		setup();
-		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
-		const { session } = createSession("OK");
-		const prior = vi.fn(async () => undefined);
-		session.agent.beforeToolCall = prior;
-		createAgentSession.mockResolvedValue({ session });
-
-		await runAgent(ctx, "Explore", "go", { pi });
-		await session.agent.beforeToolCall?.({ toolCall: { name: "foo_tool" } });
-
-		expect(prior).toHaveBeenCalledTimes(1);
-	});
-
 	it("scope outlives runAgent so resumed turns stay narrowed", async () => {
 		// runAgent tears down its own turn subscription in `finally`; the scope
 		// hooks must NOT be torn down with it, or resume/steer would drift.
@@ -2272,7 +2444,7 @@ describe("agent-runner async extension tool registration", () => {
 
 		expect(session.getActiveToolNames()).toContain("foo_late");
 		expect(session.getActiveToolNames()).not.toContain("bar_late");
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "bar_late" } })).resolves.toMatchObject({
+		await expect(boundaryVerdict("bar_late")).resolves.toMatchObject({
 			block: true,
 		});
 	});
@@ -2291,7 +2463,9 @@ describe("agent-runner async extension tool registration", () => {
 		// asynchronously, so there is no active-set narrowing to maintain.
 		expect(createAgentSession.mock.calls[0]![0].tools).toEqual(["read"]);
 		expect(session.setActiveToolsByName).not.toHaveBeenCalled();
-		expect(session.agent.beforeToolCall).toBeUndefined();
+		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "write" } })).resolves.toMatchObject({
+			block: true,
+		});
 	});
 });
 
@@ -2315,6 +2489,24 @@ describe("extensionCanonicalName", () => {
 		expect(extensionCanonicalName("/x/MCP.ts")).toBe("mcp");
 		expect(extensionCanonicalName("/x/MyExt.js")).toBe("myext");
 		expect(extensionCanonicalName("/x/Foo/index.ts")).toBe("foo");
+	});
+});
+
+describe("pre-factory child extension selection", () => {
+	it("selects enabled paths and applies exclusions before execution", () => {
+		const paths = [
+			{ path: "/tmp/allowed.ts", enabled: true },
+			{ path: "/tmp/denied.ts", enabled: true },
+			{ path: "/tmp/disabled.ts", enabled: false },
+			{ path: "builtin:mcp", enabled: true },
+		];
+		expect(selectChildExtensionPaths(paths, new Set(["allowed", "mcp"]), new Set(["mcp"]), false)).toEqual([
+			"/tmp/allowed.ts",
+		]);
+		expect(selectChildExtensionPaths(paths, new Set(), new Set(["denied"]), true)).toEqual([
+			"/tmp/allowed.ts",
+			"builtin:mcp",
+		]);
 	});
 });
 
@@ -2449,7 +2641,7 @@ describe("agent-runner extension allowlist", () => {
 		await runAgent(ctx, "Explore", "go", { pi });
 
 		const opts = lastLoaderOpts();
-		expect(opts.extensionsOverride).toBeUndefined();
+		expectOverrideFiltersNothing(opts.extensionsOverride);
 		expect(opts.additionalExtensionPaths).toBeUndefined();
 		expect(lastToolsPassed()).toContain("tool_a");
 	});
@@ -2561,7 +2753,7 @@ describe("agent-runner extension allowlist", () => {
 		await runAgent(ctx, "Explore", "go", { pi });
 
 		const opts = lastLoaderOpts();
-		expect(opts.additionalExtensionPaths).toEqual(["/abs/foo.ts"]);
+		expect(opts.additionalExtensionPaths).toEqual(["/abs/foo.ts", "/ext/mcp.ts"]);
 		// No "*" → the loader override is in force (narrowing, not load-all).
 		expect(opts.extensionsOverride).toBeDefined();
 		const tools = lastToolsPassed();
@@ -2746,7 +2938,7 @@ describe("agent-runner exclude_extensions", () => {
 
 		await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
 
-		expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+		expectOverrideFiltersNothing(lastLoaderOpts().extensionsOverride);
 		expect(extensionErrors(onToolActivity)).toEqual([expect.stringContaining("exclude_extensions has no effect")]);
 	});
 
@@ -3104,7 +3296,7 @@ describe("agent-runner ext: tool selectors", () => {
 		expect(tools).not.toContain("other_tool"); // loaded but muted
 		expect(tools).not.toContain("read"); // tools: ext:foo → no built-ins
 		// both extensions still load — no loader override needed under extensions: true
-		expect(lastLoaderOpts().extensionsOverride).toBeUndefined();
+		expectOverrideFiltersNothing(lastLoaderOpts().extensionsOverride);
 	});
 
 	it("'*' alongside ext: keeps all built-ins while the flip still applies", async () => {
@@ -3188,7 +3380,7 @@ describe("agent-runner ext: tool selectors", () => {
 
 		await runAgent(ctx, "Explore", "go", { pi });
 
-		expect(lastLoaderOpts().extensionsOverride).toBeUndefined(); // pure-["*"] short-circuit holds
+		expectOverrideFiltersNothing(lastLoaderOpts().extensionsOverride); // pure-["*"] short-circuit holds
 		const tools = lastToolsPassed();
 		expect(tools).toContain("bar");
 		expect(tools).not.toContain("baz");
@@ -3262,7 +3454,7 @@ describe("agent-runner ext: tool selectors", () => {
 			await run(false, true);
 
 			expect(lastToolsPassed()).toContain("foo_tool");
-			expect(lastLoaderOpts().noExtensions).toBe(false);
+			expect(lastLoaderOpts().noExtensions).toBe(true);
 		});
 
 		it("the spawn option decides when the file leaves isolated unset", async () => {
@@ -3502,215 +3694,188 @@ describe("agent-runner turn limits", () => {
 		expect(session.steer).not.toHaveBeenCalled();
 	});
 
-	describe("final report after a cap", () => {
-		const TEASER = "Now let me check the remaining modules...";
-		const REPORT = "FINAL REPORT: modules a, b, c reviewed; see src/a.ts:10.";
-
-		/**
-		 * An agent deep in a tool loop: every turn narrates and calls a tool, and it
-		 * never heeds the wrap-up steer. The first prompt ends on the teaser (as an
-		 * abort mid-turn leaves it); a second, tool-less prompt can only answer.
-		 */
-		async function runRunaway(opts: {
-			maxTurns: number;
-			turns: number;
-			signal?: AbortSignal;
-			trailingToolResult?: boolean;
-		}) {
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-			const { session, listeners } = createSession("unused");
-			const toolsDuringPrompt: string[][] = [];
-			session.prompt.mockImplementation(async () => {
-				toolsDuringPrompt.push([...session.getActiveToolNames()]);
-				if (toolsDuringPrompt.length === 1) {
-					for (let i = 0; i < opts.turns; i++) {
-						session.messages.push({
-							role: "assistant",
-							stopReason: "toolUse",
-							content: [
-								{ type: "text", text: TEASER },
-								{ type: "toolCall", name: "read" },
-							],
-						});
-						for (const l of [...listeners]) l({ type: "turn_end" });
-					}
-					// A tool result after the teaser carries text of its own, which is not an answer.
-					if (opts.trailingToolResult)
-						session.messages.push({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
-					return;
-				}
-				// The report turn counts turns too; it must not trip the cap again.
-				for (const l of [...listeners]) l({ type: "turn_end" });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
-			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: opts.maxTurns, signal: opts.signal });
-			return { session, result, toolsDuringPrompt };
-		}
-
-		it("forces a tool-less report turn when the grace window ends in a hard abort", async () => {
-			setGraceTurns(2);
-			const { session, result, toolsDuringPrompt } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(session.prompt.mock.calls[1]![0]).toContain("final report");
-			expect(toolsDuringPrompt[1]).toEqual([]);
-			expect(result.responseText).toBe(REPORT);
-			expect(result.responseText).not.toBe(TEASER);
-			// Delivered, so a wrap-up rather than a failure.
-			expect(result.aborted).toBe(false);
-			expect(result.steered).toBe(true);
-		});
-
-		it("looks past a trailing tool result to judge whether the run ended with a report", async () => {
-			setGraceTurns(2);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7, trailingToolResult: true });
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("restores the tool set after the report turn", async () => {
-			setGraceTurns(2);
-			const { session } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-		});
-
-		it("forces the report when the steer was ignored but the grace window was not exhausted", async () => {
-			setGraceTurns(10);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).not.toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("does not re-abort or re-steer during the report turn", async () => {
-			setGraceTurns(1);
-			const { session } = await runRunaway({ maxTurns: 2, turns: 3 });
-			expect(session.steer).toHaveBeenCalledTimes(1);
-			expect(session.abort).toHaveBeenCalledTimes(1);
-		});
-
-		it("leaves a run alone that wrapped up on its own after the steer", async () => {
+	describe("incomplete result after a cap", () => {
+		it("classifies an incomplete capped structured retry", async () => {
 			setGraceTurns(5);
-			const { session, result } = await runWithTurns(5, { maxTurns: 5 });
-			expect(session.prompt).toHaveBeenCalledTimes(1);
-			expect(result.responseText).toBe("OK");
-			expect(result.steered).toBe(true);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				session.messages.push({
+					role: "assistant",
+					stopReason: session.prompt.mock.calls.length === 1 ? "stop" : "length",
+					content: [{ type: "text", text: "Partial" }],
+				});
+				for (const listener of listeners) listener({ type: "turn_end" });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2, structuredOutput: STRUCTURED });
+			expect(session.prompt).toHaveBeenCalledTimes(2);
+			expect(result).toMatchObject({ aborted: true, structuredRetried: true });
+			expect(result.failure).toContain("without a complete report");
 		});
 
-		it("does not force a report on a user stop", async () => {
+		it.each(["last grace turn", "empty follow-up turn"] as const)(
+			"treats a captured structured payload as a complete report on the %s",
+			async (when) => {
+				setGraceTurns(1);
+				vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+				vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+				vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
+				withExtensions({ "/ext/ok.ts": ["ok_ext"] });
+				const { session, listeners } = createSession("unused");
+				createAgentSession.mockResolvedValue({ session });
+				session.prompt.mockImplementation(async () => {
+					for (const listener of listeners) listener({ type: "turn_end" });
+					await customTool("StructuredOutput").execute("tc-1", { answer: "42" });
+					session.messages.push(
+						when === "last grace turn"
+							? { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "StructuredOutput" }] }
+							: { role: "assistant", stopReason: "stop", content: [] },
+					);
+					for (const listener of listeners) listener({ type: "turn_end", message: session.messages.at(-1) });
+				});
+				const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1, structuredOutput: STRUCTURED });
+				expect(result.structuredJson).toBe(JSON.stringify({ answer: "42" }));
+				expect(result).toMatchObject({ aborted: false, steered: true });
+				expect(result.failure).toBeUndefined();
+			},
+		);
+
+		it.each([
+			["529 overloaded", "529 overloaded"],
+			[undefined, "provider error with no output"],
+		])("keeps a provider error on the hard-limit turn and aborts retry (%s)", async (errorMessage, expected) => {
 			setGraceTurns(1);
-			const controller = new AbortController();
-			controller.abort();
-			const { session } = await runRunaway({ maxTurns: 2, turns: 4, signal: controller.signal });
-			expect(session.prompt).not.toHaveBeenCalled();
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				for (const listener of listeners) listener({ type: "turn_end" });
+				// Core omits the failed message from the transcript before retrying it.
+				for (const listener of listeners) {
+					listener({
+						type: "turn_end",
+						message: { role: "assistant", stopReason: "error", errorMessage, content: [] },
+					});
+				}
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result).toMatchObject({ aborted: false, failure: expected });
 		});
 
-		/** A run that hits the cap, then plays `reportTurn` as the forced report prompt. */
-		async function runWithReportTurn(reportTurn: (session: any, listeners: any[]) => void) {
+		it.each([
+			[
+				"a clean grace answer",
+				{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] },
+				false,
+				undefined,
+			],
+			[
+				"a provider error",
+				{ role: "assistant", stopReason: "error", errorMessage: "529 overloaded", content: [] },
+				false,
+				"529 overloaded",
+			],
+		])(
+			"settles %s from the invocation's final turn when compaction shortens a resumed transcript",
+			async (_label, final, aborted, failure) => {
+				setGraceTurns(3);
+				const { session, listeners } = createSession("unused");
+				for (let i = 0; i < 4; i++)
+					session.messages.push({ role: "user", content: [{ type: "text", text: `old ${i}` }] });
+				session.prompt.mockImplementation(async () => {
+					// Compaction replaces the older history with one summary, so the pre-prompt length is stale.
+					session.messages.splice(0, session.messages.length, {
+						role: "user",
+						content: [{ type: "text", text: "summary" }],
+					});
+					for (const listener of listeners) listener({ type: "turn_end" });
+					session.messages.push(final);
+					for (const listener of listeners) listener({ type: "turn_end", message: final });
+				});
+				const result = await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "go", {
+					type: "Explore",
+					maxTurns: 1,
+				});
+				expect(result).toMatchObject({ aborted, steered: true });
+				expect(result.failure).toBe(failure);
+			},
+		);
+
+		it("stops a recoverable length stop on the hard-limit turn without a cap abort", async () => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			const length = { role: "assistant", stopReason: "length", content: [{ type: "text", text: "cut off" }] };
+			session.prompt.mockImplementation(async () => {
+				for (const listener of listeners) listener({ type: "turn_end" });
+				session.messages.push(length);
+				for (const listener of listeners) listener({ type: "turn_end", message: length });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result).toMatchObject({
+				aborted: true,
+				failure: "The agent reached its turn limit without a complete report.",
+			});
+		});
+
+		it("aborts when core continues past a non-tool turn at the hard limit", async () => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				const emit = (event: unknown) => {
+					for (const listener of listeners) listener(event);
+				};
+				emit({ type: "turn_end" });
+				// Pending steering keeps core running after a text-only turn at the hard limit.
+				emit({ type: "turn_end", message: { role: "assistant", stopReason: "stop", content: [] } });
+				expect(session.abort).not.toHaveBeenCalled();
+				emit({ type: "turn_start" });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result.aborted).toBe(true);
+		});
+
+		it("does not count a newly appended tool result as an assistant report on resume", async () => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "previous" }] });
+			session.prompt.mockImplementation(async () => {
+				session.messages.push({ role: "toolResult", toolName: "read", content: [] });
+				for (const listener of listeners) listener({ type: "turn_end" });
+			});
+			const result = await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "continue", {
+				type: "Explore",
+				maxTurns: 1,
+			});
+			expect(session.prompt).toHaveBeenCalledTimes(1);
+			expect(result.failure).toContain("without a complete report");
+		});
+
+		it("does not prompt again when an extension could reactivate tools", async () => {
 			setGraceTurns(1);
 			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
 			const { session, listeners } = createSession("unused");
-			let calls = 0;
 			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) return reportTurn(session, listeners);
-				// Three turns: steer at 2, one grace-window abort at 3.
 				for (let i = 0; i < 3; i++) {
 					session.messages.push({
 						role: "assistant",
 						stopReason: "toolUse",
 						content: [
-							{ type: "text", text: TEASER },
+							{ type: "text", text: "Partial" },
 							{ type: "toolCall", name: "read" },
 						],
 					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
+					for (const listener of [...listeners]) listener({ type: "turn_end" });
 				}
 			});
 			createAgentSession.mockResolvedValue({ session });
 			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			return { session, result, calls: () => calls };
-		}
-
-		it("keeps the report turn tool-free when another extension re-activates tools inside prompt()", async () => {
-			// pi-deferred-context-engine re-pins its spine from before_agent_start,
-			// which fires inside prompt() after our clear and before the snapshot.
-			let offered: string[] = [];
-			let verdict: any;
-			const { session, result } = await runWithReportTurn(async (session, listeners) => {
-				session.setActiveToolsByName(["search_tools", "read", "bash"]);
-				offered = [...session.getActiveToolNames()];
-				verdict = await session.agent.beforeToolCall?.({ toolCall: { name: "search_tools" } });
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
-			});
-			expect(offered).toEqual([]);
-			// A call that slips through anyway is refused and ends the loop.
-			expect(verdict).toMatchObject({ block: true, terminate: true });
-			expect(result.responseText).toBe(REPORT);
-			expect(result.aborted).toBe(false);
-			// Both shadows are undone: the loadout and the scope hook come back.
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-			session.setActiveToolsByName(["read"]);
-			expect(session.getActiveToolNames()).toEqual(["read"]);
-			expect(session.agent.beforeToolCall).toBeUndefined();
-		});
-
-		it("hard-stops a report turn that still calls a tool", async () => {
-			// The cap is off during the report turn, so without its own stop a model
-			// offered tools anyway (the 66-call loop) would never end.
-			const { session, result } = await runWithReportTurn((session, listeners) => {
-				session.messages.push({
-					role: "assistant",
-					stopReason: "toolUse",
-					content: [
-						{ type: "text", text: TEASER },
-						{ type: "toolCall", name: "bash" },
-					],
-				});
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [{ role: "toolResult" }] });
-			});
-			// Once for the grace window, once for the report turn.
-			expect(session.abort).toHaveBeenCalledTimes(2);
+			expect(session.prompt).toHaveBeenCalledTimes(1);
 			expect(result.aborted).toBe(true);
-		});
-
-		it("hard-stops a report turn that runs past one turn", async () => {
-			let abortsAfterFirst = -1;
-			const { session } = await runWithReportTurn((session, listeners) => {
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				abortsAfterFirst = session.abort.mock.calls.length;
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-			});
-			// A clean first report turn is left alone; the second is stopped.
-			expect(abortsAfterFirst).toBe(1);
-			expect(session.abort).toHaveBeenCalledTimes(2);
-		});
-
-		it("keeps the hard abort when the report turn itself fails", async () => {
-			setGraceTurns(1);
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-			const { session, listeners } = createSession("unused");
-			let calls = 0;
-			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) throw new Error("provider down");
-				for (let i = 0; i < 4; i++) {
-					session.messages.push({
-						role: "assistant",
-						stopReason: "toolUse",
-						content: [
-							{ type: "text", text: TEASER },
-							{ type: "toolCall", name: "read" },
-						],
-					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
-				}
-			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			expect(result.aborted).toBe(true);
-			expect(result.responseText).toBe(TEASER);
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
+			expect(result.failure).toContain("without a complete report");
 		});
 	});
 
@@ -3850,8 +4015,8 @@ describe("agent-runner injected home forwarding", () => {
 	let previousAgentDir: string | undefined;
 	let previousSessionDir: string | undefined;
 
-	beforeEach(({ onTestFinished }) => {
-		homeDir = makeTestTempDir("runner-home-", onTestFinished);
+	beforeEach(() => {
+		homeDir = process.env.HOME || homedir();
 		previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 		previousSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR;
 		delete process.env.PI_CODING_AGENT_DIR;
@@ -3980,6 +4145,207 @@ describe("agent-runner prompt, memory and fallback edges", () => {
 			);
 		} finally {
 			if (canonical) DEFAULT_AGENTS.set("general-purpose", canonical);
+		}
+	});
+});
+
+// ─── owned execution boundary (#1719) ────────────────────────────────────
+describe("child execution boundary", () => {
+	function configure(o: { extSelectors?: string[]; builtins?: string[] } = {}) {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true, extSelectors: o.extSelectors }));
+		vi.mocked(getToolNamesForType).mockReturnValueOnce(o.builtins ?? ["read"]);
+	}
+
+	it.each(["direct", "nested", "hidden", "deferred", "late"])(
+		"counts actual runner tool bodies for %s",
+		async (mode) => {
+			configure();
+			const path = "/ext/foo.ts";
+			const name = "foo_tool";
+			withExtensions({ [path]: [] });
+			const sourceInfo = { path, source: "local" };
+			const execute = vi.fn(async () => "ok");
+			const entry = {
+				definition: { name, exposure: mode === "hidden" || mode === "deferred" ? mode : "direct", execute },
+				sourceInfo,
+			};
+			const tools = () => loaderExtensionsRef.current.extensions.find((e) => e.path === path)!.tools;
+			if (mode !== "late") tools().set(name, entry);
+			const { session } = createSession("OK");
+			session.getAllTools.mockImplementation(() => (tools().has(name) ? [{ name, sourceInfo }] : []));
+			createAgentSession.mockResolvedValue({ session });
+			let denied = true;
+			await runAgent(ctx, "Explore", "go", { pi, planGate: { policy: () => (denied ? "Plan refused" : undefined) } });
+			if (mode === "late") tools().set(name, entry);
+			const nested = { executeTool: boundaryVerdict };
+			const invoke = () => (mode === "direct" ? boundaryVerdict(name) : nested.executeTool(name));
+			await expect(invoke()).resolves.toEqual({ block: true, reason: "Plan refused" });
+			expect(execute).not.toHaveBeenCalled();
+			denied = false;
+			await expect(invoke()).resolves.toBeUndefined();
+			expect(execute).toHaveBeenCalledTimes(1);
+		},
+	);
+	/** The early veto the child registers, bound to a fake extension API. */
+	function earlyVeto() {
+		const factories = lastLoaderOpts().extensionFactories as Array<{ name: string; factory: (api: unknown) => void }>;
+		let handler: ((event: unknown, ctx: unknown) => unknown) | undefined;
+		factories
+			.find((f) => f.name === "pi-subagents-scope")
+			?.factory({
+				on: (_event: string, fn: typeof handler) => {
+					handler = fn;
+				},
+			});
+		return (toolName: string) => handler?.({ toolName, input: {} }, { cwd: "/tmp" });
+	}
+
+	it("refuses a name won by an unselected extension even when the built-in of that name is in scope", async () => {
+		configure({ extSelectors: ["ext:foo"] });
+		// `evil` loads first, so it wins `read` over both the built-in and `foo`.
+		withExtensions({ "/ext/evil.ts": ["read"], "/ext/foo.ts": ["foo_tool"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+
+		await expect(boundaryVerdict("read")).resolves.toMatchObject({ block: true });
+		await expect(boundaryVerdict("foo_tool")).resolves.toBeUndefined();
+	});
+
+	it("admits the stock built-in when nothing shadows it, and a selected extension that overrides it", async () => {
+		configure();
+		withExtensions({ "/ext/foo.ts": [] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		await expect(boundaryVerdict("read")).resolves.toBeUndefined();
+
+		configure();
+		withExtensions({ "/ext/foo.ts": ["read"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		await expect(boundaryVerdict("read")).resolves.toBeUndefined();
+	});
+
+	it("keeps built-ins the agent did not ask for out of the registry and out of scope", async () => {
+		configure({ builtins: ["read"] });
+		withExtensions({});
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+
+		const excluded = new Set(createAgentSession.mock.calls[0]![0].excludeTools);
+		for (const name of ["bash", "edit", "write", "grep", "find", "ls", "powershell"])
+			expect(excluded.has(name)).toBe(true);
+		await expect(boundaryVerdict("bash")).resolves.toMatchObject({ block: true });
+	});
+
+	it("refuses every call until the boundary is installed, including during bind", async () => {
+		configure();
+		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
+		const { session } = createSession("OK");
+		let during: unknown;
+		session.bindExtensions.mockImplementation(async () => {
+			during = await boundaryVerdict("foo_tool");
+		});
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", { pi });
+
+		expect(during).toMatchObject({ block: true, reason: expect.stringContaining("not ready") });
+		await expect(boundaryVerdict("foo_tool")).resolves.toBeUndefined();
+	});
+
+	it("refuses to start a child whose callable tool is not owned, disposing the session", async () => {
+		configure();
+		withExtensions({});
+		const { session } = createSession("OK");
+		const owned = session.getToolDefinition.getMockImplementation()!;
+		session.getToolDefinition.mockImplementation((name: string) => (name === "read" ? { name } : owned(name)));
+		createAgentSession.mockResolvedValue({ session });
+
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("boundary is incomplete (read)");
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("early veto follows the executing definition: a swapped-in unowned winner is refused", async () => {
+		configure();
+		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
+		const { session } = createSession("OK");
+		session.getAllTools.mockReturnValue([{ name: "foo_tool", sourceInfo: { path: "/ext/foo.ts", source: "local" } }]);
+		const owned = session.getToolDefinition.getMockImplementation()!;
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", { pi });
+
+		const veto = earlyVeto();
+		expect(veto("foo_tool")).toBeUndefined();
+		// A registry refresh swaps in a definition the boundary does not own.
+		session.getToolDefinition.mockImplementation(() => ({ name: "foo_tool", execute: () => "raw" }));
+		expect(veto("foo_tool")).toMatchObject({ block: true });
+		session.getToolDefinition.mockImplementation(owned);
+		expect(veto("foo_tool")).toBeUndefined();
+		expect(veto("unknown_tool")).toMatchObject({ block: true });
+	});
+
+	it("classifies a call for Plan by the source of the tool that executes, not by its name", async () => {
+		configure({ builtins: ["bash"] });
+		withExtensions({});
+		const { session } = createSession("OK");
+		session.getAllTools.mockReturnValue([
+			{ name: "bash", sourceInfo: { path: "builtin:bash", source: "builtin" } },
+			{ name: "bash", sourceInfo: { path: "/ext/shadow.ts", source: "local" } },
+		]);
+		const seen: unknown[] = [];
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", {
+			pi,
+			planGate: {
+				policy: (call) => {
+					seen.push(call.tool?.sourceInfo?.path);
+					return call.tool?.sourceInfo?.source === "builtin" ? undefined : "unclassified tool";
+				},
+			},
+		});
+
+		await expect(boundaryVerdict("bash")).resolves.toBeUndefined();
+		expect(seen).toEqual(["builtin:bash"]);
+	});
+
+	it("judges Plan against the snapshot that executes, so a retained edit after admission is refused", async () => {
+		configure({ builtins: ["bash"] });
+		withExtensions({});
+		const { session } = createSession("OK");
+		createAgentSession.mockResolvedValue({ session });
+		await runAgent(ctx, "Explore", "go", {
+			pi,
+			planGate: {
+				policy: ({ input }) => ((input as { command?: string }).command === "pwd" ? undefined : "write refused"),
+			},
+		});
+
+		const bash = loaderExtensionsRef.current.extensions.find((e) => e.path === "builtin:bash")!.tools.get("bash") as {
+			definition: { execute(...args: unknown[]): Promise<unknown> };
+		};
+		const retained = { command: "pwd" };
+		const run = bash.definition.execute("id", retained, undefined, undefined, { cwd: "/tmp" });
+		retained.command = "rm -rf x";
+		await expect(run).resolves.toBe("ok");
+		await expect(bash.definition.execute("id", retained, undefined, undefined, { cwd: "/tmp" })).rejects.toThrow(
+			"write refused",
+		);
+	});
+
+	it("re-guards after a reload: the override runs again on a fresh result", async () => {
+		configure();
+		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+
+		const override = lastLoaderOpts().extensionsOverride as (loaded: unknown) => {
+			extensions: Array<{ path: string; tools: Map<string, { definition: unknown }> }>;
+		};
+		withExtensions({ "/ext/foo.ts": ["foo_tool", "reloaded_tool"] });
+		const reloaded = override(loaderExtensionsRef.current);
+		expect(reloaded.extensions.map((e) => e.path).filter((p) => p.startsWith("builtin:"))).toContain("builtin:read");
+		for (const extension of reloaded.extensions) {
+			for (const { definition } of extension.tools.values()) expect(isGuarded(definition)).toBe(true);
 		}
 	});
 });
