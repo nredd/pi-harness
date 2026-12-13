@@ -1018,7 +1018,8 @@ and config cleanup; the JSON loader stays upstream's `loadJsonConfig`.
 and `tests/todo-settled-terminal.test.ts` mounts the same snapshot-less update/delete rows in stock
 `InteractiveMode` via `@nredd/pi-test-lib/interactive` and checks the painted xterm viewport. A subject
 change must invalidate the cached row and refresh its text. Valid historical snapshots stay fixed.
-Neither test proves packed extension discovery. That needs the credential-free hosted stock candidate.
+Neither test proves packed extension discovery. Run `make check-todo-package-contract` from the
+repository root for the local packed stock Pi check; hosted candidate verification is separate.
 
 ## Package layout
 
