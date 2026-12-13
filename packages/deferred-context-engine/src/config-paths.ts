@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isString } from "./decode.js";
+import { isString } from "./decode.ts";
 
 const installDir = path.dirname(fileURLToPath(import.meta.url));
 

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isObject, isString } from "./decode.js";
+import { isObject, isString } from "./decode.ts";
 
 const SKILL_PREFIX = [
   "\n\nThe following skills provide specialized instructions for specific tasks.",

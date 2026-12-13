@@ -5,19 +5,19 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { test } from "./fixtures/node-test.ts";
 import {
   KNOWN_CONFIG_KEYS,
   loadConfig,
   mergeConfig,
   parsePromotionLifetime,
   parseUserConfig,
-} from "../lib/config.js";
+} from "../src/config.ts";
 import {
   parseDeferredCommand,
   parseSearchToolsParams,
   parseToolNames,
-} from "../index.js";
+} from "../src/index.ts";
 
 test("parseUserConfig rejects non-objects", () => {
   assert.equal(parseUserConfig(null).ok, false);

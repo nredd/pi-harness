@@ -1,4 +1,4 @@
-import { isString } from "./decode.js";
+import { isString } from "./decode.ts";
 
 const STOP_TERMS = new Set([
   "a", "an", "and", "for", "from", "in", "of", "on", "or", "the", "to", "with",

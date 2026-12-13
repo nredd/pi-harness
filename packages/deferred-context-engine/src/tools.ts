@@ -1,10 +1,10 @@
 import { Type } from "typebox";
-import { isObject, isString } from "./decode.js";
-import { descriptionPreview, filterRows, rankCapabilities } from "./catalog.js";
-import { deferredRenderer } from "./render.js";
-import { effectivePolicy, partitionSkills, readSkill } from "./context.js";
-import { SPINE_NAMES } from "./config.js";
-import { SEARCH_KIND_VALUES, SEARCH_LIMIT_HARD_CAP, LIST_CAPABILITY_STATES, parseToolNames, parseSearchToolsParams } from "./params.js";
+import { isObject, isString } from "./decode.ts";
+import { descriptionPreview, filterRows, rankCapabilities } from "./catalog.ts";
+import { deferredRenderer } from "./render.ts";
+import { effectivePolicy, partitionSkills, readSkill } from "./context.ts";
+import { SPINE_NAMES } from "./config.ts";
+import { SEARCH_KIND_VALUES, SEARCH_LIMIT_HARD_CAP, LIST_CAPABILITY_STATES, parseToolNames, parseSearchToolsParams } from "./params.ts";
 
 function result(text, details) { return { content: [{ type: "text", text }], details }; }
 

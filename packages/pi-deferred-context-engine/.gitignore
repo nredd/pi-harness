@@ -1,8 +1,0 @@
-node_modules/
-*.tgz
-.env
-.env.*
-.tokenzero/
-.fszero/
-.graphzero/
-package-lock.json

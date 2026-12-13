@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { loadConfig, mergeConfig } from "../lib/config.js";
-import { createDeferredController } from "../lib/engine.js";
-import { formatCompressedSkillIndex, formatSkillIndex, optimizeSystemPrompt, readSkill } from "../lib/context.js";
+import { freshIndex, test } from "./fixtures/node-test.ts";
+import { loadConfig, mergeConfig } from "../src/config.ts";
+import { createDeferredController } from "../src/engine.ts";
+import { formatCompressedSkillIndex, formatSkillIndex, optimizeSystemPrompt, readSkill } from "../src/context.ts";
 
 function mockPi(toolNames) {
   const tools = toolNames.map((name) => ({ name, description: name }));
@@ -68,7 +68,7 @@ test("fixed: /deferred reload to enabled:false leaves stripped active set", asyn
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?hostile-disable=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "read", description: "Read", parameters: {} },

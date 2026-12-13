@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isString, uniqueNames as uniqueStrings } from "./decode.js";
-import { parseUserConfig, parsePromotionLifetime } from "./config-parse.js";
-import { readConfigText, userConfigPath } from "./config-paths.js";
+import { isString, uniqueNames as uniqueStrings } from "./decode.ts";
+import { parseUserConfig, parsePromotionLifetime } from "./config-parse.ts";
+import { readConfigText, userConfigPath } from "./config-paths.ts";
 
-export { KNOWN_CONFIG_KEYS, parseUserConfig, parsePromotionLifetime } from "./config-parse.js";
+export { KNOWN_CONFIG_KEYS, parseUserConfig, parsePromotionLifetime } from "./config-parse.ts";
 
-export { standardConfigPaths, inferKindFromInstallPath, detectAgentConfigKind, userConfigPath } from "./config-paths.js";
+export { standardConfigPaths, inferKindFromInstallPath, detectAgentConfigKind, userConfigPath } from "./config-paths.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -291,4 +291,4 @@ export function blockedToolsCautionWarnings(config) {
   ];
 }
 
-export { removeBlockedTools, addAlwaysActive } from "./config-store.js";
+export { removeBlockedTools, addAlwaysActive } from "./config-store.ts";

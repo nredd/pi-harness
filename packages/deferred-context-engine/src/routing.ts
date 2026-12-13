@@ -1,4 +1,4 @@
-import { isObject, isString } from "./decode.js";
+import { isObject, isString } from "./decode.ts";
 
 /** Stable configuration only, never promotion-varying catalog counts. */
 export function toolPriorityText(priority = []) {

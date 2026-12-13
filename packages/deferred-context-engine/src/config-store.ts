@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { uniqueNames } from "./decode.js";
-import { parseUserConfig } from "./config-parse.js";
-import { readConfigText, userConfigPath } from "./config-paths.js";
+import { uniqueNames } from "./decode.ts";
+import { parseUserConfig } from "./config-parse.ts";
+import { readConfigText, userConfigPath } from "./config-paths.ts";
 
 // Resolve once before reading and replacing: a configured symlink is not the file
 // to replace. Dangling links fail rather than being detached by a first write.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { pruneSchemaInPlace, restorePrunedSchema, truncateProse } from "../lib/compact.js";
-import { createDeferredController } from "../lib/engine.js";
+import { test } from "./fixtures/node-test.ts";
+import { pruneSchemaInPlace, restorePrunedSchema, truncateProse } from "../src/compact.ts";
+import { createDeferredController } from "../src/engine.ts";
 
 const LONG = "This option controls the runtime behavior of the child agent. ".repeat(8).trim();
 

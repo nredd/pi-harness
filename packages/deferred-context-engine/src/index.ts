@@ -1,20 +1,20 @@
-import { isObject, isFunction } from "./lib/decode.js";
+import { isObject, isFunction } from "./decode.ts";
 /** Factory-style deferred context for registered Pi tools and skills. */
 
 
-import { registerDeferredTools } from "./lib/tools.js";
+import { registerDeferredTools } from "./tools.ts";
 import {
   addAlwaysActive,
   blockedToolsCautionWarnings,
   loadConfig,
-} from "./lib/config.js";
-import { isNativePromptOptions, projectPromptResources, optimizeSystemPrompt, normalizeSystemPromptText, projectSystemPrompt } from "./lib/context.js";
-import { prioritizeContext, prioritizePayload, toolPriorityText, toolPriorityGuidance } from "./lib/routing.js";
-import { createDeferredController } from "./lib/engine.js";
+} from "./config.ts";
+import { isNativePromptOptions, projectPromptResources, optimizeSystemPrompt, normalizeSystemPromptText, projectSystemPrompt } from "./context.ts";
+import { prioritizeContext, prioritizePayload, toolPriorityText, toolPriorityGuidance } from "./routing.ts";
+import { createDeferredController } from "./engine.ts";
 
-import { createDeferredCommand } from "./lib/commands.js";
+import { createDeferredCommand } from "./commands.ts";
 
-export { parseToolNames, parseSearchToolsParams, parseDeferredCommand } from "./lib/params.js";
+export { parseToolNames, parseSearchToolsParams, parseDeferredCommand } from "./params.ts";
 
 /**
  * Prompt options for optimizeSystemPrompt / skill catalog.

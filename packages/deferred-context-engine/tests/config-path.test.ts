@@ -1,4 +1,5 @@
-import { describe, it, beforeEach, afterEach } from "node:test";
+import { afterEach, beforeEach, describe, it } from "vitest";
+import { freshConfig } from "./fixtures/node-test.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,7 +12,7 @@ import {
   detectAgentConfigKind,
   inferKindFromInstallPath,
   standardConfigPaths,
-} from "../lib/config.js";
+} from "../src/config.ts";
 
 describe("inferKindFromInstallPath", () => {
   it("detects npm install under ~/.pi/agent/npm", () => {
@@ -158,7 +159,7 @@ describe("userConfigPath env override", () => {
 
   it("honors PI_DEFERRED_TOOLS_CONFIG over heuristics", async () => {
     process.env.PI_DEFERRED_TOOLS_CONFIG = "/tmp/pi-deferred-test.json";
-    const { userConfigPath } = await import("../lib/config.js?" + Date.now());
+    const { userConfigPath } = await freshConfig();
     assert.equal(userConfigPath(), "/tmp/pi-deferred-test.json");
   });
 });

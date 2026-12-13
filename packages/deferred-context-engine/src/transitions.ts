@@ -1,4 +1,4 @@
-import { isFunction } from "./decode.js";
+import { isFunction } from "./decode.ts";
 
 /** Host write confirmation and serial queue, independent of DCE pin/block policy. */
 export function createToolTransitions(pi, normalizeActiveNames) {

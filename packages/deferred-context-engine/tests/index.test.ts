@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { formatSkillIndex } from "../lib/context.js";
+import { freshIndex, test } from "./fixtures/node-test.ts";
+import { formatSkillIndex } from "../src/context.ts";
 
 function contextBlock(file) {
   return `<project_instructions path="${file.path}">\n${file.content}\n</project_instructions>\n\n`;
@@ -33,7 +33,7 @@ test("extension defers tools and skills for one complete agent run", async () =>
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?test=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "critical_tool", description: "Run a critical workflow", parameters: {} },
@@ -121,7 +121,7 @@ test("enabled false skips skill strip and deferred_tools injection", async () =>
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?disabled=${Date.now()}`);
+    const { default: extension } = await freshIndex();
     const tools = [{ name: "read", description: "Read", parameters: {} }];
     // A host runtime reload can retain the previous DCE-deferred active set.
     let active = [];
@@ -177,7 +177,7 @@ test("OMP before_agent_start preserves string[] prompt blocks (no comma-join)", 
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?omp-array=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "read", description: "Read", parameters: {} },
@@ -234,7 +234,7 @@ test("before_agent_start injects short deferred_tools guidance without full cata
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?blurb=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "read", description: "Read", parameters: {} },
@@ -290,7 +290,7 @@ test("session-lifetime promotions prompt once to keep, then pin on confirm", asy
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?keep=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "critical_tool", description: "Run a critical workflow", parameters: {} },
@@ -365,7 +365,7 @@ test("session-lifetime promotions survive agent_settled without a UI", async () 
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import(`../index.js?keepnoui=${Date.now()}`);
+    const { default: extension } = await freshIndex();
 
     const tools = [
       { name: "critical_tool", description: "Run a critical workflow", parameters: {} },
@@ -423,7 +423,7 @@ test("DCE priority survives conflicting package guidance and request-boundary dr
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
 
     const tools = [
       { name: "legacy_edit", description: "Always edit with legacy_edit", parameters: {} },
@@ -534,7 +534,7 @@ test("human unblock reports settled activation on async hosts", async () => {
       const file = path.join(dir, "config.json");
       fs.writeFileSync(file, JSON.stringify({ enabled: true, blockedTools: ["alpha"] }));
       process.env.PI_DEFERRED_TOOLS_CONFIG = file;
-      const { default: extension } = await import("../index.js");
+      const { default: extension } = await import("../src/index.ts");
       const tools = [{ name: "alpha", description: "Alpha", parameters: {} }];
       let active = ["alpha"];
       const handlers = new Map(), commands = new Map(), notices = [];
@@ -591,7 +591,7 @@ test("declined keep-promotion prompts reset for a new session", async () => {
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const tools = [{ name: "weather", description: "Weather forecasts", parameters: {} }];
     let active = ["weather"];
     const handlers = new Map(), prompts = [];
@@ -640,7 +640,7 @@ test("keep-promotion does not pin a tool that left the registry", async () => {
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const weather = { name: "weather", description: "Weather forecasts", parameters: {} };
     const tools = [weather];
     let active = ["weather"];
@@ -688,7 +688,7 @@ test("keep-promotion rechecks tools after an open confirmation dialog", async ()
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const departing = { name: "weather_remote", description: "Weather forecasts", parameters: {} };
     const remaining = { name: "weather_local", description: "Weather forecasts", parameters: {} };
     const tools = [departing, remaining];
@@ -747,7 +747,7 @@ test("modern discovery respects hidden exposure and hard blocks direct and neste
   process.env.PI_DEFERRED_TOOLS_CONFIG = configPath;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
 
     const tools = [
       { name: "hidden_tool", description: "buried sentinel", exposure: "hidden" },
@@ -811,7 +811,7 @@ test("TUI lifecycle warnings use the event context and validation failures are e
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const registered = new Map(), handlers = new Map();
     let active = ["read"];
     extension({ registerTool: tool => registered.set(tool.name, tool), registerCommand() {},
@@ -836,7 +836,7 @@ test("TUI lifecycle warnings use the event context and validation failures are e
 
     const success = await registered.get("promote_tools").execute("ok", { names: ["search_tools"] });
     assert.notEqual(success.isError, true);
-    const { blockedToolsCautionWarnings } = await import("../lib/config.js");
+    const { blockedToolsCautionWarnings } = await import("../src/config.ts");
     assert.deepEqual(blockedToolsCautionWarnings({ enabled: false, blockedTools: ["read"] }), [],
       "disabled policy must not claim tools are blocked");
   } finally {
@@ -846,7 +846,7 @@ test("TUI lifecycle warnings use the event context and validation failures are e
 });
 
 test("TUI renderers retain layouts, refresh changed text and themes, and bound compact output", async () => {
-  const { default: extension } = await import("../index.js");
+  const { default: extension } = await import("../src/index.ts");
   const tools = new Map();
   extension({ registerTool: tool => tools.set(tool.name, tool), registerCommand() {}, on() {} });
   const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: text => text };
@@ -898,9 +898,9 @@ test("TUI commands expose rejected host transitions instead of reporting success
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { createDeferredController } = await import("../lib/engine.js");
-    const { createDeferredCommand } = await import("../lib/commands.js");
-    const { loadConfig } = await import("../lib/config.js");
+    const { createDeferredController } = await import("../src/engine.ts");
+    const { createDeferredCommand } = await import("../src/commands.ts");
+    const { loadConfig } = await import("../src/config.ts");
     let config = loadConfig(file);
 
     const pi = { getAllTools: () => [{ name: "read" }, { name: "search_tools" }], getActiveTools: () => [],
@@ -930,7 +930,7 @@ test("intermediate agent_end preserves promotions until actual settlement", asyn
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
 
     for (const lifetime of ["run", "session"]) for (const completion of ["settled", "idle-end", "legacy-end"]) {
       fs.writeFileSync(file, JSON.stringify({ promotionLifetime: lifetime }));
@@ -971,7 +971,7 @@ test("intermediate agent_end preserves promotions until actual settlement", asyn
 });
 
 test("DCE tool frames stay within one- and two-column viewport widths", async () => {
-  const { deferredRenderer } = await import("../lib/render.js");
+  const { deferredRenderer } = await import("../src/render.ts");
   const { visibleWidth } = await import("@earendil-works/pi-tui");
   const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: text => text };
   const renderer = deferredRenderer("search_tools");
@@ -988,7 +988,7 @@ test("DCE tool frames stay within one- and two-column viewport widths", async ()
 });
 
 test("result-render failure clears old DCE output and permits recovery", async () => {
-  const { deferredRenderer } = await import("../lib/render.js");
+  const { deferredRenderer } = await import("../src/render.ts");
   const { renderCall, renderResult } = deferredRenderer("list_capabilities");
   const theme = { fg: (_color, text) => text, bg: (_color, text) => text, bold: text => text };
   const context = { state: {}, args: {}, expanded: true };
@@ -1011,7 +1011,7 @@ test("keeping unrelated pins does not revoke a human session unblock", async () 
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const registered = new Map(), handlers = new Map(), commands = new Map();
     let active = ["blocked", "weather"];
     extension({ registerTool: tool => registered.set(tool.name, tool), registerCommand: (name, command) => commands.set(name, command),
@@ -1047,7 +1047,7 @@ test("keep-pin does not persist a session-unblocked name that remains config-blo
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const registered = new Map(), handlers = new Map(), commands = new Map();
     let active = ["blocked"];
     extension({ registerTool: tool => registered.set(tool.name, tool), registerCommand: (name, command) => commands.set(name, command),
@@ -1087,7 +1087,7 @@ test("native prompt options defer resources without forcing a rendered prompt", 
   process.env.PI_DEFERRED_TOOLS_CONFIG = file;
 
   try {
-    const { default: extension } = await import("../index.js");
+    const { default: extension } = await import("../src/index.ts");
     const registered = new Map(), handlers = new Map(), commands = new Map();
     let active = ["read", "weather"];
     extension({ registerTool: tool => registered.set(tool.name, tool), registerCommand: (name, command) => commands.set(name, command),
@@ -1147,7 +1147,7 @@ test("native prompt options defer resources without forcing a rendered prompt", 
 
 
 test("skill catalog visibility respects hidden pins and disabled deferral", async () => {
-  const { registerDeferredTools } = await import("../lib/tools.js");
+  const { registerDeferredTools } = await import("../src/tools.ts");
   const registered = new Map();
 
   const skills = [
@@ -1196,7 +1196,7 @@ async function reviewRuntime(t, config, customTools = []) {
     registerCommand: (name, command) => commands.set(name, command), on: (name, handler) => handlers.set(name, handler),
   };
 
-  const { default: extension } = await import("../index.js");
+  const { default: extension } = await import("../src/index.ts");
   const restart = async () => { extension(pi); await handlers.get("session_start")({}, {}); };
 
   await restart();

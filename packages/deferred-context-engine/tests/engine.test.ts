@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { rankCapabilities } from "../lib/catalog.js";
-import { SPINE_NAMES } from "../lib/config.js";
-import { createDeferredController, orderByPriority } from "../lib/engine.js";
+import { test } from "./fixtures/node-test.ts";
+import { rankCapabilities } from "../src/catalog.ts";
+import { SPINE_NAMES } from "../src/config.ts";
+import { createDeferredController, orderByPriority } from "../src/engine.ts";
 
 function mockPi(extraTools = []) {
   const tools = [
@@ -180,7 +180,7 @@ test("refuses to demote hard spine loader tools", () => {
 });
 
 test("SPINE_NAMES contains only discovery (no admin or third-party hardcodes)", async () => {
-  const { SPINE_NAMES } = await import("../lib/config.js");
+  const { SPINE_NAMES } = await import("../src/config.ts");
   assert.ok(SPINE_NAMES.has("search_tools"));
   assert.ok(!SPINE_NAMES.has("critical_tool"));
   assert.ok(!SPINE_NAMES.has("backend_status"));

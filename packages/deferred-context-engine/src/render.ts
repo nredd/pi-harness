@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { isObject, isString } from "./decode.js";
+import { isObject, isString } from "./decode.ts";
 
 const FRAMES = Symbol("deferred.frames");
 

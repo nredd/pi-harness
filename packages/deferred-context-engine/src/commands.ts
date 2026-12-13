@@ -1,7 +1,7 @@
-import { isFunction } from "./decode.js";
-import { parseDeferredCommand } from "./params.js";
-import { blockedToolsCautionWarnings, emptyPinReplaceWarnings, hasBlockedConfig, loadConfig, removeBlockedTools, userConfigPath } from "./config.js";
-import { effectivePolicy, isNativePromptOptions, projectPromptResources, optimizeSystemPrompt, schemaAudit, normalizeSystemPromptText } from "./context.js";
+import { isFunction } from "./decode.ts";
+import { parseDeferredCommand } from "./params.ts";
+import { blockedToolsCautionWarnings, emptyPinReplaceWarnings, hasBlockedConfig, loadConfig, removeBlockedTools, userConfigPath } from "./config.ts";
+import { effectivePolicy, isNativePromptOptions, projectPromptResources, optimizeSystemPrompt, schemaAudit, normalizeSystemPromptText } from "./context.ts";
 
 function notifyTransition(ctx, text, state, level = "info") {
   const failure = state?.setActiveError;

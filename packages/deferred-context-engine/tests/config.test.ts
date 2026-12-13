@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { test } from "./fixtures/node-test.ts";
 import {
   addAlwaysActive,
   blockedToolsCautionWarnings,
@@ -16,7 +16,10 @@ import {
   shouldDefer,
   stripBlockedConflicts,
   stripDeferredProtectedConflicts,
-} from "../lib/config.js";
+} from "../src/config.ts";
+
+/** Bun cannot run `--input-type=module -e` children, so subprocess probes always use Node. */
+const NODE = process.versions.bun ? "node" : process.execPath;
 
 test("merges user lists without losing protected defaults", () => {
   // DCE-D9: mergeConfig requires package defaults for numeric/bool keys (JSON sole source)
@@ -334,7 +337,7 @@ test("config special-file reads reject FIFOs without blocking", { skip: process.
   fs.mkdirSync(ompRoot, { recursive: true });
   assert.equal(spawnSync("mkfifo", [fifo, path.join(piRoot, "settings.json")]).status, 0);
   fs.writeFileSync(path.join(ompRoot, "settings.json"), JSON.stringify({ packages: ["pi-deferred-context-engine"] }));
-  const source = new URL("../lib/config.js", import.meta.url).href;
+  const source = new URL("../src/config.ts", import.meta.url).href;
   const env = { ...process.env, HOME: home };
 
   for (const name of ["PI_DEFERRED_TOOLS_CONFIG", "OMP_DEFERRED_TOOLS_CONFIG", "PI_CONFIG_DIR", "OMP_CONFIG_DIR", "PI_CODING_AGENT_DIR"]) delete env[name];
@@ -349,7 +352,7 @@ test("config special-file reads reject FIFOs without blocking", { skip: process.
   for (const [name, check] of checks) {
     await t.test(name, () => {
       const script = `import assert from "node:assert/strict"; import { loadConfig, packageDefaults, addAlwaysActive, removeBlockedTools, userConfigPath } from ${JSON.stringify(source)}; const file = ${JSON.stringify(fifo)}; process.argv = [process.execPath, "probe"]; ${check}`;
-      const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, timeout: 3000, killSignal: "SIGKILL", encoding: "utf8" });
+      const child = spawnSync(NODE, ["--input-type=module", "-e", script], { env, timeout: 3000, killSignal: "SIGKILL", encoding: "utf8" });
       assert.equal(child.status, 0, child.error?.message ?? child.stderr);
       assert.equal(fs.lstatSync(fifo).isFIFO(), true);
     });
@@ -359,7 +362,7 @@ test("config special-file reads reject FIFOs without blocking", { skip: process.
 
 test("persistent config writers reject overlapping pin/unblock saves and permit retry", async t => {
   const { spawnSync } = await import("node:child_process");
-  const source = new URL("../lib/config-store.js", import.meta.url).href;
+  const source = new URL("../src/config-store.ts", import.meta.url).href;
 
   for (const first of ["pin", "unblock"]) {
     await t.test(first, child => {
@@ -377,7 +380,7 @@ test("persistent config writers reject overlapping pin/unblock saves and permit 
         const text = originalRead(target, ...args);
 
         if (!competing) {
-          competing = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
+          competing = spawnSync(NODE, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" });
         }
 
         return text;

@@ -1,4 +1,4 @@
-import { isString, isObject } from "./decode.js";
+import { isString, isObject } from "./decode.ts";
 
 export const KNOWN_CONFIG_KEYS = Object.freeze([
   "enabled", "deferByDefault", "deferSkills", "deduplicateContext", "promotionLifetime",

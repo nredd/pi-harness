@@ -1,4 +1,4 @@
-import { isString, isObject } from "./decode.js";
+import { isString, isObject } from "./decode.ts";
 
 /**
  * Tiered schema disclosure preserves schema structure and JSON literal data.

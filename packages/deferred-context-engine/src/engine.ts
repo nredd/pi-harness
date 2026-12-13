@@ -1,8 +1,8 @@
-import { uniqueNames, settleTransition } from "./decode.js";
-import { isBlocked, shouldDefer, SPINE_NAMES } from "./config.js";
-import { createSchemaCompactor } from "./compact.js";
-import { createToolTransitions } from "./transitions.js";
-import { filterRows, formatCatalog } from "./catalog.js";
+import { uniqueNames, settleTransition } from "./decode.ts";
+import { isBlocked, shouldDefer, SPINE_NAMES } from "./config.ts";
+import { createSchemaCompactor } from "./compact.ts";
+import { createToolTransitions } from "./transitions.ts";
+import { filterRows, formatCatalog } from "./catalog.ts";
 
 /**
  * Configured routing order: named tools come first; unlisted tools retain

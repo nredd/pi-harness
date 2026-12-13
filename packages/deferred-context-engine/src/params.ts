@@ -1,5 +1,5 @@
-import { isString, isObject } from "./decode.js";
-import { packageDefaults } from "./config.js";
+import { isString, isObject } from "./decode.ts";
+import { packageDefaults } from "./config.ts";
 
 export const SEARCH_KIND_VALUES = ["tool", "skill", "all"];
 
