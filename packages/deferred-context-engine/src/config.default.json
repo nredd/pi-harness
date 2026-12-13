@@ -1,27 +1,25 @@
 {
-  "enabled": true,
-  "deferByDefault": true,
-  "deferSkills": true,
-  "deduplicateContext": true,
-  "promotionLifetime": "run",
-  "maxSearchResults": 3,
-  "maxSkillBytes": 65536,
-  "replaceAlwaysActive": false,
-  "replaceNeverDefer": false,
-  "replaceBlockedTools": false,
-  "alwaysActive": [],
-  "neverDefer": [],
-  "deferredNames": [],
-  "deferredPrefixes": [
-    "mcp_"
-  ],
-  "blockedTools": [],
-  "blockedPrefixes": [],
-  "activeSkills": [],
-  "toolPriority": [],
-  "compactSchemas": {
-    "enabled": false,
-    "maxParamDescriptionChars": 160,
-    "keepFull": []
-  }
+	"enabled": true,
+	"deferByDefault": true,
+	"deferSkills": true,
+	"deduplicateContext": true,
+	"promotionLifetime": "run",
+	"maxSearchResults": 3,
+	"maxSkillBytes": 65536,
+	"replaceAlwaysActive": false,
+	"replaceNeverDefer": false,
+	"replaceBlockedTools": false,
+	"alwaysActive": [],
+	"neverDefer": [],
+	"deferredNames": [],
+	"deferredPrefixes": ["mcp_"],
+	"blockedTools": [],
+	"blockedPrefixes": [],
+	"activeSkills": [],
+	"toolPriority": [],
+	"compactSchemas": {
+		"enabled": false,
+		"maxParamDescriptionChars": 160,
+		"keepFull": []
+	}
 }

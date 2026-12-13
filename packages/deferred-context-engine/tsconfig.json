@@ -4,6 +4,8 @@
     // Upstream compatibility (nredd/pi-harness#874 pattern): the imported JavaScript indexes and spreads
     // loosely typed host payloads on purpose, so unchecked indexed access stays off.
     "noUncheckedIndexedAccess": false,
+    // `Array.prototype.findLastIndex` (Node 18+, Bun) is used on request payloads.
+    "lib": ["ES2023"],
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],

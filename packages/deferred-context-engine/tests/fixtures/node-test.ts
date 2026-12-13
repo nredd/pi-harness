@@ -5,7 +5,7 @@
  * `t.diagnostic`) and re-import the extension with a cache-busting query. This module provides the same
  * surface on top of Vitest, so the upstream assertions stay verbatim.
  */
-import { afterEach, test as vitestTest, vi } from "vitest";
+import { afterEach, vi, test as vitestTest } from "vitest";
 
 type Cleanup = () => void | Promise<void>;
 
@@ -37,7 +37,9 @@ function createContext(): { context: NodeTestContext; finish: () => Promise<void
 		},
 		mock: {
 			method: (target, key, implementation) => {
-				const spy = vi.spyOn(target as Record<string, (...args: any[]) => unknown>, key).mockImplementation(implementation);
+				const spy = vi
+					.spyOn(target as Record<string, (...args: any[]) => unknown>, key)
+					.mockImplementation(implementation);
 				cleanups.push(() => spy.mockRestore());
 				return { mock: { restore: () => spy.mockRestore() } };
 			},
