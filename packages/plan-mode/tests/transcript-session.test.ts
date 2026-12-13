@@ -1,8 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createInteractiveHarness, type InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
-import { VirtualTerminal } from "@earendil-works/pi-tui/testing";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, test } from "vitest";
 import { complete, planFactory, QUESTION, SessionFixture, state } from "./fixtures/session-support.ts";
 
@@ -34,16 +33,13 @@ function entryKey(row: string): string {
 	return row.slice(2).trim().split(" · ")[0]?.slice(0, 24).trim() ?? "";
 }
 
-/** Deliver a complete raw SGR press/release through VirtualTerminal and the real TUI. */
+/** Deliver a complete raw SGR press/release through the stock host and real TUI. */
 async function click(host: InteractiveHarness, row: number): Promise<void> {
-	host.input(`\x1b[<0;7;${row + 1}M`);
-	host.input(`\x1b[<0;7;${row + 1}m`);
-	await host.settle();
+	await host.click(6, row);
 }
 
 test("real host collapses Plan tools and proposed plan", async () => {
 	const fixture = new SessionFixture();
-	const terminal = new VirtualTerminal(140, 90);
 	const questionMounted = deferred<void>();
 	const readyMounted = deferred<void>();
 	let mounts = 0;
@@ -60,10 +56,8 @@ test("real host collapses Plan tools and proposed plan", async () => {
 	};
 	const host = await createInteractiveHarness({
 		cwd: fixture.root,
-		terminal,
 		columns: 140,
 		rows: 90,
-		tuiMode: "fullscreen",
 		settings: { retry: { enabled: false } },
 		extensionFactories: [planFactory, observe],
 	});
@@ -119,7 +113,6 @@ test("real host collapses Plan tools and proposed plan", async () => {
 		}
 	} finally {
 		await host.dispose();
-		terminal.dispose();
 		fixture.cleanup();
 	}
 });
