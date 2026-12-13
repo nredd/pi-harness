@@ -57,7 +57,7 @@ exporter deployment are separate from this release preparation.
 
 `0.12.0` added current-rate estimates. They now use a package-local estimator (no host
 `estimateTokenCost` export needed, so stock `@earendil-works/pi-ai` works); models without a
-verified pricing `assessment` retain recorded costs and show unknown estimates.
+verified pricing `assessment` retain recorded costs and show unknown estimates. Malformed host pricing metadata is refused with the offending field named, never treated as a verified price.
 
 Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
 
