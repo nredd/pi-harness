@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { BUILTIN_COLLECTORS, parseAntigravity } from "../src/builtin-collectors.ts";
 import { collectedProviders, collectorFor, registerCollector } from "../src/collectors.ts";
 import type { ChainEntry, Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { scoreQuota as observedScore } from "../src/selection.ts";
@@ -385,7 +385,7 @@ describe("antigravity balanced routing", () => {
 			"https://api.anthropic.com/api/oauth/usage": anthropic(sonnetUsed),
 		});
 		await Promise.all([usage.get(ctx, "antigravity"), usage.get(ctx, "anthropic")]);
-		const router = new Router(usage, new ExhaustionTracker(), () => clock.now);
+		const router = new Router(usage, new ProviderDenialLatch(), () => clock.now);
 		const env: RouteEnv = { resolve: model };
 		return (await router.route(profile, request(), env)).model;
 	}
@@ -405,7 +405,7 @@ describe("antigravity balanced routing", () => {
 	it("admission parks only Gemini dispatches on a cached exhausted Gemini 5h window", async () => {
 		const { usage, clock } = service({ [URL]: summary(0, 0.9) });
 		await usage.get(ctx, "antigravity");
-		const router = new Router(usage, new ExhaustionTracker(), () => clock.now);
+		const router = new Router(usage, new ProviderDenialLatch(), () => clock.now);
 		const env: RouteEnv = { resolve: model };
 		const profiles = new Map([[profile.id, profile]]);
 		expect(router.admit("antigravity/gemini-4-neon", profiles, env)).toEqual({
@@ -418,5 +418,108 @@ describe("antigravity balanced routing", () => {
 			resolvedModel: "antigravity/claude-sonnet-4-6",
 		});
 		expect(router.admit("router/balanced", profiles, env)).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
+	});
+
+	it.each(["cached", "stale"] as const)("does not revive a %s reset after rollback", async (source) => {
+		let wall = T0;
+		let elapsed = 0;
+		let fail = false;
+		const usage = new UsageService({
+			fetch: async () => (fail ? new Response(null, { status: 503 }) : Response.json(summary(0, 0.9))),
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => CREDENTIAL,
+		});
+		const router = new Router(usage, new ProviderDenialLatch(), () => wall);
+		const env: RouteEnv = { resolve: model };
+		const admit = () => router.admit(refKey(GEMINI), new Map(), env);
+		await usage.get(ctx, GEMINI.provider);
+		if (source === "stale") {
+			fail = true;
+			expect((await usage.get(ctx, GEMINI.provider, { force: true })).status).toBe("stale");
+		}
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
+		wall = T0 - HOUR;
+		elapsed = HOUR / 2;
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + HOUR / 2, wait: true });
+		elapsed = 2 * HOUR;
+		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+	});
+
+	it("does not revive overlapping cached resets after rollback", async () => {
+		let wall = T0;
+		let elapsed = 0;
+		const usage = new UsageService({
+			fetch: async () =>
+				Response.json({
+					five_hour: { utilization: 100, resets_at: new Date(T0 + 4 * HOUR).toISOString() },
+					seven_day_sonnet: { utilization: 100, resets_at: RESET_5H },
+				}),
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "synthetic",
+		});
+		const router = new Router(usage, new ProviderDenialLatch(), () => wall);
+		const admit = () => router.admit(refKey(SONNET), new Map(), { resolve: model });
+		await usage.get(ctx, SONNET.provider);
+		wall = T0 + 3 * HOUR;
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + 4 * HOUR, wait: true });
+		wall = T0;
+		elapsed = HOUR;
+		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
+	});
+
+	it("normalizes implausible resets without confirming an admission block", async () => {
+		const skew = 5 * 60_000;
+		const edge5h = T0 + 5 * HOUR + skew;
+		const edgeWeek = T0 + 168 * HOUR + skew;
+		let body: unknown = {
+			groups: [
+				{
+					buckets: [
+						bucket("gemini-5h", "5h", 0, new Date(edge5h).toISOString()),
+						bucket("gemini-weekly", "weekly", 0.5, new Date(edgeWeek).toISOString()),
+						bucket("3p-5h", "5h", 0, new Date(edge5h + 1).toISOString()),
+						bucket("3p-weekly", "weekly", 0, new Date(edgeWeek + 1).toISOString()),
+					],
+				},
+			],
+		};
+		let now = T0;
+		let fail = false;
+		const usage = new UsageService({
+			fetch: async () => (fail ? new Response(null, { status: 503 }) : Response.json(body)),
+			now: () => now,
+			monotonicNow: () => now - T0,
+			getAccessToken: async () => CREDENTIAL,
+		});
+		const bounded = await usage.get(ctx, "antigravity");
+		expect(bounded.windows.map(({ name, resetAt }) => [name, resetAt])).toEqual([
+			["5h", edge5h],
+			["7d", edgeWeek],
+			["3p-5h", undefined],
+			["3p-7d", undefined],
+		]);
+		usage.invalidate("antigravity");
+		body = { groups: [{ buckets: [bucket("gemini-5h", "5h", 0, "2099-01-01T00:00:00Z")] }] };
+		const fresh = await usage.get(ctx, "antigravity");
+		expect(fresh).toMatchObject({
+			status: "available",
+			windows: [{ name: "5h", usedPercent: 100, resetAt: undefined }],
+		});
+		const router = new Router(usage, new ProviderDenialLatch(), () => now);
+		expect(router.admit(refKey(GEMINI), new Map(), { resolve: model })).toEqual({
+			ok: false,
+			resetAt: undefined,
+			wait: false,
+		});
+		fail = true;
+		now += 5 * 60_000 + 1;
+		expect((await usage.get(ctx, "antigravity")).status).toBe("stale");
+		expect(usage.decisionFor(GEMINI)).toEqual({ block: false });
+		expect(router.admit(refKey(GEMINI), new Map(), { resolve: model })).toEqual({
+			ok: true,
+			resolvedModel: refKey(GEMINI),
+		});
 	});
 });

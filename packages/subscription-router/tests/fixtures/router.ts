@@ -9,7 +9,7 @@ import {
 	registerFauxProvider,
 } from "@nredd/pi-test-lib/harness";
 import type { Profile } from "../../src/config.ts";
-import { ExhaustionTracker } from "../../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
 
@@ -85,7 +85,7 @@ const PHYSICAL = [
 export interface RouterScenario {
 	harness: Harness;
 	providers: readonly [FauxProviderRegistration, FauxProviderRegistration, FauxProviderRegistration];
-	tracker: ExhaustionTracker;
+	tracker: ProviderDenialLatch;
 	notifications: string[];
 	cleanup(): void;
 }
@@ -100,7 +100,7 @@ export async function startRouter(
 	const register = ([provider, id]: (typeof PHYSICAL)[number]): FauxProviderRegistration =>
 		registerFauxProvider({ provider, models: [{ id }] });
 	const providers = [register(PHYSICAL[0]), register(PHYSICAL[1]), register(PHYSICAL[2])] as const;
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const notifications: string[] = [];
 	const profile: Profile = {
 		id: "spike",
