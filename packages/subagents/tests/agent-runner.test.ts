@@ -52,7 +52,9 @@ const {
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createAgentSession,
-	createAgentSessionServices: async (options: any) => {
+	createAgentSessionServices: async (
+		options: Parameters<typeof import("@earendil-works/pi-coding-agent").createAgentSessionServices>[0],
+	) => {
 		const opts = {
 			...options.resourceLoaderOptions,
 			cwd: options.cwd,
@@ -70,7 +72,10 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 			pendingNativeProviderRegistrations: [],
 			pendingProviderRegistrations: [],
 		});
-		if (opts.extensionsOverride) loaderExtensionsRef.current = opts.extensionsOverride(loaderExtensionsRef.current);
+		if (opts.extensionsOverride) {
+			const loaded = loaderExtensionsRef.current as unknown as Parameters<typeof opts.extensionsOverride>[0];
+			loaderExtensionsRef.current = opts.extensionsOverride(loaded) as unknown as typeof loaderExtensionsRef.current;
+		}
 		return {
 			resourceLoader: {
 				reload: async () => {},
@@ -1303,12 +1308,7 @@ const STRUCTURED = (() => {
  */
 async function boundaryVerdict(name: string): Promise<{ block: true; reason: string } | undefined> {
 	const opts = createAgentSession.mock.calls[0]![0];
-	const custom = ((opts.customTools ?? []) as { name: string }[]).find((t) => t.name === name);
-	const winner = loaderExtensionsRef.current.extensions.map((e) => e.tools.get(name)).find(Boolean) as
-		| { definition: unknown }
-		| undefined;
-	const tool = (custom ?? winner?.definition) as { execute(...args: unknown[]): unknown } | undefined;
-	if (!tool) throw new Error(`no tool named ${name}`);
+	const tool = registryWinner(opts, name).definition as { execute(...args: unknown[]): unknown };
 	try {
 		await tool.execute("id", {}, undefined, undefined, { cwd: "/tmp" });
 		return undefined;
@@ -4229,8 +4229,8 @@ describe("child execution boundary", () => {
 		vi.mocked(getToolNamesForType).mockReturnValueOnce(o.builtins ?? ["read"]);
 	}
 
-	it.each(["direct", "nested", "hidden", "deferred", "late"])(
-		"counts actual runner tool bodies for %s",
+	it.each(["direct", "model-only", "hidden", "deferred", "late"])(
+		"checks the guarded tool body for %s metadata",
 		async (mode) => {
 			configure();
 			const path = "/ext/foo.ts";
@@ -4239,7 +4239,7 @@ describe("child execution boundary", () => {
 			const sourceInfo = { path, source: "local" };
 			const execute = vi.fn(async () => "ok");
 			const entry = {
-				definition: { name, exposure: mode === "hidden" || mode === "deferred" ? mode : "direct", execute },
+				definition: { name, exposure: mode === "late" ? "direct" : mode, execute },
 				sourceInfo,
 			};
 			const tools = () => loaderExtensionsRef.current.extensions.find((e) => e.path === path)!.tools;
@@ -4250,8 +4250,7 @@ describe("child execution boundary", () => {
 			let denied = true;
 			await runAgent(ctx, "Explore", "go", { pi, planGate: { policy: () => (denied ? "Plan refused" : undefined) } });
 			if (mode === "late") tools().set(name, entry);
-			const nested = { executeTool: boundaryVerdict };
-			const invoke = () => (mode === "direct" ? boundaryVerdict(name) : nested.executeTool(name));
+			const invoke = () => boundaryVerdict(name);
 			await expect(invoke()).resolves.toEqual({ block: true, reason: "Plan refused" });
 			expect(execute).not.toHaveBeenCalled();
 			denied = false;

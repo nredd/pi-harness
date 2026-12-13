@@ -366,13 +366,12 @@ export function installExtensionToolScope(
 		 */
 		readmitToolNames: Set<string>;
 		/** Receives the scope check the child's execution boundary applies. */
-		nestedCallGate: ChildCallGate;
+		childCallGate: ChildCallGate;
 		/** Why workflow tools are refused. */
 		workflowError: string;
 	},
 ): void {
-	const { loader, toolNames, disallowedSet, extNames, narrowing, readmitToolNames, nestedCallGate, workflowError } =
-		ctx;
+	const { loader, toolNames, disallowedSet, extNames, narrowing, readmitToolNames, childCallGate, workflowError } = ctx;
 
 	// Whether one extension contributes `name`: the `ext:` opt-in flip and `ext:foo/bar` narrowing.
 	const extensionAdmits = (extension: { path: string }, name: string): boolean => {
@@ -396,7 +395,7 @@ export function installExtensionToolScope(
 	// extension not named by a selector contributes nothing (its handlers still ran),
 	// and `ext:foo/bar` narrows `foo` to just `bar`.
 	const inScope = (): Set<string> => {
-		const keep = new Set(toolNames.filter((t) => !disallowedSet?.has(t)));
+		const keep = staticNames();
 		for (const extension of loader.getExtensions().extensions) {
 			// Our guarded stock built-ins are covered by `toolNames`, not by extension scope.
 			if (isOwnedBuiltin(extension)) continue;
@@ -404,12 +403,6 @@ export function installExtensionToolScope(
 				if (extensionAdmits(extension, name)) keep.add(name);
 			}
 		}
-		for (const name of EXCLUDED_TOOL_NAMES) keep.delete(name);
-		// Injected tools are legitimately active for this agent — re-admit them so
-		// the renarrow keeps them in the active set and the boundary doesn't
-		// block them. Already vetted against `disallowed_tools` by the caller,
-		// which is the only place that knows which kind may be taken back.
-		for (const name of readmitToolNames) keep.add(name);
 		return keep;
 	};
 
@@ -451,15 +444,15 @@ export function installExtensionToolScope(
 		if (event.type === "turn_end") renarrow();
 	});
 
-	nestedCallGate.workflowError = workflowError;
-	nestedCallGate.admits = admitsByIdentity({ loader, extensionAdmits, staticNames });
+	childCallGate.workflowError = workflowError;
+	childCallGate.admits = admitsByIdentity({ loader, extensionAdmits, staticNames });
 	registerSessionToolScope(
 		session,
 		() =>
 			new Set(
 				[...inScope()].filter((name) => {
-					const identity = nestedCallGate.identityOf?.(name);
-					return identity !== undefined && nestedCallGate.admits?.(identity);
+					const identity = childCallGate.identityOf?.(name);
+					return identity !== undefined && childCallGate.admits?.(identity);
 				}),
 			),
 	);
@@ -1382,9 +1375,9 @@ async function runClaimedAgent(
 				});
 	// Every child tool crosses the owned boundary (#1719): the loader's result is guarded
 	// and carries our stock built-ins on every (re)load.
-	const nestedCallGate: ChildCallGate = {};
+	const childCallGate: ChildCallGate = {};
 	const selection = childSelection(options.modelSelection.model);
-	const boundaryDecide = childBoundaryDecision(nestedCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
+	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
 		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
@@ -1408,7 +1401,7 @@ async function runClaimedAgent(
 					{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 					{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 					{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-					scopeGateExtension(boundaryDecide, nestedCallGate, selection),
+					scopeGateExtension(boundaryDecide, childCallGate, selection),
 				],
 				// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
 				// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1724,20 +1717,20 @@ async function runClaimedAgent(
 			extNames,
 			narrowing,
 			readmitToolNames,
-			nestedCallGate,
+			childCallGate,
 			workflowError,
 		});
 	} else {
 		// The static allowlist gates the registry; the boundary still judges identity.
 		const allowed = new Set(sessionTools);
-		nestedCallGate.workflowError = workflowError;
-		nestedCallGate.admits = (identity) =>
+		childCallGate.workflowError = workflowError;
+		childCallGate.admits = (identity) =>
 			allowed.has(identity.name) &&
 			(identity.source === "sdk" ||
 				loader.getExtensions().extensions.some((e) => e.path === identity.sourcePath && isOwnedBuiltin(e)));
 	}
 	// The winning definition must be one we own, resolved per call so a refresh cannot swap one in.
-	nestedCallGate.identityOf = (name) => {
+	childCallGate.identityOf = (name) => {
 		const info = session.getAllTools().find((tool) => tool.name === name);
 		const definition = session.getToolDefinition(name);
 		if (!info?.sourceInfo || !isGuarded(definition)) return undefined;
@@ -1778,7 +1771,7 @@ async function runClaimedAgent(
 	// Discovery is never exempt from Plan, even though it is read-only and re-admitted (see above).
 	if (planGate) {
 		// Classified by the tool that executes (its source), not by whatever holds the name now.
-		nestedCallGate.planReason = (identity, input, cwd) =>
+		childCallGate.planReason = (identity, input, cwd) =>
 			planGateReason(
 				planGate,
 				{ toolName: identity.name, input, cwd },
@@ -1788,7 +1781,7 @@ async function runClaimedAgent(
 				ownedByIdentity(identity, ownedBuiltin),
 			);
 	}
-	nestedCallGate.ready = true;
+	childCallGate.ready = true;
 
 	options.onSessionCreated?.(session);
 

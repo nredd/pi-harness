@@ -1,6 +1,6 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -17,8 +17,8 @@ describe("createHomeResourceLoader", () => {
 		// Stock Pi reads the process home itself, so no settings rewriting is needed for the process home.
 		const home = homedir();
 		if (!home.includes(`${sep}pi-vt-`)) throw new Error(`Refusing to write fixtures under non-disposable home ${home}`);
-		const skills = join(home, "resource-loader-skills");
-		onTestFinished(() => rmSync(skills, { recursive: true, force: true }));
+		const skills = makeTestTempDir("resource-loader-skills-", onTestFinished, { baseDir: home });
+		const source = `~/${basename(skills)}`;
 		for (const name of ["kept-skill", "dropped-skill"]) {
 			mkdirSync(join(skills, name), { recursive: true });
 			writeFileSync(join(skills, name, "SKILL.md"), `---\nname: ${name}\ndescription: ${name}\n---\nBody\n`);
@@ -27,7 +27,7 @@ describe("createHomeResourceLoader", () => {
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(
 			join(agentDir, "settings.json"),
-			JSON.stringify({ skills: ["~/resource-loader-skills", "-~/resource-loader-skills/dropped-skill/SKILL.md"] }),
+			JSON.stringify({ skills: [source, `-${source}/dropped-skill/SKILL.md`] }),
 		);
 		const loader = createHomeResourceLoader({ cwd: root, agentDir, noExtensions: true }, home);
 
