@@ -1,4 +1,4 @@
-/** Single-fork interactive sessions on the locked core host, never the installed Pi. */
+/** Isolated todo scenarios on the workspace SDK. */
 import { join } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Harness } from "@nredd/pi-test-lib/harness";
@@ -7,8 +7,11 @@ import { expect } from "vitest";
 import { type InteractiveHost, startInteractive } from "./interactive.ts";
 import { isolateStackHome, loadFork } from "./support.ts";
 
+/** Model-supplied arguments validated by the real tool. */
 export type TodoArgs = Parameters<typeof fauxToolCall>[1];
+/** One scripted model response. */
 export type TodoStep = Parameters<Harness["setResponses"]>[0][number];
+/** Terminal assistant response marking the end of a scripted turn. */
 export const FINAL = "ALL ROWS DONE";
 
 /** Script one real tool call; the host still validates and executes it. */
@@ -16,12 +19,12 @@ export function todo(args: TodoArgs): TodoStep {
 	return fauxAssistantMessage([fauxToolCall("todo", args)], { stopReason: "toolUse" });
 }
 
-/** Own the isolated home, file-backed session and actual emulator through failure-safe teardown. */
+/** Own the isolated home and file-backed session. The interactive host manages xterm. */
 export class TodoFixture {
 	private host: InteractiveHost | undefined;
 	private constructor(private readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
 
-	/** Hold the stack's process-scoped wake assertions before importing the real fork. */
+	/** Hold the stack's process-scoped wake assertions before loading the todo extension. */
 	static async create(): Promise<TodoFixture> {
 		return new TodoFixture(await isolateStackHome());
 	}

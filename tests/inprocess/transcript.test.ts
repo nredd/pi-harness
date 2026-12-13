@@ -8,7 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { deferred, GoalStack, outcomes, routePhysical, tool } from "./goal-support.ts";
 import { type InteractiveHost, startInteractive } from "./interactive.ts";
 import { loadFork } from "./support.ts";
-import { click, rowOf } from "./todo-support.ts";
+import { click, FINAL, rowOf } from "./todo-support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHost;
@@ -22,8 +22,7 @@ afterEach(async () => {
 	}
 });
 
-const FINAL = "ALL ROWS DONE";
-/** All fixtures and fork clocks belong to this test; no installed package/config discovery. */
+/** All fixtures and extension clocks belong to this test; no installed package/config discovery. */
 async function start(columns: number, rows: number, factories: ExtensionFactory[] = []): Promise<Harness> {
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
@@ -188,7 +187,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 it.each([
 	[80, 24],
 	[120, 40],
-])("extension turns retain timestamps through resize at %ix%i", async (columns, rows) => {
+])("todo and Agent rows survive reload, disclosure and resize at %ix%i", async (columns, rows) => {
 	stack = await GoalStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	if (!child) throw new Error("Missing child provider");
@@ -210,7 +209,7 @@ it.each([
 				fauxToolCall("Agent", {
 					subagent_type: "general-purpose",
 					description: "timestamp child",
-					prompt: "work",
+					prompt: "historical child prompt",
 					model: "kid/child",
 					run_in_background: false,
 				}),
@@ -224,19 +223,46 @@ it.each([
 	expect(outcomes(h, "todo").map((r) => r.isError)).toEqual([false]);
 	expect(outcomes(h, "Agent").map((r) => r.isError)).toEqual([false]);
 	expect(host.viewport().join("\n")).toContain(FINAL);
-	for (const width of [columns, 40, columns]) {
+	host.resize(columns, 90);
+	await host.settle();
+	const assertRows = () => {
+		const task = rowOf(host, /todo .*Timestamped task/);
+		const agent = rowOf(host, /timestamp child/);
+		expect(task).toBeLessThan(agent);
+		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
+	};
+	assertRows();
+	await host.reload();
+	assertRows();
+	expect(host.viewport().join("\n")).not.toContain("historical child prompt");
+	host.input("\x0f");
+	await host.settle();
+	expect(host.viewport().join("\n")).toContain("historical child prompt");
+	for (const width of [40, columns]) {
 		host.resize(width, 90);
 		await host.settle();
-		const screen = host.viewport().join("\n");
-		expect(screen).toContain("Timestamped task");
-		expect(screen).toContain("timestamp child");
-		expect(screen).toContain(FINAL);
-		expect(
-			h.sessionManager
-				.getBranch()
-				.flatMap((entry) =>
-					entry.type === "message" && entry.message.role === "assistant" ? [entry.message.timestamp] : [],
-				),
-		).toEqual([2000, 2001, 2002].map((year) => Date.parse(`${year}-06-01T12:00:00Z`)));
+		assertRows();
+		expect(host.viewport().join("\n")).toContain("historical child prompt");
 	}
+	host.input("\x0f");
+	await host.settle();
+	assertRows();
+	expect(host.viewport().join("\n")).not.toContain("historical child prompt");
+	expect(child.state.callCount).toBe(1);
+	expect(
+		h.sessionManager.getBranch().flatMap((entry) => {
+			if (entry.type !== "message" || entry.message.role !== "assistant") return [];
+			const block = entry.message.content[0];
+			return [
+				[
+					block?.type === "toolCall" ? block.name : block?.type === "text" ? block.text : undefined,
+					entry.message.timestamp,
+				],
+			];
+		}),
+	).toEqual([
+		["todo", Date.parse("2000-06-01T12:00:00Z")],
+		["Agent", Date.parse("2001-06-01T12:00:00Z")],
+		[FINAL, Date.parse("2002-06-01T12:00:00Z")],
+	]);
 });

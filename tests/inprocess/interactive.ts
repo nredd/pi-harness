@@ -2,8 +2,10 @@
 import { mkdirSync } from "node:fs";
 import { AgentSessionRuntime, getAgentDir, InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent";
 import type { Terminal, TUI } from "@earendil-works/pi-tui";
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
 import xterm from "@xterm/headless";
+import { expect, vi } from "vitest";
 
 /** Input and viewport of one isolated interactive session. */
 export type InteractiveHost = Awaited<ReturnType<typeof startInteractive>>;
@@ -15,7 +17,7 @@ export async function startInteractive({
 	cwd,
 	extensionFactories = [],
 	...options
-}: HarnessOptions & { columns: number; rows: number; cwd: string }) {
+}: Omit<HarnessOptions, "settings"> & { columns: number; rows: number; cwd: string }) {
 	mkdirSync(cwd, { recursive: true });
 	let tui: TUI | undefined;
 	const harness = await createHarness({
@@ -25,6 +27,7 @@ export async function startInteractive({
 			theme: "dark",
 			quietStartup: true,
 			tuiMode: "fullscreen",
+			fullscreenWheelScrollLines: 1,
 			retry: { enabled: false },
 			compaction: { enabled: false },
 		},
@@ -32,11 +35,13 @@ export async function startInteractive({
 			...extensionFactories,
 			(pi) => {
 				pi.on("session_start", (_, ctx) => {
-					// Capture the public repaint handle, including after /reload. No visible rows.
+					// Stock invokes the widget factory synchronously. Reacquire on each bind and remove it before layout.
+					tui = undefined;
 					ctx.ui.setWidget("test-frame", (screen) => {
 						tui = screen;
 						return { render: () => [], invalidate() {} };
 					});
+					ctx.ui.setWidget("test-frame", undefined);
 				});
 			},
 		],
@@ -152,8 +157,30 @@ export async function startInteractive({
 				emulator.resize(width, height);
 				resized?.();
 			},
-			async submit(text: string) {
-				// Same dispatch as InteractiveMode.run, including extension commands.
+			/** Built-ins bypass getUserInput. Observe the real reload promise, then check the editor's completion notice. */
+			async reload() {
+				const started = deferred<Promise<void>>();
+				const reload = session.reload.bind(session);
+				const observer = vi.spyOn(session, "reload").mockImplementationOnce((options) => {
+					const result = reload(options);
+					started.resolve(result);
+					return result;
+				});
+				try {
+					input("/reload");
+					input("\r");
+					await started.promise;
+					await settle();
+					expect(observer).toHaveBeenCalledTimes(1);
+					expect(viewport().join("\n")).toContain("Reloaded keybindings");
+				} finally {
+					observer.mockRestore();
+				}
+			},
+			/** Submit only the scenarios' idle editor lines. Propagate prompt errors instead of printing them. */
+			async submit(text: "go" | "/plan start" | "/plan exit") {
+				if (text !== "go" && text !== "/plan start" && text !== "/plan exit")
+					throw new Error("Unsupported editor submission");
 				const submitted = interactive.getUserInput();
 				input(text);
 				input("\r");

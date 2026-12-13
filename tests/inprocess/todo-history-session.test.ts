@@ -44,12 +44,7 @@ it("core reload and resize retain historical row subjects", async () => {
 		const session = host.harness.session;
 		const reload = vi.spyOn(session.resourceLoader, "reload");
 		records.length = 0;
-		host.input("/reload");
-		host.input("\r");
-		await vi.waitFor(async () => {
-			await host.settle();
-			expect(host.viewport().join("\n")).toContain("Reloaded keybindings");
-		});
+		await host.reload();
 		expect(reload).toHaveBeenCalledTimes(1);
 		expect(loads).toBe(2);
 		expect(host.harness.session).toBe(session);
