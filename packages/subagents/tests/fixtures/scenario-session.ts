@@ -15,6 +15,7 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { createSubagentsExtension } from "../../src/index.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -49,12 +50,12 @@ export class ScenarioSession {
 		this.cleanupRoot = cleanup;
 	});
 	readonly cwd = join(this.root, "work");
-	readonly agentDir = join(this.root, "agent");
+	private readonly agentSandbox = sandboxAgentDir(this.root);
+	readonly agentDir = this.agentSandbox.dir;
 	readonly clock = new FakeClock();
 	readonly providers: FauxProviderRegistration[] = [];
 	readonly admission = deferred();
 	private readonly previousCwd = process.cwd();
-	private readonly previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	private h?: Harness;
 	host?: InteractiveHarness;
 	pi?: ExtensionAPI;
@@ -63,9 +64,7 @@ export class ScenarioSession {
 
 	constructor(settings: Record<string, unknown> = {}) {
 		mkdirSync(this.cwd, { recursive: true });
-		mkdirSync(this.agentDir, { recursive: true });
 		process.chdir(this.cwd);
-		process.env.PI_CODING_AGENT_DIR = this.agentDir;
 		this.settings(settings);
 	}
 
@@ -204,7 +203,14 @@ export class ScenarioSession {
 		if (options.terminal) {
 			// Keep the terminal adapter and xterm out of the headless graph.
 			const { createInteractiveHarness } = await import("./scenario-terminal.ts");
-			this.host = await createInteractiveHarness({ ...config, scratchDir: this.agentDir, columns: 160, rows: 40 });
+			this.host = await createInteractiveHarness({
+				...config,
+				agentSandbox: this.agentSandbox,
+				initialActiveToolNames: config.initialActiveToolNames ??
+					config.allowedToolNames ?? ["Agent", "get_subagent_result"],
+				columns: 160,
+				rows: 40,
+			});
 			this.h = this.host.harness;
 		} else {
 			this.h = await createHarness(config);
@@ -259,8 +265,7 @@ export class ScenarioSession {
 			for (const p of this.providers) p.unregister();
 			Reflect.deleteProperty(globalThis, "__subagentScenarioHold");
 			process.chdir(this.previousCwd);
-			if (this.previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = this.previousAgentDir;
+			this.agentSandbox.restore();
 			this.cleanupRoot?.();
 		}
 	}

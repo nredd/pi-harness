@@ -38,6 +38,7 @@ import {
 	Theme,
 } from "@earendil-works/pi-coding-agent";
 import { createTestExtensionsResult, createTestResourceLoader } from "./resources.ts";
+import { activeAgentDir, type sandboxAgentDir } from "./sandbox.ts";
 
 export {
 	type FauxModelDefinition,
@@ -229,7 +230,7 @@ export interface HarnessOptions {
 	/** Working directory of the session and its extensions, owned by the caller. Default: `tempDir`. */
 	cwd?: string;
 	/** Caller-owned scratch directory shared across interactive /new sessions. */
-	scratchDir?: string;
+	agentSandbox?: ReturnType<typeof sandboxAgentDir>;
 	/** Outer request preparation that the session composes with its own. */
 	prepareRequest?: ConstructorParameters<typeof Agent>[0]["prepareRequest"];
 }
@@ -275,9 +276,9 @@ function createTempDir(): string {
  *   release step that itself throws is reported as a process warning and the next step still runs.
  */
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
-	const tempDir = options.scratchDir ?? createTempDir();
+	const tempDir = options.agentSandbox === undefined ? createTempDir() : activeAgentDir(options.agentSandbox);
 	const releases: Array<() => void> =
-		options.scratchDir === undefined ? [() => rmSync(tempDir, { recursive: true, force: true })] : [];
+		options.agentSandbox === undefined ? [() => rmSync(tempDir, { recursive: true, force: true })] : [];
 	// Everything after the allocation runs inside the protected region, provider setup included.
 	try {
 		const owned = options.fauxProvider === undefined;
@@ -448,7 +449,7 @@ async function buildHarness(
 		cleanup() {
 			session.dispose();
 			if (owned) unregister();
-			if (options.scratchDir === undefined) rmSync(tempDir, { recursive: true, force: true });
+			if (options.agentSandbox === undefined) rmSync(tempDir, { recursive: true, force: true });
 		},
 	};
 }

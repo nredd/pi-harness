@@ -9,7 +9,7 @@ import { createHarness, type HarnessOptions } from "./harness.ts";
 import { sandboxAgentDir } from "./sandbox.ts";
 
 /** Stock session options plus the terminal dimensions and explicit /new opt-in. */
-export interface InteractiveHarnessOptions extends Omit<HarnessOptions, "resourceLoader"> {
+export interface InteractiveHarnessOptions extends HarnessOptions {
 	columns?: number;
 	rows?: number;
 	allowNewSession?: boolean;
@@ -25,7 +25,7 @@ export async function createInteractiveHarness({
 	rows = 40,
 	allowNewSession = false,
 	settings,
-	extensionFactories = [],
+	agentSandbox,
 	...options
 }: InteractiveHarnessOptions) {
 	// Stock reads PI_CODING_AGENT_DIR independently for themes and keybindings.
@@ -33,19 +33,27 @@ export async function createInteractiveHarness({
 	const level = chalk.level;
 	const keys = getKeybindings();
 	if (active) throw new Error("Dispose the current interactive host before starting another");
-	if ("resourceLoader" in options && options.resourceLoader !== undefined)
-		throw new Error("Interactive tests require extensionFactories, not a custom resourceLoader");
-	// ScenarioSession already owns an isolated agent directory with its subagents.json.
-	if (options.scratchDir !== undefined && options.scratchDir !== process.env.PI_CODING_AGENT_DIR)
-		throw new Error("Caller-owned scratchDir must be the fixture's active agent directory");
-	const scratch = options.scratchDir === undefined ? sandboxAgentDir() : undefined;
+	const scratch = agentSandbox ?? sandboxAgentDir();
+	// Pi 1.9 publishes the current theme under both the current and legacy global aliases.
+	const themes = ["@earendil-works", "@mariozechner"].map((scope) => {
+		const key = Symbol.for(`${scope}/pi-coding-agent:theme`);
+		return { key, descriptor: Object.getOwnPropertyDescriptor(globalThis, key) };
+	});
 	active = true;
 	let closing: Promise<void> | undefined;
 	const cleanup: Array<() => void | Promise<void>> = [
 		() => {
 			active = false;
 		},
-		() => scratch?.restore(),
+		() => {
+			if (!agentSandbox) scratch.restore();
+		},
+		() => {
+			for (const { key, descriptor } of themes) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else Reflect.deleteProperty(globalThis, key);
+			}
+		},
 		() => {
 			chalk.level = level;
 			setKeybindings(keys);
@@ -70,12 +78,15 @@ export async function createInteractiveHarness({
 	try {
 		process.env.PI_OFFLINE = "1";
 		chalk.level = 3;
-		let tui: TUI | undefined;
+		const initialActiveToolNames =
+			options.initialActiveToolNames ?? options.allowedToolNames ?? options.tools?.map((tool) => tool.name) ?? [];
 		function open(overrides: Pick<HarnessOptions, "sessionManager" | "sessionStartEvent"> = {}) {
 			return createHarness({
 				...options,
 				...overrides,
-				scratchDir: scratch?.dir ?? options.scratchDir,
+				agentSandbox: scratch,
+				initialActiveToolNames,
+				allowedToolNames: options.allowedToolNames ?? initialActiveToolNames,
 				settings: {
 					theme: "dark",
 					quietStartup: true,
@@ -84,20 +95,6 @@ export async function createInteractiveHarness({
 					compaction: { enabled: false },
 					...settings,
 				},
-				extensionFactories: [
-					...extensionFactories,
-					(pi) => {
-						pi.on("session_start", (_, ctx) => {
-							// Reuse the first repaint handle across reloads. Remove the temporary widget right away so it adds no rows.
-							if (tui) return;
-							ctx.ui.setWidget("test-frame", (screen) => {
-								tui = screen;
-								return { render: () => [], invalidate() {} };
-							});
-							ctx.ui.setWidget("test-frame", undefined);
-						});
-					},
-				],
 			});
 		}
 		let commandFailure: Error | undefined;
@@ -105,6 +102,7 @@ export async function createInteractiveHarness({
 		function observeReload({ session }: Awaited<ReturnType<typeof open>>) {
 			const run = session.reload.bind(session);
 			session.reload = (options) => {
+				if (closing) return Promise.reject(new Error("Cannot reload a closing terminal"));
 				const result = run(options);
 				reload = result.catch((cause) => {
 					commandFailure = new Error("Stock session reload failed", { cause });
@@ -176,7 +174,9 @@ export async function createInteractiveHarness({
 		let receive: ((data: string) => void) | undefined;
 		let resized: (() => void) | undefined;
 		// Forward xterm replies to the same input handler as keystrokes.
-		emulator.onData((data) => receive?.(data));
+		emulator.onData((data) => {
+			if (!closing) receive?.(data);
+		});
 		let onPaint: (() => void) | undefined;
 		const terminal: Terminal = {
 			get columns() {
@@ -221,7 +221,7 @@ export async function createInteractiveHarness({
 			setProgramStatus() {},
 		};
 		function input(data: string) {
-			if (!receive) throw new Error(`Terminal not listening for ${JSON.stringify(data)}`);
+			if (closing || !receive) throw new Error(`Terminal not listening for ${JSON.stringify(data)}`);
 			receive(data);
 		}
 		function viewport() {
@@ -256,6 +256,7 @@ export async function createInteractiveHarness({
 			return new Promise<void>((resolve) => emulator.write("", resolve));
 		}
 
+		let tui: TUI | undefined;
 		async function settle() {
 			await new Promise<void>((resolve) => process.nextTick(resolve));
 			// The stock editor resumes after the public command promise. Fence its continuation before rendering.
@@ -279,6 +280,13 @@ export async function createInteractiveHarness({
 			},
 		);
 		await interactive.init();
+		// Capture the screen after binding so a caller-supplied resource loader stays in charge.
+		const ui = harness.session.extensionRunner.getUIContext();
+		ui.setWidget("test-frame", (screen) => {
+			tui = screen;
+			return { render: () => [], invalidate() {} };
+		});
+		ui.setWidget("test-frame", undefined);
 		const showError = interactive.showError.bind(interactive);
 		interactive.showError = (message) => {
 			if (message.startsWith("Reload failed:")) commandFailure ??= new Error(message);
