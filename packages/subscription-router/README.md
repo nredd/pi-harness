@@ -89,6 +89,19 @@ cold admit or usage refusal. Usage state stays provider-keyed and process-wide, 
 coalescing and the provider denial latch), so one credential's quota data or denial can affect another's requests in the same process until
 `/router reset`. This is a production cut, separate from R1-R6 and from the test-only cuts below.
 
+**Dropped production code D2 (owner-approved, #1715): the requester-owned retry confirmation path in `src/index.ts`.** A retry never confirms,
+marks or switches on stock (R2-R4), so the requester branch of the route handler no longer routes retries at all: every retry, with or without
+a requester, keeps its failed model or is refused (R6). Removed from `src/index.ts`: `captureSelection` and the requester selection epoch
+(bumped on `session_start`, `model_select` and `session_shutdown`; the `model_select` handler is gone), the `assertCurrent` guard, the
+`routeEnv` usage `read` and `refresh` evidence confirmation, the `Confirmation` wiring, and the process-wide `FailureHistory` (its
+`succeeded()` call in `message_end` and `clear()` in `/router reset`). `RouteEnv.refresh` in `src/router.ts` is now optional and confirms
+nothing when absent; `Router.confirm`, `FailureHistory` and `confirmEvidence` remain, covered by their unit tests, with no production caller
+left in the extension. Production cut, separate from the test-only cuts below.
+
+**Approved test-only cut T3 (coverage, owner-approved, #1715): `tests/usage-rpc.test.ts` "refuses a retry when its captured manager view becomes
+stale".** It pinned the requester selection guard removed by D2. Added `tests/router.test.ts` "confirms nothing when the host supplies no
+evidence refresh" for the optional `RouteEnv.refresh`. No threshold changed.
+
 **Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
 requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
 behavior changes and no threshold was lowered; R2-R4 behavior is covered by `tests/retry-target.test.ts` and `tests/extension-retry.test.ts`.
