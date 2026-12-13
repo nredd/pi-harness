@@ -107,6 +107,21 @@ function captureSelection(ctx: ExtensionContext, signal: AbortSignal | undefined
 		}
 	};
 }
+/** `captureSelection` as an assertion; a context whose session is already stale refuses at once. */
+function retryGuard(ctx: ExtensionContext, signal: AbortSignal | undefined): () => void {
+	const refuse = (): never => {
+		throw new Error("subscription-router: request selection changed or was cancelled");
+	};
+	let current: () => boolean;
+	try {
+		current = captureSelection(ctx, signal);
+	} catch {
+		return refuse;
+	}
+	return () => {
+		if (!current()) refuse();
+	};
+}
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const PROMPT_SECTION = "subscription_usage";
@@ -383,8 +398,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const { session, appendEntry } = ctx as RequesterContext;
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
 					if (!session || !appendEntry || !("sessionManager" in session)) {
-						// Registrant context: `ctx` only serves the gap before session_start, when this session cannot have been disposed.
-						return router.route(profile, request, routeEnv(registry ?? ctx, usage, confirmation));
+						// No requester in the context (stock builds `ctx` per request for the session that registered the route).
+						// A retry is only valid while that session's selection is unchanged; a stale context fails closed.
+						const env = routeEnv(registry ?? ctx, usage, confirmation);
+						if (request.reason !== "retry") return router.route(profile, request, env);
+						const current = retryGuard(ctx, request.signal);
+						return router.route(profile, request, { ...env, assertCurrent: current });
 					}
 					const requester = { session, appendEntry };
 					const current = request.reason === "retry" ? captureSelection(session, request.signal) : () => true;

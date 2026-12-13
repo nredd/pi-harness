@@ -648,6 +648,36 @@ describe("router usage RPC", () => {
 		).resolves.toMatchObject({ model: { provider: "openai-codex", id: "terra" } });
 	});
 
+	it("refuses a retry on a registrant context whose selection changed or whose session went stale", async () => {
+		const { h, ctx } = await routed();
+		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
+		const request = { reason: "retry", thinkingLevel: "off" } as never;
+		const branch = [{ id: "m1", type: "model_change" }];
+		const moved = {
+			modelRegistry: ctx.modelRegistry,
+			sessionManager: {
+				getBranch: vi
+					.fn()
+					.mockReturnValueOnce(branch)
+					.mockReturnValue([{ id: "m2", type: "model_change" }]),
+			},
+		};
+		await expect(registration?.route(request, moved as never)).rejects.toThrow("selection changed or was cancelled");
+		const stale = {
+			modelRegistry: ctx.modelRegistry,
+			get sessionManager(): never {
+				throw new Error("stale session");
+			},
+		};
+		await expect(registration?.route(request, stale as never)).rejects.toThrow("selection changed or was cancelled");
+		// A non-retry request is unaffected, and an unchanged selection routes.
+		const steady = { modelRegistry: ctx.modelRegistry, sessionManager: { getBranch: () => branch } };
+		await expect(registration?.route(request, steady as never)).resolves.toMatchObject({ model: expect.anything() });
+		await expect(
+			registration?.route({ reason: "user", thinkingLevel: "off" } as never, stale as never),
+		).resolves.toBeDefined();
+	});
+
 	it("refuses a retry when its captured manager view becomes stale", async () => {
 		const { h, ctx } = await routed();
 		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
