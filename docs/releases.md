@@ -499,7 +499,7 @@ Owner direction: Pi is no longer forked; `forks/pi`, `.gitmodules` and every for
 
 Production and automation cuts:
 
-- Drop the Anthropic request-shaping extension from the personal stack; stock Pi's Anthropic OAuth login remains
+- Drop the Anthropic request-shaping extension from the personal stack; stock Pi's Anthropic OAuth login remains. The pin leaves `release/stacks/personal.json` and `release/stacks/runtime-locks.json` is regenerated (the extension's resolutions are dropped)
 - Delete `.github/workflows/forks.yml` and the `release-core` job in `ci.yml` (frozen-candidate core gate, `core (forks/pi)` check). Owner approved workflow edits for fork removal
 - Delete `scripts/ci_fork_check.py` and `scripts/forks_apt.sh` (+ `scripts/ubuntu_apt.sh`, only sourced by it): the fork's check list mirror and its apt bootstrap
 - Delete `scripts/ci_standalone.py` and `tests/integration/harness/standalone_diagnostics.py`: the Bun standalone build of the fork source, its reproducibility check and failure diagnostics
@@ -517,8 +517,8 @@ Production and automation cuts:
 
 Test-only coverage cuts (tests of deleted code):
 
-- `tests/integration/scenarios/test_auth_transport.py`: remove request shaping and native direct/routed OAuth, refresh, refusal and logout scenarios; stock OAuth transport is no longer covered by these scenarios
-- `tests/integration/tests/test_runtime_selection.py` and `tests/integration/manifest.json`: remove the deleted auth scenarios' collection check and receipts
+- `tests/integration/scenarios/test_auth_transport.py` (304 lines, deleted whole): request shaping and native direct/routed OAuth, refresh, refusal and logout scenarios; stock OAuth transport is no longer covered by these scenarios
+- `tests/integration/tests/test_runtime_selection.py` (72 lines, deleted whole; its collection check and receipts covered only the deleted auth scenarios) and the matching `tests/integration/manifest.json` entries
 - `tests/integration/tests/test_auth_readiness.py`: remove extension billing-version helper tests; retain loopback readiness tests
 - `tests/integration/scenarios/test_extension_coverage.py` and `tests/integration/tests/test_stack.py`: remove the extension command and source expectations
 - `scripts/tests/test_ci_fork_check.py` (6 tests) and `scripts/tests/fixtures/fork-check.bash.txt`
@@ -531,8 +531,8 @@ Test-only coverage cuts (tests of deleted code):
 - `tests/integration/tests/test_stack.py`: the committed-Gitlink assertion in `test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline`
 - `scripts/tests/test_ci_paths.py`: the `gitlink` case of `test_input_flags_fail_closed` and of the cell-plan test, plus the `forks/pi`, `forks/pi/README.md` and `.gitmodules` path entries
 - `scripts/tests/test_coverage_policy_pins.py`: the `forks.yml` pin and the `unmeasured_trees == [forks]` assertion (now `[]`)
-- `tests/integration/tests/test_stack.py::test_archived_fork_check_script_digest` and its deleted `fork-check-a40a2ced6d919edb46b7b640ddc21f095efb6ef9.txt` fixture: digest verification for the retired fork check script
-- `tests/integration/scenarios/candidate/test_core_compaction.py`, `tests/integration/probes/compaction-children.test.ts` and `vitest.compaction.config.ts` (child compaction on the built `packages/subagents`; no CI job selected it after `forks.yml` was removed), plus their `tsconfig.probes.json`, `coverage-configs.test.ts` and `coverage/policy.json` (`probes-compaction`) references. Owner approved the test-only cut; stock child compaction is now untested here
+- `tests/integration/tests/test_stack.py::test_archived_fork_check_script_digest` (digest verification for the retired fork check script; it read `scripts/tests/fixtures/fork-check.bash.txt`, listed above)
+- `tests/integration/scenarios/candidate/test_core_compaction.py`, `tests/integration/probes/compaction-children.test.ts` and `tests/integration/probes/tsconfig.candidate-compaction.json` (child compaction on the built `packages/subagents`; no CI job selected it after `forks.yml` was removed), plus the `compaction-children.test.ts` mention in the `coverage/policy.json` probes note. Owner approved the test-only cut; stock child compaction is now untested here
 - `tests/integration/tests/test_release.py`: `test_fetch_aborts_when_provenance_cannot_verify`, `test_legacy_fetch_enforces_checksum_without_provenance`, `test_prune_matches_formula_platform_spellings`, `test_fetch_stages_all_fork_packages_over_registry_copies`, `test_fetch_fails_when_a_stage_is_skipped`, `test_fetch_fails_when_a_release_asset_lacks_its_marker`, `test_fetch_legacy_tags_stage_present_assets_without_markers`, `test_fetch_refuses_bad_tag_or_reused_prefix_before_network`, `test_new_release_must_publish_every_consumed_asset`, `test_legacy_fetch_verifies_exactly_the_recorded_assets`, `test_legacy_fetch_rejects_a_wrong_asset`, `test_fetch_release_binds_bytes_to_explicit_checksums`, `test_release_tarballs_names_installed_asset_first`, `test_fetch_release_requires_the_selected_npm`, `test_cli_verifies_root_overrides_or_fetches_the_selected_tag`, `test_staged_packages_are_release_packages`, plus helpers `package_tarball`, `run_fetch`, `new_release`, `write_root`; the `npm` stage of the subprocess-timeout test and the `asset` caller of the shared fetch diagnostics test were retargeted at `verify_provenance` and `fetch_bytes`
 - `tests/integration/tests/test_release.py` fork URL root override gate: `test_root_override_gate_passes_all_four_with_exact_provenance`, `..._rejects_resolved_url_mismatch_before_any_download`, `..._rejects_missing_or_weak_lock_metadata`, `..._rejects_sha512_mismatch_with_matching_sha256`, `..._rejects_altered_tarball_bytes`, `..._rejects_altered_legacy_bytes`, `..._fails_on_provenance_failure_or_missing_gh`, `..._requires_every_core_asset_in_sha256sums`, `..._rejects_unexpected_override_shapes`
 - `tests/integration/tests/test_install.py` and `test_installer_diagnostics.py`: the `npm` child-redaction case and the `npm-core` failure boundary (both drove `fetch_release`)
