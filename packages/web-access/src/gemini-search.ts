@@ -451,7 +451,7 @@ export function parseProviderArgument(value: unknown): SearchProviderSelection |
 			.map((name) => name.trim())
 			.filter(Boolean);
 		if (names.length < 2) {
-			if (!SEARCH_PROVIDERS.includes(names[0] as SearchProvider)) throw unknown(names[0] ?? value);
+			if (!SEARCH_PROVIDERS.includes(names[0] as SearchProvider)) throw unknown(names[0]);
 			return names[0] as SearchProvider;
 		}
 	}
