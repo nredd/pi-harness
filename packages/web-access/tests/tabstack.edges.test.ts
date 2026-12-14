@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { freshImport, stubFetch, withConfig } from "./fixtures/harness.ts";
 import { testProviderConfiguration } from "./fixtures/provider-configuration.ts";
 
@@ -38,6 +38,12 @@ test("research handles malformed and optional citation records", async () => {
 		search("query"),
 		(error: Error) => error.message.includes("rejected") && !error.message.includes("synthetic-key"),
 	);
+	const cancelled = new AbortController();
+	stubFetch(() => {
+		cancelled.abort();
+		throw cancelled.signal.reason;
+	});
+	await assert.rejects(search("query", { signal: cancelled.signal }), { name: "AbortError" });
 	stubFetch(event("complete", "invalid"));
 	await assert.rejects(search("query"), /no complete event with a report/);
 });
@@ -58,6 +64,18 @@ test("redacts errors thrown by the transport and by an extract response", async 
 		return response;
 	});
 	await assert.rejects(extract(url), { name: "TypeError", message: /reading \[redacted\] failed/i });
+});
+
+test("extract redacts credentials from malformed response diagnostics", async () => {
+	const { extractWithTabstack: extract } = await load();
+	const parse = JSON.parse;
+	const malformed = "malformed extraction fixture";
+	using _parse = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+		if (text === malformed) throw new SyntaxError("unexpected synthetic-key");
+		return parse(text, reviver);
+	});
+	stubFetch(new Response(malformed));
+	await assert.rejects(extract("https://example.test/page"), /invalid JSON: unexpected \[redacted\]/i);
 });
 
 test("extract handles invalid JSON, empty pages and missing titles", async () => {
