@@ -130,7 +130,7 @@ test("PDF handling: disabled, extracted, and every failure kind", async () => {
 	assert.match((await get(disabled)).error ?? "", /PDF extraction is disabled by pdf.enabled/);
 	const mod = await load();
 	stubFetch(reply("%PDF", "application/pdf"));
-	assert.match((await get(mod)).content, /PDF extracted and saved to: \/out\/doc.md\n\nPages: 3\nCharacters: 8/);
+	assert.match((await get(mod)).content, /PDF extracted and saved to: \/out\/doc.md\n\npdf text/);
 	world.pdf = async () => ({ title: "Doc", content: "pdf text", outputPath: "/out/doc.md", pages: 0, chars: 8 });
 	stubFetch(reply("%PDF", "application/pdf"));
 	assert.doesNotMatch((await get(mod)).content, /Pages:/);

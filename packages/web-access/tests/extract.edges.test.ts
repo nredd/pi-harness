@@ -754,7 +754,7 @@ test("HTTP status, size limits and PDF gating", async () => {
 	stubFetch(new Response("x", { headers: { "content-type": "application/pdf", "content-length": "nope" } }));
 	x.res.pdf = { title: "P", content: "pdf body", outputPath: "/tmp/o.md", pages: 3, chars: 8 };
 	const pdf = await mod.extractContent("https://example.com/a.pdf", undefined, { lookup });
-	assert.match(pdf.content, /PDF extracted and saved to: \/tmp\/o\.md\n\nPages: 3\nCharacters: 8/);
+	assert.match(pdf.content, /PDF extracted and saved to: \/tmp\/o\.md\n\npdf body/);
 	x.res.pdf = { title: "P", content: "pdf body", outputPath: "/tmp/o.md", pages: 0, chars: 8 };
 	assert.doesNotMatch((await mod.extractContent("https://example.com/a.pdf", undefined, { lookup })).content, /Pages:/);
 	const answered = await mod.extractContent("https://example.com/a.pdf", undefined, { lookup, mode: "answer" });

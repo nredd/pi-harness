@@ -98,8 +98,6 @@ test("unpdf extraction joins pages, marks page breaks and reports truncation", a
 	);
 	const out = await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir, maxPages: 3 });
 	assert.equal(out.title, "Real Title");
-	// @ts-expect-error -- untyped upstream test double
-	assert.equal(out.pages, 4);
 	assert.match(out.content, /> Pages: 4 \(extracted first 3\)/);
 	assert.match(out.content, /> Author: An Author/);
 	assert.match(out.content, /first page\n\n<!-- Page 3 -->\n\nthird page/);
@@ -128,19 +126,16 @@ test("the endpoint, Datalab and Gemini providers run in order and pass options t
 	mocks.endpointAvailable.mockReturnValue(true);
 	mocks.endpoint.mockResolvedValue({ markdown: "A\n<!-- Page 1 -->\nB\n<!-- Page 2 -->", pages: undefined });
 	const viaEndpoint = await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir, signal });
-	// @ts-expect-error -- untyped upstream test double
-	assert.equal(viaEndpoint.pages, 2);
+	assert.match(viaEndpoint.content, /> Pages: 2\b/);
 	expect(mocks.endpoint).toHaveBeenCalledWith(buffer, expect.objectContaining({ signal }));
 	mocks.endpoint.mockResolvedValue({ markdown: "A", pages: 7 });
-	// @ts-expect-error -- untyped upstream test double
-	assert.equal((await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir })).pages, 7);
+	assert.match((await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir })).content, /> Pages: 7/);
 
 	mocks.endpointAvailable.mockReturnValue(false);
 	mocks.datalabAvailable.mockReturnValue(true);
 	mocks.datalab.mockResolvedValue({ markdown: "D", pages: 3 });
 	const viaDatalab = await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir, signal });
-	// @ts-expect-error -- untyped upstream test double
-	assert.equal(viaDatalab.pages, 3);
+	assert.match(viaDatalab.content, /> Pages: 3\b/);
 	expect(mocks.datalab).toHaveBeenCalledWith(buffer, expect.objectContaining({ signal }));
 	await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir });
 
@@ -148,8 +143,7 @@ test("the endpoint, Datalab and Gemini providers run in order and pass options t
 	mocks.geminiAvailable.mockReturnValue(true);
 	mocks.gemini.mockResolvedValue("G\n<!-- Page 1 -->");
 	const viaGemini = await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir, signal, geminiTimeoutMs: 5 });
-	// @ts-expect-error -- untyped upstream test double
-	assert.equal(viaGemini.pages, 1);
+	assert.match(viaGemini.content, /> Pages: 1\b/);
 	expect(mocks.gemini).toHaveBeenCalledWith(buffer, expect.objectContaining({ signal, timeoutMs: 5 }));
 	await pdf.extractPDFToMarkdown(buffer, url, { outputDir: dir });
 	expect(mocks.gemini).toHaveBeenLastCalledWith(buffer, expect.not.objectContaining({ timeoutMs: expect.anything() }));

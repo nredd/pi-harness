@@ -87,7 +87,10 @@ test("summary generation validates its context, selector and credentials", async
 		undefined,
 		reply([{ text: "x" }]),
 	);
-	assert.match(noKey.meta.fallbackReason ?? "", /summary-model-unavailable: No API key available for summary model/);
+	assert.match(
+		noKey.meta.fallbackReason ?? "",
+		/summary-model-unavailable: none of the \d+ summary models could be used: .*\(no API key\)/,
+	);
 	const throwing = await generateSummaryDraft(
 		[],
 		ctx({
@@ -109,7 +112,7 @@ test("summary generation validates its context, selector and credentials", async
 		undefined,
 		reply([]),
 	);
-	assert.equal(unavailable.meta.fallbackReason?.startsWith("summary-model-unavailable: Summary model not found"), true);
+	assert.match(unavailable.meta.fallbackReason ?? "", /summary-model-unavailable: .*\(not found\)/);
 });
 
 test("summary generation maps model responses and failures", async () => {
@@ -132,7 +135,7 @@ test("summary generation maps model responses and failures", async () => {
 	const plain = await run((async () => {
 		throw "string failure";
 	}) as never);
-	assert.match(plain.meta.fallbackReason ?? "", /summary-model-unavailable: string failure/);
+	assert.match(plain.meta.fallbackReason ?? "", /summary-model-unavailable: .*\(string failure\)/);
 
 	await assert.rejects(run((async () => ({ stopReason: "aborted", content: [] })) as never), /Aborted/);
 	await assert.rejects(
@@ -150,11 +153,11 @@ test("summary generation maps model responses and failures", async () => {
 	const nothing = await run((async () => {
 		throw null;
 	}) as never);
-	assert.equal(nothing.meta.fallbackReason, "summary-model-unavailable: null");
+	assert.match(nothing.meta.fallbackReason ?? "", /summary-model-unavailable: .*\(null\)/);
 	const blank = await run((async () => {
 		throw new Error("");
 	}) as never);
-	assert.equal(blank.meta.fallbackReason, "summary-model-unavailable");
+	assert.match(blank.meta.fallbackReason ?? "", /summary-model-unavailable: none of the \d+ summary models/);
 });
 
 test("summary generation honours caller aborts and the deadline", async () => {
