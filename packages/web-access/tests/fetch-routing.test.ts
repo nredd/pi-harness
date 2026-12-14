@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
@@ -431,7 +432,7 @@ test("DeepSeek Fetch is opt-in and honours the remote-hosted gate", async () => 
 });
 
 async function runExaFetch(config, exaReply) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-exa-"));
+	const root = makeTestTempDir("pi-fetch-routing-exa-", onTestFinished);
 	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `

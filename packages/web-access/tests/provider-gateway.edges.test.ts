@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
@@ -117,7 +118,7 @@ const providers = [
 }));
 
 async function runFixture(_t, provider, script, config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gateway-"));
+	const home = makeTestTempDir("pi-web-access-gateway-", onTestFinished);
 	onTestFinished(() => rm(home, { recursive: true, force: true }));
 	const credential = { jinaSearch: "jina", mistralSearch: "mistral" }[provider.stem] ?? provider.stem;
 	await writeFile(

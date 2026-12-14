@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, test } from "vitest";
 
 const previousEnv = { ...process.env };
 const originalFetch = globalThis.fetch;
-const root = await mkdtemp(join(tmpdir(), "pi-helper-model-selector-"));
+const root = makeTestTempDir("pi-helper-model-selector-", afterAll);
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.PI_WEB_ACCESS_CACHE_ROOT = root;
 process.env.BRAVE_API_KEY = "fixture-key";

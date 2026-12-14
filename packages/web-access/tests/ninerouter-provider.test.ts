@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
-const moduleUrl = (name) => JSON.stringify(new URL(`../${name}.ts`, import.meta.url).href);
+const moduleUrl = (name) => JSON.stringify(new URL(`../src/${name}.ts`, import.meta.url).href);
 const BASE = "https://router.example.com/v1";
 const SEARCH = `${BASE}/search`;
 const ok = (urls, answer = null) =>
 	`new Response(${JSON.stringify(JSON.stringify({ results: urls.map((url) => ({ title: "Page", url, snippet: "Snippet" })), answer }))})`;
 
 async function child(config, script) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-ninerouter-"));
+	const home = makeTestTempDir("pi-web-access-ninerouter-", onTestFinished);
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify(config));
 		const env = Object.fromEntries(

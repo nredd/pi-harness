@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, afterEach, test } from "vitest";
 
-process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-web-access-exa-metadata-"));
+process.env.PI_CODING_AGENT_DIR = makeTestTempDir("pi-web-access-exa-metadata-", afterAll);
 delete process.env.EXA_BASE_URL;
 delete process.env.EXA_API_KEY;
 const { searchWithExa } = await import(new URL("../src/exa.ts", import.meta.url).href);

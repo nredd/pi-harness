@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, test } from "vitest";
 import { resolveApiBaseUrl, resolveProviderApiUrl } from "../src/utils.ts";
 
-const configDir = mkdtempSync(join(tmpdir(), "pi-web-access-http-base-url-"));
+const configDir = makeTestTempDir("pi-web-access-http-base-url-", afterAll);
 process.env.PI_CODING_AGENT_DIR = configDir;
 delete process.env.PARALLEL_BASE_URL;
 afterAll(() => rmSync(configDir, { recursive: true, force: true }));
@@ -42,7 +42,7 @@ test("HTTP base URLs on non-loopback hosts require allowHttpBaseUrls", () => {
 	});
 	withHttpSwitch({ allowHttpBaseUrls: true }, undefined, () => {
 		assert.equal(braveUrl("http://gateway.internal:8080/brave/"), "http://gateway.internal:8080/brave");
-		assert.equal(parallelUrl("http://10.0.0.1:8080/parallel"), "http://10.0.0.1:8080/parallel/v1/search");
+		assert.equal(parallelUrl("http://192.0.2.1:8080/parallel"), "http://192.0.2.1:8080/parallel/v1/search");
 		assert.equal(braveUrl(undefined), "https://api.search.brave.com/res/v1");
 		assert.throws(() => braveUrl("http://user:pass@gateway.internal"), /must not include credentials/);
 		assert.throws(

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
 async function run(routing, body, extra = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-weak-routing-"));
+	const home = makeTestTempDir("pi-web-access-weak-routing-", onTestFinished);
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify({ searchRouting: routing })}\n`, "utf8");
 	const env = {
 		...process.env,

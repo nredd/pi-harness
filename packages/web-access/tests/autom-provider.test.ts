@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const automModuleUrl = new URL("../src/autom.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
 async function createHome(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-autom-"));
+	const home = makeTestTempDir("pi-web-access-autom-", onTestFinished);
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

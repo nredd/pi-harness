@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { DuckDuckGoBotCheckError, DuckDuckGoRateLimit } from "../src/duckduckgo-rate-limit.ts";
 
 function fakeClock() {
@@ -35,7 +35,7 @@ function manualClock() {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function tempDir() {
-	return mkdtempSync(join(tmpdir(), "pi-web-access-ddg-gate-"));
+	return makeTestTempDir("pi-web-access-ddg-gate-", onTestFinished);
 }
 
 test("DuckDuckGo searches start at least the minimum gap apart", async () => {

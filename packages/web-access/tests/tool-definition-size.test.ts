@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const CREDENTIALS = ["BRAVE_API_KEY", "EXA_API_KEY", "TAVILY_API_KEY"];
 
 async function registrations(extraEnv = {}) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-tool-size-"));
+	const home = makeTestTempDir("pi-web-access-tool-size-", onTestFinished);
 	const env = {
 		...process.env,
 		PI_CODING_AGENT_DIR: home,

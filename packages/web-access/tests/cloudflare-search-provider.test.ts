@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
-const moduleUrl = (name) => JSON.stringify(new URL(`../${name}.ts`, import.meta.url).href);
+const moduleUrl = (name) => JSON.stringify(new URL(`../src/${name}.ts`, import.meta.url).href);
 const SEARCH = "https://api.cloudflare.com/client/v4/accounts/acct/ai/websearch/";
 const CREDENTIALS = { cloudflareApiKey: "cf-secret", cloudflareAccountId: "acct" };
 const body = (items) => JSON.stringify({ items, metadata: { query: "q", requestId: "req-1", latencyMs: 600 } });
@@ -13,7 +14,7 @@ const ok = (urls) =>
 	`new Response(${JSON.stringify(body(urls.map((url) => ({ url, title: "Page", description: "Snippet" }))))})`;
 
 async function child(config, script, env = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-cloudflare-"));
+	const home = makeTestTempDir("pi-web-access-cloudflare-", onTestFinished);
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify(config));
 		const base = Object.fromEntries(

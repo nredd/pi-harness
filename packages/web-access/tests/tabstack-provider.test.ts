@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
-const moduleUrl = (name) => JSON.stringify(new URL(`../${name}.ts`, import.meta.url).href);
+const moduleUrl = (name) => JSON.stringify(new URL(`../src/${name}.ts`, import.meta.url).href);
 const RESEARCH = "https://api.tabstack.ai/v1/research";
 const EXTRACT = "https://api.tabstack.ai/v1/extract/markdown";
 const sse = (events) => events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
@@ -51,7 +51,7 @@ const sseResponse = (body) =>
 	`new Response(${JSON.stringify(body)}, { headers: { "content-type": "text/event-stream" } })`;
 
 async function child(config, script, env = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tabstack-"));
+	const home = makeTestTempDir("pi-web-access-tabstack-", onTestFinished);
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify(config));
 		const base = Object.fromEntries(

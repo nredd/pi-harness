@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test, vi } from "vitest";
 import { extractPageFields, parseExtractFields } from "../src/field-extract.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
-const pdfFixtureUrl = new URL("./pdf-fixture.mjs", import.meta.url).href;
+const pdfFixtureUrl = new URL("./fixtures/pdf-fixture.ts", import.meta.url).href;
 const CLAIRIC_URL = "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run/@cf/cloudflare/clairic";
 const CF_TOKEN = "cf-secret-token-123";
 const PAGE_A = "https://93.184.216.34/a";
@@ -19,7 +19,7 @@ const extractConfig = { fetch: { allowedModes: ["readable", "extract"] } };
 // /fees.pdf is a PDF; the Clairic reply is picked by which page is in the request.
 // Pi supplies the Cloudflare credential through ctx.modelRegistry; `setUp: false` fakes a Pi without it.
 async function runFetch(config, calls, replies = {}, { setUp = true, fails = false } = {}) {
-	const agentDir = mkdtempSync(join(tmpdir(), "pi-web-access-fetch-extract-"));
+	const agentDir = makeTestTempDir("pi-web-access-fetch-extract-", onTestFinished);
 	if (config !== undefined) writeFileSync(join(agentDir, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const env = {
 		...process.env,
@@ -50,7 +50,7 @@ async function runFetch(config, calls, replies = {}, { setUp = true, fails = fal
 					return new Response(makePdf("The annual fee is 42 dollars."), { headers: { "content-type": "application/pdf" } });
 				}
 				clairicRequests.push({ url, authorization: init.headers.Authorization, body: init.body });
-				const state = JSON.parse(init.body).state;
+				const state = JSON.parse(String(init?.body)).state;
 				const reply = state.startsWith("Alpha") ? replies.a : state.startsWith("Beta") ? replies.b : replies.pdf;
 				return new Response(typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body), { status: reply.status ?? 200 });
 			};
@@ -334,11 +334,10 @@ const setUpRegistry = {
 	},
 };
 
-test("a page over 200,000 characters is cut before it is sent, and the result says so", async (t) => {
+test("a page over 200,000 characters is cut before it is sent, and the result says so", async () => {
 	let state;
-	// @ts-expect-error -- untyped upstream test double
-	t.mock.method(globalThis, "fetch", async (_url, init) => {
-		state = JSON.parse(init.body).state;
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+		state = JSON.parse(String(init?.body)).state;
 		return Response.json({
 			success: true,
 			result: { answers: { total: { type: "number", value: 1, confidence: 0.99 } }, truncated: false },
@@ -354,12 +353,11 @@ test("a page over 200,000 characters is cut before it is sent, and the result sa
 	assert.equal(result.cut, true);
 });
 
-test("a caller abort during extraction rejects instead of becoming a per-page error", async (t) => {
+test("a caller abort during extraction rejects instead of becoming a per-page error", async () => {
 	const controller = new AbortController();
-	// @ts-expect-error -- untyped upstream test double
-	t.mock.method(globalThis, "fetch", async (_url, init) => {
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
 		controller.abort();
-		init.signal.throwIfAborted();
+		throw init?.signal?.reason;
 	});
 	await assert.rejects(
 		extractPageFields("Alpha", { total: { type: "number" } }, { modelRegistry: setUpRegistry }, controller.signal),
@@ -367,11 +365,10 @@ test("a caller abort during extraction rejects instead of becoming a per-page er
 	);
 });
 
-test("with an AI Gateway id in Pi, Clairic is called through that gateway", async (t) => {
+test("with an AI Gateway id in Pi, Clairic is called through that gateway", async () => {
 	const gateways = [];
-	// @ts-expect-error -- untyped upstream test double
-	t.mock.method(globalThis, "fetch", async (_url, init) => {
-		gateways.push(init.headers["cf-aig-gateway-id"]);
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+		gateways.push(new Headers(init?.headers).get("cf-aig-gateway-id") ?? undefined);
 		return Response.json({
 			success: true,
 			result: { answers: { total: { type: "number", value: 1, confidence: 0.99 } } },
@@ -389,11 +386,10 @@ test("with an AI Gateway id in Pi, Clairic is called through that gateway", asyn
 	assert.deepEqual(gateways, ["team-gw", undefined]);
 });
 
-test("text and numbers cite the page line they are on, and text that is not on the page is uncertain", async (t) => {
+test("text and numbers cite the page line they are on, and text that is not on the page is uncertain", async () => {
 	const page =
 		"# Plans\nPro: $1,299 per year, billed annually.\nRelease v5.3.1 ships **Acme  Pro** today.\nNext review: 2026-11-02.";
-	// @ts-expect-error -- untyped upstream test double
-	t.mock.method(globalThis, "fetch", async () =>
+	vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
 		Response.json({
 			success: true,
 			result: {
@@ -560,11 +556,10 @@ const CATALOG = [
 	["A18 a character NFKC expands 18-fold", "ﷺ".repeat(200_000), "text", "zzz", { status: "uncertain", notFound: true }],
 ];
 for (const [name, page, type, value, want] of CATALOG) {
-	test(`locator ${name}`, async (t) => {
+	test(`locator ${name}`, async () => {
 		// @ts-expect-error -- untyped upstream test double
 		const confidence = want.confidence ?? 0.99;
-		// @ts-expect-error -- untyped upstream test double
-		t.mock.method(globalThis, "fetch", async () =>
+		vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
 			Response.json({ success: true, result: { answers: { f: { type, value, confidence } } } }),
 		);
 		const started = performance.now();

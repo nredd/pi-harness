@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
 async function child(config, script, extraEnv = {}) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-provider-arg-"));
+	const home = makeTestTempDir("pi-web-access-provider-arg-", onTestFinished);
 	if (config !== undefined) writeFileSync(join(home, "web-search.json"), `${JSON.stringify(config)}\n`);
 	const env = {
 		...process.env,

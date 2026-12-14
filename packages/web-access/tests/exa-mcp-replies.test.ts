@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const searchUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -30,7 +31,7 @@ const onlyExa = { webSearch: { allowedProviders: ["exa"] } };
 
 // Keyless search where every Exa MCP call gets `body`; Brave (keyed) answers with one result.
 async function exaSearch(body, { config = onlyExa, options = {} } = {}) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-exa-mcp-"));
+	const home = makeTestTempDir("pi-web-access-exa-mcp-", onTestFinished);
 	writeFileSync(join(home, "web-search.json"), JSON.stringify(config));
 	const env = {
 		...process.env,

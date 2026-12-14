@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -33,7 +34,7 @@ const loader = `export async function resolve(s, c, next) {
 
 // Runs `body` with the registered web_search tool as `tool`; returns the requests it sent.
 async function run(config, body) {
-	const root = mkdtempSync(join(tmpdir(), "pi-web-access-search-model-"));
+	const root = makeTestTempDir("pi-web-access-search-model-", onTestFinished);
 	try {
 		writeFileSync(join(root, "web-search.json"), JSON.stringify({ autoOpenBrowser: false, ...config }));
 		const env = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: "" };

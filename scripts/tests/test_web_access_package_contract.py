@@ -108,7 +108,7 @@ def good_runs() -> list[pc.PiRun]:
 
 
 def test_web_access_manifest_rejects_dependency_drift() -> None:
-    """Runtime dependencies are exactly the declared set at the declared ranges."""
+    """Runtime dependencies are exactly the declared set at the declared versions."""
     manifest = json.loads((pc.REPO_ROOT / "packages/web-access/package.json").read_text())
     assert pc.audit_manifest(pc.WEB_ACCESS_CONTRACT, manifest, ["src/index.ts"]) == []
     problems = pc.audit_manifest(
@@ -117,7 +117,7 @@ def test_web_access_manifest_rejects_dependency_drift() -> None:
         ["src/index.ts"],
     )
     assert any("left-pad" in problem for problem in problems)
-    assert any("^8.11.2" in problem and "undici" in problem for problem in problems)
+    assert any("8.12.4" in problem and "undici" in problem for problem in problems)
 
 
 def test_web_access_audit_files_rejects_stray_file() -> None:

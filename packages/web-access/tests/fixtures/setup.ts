@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { capturePristine } from "./run-node.ts";
 
 // Tests write and prune the fetched-content cache, so a cache root exported in the shell must never reach them.
@@ -13,9 +10,6 @@ process.env.METADATA_SERVER_DETECTION = "none";
 // webSearch.allowedProviders) must not reach tests that don't write one.
 delete process.env.PI_CODING_AGENT_DIR;
 delete process.env.XDG_CONFIG_HOME;
-const home = mkdtempSync(join(tmpdir(), "pi-web-access-test-home-"));
-process.env.HOME = home;
-process.env.USERPROFILE = home;
-process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+// run-vitest sets the isolated home before launching Node or Bun.
 
 capturePristine();

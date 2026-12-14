@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const cloroModuleUrl = new URL("../src/cloro.ts", import.meta.url).href;
@@ -13,7 +14,7 @@ const AIMODE_URL = "https://api.cloro.dev/v1/monitor/aimode";
 const BING_AIMODE_URL = "https://api.cloro.dev/v1/monitor/bing/aimode";
 
 async function createHome(config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-cloro-"));
+	const home = makeTestTempDir("pi-web-access-cloro-", onTestFinished);
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

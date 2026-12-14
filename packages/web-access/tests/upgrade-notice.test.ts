@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import { showUpgradeNotice } from "../src/upgrade-notice.ts";
 
@@ -9,7 +9,7 @@ const CHANGELOG =
 	"## [Unreleased]\n\n### Highlights\n\n- Unreleased.\n\n## [0.3.0]\n\n### Highlights\n\n- Newest [highlight](https://example.com).\n\n### Fixed\n\n- Not a highlight.\n\n## [0.2.0]\n\n### Highlights\n\n- Middle highlight.\n\n## [0.1.0]\n\n### Highlights\n\n- Already seen.\n";
 
 test("announces each upgrade's highlights once, only in a UI session", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pwa-upgrade-notice-"));
+	const dir = makeTestTempDir("pwa-upgrade-notice-", onTestFinished);
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 	const changelog = join(dir, "CHANGELOG.md");
 	writeFileSync(changelog, CHANGELOG);
@@ -37,7 +37,7 @@ test("announces each upgrade's highlights once, only in a UI session", async () 
 });
 
 test("starts quietly when the seen version cannot be recorded", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pwa-upgrade-notice-"));
+	const dir = makeTestTempDir("pwa-upgrade-notice-", onTestFinished);
 	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
 	const changelog = join(dir, "CHANGELOG.md");
 	writeFileSync(changelog, CHANGELOG);

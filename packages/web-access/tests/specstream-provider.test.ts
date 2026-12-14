@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/specstream.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const SEARCH_URL = "https://api.specstream.ai/v1/web-search";
 const EXTRACT_URL = "https://api.specstream.ai/v1/extract";
 
 async function createHome(config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-specstream-"));
+	const home = makeTestTempDir("pi-web-access-specstream-", onTestFinished);
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

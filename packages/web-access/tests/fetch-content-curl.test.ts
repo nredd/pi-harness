@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { afterAll, test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -10,7 +11,7 @@ const utilsUrl = new URL("../src/utils.ts", import.meta.url).href;
 
 // A stand-in for curl: it logs its arguments and answers from FAKE_CURL_ROUTES the way
 // the curl transport expects (-D header dump, --output body, %{json} write-out).
-const fakeCurlDir = await mkdtemp(join(tmpdir(), "pi-fake-curl-"));
+const fakeCurlDir = makeTestTempDir("pi-fake-curl-", afterAll);
 const fakeCurl = join(fakeCurlDir, "fake-curl.cjs");
 await writeFile(
 	fakeCurl,
@@ -46,7 +47,7 @@ async function runExtract(
 		env = {},
 	} = {},
 ) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-content-curl-"));
+	const root = makeTestTempDir("pi-fetch-content-curl-", onTestFinished);
 	const log = join(root, "curl-calls.jsonl");
 	await writeFile(join(root, "web-search.json"), JSON.stringify(config));
 	const child = await runNode(["--input-type=module"], {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+
 import { delimiter, dirname, join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
@@ -202,7 +203,7 @@ test("malformed GitHub identifiers cannot delete outside the clone cache", async
 test("repository fetches return a README longer than 8K chars in full", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-readme-"));
+	const root = makeTestTempDir("pi-web-access-github-readme-", onTestFinished);
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	await mkdir(agentDir, { recursive: true });

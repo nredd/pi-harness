@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
@@ -39,7 +40,7 @@ const response = {
 };
 
 async function runProvider(_t, provider, script, config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-base-url-"));
+	const home = makeTestTempDir("pi-web-access-base-url-", onTestFinished);
 	onTestFinished(() => rm(home, { recursive: true, force: true }));
 	await writeFile(
 		join(home, "web-search.json"),
@@ -55,7 +56,7 @@ async function runProvider(_t, provider, script, config = {}) {
 	}
 	// @ts-expect-error -- untyped upstream test double
 	delete env.XDG_CONFIG_HOME;
-	const moduleUrl = new URL(`../${provider.id}.ts`, import.meta.url).href;
+	const moduleUrl = new URL(`../src/${provider.id}.ts`, import.meta.url).href;
 	const child = await runNode(["--input-type=module"], {
 		input: `
 			import assert from "node:assert/strict";

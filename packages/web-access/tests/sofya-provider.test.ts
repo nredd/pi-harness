@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+
 import { join } from "node:path";
-import { test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { onTestFinished, test } from "vitest";
 import { runNode } from "./fixtures/run-node.ts";
 
 const sofyaModuleUrl = new URL("../src/sofya.ts", import.meta.url).href;
@@ -11,7 +12,7 @@ const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).
 const SEARCH_URL = "https://sofya.co/v1/search";
 
 async function createHome(config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-sofya-"));
+	const home = makeTestTempDir("pi-web-access-sofya-", onTestFinished);
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
