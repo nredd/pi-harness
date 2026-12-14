@@ -371,17 +371,25 @@ fn handle_request(request: &Request) -> Response {
 
 fn diagnostics() -> Result<Value, ProtocolError> {
     #[cfg(windows)]
-    let session = Some(windows_bridge::desktop::session_diagnostics()?);
+    let session = windows_bridge::desktop::session_diagnostics().map(Some);
     #[cfg(not(windows))]
-    let session: Option<windows_bridge::desktop::SessionDiagnostics> = None;
-    Ok(diagnostics_with_session(session))
+    let session: Result<Option<windows_bridge::desktop::SessionDiagnostics>, ProtocolError> =
+        Ok(None);
+    diagnostics_with_session(session)
 }
 
-fn diagnostics_with_session(session: Option<windows_bridge::desktop::SessionDiagnostics>) -> Value {
+fn diagnostics_with_session(
+    session: Result<Option<windows_bridge::desktop::SessionDiagnostics>, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    let session = session?;
+    let mut capabilities = vec!["fail-closed-live-target-v1"];
+    if session.is_some() {
+        capabilities.push("read-only-session-diagnostics-v1");
+    }
     let mut value = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "architectureVersion": 1,
-        "capabilities": ["fail-closed-live-target-v1"],
+        "capabilities": capabilities,
         "invariants": ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,
@@ -390,16 +398,12 @@ fn diagnostics_with_session(session: Option<windows_bridge::desktop::SessionDiag
         "screenRecording": true
     });
     if let Some(session) = session {
-        value["capabilities"] = json!([
-            "fail-closed-live-target-v1",
-            "read-only-session-diagnostics-v1"
-        ]);
         value["session_id"] = json!(session.session_id);
         value["window_station"] = json!(session.window_station);
         value["input_desktop"] = json!(session.input_desktop);
         value["integrity_level"] = json!(session.integrity_level);
     }
-    value
+    Ok(value)
 }
 
 fn handle_list_roots(args: &Value) -> Result<Value, ProtocolError> {
@@ -2247,12 +2251,14 @@ mod tests {
 
     #[test]
     fn diagnostics_bind_guarded_helper_capability_to_protocol_6() {
-        let value = diagnostics_with_session(Some(windows_bridge::desktop::SessionDiagnostics {
-            session_id: 42,
-            window_station: "WinSta0".to_owned(),
-            input_desktop: "Default".to_owned(),
-            integrity_level: 8192,
-        }));
+        let value =
+            diagnostics_with_session(Ok(Some(windows_bridge::desktop::SessionDiagnostics {
+                session_id: 42,
+                window_station: "WinSta0".to_owned(),
+                input_desktop: "Default".to_owned(),
+                integrity_level: 8192,
+            })))
+            .unwrap();
         assert_eq!(value["protocolVersion"], 6);
         assert_eq!(value["architectureVersion"], 1);
         assert_eq!(
@@ -2267,12 +2273,16 @@ mod tests {
         assert_eq!(value["window_station"], "WinSta0");
         assert_eq!(value["input_desktop"], "Default");
         assert_eq!(value["integrity_level"], 8192);
-        let unavailable = diagnostics_with_session(None);
+        let unavailable = diagnostics_with_session(Ok(None)).unwrap();
         assert_eq!(
             unavailable["capabilities"],
             json!(["fail-closed-live-target-v1"])
         );
         assert!(unavailable.get("session_id").is_none());
+        let refusal = diagnostics_with_session(Err(internal("session query failed"))).unwrap_err();
+        let response = Response::err("probe", refusal);
+        assert!(!response.ok);
+        assert!(response.result.is_none());
     }
 
     #[test]

@@ -69,8 +69,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   capability before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
   Native Windows diagnostics also advertise `read-only-session-diagnostics-v1` and return `pid`,
   `session_id` (Windows session ID), `window_station` and `input_desktop` (names), and
-  `integrity_level` (numeric mandatory integrity RID). Failure to query any field returns an error;
-  no privilege, desktop or session is changed. Non-Windows test builds do not advertise this capability.
+  `integrity_level` (numeric mandatory integrity RID). Disconnected sessions and failed queries return an error;
+  the session's connection state is checked before and after the desktop query, though disconnect can race
+  the reply. No privilege, desktop or session is changed. Non-Windows test builds do not advertise this capability.
   The literal is a STATIC claim in `diagnostics()`, not derived at runtime from the routes. It is guarded
   by the headless guard tests in `tests/guard_tests.rs` (live identity, every vertex, hit ancestry,
   focus/read-back uncertainty, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
