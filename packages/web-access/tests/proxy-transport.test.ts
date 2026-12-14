@@ -128,6 +128,64 @@ function proxyArg(args) {
 	return index === -1 ? undefined : args[index + 1];
 }
 
+test("a proxy set through a second loaded copy of the module is not skipped", async (t) => {
+	await withFakeCurl(
+		t,
+		{
+			"https://example.com/page": { status: 200, statusText: "OK", body: "through proxy" },
+		},
+		async (logPath) => {
+			let directCalls = 0;
+			globalThis.fetch = async () => {
+				directCalls++;
+				return new Response("direct");
+			};
+			installGlobalProxyFetch();
+			const reloaded = await import(`${utilsUrl}?reloaded`);
+			assert.notEqual(reloaded.runWithProxy, runWithProxy);
+
+			const response = await reloaded.runWithProxy("http://reload-proxy.example:8080", () =>
+				fetch("https://example.com/page"),
+			);
+			assert.equal(await response.text(), "through proxy");
+			assert.equal(directCalls, 0);
+			const calls = await readCurlCalls(logPath);
+			assert.equal(calls.length, 1);
+			assert.ok(["http://reload-proxy.example:8080", "http://reload-proxy.example:8080/"].includes(proxyArg(calls[0])));
+		},
+	);
+});
+
+test("wrapping stays bounded when an older copy of the module keeps installing its wrapper", async () => {
+	onTestFinished(() => {
+		globalThis.fetch = originalFetch;
+	});
+	let directCalls = 0;
+	globalThis.fetch = async () => {
+		directCalls++;
+		return new Response("direct");
+	};
+	// Same skip rule as versions before the shared proxy store.
+	const installOldWrapper = () => {
+		const current = globalThis.fetch;
+		// @ts-expect-error -- untyped upstream test double
+		if (current.__piWebAccessProxyFetch === true) return;
+		const wrapped = (input, init) => current(input, init);
+		wrapped.__piWebAccessProxyFetch = true;
+		globalThis.fetch = wrapped;
+	};
+	installOldWrapper();
+	installGlobalProxyFetch();
+	const settled = globalThis.fetch;
+	for (let round = 0; round < 5; round++) {
+		installOldWrapper();
+		installGlobalProxyFetch();
+	}
+	assert.equal(globalThis.fetch, settled);
+	assert.equal(await (await fetch("https://example.com/page")).text(), "direct");
+	assert.equal(directCalls, 1);
+});
+
 test("extension initialization preserves fetch identity and installs proxy transport on first proxied tool call", async (t) => {
 	await withFakeCurl(
 		t,
@@ -345,6 +403,40 @@ test("configured proxy DNS trust never extends to a different per-call proxy", a
 		untrusted[3],
 		/^Failed to resolve internal\.example\.test: getaddrinfo ENOTFOUND\. If your configured proxy resolves hostnames, set ssrf\.trustEnvProxy to true/,
 	);
+});
+
+test("lockProxy rejects per-call proxy overrides before any request runs", async () => {
+	const dir = tempDir("pi-proxy-lock-test-");
+	const probe = `
+		let calls = 0;
+		const outcome = (proxy) => { try { return runWithProxy(proxy, () => { calls++; return getActiveProxy(); }); } catch (error) { return error.message; } };
+		console.log(JSON.stringify({ results: [outcome(undefined), outcome("http://credential-proxy.example:8080"), outcome(""), outcome("http://other-proxy.example:8080")], calls }));
+	`;
+
+	await writeFile(
+		join(dir, "web-search.json"),
+		JSON.stringify({ proxy: "http://credential-proxy.example:8080", lockProxy: true }),
+	);
+	const locked = await runConfigProbe(dir, probe);
+	assert.deepEqual(locked.results.slice(0, 2), [
+		"http://credential-proxy.example:8080/",
+		"http://credential-proxy.example:8080/",
+	]);
+	for (const message of locked.results.slice(2))
+		assert.match(message, /^proxy argument rejected: lockProxy is set in .*; omit proxy to use the configured proxy$/);
+	assert.equal(locked.calls, 2);
+
+	await writeFile(join(dir, "web-search.json"), JSON.stringify({ lockProxy: true }));
+	const unconfigured = await runConfigProbe(dir, probe);
+	for (const message of unconfigured.results)
+		assert.match(message, /lockProxy is set in .* but no proxy is configured there/);
+	assert.equal(unconfigured.calls, 0);
+
+	await writeFile(
+		join(dir, "web-search.json"),
+		JSON.stringify({ proxy: "http://credential-proxy.example:8080", lockProxy: "yes" }),
+	);
+	assert.match((await runConfigProbe(dir, probe)).results[0], /lockProxy in .* must be true or false/);
 });
 
 test("invalid configured proxy fails closed instead of direct fetching", async (_t) => {

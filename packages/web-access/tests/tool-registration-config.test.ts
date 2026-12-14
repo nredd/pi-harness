@@ -84,10 +84,10 @@ test("malformed config falls back during extension registration", async () => {
 
 test("default public execution tool definitions retain their compatibility hashes", async () => {
 	const expected = {
-		web_search: "e6ebcc35a67b6310c5cf5313ff9057e4b10b3f36553d0203514f9e1354c172c3",
-		source_check: "39c08349c54eef4284f393c3324dfd79f7af86803d3f9a75482ef8e1826a5c9f",
-		fetch_content: "cdf7a6b6e612edce16c3cf4b0fb5377c3b05c3855814363ffd8501e16775047c",
-		get_search_content: "e1c7597fc085a811c0c6fcde365a96571c275c70b93a48206a38be06a7a45a5f",
+		web_search: "b596687b2b7ec2c7e54b7bce3454c15f40f5ec502e9501d00517a2798796c72c",
+		source_check: "9e1c44321d9a277dc31ce6df4ca309b77126ec5dd3c6967b0a03d5cb82be856f",
+		fetch_content: "9891bb53013ef935a9515902c998c1660c580ce0dcdfa7f25404f75b19929547",
+		get_search_content: "0671f28d0815f76acaa0afc5267aac8686ea4eaa46978f35bcd674ee6446f30a",
 	};
 	const tools = (await registered({})).tools.filter((tool) => tool.name !== "web_enable");
 	assert.deepEqual(
@@ -98,6 +98,18 @@ test("default public execution tool definitions retain their compatibility hashe
 			]),
 		),
 		expected,
+	);
+});
+
+test("web_search offers model only for allowed providers that support it", async () => {
+	assert.equal(
+		(await registeredTool({ webSearch: { allowedProviders: ["brave"] } }, "web_search")).parameters.properties.model,
+		undefined,
+	);
+	assert.equal(
+		(await registeredTool({ webSearch: { allowedProviders: ["brave", "xai"] } }, "web_search")).parameters.properties
+			.model.description,
+		"Model ID; needs provider xai",
 	);
 });
 
@@ -236,7 +248,14 @@ test("tool config rejects invalid, duplicate, or reserved names and invalid acti
 		await registrationError({ toolNames: { webSearch: "same_name", fetchContent: "same_name" } }),
 		/duplicates/,
 	);
-	assert.match(await registrationError({ toolActivation: "lazy" }), /toolActivation.*"auto", "dynamic", or "eager"/);
+	assert.match(
+		await registrationError({ toolActivation: "lazy" }),
+		/toolActivation.*"auto", "dynamic", "eager", or "none"/,
+	);
+	assert.match(
+		await registrationError({ toolActivation: "none" }),
+		/toolActivation "none".*requires toolExposure "deferred"/,
+	);
 	assert.match(await registrationError({ toolExposure: "hidden" }), /toolExposure.*"direct" or "deferred"/);
 	assert.match(
 		await registrationError({ toolExposure: "deferred", toolActivation: "eager" }),

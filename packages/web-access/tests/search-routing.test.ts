@@ -90,6 +90,78 @@ test("configured routing follows order after a selected network failure and retu
 	]);
 });
 
+test("configured routing falls back when a provider request times out, but stops on a caller cancel", async () => {
+	const home = await createConfig({
+		searchRouting: { providers: ["brave", "tavily"], fallbackOn: ["network"] },
+	});
+	const child = await runChild(
+		`
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		const run = async (failBrave, signal) => {
+			const calls = [];
+			globalThis.fetch = async (url) => {
+				calls.push(String(url).includes("brave") ? "brave" : "tavily");
+				if (String(url).startsWith("https://api.search.brave.com/")) failBrave();
+				return new Response(JSON.stringify({ answer: "Tavily route answer", results: [] }), { status: 200 });
+			};
+			try {
+				const result = await search("timeout route", { provider: "auto", signal });
+				return { provider: result.provider, calls };
+			} catch (error) {
+				return { error: String(error.message), calls };
+			}
+		};
+		const timedOut = await run(() => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); });
+		const controller = new AbortController();
+		const cancelled = await run(() => { controller.abort(); throw controller.signal.reason; }, controller.signal);
+		console.log(JSON.stringify({ timedOut, cancelled }));
+	`,
+		{
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "brave-test-key",
+			TAVILY_API_KEY: "tavily-test-key",
+		},
+	);
+
+	assert.equal(child.status, 0, child.stderr);
+	const output = JSON.parse(child.stdout.trim());
+	assert.deepEqual(output.timedOut, { provider: "tavily", calls: ["brave", "tavily"] });
+	assert.match(output.cancelled.error, /abort/i);
+	assert.deepEqual(output.cancelled.calls, ["brave"]);
+});
+
+test("configured routing falls back when a provider times out while reading the response body", async () => {
+	const home = await createConfig({
+		searchRouting: { providers: ["tavily", "brave"], fallbackOn: ["network"] },
+	});
+	const child = await runChild(
+		`
+		const { search } = await import(${JSON.stringify(searchModuleUrl)});
+		const calls = [];
+		globalThis.fetch = async (url) => {
+			if (String(url).includes("tavily")) {
+				calls.push("tavily");
+				return new Response(new ReadableStream({
+					pull(controller) { controller.error(new DOMException("The operation was aborted due to timeout", "TimeoutError")); },
+				}), { status: 200 });
+			}
+			calls.push("brave");
+			return new Response(JSON.stringify({ web: { results: [{ title: "Brave result", url: "https://example.com/brave", description: "Brave" }] } }), { status: 200 });
+		};
+		const result = await search("body timeout route", { provider: "auto" });
+		console.log(JSON.stringify({ provider: result.provider, calls }));
+	`,
+		{
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "brave-test-key",
+			TAVILY_API_KEY: "tavily-test-key",
+		},
+	);
+
+	assert.equal(child.status, 0, child.stderr);
+	assert.deepEqual(JSON.parse(child.stdout.trim()), { provider: "brave", calls: ["tavily", "brave"] });
+});
+
 test("configured routing fails closed on quota errors not selected by fallbackOn", async () => {
 	const home = await createConfig({
 		searchRouting: { providers: ["brave", "tavily"], fallbackOn: ["network"] },
@@ -865,6 +937,7 @@ test("a default provider array falls back to searchRouting only when every array
 			partial: summarize(await core.webSearch({ query: "one succeeds" })),
 			mixed: summarize(await core.webSearch({ query: "mixed" })),
 			explicit: summarize(await core.webSearch({ query: "explicit array", provider: ["brave", "perplexity"] })),
+			explicitList: summarize(await core.webSearch({ query: "explicit list", provider: "brave,perplexity" })),
 		};
 		console.log(JSON.stringify({ out, calls }));
 	`,
@@ -887,16 +960,20 @@ test("a default provider array falls back to searchRouting only when every array
 	// One failure (401) is not a fallbackOn type: the array error stands, no routing.
 	assert.equal(out.mixed.isError, true);
 	assert.match(out.mixed.text, /Selected-provider search failed/);
-	// A per-call array stays strict.
-	assert.equal(out.explicit.isError, true);
-	assert.match(out.explicit.text, /Selected-provider search failed/);
+	// A per-call array or comma-separated list stays strict.
+	for (const explicit of [out.explicit, out.explicitList]) {
+		assert.equal(explicit.isError, true);
+		assert.match(explicit.text, /Selected-provider search failed/);
+	}
 	assert.deepEqual(calls.sort(), [
 		"api.perplexity.ai both fail",
 		"api.perplexity.ai explicit array",
+		"api.perplexity.ai explicit list",
 		"api.perplexity.ai mixed",
 		"api.perplexity.ai one succeeds",
 		"api.search.brave.com both fail",
 		"api.search.brave.com explicit array",
+		"api.search.brave.com explicit list",
 		"api.search.brave.com mixed",
 		"api.search.brave.com one succeeds",
 		"api.tavily.com both fail",

@@ -15,7 +15,7 @@ import {
 	rewriteUploadUrlOrigin,
 } from "./gemini-api.ts";
 import { isGeminiWebAvailable, queryWithCookies } from "./gemini-web.ts";
-import { getWebSearchConfigPath, mapFfmpegError, readExecError, trimErrorText } from "./utils.ts";
+import { FRAME_SCALE_FILTER, getWebSearchConfigPath, mapFfmpegError, readExecError, trimErrorText } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
 
@@ -221,7 +221,21 @@ export async function extractVideoFrame(filePath: string, seconds: number = 1): 
 	try {
 		const buffer = execFileSync(
 			"ffmpeg",
-			["-ss", String(seconds), "-i", filePath, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+			[
+				"-ss",
+				String(seconds),
+				"-i",
+				filePath,
+				"-frames:v",
+				"1",
+				"-vf",
+				FRAME_SCALE_FILTER,
+				"-f",
+				"image2pipe",
+				"-vcodec",
+				"mjpeg",
+				"pipe:1",
+			],
 			{ maxBuffer: 5 * 1024 * 1024, timeout: 10000, stdio: ["pipe", "pipe", "pipe"] },
 		);
 		if (buffer.length === 0) return { error: "ffmpeg failed: empty output" };

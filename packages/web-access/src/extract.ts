@@ -10,6 +10,7 @@ import { CredentialResolutionError } from "./credential-source.ts";
 import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
 import { appendDeclaredWebLinks, type DeclaredWebLink, discoverDeclaredWebLinks } from "./declared-web-links.ts";
 import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
+import { extractWithExa, hasExaApiKey } from "./exa.ts";
 import { isImageEnabled } from "./feature-config.ts";
 import { extractWithFirecrawl, isFirecrawlAvailable } from "./firecrawl.ts";
 import { extractWithGeminiWeb, extractWithUrlContext } from "./gemini-url-context.ts";
@@ -23,20 +24,25 @@ import { extractPDFToMarkdown, isPDF, loadPDFConfig } from "./pdf-extract.ts";
 import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
 import { extractRSCContent } from "./rsc-extract.ts";
 import { extractWithSearch1API, isSearch1APIAvailable } from "./search1api.ts";
+import { extractWithSpecStream, isSpecStreamAvailable } from "./specstream.ts";
 import {
 	type DomainPolicy,
 	fetchRemoteUrl,
 	type Lookup,
+	loadConfiguredFetchContentUserAgent,
+	loadFetchContentCurl,
 	loadFetchContentDomainPolicy,
 	loadFetchContentRedirectPolicy,
 	loadFetchContentUserAgent,
 	loadSsrfConfig,
 	type RedirectPolicy,
 	type SsrfConfig,
+	trustedEnvProxyFor,
 	validateRemoteUrl,
 } from "./ssrf-protection.ts";
+import { extractWithTabstack, isTabstackAvailable } from "./tabstack.ts";
 import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
-import { formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
+import { createCurlFetch, formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
 import { extractVideo, extractVideoFrame, getLocalVideoDuration, isVideoFile } from "./video-extract.ts";
 import {
 	extractYouTube,
@@ -93,6 +99,7 @@ const NON_RECOVERABLE_ERRORS = [
 	"Response too large",
 	"PDF extraction is disabled",
 	"Image fetching is disabled",
+	"fetchContent.curl command not found",
 ];
 const MIN_USEFUL_CONTENT = 500;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -111,6 +118,9 @@ const FETCH_PROVIDERS = [
 	"brightdata",
 	"gemini",
 	"deepseek",
+	"exa",
+	"tabstack",
+	"specstream",
 ] as const;
 type FetchProvider = (typeof FETCH_PROVIDERS)[number];
 type FetchRouting = { providers: FetchProvider[]; allowRemoteHostedProviders: boolean };
@@ -140,6 +150,9 @@ const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>([
 	"brightdata",
 	"gemini",
 	"deepseek",
+	"exa",
+	"tabstack",
+	"specstream",
 ]);
 
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
@@ -474,7 +487,7 @@ export interface ExtractOptions {
 	timestamp?: string;
 	frames?: number;
 	model?: string;
-	mode?: "readable" | "raw" | "answer";
+	mode?: "readable" | "raw" | "answer" | "extract";
 	answerModel?: string;
 	authFetchProfile?: AuthFetchProfile;
 	toolNames?: RegisteredToolNames;
@@ -677,8 +690,9 @@ export async function extractContent(
 		try {
 			const ssrf = loadSsrfConfig();
 			const domainPolicy = loadFetchContentDomainPolicy();
-			// An invalid configured User-Agent fails here, before any provider fallback runs.
+			// An invalid configured User-Agent or curl command fails here, before any provider fallback runs.
 			loadFetchContentUserAgent();
+			loadFetchContentCurl();
 			await validateRemoteUrl(remoteUrl, {
 				allowRanges: ssrf.allowRanges,
 				trustEnvProxy: ssrf.trustEnvProxy,
@@ -1014,12 +1028,15 @@ export async function extractContent(
 	let tinyfishError: string | null = null;
 	let search1apiError: string | null = null;
 	let queritError: string | null = null;
+	let tabstackError: string | null = null;
+	let specstreamError: string | null = null;
 	let kagiError: string | null = null;
 	let ollamaError: string | null = null;
 	let parallelError: string | null = null;
 	let parallelMcpError: string | null = null;
 	let brightdataError: string | null = null;
 	let deepseekError: string | null = null;
+	let exaError: string | null = null;
 
 	if (remoteUrl && providerOrder[0] !== "http") {
 		const httpGateResult = await runHttpProvider();
@@ -1117,6 +1134,34 @@ export async function extractContent(
 				if (isAbortError(err)) return abortedResult(url);
 				queritError = errorMessage(err);
 				if (isConfigParseError(err)) return parseErrorResult(queritError);
+			}
+			continue;
+		}
+
+		if (provider === "tabstack") {
+			try {
+				if (isTabstackAvailable()) {
+					const tabstackResult = await extractWithTabstack(url, signal, options);
+					if (tabstackResult) return withDeclaredLinks(tabstackResult);
+				}
+			} catch (err) {
+				if (isAbortError(err)) return abortedResult(url);
+				tabstackError = errorMessage(err);
+				if (isConfigParseError(err)) return parseErrorResult(tabstackError);
+			}
+			continue;
+		}
+
+		if (provider === "specstream") {
+			try {
+				if (isSpecStreamAvailable()) {
+					const specstreamResult = await extractWithSpecStream(url, signal, options);
+					if (specstreamResult) return withDeclaredLinks(specstreamResult);
+				}
+			} catch (err) {
+				if (isAbortError(err)) return abortedResult(url);
+				specstreamError = errorMessage(err);
+				if (isConfigParseError(err)) return parseErrorResult(specstreamError);
 			}
 			continue;
 		}
@@ -1231,6 +1276,23 @@ export async function extractContent(
 				deepseekError = errorMessage(err);
 				if (isConfigParseError(err)) return parseErrorResult(deepseekError);
 			}
+			continue;
+		}
+
+		if (provider === "exa") {
+			try {
+				if (hasExaApiKey()) {
+					const exaResult = await extractWithExa(url, signal, {
+						timeoutMs: options?.timeoutMs,
+						...(options?.lookup ? { lookup: options.lookup } : {}),
+					});
+					if (exaResult) return withDeclaredLinks(exaResult);
+				}
+			} catch (err) {
+				if (isAbortError(err)) return abortedResult(url);
+				exaError = errorMessage(err);
+				if (isConfigParseError(err)) return parseErrorResult(exaError);
+			}
 		}
 	}
 
@@ -1266,6 +1328,9 @@ export async function extractContent(
 		...(parallelMcpError ? [`Parallel MCP fallback failed: ${parallelMcpError}`] : []),
 		...(brightdataError ? [`Bright Data fallback failed: ${brightdataError}`] : []),
 		...(deepseekError ? [`DeepSeek fallback failed: ${deepseekError}`] : []),
+		...(exaError ? [`Exa fallback failed: ${exaError}`] : []),
+		...(tabstackError ? [`Tabstack fallback failed: ${tabstackError}`] : []),
+		...(specstreamError ? [`SpecStream fallback failed: ${specstreamError}`] : []),
 		"",
 		"Fallback options:",
 		...(jinaHint ? [jinaHint] : []),
@@ -1279,6 +1344,9 @@ export async function extractContent(
 		`  • Set parallelApiKey in ${WEB_SEARCH_CONFIG_PATH} or PARALLEL_API_KEY`,
 		`  • Set brightdataApiKey and brightdataUnlockerZone in ${WEB_SEARCH_CONFIG_PATH} or BRIGHTDATA_API_KEY and BRIGHTDATA_UNLOCKER_ZONE`,
 		`  • Set deepseekApiKey in ${WEB_SEARCH_CONFIG_PATH} or DEEPSEEK_API_KEY and add "deepseek" to fetchRouting.providers`,
+		`  • Set exaApiKey in ${WEB_SEARCH_CONFIG_PATH} or EXA_API_KEY and add "exa" to fetchRouting.providers`,
+		`  • Set tabstackApiKey in ${WEB_SEARCH_CONFIG_PATH} or TABSTACK_API_KEY and add "tabstack" to fetchRouting.providers`,
+		`  • Set specstreamApiKey in ${WEB_SEARCH_CONFIG_PATH} or SPECSTREAM_API_KEY and add "specstream" to fetchRouting.providers`,
 		`  • Set GEMINI_API_KEY in ${WEB_SEARCH_CONFIG_PATH}`,
 		"  • Sign into gemini.google.com in Chrome",
 		...(searchToolName ? [`  • Use ${searchToolName} to find content about this topic`] : []),
@@ -1324,6 +1392,23 @@ const JAVASCRIPT_MIME_TYPES = new Set([
 function isExecutableScriptType(type: string | null): boolean {
 	const mime = (type ?? "").split(";")[0].trim().toLowerCase();
 	return mime === "" || mime === "module" || JAVASCRIPT_MIME_TYPES.has(mime);
+}
+
+/** Removes non-rendered nodes, so pass a fresh parse. */
+function visibleTextLength(document: Document): number {
+	for (const node of document.querySelectorAll("script, style, noscript, template")) node.remove();
+	return (document.body?.textContent ?? "").replace(/\s+/g, " ").trim().length;
+}
+
+/** Markdown length as text, without images and link targets, which would
+ * otherwise count long URLs as content. Each pattern always matches once
+ * started, which keeps the scan linear on unbalanced brackets. */
+function markdownTextLength(markdown: string): number {
+	return markdown
+		.replace(/\]\([^)\s]*\)?/g, "]")
+		.replace(/!\[[^\]]*\]?/g, "")
+		.replace(/\s+/g, " ")
+		.trim().length;
 }
 
 function isLikelyJSRendered(html: string): boolean {
@@ -1453,11 +1538,15 @@ async function extractViaHttp(
 		const domainPolicy = loadFetchContentDomainPolicy();
 		const redirects = options?.redirects ?? loadFetchContentRedirectPolicy();
 		const authProfile = options?.authFetchProfile;
+		// Auth fetches keep Node's fetch, so browser cookies never appear in a command line.
+		const curl = authProfile ? null : loadFetchContentCurl();
+		// Through curl only a configured User-Agent is sent, so curl-impersonate keeps its browser User-Agent.
+		const userAgent = curl ? loadConfiguredFetchContentUserAgent() : loadFetchContentUserAgent();
 		const requestInit: ProxiedRequestInit = {
 			signal: controller.signal,
 			__proxy: options?.proxy,
 			headers: {
-				"User-Agent": loadFetchContentUserAgent(),
+				...(userAgent ? { "User-Agent": userAgent } : {}),
 				Accept: preferMarkdown ? MARKDOWN_FIRST_ACCEPT : BROWSER_ACCEPT,
 				"Accept-Language": "en-US,en;q=0.9",
 				"Cache-Control": "no-cache",
@@ -1488,6 +1577,16 @@ async function extractViaHttp(
 					redirects,
 					proxy: options?.proxy,
 					...(options?.lookup ? { lookup: options.lookup } : {}),
+					...(curl
+						? {
+								fetch: createCurlFetch(curl, {
+									// The type, and so the exact limit, is known only after the response; the size checks below still apply.
+									// curl rejects a fractional --max-filesize, and pdf.maxSizeMB may be fractional.
+									maxBytes: Math.floor(Math.max(5, loadPDFConfig().maxSizeMB) * 1024 * 1024),
+									envProxy: (target) => trustedEnvProxyFor(target, ssrf.trustEnvProxy),
+								}),
+							}
+						: {}),
 				});
 
 		if (!response.ok && options?.mode !== "raw") {
@@ -1502,8 +1601,8 @@ async function extractViaHttp(
 		}
 
 		const contentLengthHeader = response.headers.get("content-length");
-		const contentType = response.headers.get("content-type") || "";
-		const mimeType = contentType.split(";", 1)[0].trim().toLowerCase();
+		const contentType = (response.headers.get("content-type") || "").toLowerCase();
+		const mimeType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
 		const isPDFContent = isPDF(url, contentType);
 		const pdfConfig = isPDFContent ? loadPDFConfig() : null;
 		if (isPDFContent && pdfConfig && !pdfConfig.enabled) {
@@ -1604,9 +1703,9 @@ async function extractViaHttp(
 					url,
 					title: result.title,
 					content:
-						options?.mode === "answer"
+						options?.mode === "answer" || options?.mode === "extract"
 							? result.content
-							: `PDF extracted and saved to: ${result.outputPath}\n\n${result.pages > 0 ? `Pages: ${result.pages}\n` : ""}Characters: ${result.chars}`,
+							: `PDF extracted and saved to: ${result.outputPath}\n\n${result.content}`,
 					error: null,
 				};
 			} catch (err) {
@@ -1780,8 +1879,7 @@ async function extractViaHttp(
 				const hasExecutableScript = [...original.querySelectorAll("script")].some((script) =>
 					isExecutableScriptType(script.getAttribute("type")),
 				);
-				for (const node of original.querySelectorAll("script, style, noscript, template")) node.remove();
-				const visibleChars = original.body.textContent.replace(/\s+/g, " ").trim().length;
+				const visibleChars = visibleTextLength(original);
 				const extractedChars = markdown.trim().length;
 				const counts = `Extracted content appears incomplete: extracted ${extractedChars} characters from a page with ${visibleChars} characters of visible text`;
 				if (visibleChars >= MIN_USEFUL_CONTENT) error = counts;
@@ -1796,6 +1894,31 @@ async function extractViaHttp(
 				error,
 				declaredLinks,
 			};
+		}
+
+		// Readability can keep one block of a page (one section of a guide, a
+		// product page's cart drawer) and still clear the length floor. The
+		// thresholds were measured on #673's examples (coverage <= 0.25, gain
+		// >= 1.9x) and ordinary articles and docs (coverage >= 0.55, gain <= 1.2x).
+		// Readability's result already stands, so a Defuddle failure keeps it.
+		const extractedText = markdownTextLength(markdown);
+		if (extractedText < visibleTextLength(parseHTML(text).document) * 0.5) {
+			controller.signal.throwIfAborted();
+			const defuddleResult = await extractWithDefuddle(text, response.url || url).catch(() => null);
+			controller.signal.throwIfAborted();
+			if (
+				defuddleResult &&
+				defuddleResult.content.length >= MIN_USEFUL_CONTENT &&
+				markdownTextLength(defuddleResult.content) >= extractedText * 1.5
+			) {
+				return {
+					url,
+					title: article.title || documentTitle || defuddleResult.title,
+					content: appendDeclaredWebLinks(defuddleResult.content, declaredLinks),
+					error: null,
+					declaredLinks,
+				};
+			}
 		}
 
 		return {

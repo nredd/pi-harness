@@ -7,7 +7,7 @@ import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
-import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const DEEPSEEK_SEARCH_URL = "https://api.deepseek.com/v1/tools/search";
 const DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
@@ -26,6 +26,7 @@ const RECENCY_DAYS: Record<NonNullable<SearchOptions["recencyFilter"]>, number> 
 };
 
 interface WebSearchConfig {
+	deepseekBaseUrl?: unknown;
 	deepseekApiKey?: unknown;
 }
 
@@ -230,7 +231,7 @@ export async function searchWithDeepSeek(query: string, options: DeepSeekSearchO
 	let entries: DeepSeekResult[];
 	try {
 		response = await fetchWithCredentialRedirects(
-			DEEPSEEK_SEARCH_URL,
+			resolveProviderApiUrl("deepseek", DEEPSEEK_SEARCH_URL, loadConfig().deepseekBaseUrl),
 			{
 				method: "POST",
 				headers: {
@@ -337,7 +338,7 @@ export async function extractWithDeepSeek(
 			...(options.lookup ? { lookup: options.lookup } : {}),
 		});
 		const response = await fetchWithCredentialRedirects(
-			DEEPSEEK_FETCH_URL,
+			resolveProviderApiUrl("deepseek", DEEPSEEK_FETCH_URL, loadConfig().deepseekBaseUrl),
 			{
 				method: "POST",
 				headers: {

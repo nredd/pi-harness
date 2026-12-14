@@ -12,12 +12,15 @@ import { type AuthFetchProfile, resolveAuthFetchProfile } from "./auth-fetch.ts"
 import { type FindMode, findContent } from "./content-find.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import { type FetchContentParams, normalizeFetchContentParams } from "./fetch-params.ts";
+import { extractPageFields, formatPageExtraction, parseExtractFields } from "./field-extract.ts";
 import {
 	assertSearchProviderSelectionAllowed,
 	normalizeSearchProviderSelection,
+	parseProviderArgument,
 	type SearchProvider,
 	type SearchProviderSelection,
 	search,
+	validateSearchModelOverride,
 } from "./gemini-search.ts";
 import { isOpenAISearchAvailable } from "./openai-search.ts";
 import type { SearchResult } from "./perplexity.ts";
@@ -73,6 +76,28 @@ export interface WebSearchConfig {
 	ceramicApiKey?: unknown;
 	linkupApiKey?: unknown;
 	linkupDepth?: unknown;
+	ninerouterBaseUrl?: unknown;
+	ninerouterApiKey?: unknown;
+	ninerouterProvider?: unknown;
+	cloudflareAccountId?: unknown;
+	cloudflareGatewayId?: unknown;
+	cloudflareSearchProvider?: unknown;
+	searchapiApiKey?: unknown;
+	searchapiBaseUrl?: unknown;
+	outcrawlApiKey?: unknown;
+	outcrawlBaseUrl?: unknown;
+	sofyaApiKey?: unknown;
+	sofyaBaseUrl?: unknown;
+	cloroApiKey?: unknown;
+	cloroBaseUrl?: unknown;
+	cloroMode?: unknown;
+	automApiKey?: unknown;
+	automBaseUrl?: unknown;
+	specstreamApiKey?: unknown;
+	specstreamBaseUrl?: unknown;
+	tabstackBaseUrl?: unknown;
+	tabstackApiKey?: unknown;
+	tabstackResearchMode?: unknown;
 	deepseekApiKey?: unknown;
 	degoogBaseUrl?: unknown;
 	degoogApiKey?: unknown;
@@ -86,6 +111,7 @@ export interface WebSearchConfig {
 	autoOpenBrowser?: unknown;
 	curatorRemote?: unknown;
 	summaryModel?: string;
+	queryRewriteModel?: string;
 	summaryGenerationDeadlineMs?: unknown;
 	summaryInstructions?: unknown;
 	maxInlineContentChars?: unknown;
@@ -146,19 +172,21 @@ export const DEFAULT_TOOL_NAMES: ToolNames = {
 	getSearchContent: "get_search_content",
 };
 const SEARCH_QUERY_CONCURRENCY = 3;
-const FETCH_MODES = ["readable", "raw", "answer"] as const;
+const FETCH_MODES = ["readable", "raw", "answer", "extract"] as const;
 export type FetchMode = (typeof FETCH_MODES)[number];
 export type FetchModeConfig = { defaultMode: FetchMode; allowedModes: FetchMode[] };
+// Extract sends page text to Cloudflare, so it is offered only when fetch.allowedModes lists it.
+const DEFAULT_FETCH_MODES: FetchMode[] = ["readable", "raw", "answer"];
 
 export function resolveFetchModeConfig(config: WebSearchConfig): FetchModeConfig {
-	const configuredModes = config.fetch?.allowedModes ?? FETCH_MODES;
+	const configuredModes = config.fetch?.allowedModes ?? DEFAULT_FETCH_MODES;
 	if (
 		!Array.isArray(configuredModes) ||
 		configuredModes.length === 0 ||
 		configuredModes.some((mode) => !FETCH_MODES.includes(mode as FetchMode))
 	) {
 		throw new Error(
-			`fetch.allowedModes in ${WEB_SEARCH_CONFIG_PATH} must be a non-empty array containing only "readable", "raw", or "answer"`,
+			`fetch.allowedModes in ${WEB_SEARCH_CONFIG_PATH} must be a non-empty array containing only "readable", "raw", "answer", or "extract"`,
 		);
 	}
 	const allowedModes = configuredModes as FetchMode[];
@@ -167,6 +195,11 @@ export function resolveFetchModeConfig(config: WebSearchConfig): FetchModeConfig
 		throw new Error(`fetch.allowedModes in ${WEB_SEARCH_CONFIG_PATH} must not contain duplicates: "${duplicateMode}"`);
 	}
 	const defaultMode = config.fetch?.defaultMode ?? "readable";
+	if (defaultMode === "extract") {
+		throw new Error(
+			`fetch.defaultMode in ${WEB_SEARCH_CONFIG_PATH} cannot be "extract", because extract needs fields on each call`,
+		);
+	}
 	if (!allowedModes.includes(defaultMode as FetchMode)) {
 		throw new Error(`fetch.defaultMode in ${WEB_SEARCH_CONFIG_PATH} must be one of fetch.allowedModes`);
 	}
@@ -201,7 +234,7 @@ export function normalizeProviderInput(value: unknown, label = "provider"): Sear
 }
 
 export function resolveRequestedProvider(requested: unknown): SearchProviderSelection {
-	const normalizedRequested = normalizeProviderInput(requested);
+	const normalizedRequested = parseProviderArgument(requested);
 	if (normalizedRequested && normalizedRequested !== "auto") {
 		assertSearchProviderSelectionAllowed(normalizedRequested, "Requested provider");
 		return normalizedRequested;
@@ -439,16 +472,27 @@ function formatSourceCheckResult(artifact: ResearchArtifact, getSearchContentToo
 	if (assessment) {
 		lines.push(`**Status:** ${assessment.status} (confidence ${assessment.confidence.toFixed(2)})`);
 		lines.push(`**Rationale:** ${assessment.rationale}`);
-		if (assessment.supporting_passages.length > 0)
-			lines.push(`**Supporting passages:** ${assessment.supporting_passages.join(", ")}`);
-		if (assessment.contradicting_passages.length > 0)
-			lines.push(`**Contradicting passages:** ${assessment.contradicting_passages.join(", ")}`);
 		lines.push("");
 	}
 	if (artifact.sources.length > 0) {
 		lines.push("## Sources");
-		for (const source of artifact.sources)
+		let budget = 4_000;
+		let omitted = 0;
+		for (const source of artifact.sources) {
 			lines.push(`${source.rank}. [${source.quality}] ${source.title}\n   ${source.url}`);
+			for (const passage of artifact.passages.filter((candidate) => candidate.source_rank === source.rank)) {
+				const flat = passage.text.replace(/\s+/g, " ").trim();
+				// Drop a trailing high surrogate so the cut never splits an emoji.
+				const text = flat.length > 400 ? `${flat.slice(0, 400).replace(/[\uD800-\uDBFF]$/, "")}…` : flat;
+				if (text.length > budget) omitted++;
+				else {
+					budget -= text.length;
+					const label = passage.origin === "provider_summary" ? " [provider summary, not page text]" : "";
+					lines.push(`   - ${passage.passage_id}${label}: ${text}`);
+				}
+			}
+		}
+		if (omitted > 0) lines.push(`${omitted} more passage${omitted === 1 ? "" : "s"} in the artifact.`);
 		lines.push("");
 	}
 	if (artifact.errors?.length)
@@ -557,6 +601,8 @@ export interface PageAnswerRequest {
 	pageText: string;
 	sourceUrl: string;
 	model?: string;
+	/** Video frames or a fetched image, sent to the answer model as image input. */
+	images?: Array<{ data: string; mimeType: string; label?: string }>;
 }
 
 /** Everything that differs between hosts. Pi supplies session persistence, background
@@ -842,6 +888,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		signal?: AbortSignal,
 		call: WebSearchCallOptions = {},
 	): Promise<WebToolResult> {
+		const model = validateSearchModelOverride(params.provider, params.model);
 		const { extensionContext: ctx, onUpdate } = call;
 		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
 			const rawQueryList: unknown[] = Array.isArray(params.queries)
@@ -863,7 +910,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const allUrls: string[] = [];
 			const allInlineContent: ExtractedContent[] = [];
 			const resolvedProvider = resolveRequestedProvider(params.provider);
-			const providerFromConfig = (normalizeProviderInput(params.provider) ?? "auto") === "auto";
+			const providerFromConfig = (parseProviderArgument(params.provider) ?? "auto") === "auto";
 
 			const queryResponses = await runSearchQueries(queryList, async (query) => {
 				signal?.throwIfAborted();
@@ -877,6 +924,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				try {
 					const { answer, results, inlineContent, provider, providerResponses } = await search(query, {
 						provider: resolvedProvider,
+						model,
 						providerFromConfig,
 						numResults: params.numResults,
 						recencyFilter,
@@ -1003,7 +1051,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				try {
 					const response = await search(query, {
 						provider: resolveRequestedProvider(params.provider),
-						providerFromConfig: (normalizeProviderInput(params.provider) ?? "auto") === "auto",
+						providerFromConfig: (parseProviderArgument(params.provider) ?? "auto") === "auto",
 						numResults,
 						recencyFilter,
 						domainFilter,
@@ -1138,11 +1186,28 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 					details: { error: "model is incompatible with mode answer" },
 				};
 			}
-			if (mode === "answer" && options.auth !== undefined) {
+			// Authenticated page text never goes to a hosted model.
+			if ((mode === "answer" || mode === "extract") && options.auth !== undefined) {
 				return {
-					content: [{ type: "text", text: "Error: auth cannot be combined with mode answer." }],
-					details: { error: "auth cannot be combined with mode answer" },
+					content: [{ type: "text", text: `Error: auth cannot be combined with mode ${mode}.` }],
+					details: { error: `auth cannot be combined with mode ${mode}` },
 				};
+			}
+			if (mode !== "extract" && params.fields !== undefined) {
+				return {
+					content: [{ type: "text", text: "Error: fields requires mode extract." }],
+					details: { error: "fields requires mode extract" },
+				};
+			}
+			let extractFields: ReturnType<typeof parseExtractFields> | undefined;
+			if (mode === "extract") {
+				try {
+					if (params.fields === undefined) throw new Error("mode extract requires fields");
+					extractFields = parseExtractFields(params.fields);
+				} catch (err) {
+					const error = err instanceof Error ? err.message : String(err);
+					return { content: [{ type: "text", text: `Error: ${error}.` }], details: { error } };
+				}
 			}
 			let authFetchProfile: AuthFetchProfile | undefined;
 			if (options.auth !== undefined) {
@@ -1175,30 +1240,48 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				...(authFetchProfile ? { authFetchProfile } : {}),
 			};
 			const fetchResults = await fetchAllContent(urlList, signal, fetchOptions(requestOptions, options.proxy));
+			// Image-as-payload results (direct images, video frames) set mimeType and/or frames. Answer mode sends
+			// them to the answer model; extract rejects them. A text result that merely attaches a thumbnail
+			// (YouTube analysis) is answered as text.
+			const textResults =
+				mode === "extract"
+					? fetchResults.map((result) =>
+							!result.error && (result.mimeType?.startsWith("image/") || result.frames?.length)
+								? { ...result, error: "Field extraction requires textual fetched content" }
+								: result,
+						)
+					: fetchResults;
 			const presentedResults =
 				mode === "answer"
 					? await Promise.all(
-							fetchResults.map(async (result) => {
+							textResults.map(async (result) => {
 								if (result.error) return result;
-								// Reject image-as-payload results (direct images, video frames — they
-								// set mimeType and/or frames). A text result that merely attaches a
-								// thumbnail (YouTube analysis) stays answerable.
-								if (result.mimeType?.startsWith("image/") || result.frames?.length) {
-									return { ...result, error: "Page answer requires textual fetched content" };
-								}
 								try {
 									if (!host.answerFromPage) throw new Error("this host cannot answer from fetched pages");
+									const images = result.frames?.length
+										? result.frames.map((frame) => ({
+												data: frame.data,
+												mimeType: frame.mimeType,
+												label: `Frame at ${frame.timestamp}`,
+											}))
+										: result.mimeType?.startsWith("image/") && result.thumbnail
+											? [{ ...result.thumbnail, label: result.title }]
+											: undefined;
 									const answer = await host.answerFromPage(
 										{
 											question: options.prompt!,
 											pageText: result.content,
 											sourceUrl: result.url,
 											...(options.answerModel ? { model: options.answerModel } : {}),
+											...(images ? { images } : {}),
 										},
 										ctx,
 										signal,
 									);
-									return { ...result, content: answer.text };
+									if (!images) return { ...result, content: answer.text };
+									// The answer replaces the images; the agent does not also receive them.
+									const { frames: _frames, thumbnail: _thumbnail, ...rest } = result;
+									return { ...rest, content: answer.text };
 								} catch (err) {
 									return {
 										...result,
@@ -1207,7 +1290,19 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 								}
 							}),
 						)
-					: fetchResults;
+					: textResults;
+			const extractLimit = pLimit(3);
+			const extractions = extractFields
+				? await Promise.all(
+						presentedResults.map((result) =>
+							result.error
+								? undefined
+								: extractLimit(() =>
+										extractPageFields(result.content, extractFields!, { modelRegistry: ctx?.modelRegistry }, signal),
+									),
+						),
+					)
+				: undefined;
 			const successful = presentedResults.filter((r) => !r.error).length;
 			const totalChars = presentedResults.reduce((sum, r) => sum + r.content.length, 0);
 
@@ -1220,6 +1315,55 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			} satisfies FetchedContentData;
 			const storedContent = storeFetchResult(responseId, data, authFetchProfile);
 			const structuredContent = fetchStructuredContent(storedContent ? responseId : null, presentedResults);
+
+			if (extractions) {
+				structuredContent.urls.forEach((entry, index) => {
+					if (extractions[index]) entry.extraction = extractions[index];
+				});
+				let output = "## Extracted fields\n";
+				presentedResults.forEach((result, index) => {
+					output += `\n### ${result.title || result.url}\n`;
+					output += result.error ? `Error: ${result.error}\n` : formatPageExtraction(extractions[index]!);
+				});
+				const outputLimit = getMaxInlineContentChars();
+				if (output.length > outputLimit)
+					output = `${output.slice(0, outputLimit)}\n\n[Results cut at ${outputLimit} characters; ask for fewer fields or URLs.]\n`;
+				// Extract rejects auth, so the pages are always stored.
+				const anyUncertain = extractions.some(
+					(extraction) =>
+						extraction &&
+						"fields" in extraction &&
+						Object.values(extraction.fields).some((field) => field.status === "uncertain"),
+				);
+				output += getSearchContentEnabled
+					? `\n---\nThe fetched pages are stored as responseId "${responseId}". Use ${toolNames.getSearchContent}({ responseId: "${responseId}", urlIndex: 0 }) to read the first one; urlIndex follows the order above.${anyUncertain ? " To check an uncertain value, add findText with its guess." : ""}`
+					: "\n---\nContent retrieval is not registered.";
+				return {
+					// A page that fetched but could not be extracted still counts as fetched: its content is stored.
+					...(successful === 0 ? { isError: true } : {}),
+					content: [{ type: "text", text: output }],
+					structuredContent,
+					details: {
+						urls: urlList,
+						urlCount: urlList.length,
+						successful,
+						mode,
+						responseId,
+						// The TUI summarizes a single URL from these, as for the other modes.
+						...(urlList.length === 1
+							? {
+									title: presentedResults[0].title,
+									totalChars: presentedResults[0].content.length,
+									...(presentedResults[0].error ? { error: presentedResults[0].error } : {}),
+								}
+							: {}),
+						extractions: presentedResults.map((result, index) => ({
+							url: result.url,
+							...(result.error ? { error: result.error } : extractions[index]),
+						})),
+					},
+				};
+			}
 
 			if (urlList.length === 1) {
 				const result = presentedResults[0];

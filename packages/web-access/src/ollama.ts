@@ -11,7 +11,7 @@ import {
 	type SsrfConfig,
 	validateRemoteUrl,
 } from "./ssrf-protection.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const OLLAMA_SEARCH_URL = "https://ollama.com/api/web_search";
 const OLLAMA_FETCH_URL = "https://ollama.com/api/web_fetch";
@@ -19,6 +19,7 @@ const CONFIG_PATH = getWebSearchConfigPath();
 const SEARCH_TIMEOUT_MS = 60_000;
 
 interface WebSearchConfig {
+	ollamaBaseUrl?: unknown;
 	ollamaApiKey?: unknown;
 }
 
@@ -145,14 +146,18 @@ export async function searchWithOllama(query: string, options: OllamaSearchOptio
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	let response: Response;
 	try {
-		response = await fetch(OLLAMA_SEARCH_URL, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-			body: JSON.stringify({ query, max_results: numResults }),
-			signal: options.signal
-				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
-				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-		});
+		response = await fetchWithCredentialRedirects(
+			resolveProviderApiUrl("ollama", OLLAMA_SEARCH_URL, loadConfig().ollamaBaseUrl),
+			{
+				method: "POST",
+				headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ query, max_results: numResults }),
+				signal: options.signal
+					? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+					: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			},
+			["Authorization"],
+		);
 	} catch (err) {
 		const message = errorMessage(err);
 		const redactedMessage = redactCredential(message, apiKey);
@@ -216,7 +221,7 @@ export async function extractWithOllama(
 	let response: Response;
 	try {
 		response = await fetchRemoteUrl(
-			OLLAMA_FETCH_URL,
+			resolveProviderApiUrl("ollama", OLLAMA_FETCH_URL, loadConfig().ollamaBaseUrl),
 			{
 				method: "POST",
 				headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },

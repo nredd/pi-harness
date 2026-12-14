@@ -5,7 +5,7 @@ import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const BRIGHTDATA_API_URL = "https://api.brightdata.com/request";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -30,6 +30,7 @@ const RECENCY_TBS: Record<string, string> = {
 };
 
 interface WebSearchConfig {
+	brightdataBaseUrl?: unknown;
 	brightdataApiKey?: unknown;
 	brightdataSerpZone?: unknown;
 }
@@ -465,15 +466,19 @@ export async function searchWithBrightData(
 	const activityId = activityMonitor.logStart({ type: "api", query: searchQuery });
 	let response: Response;
 	try {
-		response = await fetch(BRIGHTDATA_API_URL, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
+		response = await fetchWithCredentialRedirects(
+			resolveProviderApiUrl("brightdata", BRIGHTDATA_API_URL, loadConfig().brightdataBaseUrl),
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+				signal: requestSignal(options.signal),
 			},
-			body: JSON.stringify(body),
-			signal: requestSignal(options.signal),
-		});
+			["Authorization"],
+		);
 	} catch (err) {
 		const message = errorMessage(err);
 		const redactedMessage = redactCredential(message, apiKey);

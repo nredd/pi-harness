@@ -5,7 +5,7 @@ import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const SERPDIVE_API_URL = "https://api.serpdive.com/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -23,6 +23,7 @@ type SerpdiveModel = (typeof MODELS)[number];
 const DEFAULT_MODEL: SerpdiveModel = "krill";
 
 interface WebSearchConfig {
+	serpdiveBaseUrl?: unknown;
 	serpdiveApiKey?: unknown;
 	serpdiveModel?: unknown;
 }
@@ -232,15 +233,19 @@ export async function searchWithSerpdive(query: string, options: SerpdiveSearchO
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	let response: Response;
 	try {
-		response = await fetch(SERPDIVE_API_URL, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
+		response = await fetchWithCredentialRedirects(
+			resolveProviderApiUrl("serpdive", SERPDIVE_API_URL, loadConfig().serpdiveBaseUrl),
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+				signal: requestSignal(options.signal),
 			},
-			body: JSON.stringify(body),
-			signal: requestSignal(options.signal),
-		});
+			["Authorization"],
+		);
 	} catch (err) {
 		const message = errorMessage(err);
 		const redactedMessage = redactCredential(message, apiKey);

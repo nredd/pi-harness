@@ -27,6 +27,7 @@ import {
 	realpath as realpathAsync,
 	rm as rmAsync,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, sep as pathSep, resolve as resolvePath } from "node:path";
 import { activityMonitor } from "./activity.ts";
 import type { ExtractedContent } from "./extract.ts";
@@ -202,7 +203,7 @@ function loadGitHubConfig(): GitHubCloneConfig {
 		enabled: true,
 		maxRepoSizeMB: 350,
 		cloneTimeoutSeconds: 30,
-		clonePath: "/tmp/pi-github-repos",
+		clonePath: join(tmpdir(), "pi-github-repos"),
 	};
 
 	if (!existsSync(CONFIG_PATH)) {
@@ -909,7 +910,9 @@ function readReadme(localPath: string): string | null {
 		if (existsSync(readmePath)) {
 			try {
 				const content = readFileSync(readmePath, "utf-8");
-				return content.length > 8192 ? `${content.slice(0, 8192)}\n\n[README truncated at 8K chars]` : content;
+				return content.length > MAX_INLINE_FILE_CHARS
+					? `${content.slice(0, MAX_INLINE_FILE_CHARS)}\n\n[README truncated at 100K chars. Full file: ${readmePath}]`
+					: content;
 			} catch {}
 		}
 	}
