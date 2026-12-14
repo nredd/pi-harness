@@ -42,6 +42,24 @@ test("research handles malformed and optional citation records", async () => {
 	await assert.rejects(search("query"), /no complete event with a report/);
 });
 
+test("redacts errors thrown by the transport and by an extract response", async () => {
+	const { extractWithTabstack: extract } = await load();
+	const url = "https://example.test/page";
+	stubFetch(() => {
+		throw "transport rejected synthetic-key";
+	});
+	await assert.rejects(extract(url), /transport rejected \[redacted\]/i);
+	// JSON parser diagnostics vary by runtime, so make the body carry the key in a named read error.
+	stubFetch(() => {
+		const response = new Response();
+		response.text = async () => {
+			throw new TypeError("reading synthetic-key failed");
+		};
+		return response;
+	});
+	await assert.rejects(extract(url), { name: "TypeError", message: /reading \[redacted\] failed/i });
+});
+
 test("extract handles invalid JSON, empty pages and missing titles", async () => {
 	const { extractWithTabstack: extract } = await load();
 	const url = "https://example.test/page";
