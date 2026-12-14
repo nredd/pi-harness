@@ -307,6 +307,28 @@ test("DuckDuckGo bot-check pause recorded by one gate stops another using the sa
 	);
 });
 
+test("DuckDuckGo ignores invalid or older shared cooldowns", async () => {
+	assert.equal(await new DuckDuckGoRateLimit().run(async () => "ok"), "ok");
+	const statePath = join(tempDir(), "state.json");
+	const gate = new DuckDuckGoRateLimit({ now: () => 0, minIntervalMs: 0, cooldownMs: 60_000, statePath });
+	await assert.rejects(
+		gate.run(async () => {
+			throw new DuckDuckGoBotCheckError(202);
+		}),
+		/bot check/,
+	);
+	for (const state of [
+		{ blockedUntil: 0, nextCooldownMs: "bad" },
+		{ blockedUntil: 30_000, nextCooldownMs: 60_000 },
+	]) {
+		writeFileSync(statePath, JSON.stringify(state));
+		await assert.rejects(
+			gate.run(async () => "not reached"),
+			/not retrying for 1m/,
+		);
+	}
+});
+
 test("DuckDuckGo searches still work when the state file is garbled or cannot be written", async () => {
 	const dir = tempDir();
 	const garbled = join(dir, "duckduckgo-cooldown.json");
