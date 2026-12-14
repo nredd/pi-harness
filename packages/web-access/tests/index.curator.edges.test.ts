@@ -6,6 +6,7 @@ import { freshImport, withConfig } from "./fixtures/harness.ts";
 import { makeCtx, makePi } from "./fixtures/index-harness.ts";
 
 const h = vi.hoisted(() => ({
+	showUpgradeNotice: vi.fn(async () => {}),
 	startCuratorServer: vi.fn(),
 	search: vi.fn(),
 	generateSummaryDraft: vi.fn(),
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => ({
 	diagnosticDetails: vi.fn(),
 }));
 
+vi.mock("../src/upgrade-notice.ts", () => ({ showUpgradeNotice: h.showUpgradeNotice }));
 vi.mock("../src/curator-server.ts", () => ({ startCuratorServer: h.startCuratorServer }));
 vi.mock("../src/gemini-search.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/gemini-search.ts")>()),
@@ -114,6 +116,15 @@ const waitForServer = async (count = 1) => {
 	return captured[count - 1];
 };
 
+test("a failed upgrade notice logs the failure without blocking session startup", async () => {
+	const { fake } = await setup();
+	const failure = new Error("notice unavailable");
+	h.showUpgradeNotice.mockRejectedValueOnce(failure);
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	await fake.emit("session_start", {}, makeCtx());
+	expect(log).toHaveBeenCalledWith("Failed to show the pi-web-access upgrade notice:", failure);
+});
+
 test("summary-review runs searches, streams them to the curator and resolves on submit", async () => {
 	const { fake, webSearch, dir } = await setup({ summaryModel: " anthropic/claude-haiku-4-5 " });
 	const models = [
@@ -163,7 +174,10 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 		["anthropic/claude-haiku-4-5", "openai/gpt-5-mini", "zed/other"],
 	);
 	expect(handle.pushError).toHaveBeenCalledWith(1, "provider exploded", "exa", { query: "bad", slotIndex: 1 });
-	expect(handle.pushError).toHaveBeenCalledWith(expect.any(Number), "quota", "tavily", { query: "multi", slotIndex: 2 });
+	expect(handle.pushError).toHaveBeenCalledWith(expect.any(Number), "quota", "tavily", {
+		query: "multi",
+		slotIndex: 2,
+	});
 	expect(handle.pushResult).toHaveBeenCalled();
 	expect(fake.exec).toHaveBeenCalledWith("open", [handle.url]);
 	const phases = onUpdate.mock.calls.map((c) => c[0].details?.phase);
