@@ -13,40 +13,26 @@ export interface PricingModel {
 	cost: unknown;
 	type?: string;
 }
-export type Estimate = (
-	model: PricingModel | undefined,
-	tokens: Call,
-) => { cost: { total: number } | null; reason?: string };
 export type ValueCall = (call: Call) => { cost: number | null; reason?: string; basis?: string };
 
 /**
  * Capture only already-loaded models. This function never refreshes catalogs or resolves authentication.
- * The default estimator is package-local (`./estimate.ts`): stock pi-ai exports none, and its models carry
+ * The estimator is package-local (`./estimate.ts`): stock pi-ai exports none, and its models carry
  * no pricing `assessment`, so each loaded model first gets the curated first-party rates for its exact
  * identity (`./price-table.ts`) unless it already carries its own assessment. Only verified, fresh
  * assessments are priced.
  */
-export function createValuer(
-	models: readonly PricingModel[],
-	estimate: Estimate | null | undefined = estimateTokenCost,
-): ValueCall {
+export function createValuer(models: readonly PricingModel[]): ValueCall {
 	const byId = new Map(models.map((model) => [JSON.stringify([model.provider, model.id]), withCuratedPricing(model)]));
 	return (call) => {
-		if (!estimate) return { cost: null, reason: "Host has no verified pricing estimator." };
 		const model = byId.get(JSON.stringify([call.provider, call.model]));
-		const result = estimate(model, call);
-		if (result.cost === null) return { cost: null, reason: result.reason ?? "Price unavailable." };
+		const result = estimateTokenCost(model, call);
+		if (result.cost === null) return { cost: null, reason: result.reason };
 		if (!Number.isFinite(result.cost.total) || result.cost.total < 0)
 			return { cost: null, reason: "Invalid estimate." };
-		const cost = model?.cost;
-		const assessment = typeof cost === "object" && cost !== null && "assessment" in cost ? cost.assessment : undefined;
-		const basis =
-			typeof assessment === "object" && assessment !== null
-				? ["source", "checkedAt", "unit", "conditions"]
-						.map((key) => Reflect.get(assessment, key))
-						.filter((v): v is string => typeof v === "string")
-						.join("; ")
-				: undefined;
+		// A priced result implies a model whose `cost.assessment` the estimator validated, source/unit/date/conditions included.
+		const assessment = Reflect.get(Reflect.get(model as object, "cost") as object, "assessment") as object;
+		const basis = ["source", "checkedAt", "unit", "conditions"].map((key) => Reflect.get(assessment, key)).join("; ");
 		return { cost: result.cost.total, basis };
 	};
 }

@@ -47,7 +47,8 @@ not operator credentials. Valid settled-result snapshots preserve their historic
 legacy/error rows without a valid snapshot follow live state through `context.invalidate()`.
 Weak subscriptions do not retain discarded rows, and render probes have no effects.
 Rejected calls display a failure mark and the first line of the error, including Pi validation
-failures; the model-facing result is unchanged.
+failures; expanding the result shows the full failure text. A malformed batch header (`ops` not an
+array) renders `invalid ops`. The model-facing result is unchanged.
 
 ## Install
 

@@ -175,7 +175,8 @@ export function renderTodoCall(
 	state: TaskState,
 ): Text {
 	if (args.ops) {
-		const count = `${args.ops.length} op${args.ops.length === 1 ? "" : "s"}`;
+		// `ops` is model-supplied and may be malformed: never interpolate a missing length.
+		const count = Array.isArray(args.ops) ? `${args.ops.length} op${args.ops.length === 1 ? "" : "s"}` : "invalid ops";
 		return new Text(
 			`${theme.fg("toolTitle", theme.bold("todo ")) + theme.fg("muted", ACTION_GLYPH.batch)} ${theme.fg("dim", count)}`,
 			0,
@@ -213,9 +214,11 @@ export function renderTodoResult(
 	// `completed` rendered as `● completed` is exactly a false "done".
 	if (details?.error || options.isError) {
 		const message = details?.error ?? result.content?.find((item) => item.type === "text")?.text ?? "";
+		// Collapsed rows show the first line; expanded rows show the whole failure.
 		const newline = message.indexOf("\n");
-		const firstLine = sanitizeTerminalText(newline < 0 ? message : message.slice(0, newline));
-		return new Text(theme.fg("error", firstLine ? `✗ ${firstLine}` : "✗"), 0, 0);
+		const lines = options.expanded ? message.split(/\r?\n/) : [newline < 0 ? message : message.slice(0, newline)];
+		const text = lines.map(sanitizeTerminalText).join("\n");
+		return new Text(theme.fg("error", text ? `✗ ${text}` : "✗"), 0, 0);
 	}
 	let status: TaskStatus | undefined;
 	if (details) {

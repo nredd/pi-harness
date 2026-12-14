@@ -254,6 +254,38 @@ describe("registerTodoTool — renderResult", () => {
 		expect((node as unknown as { text: string }).text).toBe("✗ Validation failed");
 	});
 
+	it("renders the full validation failure when expanded", () => {
+		const { tool } = setup();
+		const node = tool.renderResult?.(
+			{ content: [{ type: "text", text: "Validation failed\nmore detail\nlast" }] } as never,
+			{ expanded: true } as never,
+			theme,
+			{ isError: true } as never,
+		) as unknown as Text;
+		expect((node as unknown as { text: string }).text).toBe("✗ Validation failed\nmore detail\nlast");
+	});
+
+	it("renders the full reducer failure when expanded", () => {
+		const { tool } = setup();
+		const node = tool.renderResult?.(
+			{ content: [], details: { error: "bad\nmore" } } as never,
+			{ expanded: true } as never,
+			theme,
+			{} as never,
+		) as unknown as Text;
+		expect((node as unknown as { text: string }).text).toBe("✗ bad\nmore");
+	});
+
+	it("renders a safe batch header when ops is malformed", () => {
+		const { tool } = setup();
+		for (const ops of [{}, "x", 7]) {
+			const node = tool.renderCall?.({ ops } as never, theme, { state: {} } as never) as unknown as Text;
+			const text = (node as unknown as { text: string }).text;
+			expect(text).not.toContain("undefined");
+			expect(text).toContain("invalid ops");
+		}
+	});
+
 	it("renders an error mark when Pi supplies no error text", () => {
 		const { tool } = setup();
 		const node = tool.renderResult?.({ content: [] } as never, {} as never, theme, {

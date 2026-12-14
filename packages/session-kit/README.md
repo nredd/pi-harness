@@ -1572,8 +1572,15 @@ Production:
 - `TOOL_NAMES` export of `src/monitor/index.ts`: removed, it had no caller outside tests (now
   `tests/fixtures/monitor/helpers.ts`).
 
+- `createValuer` estimator injection (`src/stats/pricing.ts`): removed, along with the `Estimate` type and the
+  "host has no estimator" branch; only tests overrode it. Valuation always uses `src/stats/estimate.ts`.
+
 Test-only (no coverage threshold changed):
 
+- `tests/stats/pricing.test.ts`: assertions moved from an injected estimator to the real one (pinned clock);
+  unknown-model, malformed-metadata and non-finite-total cases kept.
+- `tests/stats/price-table.test.ts`: dropped the arbitrary `>40 rows` count; the per-row validity sweep and
+  exact-rate assertions stay.
 - `tests/scenarios/tool-not-found.test.ts`: deleted with the hook it exercised.
 - `tests/scenarios/home-injection.test.ts`: dropped the hint-flag cases; injected-home and SDK-config loading stay covered.
 
