@@ -5,7 +5,6 @@
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
@@ -21,7 +20,7 @@ import {
 import type { AgentRecord } from "../../packages/subagents/src/types.ts";
 import { answer, ScenarioSession, spawn } from "../../packages/subagents/tests/fixtures/scenario-session.ts";
 import { agentStack, ask, closeAgentStack, report } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
 
 type Harness = Awaited<ReturnType<ScenarioSession["start"]>>;
 
@@ -240,8 +239,8 @@ async function withPlanWebStack(
 	try {
 		h = await agentStack(home.root, {
 			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
-			factories: [await loadThirdParty("web")],
-			packages: [fileURLToPath(new URL("./", import.meta.resolve("pi-web-access/package.json")))],
+			factories: [await loadOwned("@nredd/pi-web-access")],
+			packages: [ownedPackageDir("@nredd/pi-web-access")],
 			fauxProvider: faux,
 		});
 		await body(h);

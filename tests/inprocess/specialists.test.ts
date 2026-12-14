@@ -1,7 +1,6 @@
 /** Real pi-subagents enforces the unmodified preset package's specialist frontmatter. */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -20,7 +19,7 @@ import {
 	unavailable,
 	WEB,
 } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadOwned, loadThirdParty, ownedPackageDir } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 	"code-reviewer": {
@@ -59,11 +58,8 @@ beforeAll(async () => {
 		throw new Error("Specialist scope tests must not access the network");
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadThirdParty("web"), await loadOwned("@nredd/pi-memory")],
-		packages: [
-			fileURLToPath(new URL("./", import.meta.resolve("pi-web-access/package.json"))),
-			ownedPackageDir("@nredd/pi-memory"),
-		],
+		factories: [await loadOwned("@nredd/pi-web-access"), await loadOwned("@nredd/pi-memory")],
+		packages: [ownedPackageDir("@nredd/pi-web-access"), ownedPackageDir("@nredd/pi-memory")],
 	});
 });
 afterAll(async () => {

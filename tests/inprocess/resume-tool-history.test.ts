@@ -11,7 +11,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { jsonFile } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadOwned, loadThirdParty, startStack } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 /** The deferred tool `search_tools` promotes; the original reports named `web_enable`, but any promoted tool applies. */
 const PROMOTED = "web_search";
@@ -120,7 +120,7 @@ async function start(promotionLifetime: "run" | "session"): Promise<Harness> {
 	});
 	const h = await startStack({
 		cwd: home.root,
-		factories: [await loadThirdParty("web"), await loadOwned("@nredd/pi-deferred-context-engine")],
+		factories: [await loadOwned("@nredd/pi-web-access"), await loadOwned("@nredd/pi-deferred-context-engine")],
 	});
 	started = h;
 	return h;

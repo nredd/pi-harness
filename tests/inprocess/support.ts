@@ -19,9 +19,11 @@ const FORK_ENTRIES = {
 const OWNED_ENTRIES = {
 	"@nredd/pi-deferred-context-engine": "deferred-context-engine",
 	"@nredd/pi-dev-tools": "dev-tools",
+	"@nredd/pi-dynamic-workflows": "dynamic-workflows",
 	"@nredd/pi-memory": "memory",
 	"@nredd/pi-session-kit": "session-kit",
 	"@nredd/pi-subscription-router": "subscription-router",
+	"@nredd/pi-web-access": "web-access",
 } as const;
 const HOSTS = [
 	"@earendil-works/pi-coding-agent",
@@ -298,15 +300,6 @@ export async function loadOwned(name: OwnedName): Promise<ExtensionFactory> {
 /** Absolute directory of an owned workspace, for child `packages` settings. */
 export function ownedPackageDir(name: OwnedName): string {
 	return fileURLToPath(new URL(`packages/${OWNED_ENTRIES[name]}/`, ROOT));
-}
-
-/** Load pinned third-party manifest entries from this workspace, never the live install. */
-export async function loadThirdParty(name: "workflow" | "web"): Promise<ExtensionFactory> {
-	const entries = {
-		workflow: () => new URL("../extensions/workflow.ts", import.meta.resolve("@quintinshaw/pi-dynamic-workflows")),
-		web: () => new URL("dist/index.js", import.meta.resolve("pi-web-access/package.json")),
-	};
-	return loadFactory(entries[name]());
 }
 
 export interface StackOptions {
