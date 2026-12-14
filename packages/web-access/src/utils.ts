@@ -82,7 +82,7 @@ function allowsHttpBaseUrls(): boolean {
 	try {
 		raw = JSON.parse(readFileSync(path, "utf-8"));
 	} catch (err) {
-		throw new Error(`Failed to parse ${path}: ${err instanceof Error ? err.message : String(err)}`);
+		throw new Error(`Failed to parse ${path}: ${(err as Error).message}`);
 	}
 	const value = isRecord(raw) ? raw.allowHttpBaseUrls : undefined;
 	if (value !== undefined && typeof value !== "boolean")

@@ -3,7 +3,8 @@ import { expect, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
 
 const complete = vi.fn();
-vi.mock("@earendil-works/pi-ai/compat", () => ({ complete }));
+const completeSimple = vi.fn();
+vi.mock("@earendil-works/pi-ai/compat", () => ({ complete, completeSimple }));
 
 /** Load the module under a fresh agent directory (the config directory is cached per module load). */
 async function setup(config?: unknown) {
@@ -89,6 +90,26 @@ test("answerFromPage falls back to pi-ai complete with credentials and joins tex
 		model,
 		expect.anything(),
 		expect.objectContaining({ apiKey: "k", headers: { h: "v" } }),
+	);
+});
+
+test("compat sends unlabeled images and the lowest supported reasoning level", async () => {
+	const answerFromPage = await setup();
+	const imageModel = {
+		...model,
+		input: ["text", "image"],
+		reasoning: true,
+		thinkingLevelMap: { off: null, minimal: null, low: "low" },
+	};
+	completeSimple.mockResolvedValue(reply([{ text: "ok" }]));
+	const image = { data: "aW1hZ2U=", mimeType: "image/png" };
+	assert.equal((await answerFromPage({ ...input, images: [image] }, ctx({ model: imageModel }))).text, "ok");
+	expect(completeSimple).toHaveBeenCalledWith(
+		imageModel,
+		expect.objectContaining({
+			messages: [expect.objectContaining({ content: [expect.anything(), { ...image, type: "image" }] })],
+		}),
+		expect.objectContaining({ reasoning: "low" }),
 	);
 });
 

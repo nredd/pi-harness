@@ -282,7 +282,7 @@ function locateNumber(value: number, lines: string[]): string | undefined {
 			}
 			// A minus, optionally before a currency sign, that does not join two words or numbers ("2026-11", "a-1").
 			let sign = i - 1;
-			if (/[$€£¥]/.test(line[sign] ?? "")) sign--;
+			if (/[$€£¥]/.test(line.charAt(sign))) sign--;
 			const negative = (line[sign] === "-" || line[sign] === "−") && !/[\p{L}\p{N}]/u.test(line[sign - 1] ?? "");
 			if (readings(groups, separators).some((reading) => (negative ? -reading : reading) === value))
 				return cite(line, negative ? sign : i, end);

@@ -307,6 +307,25 @@ test("DuckDuckGo bot-check pause recorded by one gate stops another using the sa
 	);
 });
 
+test("DuckDuckGo rechecks the start budget after a late wakeup delays the prior search", async () => {
+	const clock = manualClock();
+	const gate = new DuckDuckGoRateLimit({
+		...(clock as unknown as { options: ConstructorParameters<typeof DuckDuckGoRateLimit>[0] }).options,
+		minIntervalMs: 1_000,
+		timeoutMs: 12_000,
+	});
+	assert.equal(await gate.run(async () => "first"), "first");
+	const second = gate.run(async () => "second");
+	const third = assert.rejects(
+		gate.run(async () => "not reached"),
+		/next free slot.*rate limited/,
+	);
+	await settle();
+	await (clock as unknown as { wakeAt(now: number): Promise<void> }).wakeAt(1_500);
+	assert.equal(await second, "second");
+	await third;
+});
+
 test("DuckDuckGo ignores invalid or older shared cooldowns", async () => {
 	assert.equal(await new DuckDuckGoRateLimit().run(async () => "ok"), "ok");
 	const statePath = join(tempDir(), "state.json");
