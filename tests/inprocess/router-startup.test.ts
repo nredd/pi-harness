@@ -176,10 +176,24 @@ describe("router/default startup, quota dispatch and resume", () => {
 			authPath: join(agentDir, "auth.json"),
 			modelsPath: join(agentDir, "models.json"),
 		});
+		// Stock `register*` fire unawaited availability refreshes, and an awaited `refresh()` resolves as soon as a
+		// newer pass supersedes its own, while that newer pass (or a stale older one) may still be in flight and
+		// rewrite the auth snapshot. Track every refresh so startup can wait for the last pass to land.
+		const refreshes = new Set<Promise<unknown>>();
+		const refresh = runtime.refresh.bind(runtime);
+		runtime.refresh = (options) => {
+			const pending = refresh(options);
+			refreshes.add(pending);
+			return pending;
+		};
+		const settleRefreshes = async () => {
+			while (refreshes.size > 0) {
+				const batch = [...refreshes];
+				await Promise.allSettled(batch);
+				for (const done of batch) refreshes.delete(done);
+			}
+		};
 		for (const p of physical) await routePhysical(runtime, p);
-		// Stock registerProvider fires unawaited availability refreshes that can finish after the router registers and
-		// briefly drop it from the auth snapshot. A fresh refresh supersedes them so startup selection is deterministic.
-		await runtime.refresh({ allowNetwork: false });
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
@@ -187,6 +201,7 @@ describe("router/default startup, quota dispatch and resume", () => {
 			modelRuntime: runtime,
 			resourceLoaderOptions: { extensionFactories: factories, noSkills: true, noPromptTemplates: true, noThemes: true },
 		});
+		await settleRefreshes();
 		const startupRoute = {
 			model: runtime.getModel("router", "default"),
 			auth: runtime.getProviderAuthStatus("router"),
@@ -209,6 +224,7 @@ describe("router/default startup, quota dispatch and resume", () => {
 			selected: () => `${session.model?.provider}/${session.model?.id}`,
 		};
 		started.push(result);
+		await settleRefreshes();
 		await session.bindExtensions({
 			mode: "print",
 			uiContext: createTestUiContext({ notify: (text) => stack.notifications.push(text) }),
