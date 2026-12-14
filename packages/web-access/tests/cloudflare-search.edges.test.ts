@@ -57,6 +57,8 @@ test("filters returned URLs and combines normalized include domains for Ceramic"
 test("keeps top-level items ahead of a nested envelope and limits results", async () => {
 	const provider = await load(credentials);
 	const url = "https://example.test/top";
+	stubFetch(Response.json({ result: { items: [{ url }] } }));
+	assert.equal((await provider.searchWithCloudflare("query")).results[0].url, url);
 	stubFetch(Response.json({ items: [{ url }, { url: "https://example.test/next" }], result: { items: [] } }));
 	assert.deepEqual((await provider.searchWithCloudflare("query", { numResults: 1 })).results, [
 		{ title: url, url, snippet: "" },

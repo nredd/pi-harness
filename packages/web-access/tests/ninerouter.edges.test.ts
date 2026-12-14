@@ -14,6 +14,10 @@ async function load(config: unknown) {
 	return freshImport<typeof import("../src/ninerouter.ts")>("ninerouter.ts");
 }
 
+test("is unavailable when there is no config file", async () => {
+	assert.equal((await load(undefined)).isNineRouterAvailable(), false);
+});
+
 test("rejects invalid configuration without echoing the file contents", async () => {
 	for (const config of ["{", null, true, []]) {
 		const router = await load(config);
