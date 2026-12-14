@@ -1387,6 +1387,23 @@ test("Readability results are validated and titles fall back in order", async ()
 	);
 });
 
+test("Defuddle is preferred only when it recovers substantially more visible text", async () => {
+	const mod = await load();
+	const excerpt = LONG.slice(0, 550);
+	const markup = `<html><head></head><body><article>${LONG}</article></body></html>`;
+	x.readability = () => ({ title: "", content: `<p>${excerpt}</p>` });
+	x.defuddle = () => Promise.resolve({ content: LONG, title: "Recovered title" });
+	assert.equal((await get(mod, markup)).title, "Recovered title");
+	x.defuddle = () => {
+		throw new Error("could not recover text");
+	};
+	assert.equal((await get(mod, markup)).content.trim(), excerpt.trim());
+	for (const content of ["short", excerpt]) {
+		x.defuddle = () => Promise.resolve({ content, title: "Not preferred" });
+		assert.equal((await get(mod, markup)).content.trim(), excerpt.trim());
+	}
+});
+
 test("DeepSeek failures are reported and an abort after the last provider is honoured", async () => {
 	let mod = await load({ fetchRouting: { providers: ["deepseek"], allowRemoteHostedProviders: true } });
 	RECOVERABLE_HTTP();
