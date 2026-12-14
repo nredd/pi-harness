@@ -1033,6 +1033,25 @@ describe("delivery failure handling", () => {
 		assert.equal(other.pendingDelivery, undefined);
 	});
 
+	it("keeps a disk marker the live run does not own until the delivery lands", async () => {
+		const env = makeEnv();
+		env.addRun("r1");
+		env.addDisk("r1", { pendingDelivery: { kind: "complete", deliveryId: "disk-owned" } });
+		env.install();
+		let markerAtSend: unknown = "unset";
+		env.bind({
+			stableSend: (message: Msg) => {
+				markerAtSend = env.disk.get("r1")?.pendingDelivery;
+				env.sends.push(message);
+				return Promise.resolve();
+			},
+		});
+		await ticks();
+		assert.equal(env.sends.length, 1);
+		assert.deepEqual(markerAtSend, { kind: "complete", deliveryId: "disk-owned" });
+		assert.equal(env.disk.get("r1")?.pendingDelivery, undefined, "acknowledged after delivery");
+	});
+
 	it("clears through basic persistence, with or without a stored marker", async () => {
 		const env = makeEnv({ persistence: "basic" });
 		const run = env.addRun();

@@ -1196,7 +1196,9 @@ function flushSessionDiskPending(manager: WorkflowManager, sessionId: string, en
 			}
 		}
 		const deliveryId = identified.deliveryId;
-		if (run && !persistRunPending(manager, run)) {
+		// A disk-sourced marker the live run does not carry is owned by the disk row: writing the run's
+		// empty marker would wipe it before delivery.
+		if (run?.pendingDelivery && !persistRunPending(manager, run)) {
 			scheduleDeliveryRetry(manager, runId, sessionId, endpoint.generation);
 			return;
 		}
