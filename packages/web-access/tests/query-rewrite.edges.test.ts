@@ -24,6 +24,24 @@ test("rewriteSearchQuery throws naming every candidate when none authenticates",
 	);
 });
 
+test("configured rewrites fail without substituting another model", async () => {
+	const signal = new AbortController().signal;
+	await assert.rejects(rewriteSearchQuery("q", ctx({}), signal, "current"), /no active Pi session model/);
+	await assert.rejects(
+		rewriteSearchQuery("q", ctx({}), signal, "example/missing"),
+		/model not found: example\/missing/,
+	);
+	await assert.rejects(
+		rewriteSearchQuery(
+			"q",
+			ctx({ getApiKeyAndHeaders: async () => ({ ok: false }) }),
+			signal,
+			"anthropic/claude-haiku-4-5",
+		),
+		/No API key available for query rewrite model/,
+	);
+});
+
 test("rewriteSearchQuery routes through streamSimple and reads its result", async () => {
 	let options: { signal?: AbortSignal } | undefined;
 	const signal = new AbortController().signal;
