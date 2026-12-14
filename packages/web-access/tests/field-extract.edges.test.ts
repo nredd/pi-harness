@@ -99,6 +99,20 @@ test("reports unavailable auth, invalid provider JSON and deadlines", async () =
 		const result = await extractPageFields("page", specs, { modelRegistry });
 		assert.match(formatPageExtraction(result), expected);
 	}
+	stubFetch(() => {
+		throw "failed synthetic-key";
+	});
+	assert.deepEqual(await extractPageFields("page", specs, { modelRegistry }), { error: "failed [redacted]" });
+	assert.deepEqual(
+		await extractPageFields("page", specs, {
+			modelRegistry: {
+				getProviderAuth: async () => {
+					throw "auth unavailable";
+				},
+			},
+		}),
+		{ error: "auth unavailable" },
+	);
 	const deadline = new AbortController();
 	vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
 	stubFetch(() => {

@@ -14,7 +14,7 @@ async function load(apiKey?: string) {
 test("requires an Exa key before doing any I/O", async () => {
 	const { extractWithExa } = await load();
 	const calls = stubFetch(Response.json({ results: [] }));
-	await assert.rejects(extractWithExa(url, undefined, { lookup }), /requires exaApiKey/);
+	await assert.rejects(extractWithExa(url), /requires exaApiKey/);
 	assert.deepEqual(calls, []);
 });
 

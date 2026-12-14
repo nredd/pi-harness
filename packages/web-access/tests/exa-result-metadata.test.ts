@@ -34,6 +34,8 @@ const paper = {
 				date: "2014-02-07",
 				citationCount: 14,
 				authors: [
+					null,
+					{},
 					{ name: "Linda Åmand" },
 					{ name: "C. Laurell" },
 					{ name: "Kristina Stark-Fujii" },
