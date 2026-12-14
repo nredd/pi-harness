@@ -1382,15 +1382,9 @@ On Windows, development uses the Windows platform backend/helper and the active 
 
 On Linux, install Rust/Cargo and run `npm run build:linux`, `npm test -- test/platform-linux.test.mjs --coverage.enabled=false`, and `npm test -- test/async.test.mjs test/cleanup.test.mjs test/linux-build-scripts.test.mjs --coverage.enabled=false`. Live checks must run inside the target user's graphical D-Bus session. The helper installs to `~/.pi/agent/helpers/pi-computer-use/linux-bridge`.
 
-For an isolated X11 acceptance run, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils) and `gdbus` (libglib2.0-bin), then build and install the helper before running the explicitly gated live suite:
+For the source-level isolated X11 live suite, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils), `gdbus` (libglib2.0-bin) and Rust, then run `npm run test:linux-live`. The launcher builds its helper in a disposable target directory and uses an isolated home, journal and D-Bus session; it does not install a helper into the user's home. `CARGO_TARGET_DIR` can select a separate build directory for repeated runs.
 
-```bash
-npm run build:linux
-node scripts/setup-helper.mjs --platform linux
-npm run test:linux-live
-```
-
-The harness creates its own D-Bus and Xvfb session and waits for the window manager, an AT-SPI bus round trip and Xfconf activation within a shared deadline before launching windows. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
+The fixture starts its own Xvfb, requires its displayfd to confirm the selected display, refuses the inherited display and clears the inherited Wayland display. It waits for the window manager, an AT-SPI bus round trip and Xfconf activation before launching windows. This source-executor suite does not prove stock Pi, packed-package loading or WSLg behavior.
 
 ## macOS release signing
 
@@ -1462,7 +1456,7 @@ The upstream [AT-SPI development guide](https://gnome.pages.gitlab.gnome.org/at-
 
 ## WSL2 limits
 
-Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. Linux apps inside the guest, e.g. through WSLg, work as usual.
+Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. WSLg delivery to Linux guest apps has not been qualified by the isolated Xvfb test; an Xvfb result is not WSLg evidence.
 
 WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. Reaching host windows needs a Windows-host bridge, tracked in [nredd/pi-harness#668](https://github.com/nredd/pi-harness/issues/668); it is not implemented. Native Linux behavior and messages are unchanged.
 
