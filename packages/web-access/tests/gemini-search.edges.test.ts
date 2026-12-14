@@ -627,6 +627,9 @@ test("automatic selection falls through to later providers and Gemini, keeping t
 	world.fetchGemini = async () => json({ candidates: [{ content: { parts: [{ text: "gemini answer" }] } }] });
 	assert.equal((await mod.search("q")).provider, "gemini");
 	world.fetchGemini = async () => json({ candidates: [] });
+	await expect(mod.search("q", { provider: "gemini", model: "gemini-3.6-flash" })).rejects.toThrow(
+		/Gemini API returned no answer or sources/,
+	);
 	world.geminiApi = true;
 	fake("searxng").available = true;
 	fake("searxng").impl = async () => ({ answer: "", results: [] });
