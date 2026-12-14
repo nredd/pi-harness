@@ -1,6 +1,6 @@
 import { definePackageConfig } from "../../scripts/vitest-package.ts";
 
-export default definePackageConfig("dynamic-workflows", {
+const config = definePackageConfig("dynamic-workflows", {
 	provider: "istanbul",
 	test: {
 		include: ["tests/**/*.test.ts"],
@@ -14,3 +14,5 @@ export default definePackageConfig("dynamic-workflows", {
 		restoreMocks: true,
 	},
 });
+
+export default config;
