@@ -63,6 +63,34 @@ const page = (url: string, content: string, extra: Record<string, unknown> = {})
 });
 const text = (result: { content: { type: string; text?: string }[] }, index = 0) => result.content[index]?.text ?? "";
 
+test("extract mode reports failed and non-text URLs alongside successful field results", async () => {
+	const good = "https://example.test/good";
+	const bad = "https://example.test/bad";
+	const frame = "https://example.test/frame";
+	const { instance } = await build(
+		undefined,
+		{},
+		{
+			enabledTools: { webSearch: true, sourceCheck: true, fetchContent: true, getSearchContent: false },
+			fetchModes: { defaultMode: "readable", allowedModes: ["readable", "extract"] },
+		},
+	);
+	mocks.fetchAllContent.mockResolvedValueOnce([
+		page(good, "some text"),
+		page(bad, "", { title: "", error: "HTTP 503" }),
+		page(frame, "", { frames: [{ mimeType: "image/png", data: "image", timestamp: "1s" }] }),
+	]);
+	const mixed = await instance.fetchContent({ urls: [good, bad, frame], mode: "extract", fields: { name: "text" } });
+	assert.match(text(mixed), /Content retrieval is not registered/);
+	assert.match(text(mixed), /Field extraction requires textual fetched content/);
+	assert.ok(text(mixed).includes(`### ${bad}\nError: HTTP 503`));
+	assert.equal(mixed.details.successful, 1);
+	mocks.fetchAllContent.mockResolvedValueOnce([page(bad, "", { title: "", error: "HTTP 503" })]);
+	const failed = await instance.fetchContent({ url: bad, mode: "extract", fields: { name: "text" } });
+	assert.equal(failed.isError, true);
+	assert.equal(failed.details.error, "HTTP 503");
+});
+
 test("pure helpers normalize config, queries and content", async () => {
 	const core = await load();
 	assert.throws(() => core.parseConfigRoot("{nope"), /Failed to parse/);
