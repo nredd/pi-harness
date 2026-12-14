@@ -18,6 +18,20 @@ async function load() {
 
 const page = "https://docs.example/page";
 
+test("search distinguishes caller cancellation from provider timeout", async () => {
+	const { searchWithSpecStream: search } = await load();
+	const caller = new AbortController();
+	stubFetch(() => {
+		caller.abort();
+		throw caller.signal.reason;
+	});
+	await assert.rejects(search("query", { signal: caller.signal }), { message: "Aborted" });
+	stubFetch(() => {
+		throw new DOMException("deadline", "TimeoutError");
+	});
+	await assert.rejects(search("query"), /SpecStream request timed out/);
+});
+
 test("extract distinguishes an invalid response, a failed fetch and empty text", async () => {
 	const { extractWithSpecStream: extract } = await load();
 	const cases: [unknown, RegExp][] = [
