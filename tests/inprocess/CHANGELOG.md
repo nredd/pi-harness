@@ -12,6 +12,8 @@
 
 - Replace the routed `Explore` success assertion with refusal when its extension-disabled child cannot register the virtual route (test-only cut, #1719).
 
+- Remove the `transcript.test.ts` cases "built-in summaries and entry rules fit %ix%i" and "recorded timestamps preserve real extension rows at %ix%i", and replace "all real stack entries settle into one expandable row" with "stock transcript composes real built-ins, errors, todo and held children", after the approved fork presentation cut (test-only cut, #1715; detail in `README.md`).
+- Replace `tests/lib/tests/harness.test.ts` "reload restores a transport the registry reset dropped" with "reload restores an owned transport before running factories unless explicitly unregistered" and "reload never restores a borrowed transport or replaces its unregister callback" (test-only change, #1715).
 - Remove `profile-switch-tools.test.ts` after the approved profile-switch notice cut (#1715).
 - Remove the two terminal-only output cases from `provider-settlement.test.ts` after the approved fork guard cut (#1715).
 

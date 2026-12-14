@@ -1582,6 +1582,8 @@ Test-only (no coverage threshold changed):
 - `tests/stats/price-table.test.ts`: dropped the arbitrary `>40 rows` count; the per-row validity sweep and
   exact-rate assertions stay.
 - `tests/scenarios/tool-not-found.test.ts`: deleted with the hook it exercised.
+- `tests/stats/pricing-core.test.ts`: "resolves the real shared estimator from the installed pi-ai peer" is replaced by "resolves the package-local estimator, independent of the pi-ai peer" (stock 1.9 omits the host estimator export); `tests/stats/pricing.test.ts`: "fails closed on old hosts, unpriced responses and invalid totals" is replaced by "fails closed on unknown models, malformed metadata and non-finite totals" (no old-host or host-estimator case remains)
+- `tests/fixture-boundary.test.ts`: "the same graph guard rejects the real terminal fixture's fork-only dependency" is replaced by "rejects an injected fork terminal import" and "terminal fixtures reach the shared harness without fork testing exports"
 - `tests/scenarios/home-injection.test.ts`: dropped the hint-flag cases; injected-home and SDK-config loading stay covered.
 
 ## Changelog fragments

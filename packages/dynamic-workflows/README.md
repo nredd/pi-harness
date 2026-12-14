@@ -417,6 +417,18 @@ Production cuts (maintainer and evaluation tooling, never loaded by the extensio
 
 Test-only cuts: the suites for each cut module (comprehension, comprehension variants, release gate, delivery choice, context measurement and surfaces, accept guidance, authoring guidance map, CLI entrypoints and model runners), `tests/fixtures/run-cli.ts`, and the context-measurement cases in `tests/package-publications-roots.test.ts`.
 
+Dead-code removals (production, behavior-preserving; each commit removed only branches provably unreachable or defaults no caller uses, found by the 100% coverage work; no workflow feature changed):
+
+- `src/workflow.ts` (`0c50812f3`): impossible parser guards, the attempt abort recheck and trailing return, the closed-run usage guard, dead throws and timer handle guards
+- `src/workflow-manager.ts` (`5f25486e7`): the legacy `save`/`load` persistence fallbacks (persistence is `Required<RunPersistence>`), the exec fallbacks and defaults of `executeRun`, redundant terminal-status and queue guards
+- `src/task-panel.ts` (`485eb4465`): the `suspended`, stale-endpoint and `sessionId` rechecks in delivery, the retry loop in `cancelSessionDeliveryState`, dead `!deliveryId` and LRU guards
+- `src/workflow-ui.ts` (`c90791e56`): dead navigator guards and clamps, the unused `exists` callback and the trailing-pad fill
+- `src/workflow-tool.ts` (`65a96cbf1`): the always-true `latestProgress` guards and the unused `_isAbortError`
+- `src/agent.ts` (`b94cae400`): unfireable fallbacks in the provider-limit message, model resolver, loader eviction and `runTurn` defaults
+- `src/errors.ts`, `src/extension-reload.ts`, `src/model-spec.ts`, `src/pi-extension.ts` (`724b526b8`): non-`Error` fallbacks in `wrapError`, the invalid-thinking fallback warning plumbing, the unused manager getter and cwd realignment
+- `src/builtin-commands.ts`, `src/workflow-control-tool.ts` (`cfb7857a2`); `src/display.ts`, `src/workflow-editor.ts` (`032e33c8d`); `src/model-tier-config.ts` (`8f8901a75`); `src/workflow-capability-contract.ts`, `src/workflow-context-measurement.ts` (`dfca1ce7e`, the latter file is cut above); `src/workflow-progress.ts` (`18e5e52b2`); `src/workflow-commands.ts` (`b803627b6`); `src/workflow-saved.ts` (`e638b5649`); `src/run-record-store.ts` (`076f448ec`); `src/usage-limit-scheduler.ts` (`b4bf87b7f`); `src/saved-commands.ts` (`668049ef5`, `b4bf87b7f`): dead defaults, nullish fallbacks and already-checked guards
+- `src/cli/run-workflow-comprehension.ts`, `src/cli/run-workflow-delivery-choice.ts` (`402c8d760`): the `flag ?? ""` fallback (both files are cut above)
+
 Fixes:
 
 - Task panel: flushing a disk row whose live run carried no marker wrote the run's empty `pendingDelivery` over the disk marker before delivery. A marker the live run does not own is now left for the acknowledgement to clear.

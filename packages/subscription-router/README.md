@@ -80,7 +80,7 @@ another model without the credential domain being known. The route is refused wi
 user retries explicitly. This also applies when a quota-shaped error already emitted output, even if exhaustion is unconfirmed. Separate from R2-R5.
 
 Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
-assertion was removed or weakened. Both are unexecuted.
+assertion was removed or weakened. Both run in the package `test` gate (default Vitest include).
 
 **Dropped production feature D1 (owner-approved, #1715): cross-credential isolation.** The credentials candidate
 (`nredd/stock-router-credentials-1715@74d3bb77`) is dropped wholesale and nothing from it is ported: there are no per-credential domains and no
@@ -104,7 +104,7 @@ evidence refresh" for the optional `RouteEnv.refresh`. No threshold changed.
 D2, removed from `src/router.ts`: `Router.confirm`, the retry-confirmation block of `Router.route` (a retry reaching `route()` now picks like a
 fresh request; the extension never sends one), `RouteEnv.refresh`, `RouteEnv.assertCurrent` and `isCurrent`. Removed from `src/evidence.ts`:
 `FailureHistory`, `confirmEvidence`, `evidenceChain`, `failureEvidence`, `readEvidence`, `composeEvidence`, `neverMarks`, `UsageRead`,
-`FailureContext`, `ConfirmationEvidence`, `Evidence` and the `MAX_*_BLOCK_MS` caps; only the `EvidenceDecision` type stays. Removed from
+`FailureContext`, `ConfirmationEvidence`, `Evidence` and the `MAX_*_BLOCK_MS` caps. `src/evidence.ts` is deleted and the `EvidenceDecision` type no longer exists. Removed from
 `src/policy.ts`: `PolicyContext.retryUnconfirmed` and its `unconfirmed-retry` override. Proof of deadness: `grep` finds no caller of any of these
 outside tests, and no route in the extension reaches them. Removed with it: `ExhaustionTracker.record`, `markEvidence`, the `evidence`/`expiry`/`cause`/`markedAt` mark fields, the failure-dedupe and
 collector-lifetime logic of `ExhaustionTracker`, `COLLECTOR_EVIDENCE` and `COLLECTOR_FRESHNESS`. The remaining mark machinery and the
@@ -149,6 +149,9 @@ Still present, not dead: the always-pass `confirmed-quota` filter name, so `rout
 - `tests/policy-differential.test.ts`: random tracker marks are no longer generated or compared with the oracle; the snapshots were regenerated
 - `tests/policy-schema.test.ts`: the `evidence`, `fallbackOnReadError` and `failure` accept and reject rows, replaced by three "unknown key" rows
 - `tests/antigravity.test.ts`: the `describe()` view assertion
+- `tests/fixture-boundary.test.ts`: "rejects the real router footer test's transitive fork interactive host" is replaced by "the real router footer test reaches the stock interactive host without fork testing exports" and "rejects an injected fork interactive host in the real router footer test graph"
+- `tests/usage-rpc.test.ts`: "notifies terminal exhaustion only for an active requester (cancelled=%s)" (two params; it pinned the settle-time notice removed by R1)
+- `tests/scenarios/failover-bounds.test.ts`: "an already-running exhausted profile settles with error, not a parked or scheduled replacement" and "changing quota evidence and physical destinations never resets terminal recovery budgets" were replaced by R1 cases of the same files
 
 **Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
 requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
