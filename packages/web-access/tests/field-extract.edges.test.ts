@@ -53,6 +53,35 @@ test("validates date-times, offsets and list elements without treating guesses a
 	);
 });
 
+test("cites normalized punctuation, signed currency and windows of long lines", async () => {
+	const wide = "wide ".repeat(43).trimEnd();
+	const marked = `a\u{1D165}`;
+	const specs = parseExtractFields({
+		absent: "text",
+		lead: "text",
+		middle: "text",
+		end: "text",
+		wide: "text",
+		debit: "number",
+		adjacent: "number",
+	});
+	const answers = Object.fromEntries(
+		Object.entries({ lead: '"lead"', middle: marked, end: "end", wide, debit: -42, adjacent: 17 }).map(
+			([name, value]) => [name, { value, confidence: 1 }],
+		),
+	);
+	stubFetch(
+		Response.json({ success: true, result: { answers: { ...answers, absent: { p_null: 1 } }, truncated: true } }),
+	);
+	const page = `“lead” ${"z".repeat(250)}\n${"x".repeat(210)} ${marked} ${"y".repeat(230)}\n${"q".repeat(250)} end\n${wide}\n−€42\nrevision-17`;
+	const extracted = await extractPageFields(page, specs, { modelRegistry });
+	assert.ok("fields" in extracted);
+	assert.equal(extracted.fields.absent.status, "null");
+	const formatted = formatPageExtraction(extracted);
+	for (const text of ["“lead” z", ` ${marked} `, " end", "−€42", "revision-17", "Only the first part"])
+		assert.ok(formatted.includes(text), text);
+});
+
 test("reports unavailable auth, invalid provider JSON and deadlines", async () => {
 	const specs = parseExtractFields({ value: "text" });
 	assert.deepEqual(await extractPageFields("page", specs, {}), { error: "extract mode runs only inside Pi" });

@@ -166,7 +166,7 @@ function comparable(raw: string, visible: boolean): Comparable {
 			}
 			const lower = plain.toLowerCase();
 			text += lower;
-			if (lower) space = false;
+			space = false;
 			for (let unit = 0; unit < lower.length; unit++) map.push(at);
 		}
 	};
