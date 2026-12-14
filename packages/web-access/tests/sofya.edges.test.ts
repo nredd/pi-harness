@@ -5,4 +5,5 @@ testProviderConfiguration({
 	available: "isSofyaAvailable",
 	search: "searchWithSofya",
 	env: "SOFYA_API_KEY",
+	response: { field: "results", url: "url" },
 });

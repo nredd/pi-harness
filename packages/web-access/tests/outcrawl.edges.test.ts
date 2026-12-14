@@ -5,4 +5,5 @@ testProviderConfiguration({
 	available: "isOutcrawlAvailable",
 	search: "searchWithOutcrawl",
 	env: "OUTCRAWL_API_KEY",
+	response: { field: "hits", url: "url" },
 });

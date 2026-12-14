@@ -8,12 +8,13 @@ type ProviderFixture = {
 	available: string;
 	search: string;
 	env: string;
+	response?: { field: string; url: string };
 };
 
 /** Exercise each provider's own config parser and the distinction between absent and invalid config. */
-export function testProviderConfiguration({ file, available, search, env }: ProviderFixture): void {
-	async function load(config: unknown) {
-		withConfig(config, { [env]: undefined });
+export function testProviderConfiguration({ file, available, search, env, response }: ProviderFixture): void {
+	async function load(config: unknown, key?: string) {
+		withConfig(config, { [env]: key });
 		const module = await freshImport<Record<string, unknown>>(`${file}.ts`);
 		return {
 			available: module[available] as () => boolean,
@@ -36,5 +37,53 @@ export function testProviderConfiguration({ file, available, search, env }: Prov
 			const provider = await load(config);
 			assert.throws(provider.available, /Invalid config in .*web-search\.json: expected a JSON object/);
 		}
+	});
+
+	if (!response) return;
+	test("filters malformed entries and accepts multiple normalized include domains", async () => {
+		const provider = await load(undefined, "synthetic-key");
+		const good = "https://docs.first.example/entry";
+		const other = "https://second.example/entry";
+		stubFetch(
+			Response.json({
+				[response.field]: [
+					null,
+					12,
+					{},
+					{ [response.url]: "https://[invalid" },
+					{ [response.url]: "ftp://first.example/file" },
+					{ [response.url]: good, title: " First " },
+					{ [response.url]: other },
+					{ [response.url]: "https://third.example/" },
+				],
+			}),
+		);
+		const { results } = await provider.search("query", {
+			domainFilter: ["-", "bad", "FIRST.EXAMPLE", "https://first.example/path", "second.example"],
+		});
+		assert.deepEqual(
+			results.map(({ title, url }) => [title, url]),
+			[
+				["First", good],
+				["Source 2", other],
+			],
+		);
+	});
+
+	test("transport rejects malformed envelopes and preserves network errors", async () => {
+		const provider = await load(undefined, "synthetic-key");
+		for (const body of [null, [], { [response.field]: "wrong shape" }]) {
+			stubFetch(Response.json(body));
+			await assert.rejects(provider.search("query"), /invalid response/);
+		}
+		const failure = new TypeError("connection closed");
+		stubFetch(() => {
+			const reply = new Response();
+			reply.json = async () => {
+				throw failure;
+			};
+			return reply;
+		});
+		await assert.rejects(provider.search("query"), (error) => error === failure);
 	});
 }

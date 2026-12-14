@@ -5,4 +5,5 @@ testProviderConfiguration({
 	available: "isAutomAvailable",
 	search: "searchWithAutom",
 	env: "AUTOM_API_KEY",
+	response: { field: "organic_results", url: "link" },
 });
