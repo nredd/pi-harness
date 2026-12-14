@@ -73,7 +73,6 @@ CONTRACT_STEPS = (
     "Packed pi-subagents with its registry dependencies on exact stock Pi",
     "Packed pi-todo with its registry dependencies on exact stock Pi",
     "Packed pi-dev-tools on exact stock Pi",
-    "Packed pi-dynamic-workflows on exact stock Pi",
     "Packed pi-memory on exact stock Pi",
     "Packed pi-deferred-context-engine on exact stock Pi",
     "Packed pi-web-access on exact stock Pi",

@@ -446,7 +446,6 @@ ENFORCED_BUN_PACKAGES = {
     "computer-use-vitest",
     "deferred-context-engine",
     "dev-tools",
-    "dynamic-workflows",
     "import-audit",
     "inprocess",
     "memory",

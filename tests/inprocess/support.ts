@@ -19,7 +19,6 @@ const FORK_ENTRIES = {
 const OWNED_ENTRIES = {
 	"@nredd/pi-deferred-context-engine": "deferred-context-engine",
 	"@nredd/pi-dev-tools": "dev-tools",
-	"@nredd/pi-dynamic-workflows": "dynamic-workflows",
 	"@nredd/pi-memory": "memory",
 	"@nredd/pi-session-kit": "session-kit",
 	"@nredd/pi-subscription-router": "subscription-router",

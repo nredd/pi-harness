@@ -106,7 +106,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -195,7 +195,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -284,7 +284,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -373,7 +373,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -462,7 +462,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -551,7 +551,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -640,7 +640,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -729,7 +729,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -818,7 +818,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -907,7 +907,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -996,7 +996,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -1085,7 +1085,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -1238,7 +1238,7 @@
               "runner": "xcode-27",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts",
@@ -1295,7 +1295,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",
@@ -1406,7 +1406,7 @@
               "runner": "xcode-27",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts",
@@ -1463,7 +1463,7 @@
               "runner": "ubuntu-24.04",
               "shard": "ts",
               "skipped_gates": "",
-              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/dynamic-workflows packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
+              "workspaces": "packages/deferred-context-engine packages/dev-tools packages/memory packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo packages/web-access tests/inprocess tests/lib"
             },
             {
               "gates": "check-scripts check-integration",

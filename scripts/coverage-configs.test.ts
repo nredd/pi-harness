@@ -81,13 +81,6 @@ const PRODUCERS: Producer[] = [
 		load: () => import("../packages/memory/vitest.config.ts"),
 	},
 	{
-		config: "packages/dynamic-workflows/vitest.config.ts",
-		policy: "dynamic-workflows",
-		provider: "istanbul",
-		reportsDirectory: "coverage/primary",
-		load: () => import("../packages/dynamic-workflows/vitest.config.ts"),
-	},
-	{
 		config: "packages/web-access/vitest.config.ts",
 		policy: "web-access",
 		provider: "istanbul",
@@ -301,19 +294,6 @@ const RESOLVED: Record<string, unknown> = {
 			fileParallelism: false,
 			testTimeout: 20000,
 			setupFiles: ["tests/lib/src/home-setup.ts"],
-		},
-	},
-	"packages/dynamic-workflows/vitest.config.ts": {
-		test: {
-			include: ["tests/**/*.test.ts"],
-			pool: "forks",
-			maxWorkers: 2,
-			hookTimeout: 30000,
-			testTimeout: 15000,
-			unstubGlobals: true,
-			clearMocks: true,
-			restoreMocks: true,
-			setupFiles: ["tests/lib/src/home-setup.ts", "packages/dynamic-workflows/tests/fixtures/setup.ts"],
 		},
 	},
 	"packages/web-access/vitest.config.ts": {

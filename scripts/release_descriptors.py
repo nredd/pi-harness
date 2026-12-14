@@ -182,17 +182,6 @@ DESCRIPTORS = (
         stock_gate=pc.scenario_memory,
     ),
     ReleaseDescriptor(
-        name="@nredd/pi-dynamic-workflows",
-        workspace=PurePosixPath("packages/dynamic-workflows"),
-        verify_commands=(
-            ("npm", "ci", "--ignore-scripts"),
-            ("npm", "run", "check", "--workspace", "@nredd/pi-dynamic-workflows"),
-        ),
-        contract=pc.DYNAMIC_WORKFLOWS_CONTRACT,
-        contract_gates=("stock",),
-        stock_gate=pc.scenario_dynamic_workflows,
-    ),
-    ReleaseDescriptor(
         name="@nredd/pi-web-access",
         workspace=PurePosixPath("packages/web-access"),
         verify_commands=(

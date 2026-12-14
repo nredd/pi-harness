@@ -25,7 +25,7 @@ INVENTORY = Path(__file__).resolve().parents[1] / "providers/extension_inventory
 
 
 def test_installed_extension_behavior(sandbox: Sandbox) -> None:
-    """Exercise real memory, workflow and web tools after deferred discovery, without egress.
+    """Exercise real memory and web tools after deferred discovery, without egress.
 
     Parameters:
         sandbox (Sandbox): stack installed by Pi from the selected stack document.
@@ -56,12 +56,6 @@ def test_installed_extension_behavior(sandbox: Sandbox) -> None:
         url = f"http://127.0.0.1:{refused.getsockname()[1]}/offline"
         calls: list[dict[str, Any]] = [
             {"name": "harness_extension_inventory", "args": {}},
-            {
-                "name": "search_tools",
-                "args": {"query": "workflow_control workflow runs list status", "kind": "tool"},
-            },
-            {"name": "workflow_control", "args": {"action": "list"}},
-            {"name": "workflow_control", "args": {"action": "status", "runId": "missing-stack-run"}},
             {"name": "memory_write", "args": {"target": "long_term", "content": marker}},
             {"name": "memory_read", "args": {"target": "long_term"}},
             {"name": "memory_read", "args": {"target": "daily", "date": "../../outside"}},
@@ -103,36 +97,24 @@ def test_installed_extension_behavior(sandbox: Sandbox) -> None:
         "memory_restore",
         "memory_status",
         "scratchpad",
-        "workflow",
-        "workflow_control",
         "search_tools",
     } <= set(registry["tools"])
     assert {
-        "workflows",
-        "workflows-trigger",
-        "effort",
         "deferred",
         "websearch",
         "curator",
         "google-account",
         "search",
     } <= set(registry["commands"])
-    assert not outcomes[1].is_error, result.transcript()
-    assert "workflow_control" in outcomes[1].text
+    assert not outcomes[1].is_error
+    assert "Appended to MEMORY.md" in outcomes[1].text
     assert not outcomes[2].is_error
-    assert "action=list result=ok runs=0" in outcomes[2].text
-    # Upstream returns semantic failures in content/details, not the host isError flag.
-    assert "result=error" in outcomes[3].text
-    assert "run not found" in outcomes[3].text
-    assert not outcomes[4].is_error
-    assert "Appended to MEMORY.md" in outcomes[4].text
-    assert not outcomes[5].is_error
-    assert marker in outcomes[5].text
+    assert marker in outcomes[2].text
     assert marker in (memory / "MEMORY.md").read_text()
-    assert outcomes[6].is_error
-    assert "Invalid date format" in outcomes[6].text
-    assert outcomes[7].is_error, result.transcript()
-    assert not re.search(r"Tool fetch_content (not found|is not available)", outcomes[7].text)
+    assert outcomes[3].is_error
+    assert "Invalid date format" in outcomes[3].text
+    assert outcomes[4].is_error, result.transcript()
+    assert not re.search(r"Tool fetch_content (not found|is not available)", outcomes[4].text)
     assert outcomes[7].text.startswith("Error:"), outcomes[7].text
     failed = result.of_type("tool_execution_end")[-1]["result"]["details"]
     assert failed["urls"] == [url], failed

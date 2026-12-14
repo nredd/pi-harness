@@ -54,8 +54,6 @@
       "includes": [
         "packages/subagents/src/**/*.ts",
         "packages/subagents/tests/**/*.ts",
-        "packages/dynamic-workflows/src/**/*.ts",
-        "packages/dynamic-workflows/tests/**/*.ts",
         "packages/todo/src/**/*.ts",
         "packages/todo/tests/**/*.ts"
       ],
@@ -77,12 +75,6 @@
           "suspicious": { "noExplicitAny": "off", "noImplicitAnyLet": "off" }
         }
       }
-    },
-    {
-      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js"],
-      "formatter": { "enabled": false },
-      "linter": { "enabled": false },
-      "assist": { "enabled": false }
     },
     {
       "includes": ["packages/web-access/src/**/*.ts", "packages/web-access/tests/**/*.ts"],

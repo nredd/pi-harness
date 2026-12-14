@@ -78,7 +78,6 @@ def test_real_facades_have_zero_istanbul_counters_in_source_and_emitted_esm() ->
     paths = [str(ROOT / "packages/plan-mode" / path) for path in FACADES]
     paths.append(str(ROOT / "packages/dev-tools/src/core/index.ts"))
     paths.append(str(ROOT / "packages/session-kit/src/stats/library.ts"))
-    paths.append(str(ROOT / "packages/dynamic-workflows/src/index.ts"))
     result = json.loads(
         subprocess.check_output(
             [node, "--input-type=module", "-e", INSTRUMENT, *paths],

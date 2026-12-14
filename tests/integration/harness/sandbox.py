@@ -300,9 +300,6 @@ def _configure_fixture_policy(box: Sandbox, stack: Stack) -> None:
         "subscription-router.json",
         {"profiles": {"default": {"name": "Stack", "chain": [{"model": "anthropic/claude-haiku-4-5"}]}}},
     )
-    workflows = box.home / ".pi" / "workflows" / "settings.json"
-    workflows.parent.mkdir(parents=True, exist_ok=True)
-    workflows.write_text('{"keywordTriggerEnabled":false}')
 
 
 def subagents_policy(stack: Stack) -> dict[str, bool]:

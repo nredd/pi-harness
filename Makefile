@@ -1,4 +1,4 @@
-.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-dynamic-workflows-package-contract check-memory-package-contract check-deferred-context-package-contract check-dev-tools-package-contract check-session-kit-package-contract check-subscription-router-package-contract check-resource-sampler-contract release-manifest clean check-web-access-package-contract
+.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-memory-package-contract check-deferred-context-package-contract check-dev-tools-package-contract check-session-kit-package-contract check-subscription-router-package-contract check-resource-sampler-contract release-manifest clean check-web-access-package-contract
 
 # One Python gate: ruff, ty, then pytest across cores (`--dist loadfile` keeps each test file on one worker)
 # with branch-measured LCOV written under `<dir>/coverage/python/` for `scripts/coverage_accounting.py`.
@@ -135,9 +135,6 @@ check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoi
 
 check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.9.0
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-todo $(if $(REPORT),--report $(REPORT))
-
-check-dynamic-workflows-package-contract:  ## Packed @nredd/pi-dynamic-workflows through exact stock Pi 1.9.0 (child agent run and invalid script)
-	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-dynamic-workflows $(if $(REPORT),--report $(REPORT))
 
 check-memory-package-contract:  ## Packed @nredd/pi-memory through exact stock Pi 1.9.0, incl. a real write, read and rejected forget
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-memory $(if $(REPORT),--report $(REPORT))

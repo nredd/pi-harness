@@ -1652,7 +1652,6 @@ def test_all_original_cases_and_new_applicable_gates_share_the_boundary() -> Non
         "check-subagents-package-contract",
         "check-todo-package-contract",
         "check-dev-tools-package-contract",
-        "check-dynamic-workflows-package-contract",
         "check-memory-package-contract",
         "check-deferred-context-package-contract",
         "check-web-access-package-contract",

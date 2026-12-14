@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "stack_sha256": "fe436486fbed49b9c7d21d09f1efd4b556f2c7108908041ad52d6eece43cf058",
+  "stack_sha256": "da7461556b6c971e6bb4b93d5f100bebee1dbd4454e1d70a9cb30d0c3c8d6b72",
   "platforms": {
     "darwin-arm64": {
       "core": {
@@ -1548,7 +1548,6 @@
             "@nredd/pi-plan-mode": "0.59.3-nredd.6",
             "@nredd/pi-dev-tools": "0.10.0",
             "pi-deferred-context-engine": "0.5.0",
-            "@quintinshaw/pi-dynamic-workflows": "3.14.0",
             "pi-memory": "0.4.2",
             "@nredd/pi-computer-use": "0.8.0",
             "@nredd/pi-session-kit": "0.14.0"
@@ -1578,7 +1577,6 @@
                 "@nredd/pi-subagents": "0.22.0-nredd.12",
                 "@nredd/pi-subscription-router": "0.8.0",
                 "@nredd/pi-todo": "2.16.0",
-                "@quintinshaw/pi-dynamic-workflows": "3.14.0",
                 "pi-deferred-context-engine": "0.5.0",
                 "pi-memory": "0.4.2",
                 "pi-web-access": "0.43.0"
@@ -2501,20 +2499,6 @@
               "license": "BSD-3-Clause",
               "peer": true
             },
-            "node_modules/@quintinshaw/pi-dynamic-workflows": {
-              "version": "3.14.0",
-              "resolved": "https://registry.npmjs.org/@quintinshaw/pi-dynamic-workflows/-/pi-dynamic-workflows-3.14.0.tgz",
-              "integrity": "sha512-ZZtTD0r+60cfzjLk3Xq3OOz7x8RL9Mer2t2l0zY5CX0l93q74TTlj2GULFKp/z14lY0nXLAL0kco5KwMqLdnGg==",
-              "license": "MIT",
-              "dependencies": {
-                "acorn": "^8.16.0"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-coding-agent": ">=0.80.8",
-                "@earendil-works/pi-tui": ">=0.80.6",
-                "typebox": "*"
-              }
-            },
             "node_modules/@silvia-odwyer/photon-node": {
               "version": "0.3.4",
               "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
@@ -2647,18 +2631,6 @@
               },
               "engines": {
                 "node": ">= 0.6"
-              }
-            },
-            "node_modules/acorn": {
-              "version": "8.19.0",
-              "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
-              "integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==",
-              "license": "MIT",
-              "bin": {
-                "acorn": "bin/acorn"
-              },
-              "engines": {
-                "node": ">=0.4.0"
               }
             },
             "node_modules/agent-base": {
@@ -7991,7 +7963,6 @@
             "@nredd/pi-plan-mode": "0.59.3-nredd.6",
             "@nredd/pi-dev-tools": "0.10.0",
             "pi-deferred-context-engine": "0.5.0",
-            "@quintinshaw/pi-dynamic-workflows": "3.14.0",
             "pi-memory": "0.4.2",
             "@nredd/pi-computer-use": "0.8.0",
             "@nredd/pi-session-kit": "0.14.0"
@@ -8021,7 +7992,6 @@
                 "@nredd/pi-subagents": "0.22.0-nredd.12",
                 "@nredd/pi-subscription-router": "0.8.0",
                 "@nredd/pi-todo": "2.16.0",
-                "@quintinshaw/pi-dynamic-workflows": "3.14.0",
                 "pi-deferred-context-engine": "0.5.0",
                 "pi-memory": "0.4.2",
                 "pi-web-access": "0.43.0"
@@ -8944,20 +8914,6 @@
               "license": "BSD-3-Clause",
               "peer": true
             },
-            "node_modules/@quintinshaw/pi-dynamic-workflows": {
-              "version": "3.14.0",
-              "resolved": "https://registry.npmjs.org/@quintinshaw/pi-dynamic-workflows/-/pi-dynamic-workflows-3.14.0.tgz",
-              "integrity": "sha512-ZZtTD0r+60cfzjLk3Xq3OOz7x8RL9Mer2t2l0zY5CX0l93q74TTlj2GULFKp/z14lY0nXLAL0kco5KwMqLdnGg==",
-              "license": "MIT",
-              "dependencies": {
-                "acorn": "^8.16.0"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-coding-agent": ">=0.80.8",
-                "@earendil-works/pi-tui": ">=0.80.6",
-                "typebox": "*"
-              }
-            },
             "node_modules/@silvia-odwyer/photon-node": {
               "version": "0.3.4",
               "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
@@ -9090,18 +9046,6 @@
               },
               "engines": {
                 "node": ">= 0.6"
-              }
-            },
-            "node_modules/acorn": {
-              "version": "8.19.0",
-              "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
-              "integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==",
-              "license": "MIT",
-              "bin": {
-                "acorn": "bin/acorn"
-              },
-              "engines": {
-                "node": ">=0.4.0"
               }
             },
             "node_modules/agent-base": {
@@ -14434,7 +14378,6 @@
             "@nredd/pi-plan-mode": "0.59.3-nredd.6",
             "@nredd/pi-dev-tools": "0.10.0",
             "pi-deferred-context-engine": "0.5.0",
-            "@quintinshaw/pi-dynamic-workflows": "3.14.0",
             "pi-memory": "0.4.2",
             "@nredd/pi-computer-use": "0.8.0",
             "@nredd/pi-session-kit": "0.14.0"
@@ -14464,7 +14407,6 @@
                 "@nredd/pi-subagents": "0.22.0-nredd.12",
                 "@nredd/pi-subscription-router": "0.8.0",
                 "@nredd/pi-todo": "2.16.0",
-                "@quintinshaw/pi-dynamic-workflows": "3.14.0",
                 "pi-deferred-context-engine": "0.5.0",
                 "pi-memory": "0.4.2",
                 "pi-web-access": "0.43.0"
@@ -15387,20 +15329,6 @@
               "license": "BSD-3-Clause",
               "peer": true
             },
-            "node_modules/@quintinshaw/pi-dynamic-workflows": {
-              "version": "3.14.0",
-              "resolved": "https://registry.npmjs.org/@quintinshaw/pi-dynamic-workflows/-/pi-dynamic-workflows-3.14.0.tgz",
-              "integrity": "sha512-ZZtTD0r+60cfzjLk3Xq3OOz7x8RL9Mer2t2l0zY5CX0l93q74TTlj2GULFKp/z14lY0nXLAL0kco5KwMqLdnGg==",
-              "license": "MIT",
-              "dependencies": {
-                "acorn": "^8.16.0"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-coding-agent": ">=0.80.8",
-                "@earendil-works/pi-tui": ">=0.80.6",
-                "typebox": "*"
-              }
-            },
             "node_modules/@silvia-odwyer/photon-node": {
               "version": "0.3.4",
               "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
@@ -15533,18 +15461,6 @@
               },
               "engines": {
                 "node": ">= 0.6"
-              }
-            },
-            "node_modules/acorn": {
-              "version": "8.19.0",
-              "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
-              "integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==",
-              "license": "MIT",
-              "bin": {
-                "acorn": "bin/acorn"
-              },
-              "engines": {
-                "node": ">=0.4.0"
               }
             },
             "node_modules/agent-base": {

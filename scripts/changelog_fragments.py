@@ -29,7 +29,6 @@ PACKAGES = (
     "packages/subscription-router",
     "packages/computer-use",
     "packages/web-access",
-    "packages/dynamic-workflows",
     "packages/deferred-context-engine",
     "packages/memory",
 )

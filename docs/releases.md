@@ -500,6 +500,7 @@ Owner direction: Pi is no longer forked; `forks/pi`, `.gitmodules` and every for
 Production and automation cuts:
 
 - Drop the Anthropic request-shaping extension from the personal stack; stock Pi's Anthropic OAuth login remains. The pin leaves `release/stacks/personal.json` and `release/stacks/runtime-locks.json` is regenerated (the extension's resolutions are dropped)
+- `dynamic-workflows`: not carried in this PR; removed from the personal stack; fork preserved on branch `nredd/stock-fork-dynamic-workflows-1715` for a separate PR. The `packages/dynamic-workflows` workspace, its package contract, coverage policy entry and release descriptor, the `@quintinshaw/pi-dynamic-workflows@3.14.0` source pin and its `runtime-locks.json` entries (plus the orphaned `acorn`) are removed
 - Delete `.github/workflows/forks.yml` and the `release-core` job in `ci.yml` (frozen-candidate core gate, `core (forks/pi)` check). Owner approved workflow edits for fork removal
 - Delete `scripts/ci_fork_check.py` and `scripts/forks_apt.sh` (+ `scripts/ubuntu_apt.sh`, only sourced by it): the fork's check list mirror and its apt bootstrap
 - Delete `scripts/ci_standalone.py` and `tests/integration/harness/standalone_diagnostics.py`: the Bun standalone build of the fork source, its reproducibility check and failure diagnostics
@@ -517,6 +518,7 @@ Production and automation cuts:
 
 Test-only coverage cuts (tests of deleted code):
 
+- `tests/inprocess/workflow-trigger.test.ts` deleted whole (it only covered the dynamic-workflows keyword trigger); `nesting.test.ts` drops the dynamic-workflows load and the workflow refusal assertion and keeps the background `Agent` allowlist check; `test_extension_coverage.py` drops the `workflow_control` calls and `workflow`/`workflows`/`effort` registry assertions
 - `tests/integration/scenarios/test_auth_transport.py` (304 lines, deleted whole): request shaping and native direct/routed OAuth, refresh, refusal and logout scenarios; stock OAuth transport is no longer covered by these scenarios
 - `tests/integration/tests/test_runtime_selection.py` (72 lines, deleted whole; its collection check and receipts covered only the deleted auth scenarios) and the matching `tests/integration/manifest.json` entries
 - `tests/integration/tests/test_auth_readiness.py`: remove extension billing-version helper tests; retain loopback readiness tests
