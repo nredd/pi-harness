@@ -437,6 +437,17 @@ test("configured routing walks providers, honors fallbackOn and reports exhausti
 	await expect(mod.search("q")).rejects.toMatchObject({ kind: "auth" });
 });
 
+test("configured routing ignores invalid domain filters and stops at its deadline", async () => {
+	const mod = await load({ searchRouting: { providers: ["brave"], fallbackOn: ["domain-miss"], timeoutMs: 1000 } });
+	fake("brave").available = true;
+	fake("brave").impl = async () => ok("kept");
+	assert.equal((await mod.search("q", { domainFilter: ["   "] })).answer, "kept");
+	const deadline = new AbortController();
+	vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+	deadline.abort();
+	await expect(mod.search("q")).rejects.toThrow(/routing timeout after 1000ms/);
+});
+
 test("every provider reports availability to configured routing", async () => {
 	const mod = await load({
 		searchRouting: {
