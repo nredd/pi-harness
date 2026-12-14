@@ -74,6 +74,18 @@ vi.mock("../src/deepseek.ts", () => ({
 	isDeepSeekAvailable: () => x.avail.deepseek ?? true,
 	extractWithDeepSeek: async (...a: unknown[]) => run("deepseek", a),
 }));
+vi.mock("../src/tabstack.ts", () => ({
+	isTabstackAvailable: () => x.avail.tabstack ?? true,
+	extractWithTabstack: async (...args: unknown[]) => run("tabstack", args),
+}));
+vi.mock("../src/specstream.ts", () => ({
+	isSpecStreamAvailable: () => x.avail.specstream ?? true,
+	extractWithSpecStream: async (...args: unknown[]) => run("specstream", args),
+}));
+vi.mock("../src/exa.ts", () => ({
+	hasExaApiKey: () => x.avail.exa ?? true,
+	extractWithExa: async (...args: unknown[]) => run("exa", args),
+}));
 vi.mock("../src/gemini-url-context.ts", () => ({
 	extractWithUrlContext: async (...a: unknown[]) => run("gemini-url", a),
 	extractWithGeminiWeb: async (...a: unknown[]) => run("gemini-web", a),
@@ -341,6 +353,34 @@ test("each provider can supply the result", async () => {
 	x.res["gemini-url"] = null;
 	x.res["gemini-web"] = { url: URL_, title: "web", content: "w", error: null };
 	assert.equal((await mod.extractContent(URL_, undefined, { lookup })).title, "web");
+});
+
+test("routed extractors distinguish unavailable, empty, successful and failed replies", async () => {
+	for (const [name, label] of [
+		["tabstack", "Tabstack"],
+		["specstream", "SpecStream"],
+		["exa", "Exa"],
+	]) {
+		const mod = await load({ fetchRouting: { providers: [name], allowRemoteHostedProviders: true } });
+		RECOVERABLE_HTTP();
+		x.avail[name] = false;
+		assert.match((await mod.extractContent(URL_)).error ?? "", /HTTP 500/);
+		assert.ok(!x.calls.includes(name));
+		x.avail[name] = true;
+		x.res[name] = null;
+		assert.match((await mod.extractContent(URL_)).error ?? "", /HTTP 500/);
+		x.res[name] = { url: URL_, title: label, content: "page text", error: null };
+		assert.equal((await mod.extractContent(URL_, undefined, { lookup })).title, label);
+		x.res[name] = new Error("request was aborted");
+		assert.equal((await mod.extractContent(URL_)).error, "Aborted");
+		x.res[name] = new Error("Failed to parse config");
+		assert.match((await mod.extractContent(URL_)).error ?? "", /Failed to parse config/);
+		x.res[name] = new Error("remote provider unavailable");
+		assert.match(
+			(await mod.extractContent(URL_)).error ?? "",
+			new RegExp(`${label} fallback failed: remote provider unavailable`),
+		);
+	}
 });
 
 test("abort errors and config parse errors from a provider end routing", async () => {
