@@ -1391,7 +1391,7 @@ On Linux, install Rust/Cargo and run `npm run build:linux`, `npm test -- test/pl
 
 For the source-level isolated X11 live suite, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils), `gdbus` (libglib2.0-bin) and Rust, then run `npm run test:linux-live`. The launcher builds its helper in a disposable target directory and uses an isolated home, journal and D-Bus session; it does not install a helper into the user's home. `CARGO_TARGET_DIR` can select a separate build directory for repeated runs.
 
-The fixture starts its own Xvfb, requires its displayfd to confirm the selected display, refuses the inherited display and clears the inherited Wayland display. It waits for the window manager, an AT-SPI bus round trip and Xfconf activation before launching windows. This source-executor suite does not prove stock Pi, packed-package loading or WSLg behavior.
+The fixture starts its own Xvfb, requires its displayfd to confirm the selected display, refuses the inherited display and clears the inherited Wayland display. Before and after each input batch it checks that Xvfb is alive and owns the X11 listener. A failed post-check marks the batch uncertain and stops further input. These checks are not server authentication: a server can die or be replaced mid-batch, and the post-check cannot undo input already sent. The fixture waits for the window manager, an AT-SPI bus round trip and Xfconf activation before launching windows. This source-executor suite does not prove stock Pi, packed-package loading or WSLg behavior.
 
 ## macOS release signing
 

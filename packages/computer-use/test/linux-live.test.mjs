@@ -1,7 +1,8 @@
 // Opt-in live Linux X11 scenario: discovery, semantic/visual observation, background typing, focus
 // preservation, a grounded foreground click and a root-closing launch, all through the real tool executors.
 // It runs only inside the D-Bus session `tests/fixtures/linux-live.mjs` starts (`npm run test:linux-live`);
-// everywhere else Vitest reports it skipped.
+// everywhere else Vitest reports it skipped. Listener checks bracket each input batch, but cannot undo
+// input sent if the server dies or is replaced mid-batch; they are not server authentication.
 import assert from "node:assert/strict";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
@@ -11,7 +12,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
-import { guardDisplay } from "../tests/fixtures/linux-display-guard.mjs";
+import {
+	assertDisplayServer,
+	createInputGuard,
+	guardDisplay,
+	X11FixtureSafetyError,
+} from "../tests/fixtures/linux-display-guard.mjs";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
 const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
@@ -34,6 +40,68 @@ test("refuses the inherited WSLg display before starting input", () => {
 	assert.throws(() => guardDisplay(":90", ":90", ":090.0"), /inherited display/);
 	assert.throws(() => guardDisplay(":0", ":1", ":2"), /owned Xvfb/);
 	assert.doesNotThrow(() => guardDisplay(":90", ":90", ":0"));
+});
+
+test("refuses dead or foreign Xvfb listeners and latches failed batches", async () => {
+	const child = { pid: 123, exitCode: null, signalCode: null };
+	const socket = "0000: 00000002 00000000 00010000 0001 01 42 /tmp/.X11-unix/X90";
+	const io = {
+		readFile: async (file) => (file === "/proc/net/unix" ? socket : "123 (Xvfb) S 1"),
+		readdir: async () => ["3"],
+		readlink: async () => "socket:[42]",
+	};
+	await assertDisplayServer(child, ":90", ":90", ":0", io);
+	await assert.rejects(assertDisplayServer(child, ":91", ":90", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(assertDisplayServer(child, ":91", ":91", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async () => {
+				throw new Error("denied");
+			},
+		}),
+		X11FixtureSafetyError,
+	);
+	await assert.rejects(assertDisplayServer({ ...child, exitCode: 1 }, ":90", ":90", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", { ...io, readlink: async () => "socket:[43]" }),
+		X11FixtureSafetyError,
+	);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async (file) => (file === "/proc/net/unix" ? socket : "123 (Xvfb) Z 1"),
+		}),
+		X11FixtureSafetyError,
+	);
+	let checks = 0;
+	let inputs = 0;
+	const success = createInputGuard(async () => {
+		checks++;
+	});
+	assert.equal(await success(async () => "done"), "done");
+	assert.equal(checks, 2);
+	checks = 0;
+	const guarded = createInputGuard(async () => {
+		if (++checks === 2) throw new X11FixtureSafetyError("server lost");
+	});
+	await assert.rejects(
+		guarded(async () => ++inputs),
+		/outcome is uncertain/,
+	);
+	await assert.rejects(
+		guarded(async () => ++inputs),
+		/input is disabled/,
+	);
+	assert.equal(inputs, 1);
+	const refused = createInputGuard(async () => {
+		throw new X11FixtureSafetyError("server lost");
+	});
+	await assert.rejects(
+		refused(async () => ++inputs),
+		/server lost/,
+	);
+	assert.equal(inputs, 1);
 });
 
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
@@ -77,6 +145,9 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				onTestFinished(() => stop(xvfb));
 				const display = await xvfbDisplay(xvfb);
 				guardDisplay(display, selectedDisplay, inheritedDisplay);
+				const checkedInput = createInputGuard(() =>
+					assertDisplayServer(xvfb, process.env.DISPLAY, display, inheritedDisplay),
+				);
 				const env = {
 					...process.env,
 					DISPLAY: display,
@@ -114,8 +185,10 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				 * @returns {Promise<object>} Tool response.
 				 * @throws {Error} Propagates executor failures.
 				 */
-				const tool = async (executor, params) =>
-					await executor(`linux-live-${++calls}`, params, undefined, undefined, ctx);
+				const tool = async (executor, params) => {
+					const invoke = () => executor(`linux-live-${++calls}`, params, undefined, undefined, ctx);
+					return executor === executeAct ? await checkedInput(invoke) : await invoke();
+				};
 
 				try {
 					await waitFor(
@@ -126,7 +199,28 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 							),
 						"Xvfb socket",
 					);
-					await runLiveJournal(env);
+					const foreignCandidate = await unusedDisplay();
+					const foreign = spawn(
+						"/usr/bin/Xvfb",
+						[foreignCandidate, "-displayfd", "3", "-screen", "0", "640x480x24", "-nolisten", "tcp", "-ac"],
+						{ env, stdio: ["ignore", "ignore", "ignore", "pipe"] },
+					);
+					processes.push(foreign);
+					const foreignDisplay = await xvfbDisplay(foreign);
+					assert.equal(foreignDisplay, foreignCandidate);
+					let foreignInput = false;
+					const refuseForeign = createInputGuard(() =>
+						assertDisplayServer(xvfb, foreignDisplay, foreignDisplay, inheritedDisplay),
+					);
+					await assert.rejects(
+						refuseForeign(async () => {
+							foreignInput = true;
+						}),
+						X11FixtureSafetyError,
+					);
+					assert.equal(foreignInput, false, "foreign display reached input");
+					stop(foreign);
+					await checkedInput(() => runLiveJournal(env));
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
 					// Wait on real service readiness before launching windows, so the root polls below only
