@@ -103,11 +103,9 @@ test("tools/list stays within the per-request size budget", async (t) => {
 	for (const tool of tools) {
 		const chars = JSON.stringify(tool).length;
 		total += chars;
-		// @ts-expect-error -- untyped upstream test double
-		t.diagnostic(`${tool.name}: ${chars} chars (~${Math.round(chars / 4)} tokens)`);
+		console.info(`${tool.name}: ${chars} chars (~${Math.round(chars / 4)} tokens)`);
 	}
-	// @ts-expect-error -- untyped upstream test double
-	t.diagnostic(`total: ${total} chars (~${Math.round(total / 4)} tokens)`);
+	console.info(`total: ${total} chars (~${Math.round(total / 4)} tokens)`);
 	assert.ok(total <= 4400, `tools/list total ${total} chars, budget 4400`);
 });
 

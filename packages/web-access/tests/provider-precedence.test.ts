@@ -127,8 +127,7 @@ test("explicit provider array overrides configured provider and runs only the se
 });
 
 test("explicit comma-separated providers override the configured provider", async () => {
-	const calls = runTool(await createConfig(), "Tavily, openai");
-	// @ts-expect-error -- untyped upstream test double
+	const calls = await runTool(await createConfig(), "Tavily, openai");
 	assert.deepEqual(calls.sort(), ["https://api.openai.com/v1/responses", "https://api.tavily.com/search"]);
 });
 

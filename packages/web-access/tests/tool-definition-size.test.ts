@@ -35,7 +35,7 @@ async function registrations(extraEnv = {}) {
 	return JSON.parse(result.stdout.trim().split("\n").pop());
 }
 
-test("the default tool definitions stay within the per-request size budget", async (t) => {
+test("the default tool definitions stay within the per-request size budget", async () => {
 	const [tools] = await registrations();
 	assert.deepEqual(
 		tools.map((tool) => tool.definition.name),
@@ -45,13 +45,11 @@ test("the default tool definitions stay within the per-request size budget", asy
 	for (const { definition, promptSnippet } of tools) {
 		const chars = JSON.stringify(definition).length;
 		total += chars;
-		// @ts-expect-error -- untyped upstream test double
-		t.diagnostic(
+		console.info(
 			`${definition.name}: ${chars} chars (~${Math.round(chars / 4)} tokens), promptSnippet ${promptSnippet.length} chars`,
 		);
 	}
-	// @ts-expect-error -- untyped upstream test double
-	t.diagnostic(`total: ${total} chars (~${Math.round(total / 4)} tokens)`);
+	console.info(`total: ${total} chars (~${Math.round(total / 4)} tokens)`);
 	assert.ok(total <= 4400, `tool definitions total ${total} chars, budget 4400`);
 	for (const { definition } of tools.slice(0, 2)) {
 		assert.ok(
