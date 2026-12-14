@@ -2149,6 +2149,8 @@ class DynamicWorkflowsEvidenceModel(BaseModel):
     failure_path: NonEmptyText = Field(
         description="Error text of the workflow tool call with an invalid script"
     )
+
+
 class WebAccessEvidenceModel(BaseModel):
     model_config = STRICT_MODEL
     tools: list[NonEmptyText] = Field(min_length=1, description="Web tools offered by the packed extension")

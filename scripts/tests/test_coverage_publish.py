@@ -86,8 +86,8 @@ def test_sticky_comment_and_retry(tmp_path: Path, repository: str) -> None:
     ]
     body = api.comments[-1]["body"]
     # The archived fixture predates the sweep guard, enforced computer-use Bun (#645) and the
-    # deferred-context-engine, memory and web-access signals.
-    assert "Ubuntu enforced signals: 34/42 zero uncovered (measured counters only); incomplete" in body
+    # deferred-context-engine, memory, web-access and dynamic-workflows signals.
+    assert "Ubuntu enforced signals: 34/44 zero uncovered (measured counters only); incomplete" in body
     assert (
         "Coverage numbers come from this PR's own CI run (PR-controlled code) and are not independently "
         "verified. Required checks, not this comment, are the merge gate."

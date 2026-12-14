@@ -209,8 +209,11 @@ test("provider middleware path identities handle empty and partial paths and pac
 	assert.equal(isProviderMiddlewareExtensionPath("", ["x"]), false);
 	assert.equal(isProviderMiddlewareExtensionPath("/", ["x"]), false);
 	// A scoped package directory with no package name below the scope.
-	assert.equal(isProviderMiddlewareExtensionPath("/home/u/node_modules/@scope", ["@scope/ext"]), false);
-	assert.equal(isProviderMiddlewareExtensionPath("/home/u/node_modules/@scope/ext/index.js", ["@scope/ext"]), true);
+	assert.equal(isProviderMiddlewareExtensionPath("/home/<user>/node_modules/@scope", ["@scope/ext"]), false);
+	assert.equal(
+		isProviderMiddlewareExtensionPath("/home/<user>/node_modules/@scope/ext/index.js", ["@scope/ext"]),
+		true,
+	);
 	// A package source that normalizes to nothing contributes no identity.
 	assert.equal(isProviderMiddlewareExtensionPath("/p/ext.js", ["ext"], "?query"), true);
 	assert.equal(isProviderMiddlewareExtensionPath("/p/other.js", ["ext"], "?query"), false);

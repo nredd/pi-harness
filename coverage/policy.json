@@ -308,7 +308,6 @@
         },
         "bun": {
           "report": "coverage/bun/lcov.info",
-
           "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
           "enforcement": "enforced",
           "reporters": ["text", "lcov", "json-summary"]
@@ -345,7 +344,6 @@
         },
         "bun": {
           "report": "coverage/bun/lcov.info",
-
           "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
           "enforcement": "enforced",
           "reporters": ["text", "lcov", "json-summary"]
@@ -409,7 +407,6 @@
         },
         "bun": {
           "report": "coverage/bun/lcov.info",
-
           "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
           "enforcement": "enforced",
           "reporters": ["text", "lcov", "json-summary"]
@@ -430,7 +427,6 @@
         },
         "bun": {
           "report": "coverage/bun/lcov.info",
-
           "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
           "enforcement": "enforced",
           "reporters": ["text", "lcov", "json-summary"]
@@ -451,7 +447,6 @@
         },
         "bun": {
           "report": "coverage/bun/lcov.info",
-
           "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
           "enforcement": "enforced",
           "reporters": ["text", "lcov", "json-summary"]
@@ -504,47 +499,6 @@
       "exclusions": [],
       "status": "measured",
       "note": "Branch cap 0 on primary and bun: stock Pi 1.9.0 port of upstream pi-dynamic-workflows 3.14.0 (#1715); measured on darwin locally, Linux to be confirmed by hosted CI",
-      "signals": {
-        "primary": {
-          "report": "coverage/primary/lcov.info",
-          "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
-          "reporters": ["text", "lcov", "json-summary"]
-        },
-        "bun": {
-          "report": "coverage/bun/lcov.info",
-
-          "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
-          "enforcement": "enforced",
-          "reporters": ["text", "lcov", "json-summary"]
-        }
-      }
-    },
-    "memory": {
-      "root": "packages/memory",
-      "owned": ["src/**/*.ts"],
-      "exclusions": [],
-      "status": "measured",
-      "note": "Branch cap 0 on primary and bun: measured on darwin locally (#1715); Linux to be confirmed by hosted CI",
-      "signals": {
-        "primary": {
-          "report": "coverage/primary/lcov.info",
-          "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
-          "reporters": ["text", "lcov", "json-summary"]
-        },
-        "bun": {
-          "report": "coverage/bun/lcov.info",
-          "max_uncovered": { "darwin": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 }, "linux": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 } },
-          "enforcement": "enforced",
-          "reporters": ["text", "lcov", "json-summary"]
-        }
-      }
-    },
-    "deferred-context-engine": {
-      "root": "packages/deferred-context-engine",
-      "owned": ["src/**/*.ts"],
-      "exclusions": [{ "path": "src/types.ts", "kind": "type-only", "reason": "Only TypeScript declarations; emits no executable JavaScript." }],
-      "status": "measured",
-      "note": "Imported from AdityaVG13/pi-stack (#1715); branch cap 0 on primary and bun, measured on darwin locally",
       "signals": {
         "primary": {
           "report": "coverage/primary/lcov.info",
