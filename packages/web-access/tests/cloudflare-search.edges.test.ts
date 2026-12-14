@@ -54,6 +54,15 @@ test("filters returned URLs and combines normalized include domains for Ceramic"
 	await assert.rejects(provider.searchWithCloudflare("x".repeat(1025)), /1025 characters; Cloudflare/);
 });
 
+test("keeps top-level items ahead of a nested envelope and limits results", async () => {
+	const provider = await load(credentials);
+	const url = "https://example.test/top";
+	stubFetch(Response.json({ items: [{ url }, { url: "https://example.test/next" }], result: { items: [] } }));
+	assert.deepEqual((await provider.searchWithCloudflare("query", { numResults: 1 })).results, [
+		{ title: url, url, snippet: "" },
+	]);
+});
+
 test("maps Cloudflare error envelopes and keeps transport failures recognizable", async () => {
 	const provider = await load(credentials);
 	for (const [body, expected] of [
@@ -64,6 +73,10 @@ test("maps Cloudflare error envelopes and keeps transport failures recognizable"
 			/400: gateway_unknown: Request refused/,
 		],
 		[JSON.stringify({ error: { code: "gateway_unknown" } }), /400: gateway_unknown/],
+		[
+			JSON.stringify({ error: { code: "web_search_gateway_not_configured" } }),
+			/create the AI Gateway or set cloudflareGatewayId/,
+		],
 		[
 			JSON.stringify({
 				errors: [null, { message: "problem" }],
@@ -82,6 +95,10 @@ test("maps Cloudflare error envelopes and keeps transport failures recognizable"
 	await assert.rejects(provider.searchWithCloudflare("query"), /invalid JSON/);
 	stubFetch(Response.json(null));
 	await assert.rejects(provider.searchWithCloudflare("query"), /expected items array/);
+	stubFetch(() => {
+		throw new DOMException("deadline", "TimeoutError");
+	});
+	await assert.rejects(provider.searchWithCloudflare("query"), /Cloudflare Web Search request timed out/);
 	const failure = new TypeError("connection closed");
 	stubFetch(() => {
 		const reply = new Response();
