@@ -73,7 +73,7 @@ test("cites normalized punctuation, signed currency and windows of long lines", 
 	stubFetch(
 		Response.json({ success: true, result: { answers: { ...answers, absent: { p_null: 1 } }, truncated: true } }),
 	);
-	const page = `“lead” ${"z".repeat(250)}\n${"x".repeat(210)} ${marked} ${"y".repeat(230)}\n${"q".repeat(250)} end\n${wide}\n−€42\nrevision-17`;
+	const page = `“lead” ${"z".repeat(250)}\n${"x".repeat(210)} ${marked} ${"y".repeat(230)}\n${"q".repeat(250)} end\n${wide}\n−€42\nrevision-17\n17`;
 	const extracted = await extractPageFields(page, specs, { modelRegistry });
 	assert.ok("fields" in extracted);
 	assert.equal(extracted.fields.absent.status, "null");

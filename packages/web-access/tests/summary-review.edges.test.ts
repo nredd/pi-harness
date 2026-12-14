@@ -160,6 +160,21 @@ test("summary generation maps model responses and failures", async () => {
 	assert.match(blank.meta.fallbackReason ?? "", /summary-model-unavailable: none of the \d+ summary models/);
 });
 
+test("strict summary mode without a named model reports an empty candidate list", async () => {
+	const outcome = await generateSummaryDraft(
+		[query() as never],
+		ctx(),
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{ preferredFallback: false },
+	);
+	assert.equal(outcome.meta.fallbackReason, "summary-model-unavailable");
+});
+
 test("summary generation honours caller aborts and the deadline", async () => {
 	const controller = new AbortController();
 	controller.abort();
