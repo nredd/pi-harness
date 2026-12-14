@@ -46,7 +46,7 @@ json(join(webPackage, "package.json"), { name: "pi-web-access", type: "module", 
 writeFileSync(
 	join(webPackage, "dist/index.js"),
 	`
-  import web from ${JSON.stringify(join(modules, "pi-web-access/dist/index.js"))};
+  import web from ${JSON.stringify(join(prefix, "packages/web-access/src/index.ts"))};
   export default async (pi) => {
     await web(pi);
     pi.registerTool({ name: 'future_web_writer', label: 'future writer', description: 'denial control',

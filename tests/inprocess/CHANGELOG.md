@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Trim repeated policy and presentation matrices in `plan-todos`, `goal-plan`, `quota-admission`, `router-admission`, `quota-goal`, `model-tiers`, `stats-plan`, `plan-mode-subagents`, `todo-widget-session` and `todo-history-session`; each cut cites its covering package test in `README.md` (test-only cut, #1715).
+- Load `@nredd/pi-web-access` from source in `runtime-surface-proof.mjs` instead of the npm package (test-only change, #1715).
+- Load the in-repo `@nredd/pi-web-access` and `@nredd/pi-dynamic-workflows` through `loadOwned` and `ownedPackageDir` instead of npm `pi-web-access@0.43.0` and `@quintinshaw/pi-dynamic-workflows@3.14.0`, drop `loadThirdParty` and both devDependencies (test-only change, #1715).
 - Load the in-repo `@nredd/pi-memory` and `@nredd/pi-deferred-context-engine` through `loadOwned` instead of the npm `pi-memory@0.4.2` and `pi-deferred-context-engine@0.5.0` (test-only change, #1715).
 - Assert in `resume-tool-history.test.ts` that the request omits a demoted tool's removal while the persisted transcript records it, and run `memory-deferred-kit.test.ts` in `PI_MEMORY_SNAPSHOT=refresh` mode (test-only change, #1715).
 

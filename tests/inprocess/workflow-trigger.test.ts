@@ -9,7 +9,7 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { isolateStackHome, loadThirdParty, startStack } from "./support.ts";
+import { isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let h: Harness;
@@ -22,7 +22,7 @@ beforeAll(async () => {
 		cwd: home.root,
 		mode: "rpc",
 		ui: createTestUiContext(),
-		factories: [await loadThirdParty("workflow")],
+		factories: [await loadOwned("@nredd/pi-dynamic-workflows")],
 	});
 });
 afterAll(async () => {

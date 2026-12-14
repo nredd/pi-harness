@@ -1,11 +1,10 @@
 /** Nested calls meet both the independently owned workflow tool and subagents' scoped gate. */
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile, report } from "./agents-support.ts";
-import { isolateStackHome, loadOwned, loadThirdParty, ownedPackageDir } from "./support.ts";
+import { isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let h: Harness;
@@ -17,11 +16,8 @@ beforeAll(async () => {
 		neverDefer: ["Agent"],
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadThirdParty("workflow"), await loadOwned("@nredd/pi-deferred-context-engine")],
-		packages: [
-			fileURLToPath(new URL("../", import.meta.resolve("@quintinshaw/pi-dynamic-workflows"))),
-			ownedPackageDir("@nredd/pi-deferred-context-engine"),
-		],
+		factories: [await loadOwned("@nredd/pi-dynamic-workflows"), await loadOwned("@nredd/pi-deferred-context-engine")],
+		packages: [ownedPackageDir("@nredd/pi-dynamic-workflows"), ownedPackageDir("@nredd/pi-deferred-context-engine")],
 	});
 });
 afterAll(async () => {

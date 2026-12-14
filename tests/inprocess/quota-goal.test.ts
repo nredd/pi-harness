@@ -2,7 +2,7 @@
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { GoalStack, goalStates, nudges, spoken, tool } from "./goal-support.ts";
+import { GoalStack, goalStates, nudges, tool } from "./goal-support.ts";
 
 const QUOTA = "insufficient_quota: You exceeded your current quota";
 const RETRY = "429 Too Many Requests: rate_limit_error";
@@ -30,7 +30,7 @@ describe("router quota and goal settlement", () => {
 	});
 
 	/** Register physical scripted providers in the real runtime, preserving router dispatch. */
-	async function start(kitFirst = false, exhausted = false) {
+	async function start(exhausted = false) {
 		stack = await GoalStack.create();
 		const providers = stack.registerPhysical(CHAIN);
 		stack.usage.onRefresh = (provider) => {
@@ -51,7 +51,8 @@ describe("router quota and goal settlement", () => {
 						execute: async () => ({ content: [{ type: "text", text: "tool-ran" }], details: undefined }),
 					});
 				},
-				...(kitFirst ? [kit, router] : [router, kit]),
+				router,
+				kit,
 			],
 			{
 				useModelRuntimeStream: true,
@@ -67,32 +68,28 @@ describe("router quota and goal settlement", () => {
 		return { h, a, b };
 	}
 
-	for (const kitFirst of [false, true]) {
-		it(`exhausted chain pauses goal without spin in either order (${kitFirst ? "kit-first" : "router-first"})`, async () => {
-			const { h, a, b } = await start(kitFirst, true);
-			a.setResponses([
-				tool("probe", {}),
-				...Array.from({ length: 8 }, () =>
-					fauxAssistantMessage("", { stopReason: "error", errorMessage: QUOTA, timestamp: stack.clock.now() }),
-				),
-			]);
-			await h.session.prompt("/goal finish quota work --turns 10");
-			await h.session.prompt("go");
-			const messages = h
-				.eventsOfType("message_end")
-				.flatMap((e) => (e.message.role === "assistant" ? [e.message] : []));
-			expect(messages.map((m) => m.provider)).toEqual(["spike-a", "spike-a"]);
-			expect(messages.at(-1)?.errorMessage).toBe(QUOTA);
-			expect(a.state.callCount).toBe(2);
-			expect(b.state.callCount).toBe(0);
-			// A terminal error is not confirmed at settle (cut R1, #1720): nothing is read, so the cache never turns exhausted.
-			expectTerminalInert(h);
-			expect(stack.usage.peek("spike-a")?.windows[0]?.usedPercent).not.toBe(100);
-			expect(h.eventsOfType("agent_settled")).toHaveLength(1);
-			expect(nudges(h)).toEqual([]);
-			expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error", turns: 2 });
-		});
-	}
+	it("exhausted chain pauses goal without spin", async () => {
+		const { h, a, b } = await start(true);
+		a.setResponses([
+			tool("probe", {}),
+			...Array.from({ length: 8 }, () =>
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: QUOTA, timestamp: stack.clock.now() }),
+			),
+		]);
+		await h.session.prompt("/goal finish quota work --turns 10");
+		await h.session.prompt("go");
+		const messages = h.eventsOfType("message_end").flatMap((e) => (e.message.role === "assistant" ? [e.message] : []));
+		expect(messages.map((m) => m.provider)).toEqual(["spike-a", "spike-a"]);
+		expect(messages.at(-1)?.errorMessage).toBe(QUOTA);
+		expect(a.state.callCount).toBe(2);
+		expect(b.state.callCount).toBe(0);
+		// A terminal error is not confirmed at settle (cut R1, #1720): nothing is read, so the cache never turns exhausted.
+		expectTerminalInert(h);
+		expect(stack.usage.peek("spike-a")?.windows[0]?.usedPercent).not.toBe(100);
+		expect(h.eventsOfType("agent_settled")).toHaveLength(1);
+		expect(nudges(h)).toEqual([]);
+		expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error", turns: 2 });
+	});
 
 	it("retry stays on the failed model before the goal pauses", async () => {
 		const errorMessage = RETRY;
@@ -144,30 +141,5 @@ describe("router quota and goal settlement", () => {
 		expect(h.eventsOfType("auto_retry_start")).toHaveLength(0);
 		expect(nudges(h)).toEqual([]);
 		expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error" });
-	});
-
-	it("bound loop and goal remain paused after exhaustion", async () => {
-		const { h, a, b } = await start(false, true);
-		a.setResponses([
-			tool("probe", {}),
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: QUOTA, timestamp: stack.clock.now() }),
-			fauxAssistantMessage("SHOULD NOT RUN"),
-		]);
-		await h.session.prompt("/loop 30s quota-loop --max 10");
-		await h.session.prompt("/goal finish quota work --turns 10");
-		await h.session.prompt("go");
-		stack.clock.advance(150_000);
-		await h.session.waitForIdle();
-		await h.session.prompt("/loop list");
-		expect(stack.notifications.at(-1)).toContain("0/10 runs");
-		expect(stack.notifications.at(-1)).toContain("paused: provider error");
-		expect(h.eventsOfType("agent_start")).toHaveLength(1);
-		expect(nudges(h)).toEqual([]);
-		expect(goalStates(h).at(-1)).toMatchObject({ status: "paused", reason: "provider error" });
-		expect(a.state.callCount).toBe(2);
-		expect(b.state.callCount).toBe(0);
-		expect(spoken(h)).not.toContain("SHOULD NOT RUN");
-		// A terminal error is not confirmed at settle (cut R1, #1720): no read, and the loop and goal still spin no further.
-		expectTerminalInert(h);
 	});
 });
