@@ -1,0 +1,7 @@
+{
+	// Upstream tests are untyped JavaScript run in-process; they are checked without `strict` (src stays strict).
+	"extends": "../../tsconfig.json",
+	"compilerOptions": { "strict": false, "noImplicitAny": false, "rootDir": "../.." },
+	"include": ["../../tests/**/*.ts", "../../src/**/*.ts"],
+	"exclude": ["../../node_modules"]
+}

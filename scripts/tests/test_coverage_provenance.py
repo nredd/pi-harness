@@ -548,6 +548,7 @@ def test_invalid_checkout_or_job_does_not_leave_a_sidecar(
         "packages/plan-mode/tests/fixtures/vitest.runner.ts",
         "packages/plan-mode/tests/fixtures/test-timeout-policy.ts",
         "packages/todo/tests/fixtures/setup.ts",
+        "packages/web-access/tests/fixtures/setup.ts",
         "packages/subagents/tests/fixtures/tmp-root-setup.ts",
         "packages/subagents/tests/workflow/workflow-examples.test.ts",
         "packages/subagents/src/workflow/runtime.ts",

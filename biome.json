@@ -79,10 +79,27 @@
       }
     },
     {
-      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js", "packages/dynamic-workflows/src/generated/*.json"],
+      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js"],
       "formatter": { "enabled": false },
       "linter": { "enabled": false },
       "assist": { "enabled": false }
+    },
+    {
+      "includes": ["packages/web-access/src/**/*.ts", "packages/web-access/tests/**/*.ts"],
+      "linter": {
+        "rules": {
+          "complexity": { "noBannedTypes": "off" },
+          "correctness": { "noUnsafeFinally": "off" },
+          "style": { "noNonNullAssertion": "off" },
+          "suspicious": {
+            "noExplicitAny": "off",
+            "noControlCharactersInRegex": "off",
+            "noAssignInExpressions": "off",
+            "noImplicitAnyLet": "off",
+            "noTemplateCurlyInString": "off"
+          }
+        }
+      }
     },
     {
       "includes": ["packages/subscription-router/tests/fixtures/legacy-oracle/**"],
