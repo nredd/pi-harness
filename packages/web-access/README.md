@@ -4,9 +4,17 @@ Maintained in `nredd/pi-harness/packages/web-access` as `@nredd/pi-web-access`, 
 
 ## Lineage
 
-- Upstream: [`nicobailon/pi-web-access`](https://github.com/nicobailon/pi-web-access), tag `v0.43.0`, commit [`7fcb1531fbc4b86cef12e8851f66b42e6385e0ce`](https://github.com/nicobailon/pi-web-access/commit/7fcb1531fbc4b86cef12e8851f66b42e6385e0ce)
-- npm tarball `pi-web-access@0.43.0`: `sha512-O3cyBI3JnZuNM7tjUbpmq/X5uxZsbFyoqv+KKc4LDx1SDNV4BuVD/OaB/NTLZgfOQMgptNF0CnOP2nigQJ9bSQ==`. Its source and license match the tag; its manifest selects the published `dist` instead of the source entry point
+- Upstream: [`nicobailon/pi-web-access`](https://github.com/nicobailon/pi-web-access), tag `v0.48.0`, commit [`896d75bec55e316726db287a870eb166c4e3f40c`](https://github.com/nicobailon/pi-web-access/commit/896d75bec55e316726db287a870eb166c4e3f40c)
+- npm tarball `pi-web-access@0.48.0`: `sha512-9+B5e2kLtN0qYs2LZ6D8yOI9TbjQTnf4AKON/Qy2nseE//fH71u60Icul6Ua7Pp7R5Ro1oPJpiDqdUut730UOg==`
 - Upstream updates are manual ports
+
+Upstream highlights (see the [changelog](CHANGELOG.md) for details):
+
+- 0.44: per-provider gateways and deferred tool activation without a loader.
+- 0.45: opt-in structured field extraction, current-model summaries, and routing on empty or off-topic results.
+- 0.46: Cloudflare, SearchApi and Tabstack; PDF text in tool responses; smaller MCP schemas.
+- 0.47: Sofya and Outcrawl, locked proxy settings and longer GitHub READMEs.
+- 0.48: Autom, cloro and SpecStream; image and video-frame answers, and provider timeout fallback.
 
 ## Differences from upstream
 
