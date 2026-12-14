@@ -784,6 +784,24 @@ jobs:
       - name: Packed pi-dev-tools on exact stock Pi
         if: steps.plan.outputs.run == 'true'
         run: make check-dev-tools-package-contract REPORT="$RUNNER_TEMP/dev-tools-package-contracts.json"
+      - name: Packed pi-dynamic-workflows on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-dynamic-workflows-package-contract REPORT="$RUNNER_TEMP/dynamic-workflows-package-contracts.json"
+      - name: Packed pi-memory on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-memory-package-contract REPORT="$RUNNER_TEMP/memory-package-contracts.json"
+      - name: Packed pi-deferred-context-engine on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-deferred-context-package-contract REPORT="$RUNNER_TEMP/deferred-context-package-contracts.json"
+      - name: Packed pi-web-access on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-web-access-package-contract REPORT="$RUNNER_TEMP/web-access-package-contracts.json"
+      - name: Packed pi-session-kit on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-session-kit-package-contract REPORT="$RUNNER_TEMP/session-kit-package-contracts.json"
+      - name: Packed pi-subscription-router on exact stock Pi
+        if: steps.plan.outputs.run == 'true'
+        run: make check-subscription-router-package-contract REPORT="$RUNNER_TEMP/subscription-router-package-contracts.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.plan.outputs.run == 'true'
         with:
