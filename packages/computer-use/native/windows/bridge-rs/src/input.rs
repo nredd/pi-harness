@@ -1,6 +1,142 @@
+use std::cell::RefCell;
+
 use serde_json::{json, Value};
 
 use crate::error::{ErrorCode, ProtocolError};
+
+struct InputPolicy {
+    #[cfg(any(windows, test))]
+    blocked: Option<Vec<String>>,
+    delivered: bool,
+    target: Option<isize>,
+}
+
+thread_local! { static INPUT_POLICY: RefCell<Option<InputPolicy>> = const { RefCell::new(None) }; }
+
+/// Bind the caller's effective executable blocklist to one request worker.
+/// Missing or malformed lists refuse physical input, without affecting read-only routes.
+pub fn with_blocklist<T>(
+    args: &Value,
+    work: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    #[cfg(not(any(windows, test)))]
+    let _ = args;
+    #[cfg(any(windows, test))]
+    let blocked = args
+        .get("blockedApps")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|name| !name.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        });
+    INPUT_POLICY.with(|slot| {
+        *slot.borrow_mut() = Some(InputPolicy {
+            #[cfg(any(windows, test))]
+            blocked,
+            delivered: false,
+            target: None,
+        })
+    });
+    let result = work();
+    let policy = INPUT_POLICY.with(|slot| slot.borrow_mut().take());
+    match (result, policy) {
+        (Err(error), Some(policy)) if policy.delivered && !error.outcome_uncertain() => {
+            Err(ProtocolError::uncertain(error.message, error.code))
+        }
+        (result, _) => result,
+    }
+}
+
+/// Preserve uncertainty when a later batch step refuses after an earlier physical post.
+pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
+    if INPUT_POLICY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|policy| policy.delivered)
+    }) && !error.outcome_uncertain()
+    {
+        ProtocolError::uncertain(error.message, error.code)
+    } else {
+        error
+    }
+}
+
+/// Refuse missing, blocked or unreadable identities before posting an input unit.
+pub fn admit_owners(
+    blocked: Option<&[String]>,
+    owners: &[Option<String>],
+) -> Result<(), ProtocolError> {
+    let refused = || {
+        ProtocolError::new(
+            "Physical input owner is blocked or unverifiable",
+            ErrorCode::AppBlocked,
+        )
+    };
+    let blocked = blocked
+        .filter(|items| !items.is_empty())
+        .ok_or_else(refused)?;
+    if owners.is_empty()
+        || owners.iter().any(|owner| {
+            owner
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .is_none_or(|name| {
+                    blocked
+                        .iter()
+                        .any(|entry| entry.to_lowercase() == name.to_lowercase())
+                })
+        })
+    {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// Bind a live selected HWND while delivering an operation.
+pub fn with_target<T>(
+    target: isize,
+    work: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    let previous = INPUT_POLICY.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|policy| policy.target.replace(target))
+    });
+    let result = work();
+    INPUT_POLICY.with(|slot| {
+        if let Some(policy) = slot.borrow_mut().as_mut() {
+            policy.target = previous;
+        }
+    });
+    result
+}
+
+/// Admit immediately before a single post; cleanup posts never use this path.
+#[cfg(any(windows, test))]
+fn post_input<T>(
+    owners: impl FnOnce(isize) -> Vec<Option<String>>,
+    post: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    INPUT_POLICY.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let policy = slot.as_mut().ok_or_else(|| {
+            ProtocolError::new("Missing physical input policy", ErrorCode::AppBlocked)
+        })?;
+        let target = policy.target.ok_or_else(|| {
+            ProtocolError::new("Missing physical input target", ErrorCode::AppBlocked)
+        })?;
+        admit_owners(policy.blocked.as_deref(), &owners(target))?;
+        // A failing OS post may have partially delivered; preserve that uncertainty.
+        policy.delivered = true;
+        post()
+    })
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActTarget {
@@ -270,8 +406,51 @@ fn invalid(message: impl Into<String>) -> ProtocolError {
 #[cfg(windows)]
 mod native {
     use super::*;
+    use std::cell::Cell;
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
+    };
+
+    fn guarded<T>(
+        point: Option<(i32, i32)>,
+        current_pointer: bool,
+        post: impl FnOnce() -> Result<T, ProtocolError>,
+    ) -> Result<T, ProtocolError> {
+        post_input(
+            |target| unsafe {
+                let foreground = GetForegroundWindow();
+                let point_hwnd = point.map(|(x, y)| WindowFromPoint(POINT { x, y }));
+                let mut owners = vec![
+                    crate::window::owner_executable(target),
+                    crate::window::owner_executable(foreground.0 as isize),
+                ];
+                if let Some(hwnd) = point_hwnd {
+                    owners.push(crate::window::owner_executable(hwnd.0 as isize));
+                }
+                let mut current = POINT::default();
+                if (current_pointer
+                    && (GetCursorPos(&mut current).is_err()
+                        || point != Some((current.x, current.y))))
+                    || GetForegroundWindow() != foreground
+                    || point
+                        .zip(point_hwnd)
+                        .is_some_and(|((x, y), hwnd)| WindowFromPoint(POINT { x, y }) != hwnd)
+                {
+                    owners.push(None);
+                }
+                owners
+            },
+            post,
+        )
+    }
+
+    fn move_cursor(x: i32, y: i32) -> Result<(), ProtocolError> {
+        guarded(Some((x, y)), false, || {
+            unsafe { SetCursorPos(x, y) }.map_err(input_failed)
+        })
+    }
 
     pub fn foreground_hint() -> Result<(), ProtocolError> {
         press_chord(&[VK_MENU])
@@ -280,7 +459,7 @@ mod native {
     pub fn open_browser_location(url: &str) -> Result<(), ProtocolError> {
         hotkey(&[VK_CONTROL], VK_L)?;
         send_text(url)?;
-        send(&[key(VK_RETURN, false), key(VK_RETURN, true)])
+        press_chord(&[VK_RETURN])
     }
 
     pub fn act(
@@ -306,7 +485,7 @@ mod native {
             "moveMouse" => {
                 let (x, y) = point.ok_or_else(|| invalid("moveMouse requires resolvedPoint"))?;
                 // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-                unsafe { SetCursorPos(x, y) }.map_err(input_failed)?;
+                move_cursor(x, y)?;
                 ok("unknown", "coordinates", "hid")
             }
             "drag" => {
@@ -399,7 +578,28 @@ mod native {
     }
 
     fn send(inputs: &[INPUT]) -> Result<(), ProtocolError> {
-        // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
+        send_mark(inputs, || {})
+    }
+
+    fn send_mark(inputs: &[INPUT], attempted: impl FnOnce()) -> Result<(), ProtocolError> {
+        let point = if inputs.iter().any(|input| input.r#type == INPUT_MOUSE) {
+            let mut point = POINT::default();
+            unsafe { GetCursorPos(&mut point) }.map_err(|_| {
+                ProtocolError::new("Pointer owner unavailable", ErrorCode::AppBlocked)
+            })?;
+            Some((point.x, point.y))
+        } else {
+            None
+        };
+        guarded(point, point.is_some(), || {
+            attempted();
+            send_cleanup(inputs)
+        })
+    }
+
+    // Releases owed by an attempted press must never be blocked by admission.
+    fn send_cleanup(inputs: &[INPUT]) -> Result<(), ProtocolError> {
+        // SAFETY: the input array is valid and the caller holds the physical-input lease.
         let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent == inputs.len() as u32 {
             Ok(())
@@ -461,13 +661,23 @@ mod native {
 
     fn click(x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
         // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        unsafe { SetCursorPos(x, y) }.map_err(input_failed)?;
+        move_cursor(x, y)?;
         let (down, up) = match button {
             "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
             "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
             _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         };
-        with_input_cleanup(|| send(&[mouse(down, 0)]), || send(&[mouse(up, 0)]))
+        let attempted = Cell::new(false);
+        with_input_cleanup(
+            || send_mark(&[mouse(down, 0)], || attempted.set(true)),
+            || {
+                if attempted.get() {
+                    send_cleanup(&[mouse(up, 0)])
+                } else {
+                    Ok(())
+                }
+            },
+        )
     }
 
     fn drag(points: &[(i32, i32)]) -> Result<(), ProtocolError> {
@@ -475,23 +685,30 @@ mod native {
             return Err(invalid("drag requires at least two points"));
         }
         // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        unsafe { SetCursorPos(points[0].0, points[0].1) }.map_err(input_failed)?;
+        move_cursor(points[0].0, points[0].1)?;
+        let attempted = Cell::new(false);
         with_input_cleanup(
             || {
-                send(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)])?;
+                send_mark(&[mouse(MOUSEEVENTF_LEFTDOWN, 0)], || attempted.set(true))?;
                 for &(x, y) in &points[1..] {
                     // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-                    unsafe { SetCursorPos(x, y) }.map_err(input_failed)?;
+                    move_cursor(x, y)?;
                 }
                 Ok(())
             },
-            || send(&[mouse(MOUSEEVENTF_LEFTUP, 0)]),
+            || {
+                if attempted.get() {
+                    send_cleanup(&[mouse(MOUSEEVENTF_LEFTUP, 0)])
+                } else {
+                    Ok(())
+                }
+            },
         )
     }
 
     fn scroll(x: i32, y: i32, dx: f64, dy: f64) -> Result<(), ProtocolError> {
         // SAFETY: plain Win32 call on borrowed values; caller holds the physical-input lease, and failure is returned (never retried) so cleanup runs once.
-        unsafe { SetCursorPos(x, y) }.map_err(input_failed)?;
+        move_cursor(x, y)?;
         let mut inputs = Vec::new();
         if dy != 0.0 {
             inputs.push(mouse(
@@ -508,16 +725,27 @@ mod native {
         if inputs.is_empty() {
             return Ok(());
         }
-        send(&inputs)
+        for input in inputs {
+            send(&[input])?;
+        }
+        Ok(())
     }
 
     fn send_text(text: &str) -> Result<(), ProtocolError> {
-        let mut inputs = Vec::new();
         for unit in text.encode_utf16() {
-            inputs.push(unicode(unit, false));
-            inputs.push(unicode(unit, true));
+            let attempted = Cell::new(false);
+            with_input_cleanup(
+                || send_mark(&[unicode(unit, false)], || attempted.set(true)),
+                || {
+                    if attempted.get() {
+                        send_cleanup(&[unicode(unit, true)])
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
         }
-        send(&inputs)
+        Ok(())
     }
 
     fn send_keys(keys: &[Value]) -> Result<(), ProtocolError> {
@@ -542,21 +770,25 @@ mod native {
     }
 
     fn press_chord(keys: &[VIRTUAL_KEY]) -> Result<(), ProtocolError> {
+        let attempted = Cell::new(0);
         with_input_cleanup(
             || {
                 for vk in keys {
-                    send(&[key(*vk, false)])?;
+                    send_mark(&[key(*vk, false)], || attempted.set(attempted.get() + 1))?;
                 }
                 Ok(())
             },
             || {
-                send(
-                    &keys
-                        .iter()
-                        .rev()
-                        .map(|vk| key(*vk, true))
-                        .collect::<Vec<_>>(),
-                )
+                let releases = keys[..attempted.get()]
+                    .iter()
+                    .rev()
+                    .map(|vk| key(*vk, true))
+                    .collect::<Vec<_>>();
+                if releases.is_empty() {
+                    Ok(())
+                } else {
+                    send_cleanup(&releases)
+                }
             },
         )
     }
@@ -597,6 +829,62 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effect_time_policy_refuses_missing_blocked_and_unknown_before_post() {
+        use std::cell::Cell;
+        for (args, owner) in [
+            (json!({}), Some("safe.exe")),
+            (json!({"blockedApps":[]}), Some("safe.exe")),
+            (json!({"blockedApps":[1]}), Some("safe.exe")),
+            (json!({"blockedApps":["Secret.EXE"]}), Some("secret.exe")),
+            (json!({"blockedApps":["secret.exe"]}), None),
+        ] {
+            let posted = Cell::new(false);
+            let error = with_blocklist(&args, || {
+                with_target(1, || {
+                    post_input(
+                        |_| vec![owner.map(str::to_owned)],
+                        || {
+                            posted.set(true);
+                            Ok(())
+                        },
+                    )
+                })
+            })
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::AppBlocked);
+            assert!(!error.outcome_uncertain());
+            assert!(!posted.get());
+        }
+    }
+
+    #[test]
+    fn later_refusal_after_post_is_uncertain_and_never_posts_again() {
+        let mut count = 0;
+        let error = with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            with_target(1, || {
+                post_input(
+                    |_| vec![Some("safe.exe".to_owned())],
+                    || {
+                        count += 1;
+                        Ok(())
+                    },
+                )?;
+                post_input(
+                    |_| vec![Some("SECRET.EXE".to_owned())],
+                    || {
+                        count += 1;
+                        Ok(())
+                    },
+                )
+            })
+        })
+        .unwrap_err();
+        assert_eq!(count, 1);
+        assert_eq!(error.code, ErrorCode::AppBlocked);
+        assert!(error.outcome_uncertain());
+    }
 
     #[test]
     fn parses_discriminated_click_request() {

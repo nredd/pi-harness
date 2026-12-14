@@ -72,8 +72,9 @@ describe("envelope profile over a fake child's stdio", () => {
 		});
 		const { client } = await windowsClient(engine);
 		assert.deepEqual(await client.command("look", { app: "x" }), { roots: [] });
-		assert.deepEqual(engine.requests[0].args, { app: "x" });
-		assert.equal(engine.requests[0].raw.protocolVersion, 6);
+		const { effectiveWindowsBlockedApps } = await import("../src/config.ts");
+		assert.deepEqual(engine.requests[1].args, { app: "x", blockedApps: effectiveWindowsBlockedApps() });
+		assert.equal(engine.requests[1].raw.protocolVersion, 6);
 		await assert.rejects(
 			client.command("click"),
 			(error) => error.code === "permission_denied" && error.message === "denied",

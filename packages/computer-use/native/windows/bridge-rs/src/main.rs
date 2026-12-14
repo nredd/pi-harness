@@ -347,7 +347,7 @@ fn handle_request(request: &Request) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = match request.cmd.as_str() {
+    let result = input::with_blocklist(&request.args, || match request.cmd.as_str() {
         "diagnostics" => diagnostics(),
         "listRoots" | "listWindows" => handle_list_roots(&request.args),
         "look" | "screenshot" => handle_look(&request.args),
@@ -361,7 +361,7 @@ fn handle_request(request: &Request) -> Response {
             format!("Unknown command '{other}'"),
             ErrorCode::UnsupportedCommand,
         )),
-    };
+    });
 
     match result {
         Ok(value) => Response::ok(&request.id, value),
@@ -385,6 +385,7 @@ fn diagnostics_with_session(
     let mut capabilities = vec!["fail-closed-live-target-v1"];
     if session.is_some() {
         capabilities.push("read-only-session-diagnostics-v1");
+        capabilities.push("effect-time-blocklist-v1");
     }
     let mut value = json!({
         "protocolVersion": PROTOCOL_VERSION,
@@ -1073,7 +1074,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                             window::ensure_point_owned(record.hwnd, &json!({"x":x,"y":y}))?;
                             Ok(true)
                         },
-                        || input::act(&executable),
+                        || input::with_target(record.hwnd, || input::act(&executable)),
                     )
                 })?
             }
@@ -1140,6 +1141,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
             let step = match handle_act(&deferred) {
                 Ok(step) => step,
                 Err(error) => {
+                    let error = input::uncertain_if_posted(error);
                     if error.outcome_uncertain() {
                         return Err(error);
                     }
@@ -1347,10 +1349,10 @@ fn coordinate_fallback(
                     executable["resolvedPoint"] = Value::Null;
                     return windows_bridge::guard::observe_after_delivery(|| {
                         validate()?; // Focus may have changed layout or ownership.
-                        input::act(&executable)
+                        input::with_target(element.hwnd, || input::act(&executable))
                     });
                 }
-                input::act(&executable)
+                input::with_target(element.hwnd, || input::act(&executable))
             },
         )
     })
@@ -1972,7 +1974,7 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
                 root.get("pid").and_then(Value::as_u64),
             )?;
             window::request_foreground(hwnd)?;
-            input::open_browser_location(url)
+            input::with_target(hwnd, || input::open_browser_location(url))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -2265,7 +2267,8 @@ mod tests {
             value["capabilities"],
             json!([
                 "fail-closed-live-target-v1",
-                "read-only-session-diagnostics-v1"
+                "read-only-session-diagnostics-v1",
+                "effect-time-blocklist-v1"
             ])
         );
         assert_eq!(value["pid"], std::process::id());

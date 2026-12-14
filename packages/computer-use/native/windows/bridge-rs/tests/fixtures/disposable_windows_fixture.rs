@@ -66,7 +66,8 @@ mod native {
             }
         }
 
-        fn request(&mut self, cmd: &str, args: Value) -> Value {
+        fn request(&mut self, cmd: &str, mut args: Value) -> Value {
+            args["blockedApps"] = json!(["blocked-fixture.exe"]);
             self.next_id += 1;
             let id = format!("fixture-{}", self.next_id);
             writeln!(
@@ -402,8 +403,11 @@ mod native {
         );
 
         let fixture_input = PhysicalLease::acquire().expect("own explicit fixture focus/capture");
-        windows_bridge::window::request_foreground(fixture.hwnd)
-            .expect("foreground disposable fixture");
+        windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || windows_bridge::window::request_foreground(fixture.hwnd),
+        )
+        .expect("foreground disposable fixture");
         drop(fixture_input);
         let mut helper = HelperClient::new();
         let diagnostics = helper.success("diagnostics", json!({}));
@@ -411,7 +415,8 @@ mod native {
             diagnostics["capabilities"],
             json!([
                 "fail-closed-live-target-v1",
-                "read-only-session-diagnostics-v1"
+                "read-only-session-diagnostics-v1",
+                "effect-time-blocklist-v1"
             ])
         );
         assert!(diagnostics["pid"].as_u64().is_some_and(|pid| pid > 0));

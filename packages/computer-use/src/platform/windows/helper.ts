@@ -5,12 +5,18 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { effectiveWindowsBlockedApps } from "../../config.ts";
 import { replyLost } from "../reply-lost.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
+const INPUT_COMMANDS = new Set(["look", "screenshot", "focusWindow", "act", "actBatch", "openBrowserLocation"]);
+
+/** Capability identifying helper-side effect-time executable blocking. */
+export const WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY = "effect-time-blocklist-v1";
+const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
 
 /** Capability identifying read-only native session diagnostics. */
 export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
@@ -96,7 +102,13 @@ async function runProcess(
 	});
 }
 
+/** The selected helper cannot safely deliver physical input. */
+export class WindowsHelperCapabilityError extends Error {
+	readonly code = "helper_capability_missing";
+}
+
 export class WindowsHelperClient {
+	private readonly inputCapabilities = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
 	private installChecked = false;
 	private child?: ChildProcessWithoutNullStreams;
 	private pending = new Map<string, Pending<unknown>>();
@@ -209,6 +221,32 @@ export class WindowsHelperClient {
 		}
 	}
 
+	/** Verify the same helper process before permitting a physical-input command. */
+	private async requireInputCapabilities(child: ChildProcessWithoutNullStreams, signal?: AbortSignal): Promise<void> {
+		let pending = this.inputCapabilities.get(child);
+		if (!pending) {
+			pending = (async () => {
+				const diagnostics = await this.command<unknown>("diagnostics", {}, { signal, timeoutMs: 5_000 });
+				const capabilities =
+					diagnostics && typeof diagnostics === "object" && "capabilities" in diagnostics
+						? diagnostics.capabilities
+						: undefined;
+				if (
+					!Array.isArray(capabilities) ||
+					!capabilities.includes(WINDOWS_LIVE_TARGET_CAPABILITY) ||
+					!capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY)
+				) {
+					throw new WindowsHelperCapabilityError("Windows helper lacks required physical-input capabilities.");
+				}
+				if (this.child !== child || child.exitCode !== null || child.killed) {
+					throw new WindowsHelperCapabilityError("Windows helper changed during physical-input admission.");
+				}
+			})();
+			this.inputCapabilities.set(child, pending);
+		}
+		await pending;
+	}
+
 	async command<T>(
 		cmd: string,
 		args: Record<string, unknown> = {},
@@ -220,7 +258,15 @@ export class WindowsHelperClient {
 		const child = await this.process(signal);
 		// ...and so does one aborted while the install check or helper start was in flight.
 		throwIfAborted(signal);
+		if (INPUT_COMMANDS.has(cmd)) {
+			await this.requireInputCapabilities(child, signal);
+			throwIfAborted(signal);
+			if (this.child !== child || child.exitCode !== null || child.killed) {
+				throw new WindowsHelperCapabilityError("Windows helper changed during physical-input admission.");
+			}
+		}
 		const id = randomUUID();
+		const requestArgs = INPUT_COMMANDS.has(cmd) ? { ...args, blockedApps: effectiveWindowsBlockedApps() } : args;
 		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
 		return await new Promise<T>((resolve, reject) => {
 			// Every completion path owns the same cleanup, including abort and failed writes.
@@ -255,7 +301,7 @@ export class WindowsHelperClient {
 			signal?.addEventListener("abort", onAbort, { once: true });
 			try {
 				child.stdin.write(
-					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args })}\n`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args: requestArgs })}\n`,
 					(error) => {
 						if (error) fail(error);
 					},

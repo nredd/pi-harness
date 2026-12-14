@@ -25,7 +25,13 @@ afterEach(() => {
 });
 
 async function clientFor(handlers) {
-	const engine = createHelperEngine({ profile: "envelope", protocolVersion: 6, handlers, platform: "Windows" });
+	const engine = createHelperEngine({
+		profile: "envelope",
+		protocolVersion: 6,
+		handlers,
+		platform: "Windows",
+		diagnostics: { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] },
+	});
 	const children = [];
 	const spawn = createFakeSpawn({
 		"*": () => {
@@ -46,6 +52,81 @@ async function clientFor(handlers) {
 test("Windows session diagnostics capability is available to transport clients", async () => {
 	const { WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY } = await import("../src/platform/windows/helper.ts");
 	assert.equal(WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY, "read-only-session-diagnostics-v1");
+});
+
+describe("Windows physical-input admission", () => {
+	for (const capabilities of [undefined, [], ["fail-closed-live-target-v1"], ["effect-time-blocklist-v1"]]) {
+		test(`refuses missing capability ${JSON.stringify(capabilities)}`, async () => {
+			const { client, engine } = await clientFor({ diagnostics: ok({ capabilities }), act: ok() });
+			await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
+			assert.deepEqual(
+				engine.requests.map((request) => request.cmd),
+				["diagnostics"],
+			);
+		});
+	}
+
+	for (const diagnostics of [null, "invalid", {}]) {
+		test(`refuses malformed diagnostics ${JSON.stringify(diagnostics)}`, async () => {
+			const { client, engine } = await clientFor({ diagnostics: ok(diagnostics), act: ok() });
+			await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
+			assert.equal(
+				engine.requests.some((request) => request.cmd === "act"),
+				false,
+			);
+		});
+	}
+
+	test("refuses when the helper exits while diagnostics is in flight", async () => {
+		const { client, children, engine } = await clientFor({ act: ok() });
+		engine.script(
+			"diagnostics",
+			effect(
+				() => children[0].emit("exit", 0, null),
+				ok({
+					capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"],
+				}),
+			),
+		);
+		await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
+		assert.equal(
+			engine.requests.some((request) => request.cmd === "act"),
+			false,
+		);
+	});
+
+	test("refuses if the helper changes after admission", async () => {
+		const { client, engine } = await clientFor({ act: ok() });
+		vi.spyOn(client, "requireInputCapabilities").mockImplementation(async () => {
+			client.child = undefined;
+		});
+		await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
+		assert.equal(engine.requests.length, 0);
+	});
+
+	test("honours cancellation during admission before sending input", async () => {
+		const { client, engine } = await clientFor({ act: ok() });
+		const controller = new AbortController();
+		vi.spyOn(client, "requireInputCapabilities").mockImplementation(async () => controller.abort());
+		await assert.rejects(client.command("act", {}, { signal: controller.signal }), /Operation aborted/);
+		assert.equal(engine.requests.length, 0);
+	});
+
+	test("forwards the effective list and does not trust caller overrides", async () => {
+		const { client, engine } = await clientFor({ act: ok({ done: true }) });
+		const { effectiveWindowsBlockedApps } = await import("../src/config.ts");
+		assert.deepEqual(await client.command("act", { blockedApps: ["forged.exe"] }), { done: true });
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics", "act"],
+		);
+		assert.deepEqual(engine.requests[1].args.blockedApps, effectiveWindowsBlockedApps());
+		await client.command("act", {});
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics", "act", "act"],
+		);
+	});
 });
 
 describe("Windows helper post-write cancellation (#750)", () => {

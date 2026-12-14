@@ -333,11 +333,11 @@ fn query_process_path(
 ) -> Option<String> {
     let mut initial = [0u16; 260];
     match query(&mut initial) {
-        Ok(len) => initial.get(..len).map(String::from_utf16_lossy),
+        Ok(len) => String::from_utf16(initial.get(..len)?).ok(),
         Err(QueryError::InsufficientBuffer) => {
             let mut extended = vec![0u16; 32_767];
             let len = query(&mut extended).ok()?;
-            extended.get(..len).map(String::from_utf16_lossy)
+            String::from_utf16(extended.get(..len)?).ok()
         }
         Err(QueryError::Unavailable) => None,
     }
@@ -519,6 +519,14 @@ pub fn owner_pid(hwnd: isize) -> Option<u64> {
         let thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
         (thread != 0 && pid != 0).then_some(u64::from(pid))
     }
+}
+
+/// Read the executable basename for a live HWND, refusing an owner change or failed query.
+#[cfg(windows)]
+pub fn owner_executable(hwnd: isize) -> Option<String> {
+    let pid = owner_pid(hwnd)?;
+    let name = unsafe { get_process_name_by_pid(u32::try_from(pid).ok()?) };
+    (owner_pid(hwnd) == Some(pid) && !name.is_empty()).then_some(name)
 }
 
 /// Window property naming the helper's instance tag on a discovered window.
@@ -794,7 +802,9 @@ fn foreground_impl(hwnd: isize, allow_input_hint: bool) -> Result<(), ProtocolEr
                 // Windows documents Alt as releasing the foreground lock.
                 // The complete explicit transition remains under the caller's
                 // shared physical-input lease, including paired key cleanup.
-                crate::input::foreground_hint()?;
+                crate::guard::observe_after_delivery(|| {
+                    crate::input::with_target(hwnd, crate::input::foreground_hint)
+                })?;
                 // SAFETY: target remains a borrowed HWND; the API reports a vanished/refused target.
                 unsafe { windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target) }
                     .map_err(|_| {
