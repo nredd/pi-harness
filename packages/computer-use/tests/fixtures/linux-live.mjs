@@ -2,12 +2,12 @@
 // Launcher for the opt-in live Linux E2E in `test/linux-live.test.mjs`. It owns only the isolated D-Bus
 // session: the scenario and every assertion run under Vitest inside it, through the repository launcher.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { finishCheckCleanup, stopCheckChild, within } from "./check-async.mjs";
+import { finishCheckCleanup, runCheckCommand, stopCheckChild, within } from "./check-async.mjs";
 
 if (process.env.PI_CU_LIVE !== "1") {
 	throw new Error("Live Linux E2E is disabled. Set PI_CU_LIVE=1 to run it explicitly.");
@@ -21,7 +21,7 @@ const LIVE_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const scratch = await fs.mkdtemp(path.join(packageDir, ".linux-live-"));
 const home = await fs.mkdtemp(path.join(os.tmpdir(), "pi-cu-live-home-"));
-const target = process.env.CARGO_TARGET_DIR ?? path.join(scratch, "target");
+const target = path.resolve(packageDir, process.env.CARGO_TARGET_DIR ?? path.join(scratch, "target"));
 const env = {
 	...process.env,
 	HOME: home,
@@ -43,16 +43,24 @@ delete env.AT_SPI_BUS_ADDRESS;
 delete env.DBUS_SESSION_BUS_ADDRESS;
 delete env.XAUTHORITY;
 delete env.WAYLAND_DISPLAY;
-const build = spawnSync("cargo", ["build", "--locked", "--bin", "linux-bridge"], {
-	cwd: path.join(packageDir, "native/linux/bridge-rs"),
-	env,
-	stdio: "inherit",
-	timeout: 10 * 60 * 1000,
-});
-if (build.status !== 0) {
-	await fs.rm(scratch, { recursive: true, force: true });
-	await fs.rm(home, { recursive: true, force: true });
-	throw new Error(`Live Linux helper build failed: ${build.error?.message ?? build.status}`);
+try {
+	const build = await runCheckCommand("cargo", ["build", "--locked", "--bin", "linux-bridge"], {
+		label: "live Linux helper build",
+		cwd: path.join(packageDir, "native/linux/bridge-rs"),
+		env,
+		timeoutMs: 10 * 60 * 1000,
+	});
+	if (build.stdout) process.stdout.write(build.stdout);
+	if (build.stderr) process.stderr.write(build.stderr);
+} catch (error) {
+	if (!error.cleanupFailure) {
+		await finishCheckCleanup(
+			"live Linux build",
+			[() => fs.rm(scratch, { recursive: true, force: true }), () => fs.rm(home, { recursive: true, force: true })],
+			error,
+		);
+	}
+	throw error;
 }
 
 const child = spawn(
