@@ -11,6 +11,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import { guardDisplay } from "../tests/fixtures/linux-display-guard.mjs";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
 const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
@@ -22,6 +23,19 @@ const LIVE_SERVICE_TIMEOUT_MS = 60_000;
 const LIVE_PROBE_TIMEOUT_MS = 5000;
 const execFileAsync = promisify(execFile);
 
+test("refuses the inherited WSLg display before starting input", () => {
+	let inputStarted = false;
+	assert.throws(() => {
+		guardDisplay(":0", ":0", "/mnt/wslg/.X11-unix/X0");
+		inputStarted = true;
+	}, /inherited display/);
+	assert.equal(inputStarted, false);
+	assert.throws(() => guardDisplay(":0", ":0", "localhost:0.0"), /inherited display/);
+	assert.throws(() => guardDisplay(":90", ":90", ":090.0"), /inherited display/);
+	assert.throws(() => guardDisplay(":0", ":1", ":2"), /owned Xvfb/);
+	assert.doesNotThrow(() => guardDisplay(":90", ":90", ":0"));
+});
+
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 	"live Linux E2E (inside the launcher's D-Bus session)",
 	() => {
@@ -32,6 +46,9 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					throw new Error("Live Linux E2E is disabled. Set PI_CU_LIVE=1 to run it explicitly.");
 				}
 				if (process.platform !== "linux") throw new Error("Live Linux E2E requires Linux.");
+				assert.equal(process.env.WAYLAND_DISPLAY, undefined, "Wayland display leaked into the X11 fixture");
+				assert.equal(process.env.XDG_SESSION_TYPE, "x11", "X11 session type was not isolated");
+				console.log("Linux live fixture: XDG_SESSION_TYPE=x11, WAYLAND_DISPLAY absent");
 
 				const required = [
 					"/usr/bin/Xvfb",
@@ -43,7 +60,23 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				for (const executable of required) await fs.access(executable, fsConstants.X_OK);
 
 				const processes = [];
-				const display = await unusedDisplay();
+				const inheritedDisplay = process.env.DISPLAY;
+				const selectedDisplay = await unusedDisplay();
+				guardDisplay(selectedDisplay, selectedDisplay, inheritedDisplay);
+				const xvfb = spawn(
+					"/usr/bin/Xvfb",
+					[selectedDisplay, "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"],
+					{
+						stdio: ["ignore", "ignore", "pipe", "pipe"],
+					},
+				);
+				xvfb.stderr.on("data", (chunk) => {
+					if (process.env.PI_CU_LIVE_DEBUG === "1") process.stderr.write(chunk);
+				});
+				processes.push(xvfb);
+				onTestFinished(() => stop(xvfb));
+				const display = await xvfbDisplay(xvfb);
+				guardDisplay(display, selectedDisplay, inheritedDisplay);
 				const env = {
 					...process.env,
 					DISPLAY: display,
@@ -85,9 +118,6 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					await executor(`linux-live-${++calls}`, params, undefined, undefined, ctx);
 
 				try {
-					processes.push(
-						start("/usr/bin/Xvfb", [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"], env),
-					);
 					await waitFor(
 						() =>
 							fs.access(`/tmp/.X11-unix/X${display.slice(1)}`).then(
@@ -137,6 +167,8 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					assert.equal(semantic.details?.target?.windowTitle, appFinder.windowTitle);
 					assert.equal(semantic.details?.helper?.accessibility, true);
 					assert.equal(semantic.details?.helper?.protocolVersion, 11);
+					assert.equal(semantic.details?.helper?.sessionType, "x11");
+					assert.equal(semantic.details?.helper?.backend, "at-spi2+x11");
 					assert(
 						Number(/\((?:\d+ of )?(\d+) nodes/.exec(semantic.content?.[0]?.text ?? "")?.[1] ?? 0) > 1,
 						"semantic observation returned no accessible descendants",
@@ -482,9 +514,9 @@ function stop(child) {
 }
 
 /**
- * Find an unused display in the reserved X11 range.
- * @returns {Promise<string>} Available display name.
- * @throws {Error} If every reserved display is occupied.
+ * Select a candidate display; Xvfb must still bind it and publish the same number.
+ * @returns {Promise<string>} Candidate display.
+ * @throws {Error} If the reserved range is occupied.
  */
 async function unusedDisplay() {
 	for (let number = 90; number < 120; number += 1) {
@@ -495,6 +527,35 @@ async function unusedDisplay() {
 		}
 	}
 	throw new Error("No unused X11 display was available in :90..:119.");
+}
+
+/**
+ * Read the display allocated by the owned Xvfb process, without consulting inherited DISPLAY.
+ * @param {import('node:child_process').ChildProcess} child Owned Xvfb process.
+ * @returns {Promise<string>} Server-selected display.
+ * @throws {Error} If Xvfb exits, fails, or does not publish a valid display in time.
+ */
+async function xvfbDisplay(child) {
+	return await new Promise((resolve, reject) => {
+		const timer = setTimeout(
+			() => reject(new Error("Timed out waiting for owned Xvfb display.")),
+			LIVE_READINESS_TIMEOUT_MS,
+		);
+		child.once("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.once("exit", () => {
+			clearTimeout(timer);
+			reject(new Error("Owned Xvfb exited before publishing its display."));
+		});
+		child.stdio[3].once("data", (data) => {
+			clearTimeout(timer);
+			const number = String(data).trim();
+			if (!/^\d+$/.test(number)) return reject(new Error("Invalid Xvfb display."));
+			resolve(`:${number}`);
+		});
+	});
 }
 
 /**
