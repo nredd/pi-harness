@@ -454,6 +454,17 @@ test("configured routing ignores invalid domain filters and stops at its deadlin
 	});
 	try {
 		await expect(mod.search("q")).rejects.toThrow(/brave: routing timeout after 1000ms/);
+		const caller = new AbortController();
+		vi.mocked(AbortSignal.timeout).mockReturnValue(new AbortController().signal);
+		Object.defineProperty(availability, "available", {
+			configurable: true,
+			get: () => {
+				caller.abort();
+				return true;
+			},
+		});
+		await expect(mod.search("q", { signal: caller.signal })).rejects.toThrow(/Aborted/);
+		vi.mocked(AbortSignal.timeout).mockReturnValue(deadline.signal);
 	} finally {
 		Object.defineProperty(availability, "available", { configurable: true, writable: true, value: true });
 	}
