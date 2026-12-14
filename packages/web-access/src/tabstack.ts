@@ -106,6 +106,13 @@ function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
+function redactRequestError(err: unknown, message: string, redactedMessage: string): unknown {
+	if (redactedMessage === message) return err;
+	const redactedError = new Error(redactedMessage);
+	if (err instanceof Error) redactedError.name = err.name;
+	return redactedError;
+}
+
 function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
 	const timeout = AbortSignal.timeout(timeoutMs);
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -154,11 +161,7 @@ async function tabstackRequest(
 			timeoutError.name = "TimeoutError";
 			throw timeoutError;
 		}
-		const redactedMessage = redactCredential(message, apiKey);
-		if (redactedMessage === message) throw err;
-		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
-		throw redactedError;
+		throw redactRequestError(err, message, redactCredential(message, apiKey));
 	}
 }
 
@@ -245,10 +248,7 @@ export async function searchWithTabstack(query: string, options: SearchOptions =
 		const redactedMessage = redactCredential(message, apiKey);
 		if (options.signal?.aborted) activityMonitor.logComplete(activityId, 0);
 		else activityMonitor.logError(activityId, redactedMessage);
-		if (redactedMessage === message) throw err;
-		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
-		throw redactedError;
+		throw redactRequestError(err, message, redactedMessage);
 	}
 }
 
@@ -294,9 +294,6 @@ export async function extractWithTabstack(
 		const redactedMessage = redactCredential(message, apiKey);
 		if (signal?.aborted) activityMonitor.logComplete(activityId, 0);
 		else activityMonitor.logError(activityId, redactedMessage);
-		if (redactedMessage === message) throw err;
-		const redactedError = new Error(redactedMessage);
-		if (err instanceof Error) redactedError.name = err.name;
-		throw redactedError;
+		throw redactRequestError(err, message, redactedMessage);
 	}
 }
