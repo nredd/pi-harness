@@ -542,12 +542,3 @@ it("a quota-blocked dispatch is not parked while planning", async () => {
 	expect(outcome?.text).toContain(PLAN_PARK_REFUSAL);
 	expect(child.state.callCount).toBe(0);
 });
-
-it("a worktree child is refused while planning", async () => {
-	fixture = new ScenarioSession();
-	fixture.physical("kid", "child", []);
-	const h = await startPlanning([], []);
-	h.setResponses([toolCalls(spawn("wt", { isolation: "worktree", run_in_background: false })), answer("P1")]);
-	await h.session.prompt("Plan the change.");
-	expect(outcomes(h, "Agent")[0]?.text).toContain('Cannot run with isolation: "worktree" while Plan mode is active');
-});

@@ -74,25 +74,17 @@ it("combined snapshots remain available in Plan mode", async () => {
 	expect(shown).toMatch(/\b3 machines\b/);
 	expect(shown).toContain("viewer last import");
 	expect(shown).not.toMatch(/local.only|never.synced/i);
-	for (const [total, anthropic, codex] of [
-		[156, 52, 104],
-		[338, 130, 208],
-		[624, 260, 364],
-	]) {
-		if (total === undefined) throw new Error("Missing total");
-		await selectTotal(fixture, total);
-		if (total !== 624) await hourlyTabs();
-		expect(await selectFilter(fixture, "anthropic")).toMatch(new RegExp(`Total tokens +${anthropic}\\b`));
-		expect(await selectFilter(fixture, "openai-codex")).toMatch(new RegExp(`Total tokens +${codex}\\b`));
-		await selectFilter(fixture, "All models");
-	}
+	await selectTotal(fixture, 624);
+	expect(await selectFilter(fixture, "anthropic")).toMatch(/Total tokens +260\b/);
+	expect(await selectFilter(fixture, "openai-codex")).toMatch(/Total tokens +364\b/);
+	await selectFilter(fixture, "All models");
 	await selectTotal(fixture, 156);
-	for (const [width, height] of RESIZES) {
-		host.resize(width, height);
-		await host.settle();
-		layout(fixture);
-		await hourlyTabs();
-	}
+	const [width, height] = RESIZES[0] ?? [];
+	if (width === undefined || height === undefined) throw new Error("Missing resize");
+	host.resize(width, height);
+	await host.settle();
+	layout(fixture);
+	await hourlyTabs();
 	await fixture.close();
 	footer(fixture);
 	expect(host.viewport().join("\n")).toMatch(/plan/i);

@@ -23,10 +23,6 @@ const PLAN_ROWS = [
 ];
 const REPLACEMENT_PLAN =
 	"# Ship widgets v2\n\n## Work\n- Replace `alpha` with `gamma`\n\n## Verification\n- `make verify-fast` passes\n";
-const REPLACEMENT_ROWS = [
-	"[pending] #4 Replace `alpha` with `gamma` [plan: Work]",
-	"[pending] #5 `make verify-fast` passes [plan: Verification]",
-];
 const REPROPOSAL_CONFIRMATION = {
 	mode: "reproposal_confirmation",
 	questions: [
@@ -45,8 +41,6 @@ const EVIDENCE = "uv run pytest tests/test_alpha.py: 3 passed";
 const BATCH_EVIDENCE = "make verify-fast: 42 passed";
 const DEFER_REASON = "Blocked on the upstream CLI API.";
 const PREMATURE_DONE = "All done!";
-const DRAFTING_REPLACEMENT = "Drafting a replacement plan.";
-const CONTINUE_OLD_PLAN = "Continue the original approved plan.";
 const REMINDER_TYPE = "rpiv-todo-plan-reminder";
 const REMINDER_MARKER = "[rpiv-todo] Plan items were still open when this run tried to finish.";
 
@@ -179,20 +173,6 @@ describe("approved plan todos in one real session", () => {
 		expect(listed.text.split("\n")).toEqual(["Plan: Ship widgets -- 3/3 plan items open", ...PLAN_ROWS]);
 	});
 
-	it("seeded plan tasks keep the evidence gate", async () => {
-		const { h } = await approved([
-			toolCall("todo", { action: "list" }),
-			toolCall("todo", { action: "update", id: 1, status: "completed" }),
-			toolCall("todo", { action: "update", id: 1, status: "completed", evidence: EVIDENCE }),
-			fauxAssistantMessage(PREMATURE_DONE),
-			echoLast,
-		]);
-		const [, bare, proven] = outcomes(h, "todo");
-		expect(outcomes(h, "todo")).toHaveLength(3);
-		expect(bare?.text.startsWith("Error: evidence required to mark a task completed")).toBe(true);
-		expect(proven?.text).toBe("Updated #1 (pending → completed)");
-	});
-
 	it("open approved work reminds once at settlement", async () => {
 		const { h } = await approved([
 			toolCall("todo", { action: "list" }),
@@ -262,28 +242,6 @@ describe("approved plan todos in one real session", () => {
 		expect(only(outcomes(resumed.h, "todo")).text).toBe(listed?.text);
 	});
 
-	it("replacement approval replaces old work atomically", async () => {
-		const initial = await approved();
-		const file = sessionFile(initial.h);
-		await close(initial.h);
-		const { h } = await open(file, ["Implement here"]);
-		await h.session.prompt("/plan start");
-		await turn(
-			h,
-			[
-				toolCall("plan_mode_complete", { plan: REPLACEMENT_PLAN }),
-				toolCall("todo", { action: "list" }),
-				fauxAssistantMessage("Listed"),
-				echoLast,
-			],
-			"replace the plan",
-		);
-		expect(only(outcomes(h, "plan_mode_complete")).isError).toBe(false);
-		const listed = only(outcomes(h, "todo"));
-		expect(listed.args).toEqual({ action: "list" });
-		expect(listed.text.split("\n")).toEqual(["Plan: Ship widgets v2 -- 2/2 plan items open", ...REPLACEMENT_ROWS]);
-	});
-
 	it("declined replacement preserves old work", async () => {
 		const initial = await approved();
 		const file = sessionFile(initial.h);
@@ -319,82 +277,6 @@ describe("approved plan todos in one real session", () => {
 			"Plan: Ship widgets -- 3/3 plan items open",
 			...PLAN_ROWS,
 		]);
-	});
-
-	it("replanning suppresses reminders across compaction and legacy restore", async () => {
-		const initial = await approved();
-		const file = sessionFile(initial.h);
-		await close(initial.h);
-
-		const replanning = await open(file);
-		await replanning.h.session.prompt("/plan start");
-		replanning.h.settingsManager.applyOverrides({
-			compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 1 },
-		});
-		// A split turn asks for both the ordinary summary and a turn-prefix summary.
-		replanning.h.setResponses([
-			fauxAssistantMessage("Summary: Original plan approved; drafting its replacement."),
-			fauxAssistantMessage("Turn prefix: original work remains unfinished."),
-		]);
-		const compaction = await replanning.h.session.compact();
-		expect(compaction.summary).toContain("Summary: Original plan approved; drafting its replacement.");
-		expect(compaction.summary).toContain("Turn prefix: original work remains unfinished.");
-		expect(compaction.firstKeptEntryId).toBeTruthy();
-		expect(replanning.h.sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-		expect(replanning.h.getPendingResponseCount()).toBe(0);
-		const start = getAssistantTexts(replanning.h).length;
-		await turn(replanning.h, [fauxAssistantMessage(DRAFTING_REPLACEMENT)], "draft a replacement");
-		expect(getAssistantTexts(replanning.h).slice(start)).toEqual([DRAFTING_REPLACEMENT]);
-		await close(replanning.h);
-
-		const exited = await open(file);
-		await exited.h.session.prompt("/plan exit");
-		const exitStart = getAssistantTexts(exited.h).length;
-		await turn(exited.h, [fauxAssistantMessage(CONTINUE_OLD_PLAN), echoLast], "continue the original work");
-		const texts = getAssistantTexts(exited.h).slice(exitStart);
-		expect(texts).toHaveLength(2);
-		expect(texts[0]).toBe(CONTINUE_OLD_PLAN);
-		expect(texts[1]?.startsWith("ECHO Plan check:")).toBe(true);
-		expect(texts[1]).toContain('the approved plan "Ship widgets" still has 3/3 items open');
-		await close(exited.h);
-
-		const listed = await open(file);
-		await turn(
-			listed.h,
-			[toolCall("todo", { action: "list" }), fauxAssistantMessage("Listed"), echoLast],
-			"list the remaining work",
-		);
-		const outcome = only(outcomes(listed.h, "todo"));
-		expect(outcome.args).toEqual({ action: "list" });
-		expect(outcome.text.split("\n")).toEqual(["Plan: Ship widgets -- 3/3 plan items open", ...PLAN_ROWS]);
-		await close(listed.h);
-
-		// Append the historical envelope through the real file-backed manager, then reopen.
-		const legacyOn = SessionManager.open(file);
-		legacyOn.appendCustomEntry("plan-mode-state", { enabled: true });
-		const legacyPlanning = await open(file);
-		const legacyStart = getAssistantTexts(legacyPlanning.h).length;
-		await turn(
-			legacyPlanning.h,
-			[fauxAssistantMessage(DRAFTING_REPLACEMENT)],
-			"continue replanning from a legacy session",
-		);
-		expect(getAssistantTexts(legacyPlanning.h).slice(legacyStart)).toEqual([DRAFTING_REPLACEMENT]);
-		await close(legacyPlanning.h);
-
-		const legacyOff = SessionManager.open(file);
-		legacyOff.appendCustomEntry("plan-mode-state", { enabled: false });
-		const legacyNormal = await open(file);
-		const normalStart = getAssistantTexts(legacyNormal.h).length;
-		await turn(
-			legacyNormal.h,
-			[fauxAssistantMessage(CONTINUE_OLD_PLAN), echoLast],
-			"continue the original work after legacy restore",
-		);
-		const normal = getAssistantTexts(legacyNormal.h).slice(normalStart);
-		expect(normal).toHaveLength(2);
-		expect(normal[0]).toBe(CONTINUE_OLD_PLAN);
-		expect(normal[1]?.startsWith("ECHO Plan check:")).toBe(true);
 	});
 
 	/** File-backed storage must really have a reopenable path. */

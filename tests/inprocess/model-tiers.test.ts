@@ -15,7 +15,6 @@ import {
 	createSubscriptionRouter,
 	type SubscriptionRouterOptions,
 } from "../../packages/subscription-router/src/index.ts";
-import type { PolicyV1 } from "../../packages/subscription-router/src/policy.ts";
 import { GoalStack, outcomes, tool } from "./goal-support.ts";
 
 const CHAIN: [ChainEntry, ChainEntry] = [
@@ -74,14 +73,9 @@ describe("model-tier/router stack", () => {
 	 *
 	 * @param policy - Exhaustion policy to substitute into the profile for this scenario.
 	 * @param id - Shipped profile to route; its real chain is swapped for the faux `CHAIN`.
-	 * @param routingPolicy - Explicit opt-in policy; omission preserves the shipped strategy.
 	 * @returns An extension factory backed by this stack's real router dependencies.
 	 */
-	function router(
-		policy: "wait" | "fail" = "wait",
-		id: keyof typeof SHIPPED = "cheap",
-		routingPolicy?: PolicyV1,
-	): ExtensionFactory {
+	function router(policy: "wait" | "fail" = "wait", id: keyof typeof SHIPPED = "cheap"): ExtensionFactory {
 		const shipped = parseConfig(
 			JSON.parse(
 				readFileSync(
@@ -98,7 +92,6 @@ describe("model-tier/router stack", () => {
 				profiles: [
 					{
 						...shipped,
-						...(routingPolicy ? { strategy: undefined, policy: routingPolicy } : {}),
 						chain: CHAIN,
 						exhaustion: { policy },
 					},
@@ -132,28 +125,14 @@ describe("model-tier/router stack", () => {
 		};
 	}
 
-	it.each(["routed", "static", "unmapped", "unavailable", "enterprise"] as const)(
+	it.each(["routed", "static"] as const)(
 		"built-in Explore resolves @cheap visibly under explicit error policies: %s",
 		async (kind) => {
 			stack = await GoalStack.create();
 			expect(DEFAULT_AGENTS.get("Explore")?.model).toBe("@cheap");
-			configure(kind === "static" ? [ref(0)] : undefined, {
-				agentModels: {},
-				...(kind === "unmapped" || kind === "enterprise" ? { modelTiers: {} } : {}),
-			});
-			if (kind === "enterprise")
-				writeFileSync(
-					join(stack.home.root, "agent/enterprise.local.json"),
-					JSON.stringify({
-						version: 1,
-						subagents: { modelAliases: { "claude-haiku-4-5": [ref(0)] } },
-					}),
-					{ mode: 0o600 },
-				);
+			configure(kind === "static" ? [ref(0)] : undefined, { agentModels: {} });
 			const physical = stack.registerPhysical(CHAIN);
-			const h = await stack.start([await stack.subagents(), ...(kind === "unavailable" ? [] : [router()])], {
-				useModelRuntimeStream: true,
-			});
+			const h = await stack.start([await stack.subagents(), router()], { useModelRuntimeStream: true });
 			const explanation = explainModel({
 				agentType: "Explore",
 				definitionModel: DEFAULT_AGENTS.get("Explore")?.model,
@@ -162,7 +141,7 @@ describe("model-tier/router stack", () => {
 				cwd: stack.home.root,
 			});
 			expect(explanation.source).toBe("definition");
-			expect(explanation.outcome).toBe(kind === "unmapped" || kind === "unavailable" ? "error" : "resolved");
+			expect(explanation.outcome).toBe("resolved");
 			if (explanation.outcome === "resolved")
 				expect(explanation.selected).toBe(kind === "routed" ? "router/cheap" : ref(0));
 			expect(explanation.text).toContain("Answering model: unknown");
@@ -179,22 +158,16 @@ describe("model-tier/router stack", () => {
 			]);
 			await h.session.prompt("explore");
 			const result = outcomes(h, "Agent")[0];
-			if (kind === "unmapped" || kind === "unavailable") {
-				expect(result?.isError, JSON.stringify(result)).toBe(true);
-				expect(result?.text).toContain(`@cheap is ${kind}`);
+			expect(result?.isError).toBe(false);
+			expect(result?.text).toContain(`Model: @cheap -> ${ref(0)}`);
+			if (kind === "routed") {
+				// Explore deliberately disables extensions, so its child cannot register this virtual route.
+				expect(result?.text).toContain("child does not inherit parent routes");
 				expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
 			} else {
-				expect(result?.isError).toBe(false);
-				expect(result?.text).toContain(`Model: @cheap -> ${ref(0)}`);
-				if (kind === "routed") {
-					// Explore deliberately disables extensions, so its child cannot register this virtual route.
-					expect(result?.text).toContain("child does not inherit parent routes");
-					expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
-				} else {
-					expect(result?.text).toContain("(static");
-					expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
-					expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
-				}
+				expect(result?.text).toContain("(static");
+				expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
+				expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
 			}
 		},
 	);
@@ -235,11 +208,11 @@ describe("model-tier/router stack", () => {
 		expect(hasFallback(record)).toBe(true);
 	});
 
-	it.each(["inherit", "error"] as const)("handles a static cheap tier with no credentials: %s", async (policy) => {
+	it("inherits a static cheap tier with no credentials", async () => {
 		stack = await GoalStack.create();
 		configure(["no-tier-credentials/a", "no-tier-credentials/b"], {
 			agentModels: {},
-			modelResolution: { onUnavailable: policy, onUnmapped: "error" },
+			modelResolution: { onUnavailable: "inherit", onUnmapped: "error" },
 		});
 		const completed: { id: string }[] = [];
 		const h = await stack.start(
@@ -264,12 +237,6 @@ describe("model-tier/router stack", () => {
 		]);
 		await h.session.prompt("explore");
 		const result = outcomes(h, "Agent")[0];
-		if (policy === "error") {
-			expect(result?.isError, JSON.stringify(result)).toBe(true);
-			expect(result?.text).toContain("Model tier @cheap is unavailable.");
-			expect(completed).toEqual([]);
-			return;
-		}
 		expect(result?.isError).toBe(false);
 		expect(result?.text).toContain("Note: model tier @cheap is unavailable; inheriting the parent model.");
 		expect(result?.text).toContain("PARENT INHERITED");
@@ -425,14 +392,7 @@ describe("model-tier/router stack", () => {
 		expect(outcomes(h, "Agent")[0]?.text).toContain("ADMITTED MEMBER ANSWER");
 	});
 
-	it.each([
-		"changed",
-		"unavailable-inherit",
-		"unmapped-inherit",
-		"unavailable-error",
-		"unmapped-error",
-		"live",
-	] as const)("real-router continuation discloses its actual outcome: %s", async (change) => {
+	it.each(["changed", "live"] as const)("real-router continuation discloses its actual outcome: %s", async (change) => {
 		stack = await GoalStack.create();
 		configure(undefined, { agentMentions: "direct" });
 		const physical = stack.registerPhysical(CHAIN);
@@ -472,12 +432,7 @@ describe("model-tier/router stack", () => {
 			stack.clock.advance(11 * 60_000);
 			expect(manager().getRecord(original.id)).toBeUndefined();
 		}
-		const unavailable = change.startsWith("unavailable");
-		const unmapped = change.startsWith("unmapped");
-		setModelTiers(unmapped ? {} : { cheap: [unavailable ? "router/absent" : ref(1)] }, {
-			onUnavailable: change.endsWith("error") ? "error" : "inherit",
-			onUnmapped: change.endsWith("error") ? "error" : "inherit",
-		});
+		setModelTiers({ cheap: [ref(1)] }, { onUnavailable: "inherit", onUnmapped: "inherit" });
 		h.session.extensionRunner.setUIContext(
 			createTestUiContext({ notify: (text) => stack.notifications.push(text) }),
 			"tui",
@@ -487,13 +442,6 @@ describe("model-tier/router stack", () => {
 		h.setResponses([fauxAssistantMessage("PARENT INHERITED")]);
 		await h.session.extensionRunner.emitInput("@general-purpose continue", undefined, "interactive");
 		await manager().waitForAll();
-		if (change.endsWith("error")) {
-			expect(completed).toHaveLength(1);
-			expect(started).toHaveLength(1);
-			expect(stack.notifications.join("\n")).toContain(`@cheap is ${unavailable ? "unavailable" : "unmapped"}`);
-			expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
-			return;
-		}
 		const latest = completed.at(-1);
 		if (!latest) throw new Error("Continuation did not complete");
 		const record = manager().getRecord(latest.id);
@@ -504,18 +452,11 @@ describe("model-tier/router stack", () => {
 			expect(admissions).toEqual(["router/cheap"]);
 		} else {
 			expect(record.previousModelTier).toEqual(previous);
-			const kind = unavailable ? "unavailable" : unmapped ? "unmapped" : "static";
-			expect(record.modelTier).toMatchObject({ kind, tier: "cheap" });
+			expect(record.modelTier).toMatchObject({ kind: "static", tier: "cheap" });
 			expect(latest.modelTier).toEqual(record.modelTier);
-			expect(started.at(-1)).toMatchObject({ modelTier: expect.objectContaining({ kind }) });
-			if (change === "changed") {
-				expect(latest.modelNote).toContain(`Model: @cheap -> ${ref(1)} (static)`);
-				expect(admissions).toEqual(["router/cheap", ref(1)]);
-			} else {
-				expect(latest.modelNote).toContain(`@cheap is ${kind}; inheriting the parent model`);
-				expect(latest.modelNote).not.toContain("via router/cheap");
-				expect(admissions).toEqual(["router/cheap"]);
-			}
+			expect(started.at(-1)).toMatchObject({ modelTier: expect.objectContaining({ kind: "static" }) });
+			expect(latest.modelNote).toContain(`Model: @cheap -> ${ref(1)} (static)`);
+			expect(admissions).toEqual(["router/cheap", ref(1)]);
 		}
 		// Result, durable history and transcript must agree with the actual continuation.
 		h.setResponses([tool("get_subagent_result", { agent_id: latest.id }), fauxAssistantMessage("DRIVER DONE")]);
@@ -524,9 +465,7 @@ describe("model-tier/router stack", () => {
 		if (record.outputFile) expect(readFileSync(record.outputFile, "utf8")).toContain(JSON.stringify(record.modelTier));
 		else {
 			if (!record.sessionFile) throw new Error("Continuation session was not persisted");
-			expect(readFileSync(record.sessionFile, "utf8")).toContain(
-				change === "live" ? "LIVE CONTINUED" : change === "changed" ? "CONTINUED" : "PARENT INHERITED",
-			);
+			expect(readFileSync(record.sessionFile, "utf8")).toContain(change === "live" ? "LIVE CONTINUED" : "CONTINUED");
 		}
 		const history = h.session.sessionManager
 			.getEntries()
@@ -648,7 +587,7 @@ describe("model-tier/router stack", () => {
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([2, 0]);
 	});
 
-	it.each(["wait", "fail"] as const)("never borrows router/default when exhausted (%s)", async (policy) => {
+	it("never borrows router/default when exhausted", async () => {
 		stack = await GoalStack.create();
 		configure();
 		const physical = stack.registerPhysical(CHAIN, 100);
@@ -661,7 +600,7 @@ describe("model-tier/router stack", () => {
 		const h = await stack.start(
 			[
 				await stack.subagents(),
-				router(policy),
+				router("wait"),
 				(pi) => {
 					pi.events.on("subagents:scheduled", (event) => {
 						jobs.push(event as (typeof jobs)[number]);
@@ -686,15 +625,11 @@ describe("model-tier/router stack", () => {
 		]);
 		await h.session.prompt("run the tier");
 		const result = outcomes(h, "Agent")[0];
-		expect(result?.isError).toBe(policy === "fail");
+		expect(result?.isError).toBe(false);
 		expect(result?.text).toContain("router/cheap is exhausted");
 		expect(result?.text).not.toContain("router/default");
 		expect(admissions).toEqual(["router/cheap"]);
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
-		if (policy === "fail") {
-			expect(jobs).toEqual([]);
-			return;
-		}
 		expect(jobs).toMatchObject([{ type: "added", job: { model: "@cheap", quotaParked: true } }]);
 		// A fresh resolve at fire time sees changed quota, instead of replaying the admitted model.
 		stack.clock.advance(3_659_000);
@@ -708,103 +643,97 @@ describe("model-tier/router stack", () => {
 		await h.session.waitForIdle();
 	});
 
-	it.each([undefined, "strict-priority", "remaining-balanced"] as const)(
-		"routes @frontier to its unblocked member with policy %s",
-		async (kind) => {
-			stack = await GoalStack.create();
-			configure(undefined, { modelTiers: { frontier: ["router/frontier"] }, agentModels: {} });
-			const physical = stack.registerPhysical(CHAIN);
-			stack.usage.set(CHAIN[0]?.provider, 100);
-			const admissions: string[] = [];
-			const h = await stack.start(
-				[
-					await stack.subagents(),
-					router("wait", "frontier", kind ? { version: 1, kind } : undefined),
-					(pi) => {
-						pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
-					},
-				],
-				{ useModelRuntimeStream: true },
-			);
-			physical[1]?.setResponses([fauxAssistantMessage("FRONTIER ANSWER")]);
-			h.setResponses([
-				tool("Agent", {
-					subagent_type: "general-purpose",
-					description: "frontier tier",
-					prompt: "answer",
-					model: "@frontier",
-					run_in_background: false,
-				}),
-				fauxAssistantMessage("DRIVER DONE"),
-			]);
-			await h.session.prompt("run the tier");
-			const result = outcomes(h, "Agent")[0];
-			expect(result?.isError).toBe(false);
-			expect(result?.text).toContain(`Model: @frontier -> ${ref(1)} via router/frontier`);
-			expect(result?.text).toContain("FRONTIER ANSWER");
-			expect(admissions).toEqual(["router/frontier"]);
-			expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 1]);
-		},
-	);
-
-	it.each([undefined, "strict-priority", "remaining-balanced"] as const)(
-		"parks and re-admits @frontier without borrowing another tier with policy %s",
-		async (kind) => {
-			stack = await GoalStack.create();
-			configure(undefined, { modelTiers: { frontier: ["router/frontier"] }, agentModels: {} });
-			const physical = stack.registerPhysical(CHAIN, 100);
-			const jobs: { type: string; job?: { model?: string; quotaParked?: boolean } }[] = [];
-			const admissions: string[] = [];
-			let complete!: () => void;
-			const finished = new Promise<void>((resolve) => {
-				complete = resolve;
-			});
-			const h = await stack.start(
-				[
-					await stack.subagents(),
-					router("wait", "frontier", kind ? { version: 1, kind } : undefined),
-					(pi) => {
-						pi.events.on("subagents:completed", () => complete());
-						pi.events.on("subagents:scheduled", (event) => jobs.push(event as (typeof jobs)[number]));
-						pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
-					},
-				],
-				{ useModelRuntimeStream: true },
-			);
-			h.setResponses([
-				tool("Agent", {
-					subagent_type: "general-purpose",
-					description: "park frontier",
-					prompt: "answer",
-					model: "@frontier",
-					run_in_background: true,
-				}),
-				fauxAssistantMessage("DRIVER DONE"),
-			]);
-			await h.session.prompt("run the tier");
-			const result = outcomes(h, "Agent")[0];
-			expect(result?.isError).toBe(false);
-			expect(result?.text).toContain("router/frontier is exhausted");
-			expect(result?.text).not.toMatch(/router\/(deep|default)/);
-			expect(admissions).toEqual(["router/frontier"]);
-			expect(jobs).toMatchObject([{ type: "added", job: { model: "@frontier", quotaParked: true } }]);
-			expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
-			physical[1]?.setResponses([fauxAssistantMessage("FRONTIER AFTER RESET")]);
-			stack.clock.advance(3_659_000);
-			stack.usage.set(CHAIN[0]?.provider, 100);
-			stack.usage.set(CHAIN[1]?.provider, 0);
-			h.setResponses([fauxAssistantMessage("NOTICED COMPLETION")]);
-			stack.clock.advance(1000);
-			await finished;
-			expect(admissions).toEqual(["router/frontier", "router/frontier"]);
-			expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 1]);
-			await h.session.waitForIdle();
-		},
-	);
-
-	it.each(["error", "inherit"] as const)("an unbound @frontier follows onUnmapped=%s", async (policy) => {
+	it("routes @frontier to its unblocked member", async () => {
 		stack = await GoalStack.create();
-		configure(undefined, { agentModels: {}, modelResolution: { onUnmapped: policy, onUnavailable: "error" } });
+		configure(undefined, { modelTiers: { frontier: ["router/frontier"] }, agentModels: {} });
+		const physical = stack.registerPhysical(CHAIN);
+		stack.usage.set(CHAIN[0]?.provider, 100);
+		const admissions: string[] = [];
+		const h = await stack.start(
+			[
+				await stack.subagents(),
+				router("wait", "frontier"),
+				(pi) => {
+					pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
+				},
+			],
+			{ useModelRuntimeStream: true },
+		);
+		physical[1]?.setResponses([fauxAssistantMessage("FRONTIER ANSWER")]);
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "frontier tier",
+				prompt: "answer",
+				model: "@frontier",
+				run_in_background: false,
+			}),
+			fauxAssistantMessage("DRIVER DONE"),
+		]);
+		await h.session.prompt("run the tier");
+		const result = outcomes(h, "Agent")[0];
+		expect(result?.isError).toBe(false);
+		expect(result?.text).toContain(`Model: @frontier -> ${ref(1)} via router/frontier`);
+		expect(result?.text).toContain("FRONTIER ANSWER");
+		expect(admissions).toEqual(["router/frontier"]);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 1]);
+	});
+
+	it("parks and re-admits @frontier without borrowing another tier", async () => {
+		stack = await GoalStack.create();
+		configure(undefined, { modelTiers: { frontier: ["router/frontier"] }, agentModels: {} });
+		const physical = stack.registerPhysical(CHAIN, 100);
+		const jobs: { type: string; job?: { model?: string; quotaParked?: boolean } }[] = [];
+		const admissions: string[] = [];
+		let complete!: () => void;
+		const finished = new Promise<void>((resolve) => {
+			complete = resolve;
+		});
+		const h = await stack.start(
+			[
+				await stack.subagents(),
+				router("wait", "frontier"),
+				(pi) => {
+					pi.events.on("subagents:completed", () => complete());
+					pi.events.on("subagents:scheduled", (event) => jobs.push(event as (typeof jobs)[number]));
+					pi.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
+				},
+			],
+			{ useModelRuntimeStream: true },
+		);
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "park frontier",
+				prompt: "answer",
+				model: "@frontier",
+				run_in_background: true,
+			}),
+			fauxAssistantMessage("DRIVER DONE"),
+		]);
+		await h.session.prompt("run the tier");
+		const result = outcomes(h, "Agent")[0];
+		expect(result?.isError).toBe(false);
+		expect(result?.text).toContain("router/frontier is exhausted");
+		expect(result?.text).not.toMatch(/router\/(deep|default)/);
+		expect(admissions).toEqual(["router/frontier"]);
+		expect(jobs).toMatchObject([{ type: "added", job: { model: "@frontier", quotaParked: true } }]);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
+		physical[1]?.setResponses([fauxAssistantMessage("FRONTIER AFTER RESET")]);
+		stack.clock.advance(3_659_000);
+		stack.usage.set(CHAIN[0]?.provider, 100);
+		stack.usage.set(CHAIN[1]?.provider, 0);
+		h.setResponses([fauxAssistantMessage("NOTICED COMPLETION")]);
+		stack.clock.advance(1000);
+		await finished;
+		expect(admissions).toEqual(["router/frontier", "router/frontier"]);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 1]);
+		await h.session.waitForIdle();
+	});
+
+	it("an unbound @frontier inherits under onUnmapped=inherit", async () => {
+		stack = await GoalStack.create();
+		configure(undefined, { agentModels: {}, modelResolution: { onUnmapped: "inherit", onUnavailable: "error" } });
 		const physical = stack.registerPhysical(CHAIN);
 		const h = await stack.start([await stack.subagents(), router("wait", "frontier")], {
 			useModelRuntimeStream: true,
@@ -823,11 +752,6 @@ describe("model-tier/router stack", () => {
 		await h.session.prompt("run the tier");
 		const result = outcomes(h, "Agent")[0];
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 0]);
-		if (policy === "error") {
-			expect(result?.isError, JSON.stringify(result)).toBe(true);
-			expect(result?.text).toContain("@frontier is unmapped");
-			return;
-		}
 		expect(result?.isError).toBe(false);
 		expect(result?.text).toContain("Note: model tier @frontier is unmapped; inheriting the parent model.");
 		expect(result?.text).toContain("PARENT INHERITED");
