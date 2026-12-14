@@ -29,11 +29,17 @@ async function check() {
 		},
 		storeFetchedContent: () => {},
 	});
-	const first = (await instance.sourceCheck({ claim: "c" })).content[0];
-	return first && "text" in first ? first.text : "";
+	const result = await instance.sourceCheck({ claim: "c" });
+	const first = result.content[0];
+	const artifact = result.details.artifact;
+	assert.ok(artifact && typeof artifact === "object");
+	return {
+		text: first && "text" in first ? first.text : "",
+		claims: "claims" in artifact ? artifact.claims : undefined,
+	};
 }
 
-test("source_check lists supporting and contradicting passages from an assessment", async () => {
+test("source_check displays the assessment and retains passage IDs in the artifact", async () => {
 	state.claims = [
 		{
 			claim: "c",
@@ -44,12 +50,13 @@ test("source_check lists supporting and contradicting passages from an assessmen
 			confidence: 0.9,
 		},
 	];
-	const body = await check();
-	assert.match(body, /\*\*Supporting passages:\*\* p-1-0, p-2-0/);
-	assert.match(body, /\*\*Contradicting passages:\*\* p-3-0/);
+	const result = await check();
+	assert.match(result.text, /Status:.*supported/);
+	assert.match(result.text, /Rationale:.*because/);
+	assert.deepEqual(result.claims, state.claims);
 });
 
 test("source_check omits the assessment section when no claims were assessed", async () => {
 	state.claims = undefined;
-	assert.doesNotMatch(await check(), /Status:/);
+	assert.doesNotMatch((await check()).text, /Status:/);
 });

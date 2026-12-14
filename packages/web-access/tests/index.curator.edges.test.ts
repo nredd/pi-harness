@@ -524,15 +524,18 @@ test("summary model choices honour scope, duplicates, thinking suffixes and unav
 	assert.ok(thinking.values.includes("openai/gpt-5-mini:high"));
 	const exact = await run({ summaryModel: "openai/gpt-5-mini" }, makeCtx({ modelRegistry: registry }));
 	assert.equal(exact.defaultSummaryModel, "openai/gpt-5-mini");
-	for (const summaryModel of ["nodash", "trailing/", "/leading", "nope/missing", "google/ghost"]) {
-		const fallback = await run({ summaryModel }, makeCtx({ modelRegistry: registry }));
-		assert.equal(fallback.defaultSummaryModel, "anthropic/claude-haiku-4-5");
+	for (const summaryModel of ["nodash", "trailing/", "/leading"]) {
+		await assert.rejects(run({ summaryModel }, makeCtx({ modelRegistry: registry })), /summaryModel .* must be/);
+	}
+	for (const summaryModel of ["nope/missing", "google/ghost"]) {
+		const unavailable = await run({ summaryModel }, makeCtx({ modelRegistry: registry }));
+		assert.equal(unavailable.defaultSummaryModel, summaryModel);
 	}
 	const none = await run(
 		{ summaryModel: "x/y" },
 		makeCtx({ modelRegistry: { getAvailable: () => [], find: () => undefined } }),
 	);
-	assert.equal(none.defaultSummaryModel, null);
+	assert.equal(none.defaultSummaryModel, "x/y");
 	// A current model outside the available list is offered when in scope.
 	const current = await run({}, makeCtx({ modelRegistry: registry, model: { provider: "z", id: "current" } }));
 	assert.ok(current.values.includes("z/current"));
@@ -808,12 +811,11 @@ test("browser open failures with non-Error values, and closing paths around a fa
 	await p3;
 	expect(error).toHaveBeenCalledWith(expect.stringContaining("string port failure"));
 
-	// A pre-aborted signal ends the call while the launch is still pending; the late launch failure closes the server.
+	// Abort after browser launch starts; a late launch failure must not leave the server open.
 	const third = await setup();
 	let failLaunch: (reason: unknown) => void = () => {};
 	third.fake.exec.mockImplementation(() => new Promise((_resolve, reject) => (failLaunch = reject)));
 	const aborted = new AbortController();
-	aborted.abort();
 	const p4 = third.webSearch.execute(
 		"c4",
 		{ query: "a", workflow: "summary-review" },
@@ -823,9 +825,10 @@ test("browser open failures with non-Error values, and closing paths around a fa
 	);
 	const four = await waitForServer(captured.length + 1);
 	await vi.waitFor(() => expect(third.fake.exec).toHaveBeenCalled());
+	aborted.abort();
+	failLaunch(new Error("late launch failure"));
 	const result = await p4;
 	assert.equal(result.details.cancelled, true);
-	failLaunch(new Error("late launch failure"));
 	await vi.waitFor(() => expect(four.handle.close).toHaveBeenCalled());
 });
 

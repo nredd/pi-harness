@@ -48,7 +48,7 @@ test("results decode redirect links, skip ads and unusable entries, and honor th
 		"first\nSource: A (https://a.test/1)\n\nSource: B (https://b.test/2)\n\nlast\nSource: E (https://e.test/5)",
 	);
 	assert.equal(new URL(calls[0].url).searchParams.get("q"), "topic");
-	await mod.searchWithDuckDuckGo("topic", { signal: new AbortController().signal });
+	await (await load()).searchWithDuckDuckGo("topic", { signal: new AbortController().signal });
 });
 
 test("domain filters keep allowed hosts and drop blocked ones", async () => {
@@ -66,24 +66,30 @@ test("domain filters keep allowed hosts and drop blocked ones", async () => {
 		filtered.results.map((r: any) => r.title),
 		["Keep"],
 	);
-	assert.equal((await mod.searchWithDuckDuckGo("q", { domainFilter: ["-drop.test"] })).results.length, 2);
-	assert.equal((await mod.searchWithDuckDuckGo("q", { domainFilter: [] })).results.length, 3);
+	assert.equal((await (await load()).searchWithDuckDuckGo("q", { domainFilter: ["-drop.test"] })).results.length, 2);
+	assert.equal((await (await load()).searchWithDuckDuckGo("q", { domainFilter: [] })).results.length, 3);
 });
 
 test("failures are reported and logged by kind", async () => {
-	const mod = await load();
+	let mod = await load();
 	stubFetch(new Response("down", { status: 503 }));
 	await assert.rejects(mod.searchWithDuckDuckGo("q"), /DuckDuckGo search error 503: down/);
+	mod = await load();
 	stubFetch(html("<div class='anomaly-modal__box'></div>"));
 	await assert.rejects(mod.searchWithDuckDuckGo("q"), /bot check \(HTTP 200, rate limited\)/);
+	mod = await load();
 	stubFetch(html(hit("https://a.test/1", "A"), 202));
 	await assert.rejects(mod.searchWithDuckDuckGo("q"), /bot check \(HTTP 202/);
+	mod = await load();
 	stubFetch(html("<p>unexpected markup</p>"));
 	await assert.rejects(mod.searchWithDuckDuckGo("q"), /no parseable results/);
+	mod = await load();
 	stubFetch(html("<div class='no-results__message'>none</div>"));
 	assert.deepEqual((await mod.searchWithDuckDuckGo("q")).results, []);
+	mod = await load();
 	stubFetch(new DOMException("The operation was aborted", "AbortError"));
 	await assert.rejects(mod.searchWithDuckDuckGo("q"), (error: Error) => error.name === "AbortError");
+	mod = await load();
 	stubFetch(() => {
 		throw "text failure";
 	});

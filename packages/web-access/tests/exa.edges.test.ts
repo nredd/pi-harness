@@ -165,14 +165,14 @@ test("a valid config file is read once and JSON MCP results can carry content", 
 	assert.equal(body.excludeDomains, undefined);
 });
 
-test("MCP results are null when nothing usable comes back", async () => {
+test("MCP distinguishes unreadable results from an empty response", async () => {
 	const mod = await load();
 	stubFetch(textResult("no titles here"));
-	assert.equal(await mod.searchWithExa("q"), null);
+	await assert.rejects(mod.searchWithExa("q"), /no parseable results/);
 	stubFetch(textResult(JSON.stringify({ results: "nope" })));
-	assert.equal(await mod.searchWithExa("q", { category: "news" }), null);
+	await assert.rejects(mod.searchWithExa("q", { category: "news" }), /no parseable results/);
 	stubFetch(textResult(JSON.stringify({ results: [] })));
-	assert.equal(await mod.searchWithExa("q", { category: "news" }), null);
+	assert.deepEqual((await mod.searchWithExa("q", { category: "news" }))?.results, []);
 });
 
 test("filtered MCP searches fall back to the basic tool with the filters in the query", async () => {

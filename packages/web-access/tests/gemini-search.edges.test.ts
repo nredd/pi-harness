@@ -45,6 +45,15 @@ const PROVIDERS = [
 	["ceramic", "ceramic.ts", "isCeramicAvailable", "searchWithCeramic"],
 	["deepseek", "deepseek.ts", "isDeepSeekAvailable", "searchWithDeepSeek"],
 	["linkup", "linkup.ts", "isLinkupAvailable", "searchWithLinkup"],
+	["ninerouter", "ninerouter.ts", "isNineRouterAvailable", "searchWithNineRouter"],
+	["cloudflare", "cloudflare-search.ts", "isCloudflareSearchAvailable", "searchWithCloudflare"],
+	["searchapi", "searchapi.ts", "isSearchApiAvailable", "searchWithSearchApi"],
+	["tabstack", "tabstack.ts", "isTabstackAvailable", "searchWithTabstack"],
+	["sofya", "sofya.ts", "isSofyaAvailable", "searchWithSofya"],
+	["outcrawl", "outcrawl.ts", "isOutcrawlAvailable", "searchWithOutcrawl"],
+	["specstream", "specstream.ts", "isSpecStreamAvailable", "searchWithSpecStream"],
+	["autom", "autom.ts", "isAutomAvailable", "searchWithAutom"],
+	["cloro", "cloro.ts", "isCloroAvailable", "searchWithCloro"],
 ] as const;
 
 /** One class for every registration, so `instanceof` checks agree across re-registered mocks. */
@@ -225,8 +234,8 @@ test("every provider has a label and an explicit dispatch", async () => {
 		assert.equal(response.answer, `from ${provider}`);
 	}
 	assert.equal(mod.providerLabel("exa"), "Exa");
-	fake("exa").impl = async () => null;
-	await expect(mod.search("q", { provider: "exa" })).rejects.toThrow(/Exa search returned no results/);
+	fake("exa").impl = async () => ({ answer: "", results: [] });
+	assert.deepEqual((await mod.search("q", { provider: "exa" })).results, []);
 });
 
 test("the explicit Gemini provider combines API and web results strictly", async () => {
