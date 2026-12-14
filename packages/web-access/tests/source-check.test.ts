@@ -429,6 +429,14 @@ test("source_check shows each source's passages in its result, capped at 4,000 c
 			assert.match(text, new RegExp(`- p-15-0: ${"o".repeat(50)}\\n`));
 			assert.match(text, /\n7 more passages in the artifact\.\n/);
 			assert.equal(response.details.artifact.passages[0].text.length, 600);
+			const singleOmitted = await tool.execute(
+				"single-omitted",
+				{ claim: "API supports streaming", provider: "brave", numResults: 13 },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			assert.match(singleOmitted.content[0].text, /\n1 more passage in the artifact\.\n/);
 		},
 	);
 });

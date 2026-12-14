@@ -275,12 +275,11 @@ async function resolveSummaryModelCandidates(
 	return { candidates, failures };
 }
 
-function summaryUnavailableReason(failures: SummaryModelFailure[], preferredFallback: boolean): string {
+function summaryUnavailableReason(failures: SummaryModelFailure[]): string {
 	if (failures.length === 0) return "summary-model-unavailable";
 	if (failures.length === 1) return `summary-model-unavailable: ${failures[0].message}`;
 	const list = failures.map((failure) => `${failure.model} (${failure.reason})`).join(", ");
-	const hint = preferredFallback ? "; set summaryModel in web-search.json to a model you can use" : "";
-	return `summary-model-unavailable: none of the ${failures.length} summary models could be used: ${list}${hint}`;
+	return `summary-model-unavailable: none of the ${failures.length} summary models could be used: ${list}; set summaryModel in web-search.json to a model you can use`;
 }
 
 function buildFallbackSummary(
@@ -489,11 +488,7 @@ export async function generateSummaryDraft(
 			}
 		}
 
-		return buildFallbackSummary(
-			results,
-			summaryUnavailableReason(failures, options.preferredFallback ?? true),
-			Date.now() - generationStartedAt,
-		);
+		return buildFallbackSummary(results, summaryUnavailableReason(failures), Date.now() - generationStartedAt);
 	} catch (err) {
 		if (signal?.aborted) throw new Error("Aborted");
 		if (err === deadlineMarker) {

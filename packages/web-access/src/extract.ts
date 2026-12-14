@@ -1397,7 +1397,7 @@ function isExecutableScriptType(type: string | null): boolean {
 /** Removes non-rendered nodes, so pass a fresh parse. */
 function visibleTextLength(document: Document): number {
 	for (const node of document.querySelectorAll("script, style, noscript, template")) node.remove();
-	return (document.body?.textContent ?? "").replace(/\s+/g, " ").trim().length;
+	return (document.body.textContent ?? "").replace(/\s+/g, " ").trim().length;
 }
 
 /** Markdown length as text, without images and link targets, which would

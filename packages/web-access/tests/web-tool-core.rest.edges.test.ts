@@ -85,6 +85,19 @@ test("extract mode reports failed and non-text URLs alongside successful field r
 	assert.match(text(mixed), /Field extraction requires textual fetched content/);
 	assert.ok(text(mixed).includes(`### ${bad}\nError: HTTP 503`));
 	assert.equal(mixed.details.successful, 1);
+	const malformed = await instance.fetchContent({
+		url: bad,
+		mode: "extract",
+		fields: new Proxy(
+			{},
+			{
+				ownKeys() {
+					throw "fields unavailable";
+				},
+			},
+		),
+	});
+	assert.match(text(malformed), /fields unavailable/);
 	mocks.fetchAllContent.mockResolvedValueOnce([page(bad, "", { title: "", error: "HTTP 503" })]);
 	const failed = await instance.fetchContent({ url: bad, mode: "extract", fields: { name: "text" } });
 	assert.equal(failed.isError, true);
