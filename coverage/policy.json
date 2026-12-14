@@ -15,6 +15,8 @@
     { "package": "subscription-router", "signal": "bun", "path": "packages/subscription-router/src/evidence.ts", "reason": "Delete the evidence chain after approved settle and retry confirmation cuts removed its callers (D3, #1715)." },
     { "package": "subscription-router", "signal": "owned", "path": "packages/subscription-router/src/recovery.ts", "reason": "Delete fork-only settle recovery under approved cut R1 (#1715)." },
     { "package": "subscription-router", "signal": "bun", "path": "packages/subscription-router/src/recovery.ts", "reason": "Delete fork-only settle recovery under approved cut R1 (#1715)." },
+    { "package": "subscription-router", "signal": "owned", "path": "packages/subscription-router/src/view.ts", "reason": "Relative to origin/main: `view.ts` is reduced to the `ProviderDisplay` interface by the stock port (#1715); it emits no executable JavaScript, so it is classified type-only and no executable file lost coverage." },
+    { "package": "subscription-router", "signal": "bun", "path": "packages/subscription-router/src/view.ts", "reason": "Relative to origin/main: `view.ts` is reduced to the `ProviderDisplay` interface by the stock port (#1715); it emits no executable JavaScript, so it is classified type-only and no executable file lost coverage." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_runner_smoke.py", "reason": "Delete the smoke probe when self-hosted runner workflows are removed (#1728)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_pools.py", "reason": "Delete pool admission and census because CI uses only hosted runners (#1728)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_rescue.py", "reason": "Delete rescue for retired self-hosted runner pools (#1728)." },
@@ -396,7 +398,9 @@
     "subscription-router": {
       "root": "packages/subscription-router",
       "owned": ["src/**/*.ts"],
-      "exclusions": [],
+      "exclusions": [
+        { "path": "src/view.ts", "kind": "type-only", "reason": "Only a TypeScript interface; emits no executable JavaScript." }
+      ],
       "status": "measured",
       "note": "",
       "signals": {
@@ -436,7 +440,10 @@
     "web-access": {
       "root": "packages/web-access",
       "owned": ["src/**/*.ts"],
-      "exclusions": [],
+      "exclusions": [
+        { "path": "src/promise-try.d.ts", "kind": "type-only", "reason": "Ambient module declaration only; emits no executable JavaScript." },
+        { "path": "src/web-tool-contract.ts", "kind": "type-only", "reason": "Only exported TypeScript types and interfaces; emits no executable JavaScript." }
+      ],
       "status": "measured",
       "note": "Branch cap 0 on primary and bun: imported fork of nicobailon/pi-web-access (#1715); 100% measured on darwin locally; Linux to be confirmed by hosted CI",
       "signals": {
@@ -496,7 +503,9 @@
     "dynamic-workflows": {
       "root": "packages/dynamic-workflows",
       "owned": ["src/**/*.ts", "skills/workflow-authoring/examples/*.js"],
-      "exclusions": [],
+      "exclusions": [
+        { "path": "src/index.ts", "kind": "non-executable-facade", "reason": "Only static named ESM re-exports of the package surface, including type bindings; Istanbul source/emitted-ESM maps contain zero statements. Every re-exported module remains owned and measured. Strict facade validation rejects executable additions." }
+      ],
       "status": "measured",
       "note": "Branch cap 0 on primary and bun: stock Pi 1.9.0 port of upstream pi-dynamic-workflows 3.14.0 (#1715); measured on darwin locally, Linux to be confirmed by hosted CI",
       "signals": {

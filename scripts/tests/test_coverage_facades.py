@@ -78,6 +78,7 @@ def test_real_facades_have_zero_istanbul_counters_in_source_and_emitted_esm() ->
     paths = [str(ROOT / "packages/plan-mode" / path) for path in FACADES]
     paths.append(str(ROOT / "packages/dev-tools/src/core/index.ts"))
     paths.append(str(ROOT / "packages/session-kit/src/stats/library.ts"))
+    paths.append(str(ROOT / "packages/dynamic-workflows/src/index.ts"))
     result = json.loads(
         subprocess.check_output(
             [node, "--input-type=module", "-e", INSTRUMENT, *paths],
@@ -146,6 +147,8 @@ def test_session_kit_facade_preserves_parent_membership_ratchet(tmp_path: Path) 
         'export { default } from "./implementation.js";\n',
         'export { run, type RunOptions, type RunResult, } from "./process.ts";\n',
         "export { menu as showMenu, other } from './menu.js';\n",
+        'export type { Shape } from "./shape.js";\nexport { make, type Made } from "./make.js";\n',
+        'export { type Only, run } from "./only.js";\n',
         'export { one } from "./one.js";\nexport { two } from "./two.js";\n',
     ],
 )

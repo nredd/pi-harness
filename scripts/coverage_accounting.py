@@ -33,9 +33,10 @@ GIT = Path("/usr/bin/git")
 # then parse the base with `Policy.model_validate_json` again.
 RETIRED_PACKAGE_KEYS = ("target_allowances",)
 # Intentionally narrow ESM grammar: no comments, imports, expressions, attributes or declarations.
-# These static local named re-exports only link bindings; their targets remain executable inventory.
+# These static local named re-exports, `export type {}` and `type` specifiers included (erased on emit), only
+# link bindings; their targets remain executable inventory.
 FACADE_EXPORT = re.compile(
-    r"(?:\s*export\s*\{\s*[A-Za-z_$][A-Za-z0-9_$]*"
+    r"(?:\s*export(?:\s+type)?\s*\{\s*(?:type\s+)?[A-Za-z_$][A-Za-z0-9_$]*"
     r"(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?"
     r"(?:\s*,\s*(?:type\s+)?[A-Za-z_$][A-Za-z0-9_$]*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?)*"
     r"\s*,?\s*\}\s+from\s+(?:\"\./[A-Za-z0-9_./-]+\.[jt]s\"|'\./[A-Za-z0-9_./-]+\.[jt]s')\s*;\s*)+"
