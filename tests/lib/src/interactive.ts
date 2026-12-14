@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { AgentSessionRuntime, InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, setKeybindings, type Terminal, type TUI } from "@earendil-works/pi-tui";
+import { Container, getKeybindings, setKeybindings, type Terminal, type TUI } from "@earendil-works/pi-tui";
 import xterm from "@xterm/headless";
 import chalk from "chalk";
 import { deferred } from "./deferred.ts";
@@ -132,7 +132,7 @@ export async function createInteractiveHarness({
 			harness.session,
 			services(),
 			async ({ sessionManager, sessionStartEvent }) => {
-				if (!allowNewSession || sessionStartEvent?.reason !== "new") throw new Error("Unexpected session replacement");
+				// Only the guarded newSession below reaches here: stock's other replacement entry points are refused.
 				// /new tears down the old session first. Release its transport before registering the next one.
 				released = true;
 				harness.cleanup();
@@ -260,6 +260,10 @@ export async function createInteractiveHarness({
 		}
 
 		let tui: TUI | undefined;
+		function screen() {
+			if (!tui) throw new Error("Interactive session did not bind its UI");
+			return tui;
+		}
 		function requireOpen() {
 			if (closing) throw new Error("Cannot complete terminal operation: terminal is closing");
 		}
@@ -271,9 +275,9 @@ export async function createInteractiveHarness({
 			await new Promise<void>((resolve) => process.nextTick(resolve));
 			requireOpen();
 			if (commandFailure) throw commandFailure;
-			if (!tui) throw new Error("Interactive session did not bind its UI");
+			const frame = screen();
 			// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
-			tui.requestRender(true);
+			frame.requestRender(true);
 			await new Promise<void>((resolve) => process.nextTick(resolve));
 			requireOpen();
 			await drain();
@@ -295,7 +299,7 @@ export async function createInteractiveHarness({
 		const probe = randomUUID();
 		ui.setWidget(probe, (screen) => {
 			tui = screen;
-			return { render: () => [], invalidate() {} };
+			return new Container();
 		});
 		ui.setWidget(probe, undefined);
 		const showError = interactive.showError.bind(interactive);
@@ -310,8 +314,7 @@ export async function createInteractiveHarness({
 			},
 			/** The screen the stock host bound; tests may spy on its frame requests. */
 			get tui() {
-				if (!tui) throw new Error("Interactive session did not bind its UI");
-				return tui;
+				return screen();
 			},
 			terminal: {
 				get columns() {

@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { AgentSessionRuntime, ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import xterm from "@xterm/headless";
 import chalk from "chalk";
@@ -271,5 +272,203 @@ test("the caller retains its sandbox after terminal disposal", async () => {
 		expect(existsSync(agentSandbox.dir)).toBe(true);
 	} finally {
 		agentSandbox.restore();
+	}
+});
+
+test("the stub terminal honors every stock Terminal method", async () => {
+	const host = await createInteractiveHarness({ columns: 40, rows: 6 });
+	try {
+		// Stock 1.9 only calls setProgress and drainInput; the rest are interface-required cursor and clear primitives.
+		const { terminal } = host.tui;
+		expect(terminal.kittyProtocolActive).toBe(true);
+		const onInput = vi.fn();
+		const onResize = vi.fn();
+		terminal.start(onInput, onResize);
+		terminal.clearScreen();
+		terminal.write("AAAA\r\nBBBB");
+		terminal.moveBy(-1);
+		terminal.clearLine();
+		terminal.moveBy(0);
+		terminal.moveBy(1);
+		terminal.write("\r");
+		terminal.clearFromCursor();
+		terminal.hideCursor();
+		terminal.showCursor();
+		terminal.setTitle("title");
+		terminal.setProgress(true);
+		terminal.setProgress(false);
+		terminal.setProgramStatus({ state: "idle" } as never);
+		await expect(terminal.drainInput(1, 1)).resolves.toBeUndefined();
+		await host.drain();
+		expect(host.viewport().slice(0, 2)).toEqual(["", ""]);
+		terminal.write("kept");
+		await host.drain();
+		expect(host.viewport()[1]).toBe("kept");
+		terminal.stop();
+		expect(() => host.input("late")).toThrow("Terminal not listening");
+		expect(onInput).not.toHaveBeenCalled();
+		expect(onResize).not.toHaveBeenCalled();
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("xterm replies after closing begins never reach the editor", async () => {
+	const host = await createInteractiveHarness({});
+	const childrenDone = deferred();
+	try {
+		const received: string[] = [];
+		host.harness.session.extensionRunner.getUIContext().onTerminalInput((data) => {
+			received.push(data);
+			return { consume: true };
+		});
+		// A device status report makes xterm answer through onData, as a live terminal does.
+		host.tui.terminal.write("\x1b[5n");
+		await host.drain();
+		expect(received).toContain("\x1b[0n");
+		received.length = 0;
+		void host.dispose(childrenDone.promise);
+		host.tui.terminal.write("\x1b[5n");
+		await host.drain();
+		expect(received).toEqual([]);
+	} finally {
+		childrenDone.resolve();
+		await host.dispose();
+	}
+});
+
+test("a paint that misses the awaited label does not release a click", async () => {
+	const host = await createInteractiveHarness({ settings: { tuiMode: "regular" } });
+	try {
+		const ui = host.harness.session.extensionRunner.getUIContext();
+		ui.onTerminalInput((data) => {
+			if (data === "\x1b[<0;1;1m") {
+				host.tui.terminal.write("noise");
+				ui.setWidget("late", ["late-label"]);
+			}
+			return { consume: true };
+		});
+		await host.click(0, 0, /late-label/);
+		expect(host.viewport().join("\n")).toContain("late-label");
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("submit refuses a busy session and an editor that rewrites the line", async () => {
+	const host = await createInteractiveHarness({});
+	try {
+		const { session } = host.harness;
+		const streaming = vi.spyOn(session, "isStreaming", "get").mockReturnValue(true);
+		await expect(host.submit("busy")).rejects.toThrow("idle session");
+		streaming.mockReturnValue(false);
+		const compacting = vi.spyOn(session, "isCompacting", "get").mockReturnValue(true);
+		await expect(host.submit("busy")).rejects.toThrow("idle session");
+		compacting.mockRestore();
+		streaming.mockRestore();
+		// Stock trims submissions, so padded text is not what the caller typed.
+		await expect(host.submit(" padded ")).rejects.toThrow("Unexpected editor submission 'padded'");
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("a stock reload failure after the session reloaded is surfaced, other errors are not", async () => {
+	const host = await createInteractiveHarness({});
+	try {
+		const ui = host.harness.session.extensionRunner.getUIContext();
+		ui.notify("unrelated error", "error");
+		await host.settle();
+		const cause = new Error("themes unreadable");
+		const themes = vi.spyOn(host.harness.session.resourceLoader, "getThemes").mockImplementation(() => {
+			throw cause;
+		});
+		host.input("/reload");
+		host.input("\r");
+		await expect(host.settle()).rejects.toThrow("Reload failed: themes unreadable");
+		themes.mockRestore();
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("host globals that existed before startup are put back exactly", async () => {
+	const theme = Symbol.for("@earendil-works/pi-coding-agent:theme");
+	const legacy = Symbol.for("@mariozechner/pi-coding-agent:theme");
+	const original = [theme, legacy].map((key) => Object.getOwnPropertyDescriptor(globalThis, key));
+	const offline = process.env.PI_OFFLINE;
+	const sentinel = { sentinel: true };
+	Object.defineProperty(globalThis, theme, { value: sentinel, configurable: true, writable: true });
+	process.env.PI_OFFLINE = "sentinel";
+	try {
+		const host = await createInteractiveHarness({});
+		expect(process.env.PI_OFFLINE).toBe("1");
+		await host.dispose();
+		expect(process.env.PI_OFFLINE).toBe("sentinel");
+		expect(Object.getOwnPropertyDescriptor(globalThis, theme)?.value).toBe(sentinel);
+	} finally {
+		if (offline === undefined) delete process.env.PI_OFFLINE;
+		else process.env.PI_OFFLINE = offline;
+		[theme, legacy].forEach((key, i) => {
+			const descriptor = original[i];
+			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+			else Reflect.deleteProperty(globalThis, key);
+		});
+	}
+});
+
+test("a failed new session is reported and its replaced harness is not released twice", async () => {
+	let opens = 0;
+	const cause = new Error("second harness failed");
+	const host = await createInteractiveHarness({
+		allowNewSession: true,
+		extensionFactories: [
+			() => {
+				if (++opens > 1) throw cause;
+			},
+		],
+	});
+	try {
+		host.input("/new");
+		host.input("\r");
+		await expect(host.settle()).rejects.toMatchObject({ message: "Stock /new failed" });
+	} finally {
+		await host.dispose();
+	}
+});
+
+test("startup that cannot bind the screen and cannot clean up reports both failures", async () => {
+	const getUIContext = ExtensionRunner.prototype.getUIContext;
+	const bind = vi.spyOn(ExtensionRunner.prototype, "getUIContext").mockImplementation(function (this: ExtensionRunner) {
+		return { ...getUIContext.call(this), setWidget() {} };
+	});
+	const failure = new Error("runtime dispose failed");
+	const dispose = vi.spyOn(AgentSessionRuntime.prototype, "dispose").mockRejectedValueOnce(failure);
+	try {
+		await expect(createInteractiveHarness({})).rejects.toMatchObject({
+			message: "Interactive startup failed and cleanup also failed",
+			errors: [
+				expect.objectContaining({ message: "Interactive session did not bind its UI" }),
+				expect.objectContaining({ message: "Interactive cleanup failed", errors: [failure] }),
+			],
+		});
+	} finally {
+		dispose.mockRestore();
+		bind.mockRestore();
+	}
+	const host = await createInteractiveHarness({});
+	await host.dispose();
+});
+
+test("viewport rows the emulator cannot supply read as blank", async () => {
+	const host = await createInteractiveHarness({ rows: 4 });
+	try {
+		const buffer = vi
+			.spyOn(xterm.Terminal.prototype, "buffer", "get")
+			.mockReturnValue({ active: { viewportY: 0, getLine: () => undefined } } as never);
+		expect(host.viewport()).toEqual(["", "", "", ""]);
+		buffer.mockRestore();
+	} finally {
+		await host.dispose();
 	}
 });

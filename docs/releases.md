@@ -543,3 +543,9 @@ Test-only coverage cuts (tests of deleted code):
 - `tests/integration/scenarios/test_startup.py`: the `fatal` parametrization (`ExtensionStartupError`, absent from stock Pi 1.9.0, with the fork-only strict startup-error feature); `test_fatal_startup_modes` is renamed `test_startup_failure_modes` and keeps the ordinary-error cases, which pass on stock. Owner approved the test-only cut
 - Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`
 - `tests/integration/golden/tools.txt`: the fork-era single tool-name golden. `scenarios/test_stack.py::test_tool_set` only reads `<stack>-tools.txt`; no script, workflow or harness referenced it. Owner approved the test-only cut
+
+Dead-code removals and test additions in `@nredd/pi-test-lib` (`tests/lib/src/interactive.ts`, test-only package, behavior-preserving):
+
+- Remove the `/new` session factory's `allowNewSession` and `reason` guard: stock's other replacement entry points (`switchSession`, `fork`, `importFromJsonl`) are refused before they reach the factory and `newSession` already checks `allowNewSession`, so the throw was unreachable
+- Probe the screen with stock's `Container` instead of a hand-written never-rendered widget
+- Add `tests/lib/tests/interactive.test.ts` cases for the stub `Terminal` (stock 1.9.0 never calls `moveBy`, `clearLine`, `clearFromCursor` or `clearScreen`; they stay as interface-required primitives under one conformance test), `/reload` and `/new` failures, closing-time xterm replies, restored host globals, busy and rewritten submissions, and failed startup plus failed cleanup
