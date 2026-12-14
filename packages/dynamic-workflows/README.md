@@ -17,10 +17,7 @@ The source, skills and tests are that snapshot, ported to stock Pi `1.9.0`. Reta
   Node and Bun, and the upstream `node:test` files keep their assertions
 - `src/index.ts` also exports the extension's default factory next to the library API; `export *` is replaced by
   named exports
-- The command line tools moved from `scripts/` to `src/cli/` and run with `npx tsx src/cli/<name>.ts`
-  (`accept-workflow-guidance`, `check-workflow-release`, `generate-workflow-capabilities`,
-  `generate-workflow-context-measurement`, `generate-workflow-guidance-baseline`, `run-workflow-comprehension`,
-  `run-workflow-delivery-choice`); the generated measurement and guidance baselines live in `src/generated/`
+- The maintainer and evaluation tooling is cut, see [Cuts and fixes](#cuts-and-fixes-for-stock-pi-190)
 - The upstream website docs, `docs/*.md`, media and npm release scripts are not carried; the documents are at
   [upstream `v3.14.0`](https://github.com/QuintinShaw/pi-dynamic-workflows/tree/v3.14.0/docs)
 - `before_agent_start` keyword arming reads the prompt only from user-started events (stock Pi 1.9.0 event union)
@@ -399,43 +396,30 @@ npm test --workspace @nredd/pi-dynamic-workflows   # Vitest on Node with coverag
 npm run check --workspace @nredd/pi-dynamic-workflows  # contract, Biome, tsc, Node and Bun
 ```
 
-## Protected workflow-authoring guidance
+## Workflow-authoring guidance
 
-The goal is to keep workflow guidance accurate as the runtime changes without bloating the context sent to every model. Stable capability facts come from the executable capability contract and generated documentation. Detailed authoring guidance lives in the on-demand `workflow-authoring` skill instead of the permanent prompt. Context checks keep these surfaces from growing unnoticed. Before changing the workflow runtime, the tool API, the capability contract or the `workflow-authoring` skill, read this section, and never copy live model or agent-type catalogues into static guidance.
+Stable capability facts come from the executable capability contract (`src/workflow-capability-contract.ts`) and the generated tables in `skills/workflow-authoring/references/` and this README, kept fresh by `tests/workflow-authoring-skill.test.ts` and `tests/package-publications-roots.test.ts`. Detailed authoring guidance lives in the on-demand `workflow-authoring` skill, not the permanent prompt (`tests/workflow-prompt-budget.test.ts` bounds that prompt). Never copy live model or agent-type catalogues into static guidance. After changing the contract, refresh the publications with `writeWorkflowCapabilityPublications(root)` from `src/workflow-authoring-reference.ts`.
 
-Some files under `skills/workflow-authoring/` contain mixed or partially behavior-covered guidance. Their full-file SHA-256 hashes in `WORKFLOW_AUTHORING_FROZEN_FILES` (`src/workflow-authoring-coverage.ts`) are explicit review checkpoints, not proof that the wording is correct.
+## Cuts and fixes for stock Pi 1.9.0
 
-If `PROTECTED_GUIDANCE_DRIFT` reports an accidental change, revert it. For housekeeping such as a typo, link, formatting, or version update, deterministic checks and review are enough. For a semantic guidance change, inspect the affected coverage manifest entry, update relevant behavioral tests, and review provider evidence when needed. Required anchors and required text in the manifest may also need deliberate updates.
+Owner-approved cuts in [#1715](https://github.com/nredd/pi-harness/issues/1715). No runtime workflow feature changed.
 
-After that review, explicitly accept each changed frozen file:
+Production cuts (maintainer and evaluation tooling, never loaded by the extension):
 
-```bash
-npx tsx src/cli/accept-workflow-guidance.ts skills/workflow-authoring/path/to/file
-```
+- `src/workflow-comprehension.ts` and `src/cli/run-workflow-comprehension.ts`: the manual model-comprehension harness
+- `src/workflow-delivery-choice.ts` and `src/cli/run-workflow-delivery-choice.ts`: the manual delivery-choice harness; its only importer was its CLI
+- `src/workflow-release-gate.ts`, `src/cli/check-workflow-release.ts` and `src/cli/generate-workflow-guidance-baseline.ts`: the release gate and the prose baseline
+- `src/generated/workflow-guidance-baseline.json` and `src/generated/workflow-context-surfaces.json`: generated outputs
+- `src/workflow-context-measurement.ts` and `src/cli/generate-workflow-context-measurement.ts`: the context measurement; its only importers were the gate and its CLI
+- `src/workflow-authoring-coverage.ts`, `src/accept-workflow-guidance.ts` and `src/cli/accept-workflow-guidance.ts`: the frozen-guidance hash manifest and its accept command; the manifest depended on the comprehension scenarios and was only read by the gate
+- `ModelGenerationError` and its payload types in `src/errors.ts`, and the `ComprehensionSuite`, `ComprehensionTaskKind`, `WorkflowAuthoringProtection` and `WorkflowReleaseDiagnosticCode` enums in `src/enums.ts`: only the cut tooling used them
+- `src/cli/generate-workflow-capabilities.ts`: the capability publication CLI; `src/workflow-authoring-reference.ts` stays, with its freshness tests
 
-The command updates only explicitly named frozen files and prints each old and new hash for review. It does not update protected anchors or required text. `npx tsx src/cli/generate-workflow-guidance-baseline.ts` refreshes only the non-contractual prose baseline; it does not update protected hashes. Validate the accepted change with exactly:
+Test-only cuts: the suites for each cut module (comprehension, comprehension variants, release gate, delivery choice, context measurement and surfaces, accept guidance, authoring guidance map, CLI entrypoints and model runners), `tests/fixtures/run-cli.ts`, and the context-measurement cases in `tests/package-publications-roots.test.ts`.
 
-```bash
-npx tsx src/cli/generate-workflow-capabilities.ts --check
-npx tsx src/cli/generate-workflow-context-measurement.ts --check
-npx tsx src/cli/generate-workflow-guidance-baseline.ts --check
-npx tsx src/cli/check-workflow-release.ts
-```
+Fixes:
 
-Run `npx tsx src/cli/generate-workflow-capabilities.ts` and `npx tsx src/cli/generate-workflow-context-measurement.ts` without `--check` to regenerate the capability publications and the context measurement.
-
-### Optional model-comprehension evidence
-
-The comprehension harness is manual and never runs in normal CI, `npm test`, or the release gate. Select an available model explicitly; the harness never embeds or chooses from a static model or agent-type catalogue.
-
-```bash
-npx tsx src/cli/run-workflow-comprehension.ts --model provider/model                    # quick writing scenario
-npx tsx src/cli/run-workflow-comprehension.ts --model provider/model --suite full       # write, edit, review, and debug
-npx tsx src/cli/run-workflow-comprehension.ts --model provider/model --output runs/a.json
-npx tsx src/cli/run-workflow-delivery-choice.ts --model provider/model                  # timing and token-budget choices
-```
-
-By default, evidence is written under ignored `.pi/model-comprehension/`. Each JSON run records the exact prompts and versions, generated workflows, skill reads, provider token usage, deterministic runtime calls/topology/results, assertions, and failure details. The delivery-choice harness also checks that ordinary requests omit `tokenBudget` and explicit user caps are preserved exactly. Scenario failures are retained as non-blocking evidence and do not produce a failing exit status; argument, model-selection, and setup errors do.
+- Task panel: flushing a disk row whose live run carried no marker wrote the run's empty `pendingDelivery` over the disk marker before delivery. A marker the live run does not own is now left for the acknowledgement to clear.
 
 Features are also verified end-to-end against real Pi subagent sessions before release. 
 

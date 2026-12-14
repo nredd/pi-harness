@@ -749,7 +749,8 @@ function persistRunPending(manager: WorkflowManager, run: ManagedRun): boolean {
 		// Prefer merging into an existing on-disk record so we don't clobber the
 		// manager's richer write that follows the complete/error emit. When no
 		// record exists yet (complete fires before manager.persistRun), seed a
-		// minimal marker-bearing record; the subsequent manager write overwrites.
+		// minimal marker-bearing record; the subsequent manager write overwrites. Callers only pass runs
+		// that carry a marker: an empty one would clear a marker the run does not own.
 		const persistence = manager.getPersistence?.();
 		if (!persistence) return true;
 		if (persistence.updateMetadata?.(run.runId, { pendingDelivery: run.pendingDelivery, sessionId: run.sessionId }))
@@ -759,24 +760,22 @@ function persistRunPending(manager: WorkflowManager, run: ManagedRun): boolean {
 			persistence.save({ ...existing, pendingDelivery: run.pendingDelivery, sessionId: run.sessionId });
 			return true;
 		}
-		if (run.pendingDelivery) {
-			persistence.save({
-				runId: run.runId,
-				workflowName: run.snapshot.name,
-				script: run.script ?? "",
-				sessionId: run.sessionId,
-				status: run.status,
-				phases: run.snapshot.phases ?? [],
-				agents: [],
-				logs: run.snapshot.logs ?? [],
-				result: run.result?.result,
-				tokenUsage: run.result?.tokenUsage ?? run.snapshot.tokenUsage,
-				durationMs: run.result?.durationMs,
-				startedAt: run.startedAt?.toISOString?.() ?? new Date().toISOString(),
-				updatedAt: new Date().toISOString(),
-				pendingDelivery: run.pendingDelivery,
-			});
-		}
+		persistence.save({
+			runId: run.runId,
+			workflowName: run.snapshot.name,
+			script: run.script ?? "",
+			sessionId: run.sessionId,
+			status: run.status,
+			phases: run.snapshot.phases ?? [],
+			agents: [],
+			logs: run.snapshot.logs ?? [],
+			result: run.result?.result,
+			tokenUsage: run.result?.tokenUsage ?? run.snapshot.tokenUsage,
+			durationMs: run.result?.durationMs,
+			startedAt: run.startedAt?.toISOString?.() ?? new Date().toISOString(),
+			updatedAt: new Date().toISOString(),
+			pendingDelivery: run.pendingDelivery,
+		});
 		return true;
 	} catch {
 		warnDelivery(

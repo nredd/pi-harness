@@ -13,7 +13,6 @@ import {
 	renderWorkflowCapabilityReference,
 } from "../src/workflow-authoring-reference.js";
 import { WORKFLOW_CAPABILITY_CONTRACT } from "../src/workflow-capability-contract.js";
-import { parseNpmPackFilePaths } from "../src/workflow-release-gate.js";
 import { createWorkflowTool } from "../src/workflow-tool.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -55,7 +54,10 @@ function requiredSchemaFields(schema?: Record<string, unknown>): unknown[] {
 
 function publishableFiles(): Set<string> {
 	const output = execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: ROOT, encoding: "utf8" });
-	return new Set(parseNpmPackFilePaths(output));
+	// npm 10 emits `[{ files }]`; npm 11 emits `{ files }`.
+	const parsed = JSON.parse(output) as { files: { path: string }[] } | { files: { path: string }[] }[];
+	const record = Array.isArray(parsed) ? parsed[0] : parsed;
+	return new Set(record.files.map((file) => file.path));
 }
 
 test("publishable Pi package discovers the workflow-authoring skill and all linked resources", () => {

@@ -30,7 +30,7 @@ const RENDERED_PROMPT_BUDGET_BYTES = 800;
 // new workflow-patterns skill itself also contributes an always-on
 // discovery entry (its `name` + `description`, shown to the model regardless
 // of whether the skill is ever loaded) of ~593 bytes — see
-// src/generated/workflow-context-surfaces.json's `registeredSkillsDiscovery`, which is
+// the registered-skills discovery tally, which is
 // generic over every skill package.json's `pi.skills` registers (not
 // hardcoded to workflow-authoring), so this and any future skill's always-on
 // cost stays tracked. Total always-on growth from this change is
