@@ -1,60 +1,60 @@
 import { parseColor, visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StatsView, summary } from "../../src/stats/component.ts";
 import { dedupCalls, flatten, parseSession } from "../../src/stats/load.ts";
-import { createValuer, type Estimate, type PricingModel, valuation, valuationLines } from "../../src/stats/pricing.ts";
+import { createValuer, type PricingModel, valuation, valuationLines } from "../../src/stats/pricing.ts";
 import { call } from "../fixtures/stats/fixtures.ts";
-import { PRICING_DATE, PRICING_MODEL } from "../fixtures/stats/pricing.ts";
+import { PRICING_ASSESSMENT, PRICING_DATE, PRICING_MODEL, PRICING_RATES } from "../fixtures/stats/pricing.ts";
 
 const date = PRICING_DATE;
 const model = PRICING_MODEL;
 const priced = call(date, model.provider, model.id, 100, 10, { cost: 99 });
 
+beforeEach(() => {
+	// Assessments expire after 90 days, so default-date pricing needs a pinned clock.
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(`${PRICING_DATE}T12:00:00Z`);
+});
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 // nredd/pi-harness#799: delegate arithmetic to core, price physical events before aggregating, preserve recorded data.
 describe("offline current-rate valuation", () => {
-	it("uses only exact loaded identities and the shared estimator, never a refresh or auth method", () => {
-		const estimate = vi.fn<Estimate>((resolved, tokens) => {
-			expect(tokens).toBe(priced);
-			expect(resolved).toBe(model);
-			return { cost: { total: 1.5 } };
-		});
+	it("uses only exact loaded identities and the package-local estimator, never a refresh or auth method", () => {
 		const before = structuredClone(priced);
-		const result = createValuer([model], estimate)(priced);
-		expect(result).toEqual({
-			cost: 1.5,
-			basis: `https://example.test/pricing; ${date}; usd-per-million-tokens; Synthetic Standard token baseline`,
-		});
+		const result = createValuer([model])({ ...priced, input: 100, output: 0 });
+		expect(result.cost).toBeCloseTo(0.0002, 12);
+		expect(result.basis).toBe(
+			`https://example.test/pricing; ${date}; usd-per-million-tokens; Synthetic Standard token baseline`,
+		);
 		expect(priced).toEqual(before);
-		const missing = vi.fn<Estimate>((resolved) => {
-			expect(resolved).toBeUndefined();
-			return { cost: null, reason: "Unmapped alias" };
-		});
-		expect(createValuer([model], missing)({ ...priced, model: "alias" })).toEqual({
+		expect(createValuer([model])({ ...priced, model: "alias" })).toEqual({
 			cost: null,
-			reason: "Unmapped alias",
+			reason: "Model or exact alias mapping is unavailable.",
 		});
 		const slash: PricingModel = { ...model, provider: "example/provider", id: "physical" };
-		expect(
-			createValuer([slash], (resolved) => ({ cost: resolved ? { total: 1 } : null }))({
-				...priced,
-				provider: "example",
-				model: "provider/physical",
-			}).cost,
-		).toBeNull();
+		expect(createValuer([slash])({ ...priced, provider: "example", model: "provider/physical" }).cost).toBeNull();
 	});
-	it("fails closed on old hosts, unpriced responses and invalid totals", () => {
-		expect(createValuer([])(priced).cost).toBeNull();
-		expect(createValuer([], null)(priced).reason).toContain("Host");
-		expect(createValuer([], () => ({ cost: { total: 0 } }))(priced).cost).toBe(0);
-		expect(createValuer([], () => ({ cost: null }))(priced)).toEqual({ cost: null, reason: "Price unavailable." });
-		for (const total of [-1, Infinity, NaN])
-			expect(createValuer([model], () => ({ cost: { total } }))(priced)).toEqual({
+	it("fails closed on unknown models, malformed metadata and non-finite totals", () => {
+		expect(createValuer([])(priced)).toEqual({
+			cost: null,
+			reason: "Model or exact alias mapping is unavailable.",
+		});
+		const huge = { ...model, cost: { ...PRICING_RATES, input: 1e308, assessment: PRICING_ASSESSMENT } };
+		expect(createValuer([huge])({ ...priced, input: 1e10 })).toEqual({ cost: null, reason: "Invalid estimate." });
+		const bad: [unknown, string][] = [
+			[null, "cost"],
+			[0, "cost"],
+			[{}, "cost.input"],
+			[{ ...PRICING_RATES, assessment: null }, "assessment"],
+			[{ ...PRICING_RATES, assessment: { ...PRICING_ASSESSMENT, source: 9 } }, "assessment.source"],
+		];
+		for (const [cost, field] of bad) {
+			expect(createValuer([{ ...model, cost }])(priced)).toEqual({
 				cost: null,
-				reason: "Invalid estimate.",
+				reason: `Invalid pricing metadata: ${field}.`,
 			});
-		for (const cost of [null, 0, {}, { assessment: null }, { assessment: { source: 9, checkedAt: date } }]) {
-			const result = createValuer([{ ...model, cost }], () => ({ cost: { total: 0 } }))(priced);
-			expect(result.cost).toBe(0);
 		}
 	});
 	it("counts priced/free/unknown coverage without treating partial sums as full value", () => {

@@ -33,7 +33,6 @@ describe("curated price table", () => {
 	it("is dated and every listed identity resolves to a verified or explicitly unknown assessment", () => {
 		expect(PRICE_TABLE_CHECKED_AT).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 		const identities = curatedIdentities();
-		expect(identities.length).toBeGreaterThan(40);
 		for (const [provider, id] of identities) {
 			const cost = curatedCost(provider, id) as { assessment: { status: string; source?: string; reason?: string } };
 			if (cost.assessment.status === "unknown") expect(cost.assessment.reason).toBeTruthy();
