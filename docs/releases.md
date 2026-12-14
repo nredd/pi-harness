@@ -542,3 +542,4 @@ Test-only coverage cuts (tests of deleted code):
 - `scripts/tests/test_stock_scenarios.py::test_assistant_event_includes_optional_error`: fixture-builder string-copy assertion
 - `tests/integration/scenarios/test_startup.py`: the `fatal` parametrization (`ExtensionStartupError`, absent from stock Pi 1.9.0, with the fork-only strict startup-error feature); `test_fatal_startup_modes` is renamed `test_startup_failure_modes` and keeps the ordinary-error cases, which pass on stock. Owner approved the test-only cut
 - Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`
+- `tests/integration/golden/tools.txt`: the fork-era single tool-name golden. `scenarios/test_stack.py::test_tool_set` only reads `<stack>-tools.txt`; no script, workflow or harness referenced it. Owner approved the test-only cut
