@@ -103,7 +103,6 @@ export interface WebSearchConfig {
 	commands?: Partial<Record<"websearch" | "curator" | "search" | "google-account", { enabled?: boolean }>>;
 	toolNames?: Partial<ToolNames>;
 	shortcuts?: {
-		curate?: KeyId;
 		activity?: KeyId;
 	};
 	ssrf?: {

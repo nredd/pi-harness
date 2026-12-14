@@ -22,12 +22,10 @@ import { rewriteSearchQuery } from "./query-rewrite.ts";
 
 export type { ProviderAvailability } from "./gemini-search.ts";
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { platform } from "node:os";
-import { join } from "node:path";
 import { type ActivityEntry, activityMonitor } from "./activity.ts";
 import { isAnySearchAvailable } from "./anysearch.ts";
 import { isBaizhiAvailable } from "./baizhi.ts";
@@ -228,7 +226,7 @@ function saveConfig(updates: Partial<WebSearchConfig>): void {
 }
 
 const TOOL_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const DEFAULT_SHORTCUTS = { curate: "ctrl+shift+s", activity: "ctrl+shift+w" } satisfies Record<string, KeyId>;
+const DEFAULT_SHORTCUTS = { activity: "ctrl+shift+w" } satisfies Record<string, KeyId>;
 const DEFAULT_CURATOR_TIMEOUT_SECONDS = 20;
 const DEFAULT_REMOTE_CURATOR_TIMEOUT_SECONDS = 60;
 const MAX_CURATOR_TIMEOUT_SECONDS = 600;
@@ -506,7 +504,6 @@ let widgetVisible = false;
 let widgetUnsubscribe: (() => void) | null = null;
 const pendingCurates = new Map<string, PendingCurate>();
 const activeCurators = new Map<string, CuratorServerHandle>();
-const glimpseWins = new Map<string, GlimpseWindow>();
 
 interface PendingCurate {
 	phase: "searching" | "curating";
@@ -544,11 +541,6 @@ interface PendingCurate {
 
 function closeCurator(callId?: string): void {
 	if (callId !== undefined) {
-		const win = glimpseWins.get(callId);
-		glimpseWins.delete(callId);
-		try {
-			win?.close();
-		} catch {}
 		pendingCurates.get(callId)?.cancel("stale");
 		pendingCurates.delete(callId);
 		const curator = activeCurators.get(callId);
@@ -559,12 +551,6 @@ function closeCurator(callId?: string): void {
 		return;
 	}
 
-	for (const win of glimpseWins.values()) {
-		try {
-			win.close();
-		} catch {}
-	}
-	glimpseWins.clear();
 	for (const pc of pendingCurates.values()) {
 		try {
 			pc.cancel("stale");
@@ -602,82 +588,6 @@ async function openInBrowser(pi: ExtensionAPI, url: string): Promise<void> {
 	if (result.code !== 0) {
 		throw new Error(result.stderr || `Failed to open browser (exit code ${result.code})`);
 	}
-}
-
-interface GlimpseWindow {
-	on(event: "closed", handler: () => void): void;
-	on(event: "message", handler: (data: unknown) => void): void;
-	on(event: "ready", handler: (info: { screen?: { visibleHeight?: number } }) => void): void;
-	close(): void;
-	_write(obj: Record<string, unknown>): void;
-}
-
-let glimpseOpen: ((html: string, opts: Record<string, unknown>) => GlimpseWindow) | null | undefined;
-
-function findGlimpseMjs(): string | null {
-	try {
-		const req = createRequire(import.meta.url);
-		return req.resolve("glimpseui");
-	} catch {
-		// Optional dependency.
-	}
-	try {
-		const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf-8" }).trim();
-		const entry = join(globalRoot, "glimpseui", "src", "glimpse.mjs");
-		if (existsSync(entry)) return entry;
-	} catch {
-		// npm may be unavailable.
-	}
-	return null;
-}
-
-async function getGlimpseOpen() {
-	if (glimpseOpen !== undefined) return glimpseOpen;
-	const resolved = findGlimpseMjs();
-	if (resolved) {
-		try {
-			glimpseOpen = (await import(resolved)).open;
-			return glimpseOpen;
-		} catch {}
-	}
-	glimpseOpen = null;
-	return glimpseOpen;
-}
-
-function openInGlimpse(
-	open: (html: string, opts: Record<string, unknown>) => GlimpseWindow,
-	url: string,
-	title: string,
-): GlimpseWindow {
-	const shellHTML = `<!DOCTYPE html>
-<html>
-<head><meta charset="UTF-8"><title>${title}</title></head>
-<body style="margin:0; background:#1a1a2e;">
-  <script>window.location.replace(${JSON.stringify(url)});</script>
-</body>
-</html>`;
-	const win = open(shellHTML, {
-		width: 800,
-		height: 900,
-		title,
-	});
-
-	let maxHeight = 1200;
-	win.on("ready", (info) => {
-		const visibleHeight = info?.screen?.visibleHeight;
-		if (typeof visibleHeight === "number" && visibleHeight > 0) {
-			maxHeight = Math.floor(visibleHeight * 0.85);
-		}
-	});
-	win.on("message", (data) => {
-		if (!data || typeof data !== "object") return;
-		const msg = data as Record<string, unknown>;
-		if (msg.type !== "resize" || typeof msg.height !== "number") return;
-		const clamped = Math.max(400, Math.min(Math.round(msg.height), maxHeight));
-		win._write({ type: "resize", width: 800, height: clamped });
-	});
-
-	return win;
 }
 
 function extractDomain(url: string): string {
@@ -855,7 +765,6 @@ export default function (pi: ExtensionAPI) {
 			(mode) => `${mode}${mode === fetchModeConfig.defaultMode ? " (default)" : ""}: ${FETCH_MODE_DESCRIPTIONS[mode]}`,
 		)
 		.join("; ");
-	const curateKey = initConfig.shortcuts?.curate || DEFAULT_SHORTCUTS.curate;
 	const activityKey = initConfig.shortcuts?.activity || DEFAULT_SHORTCUTS.activity;
 
 	// Session state is this instance's. Pi runs one instance and switches its session; a host
@@ -1235,7 +1144,6 @@ export default function (pi: ExtensionAPI) {
 					progress: 0.5,
 					curatorUrl,
 					timeoutSeconds: pc.timeoutSeconds,
-					shortcut: curateKey,
 					browserOpenError: pc.browserOpenError,
 				},
 			});
@@ -1270,7 +1178,6 @@ export default function (pi: ExtensionAPI) {
 									progress: 0.9,
 									curatorUrl: pc.curatorUrl,
 									timeoutSeconds: pc.timeoutSeconds,
-									shortcut: curateKey,
 								},
 							});
 							const draft = await generateSummaryForSelectedIndices(
@@ -1289,7 +1196,6 @@ export default function (pi: ExtensionAPI) {
 									progress: 1,
 									curatorUrl: pc.curatorUrl,
 									timeoutSeconds: pc.timeoutSeconds,
-									shortcut: curateKey,
 								},
 							});
 							return draft;
@@ -1445,7 +1351,6 @@ export default function (pi: ExtensionAPI) {
 					progress: 0.5,
 					curatorUrl: handle.url,
 					timeoutSeconds: pc.timeoutSeconds,
-					shortcut: curateKey,
 				},
 			});
 
@@ -1454,24 +1359,6 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
-			const open = platform() === "darwin" ? await getGlimpseOpen() : null;
-			if (open) {
-				try {
-					const win = openInGlimpse(open, handle.url, "Search Curator");
-					glimpseWins.set(callId, win);
-					win.on("closed", () => {
-						if (glimpseWins.get(callId) === win) {
-							glimpseWins.delete(callId);
-							closeCurator(callId);
-						}
-					});
-					return;
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					console.error(`Failed to open Glimpse curator window: ${message}`);
-					glimpseWins.delete(callId);
-				}
-			}
 			await openInBrowser(pi, handle.url);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -1484,13 +1371,6 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 	}
-
-	pi.registerShortcut(curateKey, {
-		description: "Review search results",
-		// Every pending curate opens its browser as soon as it is registered, so there is never a
-		// "searching" curate left for this shortcut to open; it stays registered for compatibility.
-		handler: async () => {},
-	});
 
 	pi.registerShortcut(activityKey, {
 		description: "Toggle web search activity",
@@ -1806,7 +1686,6 @@ export default function (pi: ExtensionAPI) {
 											progress: 1,
 											curatorUrl: pc.curatorUrl,
 											timeoutSeconds: pc.timeoutSeconds,
-											shortcut: curateKey,
 											browserOpenError: pc.browserOpenError,
 										},
 									});
@@ -1820,7 +1699,6 @@ export default function (pi: ExtensionAPI) {
 											progress: 1,
 											curatorUrl: pc.curatorUrl,
 											timeoutSeconds: pc.timeoutSeconds,
-											shortcut: curateKey,
 										},
 									});
 								}
@@ -1923,7 +1801,6 @@ export default function (pi: ExtensionAPI) {
 					curatorUrl?: string;
 					browserOpenError?: string;
 					timeoutSeconds?: number;
-					shortcut?: string;
 					summary?: {
 						text: string;
 						workflow: SummaryWorkflow;
@@ -1944,13 +1821,7 @@ export default function (pi: ExtensionAPI) {
 						if (details?.browserOpenError)
 							lines.push(theme.fg("dim", `  auto-open failed: ${details.browserOpenError}`));
 						const timeout = typeof details?.timeoutSeconds === "number" ? details.timeoutSeconds : undefined;
-						const shortcut = typeof details?.shortcut === "string" ? details.shortcut : curateKey;
-						lines.push(
-							theme.fg(
-								"dim",
-								timeout ? `  auto-submits after ${timeout}s idle; ${shortcut} reopens` : `  ${shortcut} reopens`,
-							),
-						);
+						if (timeout) lines.push(theme.fg("dim", `  auto-submits after ${timeout}s idle`));
 						return new Text(lines.join("\n"), 0, 0);
 					}
 					if (
@@ -1969,12 +1840,7 @@ export default function (pi: ExtensionAPI) {
 							lines.push(theme.fg("muted", `  ${details.curatorUrl}`));
 						}
 						const timeout = typeof details?.timeoutSeconds === "number" ? details.timeoutSeconds : undefined;
-						const shortcut = typeof details?.shortcut === "string" ? details.shortcut : curateKey;
-						if (timeout) {
-							lines.push(theme.fg("dim", `  auto-submits after ${timeout}s idle; ${shortcut} reopens`));
-						} else {
-							lines.push(theme.fg("dim", `  ${shortcut} reopens`));
-						}
+						if (timeout) lines.push(theme.fg("dim", `  auto-submits after ${timeout}s idle`));
 						return new Text(lines.join("\n"), 0, 0);
 					}
 					if (details?.phase === "searching") {
@@ -2755,33 +2621,10 @@ export default function (pi: ExtensionAPI) {
 					if (!shouldAutoOpenCuratorBrowser(loadConfig())) {
 						ctx.ui.notify(`Search curator is running. Open manually: ${handle.url}`, "info");
 					} else {
-						const open = platform() === "darwin" ? await getGlimpseOpen() : null;
-						if (open) {
-							try {
-								const win = openInGlimpse(open, handle.url, "Search Curator");
-								glimpseWins.set(commandCallId, win);
-								win.on("closed", () => {
-									if (glimpseWins.get(commandCallId) === win) {
-										glimpseWins.delete(commandCallId);
-										closeCurator(commandCallId);
-									}
-								});
-							} catch (err) {
-								const message = err instanceof Error ? err.message : String(err);
-								console.error(`Failed to open Glimpse curator window: ${message}`);
-								glimpseWins.delete(commandCallId);
-								try {
-									await openInBrowser(pi, handle.url);
-								} catch (browserErr) {
-									browserOpenError = browserErr instanceof Error ? browserErr.message : String(browserErr);
-								}
-							}
-						} else {
-							try {
-								await openInBrowser(pi, handle.url);
-							} catch (browserErr) {
-								browserOpenError = browserErr instanceof Error ? browserErr.message : String(browserErr);
-							}
+						try {
+							await openInBrowser(pi, handle.url);
+						} catch (browserErr) {
+							browserOpenError = browserErr instanceof Error ? browserErr.message : String(browserErr);
 						}
 						if (browserOpenError) {
 							console.error(`Failed to open curator UI: ${browserOpenError}`);

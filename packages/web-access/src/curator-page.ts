@@ -3615,17 +3615,6 @@ const SCRIPT = `(function() {
     });
   }, 10000);
 
-  var lastResizeHeight = 0;
-  function checkContentHeight() {
-    if (!window.glimpse || typeof window.glimpse.send !== "function") return;
-    var h = document.documentElement.scrollHeight || document.body.scrollHeight;
-    if (h > 0 && Math.abs(h - lastResizeHeight) > 30) {
-      lastResizeHeight = h;
-      window.glimpse.send({ type: "resize", height: h });
-    }
-  }
-  setInterval(checkContentHeight, 500);
-
   if (queries.length === 0 && addSearchInput) {
     addSearchInput.focus();
   }

@@ -393,7 +393,7 @@ function hostnameMatchesNoProxy(hostname: string, port: string, entry: string): 
 		const closingBracket = hostEntry.indexOf("]");
 		if (closingBracket >= 0) {
 			const suffix = hostEntry.slice(closingBracket + 1);
-			if (/^:\\d+$/.test(suffix)) entryPort = suffix.slice(1);
+			if (/^:\d+$/.test(suffix)) entryPort = suffix.slice(1);
 			hostEntry = hostEntry.slice(0, closingBracket + 1);
 		}
 	} else {

@@ -13,7 +13,10 @@ Maintained in `nredd/pi-harness/packages/web-access` as `@nredd/pi-web-access`, 
 - Package layout follows nredd/pi-harness#860: `src/`, `tests/` (non-test files in `tests/fixtures/`), `changes/`. Upstream build and publish scripts, the package lockfile, `SECURITY.md`, the contract evidence probe, the banner and demo video are dropped. The only build left is `npm run build`, an esbuild bundle of `src/mcp-cli.ts` into `dist/mcp-cli.js` for the `pi-web-access-mcp` bin
 - The extension loads `src/index.ts` directly; there is no `dist` bundle of the extension
 - Tests run under vitest on node and bun. Scenarios that upstream ran in a spawned Node child run in-process through `tests/fixtures/run-node.ts`, so they count toward coverage; ESM loader hooks became module mocks
-- OPEN, needs owner approval: `getGlimpseOpen` in `src/index.ts` imports the optional `glimpseui` native window from a computed path (a local resolve, then `npm root -g`). The packed-tarball audit in `scripts/package_contracts.py` rejects both the computed `import()` and the undeclared `glimpseui` import, so `make check-web-access-package-contract` fails on the unmodified port. Proposed cut: drop the Glimpse window (the curator then always opens the system browser). With that one function stubbed locally the contract passes against stock Pi 1.9.0. Nothing was cut
+- CUT (owner approved): the optional Glimpse native curator window (`getGlimpseOpen`, `openInGlimpse`, `glimpseui` resolution and the in-page resize hook). The curator always opens the system browser, so the packed-tarball import audit passes
+- CUT (owner approved): the `curate` shortcut. Its handler was already inert, so the registration, the `shortcuts.curate` config key (now ignored) and the "<key> reopens" hint in curator progress text are gone
+- Test-only cuts: the Glimpse window tests in `tests/index.curator.edges.test.ts` and `tests/index.commands.edges.test.ts`, the Glimpse source pins in `tests/parallel-curator-state.test.ts`, and the inert curate shortcut tests
+- FIXED upstream bugs (owner approved): `hostnameMatchesNoProxy` now parses the port of a bracketed `NO_PROXY` entry (`/^:\d+$/`, was `/^:\\d+$/`); a curator POST with a bare JSON `null` (or other non-object JSON) gets a 400 instead of hanging; `/rewrite` aborts on client disconnect (response `close`, since the request `close` had already fired once the body was read)
 - `userHome()` in `src/utils.ts` reads `HOME` (`USERPROFILE` on Windows) on every call, because Bun caches `os.homedir()`
 
 **Web search, content extraction, and video understanding for Pi agent. OpenAI/Codex search, zero-config Exa search, Brave, Parallel, TinyFish, Search1API, Searchinfinity, Querit, Tavily, Firecrawl, Jina, SERPdive, Kagi, Bocha, Ollama, AnySearch, XCrawl, Valyu, xAI/Grok, Mistral, Bright Data SERP, SerpBase, SerpApi, Linkup, Serper, explicit-only Serply, self-hosted SearXNG, degoog metasearch, self-hosted Crawl4AI extraction, keyless DuckDuckGo, keyless Keenable, optional browser-cookie Gemini Web, Kimi Code Plan search, or bring your own API keys.**
@@ -616,7 +619,6 @@ Config defaults to `~/.pi/agent/web-search.json` when neither `PI_CODING_AGENT_D
     "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
   },
   "shortcuts": {
-    "curate": "ctrl+shift+s",
     "activity": "ctrl+shift+w"
   },
   "ssrf": {
@@ -1085,7 +1087,7 @@ Remote curator sessions print the URL instead of trying to open a browser by def
 }
 ```
 
-When `false`, a requested Curator session never tries to open a Glimpse window or a browser and always prints the URL for you to open manually. For requested local-only Curator sessions it defaults to `true`; remote curator sessions print the URL unless you set `autoOpenBrowser: true` explicitly. This is worth setting locally when you would rather paste the link into a specific browser than have one launched for you. It changes nothing about where the server binds; that is `curatorRemote`'s job alone.
+When `false`, a requested Curator session never tries to open a browser and always prints the URL for you to open manually. For requested local-only Curator sessions it defaults to `true`; remote curator sessions print the URL unless you set `autoOpenBrowser: true` explicitly. This is worth setting locally when you would rather paste the link into a specific browser than have one launched for you. It changes nothing about where the server binds; that is `curatorRemote`'s job alone.
 
 ### Tool activation
 
@@ -1113,12 +1115,11 @@ Deferred exposure always uses dynamic activation, so it can't be combined with `
 
 ### Shortcuts
 
-Both shortcuts are configurable via `~/.pi/agent/web-search.json`:
+The activity shortcut is configurable via `~/.pi/agent/web-search.json`:
 
 ```json
 {
   "shortcuts": {
-    "curate": "ctrl+shift+s",
     "activity": "ctrl+shift+w"
   }
 }

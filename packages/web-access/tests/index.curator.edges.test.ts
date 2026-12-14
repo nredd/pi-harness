@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
@@ -11,7 +11,6 @@ const h = vi.hoisted(() => ({
 	generateSummaryDraft: vi.fn(),
 	rewriteSearchQuery: vi.fn(),
 	spawn: vi.fn(),
-	execFileSync: vi.fn(),
 	platform: vi.fn(),
 	isGeminiWebAvailable: vi.fn(),
 	getActiveGoogleEmail: vi.fn(),
@@ -33,7 +32,6 @@ vi.mock("../src/query-rewrite.ts", () => ({ rewriteSearchQuery: h.rewriteSearchQ
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
 	spawn: h.spawn,
-	execFileSync: h.execFileSync,
 }));
 vi.mock("node:os", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:os")>();
@@ -90,9 +88,6 @@ beforeEach(async () => {
 		meta: { model: "m/x", durationMs: 3, tokenEstimate: 4, fallbackUsed: false },
 	}));
 	h.rewriteSearchQuery.mockImplementation(async (query: string) => `${query} rewritten`);
-	h.execFileSync.mockImplementation(() => {
-		throw new Error("npm unavailable");
-	});
 	h.spawn.mockReset();
 	h.isGeminiWebAvailable.mockResolvedValue(null);
 	h.cookieAccess.mockReturnValue(true);
@@ -387,105 +382,6 @@ test("platform specific browser launch: windows start, linux xdg-open outcomes",
 	h.spawn.mockReturnValueOnce(child({}));
 	await run(6);
 	expect(h.spawn).toHaveBeenCalledWith("xdg-open", ["http://127.0.0.1:9/curator"], { detached: true, stdio: "ignore" });
-});
-
-test("a glimpse window opens, resizes and closes the curator when closed", async () => {
-	const root = withConfig({});
-	const glimpseRoot = join(root, "global");
-	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
-	const windows: any[] = [];
-	(globalThis as any).__glimpseWindows = windows;
-	writeFileSync(
-		join(glimpseRoot, "glimpseui", "src", "glimpse.mjs"),
-		`export function open(html, opts) {
-			const handlers = {};
-			const win = { html, opts, writes: [], closed: 0, on(e, fn) { handlers[e] = fn; }, close() { this.closed++; }, _write(o) { this.writes.push(o); }, handlers };
-			globalThis.__glimpseWindows.push(win);
-			return win;
-		}`,
-	);
-	h.execFileSync.mockReturnValue(`${glimpseRoot}\n`);
-	const mod = await freshImport<any>("index.ts");
-	const fake = makePi();
-	mod.default(fake.pi);
-	const webSearch = fake.tools.get("web_search");
-	const promise = webSearch.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const one = await waitForServer(1);
-	await vi.waitFor(() => expect(windows.length).toBe(1));
-	const win = windows[0];
-	assert.match(win.html, /window\.location\.replace\("http:\/\/127\.0\.0\.1:9\/curator"\)/);
-	win.handlers.ready({ screen: { visibleHeight: 1000 } });
-	win.handlers.ready({ screen: {} });
-	win.handlers.ready(undefined);
-	win.handlers.message(null);
-	win.handlers.message({ type: "other" });
-	win.handlers.message({ type: "resize", height: "x" });
-	win.handlers.message({ type: "resize", height: 100 });
-	win.handlers.message({ type: "resize", height: 5000 });
-	assert.deepEqual(
-		win.writes.map((w: any) => w.height),
-		[400, 850],
-	);
-	await vi.waitFor(() => expect(one.handle.searchesDone).toHaveBeenCalled());
-	win.handlers.closed();
-	const out = await promise;
-	assert.equal(out.details.cancelled, true);
-	// A stale close handler is a no-op.
-	win.handlers.closed();
-});
-
-test("a glimpse window that throws falls back to the browser, and an unloadable module is cached as absent", async () => {
-	const root = withConfig({});
-	const glimpseRoot = join(root, "global");
-	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
-	writeFileSync(
-		join(glimpseRoot, "glimpseui", "src", "glimpse.mjs"),
-		"export function open() { throw new Error('window blew up'); }",
-	);
-	h.execFileSync.mockReturnValue(glimpseRoot);
-	const error = vi.spyOn(console, "error").mockImplementation(() => {});
-	const mod = await freshImport<any>("index.ts");
-	const fake = makePi();
-	mod.default(fake.pi);
-	const webSearch = fake.tools.get("web_search");
-	const promise = webSearch.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const one = await waitForServer(1);
-	await vi.waitFor(() => expect(fake.exec).toHaveBeenCalledWith("open", [one.handle.url]));
-	expect(error).toHaveBeenCalledWith(expect.stringContaining("window blew up"));
-	one.callbacks.onCancel("user");
-	await promise;
-
-	// A module that fails to import is remembered as absent.
-	writeFileSync(join(glimpseRoot, "glimpseui", "src", "glimpse.mjs"), "throw new Error('bad module');");
-	const mod2 = await freshImport<any>("index.ts");
-	const fake2 = makePi();
-	mod2.default(fake2.pi);
-	const p2 = fake2.tools
-		.get("web_search")
-		.execute("c2", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const two = await waitForServer(2);
-	await vi.waitFor(() => expect(fake2.exec).toHaveBeenCalled());
-	two.callbacks.onCancel("user");
-	await p2;
-	const p3 = fake2.tools
-		.get("web_search")
-		.execute("c3", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const three = await waitForServer(3);
-	await vi.waitFor(() => expect(fake2.exec).toHaveBeenCalledTimes(2));
-	three.callbacks.onCancel("user");
-	await p3;
-});
-
-test("the curate shortcut is inert: a pending curate is already curating", async () => {
-	const { fake, webSearch } = await setup({ autoOpenBrowser: false });
-	const ctx = makeCtx();
-	const promise = webSearch.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), ctx);
-	const one = await waitForServer(1);
-	await vi.waitFor(() => expect(one.handle.searchesDone).toHaveBeenCalled());
-	await fake.shortcuts.get("ctrl+shift+s").handler(ctx);
-	expect(ctx.ui.notify).not.toHaveBeenCalled();
-	one.callbacks.onCancel("user");
-	await promise;
 });
 
 test("curated searches report missing context and empty queries", async () => {
@@ -955,15 +851,8 @@ test("search failures that are not errors reach the curator as messages", async 
 	await promise;
 });
 
-test("session shutdown closes windows, pending curates and curator servers", async () => {
-	const root = withConfig({});
-	const glimpseRoot = join(root, "global");
-	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
-	writeFileSync(
-		join(glimpseRoot, "glimpseui", "src", "glimpse.mjs"),
-		`export function open() { return { on() {}, close() { throw new Error("close failed"); }, _write() {} }; }`,
-	);
-	h.execFileSync.mockReturnValue(glimpseRoot);
+test("session shutdown closes pending curates and curator servers", async () => {
+	withConfig({});
 	const mod = await freshImport<any>("index.ts");
 	const fake = makePi();
 	mod.default(fake.pi);
@@ -978,43 +867,6 @@ test("session shutdown closes windows, pending curates and curator servers", asy
 	await fake.emit("session_shutdown", {}, makeCtx());
 	assert.equal((await promise).details.cancelled, true);
 	expect(one.handle.close).toHaveBeenCalled();
-});
-
-test("an npm root without glimpse leaves the browser as the fallback", async () => {
-	const root = withConfig({});
-	h.execFileSync.mockReturnValue(join(root, "empty"));
-	const mod = await freshImport<any>("index.ts");
-	const fake = makePi();
-	mod.default(fake.pi);
-	const promise = fake.tools
-		.get("web_search")
-		.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const one = await waitForServer(captured.length + 1);
-	await vi.waitFor(() => expect(fake.exec).toHaveBeenCalled());
-	one.callbacks.onCancel("user");
-	await promise;
-});
-
-test("a glimpse window that throws a non-Error value falls back to the browser", async () => {
-	const root = withConfig({});
-	const glimpseRoot = join(root, "global");
-	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
-	writeFileSync(
-		join(glimpseRoot, "glimpseui", "src", "glimpse.mjs"),
-		"export function open() { throw 'string window failure'; }",
-	);
-	h.execFileSync.mockReturnValue(glimpseRoot);
-	vi.spyOn(console, "error").mockImplementation(() => {});
-	const mod = await freshImport<any>("index.ts");
-	const fake = makePi();
-	mod.default(fake.pi);
-	const promise = fake.tools
-		.get("web_search")
-		.execute("c1", { query: "a", workflow: "summary-review" }, undefined, vi.fn(), makeCtx());
-	const one = await waitForServer(captured.length + 1);
-	await vi.waitFor(() => expect(fake.exec).toHaveBeenCalled());
-	one.callbacks.onCancel("user");
-	await promise;
 });
 
 test("a launch that fails after the curate already ended leaves nothing to close", async () => {

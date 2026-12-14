@@ -199,19 +199,18 @@ test("web_search renderResult covers partial, error, success and curated views",
 				curatorUrl: "http://x",
 				browserOpenError: "nope",
 				timeoutSeconds: 9,
-				shortcut: "k",
 			}),
 			false,
 			true,
 		),
 		/auto-open failed: nope/,
 	);
-	assert.match(render(result({ phase: "curator-fallback" }), false, true), /ctrl\+shift\+s reopens/);
+	assert.doesNotMatch(render(result({ phase: "curator-fallback" }), false, true), /reopens|auto-submits/);
 	for (const phase of ["curating", "waiting-for-approval", "generating-summary"]) {
 		const out = render(result({ phase, curatorUrl: "http://x", timeoutSeconds: 4 }), false, true);
 		assert.match(out, /auto-submits after 4s idle/);
 	}
-	assert.match(render(result({ phase: "curating" }), false, true), /reopens/);
+	assert.doesNotMatch(render(result({ phase: "curating" }), false, true), /reopens|auto-submits/);
 	assert.match(
 		render(result({ phase: "searching", progress: 0.5, currentQuery: "q".repeat(60) }), false, true),
 		/\.\.\./,
@@ -411,13 +410,11 @@ test("get_search_content renderCall and renderResult describe the lookup", async
 	assert.match(render({ content: [], details: {} }, true), /Content/);
 });
 
-test("the activity shortcut toggles the widget and the curate shortcut ignores idle state", async () => {
+test("the activity shortcut toggles the widget and no curate shortcut is registered", async () => {
 	const { fake, mod } = await setup({ shortcuts: { curate: "ctrl+k", activity: "ctrl+j" } });
 	assert.ok(mod);
 	const ctx = makeCtx();
-	const curate = fake.shortcuts.get("ctrl+k");
-	await curate.handler(ctx);
-	expect(ctx.ui.notify).not.toHaveBeenCalled();
+	assert.deepEqual([...fake.shortcuts.keys()], ["ctrl+j"]);
 	const activity = fake.shortcuts.get("ctrl+j");
 	const { activityMonitor } = await import("../src/activity.ts");
 	await activity.handler(ctx);
@@ -509,10 +506,9 @@ test("render branches for short lists, missing counts and unset shortcuts", asyn
 	const search = fake.tools.get("web_search");
 	const render = (tool: any, res: any, expanded = false, isPartial = false) =>
 		renderText(tool.renderResult(res, { expanded, isPartial }, theme));
-	assert.match(
-		render(search, result({ phase: "curating", shortcut: "ctrl+x", timeoutSeconds: 3 }), false, true),
-		/ctrl\+x reopens/,
-	);
+	const curating = render(search, result({ phase: "curating", timeoutSeconds: 3 }), false, true);
+	assert.match(curating, /auto-submits after 3s idle/);
+	assert.doesNotMatch(curating, /reopens/);
 	const base = { queryCount: 1, successfulQueries: 1, totalResults: 1 };
 	const few = [{ query: "q", provider: "exa", answer: null, error: null, sources: [] }];
 	assert.match(render(search, result({ ...base, curated: true, curatedQueries: few }), true), /1 of 1 queries kept/);

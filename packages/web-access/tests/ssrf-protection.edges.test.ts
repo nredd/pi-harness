@@ -149,7 +149,12 @@ test("trustEnvProxy honours protocol-specific proxies, NO_PROXY forms and port d
 	assert.equal(await trusted("http://a.test/", { HTTP_PROXY: proxy, NO_PROXY: "[" }), true);
 	assert.equal(await trusted("http://a.test/", { HTTP_PROXY: proxy, NO_PROXY: ":80" }), true);
 	assert.equal(await trusted("http://a.test/", { HTTP_PROXY: proxy, NO_PROXY: "[::1]:9" }), true);
-	// The bracket-port pattern in the source is `/^:\\d+$/`, which only matches a literal backslash form.
+	// A bracketed entry parses its numeric port: it bypasses the proxy only on that port. IP literals never
+	// reach the proxy decision, so a bracketed hostname is what makes the branch observable.
+	assert.equal(await trusted("http://a.test:8080/", { HTTP_PROXY: proxy, NO_PROXY: "[a.test]:8080" }), false);
+	assert.equal(await trusted("http://a.test:9/", { HTTP_PROXY: proxy, NO_PROXY: "[a.test]:8080" }), true);
+	assert.equal(await trusted("http://a.test/", { HTTP_PROXY: proxy, NO_PROXY: "[a.test]:80" }), false);
+	assert.equal(await trusted("http://a.test:9/", { HTTP_PROXY: proxy, NO_PROXY: "[a.test]" }), false);
 	assert.equal(await trusted("http://a.test/", { HTTP_PROXY: proxy, NO_PROXY: "[::1]:\\dd" }), true);
 	assert.equal(await trusted("http://a.test/", { all_proxy: proxy }), true);
 });

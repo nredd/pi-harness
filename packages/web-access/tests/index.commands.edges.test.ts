@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
@@ -10,7 +10,6 @@ const h = vi.hoisted(() => ({
 	search: vi.fn(),
 	generateSummaryDraft: vi.fn(),
 	rewriteSearchQuery: vi.fn(),
-	execFileSync: vi.fn(),
 	spawn: vi.fn(),
 	platform: vi.fn(),
 	isGeminiWebAvailable: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("../src/summary-review.ts", async (importOriginal) => ({
 vi.mock("../src/query-rewrite.ts", () => ({ rewriteSearchQuery: h.rewriteSearchQuery }));
 vi.mock("node:child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:child_process")>()),
-	execFileSync: h.execFileSync,
 	spawn: h.spawn,
 }));
 vi.mock("node:os", async (importOriginal) => {
@@ -88,9 +86,6 @@ beforeEach(() => {
 		meta: { model: "m/x", durationMs: 3, tokenEstimate: 4, fallbackUsed: false },
 	}));
 	h.rewriteSearchQuery.mockImplementation(async (query: string) => `${query} rewritten`);
-	h.execFileSync.mockImplementation(() => {
-		throw new Error("npm unavailable");
-	});
 	h.isGeminiWebAvailable.mockResolvedValue(null);
 	h.getActiveGoogleEmail.mockResolvedValue(null);
 	h.cookieAccess.mockReturnValue(true);
@@ -271,62 +266,6 @@ test("/websearch auto-open can be disabled and browser launch failures are repor
 	env.fake.exec.mockRejectedValue("string failure");
 	await env.fake.commands.get("websearch").handler("", ctx);
 	expect(error).toHaveBeenCalledWith(expect.stringContaining("string failure"));
-});
-
-test("/websearch opens a glimpse window and falls back to the browser when it fails", async () => {
-	const root = withConfig({});
-	const glimpseRoot = join(root, "global");
-	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
-	const modulePath = join(glimpseRoot, "glimpseui", "src", "glimpse.mjs");
-	(globalThis as any).__cmdWindows = [];
-	writeFileSync(
-		modulePath,
-		`export function open(html, opts) {
-			const handlers = {};
-			const win = { on(e, fn) { handlers[e] = fn; }, close() {}, _write() {}, handlers };
-			globalThis.__cmdWindows.push(win);
-			return win;
-		}`,
-	);
-	h.execFileSync.mockReturnValue(glimpseRoot);
-	const error = vi.spyOn(console, "error").mockImplementation(() => {});
-	const mod = await freshImport<any>("index.ts");
-	const fake = makePi();
-	mod.default(fake.pi);
-	const command = fake.commands.get("websearch");
-	const ctx = makeCtx();
-	await command.handler("", ctx);
-	const windows = (globalThis as any).__cmdWindows;
-	assert.equal(windows.length, 1);
-	windows[0].handlers.closed();
-	expect(captured[0].handle.close).toHaveBeenCalled();
-	windows[0].handlers.closed();
-
-	// A window that fails to open falls back to the browser, whose own failure is reported.
-	const failing = (name: string, body: string) => {
-		mkdirSync(join(root, name, "glimpseui", "src"), { recursive: true });
-		writeFileSync(join(root, name, "glimpseui", "src", "glimpse.mjs"), body);
-		h.execFileSync.mockReturnValue(join(root, name));
-	};
-	failing("g2", "export function open() { throw new Error('window failed'); }");
-	const mod2 = await freshImport<any>("index.ts");
-	const fake2 = makePi();
-	mod2.default(fake2.pi);
-	await fake2.commands.get("websearch").handler("", ctx);
-	expect(fake2.exec).toHaveBeenCalled();
-	expect(error).toHaveBeenCalledWith(expect.stringContaining("window failed"));
-	fake2.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "still no browser" });
-	await fake2.commands.get("websearch").handler("", ctx);
-	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("did not open automatically"), "info");
-	fake2.exec.mockRejectedValue("string");
-	await fake2.commands.get("websearch").handler("", ctx);
-	failing("g3", "export function open() { throw 'string window'; }");
-	const mod3 = await freshImport<any>("index.ts");
-	const fake3 = makePi();
-	mod3.default(fake3.pi);
-	await fake3.commands.get("websearch").handler("", ctx);
-	fake3.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "x" });
-	await fake3.commands.get("websearch").handler("", ctx);
 });
 
 test("/websearch tolerates searches that finish after the curator was closed", async () => {

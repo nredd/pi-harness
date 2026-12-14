@@ -120,7 +120,11 @@ function parseJSONBody(req: IncomingMessage): Promise<unknown> {
 
 async function parseBodyOrSend(req: IncomingMessage, res: ServerResponse): Promise<unknown | null> {
 	try {
-		return await parseJSONBody(req);
+		const body = await parseJSONBody(req);
+		// A bare `null`, number, string or boolean is valid JSON but not a request object; callers treat a falsy
+		// result as "response already sent", so answer it here instead of leaving the client hanging.
+		if (body === null || typeof body !== "object") throw new Error("Invalid JSON: expected an object");
+		return body;
 	} catch (err) {
 		// `parseJSONBody` only rejects with `Error` instances.
 		const message = (err as Error).message;
@@ -269,10 +273,6 @@ export function startCuratorServer(
 		state === "RESULT_SELECTION" && clientIdleMs !== null && clientIdleMs >= getEffectiveTimeoutMs();
 
 	function validateToken(body: unknown, res: ServerResponse): boolean {
-		if (!body || typeof body !== "object") {
-			sendJson(res, 400, { ok: false, error: "Invalid body" });
-			return false;
-		}
 		if ((body as { token?: string }).token !== sessionToken) {
 			sendJson(res, 403, { ok: false, error: "Invalid session" });
 			return false;
@@ -610,7 +610,10 @@ export function startCuratorServer(
 					return;
 				}
 				const controller = new AbortController();
-				req.on("close", () => controller.abort());
+				// The request is fully read by now, so only the response/socket close reports a client disconnect.
+				res.once("close", () => {
+					if (!res.writableFinished) controller.abort();
+				});
 				touchHeartbeat();
 				try {
 					const rewritten = await callbacks.onRewriteQuery(query.trim(), controller.signal);

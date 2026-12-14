@@ -148,6 +148,7 @@ test("request bodies are validated before any route logic runs", async () => {
 	for (const path of ["/heartbeat", "/provider", "/search", "/summarize", "/rewrite", "/submit", "/cancel"]) {
 		assert.equal((await post(handle, path, "{ nope", true)).status, 400, path);
 		assert.equal((await post(handle, path, "5", true)).status, 400, path);
+		assert.equal((await post(handle, path, "null", true)).status, 400, path);
 		assert.equal((await post(handle, path, { token: "wrong" })).status, 403, path);
 	}
 	let status: number | string = 0;
@@ -311,21 +312,6 @@ test("query rewrites validate input and map failures to statuses", async () => {
 	assert.deepEqual([failed.status, (await failed.json()).error], [500, "llm down"]);
 	onRewriteQuery.mockRejectedValueOnce("bad");
 	assert.equal((await (await authed(handle, "/rewrite", { query: "q" })).json()).error, "Rewrite failed");
-	// By the time the handler registers its `close` listener the request body is consumed and the
-	// event has already fired, so simulate the disconnect the listener is meant to observe.
-	const original = http.IncomingMessage.prototype.on;
-	vi.spyOn(http.IncomingMessage.prototype, "on").mockImplementation(function (this: unknown, event, listener) {
-		if (event === "close" && String(listener).includes("abort")) setImmediate(() => (listener as () => void)());
-		return original.call(this as http.IncomingMessage, event, listener as never);
-	});
-	onRewriteQuery.mockImplementationOnce(
-		(_query, signal) =>
-			new Promise((_resolve, reject) => {
-				signal.addEventListener("abort", () => reject(new Error("aborted")));
-			}),
-	);
-	const aborted = await authed(handle, "/rewrite", { query: "slow" });
-	assert.deepEqual([aborted.status, (await aborted.json()).error], [409, "aborted"]);
 });
 
 const META = { model: "m", durationMs: 1, tokenEstimate: 2, fallbackUsed: false };

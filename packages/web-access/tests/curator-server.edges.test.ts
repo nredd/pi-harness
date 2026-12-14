@@ -293,16 +293,13 @@ test("a keepalive tick after the client disconnected finds no stream", async () 
 	vi.advanceTimersByTime(15000);
 });
 
-test("every POST route rejects bad tokens and leaves a literal null body unanswered", async () => {
+test("every POST route rejects bad tokens and answers non-object JSON bodies with a 400", async () => {
 	const { base } = await boot();
 	for (const path of ["/heartbeat", "/provider", "/search", "/summarize", "/rewrite", "/submit", "/cancel"]) {
 		assert.equal((await post(base, path, {}, "wrong")).status, 403, path);
-		assert.equal((await post(base, path, "7", null)).status, 400, path);
-		const hung = await Promise.race([
-			post(base, path, "null", null).then(() => "answered"),
-			new Promise((resolve) => setTimeout(() => resolve("hung"), 60)),
-		]);
-		assert.equal(hung, "hung", path);
+		for (const literal of ["7", "null", "0", "false", '""']) {
+			assert.equal((await post(base, path, literal, null)).status, 400, `${path} ${literal}`);
+		}
 	}
 });
 
@@ -337,15 +334,6 @@ test("body parsing rejects bad JSON, oversize bodies and aborted requests", asyn
 		}, 20);
 	});
 	await new Promise((r) => setTimeout(r, 30));
-});
-
-test("a literal null body is never answered", async () => {
-	const { base } = await boot();
-	const controller = new AbortController();
-	const pending = post(base, "/cancel", "null", null).catch((err) => err);
-	setTimeout(() => controller.abort(), 0);
-	const raced = await Promise.race([pending, new Promise((r) => setTimeout(() => r("hung"), 300))]);
-	assert.equal(raced, "hung");
 });
 
 test("heartbeats adjust the timeout and report client idleness", async () => {
@@ -559,37 +547,31 @@ test("rewrites validate the query and map failures", async () => {
 	assert.equal((await (await post(base, "/rewrite", { query: "q" })).json()).error, "Rewrite failed");
 });
 
-test("a rewrite abandoned by the client aborts its signal", async () => {
-	// Node may already have emitted `close` for a fully read request, so drive the listener directly.
-	const closeListeners: Array<() => void> = [];
-	const realOn = http.IncomingMessage.prototype.on;
-	vi.spyOn(http.IncomingMessage.prototype, "on").mockImplementation(function (
-		this: http.IncomingMessage,
-		event,
-		listener,
-	) {
-		if (event === "close") closeListeners.push(listener as () => void);
-		return realOn.call(this, event, listener as never);
-	});
-	let started: () => void = () => undefined;
-	const startedPromise = new Promise<void>((resolve) => {
+test("a rewrite abandoned by a real client disconnect aborts its signal", async () => {
+	let started: (signal: AbortSignal) => void = () => undefined;
+	const startedPromise = new Promise<AbortSignal>((resolve) => {
 		started = resolve;
 	});
-	const { base } = await boot(
+	const { handle } = await boot(
 		{},
 		{
 			onRewriteQuery: (_query, signal) => {
-				started();
+				started(signal);
 				return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("gone"))));
 			},
 		},
 	);
-	const pending = post(base, "/rewrite", { query: "q" });
-	await startedPromise;
-	for (const listener of closeListeners) listener();
-	const response = await pending;
-	assert.equal(response.status, 409);
-	assert.equal((await response.json()).error, "gone");
+	const url = new URL(handle.url);
+	const body = JSON.stringify({ token: TOKEN, query: "q" });
+	const socket = net.connect(Number(url.port), url.hostname);
+	socket.on("error", () => undefined);
+	socket.write(
+		`POST /rewrite HTTP/1.1\r\nHost: ${url.host}\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+	);
+	const signal = await startedPromise;
+	assert.equal(signal.aborted, false);
+	socket.destroy();
+	await vi.waitFor(() => assert.equal(signal.aborted, true));
 });
 
 test("submit validates selection, summary and metadata", async () => {
