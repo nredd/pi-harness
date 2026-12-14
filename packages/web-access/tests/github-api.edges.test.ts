@@ -133,13 +133,13 @@ test("fetchViaApi truncates long trees and readmes and titles a subpath", async 
 	const paths = Array.from({ length: 205 }, (_, i) => `f${i}`);
 	gh((args) => {
 		if (args[1].includes("/git/trees/")) return { stdout: paths.join("\n") };
-		if (args[1].includes("/readme")) return { stdout: b64("x".repeat(9000)) };
+		if (args[1].includes("/readme")) return { stdout: b64("x".repeat(100_001)) };
 	});
 	const result = await fetchViaApi("u", "o", "r", { ...INFO, type: "tree", ref: "dev", path: "src" });
 	assert.equal(result?.title, "o/r - src");
 	assert.match(result?.content ?? "", /f199\n\.\.\. \(205 total entries\)/);
 	assert.doesNotMatch(result?.content ?? "", /f200/);
-	assert.match(result?.content ?? "", /x{8192}\n\n\[README truncated at 8K chars\]/);
+	assert.match(result?.content ?? "", /x{100000}\n\n\[README truncated at 100K chars\]/);
 });
 
 test("fetchViaApi works from the tree alone or the readme alone, and fails when neither exists", async () => {

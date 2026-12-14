@@ -5,8 +5,8 @@ import type { QueryResultData } from "./storage.ts";
 import {
 	findModelWithProviderRouting,
 	isModelInScope,
+	resolveHelperModelSelector,
 	type SummaryThinkingLevel,
-	splitThinkingSuffix,
 } from "./summary-model-scope.ts";
 
 type ProviderHeaders = Record<string, string | null>;
@@ -38,6 +38,8 @@ export type SummaryGenerationContext = Pick<
 	ExtensionContext,
 	"model" | "modelRegistry" | "sessionManager" | "scopedModels"
 >;
+
+type SummaryModelFailure = { model: string; reason: string; message: string };
 
 function estimateTokens(text: string): number {
 	// Only ever called with non-empty summaries.
@@ -205,20 +207,7 @@ export function buildDeterministicSummary(results: QueryResultData[]): { summary
 	};
 }
 
-function parseModelSelector(value: string): { provider: string; id: string; thinkingLevel?: SummaryThinkingLevel } {
-	const selector = splitThinkingSuffix(value);
-	const slashIndex = selector.value.indexOf("/");
-	if (slashIndex <= 0 || slashIndex >= selector.value.length - 1) {
-		throw new Error(`Invalid summary model: ${value}. Use provider/model-id.`);
-	}
-	return {
-		provider: selector.value.slice(0, slashIndex),
-		id: selector.value.slice(slashIndex + 1),
-		thinkingLevel: selector.thinkingLevel,
-	};
-}
-
-async function resolveThinkingLevel(
+export async function resolveThinkingLevel(
 	model: Model<Api>,
 	requested?: SummaryThinkingLevel,
 ): Promise<ModelThinkingLevel | undefined> {
@@ -229,7 +218,8 @@ async function resolveThinkingLevel(
 
 async function resolveSummaryModelCandidates(
 	ctx: SummaryGenerationContext,
-	modelOverride?: string,
+	modelOverride: string | undefined,
+	preferredFallback: boolean,
 ): Promise<{
 	candidates: Array<{
 		model: Model<Api>;
@@ -237,12 +227,22 @@ async function resolveSummaryModelCandidates(
 		headers?: ProviderHeaders;
 		thinkingLevel?: SummaryThinkingLevel;
 	}>;
-	errors: string[];
+	failures: SummaryModelFailure[];
 }> {
 	const specs: Array<{ provider: string; id: string; thinkingLevel?: SummaryThinkingLevel }> = [];
+	const failures: SummaryModelFailure[] = [];
 	const normalizedOverride = typeof modelOverride === "string" ? modelOverride.trim() : "";
-	if (normalizedOverride.length > 0) specs.push(parseModelSelector(normalizedOverride));
-	specs.push(...PREFERRED_SUMMARY_MODELS);
+	if (normalizedOverride.length > 0) {
+		const spec = resolveHelperModelSelector(normalizedOverride, "summary model", ctx.model);
+		if (spec) specs.push(spec);
+		else
+			failures.push({
+				model: normalizedOverride,
+				reason: "no active Pi session model",
+				message: `Summary model not found: ${normalizedOverride} (no active Pi session model)`,
+			});
+	}
+	if (preferredFallback) specs.push(...PREFERRED_SUMMARY_MODELS);
 
 	const candidates: Array<{
 		model: Model<Api>;
@@ -250,7 +250,6 @@ async function resolveSummaryModelCandidates(
 		headers?: ProviderHeaders;
 		thinkingLevel?: SummaryThinkingLevel;
 	}> = [];
-	const errors: string[] = [];
 	const seen = new Set<string>();
 	for (const spec of specs) {
 		const value = `${spec.provider}/${spec.id}`;
@@ -259,21 +258,28 @@ async function resolveSummaryModelCandidates(
 
 		const model = findModelWithProviderRouting(ctx.modelRegistry, spec.provider, spec.id);
 		if (!model) {
-			errors.push(`Summary model not found: ${value}`);
+			failures.push({ model: value, reason: "not found", message: `Summary model not found: ${value}` });
 			continue;
 		}
 		if (!isModelInScope(model, ctx.scopedModels)) {
-			errors.push(`Summary model is not enabled: ${value}`);
+			failures.push({ model: value, reason: "not enabled", message: `Summary model is not enabled: ${value}` });
 			continue;
 		}
 		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 		if (!auth.ok) {
-			errors.push(`No API key available for summary model ${value}`);
+			failures.push({ model: value, reason: "no API key", message: `No API key available for summary model ${value}` });
 			continue;
 		}
 		candidates.push({ model, apiKey: auth.apiKey, headers: auth.headers, thinkingLevel: spec.thinkingLevel });
 	}
-	return { candidates, errors };
+	return { candidates, failures };
+}
+
+function summaryUnavailableReason(failures: SummaryModelFailure[]): string {
+	if (failures.length === 0) return "summary-model-unavailable";
+	if (failures.length === 1) return `summary-model-unavailable: ${failures[0].message}`;
+	const list = failures.map((failure) => `${failure.model} (${failure.reason})`).join(", ");
+	return `summary-model-unavailable: none of the ${failures.length} summary models could be used: ${list}; set summaryModel in web-search.json to a model you can use`;
 }
 
 function buildFallbackSummary(
@@ -322,6 +328,7 @@ export async function generateSummaryDraft(
 	completeFn?: CompleteFunction,
 	deadlineMs = SUMMARY_GENERATION_DEADLINE_MS,
 	instructions?: string,
+	options: { preferredFallback?: boolean } = {},
 ): Promise<{ summary: string; meta: SummaryMeta }> {
 	if (!ctx?.modelRegistry) {
 		throw new Error("Summary generation context unavailable");
@@ -393,7 +400,9 @@ export async function generateSummaryDraft(
 				completeFn ??= usesRegistryComplete
 					? (registry.complete!.bind(registry) as CompleteFunction)
 					: piAiCompat!.complete;
-			resolved = await raceSummaryOperation(resolveSummaryModelCandidates(ctx, modelOverride));
+			resolved = await raceSummaryOperation(
+				resolveSummaryModelCandidates(ctx, modelOverride, options.preferredFallback ?? true),
+			);
 		} catch (err) {
 			checkSummaryDeadline();
 			const message = err instanceof Error ? err.message : String(err);
@@ -404,7 +413,7 @@ export async function generateSummaryDraft(
 			);
 		}
 
-		let lastError = resolved.errors.at(-1);
+		const failures = resolved.failures;
 		for (const { model, apiKey, headers, thinkingLevel } of resolved.candidates) {
 			const startedAt = Date.now();
 			try {
@@ -474,15 +483,12 @@ export async function generateSummaryDraft(
 			} catch (err) {
 				checkSummaryDeadline();
 				if (isAbortError(err)) throw err;
-				lastError = err instanceof Error ? err.message : String(err);
+				const message = err instanceof Error ? err.message : String(err);
+				failures.push({ model: `${model.provider}/${model.id}`, reason: message, message });
 			}
 		}
 
-		return buildFallbackSummary(
-			results,
-			lastError ? `summary-model-unavailable: ${lastError}` : "summary-model-unavailable",
-			Date.now() - generationStartedAt,
-		);
+		return buildFallbackSummary(results, summaryUnavailableReason(failures), Date.now() - generationStartedAt);
 	} catch (err) {
 		if (signal?.aborted) throw new Error("Aborted");
 		if (err === deadlineMarker) {

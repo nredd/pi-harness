@@ -28,14 +28,14 @@ test("JSON-string arrays become arrays; other values are untouched", () => {
 	assert.equal(parseStringifiedArrays(unchanged, ["provider"]), unchanged);
 });
 
-test("web_search repairs a stringified provider array before validation", async () => {
+test("web_search repairs stringified queries but leaves the provider string for the provider parser", async () => {
 	const home = tempDir("pi-web-access-args-");
 	const result = await runNode(["--input-type=module"], {
 		input: `
 			const tools = [];
 			(await import(${JSON.stringify(indexUrl)})).default({ registerTool(t) { tools.push(t); }, registerCommand() {}, registerShortcut() {}, on() {} });
 			const search = tools.find((t) => t.name === "web_search");
-			console.log(JSON.stringify(search.prepareArguments({ provider: '["parallel-mcp"]', queries: ["q"] })));
+			console.log(JSON.stringify(search.prepareArguments({ provider: '["parallel-mcp"]', queries: '["q"]' })));
 		`,
 		encoding: "utf8",
 		env: {
@@ -47,5 +47,8 @@ test("web_search repairs a stringified provider array before validation", async 
 		},
 	});
 	assert.equal(result.status, 0, result.stderr);
-	assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop()), { provider: ["parallel-mcp"], queries: ["q"] });
+	assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").pop()), {
+		provider: '["parallel-mcp"]',
+		queries: ["q"],
+	});
 });

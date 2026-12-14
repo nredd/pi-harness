@@ -45,6 +45,15 @@ const PROVIDERS = [
 	["ceramic", "ceramic.ts", "isCeramicAvailable", "searchWithCeramic"],
 	["deepseek", "deepseek.ts", "isDeepSeekAvailable", "searchWithDeepSeek"],
 	["linkup", "linkup.ts", "isLinkupAvailable", "searchWithLinkup"],
+	["ninerouter", "ninerouter.ts", "isNineRouterAvailable", "searchWithNineRouter"],
+	["cloudflare", "cloudflare-search.ts", "isCloudflareSearchAvailable", "searchWithCloudflare"],
+	["searchapi", "searchapi.ts", "isSearchApiAvailable", "searchWithSearchApi"],
+	["tabstack", "tabstack.ts", "isTabstackAvailable", "searchWithTabstack"],
+	["sofya", "sofya.ts", "isSofyaAvailable", "searchWithSofya"],
+	["outcrawl", "outcrawl.ts", "isOutcrawlAvailable", "searchWithOutcrawl"],
+	["specstream", "specstream.ts", "isSpecStreamAvailable", "searchWithSpecStream"],
+	["autom", "autom.ts", "isAutomAvailable", "searchWithAutom"],
+	["cloro", "cloro.ts", "isCloroAvailable", "searchWithCloro"],
 ] as const;
 
 /** One class for every registration, so `instanceof` checks agree across re-registered mocks. */
@@ -225,8 +234,8 @@ test("every provider has a label and an explicit dispatch", async () => {
 		assert.equal(response.answer, `from ${provider}`);
 	}
 	assert.equal(mod.providerLabel("exa"), "Exa");
-	fake("exa").impl = async () => null;
-	await expect(mod.search("q", { provider: "exa" })).rejects.toThrow(/Exa search returned no results/);
+	fake("exa").impl = async () => ({ answer: "", results: [] });
+	assert.deepEqual((await mod.search("q", { provider: "exa" })).results, []);
 });
 
 test("the explicit Gemini provider combines API and web results strictly", async () => {
@@ -428,6 +437,40 @@ test("configured routing walks providers, honors fallbackOn and reports exhausti
 	await expect(mod.search("q")).rejects.toMatchObject({ kind: "auth" });
 });
 
+test("configured routing ignores invalid domain filters and stops at its deadline", async () => {
+	const mod = await load({ searchRouting: { providers: ["brave"], fallbackOn: ["domain-miss"], timeoutMs: 1000 } });
+	fake("brave").available = true;
+	fake("brave").impl = async () => ok("kept");
+	assert.equal((await mod.search("q", { domainFilter: ["   "] })).answer, "kept");
+	const deadline = new AbortController();
+	vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+	const availability = fake("brave");
+	Object.defineProperty(availability, "available", {
+		configurable: true,
+		get: () => {
+			deadline.abort();
+			return true;
+		},
+	});
+	try {
+		await expect(mod.search("q")).rejects.toThrow(/brave: routing timeout after 1000ms/);
+		const caller = new AbortController();
+		vi.mocked(AbortSignal.timeout).mockReturnValue(new AbortController().signal);
+		Object.defineProperty(availability, "available", {
+			configurable: true,
+			get: () => {
+				caller.abort();
+				return true;
+			},
+		});
+		await expect(mod.search("q", { signal: caller.signal })).rejects.toThrow(/Aborted/);
+		vi.mocked(AbortSignal.timeout).mockReturnValue(deadline.signal);
+	} finally {
+		Object.defineProperty(availability, "available", { configurable: true, writable: true, value: true });
+	}
+	await expect(mod.search("q")).rejects.toThrow(/routing timeout after 1000ms/);
+});
+
 test("every provider reports availability to configured routing", async () => {
 	const mod = await load({
 		searchRouting: {
@@ -618,6 +661,9 @@ test("automatic selection falls through to later providers and Gemini, keeping t
 	world.fetchGemini = async () => json({ candidates: [{ content: { parts: [{ text: "gemini answer" }] } }] });
 	assert.equal((await mod.search("q")).provider, "gemini");
 	world.fetchGemini = async () => json({ candidates: [] });
+	await expect(mod.search("q", { provider: "gemini", model: "gemini-3.6-flash" })).rejects.toThrow(
+		/Gemini API returned no answer or sources/,
+	);
 	world.geminiApi = true;
 	fake("searxng").available = true;
 	fake("searxng").impl = async () => ({ answer: "", results: [] });

@@ -126,6 +126,11 @@ test("explicit provider array overrides configured provider and runs only the se
 	assert.deepEqual(calls.sort(), ["https://api.perplexity.ai/search", "https://api.tavily.com/search"]);
 });
 
+test("explicit comma-separated providers override the configured provider", async () => {
+	const calls = await runTool(await createConfig(), "Tavily, openai");
+	assert.deepEqual(calls.sort(), ["https://api.openai.com/v1/responses", "https://api.tavily.com/search"]);
+});
+
 test("explicit auto uses configured provider", async () => {
 	const calls = await runTool(await createConfig(), "auto");
 	assert.deepEqual(calls, ["https://api.perplexity.ai/search"]);

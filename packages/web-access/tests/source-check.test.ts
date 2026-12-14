@@ -49,6 +49,152 @@ test("fetched content supplies exact passages when the provider snippet is empty
 	assert.deepEqual(artifact.passages[0].extraction_span, { start: 0, end: 37 });
 });
 
+test("fetched passages keep sentences whole across internal periods such as domain names", () => {
+	const content =
+		'He said "intro." A number of domains such as example.com and example.org are maintained for documentation purposes. Tail.';
+	const passages = buildPassages(
+		[
+			{
+				rank: 1,
+				url: "https://www.iana.org/domains/reserved",
+				title: "Reserved",
+				snippet: "",
+				quality: "official_docs",
+			},
+		],
+		[{ url: "https://www.iana.org/domains/reserved", title: "Reserved", content, error: null }],
+		"example.com and example.org documentation",
+	);
+	const expected = "A number of domains such as example.com and example.org are maintained for documentation purposes.";
+	assert.deepEqual(
+		passages.map((passage) => passage.text),
+		[expected],
+	);
+	assert.equal(content.slice(passages[0].extraction_span.start, passages[0].extraction_span.end), expected);
+});
+
+test("fetched passages are picked by the claim, including short acronyms, even when a snippet exists", () => {
+	const content =
+		"Tell us about the tls setup. Pricing starts at five dollars a month. Every request requires a token. Connections to the API use TLS only. Rapid capital growth requires patience.";
+	const passages = buildPassages(
+		[
+			{
+				rank: 1,
+				url: "https://docs.example.com/api",
+				title: "API",
+				snippet: "Pricing starts at five dollars.",
+				quality: "official_docs",
+			},
+		],
+		[{ url: "https://docs.example.com/api", title: "API", content, error: null }],
+		"API requires TLS",
+	);
+	assert.deepEqual(
+		passages.slice(1).map((passage) => passage.text),
+		[
+			"Connections to the API use TLS only.",
+			"Every request requires a token.",
+			"Rapid capital growth requires patience.",
+		],
+	);
+});
+
+// Reproduces a real OpenAI-provider result: the snippet was cut from OpenAI's answer, not from the npm docs page.
+const GENERATED_SNIPPET = "The minor number is effectively the breaking-change boundary. (docs.npmjs.com)";
+const SEMVER_PAGE =
+	'Caret Ranges. Many authors treat a 0.x version as if the x were the major "breaking-change" indicator. Unrelated tail.';
+
+test("generated provider snippets are labelled when no page text is available", () => {
+	const artifact = buildResearchArtifact({
+		query: "a 0.x minor bump is breaking",
+		results: [
+			{ ...result("https://docs.npmjs.com/semver", GENERATED_SNIPPET), snippetSource: "generated" },
+			result("https://example.org/page", "Exa page text about breaking changes.", 2),
+		],
+	});
+	assert.equal(artifact.sources[0].snippet_source, "generated");
+	assert.equal(artifact.sources[1].snippet_source, undefined);
+	assert.equal(artifact.passages[0].origin, "provider_summary");
+	assert.equal(artifact.passages[0].text, GENERATED_SNIPPET);
+	assert.equal(artifact.passages[1].origin, undefined);
+});
+
+test("a generated snippet stays labelled next to fetched page text", () => {
+	const url = "https://docs.npmjs.com/semver";
+	const artifact = buildResearchArtifact({
+		query: "a 0.x minor bump is a breaking change",
+		results: [{ ...result(url, GENERATED_SNIPPET), snippetSource: "generated" }],
+		fetched: [{ url, title: "semver", content: SEMVER_PAGE, error: null }],
+	});
+	const [snippet, ...pagePassages] = artifact.passages;
+	assert.equal(snippet.origin, "provider_summary");
+	assert.equal(snippet.text, GENERATED_SNIPPET);
+	assert.ok(pagePassages.length > 0);
+	for (const passage of pagePassages) {
+		assert.equal(passage.origin, undefined);
+		assert.equal(SEMVER_PAGE.slice(passage.extraction_span.start, passage.extraction_span.end), passage.text);
+	}
+});
+
+test("a generated snippet is kept, labelled, when the page fetch fails", () => {
+	const url = "https://docs.npmjs.com/semver";
+	const artifact = buildResearchArtifact({
+		query: "breaking change",
+		results: [{ ...result(url, GENERATED_SNIPPET), snippetSource: "generated" }],
+		fetched: [{ url, title: "", content: "", error: "HTTP 503" }],
+	});
+	assert.deepEqual(
+		artifact.passages.map((passage) => passage.origin),
+		["provider_summary"],
+	);
+});
+
+test("source_check labels OpenAI citation snippets as provider summary text", async () => {
+	await withProviderKey(
+		"OPENAI_API_KEY",
+		async () =>
+			new Response(
+				JSON.stringify({
+					output: [
+						{ type: "web_search_call", action: { sources: [] } },
+						{
+							type: "message",
+							content: [
+								{
+									type: "output_text",
+									text: `For 0.x versions a minor bump can be breaking. ${GENERATED_SNIPPET}`,
+									annotations: [
+										{
+											type: "url_citation",
+											url: "https://docs.npmjs.com/semver",
+											title: "semver",
+											start_index: 10,
+											end_index: 40,
+										},
+									],
+								},
+							],
+						},
+					],
+				}),
+				{ status: 200 },
+			),
+		async () => {
+			const { tool } = registerSourceCheck();
+			const response = await tool.execute(
+				"call",
+				{ claim: "0.x minor bump is breaking", provider: "openai" },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			const passage = response.details.artifact.passages[0];
+			assert.equal(passage.origin, "provider_summary");
+			assert.match(response.content[0].text, /- p-1-0 \[provider summary, not page text\]: For 0\.x/);
+		},
+	);
+});
+
 test("artifact assembly handles omitted domain filters and failed fetches", () => {
 	const artifact = buildResearchArtifact({
 		query: "API claim",
@@ -152,106 +298,147 @@ function registerSourceCheck() {
 	return { tool: tools.find((candidate) => candidate.name === "source_check"), entries };
 }
 
+async function withProviderKey(envName, fetchImpl, run) {
+	const previousFetch = globalThis.fetch;
+	const previousKey = process.env[envName];
+	process.env[envName] = "source-check-test-key";
+	globalThis.fetch = fetchImpl;
+	try {
+		await run();
+	} finally {
+		globalThis.fetch = previousFetch;
+		if (previousKey === undefined) delete process.env[envName];
+		else process.env[envName] = previousKey;
+	}
+}
+
 test("source_check executes a successful OpenAI provider response with runtime context", async () => {
-	const previousFetch = globalThis.fetch;
-	const previousKey = process.env.OPENAI_API_KEY;
-	process.env.OPENAI_API_KEY = "source-check-test-key";
-	globalThis.fetch = async (url) => {
-		assert.equal(String(url), "https://api.openai.com/v1/responses");
-		return new Response(
-			JSON.stringify({
-				output: [
-					{
-						type: "web_search_call",
-						action: { sources: [{ title: "API docs", url: "https://docs.example.com/api" }] },
-					},
-					{ type: "message", content: [{ type: "output_text", text: "The API supports streaming responses." }] },
-				],
-			}),
-			{ status: 200 },
-		);
-	};
-	try {
-		const { tool, entries } = registerSourceCheck();
-		const response = await tool.execute(
-			"call",
-			{ claim: "API supports streaming responses", provider: "openai" },
-			undefined,
-			undefined,
-			{ modelRegistry: {} },
-		);
-		assert.equal(response.details.sourceCount, 1);
-		assert.equal(response.details.passageCount, 0);
-		assert.equal(entries[0].type, "web-search-results");
-	} finally {
-		globalThis.fetch = previousFetch;
-		if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
-		else process.env.OPENAI_API_KEY = previousKey;
-	}
-});
-
-test("source_check stops on cancellation instead of continuing queries", async () => {
-	const previousFetch = globalThis.fetch;
-	const previousKey = process.env.OPENAI_API_KEY;
-	let calls = 0;
-	const controller = new AbortController();
-	process.env.OPENAI_API_KEY = "source-check-test-key";
-	globalThis.fetch = async () => {
-		calls++;
-		controller.abort();
-		throw new Error("AbortError: canceled");
-	};
-	try {
-		const { tool } = registerSourceCheck();
-		const response = await tool.execute(
-			"call",
-			{ claim: "cancel this", queries: ["first", "second"], provider: "openai" },
-			controller.signal,
-			undefined,
-			{ modelRegistry: {} },
-		);
-		assert.equal(calls, 1);
-		assert.equal(response.details.sourceCount, 0);
-	} finally {
-		globalThis.fetch = previousFetch;
-		if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
-		else process.env.OPENAI_API_KEY = previousKey;
-	}
-});
-
-test("source_check retains a rejected page fetch in the artifact", async () => {
-	const previousFetch = globalThis.fetch;
-	const previousKey = process.env.OPENAI_API_KEY;
-	process.env.OPENAI_API_KEY = "source-check-test-key";
-	globalThis.fetch = async (url) => {
-		if (String(url) === "https://api.openai.com/v1/responses") {
+	await withProviderKey(
+		"OPENAI_API_KEY",
+		async (url) => {
+			assert.equal(String(url), "https://api.openai.com/v1/responses");
 			return new Response(
 				JSON.stringify({
 					output: [
-						{ type: "web_search_call", action: { sources: [{ title: "API docs", url: "https://example.com/api" }] } },
+						{
+							type: "web_search_call",
+							action: { sources: [{ title: "API docs", url: "https://docs.example.com/api" }] },
+						},
+						{ type: "message", content: [{ type: "output_text", text: "The API supports streaming responses." }] },
 					],
 				}),
 				{ status: 200 },
 			);
-		}
-		throw new Error("fetch rejected");
-	};
-	try {
-		const { tool } = registerSourceCheck();
-		const response = await tool.execute(
-			"call",
-			{ claim: "API docs", provider: "openai", fetchContent: true },
-			undefined,
-			undefined,
-			{ modelRegistry: {} },
-		);
-		assert.equal(response.details.sourceCount, 1);
-		assert.match(response.details.artifact.sources[0].fetch_error, /^fetch rejected/);
-	} finally {
-		globalThis.fetch = previousFetch;
-		if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
-		else process.env.OPENAI_API_KEY = previousKey;
-	}
+		},
+		async () => {
+			const { tool, entries } = registerSourceCheck();
+			const response = await tool.execute(
+				"call",
+				{ claim: "API supports streaming responses", provider: "openai" },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			assert.equal(response.details.sourceCount, 1);
+			assert.equal(response.details.passageCount, 0);
+			assert.equal(entries[0].type, "web-search-results");
+		},
+	);
+});
+
+test("source_check stops on cancellation instead of continuing queries", async () => {
+	let calls = 0;
+	const controller = new AbortController();
+	await withProviderKey(
+		"OPENAI_API_KEY",
+		async () => {
+			calls++;
+			controller.abort();
+			throw new Error("AbortError: canceled");
+		},
+		async () => {
+			const { tool } = registerSourceCheck();
+			const response = await tool.execute(
+				"call",
+				{ claim: "cancel this", queries: ["first", "second"], provider: "openai" },
+				controller.signal,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			assert.equal(calls, 1);
+			assert.equal(response.details.sourceCount, 0);
+		},
+	);
+});
+
+test("source_check retains a rejected page fetch in the artifact", async () => {
+	await withProviderKey(
+		"OPENAI_API_KEY",
+		async (url) => {
+			if (String(url) === "https://api.openai.com/v1/responses") {
+				return new Response(
+					JSON.stringify({
+						output: [
+							{ type: "web_search_call", action: { sources: [{ title: "API docs", url: "https://example.com/api" }] } },
+						],
+					}),
+					{ status: 200 },
+				);
+			}
+			throw new Error("fetch rejected");
+		},
+		async () => {
+			const { tool } = registerSourceCheck();
+			const response = await tool.execute(
+				"call",
+				{ claim: "API docs", provider: "openai", fetchContent: true },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			assert.equal(response.details.sourceCount, 1);
+			assert.match(response.details.artifact.sources[0].fetch_error, /^fetch rejected/);
+		},
+	);
+});
+
+test("source_check shows each source's passages in its result, capped at 4,000 characters", async () => {
+	const results = Array.from({ length: 20 }, (_, index) => ({
+		title: `Doc ${index + 1}`,
+		url: `https://docs.example.com/${index + 1}`,
+		description: (index === 0 ? "L" : String.fromCharCode(97 + index)).repeat(
+			index === 0 ? 600 : index === 14 ? 50 : 300,
+		),
+	}));
+	await withProviderKey(
+		"BRAVE_API_KEY",
+		async () => Response.json({ web: { results } }),
+		async () => {
+			const { tool } = registerSourceCheck();
+			const response = await tool.execute(
+				"call",
+				{ claim: "API supports streaming", provider: "brave", numResults: 20 },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			const text = response.content[0].text;
+			assert.match(text, /1\. \[official_docs\] Doc 1\n {3}https:\/\/docs\.example\.com\/1\n {3}- p-1-0: L{400}…\n2\./);
+			assert.match(text, new RegExp(`- p-12-0: ${"l".repeat(300)}\\n`));
+			assert.doesNotMatch(text, /p-13-0/);
+			assert.match(text, new RegExp(`- p-15-0: ${"o".repeat(50)}\\n`));
+			assert.match(text, /\n7 more passages in the artifact\.\n/);
+			assert.equal(response.details.artifact.passages[0].text.length, 600);
+			const singleOmitted = await tool.execute(
+				"single-omitted",
+				{ claim: "API supports streaming", provider: "brave", numResults: 13 },
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
+			assert.match(singleOmitted.content[0].text, /\n1 more passage in the artifact\.\n/);
+		},
+	);
 });
 
 test("registered source_check validates the claim at runtime", async () => {

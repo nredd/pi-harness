@@ -74,6 +74,18 @@ vi.mock("../src/deepseek.ts", () => ({
 	isDeepSeekAvailable: () => x.avail.deepseek ?? true,
 	extractWithDeepSeek: async (...a: unknown[]) => run("deepseek", a),
 }));
+vi.mock("../src/tabstack.ts", () => ({
+	isTabstackAvailable: () => x.avail.tabstack ?? true,
+	extractWithTabstack: async (...args: unknown[]) => run("tabstack", args),
+}));
+vi.mock("../src/specstream.ts", () => ({
+	isSpecStreamAvailable: () => x.avail.specstream ?? true,
+	extractWithSpecStream: async (...args: unknown[]) => run("specstream", args),
+}));
+vi.mock("../src/exa.ts", () => ({
+	hasExaApiKey: () => x.avail.exa ?? true,
+	extractWithExa: async (...args: unknown[]) => run("exa", args),
+}));
 vi.mock("../src/gemini-url-context.ts", () => ({
 	extractWithUrlContext: async (...a: unknown[]) => run("gemini-url", a),
 	extractWithGeminiWeb: async (...a: unknown[]) => run("gemini-web", a),
@@ -341,6 +353,34 @@ test("each provider can supply the result", async () => {
 	x.res["gemini-url"] = null;
 	x.res["gemini-web"] = { url: URL_, title: "web", content: "w", error: null };
 	assert.equal((await mod.extractContent(URL_, undefined, { lookup })).title, "web");
+});
+
+test("routed extractors distinguish unavailable, empty, successful and failed replies", async () => {
+	for (const [name, label] of [
+		["tabstack", "Tabstack"],
+		["specstream", "SpecStream"],
+		["exa", "Exa"],
+	]) {
+		const mod = await load({ fetchRouting: { providers: [name], allowRemoteHostedProviders: true } });
+		RECOVERABLE_HTTP();
+		x.avail[name] = false;
+		assert.match((await mod.extractContent(URL_)).error ?? "", /HTTP 500/);
+		assert.ok(!x.calls.includes(name));
+		x.avail[name] = true;
+		x.res[name] = null;
+		assert.match((await mod.extractContent(URL_)).error ?? "", /HTTP 500/);
+		x.res[name] = { url: URL_, title: label, content: "page text", error: null };
+		assert.equal((await mod.extractContent(URL_, undefined, { lookup })).title, label);
+		x.res[name] = new Error("request was aborted");
+		assert.equal((await mod.extractContent(URL_)).error, "Aborted");
+		x.res[name] = new Error("Failed to parse config");
+		assert.match((await mod.extractContent(URL_)).error ?? "", /Failed to parse config/);
+		x.res[name] = new Error("remote provider unavailable");
+		assert.match(
+			(await mod.extractContent(URL_)).error ?? "",
+			new RegExp(`${label} fallback failed: remote provider unavailable`),
+		);
+	}
 });
 
 test("abort errors and config parse errors from a provider end routing", async () => {
@@ -754,7 +794,7 @@ test("HTTP status, size limits and PDF gating", async () => {
 	stubFetch(new Response("x", { headers: { "content-type": "application/pdf", "content-length": "nope" } }));
 	x.res.pdf = { title: "P", content: "pdf body", outputPath: "/tmp/o.md", pages: 3, chars: 8 };
 	const pdf = await mod.extractContent("https://example.com/a.pdf", undefined, { lookup });
-	assert.match(pdf.content, /PDF extracted and saved to: \/tmp\/o\.md\n\nPages: 3\nCharacters: 8/);
+	assert.match(pdf.content, /PDF extracted and saved to: \/tmp\/o\.md\n\npdf body/);
 	x.res.pdf = { title: "P", content: "pdf body", outputPath: "/tmp/o.md", pages: 0, chars: 8 };
 	assert.doesNotMatch((await mod.extractContent("https://example.com/a.pdf", undefined, { lookup })).content, /Pages:/);
 	const answered = await mod.extractContent("https://example.com/a.pdf", undefined, { lookup, mode: "answer" });
@@ -1345,6 +1385,23 @@ test("Readability results are validated and titles fall back in order", async ()
 		(await get(mod, html(`<nav>${LONG}</nav>`))).error ?? "",
 		/extracted \d+ characters from a page with \d+ characters/,
 	);
+});
+
+test("Defuddle is preferred only when it recovers substantially more visible text", async () => {
+	const mod = await load();
+	const excerpt = LONG.slice(0, 550);
+	const markup = `<html><head></head><body><article>${LONG}</article></body></html>`;
+	x.readability = () => ({ title: "", content: `<p>${excerpt}</p>` });
+	x.defuddle = () => Promise.resolve({ content: LONG, title: "Recovered title" });
+	assert.equal((await get(mod, markup)).title, "Recovered title");
+	x.defuddle = () => {
+		throw new Error("could not recover text");
+	};
+	assert.equal((await get(mod, markup)).content.trim(), excerpt.trim());
+	for (const content of ["short", excerpt]) {
+		x.defuddle = () => Promise.resolve({ content, title: "Not preferred" });
+		assert.equal((await get(mod, markup)).content.trim(), excerpt.trim());
+	}
 });
 
 test("DeepSeek failures are reported and an abort after the last provider is honoured", async () => {

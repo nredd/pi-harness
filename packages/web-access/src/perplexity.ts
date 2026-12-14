@@ -3,7 +3,7 @@ import { activityMonitor } from "./activity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent } from "./extract.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const PERPLEXITY_SEARCH_URL = "https://api.perplexity.ai/search";
 const PERPLEXITY_CHAT_URL = "https://api.perplexity.ai/chat/completions";
@@ -21,6 +21,8 @@ export interface SearchResult {
 	title: string;
 	url: string;
 	snippet: string;
+	/** "generated" when the snippet is text from the provider's own answer around a citation, not text from the page. */
+	snippetSource?: "generated";
 }
 
 export interface SearchResponse {
@@ -30,6 +32,7 @@ export interface SearchResponse {
 }
 
 export interface SearchOptions {
+	model?: string;
 	numResults?: number;
 	recencyFilter?: "day" | "week" | "month" | "year";
 	domainFilter?: string[];
@@ -37,6 +40,7 @@ export interface SearchOptions {
 }
 
 interface WebSearchConfig {
+	perplexityBaseUrl?: unknown;
 	perplexityApiKey?: unknown;
 }
 
@@ -117,6 +121,7 @@ async function postPerplexity(
 	body: Record<string, unknown>,
 	options: PerplexityRequestOptions,
 ): Promise<Record<string, unknown>> {
+	const apiUrl = resolveProviderApiUrl("perplexity", url, loadConfig().perplexityBaseUrl);
 	checkRateLimit();
 
 	const activityId = activityMonitor.logStart({ type: "api", query: options.activityQuery });
@@ -137,15 +142,19 @@ async function postPerplexity(
 
 	let response: Response;
 	try {
-		response = await fetch(url, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
+		response = await fetchWithCredentialRedirects(
+			apiUrl,
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+				signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
 			},
-			body: JSON.stringify(body),
-			signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
-		});
+			["Authorization"],
+		);
 	} catch (err) {
 		if (timedOut()) {
 			activityMonitor.logError(activityId, "request timed out");

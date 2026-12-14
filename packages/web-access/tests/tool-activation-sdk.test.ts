@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
+	createCodemodeExtension,
 	createToolSearchExtension,
 	DefaultResourceLoader,
 	SessionManager,
@@ -38,8 +39,8 @@ async function withNativeEnv(config, run) {
 }
 
 // @ts-expect-error -- untyped upstream test double
-function nativeHarness({ api, compat } = {}) {
-	const faux = fauxProvider({ api });
+function nativeHarness({ api, compat, models: fauxModels } = {}) {
+	const faux = fauxProvider({ api, models: fauxModels });
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const modelRuntime = new Proxy(models, {
@@ -210,6 +211,37 @@ test("native Pi on a model with native tool additions starts with web_enable by 
 	);
 });
 
+test("native Pi decides auto for the model selected before the first prompt", async () => {
+	const requests = await withNativeEnv({}, async () => {
+		const { faux, requests, captureRequest, start } = nativeHarness({
+			api: "anthropic-messages",
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+			models: [{ id: "a" }, { id: "b" }],
+		});
+		faux.setResponses([
+			(context) => {
+				captureRequest(context);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		// @ts-expect-error -- untyped upstream test double
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+		});
+		await session.setModel({ ...faux.getModel("b"), compat: undefined });
+		await session.prompt("Research this");
+		session.dispose();
+		return requests;
+	});
+	assert.deepEqual(
+		requests[0].tools.map((tool) => tool.name),
+		["web_search", "source_check", "fetch_content", "get_search_content"],
+	);
+});
+
 test("native Pi resumes a session recorded without pi-web-access with its recorded tools", async () => {
 	const requests = await withNativeEnv({}, async () => {
 		const { faux, requests, captureRequest, start } = nativeHarness();
@@ -271,6 +303,50 @@ test("deferred exposure keeps web_enable as the route to web tools on a model wi
 		requests[1].tools.map((tool) => tool.name),
 		["web_enable", ...deferredWebTools],
 	);
+});
+
+test("none activation leaves deferred web tools to codemode scripts without web_enable", async () => {
+	let scriptResult;
+	const requests = await withNativeEnv({ toolExposure: "deferred", toolActivation: "none" }, async () => {
+		const { faux, requests, captureRequest, start } = nativeHarness();
+		faux.setResponses([
+			(context) => {
+				captureRequest(context);
+				return fauxAssistantMessage(
+					fauxToolCall("codemode", {
+						// An unknown responseId answers offline, so the call proves the tool runs without web_enable.
+						code: "let call; try { call = await tools.get_search_content({ responseId: 'missing' }); } catch (error) { call = error.message; } return { names: ALL_TOOLS.map(tool => tool.name), call };",
+					}),
+					{ stopReason: "toolUse" },
+				);
+			},
+			(context) => {
+				captureRequest(context);
+				scriptResult = JSON.stringify(
+					context.messages.filter((message) => message.role === "toolResult").map((message) => message.content),
+				);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+			extensionFactories: [createCodemodeExtension()],
+		});
+		session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
+		await session.prompt("Research this");
+		session.dispose();
+		return requests;
+	});
+	for (const request of requests)
+		assert.deepEqual(
+			request.tools.map((tool) => tool.name),
+			["codemode"],
+		);
+	for (const name of deferredWebTools) assert.match(scriptResult, new RegExp(name));
+	assert.match(scriptResult, /No stored results for responseId/);
 });
 
 test("Pi's tool_search finds and loads a deferred web tool", async () => {

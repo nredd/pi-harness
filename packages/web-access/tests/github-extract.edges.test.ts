@@ -384,7 +384,7 @@ test("tree views walk deeply, skip unreadable folders and truncate large trees",
 	cloneInto((dest) => {
 		for (let i = 0; i < 250; i++) write(join(dest, "many", `f${String(i).padStart(3, "0")}.txt`), "x");
 		write(join(dest, "locked", "inner.txt"), "x");
-		write(join(dest, "README"), "r".repeat(9000));
+		write(join(dest, "README"), "r".repeat(100_001));
 	});
 	h.fs.readdirSync = (real, path: string, ...rest) => {
 		if (String(path).endsWith("/locked")) throw new Error("EACCES");
@@ -396,7 +396,7 @@ test("tree views walk deeply, skip unreadable folders and truncate large trees",
 	};
 	const out = await mod.extractGitHub(REPO, undefined, true);
 	assert.match(out?.content ?? "", /truncated at 200 entries/);
-	assert.match(out?.content ?? "", /README truncated at 8K chars/);
+	assert.match(out?.content ?? "", /README truncated at 100K chars/);
 	assert.match(out?.content ?? "", /locked\//);
 });
 

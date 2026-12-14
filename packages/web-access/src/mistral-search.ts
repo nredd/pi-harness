@@ -3,7 +3,7 @@ import { activityMonitor } from "./activity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveProviderApiUrl } from "./utils.ts";
 
 const MISTRAL_CONVERSATIONS_URL = "https://api.mistral.ai/v1/conversations";
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -15,6 +15,7 @@ const MAX_RESULTS = 20;
 type MistralSearchTool = "web_search" | "web_search_premium";
 
 interface WebSearchConfig {
+	mistralSearchBaseUrl?: unknown;
 	mistralApiKey?: unknown;
 	mistralSearchModel?: unknown;
 	mistralSearchTool?: unknown;
@@ -211,7 +212,7 @@ export function isMistralAvailable(): boolean {
 
 export async function searchWithMistral(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
 	const config = loadConfig();
-	const model = resolveSearchModel(config.mistralSearchModel);
+	const model = options.model ?? resolveSearchModel(config.mistralSearchModel);
 	const tool = resolveSearchTool(config.mistralSearchTool);
 	const numResults = normalizeCount(options.numResults);
 	const apiKey = await getApiKey(options.signal);
@@ -221,20 +222,24 @@ export async function searchWithMistral(query: string, options: SearchOptions = 
 	const activityId = activityMonitor.logStart({ type: "api", query });
 
 	try {
-		const response = await fetch(MISTRAL_CONVERSATIONS_URL, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
+		const response = await fetchWithCredentialRedirects(
+			resolveProviderApiUrl("mistralSearch", MISTRAL_CONVERSATIONS_URL, loadConfig().mistralSearchBaseUrl),
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					inputs: [{ role: "user", content: buildSearchPrompt(query, options, numResults) }],
+					stream: false,
+					model,
+					tools: [{ type: tool }],
+				}),
+				signal: requestSignal,
 			},
-			body: JSON.stringify({
-				inputs: [{ role: "user", content: buildSearchPrompt(query, options, numResults) }],
-				stream: false,
-				model,
-				tools: [{ type: tool }],
-			}),
-			signal: requestSignal,
-		});
+			["Authorization"],
+		);
 
 		if (!response.ok) {
 			const errorText = redactCredential(await response.text(), apiKey);

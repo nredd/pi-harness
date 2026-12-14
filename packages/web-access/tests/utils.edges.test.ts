@@ -111,6 +111,28 @@ test("resolveApiBaseUrl rejects non-string configured values", async () => {
 	);
 });
 
+test("HTTP base URL policy distinguishes invalid JSON from non-object configuration", async () => {
+	const opts = {
+		configKey: "k",
+		configuredValue: "http://host.test",
+		defaultValue: "https://host.test",
+		environmentKey: "E",
+		environmentValue: undefined,
+	};
+	const broken = await utils("{");
+	assert.throws(() => broken.resolveApiBaseUrl(opts), /Failed to parse.*web-search\.json/);
+	const array = await utils([]);
+	assert.throws(() => array.resolveApiBaseUrl(opts), /HTTPS/);
+});
+
+test("curl transport accepts a Request without init and names the command when no status is returned", async () => {
+	const u = await utils();
+	await fakeCurl([{ body: "first" }, { status: null }]);
+	const fetch = u.createCurlFetch(["curl"], { maxBytes: 1000, envProxy: () => null });
+	assert.equal(await (await fetch(new Request("https://a.example/"))).text(), "first");
+	await assert.rejects(fetch("https://a.example/"), /curl fetch .* returned no HTTP status/);
+});
+
 test("fetchWithCredentialRedirects returns location-less redirects and bounds the chain", async () => {
 	const u = await utils();
 	stubFetch(new Response(null, { status: 302 }));

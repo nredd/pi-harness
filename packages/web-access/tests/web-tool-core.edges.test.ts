@@ -390,8 +390,8 @@ test("source_check gathers searches, fetches pages and stores an artifact", asyn
 		fetchContent: true,
 		proxy: "http://127.0.0.1:9",
 	});
-	assert.match(text(result), /Supporting passages:\*\* p1/);
-	assert.match(text(result), /Contradicting passages:\*\* p2/);
+	assert.match(text(result), /p-1-0: s/);
+	assert.match(text(result), /p-2-0: s/);
 	assert.match(text(result), /Search errors: bad: search failed/);
 	assert.equal(published.length, 1);
 	world.claims = [];
@@ -465,7 +465,7 @@ test("fetch_content validates its arguments before fetching", async () => {
 	expect(fetched).not.toHaveBeenCalled();
 });
 
-test("fetch_content answers pages, rejects image payloads and survives host failures", async () => {
+test("fetch_content answers pages, answers images and frames and survives host failures", async () => {
 	const mod = await load({ maxInlineContentChars: 1000 });
 	const answer = vi.fn(async () => ({ text: "the answer" }));
 	const { core } = makeCore(mod, { answerFromPage: answer });
@@ -486,7 +486,7 @@ test("fetch_content answers pages, rejects image payloads and survives host fail
 	];
 	const multi = await core.fetchContent({ urls: ["a", "b", "c"], mode: "answer", prompt: "q" } as never);
 	assert.match(text(multi), /Error: page failed/);
-	assert.match(text(multi), /Page answer requires textual fetched content/);
+	assert.match(text(multi), /### img\nthe answer\n\n### frames\nthe answer/);
 	world.fetchAll = async (urls: string[]) =>
 		urls.map((url) => ({ url, title: "", content: "x".repeat(300), error: null }));
 	const failing = makeCore(mod, {

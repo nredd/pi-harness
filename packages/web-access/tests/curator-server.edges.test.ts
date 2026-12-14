@@ -46,6 +46,15 @@ const PROVIDERS = [
 	"keenable",
 	"ceramic",
 	"linkup",
+	"tabstack",
+	"ninerouter",
+	"cloudflare",
+	"searchapi",
+	"outcrawl",
+	"sofya",
+	"cloro",
+	"autom",
+	"specstream",
 	"deepseek",
 ];
 

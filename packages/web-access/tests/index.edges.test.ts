@@ -26,7 +26,10 @@ async function initError(config: unknown): Promise<string> {
 }
 
 test("invalid activation, exposure and tool name config is rejected at registration", async () => {
-	assert.match(await initError({ toolActivation: "bogus" }), /toolActivation .* must be "auto", "dynamic", or "eager"/);
+	assert.match(
+		await initError({ toolActivation: "bogus" }),
+		/toolActivation .* must be "auto", "dynamic", "eager", or "none"/,
+	);
 	assert.match(await initError({ toolExposure: "bogus" }), /toolExposure .* must be "direct" or "deferred"/);
 	assert.match(
 		await initError({ toolExposure: "deferred", toolActivation: "eager" }),
@@ -82,9 +85,9 @@ test("provider policy text reflects eligible and explicit-only allowed providers
 		const { fake } = await setup({ webSearch: { allowedProviders } });
 		return JSON.stringify(fake.tools.get("web_search").parameters);
 	};
-	assert.match(await desc(["parallel-mcp"]), /all has no eligible allowed providers/);
-	assert.match(await desc(["exa", "parallel-mcp"]), /explicit-only allowed providers/);
-	assert.match(await desc(["exa"]), /all searches every eligible allowed provider/);
+	assert.match(await desc(["parallel-mcp"]), /Allowed: parallel-mcp\./);
+	assert.match(await desc(["exa", "parallel-mcp"]), /Allowed: exa, parallel-mcp\./);
+	assert.match(await desc(["exa"]), /Allowed: exa\./);
 });
 
 test("fetch_content tool description and answer parameters follow fetch mode config", async () => {
@@ -92,13 +95,13 @@ test("fetch_content tool description and answer parameters follow fetch mode con
 	const params = answer.tools.get("fetch_content").parameters.properties;
 	assert.ok(params.answerModel);
 	assert.match(params.prompt.description, /answer mode/);
-	assert.match(answer.tools.get("fetch_content").description, /answer \(default\)/);
+	assert.match(params.mode.description, /answer \(default\)/);
 	const plain = (
 		await setup({ fetch: { allowedModes: ["readable"] }, tools: { getSearchContent: { enabled: false } } })
 	).fake;
 	const plainParams = plain.tools.get("fetch_content").parameters.properties;
 	assert.equal(plainParams.answerModel, undefined);
-	assert.equal(plainParams.prompt.description, "Question or instruction for video analysis.");
+	assert.equal(plainParams.prompt.description, "Question for video analysis");
 	assert.match(plain.tools.get("fetch_content").description, /retrieval tool is not registered/);
 });
 

@@ -36,6 +36,7 @@ test("buildPassages skips oversize sentences and empty hints, and ranks by score
 	);
 	// A hint with no term longer than three characters yields no spans.
 	assert.deepEqual(buildPassages([source], [page], "a an"), []);
+	assert.deepEqual(buildPassages([{ ...source, snippet: undefined as never }], [page], "a an"), []);
 });
 
 test("buildResearchArtifact deduplicates urls, keeps provided ranks and splits domain filters", () => {

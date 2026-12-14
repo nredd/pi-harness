@@ -63,6 +63,47 @@ const page = (url: string, content: string, extra: Record<string, unknown> = {})
 });
 const text = (result: { content: { type: string; text?: string }[] }, index = 0) => result.content[index]?.text ?? "";
 
+test("extract mode reports failed and non-text URLs alongside successful field results", async () => {
+	const good = "https://example.test/good";
+	const bad = "https://example.test/bad";
+	const frame = "https://example.test/frame";
+	const { instance } = await build(
+		undefined,
+		{},
+		{
+			enabledTools: { webSearch: true, sourceCheck: true, fetchContent: true, getSearchContent: false },
+			fetchModes: { defaultMode: "readable", allowedModes: ["readable", "extract"] },
+		},
+	);
+	mocks.fetchAllContent.mockResolvedValueOnce([
+		page(good, "some text"),
+		page(bad, "", { title: "", error: "HTTP 503" }),
+		page(frame, "", { frames: [{ mimeType: "image/png", data: "image", timestamp: "1s" }] }),
+	]);
+	const mixed = await instance.fetchContent({ urls: [good, bad, frame], mode: "extract", fields: { name: "text" } });
+	assert.match(text(mixed), /Content retrieval is not registered/);
+	assert.match(text(mixed), /Field extraction requires textual fetched content/);
+	assert.ok(text(mixed).includes(`### ${bad}\nError: HTTP 503`));
+	assert.equal(mixed.details.successful, 1);
+	const malformed = await instance.fetchContent({
+		url: bad,
+		mode: "extract",
+		fields: new Proxy(
+			{},
+			{
+				ownKeys() {
+					throw "fields unavailable";
+				},
+			},
+		),
+	});
+	assert.match(text(malformed), /fields unavailable/);
+	mocks.fetchAllContent.mockResolvedValueOnce([page(bad, "", { title: "", error: "HTTP 503" })]);
+	const failed = await instance.fetchContent({ url: bad, mode: "extract", fields: { name: "text" } });
+	assert.equal(failed.isError, true);
+	assert.equal(failed.details.error, "HTTP 503");
+});
+
 test("pure helpers normalize config, queries and content", async () => {
 	const core = await load();
 	assert.throws(() => core.parseConfigRoot("{nope"), /Failed to parse/);
@@ -560,7 +601,7 @@ test("fetch_content honours disabled retrieval and uncached authenticated fetche
 	assert.equal(allFailed.isError, true);
 });
 
-test("fetch_content answer mode answers pages, rejects images and reports failures", async () => {
+test("fetch_content answer mode answers pages and images and reports failures", async () => {
 	const answerFromPage = vi.fn(async (request: { sourceUrl: string }) => {
 		if (request.sourceUrl.endsWith("/boom")) throw "model exploded";
 		if (request.sourceUrl.endsWith("/err")) throw new Error("model failed");
@@ -603,7 +644,8 @@ test("fetch_content answer mode answers pages, rejects images and reports failur
 		prompt: "q",
 	} as never);
 	const body = text(multi);
-	assert.match(body, /Page answer requires textual fetched content/);
+	assert.match(body, /answer for https:\/\/a\.example\/img/);
+	assert.match(body, /answer for https:\/\/a\.example\/frames/);
 	assert.match(body, /Page answer failed: model exploded/);
 	assert.match(body, /Page answer failed: model failed/);
 	assert.match(body, /Error: fetch error/);

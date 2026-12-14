@@ -6,6 +6,7 @@ import { freshImport, withConfig } from "./fixtures/harness.ts";
 import { makeCtx, makePi } from "./fixtures/index-harness.ts";
 
 const h = vi.hoisted(() => ({
+	showUpgradeNotice: vi.fn(async () => {}),
 	startCuratorServer: vi.fn(),
 	search: vi.fn(),
 	generateSummaryDraft: vi.fn(),
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => ({
 	diagnosticDetails: vi.fn(),
 }));
 
+vi.mock("../src/upgrade-notice.ts", () => ({ showUpgradeNotice: h.showUpgradeNotice }));
 vi.mock("../src/curator-server.ts", () => ({ startCuratorServer: h.startCuratorServer }));
 vi.mock("../src/gemini-search.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../src/gemini-search.ts")>()),
@@ -114,6 +116,15 @@ const waitForServer = async (count = 1) => {
 	return captured[count - 1];
 };
 
+test("a failed upgrade notice logs the failure without blocking session startup", async () => {
+	const { fake } = await setup();
+	const failure = new Error("notice unavailable");
+	h.showUpgradeNotice.mockRejectedValueOnce(failure);
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	await fake.emit("session_start", {}, makeCtx());
+	expect(log).toHaveBeenCalledWith("Failed to show the pi-web-access upgrade notice:", failure);
+});
+
 test("summary-review runs searches, streams them to the curator and resolves on submit", async () => {
 	const { fake, webSearch, dir } = await setup({ summaryModel: " anthropic/claude-haiku-4-5 " });
 	const models = [
@@ -122,6 +133,7 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 	];
 	const ctx = makeCtx({ modelRegistry: modelRegistry(models), model: { provider: "zed", id: "other" } });
 	h.search.mockImplementation(async (query: string) => {
+		await waitForServer();
 		if (query === "bad") throw new Error("provider exploded");
 		if (query === "multi")
 			return {
@@ -161,7 +173,11 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 		opts.summaryModels.map((m: any) => m.value),
 		["anthropic/claude-haiku-4-5", "openai/gpt-5-mini", "zed/other"],
 	);
-	expect(handle.pushError).toHaveBeenCalled();
+	expect(handle.pushError).toHaveBeenCalledWith(1, "provider exploded", "exa", { query: "bad", slotIndex: 1 });
+	expect(handle.pushError).toHaveBeenCalledWith(expect.any(Number), "quota", "tavily", {
+		query: "multi",
+		slotIndex: 2,
+	});
 	expect(handle.pushResult).toHaveBeenCalled();
 	expect(fake.exec).toHaveBeenCalledWith("open", [handle.url]);
 	const phases = onUpdate.mock.calls.map((c) => c[0].details?.phase);
@@ -524,15 +540,18 @@ test("summary model choices honour scope, duplicates, thinking suffixes and unav
 	assert.ok(thinking.values.includes("openai/gpt-5-mini:high"));
 	const exact = await run({ summaryModel: "openai/gpt-5-mini" }, makeCtx({ modelRegistry: registry }));
 	assert.equal(exact.defaultSummaryModel, "openai/gpt-5-mini");
-	for (const summaryModel of ["nodash", "trailing/", "/leading", "nope/missing", "google/ghost"]) {
-		const fallback = await run({ summaryModel }, makeCtx({ modelRegistry: registry }));
-		assert.equal(fallback.defaultSummaryModel, "anthropic/claude-haiku-4-5");
+	for (const summaryModel of ["nodash", "trailing/", "/leading"]) {
+		await assert.rejects(run({ summaryModel }, makeCtx({ modelRegistry: registry })), /summaryModel .* must be/);
+	}
+	for (const summaryModel of ["nope/missing", "google/ghost"]) {
+		const unavailable = await run({ summaryModel }, makeCtx({ modelRegistry: registry }));
+		assert.equal(unavailable.defaultSummaryModel, summaryModel);
 	}
 	const none = await run(
 		{ summaryModel: "x/y" },
 		makeCtx({ modelRegistry: { getAvailable: () => [], find: () => undefined } }),
 	);
-	assert.equal(none.defaultSummaryModel, null);
+	assert.equal(none.defaultSummaryModel, "x/y");
 	// A current model outside the available list is offered when in scope.
 	const current = await run({}, makeCtx({ modelRegistry: registry, model: { provider: "z", id: "current" } }));
 	assert.ok(current.values.includes("z/current"));
@@ -808,12 +827,11 @@ test("browser open failures with non-Error values, and closing paths around a fa
 	await p3;
 	expect(error).toHaveBeenCalledWith(expect.stringContaining("string port failure"));
 
-	// A pre-aborted signal ends the call while the launch is still pending; the late launch failure closes the server.
+	// Abort after browser launch starts; a late launch failure must not leave the server open.
 	const third = await setup();
 	let failLaunch: (reason: unknown) => void = () => {};
 	third.fake.exec.mockImplementation(() => new Promise((_resolve, reject) => (failLaunch = reject)));
 	const aborted = new AbortController();
-	aborted.abort();
 	const p4 = third.webSearch.execute(
 		"c4",
 		{ query: "a", workflow: "summary-review" },
@@ -823,9 +841,10 @@ test("browser open failures with non-Error values, and closing paths around a fa
 	);
 	const four = await waitForServer(captured.length + 1);
 	await vi.waitFor(() => expect(third.fake.exec).toHaveBeenCalled());
+	aborted.abort();
+	failLaunch(new Error("late launch failure"));
 	const result = await p4;
 	assert.equal(result.details.cancelled, true);
-	failLaunch(new Error("late launch failure"));
 	await vi.waitFor(() => expect(four.handle.close).toHaveBeenCalled());
 });
 

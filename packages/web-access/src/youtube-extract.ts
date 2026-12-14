@@ -7,6 +7,7 @@ import { isGeminiApiAvailableWithVideo, queryGeminiApiWithVideo } from "./gemini
 import { isGeminiWebAvailable, queryWithCookies } from "./gemini-web.ts";
 import { askPerplexity, isPerplexityAvailable } from "./perplexity.ts";
 import {
+	FRAME_SCALE_FILTER,
 	formatSeconds,
 	getWebSearchConfigPath,
 	isTimeoutError,
@@ -182,7 +183,21 @@ async function extractFrameFromStream(streamUrl: string, seconds: number): Promi
 	try {
 		const buffer = execFileSync(
 			"ffmpeg",
-			["-ss", String(seconds), "-i", streamUrl, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+			[
+				"-ss",
+				String(seconds),
+				"-i",
+				streamUrl,
+				"-frames:v",
+				"1",
+				"-vf",
+				FRAME_SCALE_FILTER,
+				"-f",
+				"image2pipe",
+				"-vcodec",
+				"mjpeg",
+				"pipe:1",
+			],
 			{ maxBuffer: 5 * 1024 * 1024, timeout: 30000, stdio: ["pipe", "pipe", "pipe"] },
 		);
 		if (buffer.length === 0) return { error: "ffmpeg failed: empty output" };
