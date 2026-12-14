@@ -56,6 +56,56 @@ stdin write that fails (e.g. `EPIPE` from a helper that closed its pipe) rejects
 the write error, never `reply_lost`, and the stream's `error` is handled.
 Deterministic client tests use scripted stdio helpers, not Windows UI or native coverage.
 
+## Windows host control from WSL2
+
+This experimental opt-in selects the Windows backend instead of the default Linux/WSLg backend.
+It requires a separately built, trusted native Windows helper; no helper is installed, no shell or
+PowerShell is used for transport, and interop and privileges are never enabled automatically.
+Build the helper from `native/windows/bridge-rs` in a trusted Windows checkout and independently
+verify its provenance and SHA-256. In an interactive WSL guest with interop already available, set:
+
+```sh
+export PI_COMPUTER_USE_WSL_HOST=1
+export PI_COMPUTER_USE_WSL_HOST_HELPER=/mnt/c/Example/windows-bridge.exe
+export PI_COMPUTER_USE_WSL_HOST_SHA256='<verified-64-hex-sha256>'
+export PI_COMPUTER_USE_WSL_HOST_LOCK=/mnt/c/Example/shared-input-lease
+```
+
+The executable must be an explicit canonical regular file at most 64 MiB and match the pin before
+each request. The first diagnostics response must match the Windows protocol and architecture and
+advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.
+`look` can restore or focus a window, so it and every command except `diagnostics`, `listRoots`,
+`uiaReadText` and `uiaWaitFor` are unconditionally refused with
+`wsl_blocklist_forwarding_unavailable`, even if the helper advertises `effect-time-blocklist-v1`.
+Forwarding and effect-time enforcement must be implemented before enabling them. The helper must
+also advertise `read-only-session-diagnostics-v1`
+and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero
+integrity level before UI commands. Those sampled diagnostics are advisory and can become stale:
+they never authorize an action in place of action-time guards. Current main does not advertise the
+blocklist capability, and input, focus, capture and browser opening remain unavailable even with
+that capability until effective blocklist forwarding is implemented. Native WSL
+session and desktop evidence remains outstanding. Keep helper and lease parents owner-controlled. Hashing is not Authenticode and does not protect
+against same-user replacement between verification and execution. CI cannot opt in.
+
+One bounded long-lived JSON-lines process runs with the executable's host-backed parent as its working directory and handles requests without coordinate conversion. Every
+participating WSL session must use the same initially absent lease directory on the host volume.
+It serializes complete requests and batches, not Windows-native helpers, other automation or human
+input: do not run those concurrently. Requests are limited to 1 MiB, replies to 8 MiB and the queue
+to 32; the default deadline is 15 seconds, maximum 30. Complete correlated response envelopes
+are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease,
+reports `reply_lost` and closes the transport; no uncertain action is replayed. Even a clean exit
+closes it, so a new helper cannot silently reuse old observations.
+
+Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
+stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they
+are quiescent. Late filesystem operations may complete after a deadline, including lease creation;
+cleanup verifies directory identity but cannot atomically exclude replacement by another process.
+
+Portable tests use synthetic subprocesses, not a Windows helper or desktop. Native Windows linking,
+WSL interop, UIA and desktop acceptance are **NOT RUN** for this transport; #1758 owns the isolated
+fixture and #983 retains its native acceptance gaps. #673 remains release-gating, and #1715 must
+land and be reconciled before this work can be admitted.
+
 ## Windows native helper safety
 
 The native source is `native/windows/bridge-rs/`. This source change is a sibling of the
@@ -1471,7 +1521,7 @@ The upstream [AT-SPI development guide](https://gnome.pages.gitlab.gnome.org/at-
 
 Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. Linux apps inside the guest, e.g. through WSLg, work as usual.
 
-WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. Reaching host windows needs a Windows-host bridge, tracked in [nredd/pi-harness#668](https://github.com/nredd/pi-harness/issues/668); it is not implemented. Native Linux behavior and messages are unchanged.
+WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. The experimental [Windows host transport](#windows-host-control-from-wsl2) selects a separate backend; its native acceptance remains outstanding. Native Linux behavior and messages are unchanged.
 
 ## Cancellation checks
 

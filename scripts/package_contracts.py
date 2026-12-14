@@ -822,6 +822,7 @@ COMPUTER_USE_CONTRACT = PackageContract(
         "src/platform/linux/backend.ts",
         "src/platform/linux/helper.ts",
         "src/platform/linux/wsl.ts",
+        "src/platform/linux/wsl-helper.ts",
         "src/platform/macos/backend.ts",
         "src/platform/macos/helper-build.mjs",
         "src/platform/macos/browser.ts",
