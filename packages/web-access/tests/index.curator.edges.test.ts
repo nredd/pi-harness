@@ -122,6 +122,7 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 	];
 	const ctx = makeCtx({ modelRegistry: modelRegistry(models), model: { provider: "zed", id: "other" } });
 	h.search.mockImplementation(async (query: string) => {
+		await waitForServer();
 		if (query === "bad") throw new Error("provider exploded");
 		if (query === "multi")
 			return {
@@ -161,7 +162,8 @@ test("summary-review runs searches, streams them to the curator and resolves on 
 		opts.summaryModels.map((m: any) => m.value),
 		["anthropic/claude-haiku-4-5", "openai/gpt-5-mini", "zed/other"],
 	);
-	expect(handle.pushError).toHaveBeenCalled();
+	expect(handle.pushError).toHaveBeenCalledWith(1, "provider exploded", "exa", { query: "bad", slotIndex: 1 });
+	expect(handle.pushError).toHaveBeenCalledWith(expect.any(Number), "quota", "tavily", { query: "multi", slotIndex: 2 });
 	expect(handle.pushResult).toHaveBeenCalled();
 	expect(fake.exec).toHaveBeenCalledWith("open", [handle.url]);
 	const phases = onUpdate.mock.calls.map((c) => c[0].details?.phase);
