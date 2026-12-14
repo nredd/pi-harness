@@ -15,7 +15,7 @@ const COMMAND_TIMEOUT_MS = 15_000;
 /** Capability identifying read-only native session diagnostics. */
 export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
 
-/** Session identity returned by a helper advertising the diagnostics capability. */
+/** Advisory session identity; never authorize actions from this potentially stale sample. */
 export interface WindowsSessionDiagnostics {
 	pid: number;
 	session_id: number;

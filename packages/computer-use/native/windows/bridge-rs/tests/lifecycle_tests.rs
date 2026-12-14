@@ -69,6 +69,8 @@ fn input_eof_drains_the_readiness_frame_then_stops() {
         serde_json::from_str(&output).expect("one complete response frame");
     assert_eq!(response["id"], "fixture");
     assert_eq!(response["protocolVersion"], 6);
+    #[cfg(not(windows))]
+    assert_eq!(response["ok"], true, "portable diagnostics must succeed");
     if response["ok"] == true {
         assert!(response["result"]["capabilities"]
             .as_array()
