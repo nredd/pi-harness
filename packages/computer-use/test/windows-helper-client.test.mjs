@@ -43,6 +43,11 @@ async function clientFor(handlers) {
 	return { client, spawn, children, engine };
 }
 
+test("Windows session diagnostics capability is available to transport clients", async () => {
+	const { WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY } = await import("../src/platform/windows/helper.ts");
+	assert.equal(WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY, "read-only-session-diagnostics-v1");
+});
+
 describe("Windows helper post-write cancellation (#750)", () => {
 	for (const completion of [
 		"success",
