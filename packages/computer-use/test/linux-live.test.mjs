@@ -4,7 +4,7 @@
 // everywhere else Vitest reports it skipped. Listener checks bracket each input batch, but cannot undo
 // input sent if the server dies or is replaced mid-batch; they are not server authentication.
 import assert from "node:assert/strict";
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,6 +12,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
 import {
 	assertDisplayServer,
 	createInputGuard,
@@ -102,6 +103,21 @@ test("refuses dead or foreign Xvfb listeners and latches failed batches", async 
 		/server lost/,
 	);
 	assert.equal(inputs, 1);
+});
+
+test("selects exactly one Cargo library test artifact inside the isolated target", () => {
+	const artifact = JSON.stringify({
+		reason: "compiler-artifact",
+		target: { name: "linux_bridge", kind: ["lib"] },
+		profile: { test: true },
+		executable: "/private/target/debug/journal",
+	});
+	assert.equal(journalExecutable(artifact, "/private/target"), "/private/target/debug/journal");
+	assert.throws(() => journalExecutable(`${artifact}\n${artifact}`, "/private/target"), /exactly one/);
+	assert.throws(() => journalExecutable("{}", "/private/target"), /exactly one/);
+	assert.throws(() => journalExecutable(artifact, "/another/target"), /inside the target/);
+	assert.throws(() => journalExecutable(artifact, "relative"), /must be absolute/);
+	assert.throws(() => journalExecutable("invalid", "/private/target"), SyntaxError);
 });
 
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
@@ -220,7 +236,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					);
 					assert.equal(foreignInput, false, "foreign display reached input");
 					stop(foreign);
-					await checkedInput(() => runLiveJournal(env));
+					await runLiveJournal(env, checkedInput);
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
 					// Wait on real service readiness before launching windows, so the root polls below only
@@ -537,42 +553,84 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 /**
  * Run the production journal and XTEST code against the fresh server in a separate test process.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @param {Function} checkedInput Guard for physical input batches.
  * @returns {Promise<void>} Completion of the live journal test.
  * @throws {Error} If compilation, execution or cleanup fails.
  */
-async function runLiveJournal(env) {
+async function runLiveJournal(env, checkedInput) {
 	const home = makeTestTempDir("pi-cu-live-journal-", onTestFinished);
 	try {
-		const result = spawnSync(
-			"cargo",
-			["test", "--locked", "--lib", "x11::tests::live_x11_journal", "--", "--ignored", "--exact", "--nocapture"],
-			{
-				cwd: path.join(process.cwd(), "native/linux/bridge-rs"),
-				env: {
-					...env,
-					HOME: home,
-					CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
-					RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
-					XDG_SESSION_TYPE: "x11",
-					XDG_SESSION_ID: "pi-cu-live-fixture",
-					PI_CU_LIVE_JOURNAL: "1",
-				},
-				encoding: "utf8",
-				timeout: 180_000,
-			},
+		const journalEnv = {
+			...env,
+			HOME: home,
+			CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+			RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+			XDG_SESSION_TYPE: "x11",
+			XDG_SESSION_ID: "pi-cu-live-fixture",
+			PI_CU_LIVE_JOURNAL: "1",
+		};
+		const cwd = path.join(process.cwd(), "native/linux/bridge-rs");
+		const build = await runCheckCommand("cargo", ["test", "--locked", "--lib", "--no-run", "--message-format=json"], {
+			label: "live X11 journal build",
+			cwd,
+			env: journalEnv,
+			timeoutMs: 180_000,
+		});
+		if (build.stderr) process.stderr.write(build.stderr);
+		const executable = journalExecutable(build.stdout, env.CARGO_TARGET_DIR);
+		assert.equal(journalEnv.DISPLAY, process.env.DISPLAY, "journal DISPLAY differs from the guarded display");
+		const result = await checkedInput(() =>
+			runCheckCommand(executable, ["x11::tests::live_x11_journal", "--ignored", "--exact", "--nocapture"], {
+				label: "live X11 journal test",
+				cwd,
+				env: journalEnv,
+				timeoutMs: 180_000,
+			}),
 		);
 		if (result.stdout) process.stdout.write(result.stdout);
 		if (result.stderr) process.stderr.write(result.stderr);
-		assert.equal(result.error, undefined, `live X11 journal process failed: ${result.error?.message}`);
-		assert.equal(
-			result.status,
-			0,
-			`live X11 journal process exited ${result.status} (${result.signal ?? "no signal"})`,
-		);
-		assert.match(result.stdout, /1 passed; 0 failed/, "live X11 journal test was not executed");
+		assert.match(result.stdout, /^running 1 test$/m);
+		assert.match(result.stdout, /^test x11::tests::live_x11_journal \.\.\. ok$/m);
+		assert.equal((result.stdout.match(/^test result:/gm) ?? []).length, 1);
+		assert.match(result.stdout, /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;/m);
 	} finally {
 		await fs.rm(home, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Select the one library test executable Cargo reported in its JSON messages.
+ * @param {string} output Cargo JSON lines.
+ * @param {string} targetDir Isolated Cargo target directory.
+ * @returns {string} Absolute test executable path within the target directory.
+ * @throws {Error} If the report is malformed, ambiguous or outside the target directory.
+ */
+function journalExecutable(output, targetDir) {
+	assert(path.isAbsolute(targetDir), "Cargo target directory must be absolute");
+	const artifacts = output
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	const matches = artifacts.filter(
+		(item) =>
+			item.reason === "compiler-artifact" &&
+			item.target?.name === "linux_bridge" &&
+			item.target?.kind?.includes("lib") &&
+			item.profile?.test === true &&
+			typeof item.executable === "string",
+	);
+	assert.equal(matches.length, 1, "Cargo must report exactly one library test executable");
+	const executable = matches[0].executable;
+	const relative = path.relative(targetDir, executable);
+	assert(
+		path.isAbsolute(executable) &&
+			relative !== "" &&
+			relative !== ".." &&
+			!relative.startsWith(`..${path.sep}`) &&
+			!path.isAbsolute(relative),
+		"Cargo test executable must be inside the target directory",
+	);
+	return executable;
 }
 
 /**
