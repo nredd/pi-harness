@@ -39,6 +39,25 @@ Point the dotfiles launcher at the selected CLI and use the selected package dir
 Dotfiles owns activation, updates, extension selection, filters and personal settings.
 Use a fresh directory for each update because `npm ci` replaces the checkout's `node_modules`.
 
+### Checking an installation
+
+Run `make harness-doctor` in the selected checkout. The read-only doctor uses uv and the root
+Python project. It reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example, dotfiles
+can inspect an explicit profile and consume the result as JSON.
+
+```sh
+PI_CODING_AGENT_DIR="$agent" make -s -C "$candidate" harness-doctor DOCTOR_ARGS="--json --strict"
+```
+
+The result contains `ok` and a list of `checks` with a name, status, reason and verified count.
+A failed check exits 1. Strict mode requires settings keys, selected checkout extensions and,
+when subagents is enabled, model tiers verified from `subagents.json`. Check names and fixed
+diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
+selected package paths and filters, enterprise manifest, router startup order, tier references
+and deferred memory tools. Static model availability requires an actual dispatch, so it receives
+a warning. The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
+override the installed settings schema and optional private manifest.
+
 ## Development
 
 Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use the Node and Bun versions from `engines` and npm from `packageManager` in [package.json](package.json). Use the uv version from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.
@@ -60,7 +79,7 @@ make check
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | Load all declared checkout extensions into stock Pi, start a session, check registered tools, shut down and compare shared event names |
-| `make check-scripts` | Tests for both Python commands and the tracked-text privacy guard |
+| `make check-scripts` | Tests for all three Python commands and the tracked-text privacy guard |
 | `make check-coverage` | Check all local reports from the preceding package and script runs |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |

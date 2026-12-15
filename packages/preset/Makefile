@@ -1,7 +1,7 @@
 PACKAGE := preset
 include ../../Makefile
 
-EXTRA_CHECKS = cd "$(ROOT)" && $(PYTHON) -m pytest packages/preset/tests \
+EXTRA_CHECKS = cd "$(ROOT)" && COVERAGE_FILE=packages/preset/coverage/.coverage $(PYTHON) -m pytest packages/preset/tests \
 	--cov=packages/preset/skills/ship-issue --cov-report=term-missing \
 	--cov-report=json:packages/preset/coverage/sweep.json
 

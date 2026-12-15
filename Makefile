@@ -42,11 +42,12 @@ else # root
 .DEFAULT_GOAL := help
 PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
 PACKS := $(ROOT)/artifacts/archives
-.PHONY: help install harness-install check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
+.PHONY: help install harness-install harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
 
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
 		'make harness-install   Install and smoke-test Pi in this checkout' \
+		'make harness-doctor    Inspect the installed checkout and Pi settings' \
 		'make check             Run every local verification' \
 		'make prek              Run all hooks against all files' \
 		'make check-contracts   Check package boundaries, changelogs and tarballs' \
@@ -63,6 +64,9 @@ harness-install:
 	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	HOME="$$tmp" PI_CODING_AGENT_DIR="$$tmp/agent" PI_OFFLINE=1 node_modules/.bin/pi --version
 	$(MAKE) check-integration
+
+harness-doctor:
+	@$(PYTHON) -m scripts.doctor $(DOCTOR_ARGS)
 
 install: harness-install
 	uv sync
