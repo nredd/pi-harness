@@ -149,9 +149,10 @@ def deferred(current: dict, defaults: dict, options: dict) -> dict:
     """Keep dialog pins and explicit denials. The doctor reports conflicting memory rules."""
     result = merge(current, merge(defaults, options))
     for key in PINS:
-        values = [*current.get(key, []), *defaults[key]]
+        values = defaults[key].copy()
         if key == "neverDefer":
             values.extend(defaults["alwaysActive"])
+        values.extend(current.get(key, []))
         values.extend(options.get(key, []))
         result[key] = list(dict.fromkeys(values))
     return result
@@ -311,8 +312,10 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
             "agentModels": personal["agentModels"] | {"debugger": "@deep"},
             "modelResolution": personal["modelResolution"],
         }
+    # Only import preset-owned settings. Dialog pins and provider data stay native.
+    tools = existing(agent / "deferred-tools.json")
+    flags = {key: tools[key] for key in defaults["deferredTools"] if key in tools and key not in PINS}
     web = existing(agent / "web-search.json")
-    # Provider data and custom routes stay in their native file.
     choices = {key: web[key] for key in defaults["webSearch"] if key in web and key != "searchRouting"}
     plan_path = agent / "pi-plan-mode.json"
     if not plan_path.exists(follow_symlinks=False):
@@ -323,12 +326,26 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     for key, current, generated in (
         ("planMode", plan, defaults["planMode"]),
         ("subagents", sub, base),
+        ("deferredTools", flags, defaults["deferredTools"]),
         ("webSearch", choices, defaults["webSearch"]),
         ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
     ):
         if extra := custom_values(current, generated):
             options = settings.setdefault("piHarness", {})
             options[key] = merge(extra, options.get(key, {}))
+
+
+def router_settings(seed: dict, override: dict) -> dict:
+    """Replace a profile map as a unit. Preserve provider limits while automatic routing is active."""
+    if "profiles" in override:
+        keep = {"providers"}
+        if override.get("auto", not override["profiles"]):
+            keep.add("providerOrder")
+        return {key: value for key, value in seed.items() if key in keep} | override
+    result = merge(seed, override)
+    if "providerOrder" in override:
+        result.setdefault("auto", True)
+    return result
 
 
 def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
@@ -338,13 +355,7 @@ def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
     if "router" in options:
         override = options["router"]
         if native_router and isinstance(override, dict):
-            if "profiles" in override:
-                if "providers" in native_router:
-                    override.setdefault("providers", native_router["providers"])
-            else:
-                options["router"] = merge(native_router, override)
-                if "providerOrder" in override:
-                    options["router"].setdefault("auto", True)
+            options["router"] = router_settings(native_router, override)
         return
     for item in packages:
         entry = item if isinstance(item, dict) else {"source": item}
@@ -404,7 +415,11 @@ def preferences(
             state["firstPersonal"] = True
         return policy | shared
     if seed:
+        initial = policy.get("piHarness", {}).get("router")
+        preferred = choices.get("piHarness", {}).get("router")
         choices = merge(policy, choices)
+        if isinstance(initial, dict) and isinstance(preferred, dict):
+            choices["piHarness"]["router"] = router_settings(initial, preferred)
     return shared | choices
 
 
@@ -498,7 +513,7 @@ def configure(agent: Path, access: dict, link: str) -> None:
         cfg["packages"] = packages(specs, str(Path.cwd()), staged_extras(extras, link, agent))
         for name, data in files.items():
             existing(agent / name)  # Reject malformed or linked targets before replacing any files.
-            (stage / name).write_text(json.dumps(data, indent=2) + "\n")
+            (stage / name).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
             (stage / name).chmod(0o600)
         checks = doctor.run_doctor(
             stage, overlay=enterprise, strict="subscription-router.json" in files, env={}
@@ -507,7 +522,7 @@ def configure(agent: Path, access: dict, link: str) -> None:
             require(check.status != "fail", f"Check '{check.name}' failed")
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
-        (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
+        (stage / "settings.json").write_text(json.dumps(cfg, indent=2, allow_nan=False) + "\n")
         require(
             all((stage / name).stat().st_size <= doctor.LIMIT for name in files),
             "generated file exceeds the read limit",

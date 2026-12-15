@@ -1106,6 +1106,7 @@ def test_legacy_extensions_retire_defaults_and_keep_edits(
         bindings["Explore"] = "example/small"
         session["titles"]["enabled"] = False
     put(agent / "pi-plan-mode.json", preset["planMode"])
+    put(agent / "deferred-tools.json", preset["deferredTools"])
     put(agent / "subagents.json", old)
     put(agent / "pi-session-kit.json", session)
     assert configure(agent) == 0
@@ -1220,6 +1221,35 @@ def test_reenable_routing_with_no_physical_scope(agent: Path, scope: list[str]) 
         assert cfg.get("enabledModels") == (None if scope else [])
 
 
+def test_deferred_preferences_migrate_once_without_owning_dialog_pins(agent: Path) -> None:
+    tools = agent / "deferred-tools.json"
+    settings_file = agent / "settings.json"
+    local = {"enabled": False, "deduplicateContext": False}
+    put(tools, local | {"deferSkills": False, "alwaysActive": ["dialog"], "blockedTools": ["other"]})
+    override = {
+        "deferSkills": True,
+        "alwaysActive": ["write"],
+        "neverDefer": ["read", "goal_update"],
+        "activeSkills": ["tdd"],
+    }
+    put(settings_file, {"piHarness": {"deferredTools": override}})
+    assert configure(agent) == 0
+    assert get(settings_file)["piHarness"]["deferredTools"] == local | override
+    before = tools.read_bytes()
+    assert configure(agent) == 0
+    assert tools.read_bytes() == before
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1})
+    assert configure(agent) == 0
+    assert get(tools)["enabled"]
+    work.unlink()
+    assert configure(agent) == 0
+    assert tools.read_bytes() == before
+    assert local.items() <= get(tools).items()
+    assert get(tools)["deferSkills"]
+    assert "dialog" in get(tools)["alwaysActive"]
+
+
 def test_custom_web_preferences_import_once_without_private_provider_data(agent: Path) -> None:
     web = agent / "web-search.json"
     put(web, {"shortcuts": {"activity": "alt+x"}, "workflow": "none", "braveApiKey": "fixture"})
@@ -1279,21 +1309,61 @@ def test_partial_routing_preferences_preserve_edited_profiles_and_declarations(
         assert get(agent / "settings.json")["piHarness"]["router"] == expected
 
 
-@pytest.mark.parametrize("profiles", [{}, {"custom": PROFILES["cheap"]}])
-@pytest.mark.parametrize("providers", [None, {"local": {"quotaGroup": "shared"}}])
-def test_replacing_profiles_keeps_native_provider_declarations(
-    agent: Path, profiles: dict, providers: dict | None
-) -> None:
-    native = {"profiles": PROFILES}
-    if providers:
-        native["providers"] = providers
-    put(agent / "subscription-router.json", native)
+@pytest.mark.parametrize(
+    "profiles",
+    [
+        {},
+        {"custom": PROFILES["cheap"]},
+        {"default": PROFILES["deep"] | {"policy": {"version": 1, "kind": "strict-priority"}}},
+    ],
+)
+@pytest.mark.parametrize("source", ["native", "manifest"])
+def test_replacing_profiles_keeps_provider_declarations(agent: Path, profiles: dict, source: str) -> None:
+    providers = {"local": {"quotaGroup": "shared"}}
+    original = {"default": PROFILES["cheap"] | {"strategy": "ordered"}}
+    seed = {"profiles": original, "providers": providers}
+    if source == "native":
+        put(agent / "subscription-router.json", seed)
+    else:
+        put(agent / "personal.local.json", {"version": 1, "settings": {"piHarness": {"router": seed}}})
     put(agent / "settings.json", {"piHarness": {"router": {"profiles": profiles}}})
     for _ in range(2):
         assert configure(agent) == 0
         router = get(agent / "subscription-router.json")
-        assert router.get("providers") == providers
+        assert router["providers"] == providers
         assert router["profiles"] == profiles
+        assert router.get("auto", False) is (not profiles)
+        assert get(agent / "settings.json")["defaultModel"] == (
+            "custom" if "custom" in profiles else "default"
+        )
+
+
+def test_provider_order_enables_auto_alongside_provisioned_routes(agent: Path) -> None:
+    seed = {"profiles": {"review": PROFILES["review"]}}
+    put(agent / "personal.local.json", {"version": 1, "settings": {"piHarness": {"router": seed}}})
+    put(agent / "settings.json", {"piHarness": {"router": {"providerOrder": ["anthropic"]}}})
+    assert configure(agent) == 0
+    assert get(agent / "subscription-router.json") == seed | {"auto": True, "providerOrder": ["anthropic"]}
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"profiles": {}}, ["anthropic"]),
+        ({"profiles": PROFILES, "auto": True}, ["anthropic"]),
+        ({"profiles": PROFILES}, None),
+        ({"profiles": {}, "providerOrder": ["google"]}, ["google"]),
+    ],
+)
+def test_automatic_profiles_keep_the_native_provider_limit(
+    agent: Path, override: dict, expected: list[str] | None
+) -> None:
+    router = agent / "subscription-router.json"
+    put(router, {"auto": True, "providerOrder": ["anthropic"]})
+    put(agent / "settings.json", {"piHarness": {"router": override}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(router).get("providerOrder") == expected
 
 
 def test_work_first_does_not_park_a_stale_router(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1304,6 +1374,15 @@ def test_work_first_does_not_park_a_stale_router(agent: Path, monkeypatch: pytes
     assert configure(agent) == 1
     assert get(router) == {"auto": True}
     assert not (agent / settings.STATE).exists()
+
+
+def test_nonfinite_costs_cannot_replace_a_readable_model_catalog(agent: Path) -> None:
+    models = agent / "models.json"
+    models.write_text('{"providers":{"local":{"models":[{"id":"one","cost":{"input":1e309}}]}}}')
+    put(agent / "personal.local.json", {"version": 1, "models": {"providers": {"extra": {}}}})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
 
 
 @pytest.mark.parametrize("target", ["models", "settings", "state"])
