@@ -18,8 +18,10 @@ import { runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check
 import {
 	assertDisplayServer,
 	createInputGuard,
+	displayInUse,
 	guardDisplay,
 	X11FixtureSafetyError,
+	x11ListenerInodes,
 } from "../tests/fixtures/linux-display-guard.mjs";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
@@ -75,6 +77,34 @@ test("refuses dead or foreign Xvfb listeners and latches failed batches", async 
 			...io,
 			readFile: async (file) => (file === "/proc/net/unix" ? socket : "123 (Xvfb) Z 1"),
 		}),
+		X11FixtureSafetyError,
+	);
+	// A read-only `/tmp/.X11-unix` (WSLg) leaves only the abstract form, which must pass the same checks.
+	const abstractIo = {
+		...io,
+		readFile: async (file) => (file === "/proc/net/unix" ? socket.replace("/tmp", "@/tmp") : "123 (Xvfb) S 1"),
+	};
+	await assertDisplayServer(child, ":90", ":90", ":0", abstractIo);
+	assert.deepEqual(await x11ListenerInodes(":90", abstractIo), ["42"]);
+	assert.deepEqual(await x11ListenerInodes(":91", abstractIo), []);
+	const missingFile = async () => {
+		throw new Error("ENOENT");
+	};
+	assert.equal(await displayInUse(90, { ...abstractIo, access: missingFile }), true);
+	assert.equal(await displayInUse(91, { ...abstractIo, access: missingFile }), false);
+	assert.equal(await displayInUse(91, { ...abstractIo, access: async () => undefined }), true);
+	// An fd that closes between listing and reading is skipped; losing the listener fd itself still refuses.
+	const gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+	await assertDisplayServer(child, ":90", ":90", ":0", {
+		...io,
+		readdir: async () => ["7", "3"],
+		readlink: async (file) => {
+			if (file.endsWith("/7")) throw gone;
+			return "socket:[42]";
+		},
+	});
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", { ...io, readlink: async () => Promise.reject(gone) }),
 		X11FixtureSafetyError,
 	);
 	let checks = 0;
@@ -236,14 +266,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				};
 
 				try {
-					await waitFor(
-						() =>
-							fs.access(`/tmp/.X11-unix/X${display.slice(1)}`).then(
-								() => true,
-								() => false,
-							),
-						"Xvfb socket",
-					);
+					await waitFor(async () => (await x11ListenerInodes(display)).length > 0, "Xvfb socket");
 					const foreignCandidate = await unusedDisplay();
 					const foreign = spawn(
 						"/usr/bin/Xvfb",
@@ -485,7 +508,8 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					});
 					debug("Launch matches", launchSearch.details?.matches);
 					const launchButton = launchSearch.details?.matches?.find(
-						(match) => match.ref && match.role.toLowerCase() === "push button" && match.label === "Launch",
+						// Toolkit and AT-SPI versions differ on the role name: `push button` or plain `button`.
+						(match) => match.ref && /^(?:push )?button$/.test(match.role.toLowerCase()) && match.label === "Launch",
 					);
 					assert(launchButton?.ref, "Selected Terminal state exposed no exact actionable Launch button");
 					const launchInspection = await tool(executeInspectUi, {
@@ -702,11 +726,7 @@ function stop(child) {
  */
 async function unusedDisplay() {
 	for (let number = 90; number < 120; number += 1) {
-		try {
-			await fs.access(`/tmp/.X11-unix/X${number}`);
-		} catch {
-			return `:${number}`;
-		}
+		if (!(await displayInUse(number))) return `:${number}`;
 	}
 	throw new Error("No unused X11 display was available in :90..:119.");
 }

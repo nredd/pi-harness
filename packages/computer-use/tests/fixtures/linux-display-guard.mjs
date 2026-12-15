@@ -29,6 +29,40 @@ export function guardDisplay(display, ownedDisplay, inheritedDisplay) {
 }
 
 /**
+ * Inodes of listening local X11 sockets for a display, in both forms: the filesystem socket under
+ * `/tmp/.X11-unix` and the abstract `@` socket Xvfb binds alone when that directory is not writable
+ * (a read-only WSLg tmpfs).
+ * @param {string} display Display such as `:90`.
+ * @param {typeof fs} [io=fs] Filesystem operations, replaceable by tests.
+ * @returns {Promise<string[]>} Socket inodes, empty when nothing listens.
+ * @throws {Error} If `/proc/net/unix` cannot be read.
+ */
+export async function x11ListenerInodes(display, io = fs) {
+	const socketPath = `/tmp/.X11-unix/X${display.slice(1)}`;
+	return (await io.readFile("/proc/net/unix", "utf8"))
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/))
+		.filter((parts) => parts[3] === "00010000" && parts[4] === "0001" && parts[5] === "01")
+		.filter((parts) => parts[7] === socketPath || parts[7] === `@${socketPath}`)
+		.map((parts) => parts[6]);
+}
+
+/**
+ * Whether a display number is taken: a socket file exists or any listener (abstract included) is bound.
+ * @param {number} number Display number.
+ * @param {typeof fs} [io=fs] Filesystem operations, replaceable by tests.
+ * @returns {Promise<boolean>} True when the display is occupied.
+ * @throws {Error} If `/proc/net/unix` cannot be read.
+ */
+export async function displayInUse(number, io = fs) {
+	const onDisk = await io.access(`/tmp/.X11-unix/X${number}`).then(
+		() => true,
+		() => false,
+	);
+	return onDisk || (await x11ListenerInodes(`:${number}`, io)).length > 0;
+}
+
+/**
  * Verify that all matching local X11 listeners belong to the live fixture process.
  * @param {import('node:child_process').ChildProcess} child Owned Xvfb process.
  * @param {string} display Current helper display.
@@ -49,16 +83,19 @@ export async function assertDisplayServer(child, display, selectedDisplay, inher
 		if (stat.lastIndexOf(")") < 0 || !state || state === "Z" || state === "X") {
 			throw new X11FixtureSafetyError("Owned Xvfb is not alive.");
 		}
-		const socketPath = `/tmp/.X11-unix/X${display.slice(1)}`;
-		const sockets = (await io.readFile("/proc/net/unix", "utf8"))
-			.split("\n")
-			.map((line) => line.trim().split(/\s+/))
-			.filter((parts) => parts[3] === "00010000" && parts[4] === "0001" && parts[5] === "01")
-			.filter((parts) => parts[7] === socketPath || parts[7] === `@${socketPath}`)
-			.map((parts) => parts[6]);
+		const sockets = await x11ListenerInodes(display, io);
 		if (sockets.length === 0) throw new X11FixtureSafetyError("Xvfb listener is missing.");
 		const fds = await io.readdir(`/proc/${child.pid}/fd`);
-		const targets = await Promise.all(fds.map((fd) => io.readlink(`/proc/${child.pid}/fd/${fd}`)));
+		// Xvfb opens and closes client fds between the listing and the read; a vanished fd is simply absent. The
+		// listener inode must still be found among the fds that remain, so the ownership check stays strict.
+		const targets = await Promise.all(
+			fds.map((fd) =>
+				io.readlink(`/proc/${child.pid}/fd/${fd}`).catch((error) => {
+					if (error?.code === "ENOENT") return "";
+					throw error;
+				}),
+			),
+		);
 		if (sockets.some((inode) => !targets.includes(`socket:[${inode}]`))) {
 			throw new X11FixtureSafetyError("X11 listener is not owned by Xvfb.");
 		}

@@ -8,7 +8,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { assertDisplayServer, guardDisplay } from "./linux-display-guard.mjs";
+import { assertDisplayServer, displayInUse, guardDisplay } from "./linux-display-guard.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const prefix = process.env.PI_CU_SMOKE_PREFIX;
@@ -72,10 +72,7 @@ let fixture;
 try {
 	let selected;
 	for (let number = 90; number < 120 && !selected; number += 1) {
-		selected = await fs.access(`/tmp/.X11-unix/X${number}`).then(
-			() => undefined,
-			() => `:${number}`,
-		);
+		selected = (await displayInUse(number)) ? undefined : `:${number}`;
 	}
 	assert(selected, "no unused display in :90..:119");
 	guardDisplay(selected, selected, inherited);
