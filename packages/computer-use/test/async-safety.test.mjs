@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, test, vi } from "vitest";
-import { deferred, runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check-async.mjs";
+import { deferred, runCheckCommand, stopCheckChild, watchInterrupts, within } from "../tests/fixtures/check-async.mjs";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
@@ -211,7 +211,8 @@ test("an inherited group command stays in the caller's cancellation group", asyn
 });
 
 test("cancellation reaps the detached group before returning and blocks the next spawn", async () => {
-	const controller = new AbortController();
+	const signals = new EventEmitter();
+	const { signal, dispose } = watchInterrupts(signals);
 	const fixture = child();
 	const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
 		if (signal === 0) throw gone();
@@ -219,19 +220,21 @@ test("cancellation reaps the detached group before returning and blocks the next
 		fixture.emit("close", null, signal);
 		return true;
 	});
-	const pending = command(fixture, { signal: controller.signal });
-	const reason = new Error("interrupted");
-	controller.abort(reason);
+	const pending = command(fixture, { signal });
+	signals.emit("SIGINT", "SIGINT");
+	signals.emit("SIGTERM", "SIGTERM");
 	await vi.advanceTimersByTimeAsync(101);
-	assert.equal((await pending).error.cause, reason);
+	assert.match((await pending).error.cause.message, /interrupted by SIGINT/);
 	assert.deepEqual(kill.mock.calls, [
 		[-424242, "SIGTERM"],
 		[-424242, 0],
 	]);
-	const next = command(child(), { signal: controller.signal });
+	const next = command(child(), { signal });
 	await vi.advanceTimersByTimeAsync(101);
-	assert.equal((await next).error.cause, reason);
+	assert.equal((await next).error.cause, signal.reason);
 	assert.equal(spawn.mock.calls.length, 1);
+	dispose();
+	assert.deepEqual(signals.eventNames(), []);
 });
 
 test.each(["stdout", "stderr"])("%s overflow is byte-counted and retains the bounded prefix", async (stream) => {

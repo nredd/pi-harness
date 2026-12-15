@@ -168,6 +168,44 @@ test("selects exactly one Cargo library test artifact inside the isolated target
 	assert.throws(() => journalExecutable("invalid", "/private/target"), SyntaxError);
 });
 
+test.skipIf(process.platform !== "linux")(
+	"interrupting the launcher stops the build before deleting its home",
+	async () => {
+		const work = makeTestTempDir("pi-cu-build-", onTestFinished);
+		const ready = path.join(work, "ready");
+		const stopped = path.join(work, "stopped");
+		await fs.writeFile(
+			path.join(work, "cargo"),
+			`#!/usr/bin/env node
+const fs = require("node:fs");
+process.on("SIGTERM", () => {
+	fs.accessSync(process.env.HOME);
+	fs.writeFileSync(${JSON.stringify(stopped)}, "stopped");
+	process.exit(0);
+});
+fs.writeFileSync(${JSON.stringify(ready)}, process.env.HOME);
+setTimeout(() => process.exit(1), 15000);
+`,
+			{ mode: 0o700 },
+		);
+		const launcher = spawn("node", ["tests/fixtures/linux-live.mjs"], {
+			env: { ...process.env, PI_CU_LIVE: "1", PATH: `${work}:${process.env.PATH}`, TMPDIR: work },
+			stdio: "ignore",
+		});
+		const closed = new Promise((resolve) => launcher.once("close", resolve));
+		try {
+			const home = await waitFor(() => fs.readFile(ready, "utf8"), "fake Cargo to start", 5000);
+			launcher.kill("SIGTERM");
+			assert.equal(await within(closed, "interrupted launcher"), 1);
+			await fs.access(stopped);
+			await assert.rejects(fs.access(home), { code: "ENOENT" });
+		} finally {
+			await stopCheckChild(launcher, closed, "build cancellation test");
+		}
+	},
+	20_000,
+);
+
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 	"live Linux E2E (inside the launcher's D-Bus session)",
 	() => {
@@ -641,6 +679,7 @@ async function runLiveJournal(env, checkedInput) {
 		const cwd = path.join(process.cwd(), "native/linux/bridge-rs");
 		const build = await runCheckCommand("cargo", ["test", "--locked", "--lib", "--no-run", "--message-format=json"], {
 			label: "live X11 journal build",
+			inheritGroup: true,
 			cwd,
 			env: journalEnv,
 			timeoutMs: 180_000,

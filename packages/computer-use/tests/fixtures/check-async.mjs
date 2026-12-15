@@ -18,6 +18,21 @@ const COMMAND_MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Polling cadence for fixture-local signal-listener observation, in milliseconds. */
 export const SIGNAL_READINESS_POLL_MS = 20;
 
+/** Keep cancellation active between commands, including while a child group is shutting down. */
+export function watchInterrupts(signals) {
+	const controller = new AbortController();
+	const interrupt = (signal) => controller.abort(new Error(`interrupted by ${signal}`));
+	signals.on("SIGINT", interrupt);
+	signals.on("SIGTERM", interrupt);
+	return {
+		signal: controller.signal,
+		dispose() {
+			signals.off("SIGINT", interrupt);
+			signals.off("SIGTERM", interrupt);
+		},
+	};
+}
+
 /**
  * Create a fixture-owned readiness promise without introducing a startup delay.
  * @returns {{ promise: Promise<unknown>, resolve: (value?: unknown) => void }} The promise and its resolver.

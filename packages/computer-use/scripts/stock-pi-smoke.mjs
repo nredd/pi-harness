@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import workspace from "../../../package.json" with { type: "json" };
 import manifest from "../package.json" with { type: "json" };
-import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
+import { runCheckCommand, watchInterrupts } from "../tests/fixtures/check-async.mjs";
 
 /** Exit code that reports an explicit NOT RUN (a prerequisite is missing), never a pass. */
 export const NOT_RUN = 77;
@@ -59,17 +59,15 @@ export async function runStockPiSmoke(deps = {}) {
 		return notRun(log, "ctypes or the GTK3 runtime is unavailable");
 	}
 	const { dir: prefix, remove } = makePrefix();
-	const controller = new AbortController();
-	const interrupt = (signal) => controller.abort(new Error(`interrupted by ${signal}`));
-	signals.on("SIGINT", interrupt);
-	signals.on("SIGTERM", interrupt);
+	const { signal, dispose } = watchInterrupts(signals);
+	let keepPrefix = false;
 	let code = 0;
 	try {
 		const home = path.join(prefix, "home");
 		const helper = path.join(prefix, "helper", "linux-bridge");
 		const npmEnv = { ...env, npm_config_audit: "false", npm_config_fund: "false" };
 		const step = (label, command, args, opts = {}) =>
-			run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, signal: controller.signal, ...opts });
+			run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, signal, ...opts });
 		await step("install stock Pi", "npm", [
 			"install",
 			"--prefix",
@@ -134,15 +132,17 @@ export async function runStockPiSmoke(deps = {}) {
 		// `runCheckCommand` keeps the captured output on the failure's `cause`.
 		const { stdout = "", stderr = "" } = error.cause ?? {};
 		const text = `${stdout}${stderr}`;
-		if (/exited with 77/.test(error.message)) code = notRun(log, `the session reported it (${text.trim()})`);
+		keepPrefix = Boolean(error.cleanupFailure);
+		if (!keepPrefix && /exited with 77/.test(error.message))
+			code = notRun(log, `the session reported it (${text.trim()})`);
 		else {
 			log(`stock-Pi smoke FAILED: ${error.message}\n${text}`);
+			if (keepPrefix) log(`Cleanup incomplete, retained ${prefix}`);
 			code = 1;
 		}
 	} finally {
-		signals.off("SIGINT", interrupt);
-		signals.off("SIGTERM", interrupt);
-		remove();
+		dispose();
+		if (!keepPrefix) remove();
 	}
 	return code;
 }
