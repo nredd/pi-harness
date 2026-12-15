@@ -15,13 +15,20 @@ The table in the job summary identifies each package and host, its verified sign
 | subagents | Workflow examples on Node and Bun |
 | preset | Review evidence helper in both engines and the shipped sweep guard under Python, including subprocesses |
 | computer-use | Async fixture checks, Linux x64 LLVM coverage and macOS headless Swift coverage on their hosts |
-| Scripts | The package checker, coverage accountant and install doctor, measured by pytest with coverage.py |
+| Integration | Workspace Vitest configurations on both Node and Bun. The stock Pi session runs once on Node. |
+| Scripts | The package checker, coverage accountant, installer and doctor, measured by pytest with coverage.py |
 
-The checkout supplies the source inventory. The exclusions in `scripts/coverage.py` document type-only modules, re-export facades and distinct instrumentation ownership. A package config lists the sources it instruments independently. New executable files must appear in the actual reports, even if no test imported them. Root integration cases are tests. They have no separate runtime implementation or provider to count.
+The accountant compares the checkout’s JS and TS sources with the files present in each report.
+Vitest instruments the full workspace source tree, apart from declarations and the separately
+measured runtime builder. Istanbul omits types and re-exports with no executable statements.
+V8 can return zero counters for these same modules. Only the named modules in `DECLARATIVE`
+may disappear or have all-zero counters. Their executable statements are still checked.
+The suite checks its own Vitest configuration too. Vitest automatically excludes its active
+configuration and setup entry from instrumentation. The setup calls the measured test-lib home guard.
 
 ## Reproduction
 
-After `make install`, run `make check`. For a targeted investigation run the package's `check`, look at `packages/<name>/coverage/<signal>/lcov.info`, then rerun `make check-coverage` with all package and Scripts reports present. Use `make clean` before rebuilding if diagnosing stale local output.
+After `make install`, run `make check`. For a targeted investigation run the package's `check`, look at `packages/<name>/coverage/<signal>/lcov.info`, then rerun `make check-coverage` with all package, Integration and Scripts reports present. Use `make clean` before rebuilding if diagnosing stale local output.
 
 Hosted artifacts are named with the package, host, run ID, attempt and tested commit. To replay a PR run, use a clean checkout of that head and substitute its actual identifiers.
 

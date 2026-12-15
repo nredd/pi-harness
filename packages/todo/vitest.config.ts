@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig(["src/**/*.ts", "tests/host/todo-support.ts"], {
+const config = definePackageConfig([...sources, "tests/host/todo-support.ts"], {
 	provider: "istanbul",
 	resolve: {
 		alias: {

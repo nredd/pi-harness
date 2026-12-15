@@ -1,8 +1,8 @@
-import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
 // Interactive theme/keybinding state is process-global; keep hosts serial per worker.
 const config = definePackageConfig(
-	["src/**/*.ts", "skills/code-review/scripts/evidence.mjs", "tests/host/agents-support.ts"],
+	[...sources, "skills/code-review/scripts/evidence.mjs", "tests/host/agents-support.ts"],
 	{
 		provider: "istanbul",
 		test: {

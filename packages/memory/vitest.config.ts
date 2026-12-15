@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig(["src/**/*.ts"], {
+const config = definePackageConfig(sources, {
 	provider: "istanbul",
 	test: { include: ["tests/**/*.test.ts"], setupFiles: ["./tests/fixtures/setup.ts"] },
 });

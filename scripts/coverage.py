@@ -16,27 +16,34 @@ from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
 METRICS = ("lines", "functions", "branches", "statements")
-# Type declarations, re-export facades and the interactive adapter covered via its implementations.
-EXCLUSIONS = {
-    # Instrumented when plan-mode exercises the actual builder.
-    "test-lib": {"src/runtime-builder.mjs"},
-    "dev-tools": {"src/core/index.ts"},
-    "plan-mode": {"src/index.ts", "src/interactive-ui.ts"},
-    "resource-sampler": {"src/types.ts"},
-    "session-kit": {"src/monitor/types.ts", "src/stats/library.ts"},
-    "subagents": {"src/launch/request.ts"},
-    "subscription-router": {"src/view.ts"},
-    "web-access": {"src/promise-try.d.ts", "src/web-tool-contract.ts"},
-    "deferred-context-engine": {"src/types.ts"},
-    "computer-use": {"src/platform/types.ts"},
+SOURCE_TYPES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+# Istanbul omits erased modules. V8 can list the same file with zero counters.
+# Always instrument these paths, and check any code they acquire normally.
+DECLARATIVE = {
+    "packages/computer-use/src/platform/types.ts",
+    "packages/deferred-context-engine/src/types.ts",
+    "packages/dev-tools/src/core/index.ts",
+    "packages/plan-mode/src/index.ts",
+    "packages/plan-mode/src/interactive-ui.ts",
+    "packages/resource-sampler/src/types.ts",
+    "packages/session-kit/src/monitor/types.ts",
+    "packages/session-kit/src/stats/library.ts",
+    "packages/subagents/src/launch/request.ts",
+    "packages/subscription-router/src/view.ts",
+    "packages/web-access/src/web-tool-contract.ts",
 }
 
 
 def inventory(root: Path) -> dict[str, set[str]]:
     """Build the expected report membership from sources, independently of Vitest selection."""
     name = root.name
-    files = {p.as_posix() for p in root.glob("src/**/*") if p.suffix in {".ts", ".mjs"}}
-    files -= {str(root / path) for path in EXCLUSIONS.get(name, ())}
+    files = {
+        p.as_posix()
+        for p in root.glob("src/**/*")
+        if p.is_file() and p.suffix in SOURCE_TYPES and not p.name.endswith((".d.ts", ".d.mts", ".d.cts"))
+    }
+    # The shared builder is measured by plan-mode's real build.
+    files.discard("packages/test-lib/src/runtime-builder.mjs")
     files |= {str(p) for p in root.glob("tests/host/*.ts") if not p.name.endswith(".test.ts")}
     reports = {"primary": files, "bun": files}
     if name == "preset":
@@ -76,20 +83,30 @@ def vitest(path: Path, expected: set[str]) -> int:
     counts = dict.fromkeys(METRICS, 0)
     seen: set[str] = set()
     for source, metrics in data.items():
-        relative = "packages/" + source.rsplit("packages/", 1)[-1]
+        parts = Path(source).parts
+        if "packages" not in parts:
+            raise ValueError(f"Unqualified source {source}")
+        relative = str(Path(*parts[parts.index("packages") :]))
         if relative in seen:
             raise ValueError(f"Duplicate source {relative}")
         seen.add(relative)
         for metric in METRICS:
             value = metrics[metric]
             counts[metric] += counter(f"{relative} {metric}", value["total"], value["covered"])
-    exact(str(path), expected, seen)
+        empty = not metrics["lines"]["total"] or not metrics["statements"]["total"]
+        if empty and (relative not in DECLARATIVE or any(metrics[m]["total"] for m in METRICS)):
+            raise ValueError(f"Empty coverage for {relative}")
+    exact(str(path), expected - (DECLARATIVE - seen), seen)
     for metric, count in counts.items():
         value = total[metric]
         if counter(metric, value["total"], value["covered"]) != count:
             raise ValueError(f"Inconsistent {metric} total in {path}")
-    if not counts["lines"]:
-        raise ValueError(f"Empty coverage in {path}")
+    # Top-level configuration calls and the subagents builder define no functions.
+    functionless = expected == {"packages/subagents/scripts/build-runtime.mjs"} or all(
+        name.endswith(".config.ts") for name in expected
+    )
+    if not counts["branches"] or (not counts["functions"] and not functionless):
+        raise ValueError(f"Empty coverage counters in {path}")
     return counts["lines"]
 
 
@@ -155,34 +172,43 @@ def native(path: Path, target: str) -> str:
     return f"{language} · {missed} missed lines (advisory)"
 
 
+def reports(folder: Path, signals: dict[str, set[str]]) -> list[str]:
+    exact(folder.name, set(signals), {p.parent.name for p in folder.glob("*/coverage-summary.json")})
+    details = []
+    for signal, sources in signals.items():
+        lines = vitest(folder / signal / "coverage-summary.json", sources)
+        details.append(f"{signal} ({lines} lines)")
+    return details
+
+
 def account(targets: list[str], identity: str) -> list[str]:
-    """Check the complete package matrix and the one shared Python producer."""
+    """Check each package and host independently, then the two shared producers."""
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("Expected a nonempty list of distinct hosts")
     packages = sorted(p.parent for p in Path("packages").glob("*/package.json"))
     jobs = {f"reports-{p.name}-{t}-{identity}": (p, t) for p in packages for t in targets}
     scripts = f"reports-scripts-{identity}"
+    integration = f"reports-integration-{identity}"
     artifacts = Path("artifacts")
-    exact("producers", {*jobs, scripts}, {p.name for p in artifacts.glob("reports-*")})
+    exact("producers", {*jobs, scripts, integration}, {p.name for p in artifacts.glob("reports-*")})
     rows = ["| Package | Host | Verified reports |", "| --- | --- | --- |"]
     for job, (package, target) in jobs.items():
         folder = artifacts / job
-        signals = inventory(package)
-        exact(job, set(signals), {p.parent.name for p in folder.glob("*/coverage-summary.json")})
-        details = []
-        for signal, sources in signals.items():
-            lines = vitest(folder / signal / "coverage-summary.json", sources)
-            details.append(f"{signal} ({lines} lines)")
+        details = reports(folder, inventory(package))
         if package.name == "preset":
             lines = python_report(folder / "sweep.json", {str(package / "skills/ship-issue/sweep_guard.py")})
             details.append(f"sweep ({lines} lines)")
         if package.name == "computer-use":
             details.append(native(folder, target))
         rows.append(f"| {package.name} | {target} | {', '.join(filter(None, details))} |")
+    shared_host = targets[0]
+    configs = {str(p) for p in Path("packages").glob("*/vitest*.config.ts")}
+    details = reports(artifacts / integration, {"primary": configs, "bun": configs})
+    rows.append(f"| Integration | {shared_host} | {', '.join(details)} |")
     lines = python_report(
         artifacts / scripts / "scripts.json", {str(p) for p in Path("scripts").glob("*.py")}
     )
-    rows.append(f"| Scripts | Linux x64 | Python ({lines} lines) |")
+    rows.append(f"| Scripts | {shared_host} | Python ({lines} lines) |")
     return rows
 
 

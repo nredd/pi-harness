@@ -1,15 +1,13 @@
-import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
 const config = definePackageConfig(
 	[
-		"src/**/*.ts",
-		"src/**/*.mjs",
+		...sources,
 		"scripts/build-native.mjs",
 		"scripts/make-signing-cert.mjs",
 		"scripts/setup-helper.mjs",
 		"scripts/rust-coverage.mjs",
 		"scripts/swift-coverage.mjs",
-		"!src/platform/types.ts",
 	],
 	{
 		provider: "istanbul",

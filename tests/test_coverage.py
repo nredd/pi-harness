@@ -32,6 +32,55 @@ def test_missing_source(tmp_path: Path) -> None:
         gate.vitest(report, {"packages/a/src/x.ts", "packages/a/src/y.ts"})
 
 
+def test_unqualified_source(tmp_path: Path) -> None:
+    report = tmp_path / "coverage-summary.json"
+    write(report, {"total": sample(), "a/src/x.ts": sample()})
+    with pytest.raises(ValueError, match="source"):
+        gate.vitest(report, {"packages/a/src/x.ts"})
+
+
+def test_empty_file_cannot_hide_behind_its_neighbor(tmp_path: Path) -> None:
+    report = tmp_path / "coverage-summary.json"
+    empty = {metric: {"covered": 0, "total": 0} for metric in sample()}
+    write(report, {"total": sample(), "packages/a/x.ts": sample(), "packages/a/y.js": empty})
+    with pytest.raises(ValueError, match="Empty"):
+        gate.vitest(report, {"packages/a/x.ts", "packages/a/y.js"})
+
+
+@pytest.mark.parametrize("metric", ["functions", "branches", "statements"])
+def test_missing_measurements(tmp_path: Path, metric: str) -> None:
+    report = tmp_path / "coverage-summary.json"
+    data = sample()
+    data[metric] = {"total": 0, "covered": 0}
+    write(report, {"total": data, "packages/a/x.ts": data})
+    with pytest.raises(ValueError, match="Empty"):
+        gate.vitest(report, {"packages/a/x.ts"})
+
+
+def test_type_only_files_and_reexports_stay_instrumented(tmp_path: Path) -> None:
+    report = tmp_path / "coverage-summary.json"
+    source = "packages/resource-sampler/src/types.ts"
+    data = {metric: {"total": 0, "covered": 0} for metric in sample()}
+    write(report, {"total": sample(), "packages/resource-sampler/src/x.ts": sample(), source: data})
+    assert gate.vitest(report, {"packages/resource-sampler/src/x.ts", source}) == 2
+    with pytest.raises(ValueError, match="unexpected"):
+        gate.vitest(report, {"packages/resource-sampler/src/x.ts"})
+    data["lines"] = {"total": 1, "covered": 0}
+    write(report, {"total": sample(), "packages/resource-sampler/src/x.ts": sample(), source: data})
+    with pytest.raises(ValueError, match="covered 0 of 1"):
+        gate.vitest(report, {"packages/resource-sampler/src/x.ts", source})
+
+
+def test_script_extensions_and_declarations(tmp_path: Path) -> None:
+    root = tmp_path / "library"
+    sources = {
+        root / "src" / ("file." + ext) for ext in ("js", "mjs", "jsx", "cjs", "ts", "mts", "cts", "tsx")
+    }
+    for path in sources | {root / "src" / ("file.d." + ext) for ext in ("ts", "mts", "cts")}:
+        write(path, {})
+    assert gate.inventory(root)["primary"] == {str(p) for p in sources}
+
+
 @pytest.mark.parametrize("metric", ["lines", "statements", "branches", "functions"])
 def test_zero_misses(tmp_path: Path, metric: str) -> None:
     report = tmp_path / "coverage-summary.json"
@@ -110,7 +159,7 @@ def test_ownership() -> None:
     assert children["workflow-examples"] == children["workflow-examples-bun"] != set()
     assert "packages/subagents/scripts/build-runtime.mjs" in children["runtime-build-tooling"]
     assert "packages/subagents/tests/host/support.ts" in children["primary"]
-    assert "packages/subagents/src/launch/request.ts" not in children["bun"]
+    assert "packages/subagents/src/launch/request.ts" in children["bun"]
 
 
 HOSTS = ["linux-x64", "linux-arm64", "macos-arm64"]
@@ -124,6 +173,13 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     artifacts = tmp_path / "artifacts"
     write(Path("scripts/coverage.py"), {})
     write(artifacts / "reports-scripts-12-2-sha/scripts.json", python_sample("scripts/coverage.py"))
+    config = "packages/preset/vitest.config.ts"
+    write(Path(config), {})
+    for engine in ("primary", "bun"):
+        write(
+            artifacts / "reports-integration-12-2-sha" / engine / "coverage-summary.json",
+            {"total": sample(), config: sample()},
+        )
     for name, signal, source in [
         ("preset", "primary", "skills/code-review/scripts/evidence.mjs"),
         ("computer-use", "primary", "scripts/build-native.mjs"),
@@ -183,6 +239,13 @@ def test_accept_complete_reports_and_write_summary() -> None:
     assert "Rust · 3 missed" in summary
     assert "Swift · 1 missed" in summary
     assert summary.count("| preset |") == len(HOSTS)
+    assert summary.count("| Integration |") == 1
+
+
+def test_integration_requires_both_engines(matrix: Path) -> None:
+    (matrix / "reports-integration-12-2-sha/bun/coverage-summary.json").unlink()
+    with pytest.raises(ValueError, match="bun"):
+        gate.main()
 
 
 @pytest.mark.parametrize("rename", ["12-1-sha", "12-2-stale", None])

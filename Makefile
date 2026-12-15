@@ -98,7 +98,9 @@ check-packages:
 	done
 
 check-integration:
-	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts
+	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage
+	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts tests/integration/configs.test.ts \
+		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
 
 check-scripts:
 	$(PYTHON) -m pytest tests --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json

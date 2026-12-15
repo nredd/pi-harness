@@ -82,9 +82,9 @@ make check
 | `make prek` | All applicable hooks on all tracked files |
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
-| `make check-integration` | Load all declared checkout extensions into stock Pi, start a session, check registered tools, shut down and compare shared event names |
+| `make check-integration` | Exercise all extensions together in stock Pi, compare shared event names and check workspace coverage configurations on Node and Bun |
 | `make check-scripts` | Python unit tests for the four commands in `scripts/` and the tracked-text privacy guard |
-| `make check-coverage` | Check all local reports from the preceding package and script runs |
+| `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
 

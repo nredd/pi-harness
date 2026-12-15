@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig(["src/**/*.ts", "!src/index.ts", "!src/interactive-ui.ts"], {
+const config = definePackageConfig(sources, {
 	provider: "istanbul",
 	test: {
 		maxWorkers: 2,

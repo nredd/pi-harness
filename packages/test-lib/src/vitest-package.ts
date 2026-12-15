@@ -2,6 +2,9 @@ import { fileURLToPath } from "node:url";
 import type { ViteUserConfig } from "vitest/config";
 import { defineConfig } from "vitest/config";
 
+/** Keep all executable workspace sources visible, even unimported files. */
+export const sources = ["src/**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}", "!src/**/*.d.{ts,mts,cts}"];
+
 /** The home guard every suite runs behind: it fails a test that changes or reads the real home. */
 const HOME_GUARD = fileURLToPath(new URL("../home-setup.ts", import.meta.url));
 type TestOptions = NonNullable<ViteUserConfig["test"]>;

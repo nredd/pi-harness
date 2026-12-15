@@ -94,7 +94,8 @@ jobs:
         run: mv scripts tests "$RUNNER_TEMP/"
       - *node
       - *uv
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
@@ -165,9 +166,18 @@ jobs:
       - *checkout
       - *node
       - *uv
+      - *bun
       - *npm
       - run: make harness-install PREFIX="$RUNNER_TEMP/harness"
       - run: make -C "$RUNNER_TEMP/harness" check-integration
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-integration-${{ env.REPORT_ID }}
+          path: |
+            ${{ runner.temp }}/harness/artifacts/reports-integration-local/*/coverage-summary.json
+            ${{ runner.temp }}/harness/artifacts/reports-integration-local/*/lcov.info
+          if-no-files-found: error
 
   scripts:
     name: Scripts
@@ -187,7 +197,7 @@ jobs:
 
   coverage:
     name: Coverage
-    needs: [package, scripts]
+    needs: [package, scripts, integration]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
