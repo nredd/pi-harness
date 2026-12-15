@@ -13,8 +13,8 @@ Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 Both axes run as **parallel `code-reviewer` sub-agents** (read-only, isolated `tools: read` with `extensions: false` and a fixed 3-SHA output template; defined by the `code-reviewer` agent) so they don't pollute each other's context, then this skill aggregates their findings.
 
 Model ownership stays in the deployment's `subagents.json`: `agentModels["code-reviewer"]`
-selects the binding and `modelTiers` resolves a tier to a chain or router profile. That profile
-owns physical candidates and quota policy. This skill supplies no model override or candidate list.
+must select a physical model or a tier with a physical chain. The reviewer disables extensions,
+so it cannot register a parent router profile. This skill supplies no model override or candidate list.
 
 ## Process
 

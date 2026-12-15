@@ -16,8 +16,15 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo
+
+from jsonschema import Draft7Validator
 
 PI = Path("node_modules/@earendil-works/pi-coding-agent")
+ROUTER_SCHEMA = (
+    Path(__file__).resolve().parents[1]
+    / "packages/subscription-router/schemas/subscription-router.schema.json"
+)
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -105,27 +112,34 @@ def enterprise(path: Path) -> dict:
     return data.get("subagents", {})
 
 
-def enabled_by_filters(entries: set[str], patterns: list[str]) -> bool:
-    """Match the checkout entries using Pi's include, exclude and exact override order."""
+def enabled_by_filters(package: Path, entries: set[str], source: dict) -> bool:
+    """Pi applies ordinary filters by precedence and autoload-disabled filters in order."""
+    autoload = source.get("autoload", True)
+    patterns = source.get("extensions", list(entries) if autoload else [])
     require(
         isinstance(patterns, list) and all(isinstance(p, str) and p for p in patterns),
         "invalid extension filters",
     )
-    includes = [p for p in patterns if p[0] not in "!+-"]
-    excludes = [p[1:] for p in patterns if p[0] == "!"]
-    require(
-        all(any(Path(entry).full_match(p) for entry in entries) for p in includes),
-        "extension filter misses its entry",
-    )
-    selected = {
-        entry
-        for entry in entries
-        if (not includes or any(Path(entry).full_match(p) for p in includes))
-        and not any(Path(entry).full_match(p) for p in excludes)
-    }
-    selected |= {p[1:].removeprefix("./") for p in patterns if p.startswith("+")} & entries
-    selected -= {p[1:].removeprefix("./") for p in patterns if p.startswith("-")}
-    return bool(patterns and selected)
+    selected = entries.copy() if autoload and patterns and all(p[0] in "!+-" for p in patterns) else set()
+    if autoload:
+        patterns = sorted(patterns, key=lambda p: "!+-".find(p[0]))
+    for pattern in patterns:
+        op = pattern[0] if pattern[0] in "!+-" else ""
+        target = pattern.removeprefix(op).removeprefix("./")
+        if op in ("+", "-"):
+            matches = {p for p in entries if target in (p, str(package / p))}
+        else:
+            matches = {
+                p
+                for p in entries
+                if any(path.full_match(target) for path in (Path(p), Path(Path(p).name), package / p))
+            }
+        require(op or matches, "extension filter misses its entry")
+        if op in ("!", "-"):
+            selected -= matches
+        else:
+            selected |= matches
+    return bool(selected)
 
 
 def selected(agent: Path, settings: dict) -> set[str]:
@@ -172,7 +186,7 @@ def selected(agent: Path, settings: dict) -> set[str]:
             ),
             "missing extension build",
         )
-        if enabled_by_filters(entries, entry.get("extensions", list(entries))):
+        if enabled_by_filters(package, entries, entry):
             enabled.add(name)
     return enabled
 
@@ -180,52 +194,18 @@ def selected(agent: Path, settings: dict) -> set[str]:
 def profiles(agent: Path, enabled: set[str]) -> set[str]:
     require("subscription-router" in enabled, "router extension is not enabled")
     config = document(agent / "subscription-router.json")
-    providers = config.get("providers", {})
+    # The router owns the schema. Only cross-entry checks and IANA lookup need extra evidence.
     require(
-        isinstance(providers, dict)
-        and all(
-            isinstance(p, dict)
-            and p.keys()
-            <= {"label", "quotaGroup", "evidence", "fallbackOnReadError", "failure", "windows", "collector"}
-            and re.fullmatch(r"[^/\s]+", key)
-            for key, p in providers.items()
-        ),
-        "invalid router providers",
+        Draft7Validator(document(ROUTER_SCHEMA)).is_valid(config), "invalid subscription router configuration"
     )
-    items = config["profiles"]
-    require(isinstance(items, dict), "invalid router profiles")
-    for name, profile in items.items():
-        require(ID.fullmatch(name) and isinstance(profile, dict), "invalid router profile")
-        require(isinstance(profile.get("name", ""), str), "invalid router profile name")
-        chain = profile["chain"]
-        require(isinstance(chain, list) and chain, "empty router chain")
-        seen: set[str] = set()
-        for step in chain:
-            model = step["model"]
-            require(
-                MODEL.fullmatch(model) and not model.startswith("router/") and model not in seen,
-                "invalid, recursive or duplicate model",
-            )
-            require(
-                step.get("thinking") in (None, "off", "minimal", "low", "medium", "high", "xhigh", "max"),
-                "invalid thinking level",
-            )
-            seen.add(model)
-        require(profile.get("strategy") in (None, "ordered", "balanced"), "invalid router strategy")
-        require(profile.get("exhaustionPolicy") in (None, "wait", "fail"), "invalid exhaustion rule")
-        wait = profile.get("maxWaitMinutes", 1)
-        require(type(wait) in (int, float) and wait > 0, "invalid router wait")
-        if "policy" in profile:
-            policy = profile["policy"]
-            require(
-                not {"strategy", "policyByCaller"}.intersection(profile)
-                and policy.keys() <= {"version", "kind", "by", "switchMargin", "stickiness"}
-                and type(policy["version"]) is int
-                and policy["version"] == 1
-                and policy["kind"] in ("strict-priority", "remaining-balanced", "lexicographic"),
-                "invalid router policy",
-            )
-    return set(items)
+    for provider in config.get("providers", {}).values():
+        for window in provider.get("windows", []):
+            if window["kind"] == "calendar":
+                ZoneInfo(window["resetRule"]["timeZone"])
+    for profile in config["profiles"].values():
+        models = [step["model"] for step in profile["chain"]]
+        require(len(set(models)) == len(models), "duplicate model in router chain")
+    return set(config["profiles"])
 
 
 def router(agent: Path, settings: dict, enabled: set[str]) -> int:
@@ -268,6 +248,15 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
             require(len(targets) == 1 and targets[0][7:] in profiles(agent, enabled), "invalid routed tier")
         else:
             static = True
+    # Explore and the preset reviewer explicitly disable extensions. A parent
+    # route cannot be registered again in either child, even through a tier.
+    for name in ("Explore", "code-reviewer"):
+        model = models.get(name, models.get("*", ""))
+        targets = bindings[model[1:]] if model.startswith("@") else [model]
+        require(
+            not any(m.startswith("router/") for m in targets),
+            "extension-free agents require a physical model",
+        )
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
 
 

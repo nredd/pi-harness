@@ -72,7 +72,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(agent / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}]}}})
     write(
         agent / "subagents.json",
-        {"agentModels": {"*": "@default"}, "modelTiers": {"default": ["router/work"]}},
+        {"agentModels": {"debugger": "@default"}, "modelTiers": {"default": ["router/work"]}},
     )
     write(
         agent / "deferred-tools.json",
@@ -271,6 +271,9 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
     [
         {"agentModels": []},
         {"agentModels": {"a": "@absent"}},
+        {"agentModels": {"code-reviewer": "router/work"}},
+        {"agentModels": {"Explore": "@cheap"}, "modelTiers": {"cheap": ["router/work"]}},
+        {"agentModels": {"*": "@default"}, "modelTiers": {"default": ["router/work"]}},
         {"modelTiers": {"bad tier": ["a/b"]}},
         {"modelTiers": {"bad": []}},
         {"modelTiers": {"bad": ["router/work", "test/m"]}},
@@ -351,7 +354,48 @@ def test_deferred_path_precedence(home: Path, monkeypatch: pytest.MonkeyPatch) -
     ],
 )
 def test_extension_filters(patterns: list[str], enabled: bool) -> None:
-    assert doctor.enabled_by_filters({"src/index.ts"}, patterns) is enabled
+    assert doctor.enabled_by_filters(Path.cwd(), {"src/index.ts"}, {"extensions": patterns}) is enabled
+
+
+@pytest.mark.parametrize(
+    ("options", "enabled"),
+    [
+        ({"autoload": False}, False),
+        ({"extensions": ["!index.ts"]}, False),
+        ({"extensions": ["index.ts"]}, True),
+        ({"autoload": False, "extensions": ["!missing.ts"]}, False),
+        ({"autoload": False, "extensions": ["+src/index.ts", "!index.ts"]}, False),
+        ({"autoload": False, "extensions": ["-src/index.ts", "+src/index.ts"]}, True),
+        ({"extensions": ["-src/index.ts", "+src/index.ts"]}, False),
+    ],
+)
+def test_router_filter_effect(home: Path, options: dict, enabled: bool) -> None:
+    settings = json.loads((home / "settings.json").read_text())
+    settings["packages"][1] = {"source": settings["packages"][1], **options}
+    write(home / "settings.json", settings)
+    assert checks(home)["router-startup"] == ("pass" if enabled else "fail")
+
+
+def test_absolute_filters_and_physical_overrides(home: Path) -> None:
+    settings = json.loads((home / "settings.json").read_text())
+    package = settings["packages"][1]
+    entry = str(Path(package) / "src/index.ts")
+    settings["packages"][1] = {"source": package, "extensions": ["!" + entry, "+" + entry]}
+    write(home / "settings.json", settings)
+    assert checks(home)["router-startup"] == "pass"
+    settings["packages"][1]["extensions"] = ["!" + entry]
+    write(home / "settings.json", settings)
+    assert checks(home)["router-startup"] == "fail"
+    settings["packages"][1]["extensions"] = [entry]
+    write(home / "settings.json", settings)
+    write(
+        home / "subagents.json",
+        {
+            "agentModels": {"*": "@default", "code-reviewer": "test/physical", "Explore": "@cheap"},
+            "modelTiers": {"default": ["router/work"], "cheap": ["test/physical"]},
+        },
+    )
+    assert checks(home)["model-tiers"] == "warn"
 
 
 def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -363,7 +407,27 @@ def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.Ca
     write(overlay, {"version": 1, "subagents": {"modelTiers": {"default": ["test/physical"]}}})
     overlay.chmod(0o600)
     config = {
-        "providers": {"test": {"label": "test"}},
+        "providers": {
+            "test": {
+                "label": {"full": "Test Provider", "compact": "Test"},
+                "windows": [
+                    {
+                        "kind": "rolling",
+                        "name": "hour",
+                        "unit": "tokens",
+                        "scope": "model",
+                        "durationMinutes": 60,
+                    },
+                    {
+                        "kind": "calendar",
+                        "name": "day",
+                        "unit": "requests",
+                        "scope": "provider",
+                        "resetRule": {"every": "day", "at": "08:10", "timeZone": "UTC"},
+                    },
+                ],
+            }
+        },
         "profiles": {
             "work": {"policy": {"version": 1, "kind": "strict-priority"}, "chain": [{"model": "test/model"}]}
         },
@@ -375,3 +439,47 @@ def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.Ca
     assert rows["model-tiers"]["status"] == "warn"
     assert rows["model-tiers"]["verified"] == 0
     assert doctor.main([*args, "--strict"]) == 1
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        {"label": "a plain string"},
+        {"label": {"full": "Provider"}},
+        {"evidence": "unavailable"},
+        {"fallbackOnReadError": True},
+        {"failure": "ignore"},
+        {"collector": {"id": "unexpected name"}},
+        {"windows": [{"kind": "rolling"}]},
+        {
+            "windows": [
+                {
+                    "name": "quota",
+                    "kind": "calendar",
+                    "unit": "requests",
+                    "scope": "model",
+                    "resetRule": {"every": "day", "at": "12:30", "timeZone": "Planet/Elsewhere"},
+                }
+            ]
+        },
+    ],
+)
+def test_rejected_provider_disables_the_whole_router(home: Path, provider: dict) -> None:
+    path = home / "subscription-router.json"
+    write(path, json.loads(path.read_text()) | {"providers": {"test": provider}})
+    rows = checks(home, strict=True)
+    assert rows["router-startup"] == rows["model-tiers"] == "fail"
+
+
+def test_lexicographic_policy_needs_leading_remaining_for_margin(home: Path) -> None:
+    profile = {
+        "chain": [{"model": "test/first"}],
+        "policy": {
+            "version": 1,
+            "kind": "lexicographic",
+            "by": [{"metric": "chain-index", "direction": "asc"}],
+            "switchMargin": 0.2,
+        },
+    }
+    write(home / "subscription-router.json", {"profiles": {"work": profile}})
+    assert checks(home)["router-startup"] == "fail"

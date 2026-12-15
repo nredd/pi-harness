@@ -42,7 +42,7 @@ Use a fresh directory for each update because `npm ci` replaces the checkout's `
 ### Checking an installation
 
 Run `make harness-doctor` in the selected checkout. The read-only doctor uses uv and the root
-Python project. It reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example, dotfiles
+Python project. On first use uv installs the JSON Schema validator for the router’s own schema. The doctor reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example, dotfiles
 can inspect an explicit profile and consume the result as JSON.
 
 ```sh

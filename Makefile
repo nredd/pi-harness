@@ -66,7 +66,7 @@ harness-install:
 	$(MAKE) check-integration
 
 harness-doctor:
-	@$(PYTHON) -m scripts.doctor $(DOCTOR_ARGS)
+	@uv run --no-dev python -m scripts.doctor $(DOCTOR_ARGS)
 
 install: harness-install
 	uv sync

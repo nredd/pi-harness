@@ -985,13 +985,13 @@ Routed personal setup (configure the router profiles separately):
 
 ```json
 {
-  "modelTiers": { "cheap": ["router/cheap"], "default": ["router/default"], "deep": ["router/deep"], "frontier": ["router/frontier"], "review": ["router/review"] },
+  "modelTiers": { "cheap": ["openai/gpt-6-luna"], "default": ["router/default"], "deep": ["router/deep"], "frontier": ["router/frontier"], "review": ["openai/gpt-6-luna"] },
   "modelResolution": { "onUnmapped": "error", "onUnavailable": "error" },
   "agentModels": { "*": "@default", "Explore": "@cheap", "code-reviewer": "@review" }
 }
 ```
 
-A routed tier starts on its virtual model, not a physical chain member. The router owns headroom ranking, admission and mid-run failover. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
+Explore and the preset code-reviewer disable extensions and require physical bindings. Use a routed tier only with children that load the router. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
 
 GPT-only setup, with no Anthropic dependency or router required:
 
