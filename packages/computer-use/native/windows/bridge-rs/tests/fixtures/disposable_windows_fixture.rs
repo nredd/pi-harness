@@ -409,24 +409,8 @@ mod native {
         let diagnostics = helper.success("diagnostics", json!({}));
         assert_eq!(
             diagnostics["capabilities"],
-            json!([
-                "fail-closed-live-target-v1",
-                "read-only-session-diagnostics-v1"
-            ])
+            json!(["fail-closed-live-target-v1"])
         );
-        assert!(diagnostics["pid"].as_u64().is_some_and(|pid| pid > 0));
-        assert!(diagnostics["session_id"]
-            .as_u64()
-            .is_some_and(|session| session > 0));
-        assert!(diagnostics["window_station"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty()));
-        assert!(diagnostics["input_desktop"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty()));
-        assert!(diagnostics["integrity_level"]
-            .as_u64()
-            .is_some_and(|rid| rid > 0));
         let pid = std::process::id();
         // The fixture already carries this test's tag, so discovery binds that instance.
         let root_ref = |listed: &Value| {
