@@ -181,13 +181,17 @@ def check_manifest(package: Path, data: dict, lock: dict) -> None:
         for field in ("dependencies", "optionalDependencies", "peerDependencies")
     ):
         raise ValueError(f"{name}: shipped code cannot depend on {SHARED}")
-    for group in ("dependencies", "devDependencies"):
-        for dependency, version in data.get(group, {}).items():
-            if (
-                dependency.startswith("@nredd/pi-")
-                and lock["packages/" + dependency.removeprefix("@nredd/pi-")]["version"] != version
-            ):
+    for dependency, version in data.get("devDependencies", {}).items():
+        if dependency.startswith("@nredd/pi-"):
+            sibling = "packages/" + dependency.removeprefix("@nredd/pi-")
+            if lock[sibling]["version"] != version:
                 raise ValueError(f"{name}: use the exact workspace version for {dependency}")
+    # Consumers stay on the published release while a new library version is in review.
+    for dependency, version in data.get("dependencies", {}).items():
+        if dependency.startswith("@nredd/pi-"):
+            installed = lock.get(f"{package}/node_modules/{dependency}", {})
+            if installed.get("version") != version:
+                raise ValueError(f"{name}: lock the exact published version of {dependency}")
 
 
 def check() -> None:

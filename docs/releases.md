@@ -10,7 +10,9 @@ For a user-visible change, add `packages/<name>/changes/<issue>.<category>.md`. 
 - Accept longer commit subjects. ([#1761](https://github.com/nredd/pi-harness/issues/1761))
 ```
 
-The packages hook validates fragments and computes a dry run. To prepare a release, run `make fold-changelog PACKAGE=dev-tools` with the intended directory name. Review the Unreleased entries and fragment deletions. Give the release a heading and leave a fresh `## [Unreleased]` section. Update the version, exact sibling dependencies and root lock together. Review the result of `make check` on the release commit.
+The packages hook validates fragments and computes a dry run. To prepare a release, run `make fold-changelog PACKAGE=dev-tools` with the intended directory name. Review the Unreleased entries and fragment deletions. Give the release a heading and leave a fresh `## [Unreleased]` section. Update the version, workspace development dependencies and root lock together. Review the result of `make check` on the release commit.
+
+Publish resource-sampler first. Keep dev-tools and session-kit on their current exact npm release of the sampler until the new version is available. In a follow-up change, update their dependency pins and the nested registry entries in the root lock. Both packages check that they load the published copy.
 
 ## Release a package
 

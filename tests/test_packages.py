@@ -181,12 +181,31 @@ def test_manifest_rejects_bad_identity_and_dependencies(sample: tuple[Path, dict
         ({"scripts": {}}, "verification"),
         ({"pi": {}, "exports": {}}, "extensions"),
         ({"dependencies": {"@nredd/pi-test-lib": "0.0.0"}}, "shipped"),
-        ({"dependencies": {"@nredd/pi-other": "*"}}, "workspace version"),
+        ({"devDependencies": {"@nredd/pi-other": "*"}}, "workspace version"),
     ]:
         with pytest.raises(ValueError, match=match):
             packages.check_manifest(package, {**data, **fields}, lock)
-    data["dependencies"] = {"@nredd/pi-other": "1.0.0", "public-dep": "^2"}
+    data["devDependencies"] = {"@nredd/pi-other": "1.0.0", "public-dep": "^2"}
     packages.check_manifest(package, data, lock)
+
+
+def test_runtime_consumer_keeps_its_registry_pin_while_a_new_sampler_is_prepared(
+    sample: tuple[Path, dict],
+) -> None:
+    package, data = sample
+    sampler = "@nredd/pi-resource-sampler"
+    data["scripts"] = dict.fromkeys(("check", "test", "test:bun", "typecheck"), "vitest")
+    data["dependencies"] = {sampler: "0.3.0", "public-dep": "^2"}
+    lock = {str(package): {"version": "1.0.0"}, "packages/resource-sampler": {"version": "0.3.1"}}
+    nested = f"{package}/node_modules/{sampler}"
+    with pytest.raises(ValueError, match="published"):
+        packages.check_manifest(package, data, lock)
+    lock[nested] = {"version": "0.3.0"}
+    packages.check_manifest(package, data, lock)
+    for version in ("^0.3.0", "0.3.1"):
+        data["dependencies"][sampler] = version
+        with pytest.raises(ValueError, match="published"):
+            packages.check_manifest(package, data, lock)
 
 
 def test_external_resources_and_invalid_entry_types() -> None:
