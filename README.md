@@ -76,16 +76,20 @@ limits concurrency. Reapply the preset after editing overrides and restart Pi.
   `piHarness.router`. A customized `enabledModels` list stays in place.
   If `defaultProvider` is `router`, include the exact startup route in that list and
   place all `router/` entries before physical models.
-- Session titles use `router/cheap` when available. Set `piHarness.sessionKit.titles.model`
-  to choose a different model.
+- First personal setup imports edited subagent and Session Kit settings once. Global
+  preferences win. Personal titles use `router/cheap` when available. Work titles
+  stay off unless the manifest sets `piHarness.sessionKit.titles.model`.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
-  Global personal choices take precedence on reapply. Project settings are ignored.
-- The writer preserves dialog pins and writes native extension files. It updates `models.json`
-  only for a provider overlay. Pi owns its model store, authentication and sessions.
-  A private `.pi-harness-state.json` records that migration ran. It holds personal
-  preferences during work and restores Web Access and deferred tool choices when
-  overrides end. Keep edits in `settings.json`.
+  The writer ignores project settings. At runtime projects can tune ordinary options
+  such as `maxConcurrent`. Model bindings and `maxActiveSubagents` stay global.
+- The writer preserves dialog pins and writes native extension files. Its private
+  `.pi-harness-state.json` holds personal preferences during work and restores Web
+  Access and deferred tool choices when overrides end. Keep edits in `settings.json`.
+- Provider overlays update `models.json`. The writer remembers the original fields it
+  replaces from the first apply onward. It leaves pre-existing local providers intact.
+  Resolve any edits to overlaid fields before switching profiles. Pi owns authentication
+  and sessions.
 
 The writer checks the staged configuration and the candidate executable before replacing
 changed files. CI also runs `make check-integration` from the completed installation to verify
@@ -108,8 +112,9 @@ settings keys, selected checkout extensions and, when subagents is enabled, mode
 verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 selected package paths and filters, enterprise manifest, router startup order, tier references
-and deferred memory tools. The `model-tiers` count covers explicit bindings from `subagents.json`
-that survived any overlay. Static model availability requires an actual dispatch, so it receives
+and deferred memory tools. The `model-tiers` count covers global bindings that survived
+any overlay and router tier declarations they enable. It counts each name once.
+Static model availability requires an actual dispatch, so it receives
 a warning. The subagents extension resolves agent definitions and inherited models at runtime.
 A child using a virtual route must load the extension that registers it.
 The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`

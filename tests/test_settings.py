@@ -119,11 +119,6 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     sub = get(agent / "subagents.json")
     assert sub["packageAgents"] == ["pi-preset"]
     assert sub["maxConcurrent"] == 30
-    for role in ("Explore", "Plan", "code-reviewer", "architect", "critic", "researcher", "verifier"):
-        tier = sub["agentModels"].get(role, sub["agentModels"]["*"])
-        assert sub["modelTiers"][tier[1:]] == ["example/one", "other/two"]
-    for role, route in (("general-purpose", "default"), ("debugger", "deep")):
-        assert sub["modelTiers"][sub["agentModels"][role][1:]] == ["router/" + route]
     pins = get(agent / "deferred-tools.json")
     assert pins["blockedTools"] == ["other"]
     assert pins["blockedPrefixes"] == ["private_"]
@@ -162,7 +157,8 @@ def test_global_settings_control_models_and_extension_preferences(agent: Path) -
     cfg = get(agent / "settings.json")
     assert cfg["enabledModels"] == ["router/default", "new/model"]
     assert cfg["piHarness"] == overrides
-    assert get(agent / "subagents.json")["modelTiers"]["cheap"] == ["new/model"]
+    assert "cheap" not in get(agent / "subagents.json")["modelTiers"]
+    assert get(agent / "subscription-router.json") == overrides["router"]
     assert get(agent / "subagents.json")["maxConcurrent"] == 4
     assert get(agent / "web-search.json")["workflow"] == "auto-summary"
     assert get(agent / "pi-plan-mode.json")["thinkingLevel"] == "high"
@@ -579,7 +575,7 @@ def retired(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(
         settings, "RETIRED_PROFILES", {name: settings.fingerprint(value) for name, value in MANAGED.items()}
     )
-    monkeypatch.setattr(settings, "RETIRED_SCOPE", settings.fingerprint(sorted(scope)))
+    monkeypatch.setattr(settings, "RETIRED_SCOPE", settings.fingerprint(scope))
     return scope
 
 
@@ -602,6 +598,15 @@ def test_retire_five_pinned_chains_and_only_their_generated_scope(
     assert cfg.get("enabledModels") == (scope if customized else None)
 
 
+def test_customized_scope_order_survives_retirement(agent: Path, retired: list[str]) -> None:
+    scope = [*retired[:-2], retired[-1], retired[-2]]
+    put(agent / "settings.json", {"enabledModels": scope})
+    put(agent / "subscription-router.json", {"profiles": MANAGED})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["enabledModels"] == scope
+    assert get(agent / "subscription-router.json") == {"auto": True}
+
+
 def test_personal_title_choice_respects_overrides_and_profile_switches(agent: Path) -> None:
     put(agent / "settings.json", {"piHarness": {"sessionKit": {"titles": {"model": "example/title"}}}})
     title = agent / "pi-session-kit.json"
@@ -610,7 +615,11 @@ def test_personal_title_choice_respects_overrides_and_profile_switches(agent: Pa
     work = agent / "enterprise.local.json"
     put(work, {"version": 1, "settings": {"defaultProvider": "work"}})
     assert configure(agent) == 0
-    assert "model" not in get(title)["titles"]
+    assert get(title)["titles"] == {"enabled": False}
+    selected = {"model": "work/title"}
+    put(work, {"version": 1, "settings": {"piHarness": {"sessionKit": {"titles": selected}}}})
+    assert configure(agent) == 0
+    assert get(title)["titles"] == {"enabled": True, "model": "work/title"}
     work.unlink()
     assert configure(agent) == 0
     assert get(title)["titles"]["model"] == "example/title"
@@ -630,7 +639,7 @@ def test_custom_model_and_extra_profile_survive_retirement(agent: Path, retired:
     cfg = get(agent / "settings.json")
     assert cfg["piHarness"]["router"] == native
     assert "enabledModels" not in cfg
-    assert get(agent / "subagents.json")["modelTiers"]["review"][0] == "anthropic/other"
+    assert "review" not in get(agent / "subagents.json")["modelTiers"]
 
 
 def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None:
@@ -639,6 +648,14 @@ def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None
     assert configure(agent) == 0
     assert get(agent / "settings.json")["piHarness"]["router"] == custom
     assert get(agent / "subscription-router.json") == custom
+    sub = get(agent / "subagents.json")
+    for role in ("Explore", "Plan", "code-reviewer", "architect", "critic", "researcher", "verifier"):
+        tier = sub["agentModels"].get(role, sub["agentModels"]["*"])
+        assert tier[1:] in PROFILES
+        assert tier[1:] not in sub["modelTiers"]
+    assert sub["modelResolution"]["routerTiers"] is True
+    for role, route in (("general-purpose", "default"), ("debugger", "deep")):
+        assert sub["modelTiers"][sub["agentModels"][role][1:]] == ["router/" + route]
 
 
 def test_provider_order_only_needs_one_preference(agent: Path) -> None:
@@ -663,7 +680,6 @@ def test_primary_settings_enable_and_disable_routing_without_reimport(agent: Pat
     cfg = get(path)
     assert cfg["defaultProvider"] == "router"
     assert get(agent / "subagents.json")["modelTiers"] == {
-        "default": ["example/one", "other/two"],
         "routed-default": ["router/default"],
     }
     cfg["piHarness"] = {"router": False}
@@ -873,6 +889,8 @@ def test_provider_alone_cannot_identify_a_prior_work_profile(agent: Path) -> Non
         {"webSearch": {"searchRouting": {"providers": []}}},
         {"webSearch": {"searchRouting": {"providers": ["duckduckgo", "DuckDuckGo"]}}},
         {"webSearch": {"searchRouting": {"fallbackOn": []}}},
+        {"webSearch": {"provider": ["Brave", "brave"]}},
+        {"webSearch": {"webSearch": {"allowedProviders": ["Brave", "brave"]}}},
     ],
 )
 def test_invalid_lists_are_rejected_before_replacing_settings(agent: Path, options: dict) -> None:
@@ -934,3 +952,162 @@ def test_a_generated_virtual_tier_cannot_overwrite_a_physical_one(agent: Path) -
     put(agent / "settings.json", {"piHarness": {"router": {"profiles": profiles}}})
     assert configure(agent) == 1
     assert not (agent / "subagents.json").exists()
+
+
+def test_provider_overlay_restores_only_the_fields_it_changed(agent: Path) -> None:
+    path = agent / "models.json"
+    local = {"baseUrl": "local", "name": "untouched", "models": [{"id": "a", "name": "local"}]}
+    same = {"name": "already local"}
+    put(path, {"providers": {"shared": local, "other": {"name": "before"}, "same": same}})
+    work = agent / "enterprise.local.json"
+    overlay = {
+        "shared": {
+            "baseUrl": "work",
+            "apiKey": "work-key",
+            "models": [{"id": "a", "name": "work"}, {"id": "b"}],
+        },
+        "new": {"name": "work"},
+        "same": same,
+    }
+    put(work, {"version": 1, "models": {"providers": overlay}})
+    assert configure(agent) == 0
+    assert get(path)["providers"]["shared"] == local | overlay["shared"]
+    inode = path.stat().st_ino
+    assert configure(agent) == 0
+    assert path.stat().st_ino == inode
+    edited = get(path)
+    del edited["providers"]["same"]
+    edited["providers"]["other"]["name"] = "edited"
+    edited["providers"]["shared"]["headers"] = {"keep": "local"}
+    put(path, edited)
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(path)["providers"] == {
+        "shared": local | {"headers": {"keep": "local"}},
+        "other": {"name": "edited"},
+    }
+    assert "providers" not in get(agent / settings.STATE)
+
+
+@pytest.mark.parametrize("providers", [{}, {"work": {"baseUrl": "edited"}}])
+def test_provider_overlay_cannot_silently_replace_an_intervening_edit(
+    agent: Path, providers: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "models": {"providers": {"work": {"baseUrl": "original"}}}})
+    assert configure(agent) == 0
+    path = agent / "models.json"
+    put(path, {"providers": providers})
+    work.unlink()
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+    assert "provider overlay changed locally" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("edited", "omitted"),
+    [
+        (False, ()),
+        (True, ()),
+        (True, ("maxConcurrent",)),
+        (True, ("strictAgentFiles",)),
+        (True, ("strictAgentFiles", "maxConcurrent")),
+    ],
+)
+def test_legacy_extensions_retire_defaults_and_keep_edits(
+    agent: Path, edited: bool, omitted: tuple[str, ...]
+) -> None:
+    preset = get(settings.PRESET)
+    bindings = {
+        "*": "@default",
+        "architect": "@deep",
+        "code-reviewer": "@review",
+        "critic": "@deep",
+        "debugger": "@deep",
+        "Explore": "@cheap",
+        "verifier": "@cheap",
+    }
+    old = preset["subagents"] | {
+        "strictAgentFiles": True,
+        "modelTiers": {name: [f"router/{name}"] for name in MANAGED},
+        "agentModels": bindings,
+        "modelResolution": {"onUnmapped": "error", "onUnavailable": "error"},
+    }
+    session = preset["sessionKit"]
+    for key in omitted:
+        del old[key]
+    if edited:
+        bindings["Explore"] = "example/small"
+        session["titles"]["enabled"] = False
+    put(agent / "subagents.json", old)
+    put(agent / "pi-session-kit.json", session)
+    assert configure(agent) == 0
+    options = get(agent / "settings.json").get("piHarness", {})
+    if edited:
+        assert options == {
+            "subagents": {"agentModels": {"Explore": "example/small"}},
+            "sessionKit": {"titles": {"enabled": False}},
+        }
+    else:
+        assert options == {}
+    sub = get(agent / "subagents.json")
+    assert "strictAgentFiles" not in sub
+    assert "cheap" not in sub["modelTiers"]
+    assert sub["agentModels"]["debugger"] == "@routed-deep"
+    assert sub["agentModels"]["Explore"] == bindings["Explore"]
+    assert get(agent / "pi-session-kit.json")["titles"]["enabled"] is not edited
+
+
+def test_native_extension_overrides_import_once_and_global_choices_win(agent: Path) -> None:
+    put(
+        agent / "subagents.json",
+        {
+            "agentModels": {"Explore": "example/small", "critic": "@custom"},
+            "modelTiers": {"custom": ["example/private"]},
+        },
+    )
+    put(agent / "pi-session-kit.json", {"titles": {"enabled": False, "model": "example/title"}})
+    user = {"subagents": {"agentModels": {"Explore": "preferred/explore"}}}
+    put(agent / "settings.json", {"piHarness": user})
+    assert configure(agent) == 0
+    cfg = get(agent / "settings.json")
+    assert cfg["piHarness"]["subagents"] == {
+        "agentModels": {"Explore": "preferred/explore", "critic": "@custom"},
+        "modelTiers": {"custom": ["example/private"]},
+    }
+    assert get(agent / "pi-session-kit.json")["titles"] == {"enabled": False, "model": "example/title"}
+    del cfg["piHarness"]
+    put(agent / "settings.json", cfg)
+    assert configure(agent) == 0
+    assert get(agent / "pi-session-kit.json")["titles"]["model"] == "router/cheap"
+    assert "custom" not in get(agent / "subagents.json")["modelTiers"]
+
+
+def test_work_first_keeps_personal_router_and_isolates_native_work_choices(agent: Path) -> None:
+    choice = {"defaultProvider": "work", "defaultModel": "selected"}
+    put(agent / "settings.json", choice)
+    put(agent / "subagents.json", {"agentModels": {"Explore": "work/override"}})
+    put(agent / "pi-session-kit.json", {"titles": {"model": "work/override"}})
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "settings": choice})
+    router = {"profiles": {"custom": PROFILES["default"]}}
+    put(agent / "subscription-router.json", router)
+    assert configure(agent) == 0
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["piHarness"] == {"router": router}
+    assert get(agent / "subscription-router.json") == router
+
+
+def test_search_matches_normalized_provider_names_without_rewriting_choices(agent: Path) -> None:
+    web = {
+        "webSearch": {"allowedProviders": ["Brave"]},
+        "searchRouting": {"providers": [" brave "]},
+        "searchProvider": ["BRAVE"],
+    }
+    put(agent / "settings.json", {"piHarness": {"webSearch": web}})
+    assert configure(agent) == 0
+    native = get(agent / "web-search.json")
+    assert native["searchProvider"] == ["BRAVE"]
+    assert native["searchRouting"]["providers"] == [" brave "]

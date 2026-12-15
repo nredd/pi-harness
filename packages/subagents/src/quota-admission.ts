@@ -83,7 +83,7 @@ export interface AdmissionOptions {
 	signal?: AbortSignal;
 	/** Ask the router to warm its usage cache first; waits up to `ADMIT_REFRESH_TIMEOUT_MS`. */
 	refresh?: boolean;
-	/** Restrict an automatic tier to providers a child can load without extensions. */
+	/** Restrict a router tier to providers a child can load without extensions. */
 	portable?: boolean;
 }
 

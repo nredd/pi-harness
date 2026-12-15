@@ -145,7 +145,7 @@ import {
 	proposeModelTiers,
 	selectModel,
 } from "./model-selection.ts";
-import { configuredTierNames, setRouterTiers, tierDisclosure } from "./model-tiers.ts";
+import { configuredTierNames, setRouterTiers, THINKING_LEVELS, tierDisclosure } from "./model-tiers.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
 import {
 	clipNotice,
@@ -297,15 +297,6 @@ function formatLifetimeTokens(o: { lifetimeUsage: LifetimeUsage }): string {
 	const t = getLifetimeTotal(o.lifetimeUsage);
 	return t > 0 ? formatTokens(t) : "";
 }
-
-/**
- * Advertised thinking levels, ordered to mirror pi-ai's EXTENDED_THINKING_LEVELS
- * (`off` + every `ThinkingLevel`). Single source for the Agent tool description,
- * the generated-agent template, and the `/agents` wizard so these lists can't
- * drift behind pi again (#147). Availability of any level still depends on the
- * host pi version and the selected model — pi clamps unsupported levels down.
- */
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** Run time of an agent: frozen at `completedAt` once settled, else measured to `now`. */
 function recordElapsedMs(record: { startedAt: number; completedAt?: number }, now: number): number {

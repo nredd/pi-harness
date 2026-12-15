@@ -286,12 +286,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies({ modelRegistry }: RegistryContext): void {
-			if (!config.ok || !automatic.length) return;
-			resolveFamilies(automatic, modelRegistry, config.providerOrder);
+			if (config.ok && automatic.length) resolveFamilies(automatic, modelRegistry, config.providerOrder);
+		}
+		function refreshTiers(ctx: RegistryContext): void {
+			refreshFamilies(ctx);
+			const { modelRegistry } = ctx;
+			if (!modelRegistry?.getRegisteredProviderConfig || !modelRegistry.getRegisteredNativeProvider) return;
 			// Restricted children have no extension providers. Share only portable model
 			// references, never the registry, credentials or provider configuration.
 			const tiers = Object.fromEntries(
-				automatic.map((profile) => {
+				profiles.map((profile) => {
 					const chain = profile.chain.filter(
 						({ provider }) =>
 							!modelRegistry.getRegisteredProviderConfig(provider) &&
@@ -329,6 +333,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
 					// retry never confirms, marks or switches: `Router.route` retains or refuses it before consulting the requester.
 					if (request.reason === "retry") return router.route(profile, request, routeEnv(registry ?? ctx));
+					// The registering session and its event bus may already be disposed.
 					refreshFamilies(registry ?? ctx);
 					if (!profile.chain.length)
 						throw new Error(
@@ -346,7 +351,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.on("session_start", (_event, ctx) => {
 			registry = { modelRegistry: ctx.modelRegistry };
-			refreshFamilies(registry);
+			refreshTiers(registry);
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
@@ -361,7 +366,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Cached data only: a slow usage endpoint must not delay the turn. Coarse
 		// buckets keep the section stable so the prompt-cache prefix survives.
 		pi.on("before_agent_start", (event, ctx) => {
-			refreshFamilies(ctx);
+			refreshTiers(ctx);
 			const providers = sessionProviders(ctx, profiles, declarations);
 			warm(ctx, usage, providers);
 			if (providers.length === 0) return;
@@ -418,7 +423,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			description:
 				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL provider denials",
 			handler: async (args, ctx) => {
-				refreshFamilies(ctx);
+				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
 					const [, id, ...flags] = action.split(/\s+/);
@@ -537,7 +542,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
-			if (ctx) refreshFamilies(ctx);
+			if (ctx) refreshTiers(ctx);
 			const pool = params.portable === true ? portable : profileById;
 			const denied = router.admitDenial(ref, pool);
 			if (denied) return denied;

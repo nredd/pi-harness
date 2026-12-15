@@ -285,6 +285,7 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
         {"modelTiers": {"bad": ["router/work", "test/m"]}},
         {"modelTiers": {"bad": ["router/ghost"]}},
         {"modelTiers": {"bad": ["no-provider"]}},
+        {"modelResolution": {"routerTiers": "false"}, "agentModels": {"*": "@work"}},
     ],
 )
 def test_bad_bindings(home: Path, config: dict) -> None:
@@ -467,7 +468,14 @@ def test_automatic_tiers_are_validated_offline_without_asserting_model_availabil
     }
     write(home / "subagents.json", sub)
     assert "fail" not in checks(home, strict=True).values()
+    assert doctor.tiers(home, {"subagents", "subscription-router"}, {}) == (6, False)
     write(home / "subagents.json", sub | {"agentModels": {"*": "@unknown"}})
     assert checks(home)["model-tiers"] == "fail"
     write(home / "subscription-router.json", {"auto": True, "providerOrder": ["google", "google"]})
     assert checks(home)["router-startup"] == "fail"
+
+
+def test_explicit_profile_needs_no_copy_of_its_chain_in_subagents(home: Path) -> None:
+    config = {"modelResolution": {"routerTiers": True}, "agentModels": {"*": "@work"}}
+    write(home / "subagents.json", config)
+    assert checks(home, strict=True)["model-tiers"] == "pass"

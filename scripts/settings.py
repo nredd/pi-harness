@@ -36,7 +36,7 @@ RETIRED_PROFILES = {
     "frontier": "003298a340b361da809ba7cb0f7d4eb204c1ca1eee8d9296b4cedceeaa57ac09",
     "review": "3a14edaef583b31fa37f074b405bc124be900dabad99d5f68ccf61d7df8bafe4",
 }
-RETIRED_SCOPE = "cdd2c6948a763a8354289537490db27f69a472e25dbc3ed8ab24e0f27ea4c858"
+RETIRED_SCOPE = "9b73f186fc3dd644daa9d365947c182c162c9be1368ac2a3e8ebc65e65ffd1ff"
 
 
 def fingerprint(value: object) -> str:
@@ -61,9 +61,22 @@ def existing(path: Path) -> dict:
     return document(path) if path.exists() else {}
 
 
-def providers(current: dict, additions: dict) -> dict:
-    """Update models by id, retaining private fields, existing prices and order."""
+def providers(current: dict, additions: dict, prior: dict, state: dict) -> dict:
+    """Undo the outgoing overlay, then merge models by ID, retaining unowned fields and order."""
     catalog = current.setdefault("providers", {})
+    for name, change in prior.get("providers", {}).items():
+        provider = catalog.get(name, {})
+        applied = {key: provider[key] for key in change["fields"] if key in provider}
+        require(
+            name in catalog and fingerprint(applied) == change["digest"],
+            "provider overlay changed locally, resolve the edit",
+        )
+        before = change["before"] or {}
+        for key in applied.keys() - before.keys():
+            del provider[key]
+        provider.update(before)
+        if change["before"] is None and not provider:
+            del catalog[name]
     for name, entry in additions.items():
         previous = catalog.get(name, {})
         updated = merge(previous, entry)
@@ -74,6 +87,14 @@ def providers(current: dict, additions: dict) -> dict:
                 key = model["id"]
                 models[key] = merge(models.get(key, {}), model)
             updated["models"] = list(models.values())
+        changed = {k: updated[k] for k in entry if k not in previous or previous[k] != updated[k]}
+        if name in catalog and not changed:
+            continue
+        state.setdefault("providers", {})[name] = {
+            "fields": list(changed),
+            "digest": fingerprint(changed),
+            "before": {k: previous[k] for k in changed if k in previous} if name in catalog else None,
+        }
         catalog[name] = updated
     return current
 
@@ -154,20 +175,17 @@ def staged_extras(extras: list, root: str, agent: Path) -> list:
 
 
 def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict, session: dict) -> None:
-    """Read each chain once. Only children loading the router can use virtual tiers."""
-    tiers = {
-        name: [step["model"] for step in profile["chain"]]
-        for name, profile in router.get("profiles", {}).items()
-    }
-    available = set(tiers)
+    """The router owns each chain. Only children loading the extension can use virtual models."""
+    explicit = router.get("profiles", {})
+    available = set(explicit)
     if router.get("auto"):
         available.update(doctor.AUTO_TIERS)
-        defaults["modelResolution"]["routerTiers"] = True
     require(available, "router requires a profile")
+    defaults["modelResolution"]["routerTiers"] = True
     title = defaults.pop("titleTier")
     if title in available:
         session["titles"]["model"] = "router/" + title
-    fallback = "default" if "default" in available else next(iter(tiers))
+    fallback = "default" if "default" in available else next(iter(explicit))
     enabled = settings.get("enabledModels", ["router/" + fallback])
     selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
     if (
@@ -176,6 +194,7 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict,
         and settings.get("defaultModel") not in available
     ):
         settings["defaultModel"] = selected
+    tiers = {}
     for name in defaults.pop("routedTiers"):
         if name in available:
             alias = "routed-" + name
@@ -200,33 +219,37 @@ def read_web(path: Path, defaults: dict) -> dict:
     return current
 
 
+def search_names(values: list) -> set[str]:
+    """Compare selections as Web Access does, without rewriting native spellings."""
+    require(names(values) and values, "invalid search provider list")
+    normalized = {name.strip().lower() for name in values}
+    require(len(normalized) == len(values), "duplicate search provider")
+    return normalized
+
+
 def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     """Preserve user routing and enforce local provider limits before activation."""
     web = merge(merge(current, defaults), overrides)
     if "searchRouting" in current and "searchRouting" not in overrides:
         web["searchRouting"] = current["searchRouting"]
-    allowed = web.get("webSearch", {}).get("allowedProviders")
-    if allowed is not None:
-        require(names(allowed) and allowed, "invalid search provider allowlist")
-        if "searchRouting" not in overrides and web["searchRouting"] == defaults["searchRouting"]:
-            web.pop("searchRouting")
-        for selected in (
-            web.get("provider", "auto"),
-            web.get("searchProvider", "auto"),
-            web.get("searchRouting", {}).get("providers", []),
-        ):
-            if selected in ("auto", "all"):
+    limits = web.get("webSearch", {})
+    allowed = search_names(limits["allowedProviders"]) if "allowedProviders" in limits else None
+    if allowed and "searchRouting" not in overrides and web["searchRouting"] == defaults["searchRouting"]:
+        web.pop("searchRouting")
+    selected = set()
+    for key in ("provider", "searchProvider"):
+        value = web.get(key, "auto")
+        if isinstance(value, str):
+            if value.strip().lower() in ("auto", "all"):
                 continue
-            providers = [selected] if isinstance(selected, str) else selected
-            require(set(providers) <= set(allowed), "search uses a disabled provider")
+            selected.update(search_names([value]))
+        else:
+            selected.update(search_names(value))
     if "searchRouting" in web:
         route = web["searchRouting"]
-        for key in ("providers", "fallbackOn"):
-            require(names(route[key]) and route[key], f"invalid `searchRouting.{key}`")
-        require(
-            len({p.strip().lower() for p in route["providers"]}) == len(route["providers"]),
-            "duplicate search provider",
-        )
+        selected.update(search_names(route["providers"]))
+        require(names(route["fallbackOn"]) and route["fallbackOn"], "invalid search fallback list")
+    require(allowed is None or selected <= allowed, "search uses a disabled provider")
     return web
 
 
@@ -238,7 +261,7 @@ def migrate_router(native_router: dict, settings: dict) -> dict:
     kept = {key: value for key, value in profiles.items() if RETIRED_PROFILES.get(key) != fingerprint(value)}
     if len(kept) == len(profiles):
         return native_router
-    if fingerprint(sorted(settings.get("enabledModels", []))) == RETIRED_SCOPE:
+    if fingerprint(settings.get("enabledModels", [])) == RETIRED_SCOPE:
         del settings["enabledModels"]
     native_router["auto"] = True
     if kept:
@@ -248,8 +271,38 @@ def migrate_router(native_router: dict, settings: dict) -> dict:
     return native_router
 
 
-def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
-    """Keep personal overrides. Retire the five old pinned routes and their generated scope."""
+def custom_values(current: dict, defaults: dict) -> dict:
+    """Keep only native preferences that differ from generated defaults."""
+    result = {}
+    for key, value in current.items():
+        if isinstance(value, dict) and isinstance(defaults.get(key), dict):
+            if extra := custom_values(value, defaults[key]):
+                result[key] = extra
+        elif key not in defaults or defaults[key] != value:
+            result[key] = value
+    return result
+
+
+def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
+    """Import personal overrides once. Explicit global choices take precedence."""
+    sub = existing(agent / "subagents.json")
+    base = defaults["subagents"]
+    virtual = {tier: [f"router/{tier}"] for tier in doctor.AUTO_TIERS}
+    if sub.pop("strictAgentFiles", False) or sub.get("modelTiers") == virtual:
+        # The retired generator bound restricted roles to virtual models.
+        personal = defaults["personal"]
+        base = base | {
+            "modelTiers": virtual,
+            "agentModels": personal["agentModels"] | {"debugger": "@deep"},
+            "modelResolution": personal["modelResolution"],
+        }
+    for key, current, generated in (
+        ("subagents", sub, base),
+        ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
+    ):
+        if extra := custom_values(current, generated):
+            options = settings.setdefault("piHarness", {})
+            options[key] = merge(extra, options.get(key, {}))
     plan = existing(agent / "pi-plan-mode.json")
     for key in (
         "toggleShortcut",
@@ -261,6 +314,10 @@ def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
     ):
         if key in plan:
             settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault(key, plan[key])
+
+
+def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
+    """Retire the old pinned routes while keeping personal choices across profile switches."""
     native_router = migrate_router(existing(agent / "subscription-router.json"), settings)
     if "router" in settings.get("piHarness", {}):
         return
@@ -289,7 +346,9 @@ def disable_router(settings: dict) -> None:
         ]
 
 
-def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: dict, state: dict) -> dict:
+def preferences(
+    agent: Path, enterprise: Path | None, policy: dict, previous: dict, state: dict, *, defaults: dict
+) -> dict:
     """Only the active profile belongs in global settings. Park personal preferences during work."""
     live = existing(agent / "settings.json")
     shared = {key: live[key] for key in ("lastChangelogVersion", "extensionChangelogVersions") if key in live}
@@ -302,14 +361,17 @@ def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: di
         keys = {"defaultProvider", "defaultModel", "enabledModels"}
         selection = {key: value for key, value in policy.items() if key in keys}
         current = {key: value for key, value in choices.items() if key in keys}
+        packages = live.get("packages", [])
         if enterprise and selection and selection == current:
             # Only discard fields provisioned by the active manifest. A provider alone
             # cannot identify a prior work profile with a different model or scope.
             choices = {
                 key: value for key, value in choices.items() if key not in policy or value != policy[key]
             }
+            packages = []  # A work installation can disable the personal router.
         else:
-            migrate_preferences(agent, choices, live.get("packages", []))
+            migrate_preferences(agent, choices, defaults)
+        migrate_routes(agent, choices, packages)
     seed = first or previous.get("firstPersonal")
     if enterprise:
         state["personal"] = choices
@@ -342,7 +404,9 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     state: dict = {}
     files: dict = {}
     specs = defaults["packages"]
-    settings = merge(defaults["settings"], preferences(agent, enterprise, policy, previous, state))
+    settings = merge(
+        defaults["settings"], preferences(agent, enterprise, policy, previous, state, defaults=defaults)
+    )
     options = settings.get("piHarness", {})
     subagents = defaults["subagents"]
     router = options.get("router", {})
@@ -372,9 +436,13 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     )
     files["pi-plan-mode.json"] = merge(merge(defaults["planMode"], access), options.get("planMode", {}))
     files["pi-session-kit.json"] = merge(defaults["sessionKit"], options.get("sessionKit", {}))
+    titles = files["pi-session-kit.json"]["titles"]
+    # Unconfigured Session Kit titles try personal providers, even outside the work model scope.
+    if enterprise and not isinstance(titles.get("model"), str):
+        titles["enabled"] = False
     additions = overlay.get("models", {}).get("providers", {})
-    if additions:
-        files["models.json"] = providers(existing(agent / "models.json"), additions)
+    if additions or previous.get("providers"):
+        files["models.json"] = providers(existing(agent / "models.json"), additions, previous, state)
     files[STATE] = state
     files["settings.json"] = settings
     return files, specs, extras

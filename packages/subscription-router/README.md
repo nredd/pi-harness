@@ -292,7 +292,9 @@ edit `~/.pi/agent/settings.json` on a full checkout and reapply the preset.
 
 For standalone use, put `providerOrder` beside `auto: true` in `subscription-router.json`.
 An explicit profile with the same name replaces an automatic tier. With `auto` omitted,
-only explicit profiles register.
+only explicit profiles register. On a full checkout, restricted subagents ask the parent
+router to apply the same profile to models they can load without extensions. Explicit
+global subagent tier bindings take precedence.
 
 ### Explicit profiles
 

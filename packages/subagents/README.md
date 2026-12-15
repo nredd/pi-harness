@@ -968,11 +968,11 @@ Only the model-facing `<result>` grows; the rendered notification box keeps its 
 
 ## Model tiers
 
-The full checkout enables `modelResolution.routerTiers` for personal automatic routing.
+The full checkout enables `modelResolution.routerTiers` for personal automatic and explicit profiles.
 The router shares physical candidates and their thinking levels through `router:tiers`.
 Each refresh replaces the previous choices in memory. Restricted children can use those
 models without loading extensions. At dispatch, `portable: true` asks the parent router
-to balance the tier again using current quota and only providers the child can load.
+to apply the profile’s selection and exhaustion policies to providers the child can load.
 The selected model supplies the thinking level unless the caller specifies one.
 Providers registered by a parent extension stay in the parent. Explicit trusted `modelTiers` always win. Project files cannot enable this.
 

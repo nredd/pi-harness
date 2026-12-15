@@ -323,14 +323,14 @@ local copies (e.g. `packageAgents: false`) gets these grants only after it updat
 
 ## Models and roles
 
-Agents carry no `model:`; skills name tiers only. Bind tiers in your own `subagents.json`
-(`agentModels`, `modelTiers`), never here. A quota-parked tier waits; it never falls back to another tier.
+Agents carry no `model:` and skills name tiers only. For a full checkout, override
+`agentModels` and `modelTiers` under `piHarness.subagents` in `~/.pi/agent/settings.json`.
+Standalone installations use `subagents.json`. A quota-parked tier waits for its own reset.
 
 `principal-investigator` (a multi-round judge of findings, not diffs) is unpinned too; route it with
 `agentModels["principal-investigator"] = "@deep"` next to `code-reviewer` -> `@review`, and pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply: a parked tier waits, never substitutes. The binding itself is
-profile config, not preset content.
+dispatch. The same tier rules apply to its binding.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a

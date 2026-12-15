@@ -244,7 +244,9 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
         )
         aliases[key] = [member.strip() for member in members]
     require(all(ID.fullmatch(key) for key in bindings), "invalid tier name")
-    dynamic = profiles(agent, enabled) if config.get("modelResolution", {}).get("routerTiers") else set()
+    bridge = config.get("modelResolution", {}).get("routerTiers", False)
+    require(isinstance(bridge, bool), "routerTiers must be a boolean")
+    dynamic = profiles(agent, enabled) if bridge else set()
     static = False
     for targets in (*bindings.values(), *aliases.values()):
         require(
@@ -263,7 +265,10 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
             require(model[1:] in bindings or model[1:] in dynamic, "unmapped agent model tier")
         elif model.startswith("router/"):
             require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
-    return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
+    verified = sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items())
+    if base.get("modelResolution", {}).get("routerTiers") is True:
+        verified += len(dynamic - bindings.keys())
+    return verified, static
 
 
 def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) -> int:
