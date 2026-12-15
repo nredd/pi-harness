@@ -1333,7 +1333,7 @@ test("code-review pins the diff and commit range for each mode", () => {
 	}
 });
 
-test("both axis prompts use only the verified bundle range and carry the original base separately", () => {
+test("both axis prompts use the pinned commit range and carry the original base separately", () => {
 	const review = readText("skills/code-review/SKILL.md");
 	const dispatch = section(review, REVIEW_STEP).split("**Review roles & required slots:**")[0];
 	assert.ok(dispatch);
