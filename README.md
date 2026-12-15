@@ -63,16 +63,18 @@ limits concurrency. Reapply the preset after editing overrides and restart Pi.
 
 - For routing, put the [router configuration](packages/subscription-router/README.md)
   under `piHarness.router`. A previously routed install imports `subscription-router.json`
-  on its first migration. The writer derives missing model choices and agent tiers from
-  configured profiles. Keep virtual routes before physical candidates in `enabledModels`.
+  on its first migration. The writer derives agent tiers and a missing router startup
+  choice from those profiles. It never creates an `enabledModels` list. If you set one,
+  keep virtual routes before physical candidates when starting on a router model.
   Remove `piHarness.router` to stop using the router.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
   Global personal choices take precedence on reapply. Project settings are ignored.
 - The writer preserves dialog pins and writes native extension files. It updates `models.json`
   only for a provider overlay. Pi owns its model store, authentication and sessions.
-  A private `.pi-harness-state.json` temporarily holds parked personal preferences and the
-  values needed to undo Web Access or deferred tool overrides. It disappears when unused.
+  A private `.pi-harness-state.json` records that migration ran. It tracks active routing,
+  holds personal preferences during work and restores Web Access and deferred tool choices
+  when overrides end. The writer manages this file. Keep edits in `settings.json`.
 
 The writer checks the staged configuration and the candidate executable before replacing
 changed files. CI also runs `make check-integration` from the completed installation to verify
@@ -86,12 +88,13 @@ The doctor reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example
 can inspect an explicit profile and consume the result as JSON.
 
 ```sh
-PI_CODING_AGENT_DIR="$agent" make -s -C "$candidate" harness-doctor DOCTOR_ARGS="--json --strict"
+PI_CODING_AGENT_DIR="$agent" make -s -C "$candidate" harness-doctor DOCTOR_ARGS="--json"
 ```
 
 The result contains `ok` and a list of `checks` with a name, status, reason and verified count.
-A failed check exits 1. Strict mode requires settings keys, selected checkout extensions and,
-when subagents is enabled, model tiers verified from `subagents.json`. Check names and fixed
+A failed check exits 1. Add `--strict` only for installations with model tiers. It requires
+settings keys, selected checkout extensions and, when subagents is enabled, model tiers
+verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 selected package paths and filters, enterprise manifest, router startup order, tier references
 and deferred memory tools. The `model-tiers` count covers explicit bindings from `subagents.json`

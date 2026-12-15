@@ -441,3 +441,14 @@ def test_config_preflight_uses_its_staged_pins(home: Path, monkeypatch: pytest.M
     assert checks(home)["memory-pins"] == "fail"
     rows = {row.name: row.status for row in doctor.run_doctor(home, env={})}
     assert rows["memory-pins"] == "pass"
+
+
+def test_router_with_physical_startup_still_validates_chains(home: Path) -> None:
+    path = home / "settings.json"
+    cfg = json.loads(path.read_text())
+    cfg.update(defaultProvider="test", defaultModel="model", enabledModels=["test/model"])
+    write(path, cfg)
+    write(home / "subagents.json", {"modelTiers": {"work": ["test/model"]}})
+    assert "fail" not in checks(home, strict=True).values()
+    write(home / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}] * 2}}})
+    assert checks(home, strict=True)["router-startup"] == "fail"

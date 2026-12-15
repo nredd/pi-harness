@@ -212,6 +212,8 @@ def profiles(agent: Path, enabled: set[str]) -> set[str]:
 
 def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     if settings.get("defaultProvider") != "router":
+        if "subscription-router" in enabled:
+            profiles(agent, enabled)
         return 0
     model = settings["defaultModel"]
     require(model in profiles(agent, enabled), "unknown default router profile")

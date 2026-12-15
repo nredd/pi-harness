@@ -119,21 +119,23 @@ def staged_extras(extras: list, root: str, agent: Path) -> list:
     return result
 
 
-def personal(defaults: dict, router: dict, subagents: dict, settings: dict) -> None:
+def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict) -> None:
     """Read each chain once. Only children loading the router can use virtual tiers."""
     tiers = {
         name: [step["model"] for step in profile["chain"]] for name, profile in router["profiles"].items()
     }
-    enabled = [f"router/{name}" for name in tiers]
-    enabled.extend(model for members in tiers.values() for model in members)
-    settings.setdefault("enabledModels", list(dict.fromkeys(enabled)))
     require(tiers, "router requires a profile")
-    if settings.setdefault("defaultProvider", "router") == "router":
-        settings.setdefault("defaultModel", "default" if "default" in tiers else next(iter(tiers)))
+    fallback = "default" if "default" in tiers else next(iter(tiers))
+    # An explicit allowlist belongs to the user. Never synthesize or broaden it.
+    enabled = settings.get("enabledModels", ["router/" + fallback])
+    selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in tiers), None)
+    if selected and settings.setdefault("defaultProvider", "router") == "router":
+        settings.setdefault("defaultModel", selected)
     for name in defaults.pop("routedTiers"):
         if name in tiers:
             tiers["routed-" + name] = ["router/" + name]
     roles = {role: tier for role, tier in defaults.pop("agentModels").items() if tier[1:] in tiers}
+    roles.setdefault("*", "@" + fallback)
     subagents.update(defaults, modelTiers=tiers, agentModels=roles)
 
 
@@ -168,78 +170,84 @@ def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     return web
 
 
-def migrate_preferences(agent: Path, settings: dict) -> None:
+def router_package(package: str | dict) -> bool:
+    entry = package if isinstance(package, dict) else {"source": package}
+    source = entry["source"].rstrip("/")
+    npm = "npm:@nredd/pi-subscription-router"
+    return entry.get("extensions") != [] and (
+        source.endswith("/packages/subscription-router") or source == npm or source.startswith(npm + "@")
+    )
+
+
+def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
     """Move personal choices into global settings on the first checkout install."""
     shortcut = existing(agent / "pi-plan-mode.json").get("toggleShortcut")
     if shortcut is not None:
         settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault("toggleShortcut", shortcut)
+    path = agent / "subscription-router.json"
     if "router" not in settings.get("piHarness", {}) and (
         settings.get("defaultProvider") == "router"
         or any(model.startswith("router/") for model in settings.get("enabledModels", []))
+        or (path.exists() and any(map(router_package, packages)))
     ):
-        settings.setdefault("piHarness", {})["router"] = existing(agent / "subscription-router.json")
+        settings.setdefault("piHarness", {})["router"] = existing(path)
 
 
-def reconcile_router(settings: dict, sources: list[str]) -> None:
-    """Removing the global router configuration disables its virtual models."""
-    if "router" not in settings.get("piHarness", {}) and any(
-        source.endswith("/packages/subscription-router") for source in sources
-    ):
-        if settings.get("defaultProvider") == "router":
-            del settings["defaultProvider"]
-            settings.pop("defaultModel", None)
-        if "enabledModels" in settings:
-            settings["enabledModels"] = [
-                name for name in settings["enabledModels"] if not name.startswith("router/")
-            ]
+def disable_router(settings: dict) -> None:
+    """Drop virtual selections only when the user removes routing."""
+    if settings.get("defaultProvider") == "router":
+        del settings["defaultProvider"]
+        settings.pop("defaultModel", None)
+    if "enabledModels" in settings:
+        settings["enabledModels"] = [
+            name for name in settings["enabledModels"] if not name.startswith("router/")
+        ]
+
+
+def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: dict, state: dict) -> dict:
+    """Only the active profile belongs in global settings. Park personal preferences during work."""
+    live = existing(agent / "settings.json")
+    shared = {key: live[key] for key in ("lastChangelogVersion", "extensionChangelogVersions") if key in live}
+    saved = previous.get("personal", live)
+    excluded = {"packages", "fullscreen", "enableInstallTelemetry", *shared}
+    choices = {key: value for key, value in saved.items() if key not in excluded}
+    # Checkout package paths predate this writer. Only its private state proves a prior apply.
+    first = not (agent / STATE).exists(follow_symlinks=False)
+    if first:
+        work_provider = enterprise and policy.get("defaultProvider")
+        if work_provider and choices.get("defaultProvider") == work_provider:
+            choices = {}  # A pre-provisioned work profile has no personal preferences to restore.
+        else:
+            migrate_preferences(agent, choices, live.get("packages", []))
+    elif previous.get("routed") and "router" not in choices.get("piHarness", {}):
+        disable_router(choices)
+    if enterprise:
+        state["personal"] = choices
+        return policy | shared
+    if first or previous.get("personal") == {}:
+        choices = merge(policy, choices)
+    return shared | choices
 
 
 def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, list, list]:
     """Build a complete profile without reading any project files or executing provider fields."""
+    require(access.keys() <= {"safeSubcommands", "trustedDirectories"}, "expected only Plan access rules")
     defaults = document(PRESET)
-    live = existing(agent / "settings.json")
     manifest = enterprise or agent / "personal.local.json"
     overlay = doctor.profile(manifest) if manifest.exists(follow_symlinks=False) else {}
-    require(access.keys() <= {"safeSubcommands", "trustedDirectories"}, "expected only Plan access rules")
-    settings = merge(defaults["settings"], overlay.get("settings", {}))
-    for key in ("lastChangelogVersion", "extensionChangelogVersions"):
-        if key in live:
-            settings[key] = live[key]
-    specs = defaults["packages"]
-    files: dict = {}
-    # Only the active profile belongs in settings.json. Keep personal preferences private
-    # during a switch and restore them once, even if the checkout or package list changes.
+    policy = overlay.get("settings", {})
+    extras = policy.pop("packages", [])
     previous = existing(agent / STATE)
     state: dict = {}
-    saved = previous.get("personal", live)
-    excluded = {
-        "packages",
-        "lastChangelogVersion",
-        "extensionChangelogVersions",
-        "fullscreen",
-        "enableInstallTelemetry",
-    }
-    choices = {key: value for key, value in saved.items() if key not in excluded}
-    sources = [p["source"] if isinstance(p, dict) else p for p in live.get("packages", [])]
-    managed = any(source.endswith("/packages/preset") for source in sources)
-    if not managed:
-        work_provider = enterprise and settings.get("defaultProvider")
-        if work_provider and choices.get("defaultProvider") == work_provider:
-            # A pre-provisioned work profile has no personal preferences to restore.
-            choices = {}
-        else:
-            migrate_preferences(agent, choices)
-    if enterprise:
-        state["personal"] = choices
-    else:
-        settings = merge(settings, choices)
-        reconcile_router(settings, sources)
-    extras = settings.pop("packages", [])
+    files: dict = {}
+    specs = defaults["packages"]
+    settings = merge(defaults["settings"], preferences(agent, enterprise, policy, previous, state))
     options = settings.get("piHarness", {})
     subagents = defaults["subagents"]
     if not enterprise and "router" in options:
+        state["routed"] = True
         files["subscription-router.json"] = options["router"]
-        personal(defaults["personal"], options["router"], subagents, settings)
+        apply_routing(defaults["personal"], options["router"], subagents, settings)
     else:
         specs = [spec for spec in specs if spec != "subscription-router"]
     files["subagents.json"] = merge(subagents, options.get("subagents", {}))
@@ -260,8 +268,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     additions = overlay.get("models", {}).get("providers", {})
     if additions:
         files["models.json"] = providers(existing(agent / "models.json"), additions)
-    if state:
-        files[STATE] = state
+    files[STATE] = state
     files["settings.json"] = settings
     return files, specs, extras
 
@@ -290,7 +297,7 @@ def configure(agent: Path, access: dict, link: str) -> None:
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
-        for name in files.keys() | {STATE}:
+        for name in files:
             path = agent / name
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")
@@ -311,8 +318,6 @@ def replace_files(agent: Path, stage: Path, files: dict) -> None:
                 os.link(path, original / name)
             (stage / name).replace(path)
             changed.append(name)
-        if STATE not in files:
-            (agent / STATE).unlink(missing_ok=True)
     except OSError:
         for name in changed:
             if (original / name).exists():
