@@ -190,7 +190,7 @@ describe("diagnostics", () => {
 		const real = process.env.PATH;
 		try {
 			mkdirSync(bin, { recursive: true });
-			symlinkSync(join(import.meta.dirname, "..", "fixtures", "gh", "fake-gh"), join(bin, "gh"));
+			symlinkSync(join(import.meta.dirname, "..", "fixtures", "gh", "fake-gh.mjs"), join(bin, "gh"));
 			process.env.PATH = `${bin}:${real}`;
 			const r = await gh(apiArgs("rate_limit"), { cwd: bin });
 			expect(r.exitCode).toBe(0);

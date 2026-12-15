@@ -19,10 +19,10 @@ import {
 } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter, type RouterUsage } from "../../../subscription-router/src/index.ts";
 
-const SSH = new URL("../../../dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
-const SCP = new URL("../../../dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
+const SSH = new URL("../../../dev-tools/tests/fixtures/ssh/fake-ssh.mjs", import.meta.url).pathname;
+const SCP = new URL("../../../dev-tools/tests/fixtures/ssh/fake-scp.mjs", import.meta.url).pathname;
 const FAKE_VITEST = new URL("../../../dev-tools/tests/fixtures/js/fake-vitest.mjs", import.meta.url).pathname;
-const GH = new URL("../../../dev-tools/tests/fixtures/gh/fake-gh", import.meta.url).pathname;
+const GH = new URL("../../../dev-tools/tests/fixtures/gh/fake-gh.mjs", import.meta.url).pathname;
 
 const ROUTER_USAGE: RouterUsage = {
 	get: async () => ({

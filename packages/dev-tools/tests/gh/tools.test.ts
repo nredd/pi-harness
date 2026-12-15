@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { registerGhTools } from "../../src/gh/index.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
 
-const FAKE = join(import.meta.dirname, "..", "fixtures", "gh", "fake-gh");
+const FAKE = join(import.meta.dirname, "..", "fixtures", "gh", "fake-gh.mjs");
 const TOOLS = [
 	"gh_issue_view",
 	"gh_issue_list",

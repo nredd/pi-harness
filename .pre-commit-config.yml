@@ -60,11 +60,6 @@ repos:
         entry: cargo clippy --locked --manifest-path packages/computer-use/native/linux/bridge-rs/Cargo.toml --all-targets -- -D warnings
         files: '^packages/computer-use/native/linux/bridge-rs/.*(\.rs|Cargo\.(toml|lock))$'
         pass_filenames: false
-      - id: shellcheck
-        name: ShellCheck
-        language: system
-        entry: shellcheck
-        types: [shell]
       - id: actionlint
         name: Actions syntax and inline shell
         language: system

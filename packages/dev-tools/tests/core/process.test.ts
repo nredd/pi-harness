@@ -238,8 +238,8 @@ describe("run", () => {
 			const ac = new AbortController();
 			let pids: RegExpMatchArray | null = null;
 			const pending = run({
-				cmd: "sh",
-				args: [fileURLToPath(new URL("../fixtures/process-group.sh", import.meta.url))],
+				cmd: "node",
+				args: [fileURLToPath(new URL("../fixtures/process-group.mjs", import.meta.url))],
 				signal: ac.signal,
 				onStderrLine: (line) => {
 					pids ??= line.match(/^([1-9]\d*) ([1-9]\d*)$/);
