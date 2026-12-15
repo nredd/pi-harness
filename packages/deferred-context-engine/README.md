@@ -129,7 +129,7 @@ Optional (only if you want pins/blocks):
 | Pi | `~/.pi/agent/deferred-tools.json` |
 | OMP | `~/.omp/agent/deferred-tools.json` |
 
-Paths resolve from `$HOME` + install location -- **no hardcoded usernames**.  
+Paths resolve from `$HOME` and the install location.
 Override precedence: `PI_DEFERRED_TOOLS_CONFIG`, `OMP_DEFERRED_TOOLS_CONFIG`,
 `PI_CONFIG_DIR`, `OMP_CONFIG_DIR`, then Pi's native `PI_CODING_AGENT_DIR`.
 Explicit file overrides win even when the destination does not exist.
@@ -336,4 +336,3 @@ This coordinates DCE's own operations, not independent extensions calling `setAc
 ## License
 
 MIT · upstream [AdityaVG13/pi-stack](https://github.com/AdityaVG13/pi-stack/tree/main/packages/pi-deferred-context-engine)
-
