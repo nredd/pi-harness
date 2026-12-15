@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+import yaml
 from jsonschema import Draft7Validator
 
 PI = Path("node_modules/@earendil-works/pi-coding-agent")
@@ -28,7 +29,6 @@ ROUTER_SCHEMA = (
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
-FRONTMATTER = re.compile(r"""^model:\s*["']?@([^\s"']+)["']?\s*$""", re.MULTILINE)
 LIMIT = 1024 * 1024
 
 
@@ -142,14 +142,14 @@ def enabled_by_filters(package: Path, entries: set[str], source: dict) -> bool:
     return bool(selected)
 
 
-def selected(agent: Path, settings: dict) -> set[str]:
-    """Resolve source packages against this checkout, including resource filters."""
+def selected(agent: Path, settings: dict) -> tuple[set[str], str | None]:
+    """Resolve enabled extensions and the preset source, whose agents have their own gate."""
     refs = settings.get("packages", [])
     require(isinstance(refs, list), "packages must be an array")
     workspace = Path("packages").resolve()
     lock = document(Path("package-lock.json"))["packages"]
     enabled: set[str] = set()
-    seen: set[str] = set()
+    sources: dict[str, str] = {}
     for item in refs:
         entry = item if isinstance(item, dict) else {"source": item}
         source = entry["source"]
@@ -172,8 +172,8 @@ def selected(agent: Path, settings: dict) -> set[str]:
             package.parent == workspace and npm == "@nredd/pi-" + name,
             "foreign harness checkout or incorrect package name",
         )
-        require(name not in seen, "duplicate harness package")
-        seen.add(name)
+        require(name not in sources, "duplicate harness package")
+        sources[name] = source
         require(
             manifest["version"] == lock["packages/" + name]["version"], "workspace version differs from lock"
         )
@@ -188,7 +188,7 @@ def selected(agent: Path, settings: dict) -> set[str]:
         )
         if enabled_by_filters(package, entries, entry):
             enabled.add(name)
-    return enabled
+    return enabled, sources.get("preset")
 
 
 def profiles(agent: Path, enabled: set[str]) -> set[str]:
@@ -221,20 +221,78 @@ def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     return 1
 
 
-def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
+def agent_definitions(agent: Path, preset: str | None, config: dict) -> dict[str, dict]:
+    """Read the same default, preset and global agent scopes in increasing priority."""
+    agents: dict[str, dict] = {}
+    if not config.get("disableDefaultAgents"):
+        # The built-in Explore falls back to its parent when cheap is unmapped.
+        cheap = "@cheap" if "cheap" in config.get("modelTiers", {}) else ""
+        agents = {"explore": {"extensions": False, "model": cheap}, "plan": {"extensions": False}}
+    roots = []
+    gate = config.get("packageAgents", True)
+    if preset:
+        aliases = {"pi-preset", "@nredd/pi-preset", preset.lower()}
+        if gate is True or (isinstance(gate, list) and any(v.strip().lower() in aliases for v in gate)):
+            roots.append(Path("packages/preset/agents"))
+    for root in [*roots, agent / "agents"]:
+        for path in sorted(root.glob("*.md")):
+            text = read(path).removeprefix("\ufeff").replace("\r\n", "\n")
+            header = text[4:].split("\n---", 1)[0] if text.startswith("---\n") else ""
+            data = yaml.safe_load(header) or {}
+            agents[(data.get("name") or path.stem).strip().lower()] = data
+    return agents
+
+
+def loads_router(definition: dict) -> bool:
+    def selectors(value: object) -> set[str]:
+        items = value if isinstance(value, list) else str(value).split(",")
+        return {item.strip() for item in items}
+
+    include = definition.get("extensions", definition.get("inherit_extensions", True))
+    router_names = {"pi-subscription-router", "src"}
+    excluded = selectors(definition.get("exclude_extensions", []))
+    if definition.get("isolated") or router_names.intersection(item.lower() for item in excluded):
+        return False
+    if include is True:
+        return True
+    package = Path("packages/subscription-router").resolve()
+    return any(
+        item.lower() in router_names | {"*"}
+        or (
+            item.startswith(("/", "~/"))
+            and Path(item).expanduser().resolve() in {package, package / "src/index.ts"}
+        )
+        for item in selectors(include)
+    )
+
+
+def check_agent_models(
+    agent: Path, enabled: set[str], overrides: dict, bindings: dict, definitions: dict[str, dict]
+) -> None:
+    models = {name.strip().lower(): model.strip() for name, model in overrides.items()}
+    require(all(models) and all(models.values()), "invalid agent model override")
+    for name in models.keys() | definitions.keys():
+        definition = definitions.get(name, {})
+        if definition.get("enabled") is False:
+            continue
+        model = models.get(name) or models.get("*") or definition.get("model", "").strip()
+        if model.startswith("@"):
+            require("subagents" in enabled, "tiers require the subagents extension")
+            require(model[1:] in bindings, "unmapped agent model tier")
+            model = bindings[model[1:]][0]
+        elif model.startswith("router/"):
+            require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
+        if model.startswith("router/"):
+            require(loads_router(definition), "agent cannot load the router, select a physical model")
+
+
+def tiers(agent: Path, enabled: set[str], preset: str | None, overlay: dict) -> tuple[int, bool]:
     file = agent / "subagents.json"
     base = document(file) if file.exists(follow_symlinks=False) else {}
     config = base | overlay
     models = config.get("agentModels", {})
     bindings = config.get("modelTiers", {})
     require(isinstance(models, dict) and isinstance(bindings, dict), "invalid model tier configuration")
-    requested = {model[1:] for model in models.values() if isinstance(model, str) and model.startswith("@")}
-    for path in (agent / "agents").glob("*.md"):
-        text = read(path).removeprefix("\ufeff").replace("\r\n", "\n")
-        if text.startswith("---\n"):
-            requested.update(FRONTMATTER.findall(text.split("\n---", 1)[0]))
-    require(not requested or "subagents" in enabled, "tiers require the subagents extension")
-    require(requested <= bindings.keys(), "unmapped agent model tier")
     static = False
     for key, targets in bindings.items():
         require(
@@ -248,15 +306,7 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
             require(len(targets) == 1 and targets[0][7:] in profiles(agent, enabled), "invalid routed tier")
         else:
             static = True
-    # Explore and the preset reviewer explicitly disable extensions. A parent
-    # route cannot be registered again in either child, even through a tier.
-    for name in ("Explore", "code-reviewer"):
-        model = models.get(name, models.get("*", ""))
-        targets = bindings[model[1:]] if model.startswith("@") else [model]
-        require(
-            not any(m.startswith("router/") for m in targets),
-            "extension-free agents require a physical model",
-        )
+    check_agent_models(agent, enabled, models, bindings, agent_definitions(agent, preset, config))
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
 
 
@@ -296,6 +346,7 @@ def run_doctor(
     rows: list[Check] = []
     settings: dict = {}
     enabled: set[str] = set()
+    preset: str | None = None
     overrides: dict = {}
 
     def check(name: str, inspect: Callable[[], int | tuple[int, bool]], *, required: bool = False) -> None:
@@ -305,7 +356,7 @@ def run_doctor(
             require(count or not required, "no applicable items verified")
         except Finding as error:
             rows.append(Check(name, "fail", str(error)))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, yaml.YAMLError):
             rows.append(Check(name, "fail", "missing, unreadable or malformed input"))
         else:
             if static:
@@ -320,7 +371,8 @@ def run_doctor(
         return settings_keys(settings, schema or PI / "schemas/settings.schema.json")
 
     def load_packages() -> int:
-        enabled.update(selected(agent, settings))
+        nonlocal enabled, preset
+        enabled, preset = selected(agent, settings)
         return len(enabled)
 
     def load_enterprise() -> int:
@@ -335,7 +387,11 @@ def run_doctor(
     check("owned-integrity", load_packages, required=strict)
     check("enterprise-manifest", load_enterprise)
     check("router-startup", lambda: router(agent, settings, enabled))
-    check("model-tiers", lambda: tiers(agent, enabled, overrides), required=strict and "subagents" in enabled)
+    check(
+        "model-tiers",
+        lambda: tiers(agent, enabled, preset, overrides),
+        required=strict and "subagents" in enabled,
+    )
     check("memory-pins", lambda: memory(agent, enabled))
     return rows
 

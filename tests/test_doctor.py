@@ -66,6 +66,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         settings["packages"].append(
             {"source": str(package), "extensions": ["src/index.ts"]} if name == "preset" else str(package)
         )
+    preset = root / "packages/preset/agents"
+    preset.mkdir()
+    (preset / "code-reviewer.md").write_text("---\nisolated: true\nextensions: false\n---\n")
+    (preset / "specialist.md").write_text("---\nname: architect\nextensions: [pi-dev-tools]\n---\n")
+    (preset / "debugger.md").write_text("---\nextensions: true\nexclude_extensions: pi-memory\n---\n")
     write(Path("package-lock.json"), {"packages": lock})
     write(agent / "settings.json", settings)
     write(AGENT / "schemas/settings.schema.json", {"properties": {key: {} for key in settings}})
@@ -273,6 +278,13 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
         {"agentModels": {"a": "@absent"}},
         {"agentModels": {"code-reviewer": "router/work"}},
         {"agentModels": {"Explore": "@cheap"}, "modelTiers": {"cheap": ["router/work"]}},
+        {"agentModels": {"PLAN": "router/work"}},
+        {"agentModels": {" eXpLoRe ": " router/work "}},
+        {"agentModels": {" ": "test/model"}},
+        {"agentModels": {"plan": " "}},
+        {"agentModels": {"ARCHITECT": "@deep"}, "modelTiers": {"deep": ["router/work"]}},
+        {"agentModels": {"*": "router/work", "Explore": "test/model", "code-reviewer": "test/model"}},
+        {"modelTiers": {"cheap": ["router/work"]}},
         {"agentModels": {"*": "@default"}, "modelTiers": {"default": ["router/work"]}},
         {"modelTiers": {"bad tier": ["a/b"]}},
         {"modelTiers": {"bad": []}},
@@ -391,11 +403,75 @@ def test_absolute_filters_and_physical_overrides(home: Path) -> None:
     write(
         home / "subagents.json",
         {
-            "agentModels": {"*": "@default", "code-reviewer": "test/physical", "Explore": "@cheap"},
-            "modelTiers": {"default": ["router/work"], "cheap": ["test/physical"]},
+            "agentModels": {"*": "@default", "debugger": "@deep"},
+            "modelTiers": {"default": ["test/physical"], "cheap": ["router/work"], "deep": ["router/work"]},
         },
     )
     assert checks(home)["model-tiers"] == "warn"
+
+
+@pytest.mark.parametrize(
+    ("definition", "status"),
+    [
+        ("extensions: true", "pass"),
+        ("extensions: [pi-subscription-router]", "pass"),
+        ("extensions: '*'\nexclude_extensions: pi-subscription-router", "fail"),
+        ("extensions: false", "fail"),
+        ("isolated: true", "fail"),
+        ("enabled: false", "pass"),
+        ("extensions: [", "fail"),
+    ],
+)
+def test_local_agent_overrides_preset(home: Path, definition: str, status: str) -> None:
+    agents = home / "agents"
+    agents.mkdir()
+    (agents / "local.md").write_text(f"---\nname: architect\n{definition}\n---\n")
+    write(
+        home / "subagents.json",
+        {"agentModels": {"Architect": "@work"}, "modelTiers": {"work": ["router/work"]}},
+    )
+    assert checks(home)["model-tiers"] == status
+
+
+def test_disabled_agents_do_not_constrain_routed_models(home: Path) -> None:
+    write(
+        home / "subagents.json",
+        {
+            "disableDefaultAgents": True,
+            "packageAgents": False,
+            "agentModels": {"*": "@cheap"},
+            "modelTiers": {"cheap": ["router/work"]},
+        },
+    )
+    assert checks(home)["model-tiers"] == "pass"
+
+
+@pytest.mark.parametrize("suffix", ["", "/src/index.ts"])
+def test_explicit_router_source_in_agent(home: Path, suffix: str) -> None:
+    agents = home / "agents"
+    agents.mkdir()
+    router = str(Path("packages/subscription-router").resolve()) + suffix
+    (agents / "debugger.md").write_text(f"---\nextensions: [{json.dumps(router)}]\n---\n")
+    assert checks(home)["model-tiers"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("gate", "status"),
+    [(True, "fail"), ([" @NREDD/PI-PRESET "], "fail"), (["other"], "pass")],
+)
+def test_package_agents_are_independent_of_extension_filters(home: Path, gate: object, status: str) -> None:
+    settings = json.loads((home / "settings.json").read_text())
+    settings["packages"][-1]["extensions"] = []
+    write(home / "settings.json", settings)
+    write(
+        home / "subagents.json",
+        {
+            "packageAgents": gate,
+            "agentModels": {"architect": "@work"},
+            "modelTiers": {"work": ["router/work"]},
+        },
+    )
+    assert checks(home)["model-tiers"] == status
 
 
 def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.CaptureFixture[str]) -> None:

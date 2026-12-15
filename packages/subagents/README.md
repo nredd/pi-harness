@@ -982,17 +982,17 @@ Limits: Apply commands cooperate through the adjacent `subagents.json.lock`. App
 
 Node has no directory-handle-relative filesystem operations. An editor save or directory swap can still race the final identity checks and atomic rename in the last microseconds. If the rename succeeds despite the race, apply reports success even if it overwrote an edit or wrote to a replacement directory. Don't edit `subagents.json` or move its directory while applying tiers.
 
-Routed personal setup (configure the router profiles separately):
+Set a physical default and opt into a routed tier for children that load the router. Configure the router profile separately.
 
 ```json
 {
-  "modelTiers": { "cheap": ["openai/gpt-6-luna"], "default": ["router/default"], "deep": ["router/deep"], "frontier": ["router/frontier"], "review": ["openai/gpt-6-luna"] },
+  "modelTiers": { "default": ["openai/gpt-6-luna"], "deep": ["router/deep"] },
   "modelResolution": { "onUnmapped": "error", "onUnavailable": "error" },
-  "agentModels": { "*": "@default", "Explore": "@cheap", "code-reviewer": "@review" }
+  "agentModels": { "*": "@default", "general-purpose": "@deep", "debugger": "@deep" }
 }
 ```
 
-Explore and the preset code-reviewer disable extensions and require physical bindings. Use a routed tier only with children that load the router. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
+The built-in Explore and Plan agents and the preset code-reviewer disable extensions. The preset specialists that allow only dev-tools or web-access also need physical bindings. Without an override, Explore uses `@cheap`, so check that binding after proposing routed tiers. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
 
 GPT-only setup, with no Anthropic dependency or router required:
 
