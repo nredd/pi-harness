@@ -132,6 +132,9 @@ function installMocks(): void {
 		const actual = await importOriginal<typeof import("node:fs")>();
 		return {
 			...actual,
+			// Directory enumeration can deliver Profile 2 before Profile 02.
+			readdirSync: (path: string, options: { withFileTypes: true }) =>
+				actual.readdirSync(path, options).sort((a, b) => b.name.localeCompare(a.name, "en")),
 			realpathSync: Object.assign(
 				(...args: Parameters<typeof actual.realpathSync>) => {
 					if (world.realpathThrows) throw new Error("raced");

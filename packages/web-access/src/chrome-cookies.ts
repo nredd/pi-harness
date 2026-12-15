@@ -524,7 +524,10 @@ function compareProfileNames(a: string, b: string): number {
 	};
 	const [ap, ai] = key(a);
 	const [bp, bi] = key(b);
-	return ap - bp || ai - bi || a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+	// A numeric comparison treats "02" and "2" as equal. Break ties independently of directory order.
+	return (
+		ap - bp || ai - bi || a.localeCompare(b, "en", { sensitivity: "base", numeric: true }) || a.localeCompare(b, "en")
+	);
 }
 
 function decryptCookieValue(encrypted: Uint8Array, key: Buffer, stripHash: boolean): string | null {

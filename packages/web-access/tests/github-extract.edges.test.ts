@@ -405,12 +405,19 @@ test("README lookup tolerates unreadable candidates and absence", async () => {
 	cloneInto((dest) => {
 		write(join(dest, "readme.md"), "lower");
 	});
+	let attempted = false;
 	h.fs.readFileSync = (real, path: string, ...rest) => {
-		if (String(path).endsWith("readme.md")) throw new Error("EIO");
+		// README.md and readme.md may refer to the same file on macOS.
+		if (String(path).toLowerCase().endsWith("/readme.md")) {
+			attempted = true;
+			throw new Error("EIO");
+		}
 		return real(path, ...rest);
 	};
 	const out = await mod.extractGitHub(REPO, undefined, true);
-	assert.ok(!out?.content.includes("## README.md"));
+	assert.ok(attempted);
+	assert.ok(out?.content.includes("## Structure"));
+	assert.ok(!out.content.includes("## README.md"));
 });
 
 test("clone arguments: gh with a ref, plain git with and without one, with the install hint once", async () => {
