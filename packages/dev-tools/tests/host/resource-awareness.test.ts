@@ -5,7 +5,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { isolateStackHome, loadOwned } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter, type RouterUsage } from "../../../subscription-router/src/index.ts";
 import { createDevTools } from "../../src/index.ts";
 import { runTools } from "../fixtures/session.ts";
@@ -30,10 +30,10 @@ const ROUTER_USAGE: RouterUsage = {
 	formatForPrompt: () => "available",
 };
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		promotionLifetime: "session",
 		alwaysActive: ["search_tools", "Agent"],
@@ -41,7 +41,7 @@ beforeAll(async () => {
 	h = await agentStack(home.root, {
 		factories: [
 			createDevTools(),
-			await loadOwned("@nredd/pi-deferred-context-engine"),
+			await loadExtension("deferred-context-engine"),
 			createSubscriptionRouter({
 				config: {
 					ok: true,
@@ -56,7 +56,7 @@ afterAll(async () => {
 	try {
 		if (h) await closeAgentStack(h);
 	} finally {
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 

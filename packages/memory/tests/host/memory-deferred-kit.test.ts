@@ -13,17 +13,17 @@ import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtu
 import {
 	isolateResearchPackages,
 	isolateStackHome,
-	loadOwned,
+	loadExtension,
 	startStack,
 } from "../../../subagents/tests/host/support.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let restore: () => void;
 let h: Harness;
 const clock = new FakeClock();
 const processes = new ControlledProcesses(clock);
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	restore = isolateResearchPackages(home.root);
 	// The default `stable` snapshot never re-renders on a write; this test covers the opt-in `refresh` checkpoint.
 	vi.stubEnv("PI_MEMORY_SNAPSHOT", "refresh");
@@ -44,8 +44,8 @@ beforeAll(async () => {
 				clock,
 				spawnMonitor: processes.spawn,
 			}),
-			await loadOwned("@nredd/pi-memory"),
-			await loadOwned("@nredd/pi-deferred-context-engine"),
+			await loadExtension("memory"),
+			await loadExtension("deferred-context-engine"),
 		],
 	});
 });
@@ -59,7 +59,7 @@ afterAll(async () => {
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 		restore?.();
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 

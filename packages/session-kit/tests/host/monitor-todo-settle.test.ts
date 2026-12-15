@@ -6,7 +6,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
-import { isolateStackHome, loadFork, startStack } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { ControlledProcesses, configFor } from "../fixtures/session.ts";
 
@@ -14,20 +14,20 @@ const WAITING = "waiting on a monitor, which wakes the parent: #1 CI green (moni
 const HELD = "held by the parent: #1 CI green";
 
 describe("todo settle with a linked session-kit monitor", () => {
-	let home: Awaited<ReturnType<typeof isolateStackHome>>;
+	let home: ReturnType<typeof isolateStackHome>;
 	let h: Harness | undefined;
 	let processes: ControlledProcesses;
 	let notices: [string, string | undefined][];
 
 	beforeEach(async () => {
-		home = await isolateStackHome();
+		home = isolateStackHome();
 		const clock = new FakeClock();
 		processes = new ControlledProcesses(clock);
 		notices = [];
 		h = await startStack({
 			cwd: home.root,
 			factories: [
-				await loadFork("rpiv-todo"),
+				await loadExtension("todo"),
 				createSessionKit({
 					config: configFor("monitor"),
 					agentDir: join(home.root, "agent"),
@@ -44,7 +44,7 @@ describe("todo settle with a linked session-kit monitor", () => {
 	afterEach(async () => {
 		await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		h?.cleanup();
-		await home.cleanup();
+		home.cleanup();
 	});
 
 	const todoNotices = () => notices.filter(([message]) => message.includes("in_progress todo"));

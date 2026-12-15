@@ -123,11 +123,11 @@ export class GoalStack {
 	private readonly main = registerFauxProvider();
 	private serial = 0;
 
-	private constructor(readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
+	private constructor(readonly home: ReturnType<typeof isolateStackHome>) {}
 
 	/** Isolate the home before freezing timers. */
 	static async create(): Promise<GoalStack> {
-		return new GoalStack(await isolateStackHome());
+		return new GoalStack(isolateStackHome());
 	}
 
 	/** Own physical transports and quota seeds; callers keep scenario responses and assertions. */
@@ -182,7 +182,7 @@ export class GoalStack {
 	 * - rpiv-todo overlay prewarm: 2000 ms.
 	 */
 	async subagents(): Promise<ExtensionFactory> {
-		assertHostIdentity("pi-subagents");
+		assertHostIdentity("subagents");
 		const url = new URL("../../../subagents/src/index.ts", import.meta.url);
 		const { createSubagentsExtension } = (await import(/* @vite-ignore */ url.href)) as {
 			createSubagentsExtension(options: { clock: FakeClock }): ExtensionFactory;
@@ -244,7 +244,7 @@ export class GoalStack {
 				Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:test-faux-bridge"));
 				this.main.unregister();
 				for (const p of this.physical.splice(0)) p.unregister();
-				await this.home.cleanup();
+				this.home.cleanup();
 			} finally {
 				this.nativeTimers.restore();
 			}

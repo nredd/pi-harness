@@ -1,7 +1,7 @@
 /** Plan/goal command and execution policy through both real factories. */
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 import { complete, GoalStack, goalStates, nudges, spoken } from "./goal-support.ts";
 
 describe("goals and Plan mode", () => {
@@ -11,7 +11,7 @@ describe("goals and Plan mode", () => {
 	});
 	async function start() {
 		stack = await GoalStack.create();
-		return stack.start([await loadFork("pi-plan-mode"), stack.kit()]);
+		return stack.start([await loadExtension("plan-mode"), stack.kit()]);
 	}
 
 	it("idle Plan excursion pauses goal", async () => {

@@ -6,7 +6,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect } from "vitest";
-import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 
 /** Model-supplied arguments validated by the real tool. */
 export type TodoArgs = Parameters<typeof fauxToolCall>[1];
@@ -23,16 +23,16 @@ export function todo(args: TodoArgs): TodoStep {
 /** Own the isolated home and file-backed session. The interactive host manages xterm. */
 export class TodoFixture {
 	private host: InteractiveHarness | undefined;
-	private constructor(private readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
+	private constructor(private readonly home: ReturnType<typeof isolateStackHome>) {}
 
-	/** Hold the stack's process-scoped wake assertions before loading the todo extension. */
+	/** Isolate the session before loading the todo extension. */
 	static async create(): Promise<TodoFixture> {
-		return new TodoFixture(await isolateStackHome());
+		return new TodoFixture(isolateStackHome());
 	}
 
 	/** Load only rpiv-todo; an optional pass-through renderer observer is reapplied on real reload. */
 	async start(columns = 140, rows = 60, observe?: (pi: ExtensionAPI) => void): Promise<InteractiveHarness> {
-		const factory = await loadFork("rpiv-todo");
+		const factory = await loadExtension("todo");
 		const cwd = join(this.home.root, "work");
 		mkdirSync(cwd, { recursive: true });
 		this.host = await createInteractiveHarness({
@@ -57,7 +57,7 @@ export class TodoFixture {
 		try {
 			await this.host?.dispose();
 		} finally {
-			await this.home.cleanup();
+			this.home.cleanup();
 		}
 	}
 }

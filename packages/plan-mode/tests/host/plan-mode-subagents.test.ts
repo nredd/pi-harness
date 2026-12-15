@@ -22,8 +22,8 @@ import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixture
 import {
 	isolateResearchPackages,
 	isolateStackHome,
-	loadOwned,
-	ownedPackageDir,
+	loadExtension,
+	packageDir,
 } from "../../../subagents/tests/host/support.ts";
 import planMode from "../../src/plan-mode.ts";
 
@@ -223,7 +223,7 @@ async function withPlanWebStack(
 	options: { activation: "eager" | "auto"; planSettings?: unknown },
 	body: (h: Awaited<ReturnType<typeof agentStack>>) => Promise<void>,
 ) {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const restore = isolateResearchPackages(home.root, options.activation);
 	let fetchCalls = 0;
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -244,8 +244,8 @@ async function withPlanWebStack(
 	try {
 		h = await agentStack(home.root, {
 			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
-			factories: [await loadOwned("@nredd/pi-web-access")],
-			packages: [ownedPackageDir("@nredd/pi-web-access")],
+			factories: [await loadExtension("web-access")],
+			packages: [packageDir("web-access")],
 			fauxProvider: faux,
 		});
 		await body(h);
@@ -255,7 +255,7 @@ async function withPlanWebStack(
 		faux.unregister();
 		vi.restoreAllMocks();
 		restore();
-		await home.cleanup();
+		home.cleanup();
 	}
 }
 

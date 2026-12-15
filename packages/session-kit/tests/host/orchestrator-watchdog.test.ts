@@ -12,7 +12,7 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
-import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { ControlledProcesses, configFor, spoken } from "../fixtures/session.ts";
 import { advance, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
@@ -34,7 +34,7 @@ const COMPLETION = {
 };
 
 describe("orchestrator watchdog at the real yield boundary", () => {
-	let home: Awaited<ReturnType<typeof isolateStackHome>> | undefined;
+	let home: ReturnType<typeof isolateStackHome> | undefined;
 	let h: Harness | undefined;
 	let events: ExtensionAPI["events"];
 	let clock: FakeClock;
@@ -42,7 +42,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 	let notify: Notify;
 
 	async function start(): Promise<Harness> {
-		home = await isolateStackHome();
+		home = isolateStackHome();
 		clock = new FakeClock();
 		processes = new ControlledProcesses(clock);
 		notify = notifyMock();
@@ -61,7 +61,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 			noThemes: true,
 			noContextFiles: true,
 			extensionFactories: [
-				await loadFork("rpiv-todo"),
+				await loadExtension("todo"),
 				createSessionKit({
 					config: configFor("monitor", "watchdog"),
 					agentDir,
@@ -90,7 +90,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		h?.cleanup();
 		h = undefined;
-		await home?.cleanup();
+		home?.cleanup();
 		home = undefined;
 	});
 

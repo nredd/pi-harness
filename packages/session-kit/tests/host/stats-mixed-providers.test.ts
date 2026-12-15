@@ -9,7 +9,7 @@ import { assistant, chart, history, layout } from "../fixtures/stats.ts";
 import { TerminalFixture } from "../fixtures/terminal.ts";
 
 it("counts three providers in one session with thinking included in output", async () => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const fixture = new TerminalFixture();
 	const registered: { unregister(): void }[] = [];
 	const anthropic = registerFauxProvider({
@@ -105,13 +105,13 @@ it("counts three providers in one session with thinking included in output", asy
 			await fixture.dispose();
 		} finally {
 			for (const mock of registered) mock.unregister();
-			await home.cleanup();
+			home.cleanup();
 		}
 	}
 });
 
 it("documents that absent Pi recorded cost currently renders as zero (#799)", async () => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const fixture = new TerminalFixture();
 	try {
 		const entry = assistant(fixture.clock.now() - 3_600_000, "google", "gemini-4-unpriced-test", 2);
@@ -131,7 +131,7 @@ it("documents that absent Pi recorded cost currently renders as zero (#799)", as
 		try {
 			await fixture.dispose();
 		} finally {
-			await home.cleanup();
+			home.cleanup();
 		}
 	}
 });

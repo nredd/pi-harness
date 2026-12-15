@@ -1,17 +1,17 @@
 /** Real Plan and stats factories over native cross-machine snapshots and raw terminal input. */
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 import { exportStats, importStats } from "../../src/stats/snapshot.ts";
 import { configFor } from "../fixtures/session.ts";
 import { chart, footer, history, hourly, layout, selectFilter, selectTotal } from "../fixtures/stats.ts";
 import { RESIZES, TerminalFixture } from "../fixtures/terminal.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let fixture: TerminalFixture;
 afterEach(async () => {
 	await fixture?.dispose();
-	await home?.cleanup();
+	home?.cleanup();
 });
 
 /** Chart tabs retain hourly axes; Machines shows freshness before returning to Overview. */
@@ -33,7 +33,7 @@ async function hourlyTabs(): Promise<void> {
 }
 
 it("combined snapshots remain available in Plan mode", async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	fixture = new TerminalFixture();
 	const entries = hourly(fixture.clock.now());
 	const shared = join(fixture.root, "shared");
@@ -56,7 +56,7 @@ it("combined snapshots remain available in Plan mode", async () => {
 		columns: 160,
 		rows: 50,
 		allowedToolNames: ["read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
-		extensionFactories: [await loadFork("pi-plan-mode")],
+		extensionFactories: [await loadExtension("plan-mode")],
 	});
 	await host.submit("/plan start");
 	expect(host.viewport().join("\n")).toMatch(/plan/i);

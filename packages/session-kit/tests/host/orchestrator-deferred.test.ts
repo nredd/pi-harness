@@ -12,7 +12,7 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
-import { isolateStackHome, loadOwned } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { configFor } from "../fixtures/session.ts";
 import { reconcileTurn } from "../fixtures/watchdog.ts";
@@ -23,19 +23,19 @@ const PINNED_TOOLS = ["search_tools", "orchestrator_checkpoint"];
 const toolNames = (messages: Parameters<typeof getCurrentTools>[0]) =>
 	getCurrentTools(messages).map((tool) => tool.name);
 
-let home: Awaited<ReturnType<typeof isolateStackHome>> | undefined;
+let home: ReturnType<typeof isolateStackHome> | undefined;
 let h: Harness | undefined;
 
 afterEach(async () => {
 	await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	h?.cleanup();
 	h = undefined;
-	await home?.cleanup();
+	home?.cleanup();
 	home = undefined;
 });
 
 async function start(blockedTools: string[] = []) {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	const agentDir = join(home.root, "agent");
 	mkdirSync(join(agentDir, "prompts"), { recursive: true });
 	writeFileSync(join(agentDir, "prompts", "orchestrator.md"), "Drive the queue: $ARGUMENTS\n");
@@ -59,7 +59,7 @@ async function start(blockedTools: string[] = []) {
 		noContextFiles: true,
 		extensionFactories: [
 			createSessionKit({ config: configFor("watchdog"), agentDir, clock: new FakeClock() }),
-			await loadOwned("@nredd/pi-deferred-context-engine"),
+			await loadExtension("deferred-context-engine"),
 		],
 	});
 	await loader.reload();

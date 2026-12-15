@@ -10,13 +10,7 @@ import { createDevTools } from "../../../dev-tools/src/index.ts";
 import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtures/session.ts";
-import {
-	isolateStackHome,
-	loadFactory,
-	loadFork,
-	loadOwned,
-	startStack,
-} from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension, loadFactory, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter, type RouterUsage } from "../../../subscription-router/src/index.ts";
 
 const SSH = new URL("../../../dev-tools/tests/fixtures/ssh/fake-ssh.mjs", import.meta.url).pathname;
@@ -62,13 +56,13 @@ async function loadComputerUseAllTools(): Promise<ExtensionFactory> {
 }
 
 describe("Plan consumes stack annotations", () => {
-	let home: Awaited<ReturnType<typeof isolateStackHome>>;
+	let home: ReturnType<typeof isolateStackHome>;
 	let plan: ExtensionFactory;
 	let h: Harness | undefined;
 	let serial = 0;
 	beforeAll(async () => {
-		home = await isolateStackHome();
-		plan = await loadFork("pi-plan-mode");
+		home = isolateStackHome();
+		plan = await loadExtension("plan-mode");
 	});
 	afterEach(async () => {
 		if (h) {
@@ -203,7 +197,7 @@ describe("Plan consumes stack annotations", () => {
 	// and starts nothing, so default Plan must keep both callable without any
 	// `defaultPlanTools` override. Spawning and steering remain gated.
 	it("Plan admits stop_subagent and get_subagent_result by readOnlyHint while blocking Agent, SubagentWorkflow, and steer_subagent", async () => {
-		const h = await open([await loadFork("pi-subagents")]);
+		const h = await open([await loadExtension("subagents")]);
 		await h.session.prompt("/plan start");
 		const [stop, result, spawn, workflow, steer] = await runTools(h, [
 			{ name: "stop_subagent", args: { agent_id: "nope" } },
@@ -250,7 +244,7 @@ describe("Plan consumes stack annotations", () => {
 		const deferredPath = join(home.root, "agent", "deferred-tools.json");
 		writeFileSync(deferredPath, JSON.stringify({ promotionLifetime: "session", alwaysActive: ["search_tools"] }));
 		try {
-			const deferred = await open([await loadOwned("@nredd/pi-deferred-context-engine"), router()]);
+			const deferred = await open([await loadExtension("deferred-context-engine"), router()]);
 			await deferred.session.prompt("/plan start");
 			const [searched] = await runTools(deferred, [
 				{ name: "search_tools", args: { query: "subscription_usage quota windows", kind: "tool" } },

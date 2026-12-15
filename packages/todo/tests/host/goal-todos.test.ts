@@ -10,7 +10,7 @@ import {
 	spoken,
 	tool,
 } from "../../../session-kit/tests/host/goal-support.ts";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 
 const PLAN = "# Ship widgets\n\n## Work\n- Add the `alpha` module\n- Wire `beta` into the CLI\n";
 
@@ -22,7 +22,7 @@ describe("goal and approved todos", () => {
 
 	it("todo reminder and goal share one continuation", async () => {
 		stack = await GoalStack.create();
-		const h = await stack.start([await loadFork("pi-plan-mode"), await loadFork("rpiv-todo"), stack.kit()]);
+		const h = await stack.start([await loadExtension("plan-mode"), await loadExtension("todo"), stack.kit()]);
 		h.setResponses([tool("plan_mode_complete", { plan: PLAN })]);
 		await h.session.prompt("/plan start");
 		await h.session.prompt("plan it");

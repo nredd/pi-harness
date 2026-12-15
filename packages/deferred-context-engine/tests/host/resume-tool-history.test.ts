@@ -10,7 +10,7 @@ import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import {
 	isolateResearchPackages,
 	isolateStackHome,
-	loadOwned,
+	loadExtension,
 	startStack,
 } from "../../../subagents/tests/host/support.ts";
 
@@ -103,13 +103,13 @@ function unresolved(payload: WirePayload): string[] {
 	return bad;
 }
 
-let home: Awaited<ReturnType<typeof isolateStackHome>> | undefined;
+let home: ReturnType<typeof isolateStackHome> | undefined;
 let restore: (() => void) | undefined;
 let started: Harness | undefined;
 
 /** Build a fresh stack per test so each runs alone; `promotionLifetime` is the engine setting under test. */
 async function start(promotionLifetime: "run" | "session"): Promise<Harness> {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	restore = isolateResearchPackages(home.root);
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 		throw new Error("Resume tool-history test must stay offline");
@@ -121,7 +121,7 @@ async function start(promotionLifetime: "run" | "session"): Promise<Harness> {
 	});
 	const h = await startStack({
 		cwd: home.root,
-		factories: [await loadOwned("@nredd/pi-web-access"), await loadOwned("@nredd/pi-deferred-context-engine")],
+		factories: [await loadExtension("web-access"), await loadExtension("deferred-context-engine")],
 	});
 	started = h;
 	return h;
@@ -137,7 +137,7 @@ afterEach(async () => {
 		vi.restoreAllMocks();
 		restore?.();
 		restore = undefined;
-		await home?.cleanup();
+		home?.cleanup();
 		home = undefined;
 	}
 });

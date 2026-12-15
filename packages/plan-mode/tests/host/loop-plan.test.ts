@@ -2,7 +2,7 @@
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
 import { GoalStack, spoken, tick } from "../../../session-kit/tests/host/goal-support.ts";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 
 describe("loop and Plan mode", () => {
 	let stack: GoalStack;
@@ -12,7 +12,7 @@ describe("loop and Plan mode", () => {
 
 	it("Plan suspension skips loop ticks until exit", async () => {
 		stack = await GoalStack.create();
-		const h = await stack.start([await loadFork("pi-plan-mode"), stack.kit()]);
+		const h = await stack.start([await loadExtension("plan-mode"), stack.kit()]);
 		h.setResponses([fauxAssistantMessage("tick 1"), fauxAssistantMessage("SHOULD NOT RUN")]);
 		await h.session.prompt("/plan start");
 		await h.session.prompt("/loop 30s ping --max 5");

@@ -4,24 +4,24 @@ import { toolCall } from "@nredd/pi-test-lib/faux";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentStack, ask, closeAgentStack, jsonFile, report } from "../../../preset/tests/host/agents-support.ts";
-import { isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
+import { isolateStackHome, loadExtension, packageDir } from "./support.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		alwaysActive: ["Agent", "read", "bash"],
 		neverDefer: ["Agent"],
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadOwned("@nredd/pi-deferred-context-engine")],
-		packages: [ownedPackageDir("@nredd/pi-deferred-context-engine")],
+		factories: [await loadExtension("deferred-context-engine")],
+		packages: [packageDir("deferred-context-engine")],
 	});
 });
 afterAll(async () => {
 	if (h) await closeAgentStack(h);
-	await home.cleanup();
+	home.cleanup();
 });
 
 it("child enforces the background Agent allowlist", async () => {

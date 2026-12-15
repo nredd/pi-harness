@@ -1,29 +1,13 @@
-/** Real multi-extension sessions, with one host identity shared by every fork. */
-import { type ChildProcess, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+/** Real multi-extension sessions, with one stock SDK shared by every workspace. */
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionFactory, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { createHarness, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { sandboxTmpdir } from "@nredd/pi-test-lib/sandbox";
 
 const ROOT = new URL("../../../../", import.meta.url);
-/** Imported fork -> `packages/<dir>` workspace and its declared `pi.extensions` entry. */
-const FORK_ENTRIES = {
-	"pi-plan-mode": { dir: "plan-mode", entry: "dist/index.ts" },
-	"rpiv-todo": { dir: "todo", entry: "src/index.ts" },
-	"pi-subagents": { dir: "subagents", entry: "src/index.ts" },
-} as const;
-const OWNED_ENTRIES = {
-	"@nredd/pi-deferred-context-engine": "deferred-context-engine",
-	"@nredd/pi-dev-tools": "dev-tools",
-	"@nredd/pi-memory": "memory",
-	"@nredd/pi-session-kit": "session-kit",
-	"@nredd/pi-subscription-router": "subscription-router",
-	"@nredd/pi-web-access": "web-access",
-} as const;
 const HOSTS = [
 	"@earendil-works/pi-coding-agent",
 	"@earendil-works/pi-tui",
@@ -31,147 +15,31 @@ const HOSTS = [
 	"typebox",
 ] as const;
 
-export type ForkName = keyof typeof FORK_ENTRIES;
-export type OwnedName = keyof typeof OWNED_ENTRIES;
+function setEnvironment(values: Record<string, string>): () => void {
+	const previous = Object.keys(values).map((key) => [key, process.env[key]] as const);
+	Object.assign(process.env, values);
+	return () => {
+		for (const [key, value] of previous) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	};
+}
 
-/** Same bound as harness/power.py `STOP_TIMEOUT_S`. */
-const WAKE_STOP_TIMEOUT_MS = 5_000;
-/** Captured at import so a test that patches global timers cannot unbound teardown. */
-const nativeSetTimeout = globalThis.setTimeout;
-
-/** The `caffeinate` surface teardown uses; tests drive it with a fake emitter. */
-export type WakeHelper = Pick<ChildProcess, "exitCode" | "signalCode" | "pid" | "kill"> & NodeJS.EventEmitter;
-
-/**
- * Arm `expire` after `ms` and return its disarm. Tests inject one that fires at once or never.
- *
- * Parameters:
- *   expire (() => void): called when the bound elapses.
- *   ms (number): bound in milliseconds.
- *
- * Returns:
- *   () => void: cancels the pending expiry.
- */
-export type Deadline = (expire: () => void, ms: number) => () => void;
-
-/** Real bound on the timer captured at import. */
-const nativeDeadline: Deadline = (expire, ms) => {
-	const timer = nativeSetTimeout(expire, ms);
-	return () => clearTimeout(timer);
-};
-
-/**
- * Wait for `child` to exit, at most `ms`.
- *
- * Parameters:
- *   child (WakeHelper): process already signalled.
- *   ms (number): bound in milliseconds.
- *   deadline (Deadline): arms the bound.
- *
- * Returns:
- *   Promise<boolean>: true when it exited within the bound.
- */
-async function exitedWithin(child: WakeHelper, ms: number, deadline: Deadline): Promise<boolean> {
-	let disarm: (() => void) | undefined;
-	const timeout = new Promise<false>((resolve) => {
-		disarm = deadline(() => resolve(false), ms);
+/** Each fixture owns Pi, XDG and temporary state. Bun caches HOME at process startup. */
+export function isolateStackHome() {
+	const { sandbox: root, restore } = sandboxTmpdir();
+	const reset = setEnvironment({
+		PI_CODING_AGENT_DIR: join(root, "agent"),
+		XDG_CONFIG_HOME: join(root, ".config"),
 	});
-	try {
-		return await Promise.race([once(child, "exit").then(() => true as const), timeout]);
-	} finally {
-		disarm?.();
-	}
-}
-
-/**
- * Release the wake helper like harness/power.py: SIGTERM, bounded wait, then SIGKILL and one
- * more bounded wait.
- *
- * Parameters:
- *   wake (WakeHelper): the `caffeinate` helper.
- *   deadline (Deadline): arms each bounded wait; real timers by default.
- *
- * Raises:
- *   Error: the helper survived SIGKILL past the bound.
- */
-export async function stopWake(wake: WakeHelper, deadline: Deadline = nativeDeadline): Promise<void> {
-	if (wake.exitCode !== null || wake.signalCode !== null) return;
-	wake.kill("SIGTERM");
-	if (await exitedWithin(wake, WAKE_STOP_TIMEOUT_MS, deadline)) return;
-	wake.kill("SIGKILL");
-	if (!(await exitedWithin(wake, WAKE_STOP_TIMEOUT_MS, deadline)))
-		throw new Error(`caffeinate ${wake.pid} survived SIGKILL for ${WAKE_STOP_TIMEOUT_MS} ms`);
-}
-
-/**
- * macOS holds the same process-scoped wake assertions as harness/power.py; other OSes hold none.
- *
- * Parameters:
- *   platform (NodeJS.Platform): host to hold for; tests pass the other OS.
- */
-export function holdWake(platform: NodeJS.Platform = process.platform): WakeHelper | undefined {
-	return platform === "darwin"
-		? spawn("/usr/bin/caffeinate", ["-disu", "-w", String(process.pid)], { stdio: "ignore" })
-		: undefined;
-}
-
-/**
- * Isolate Pi and peers before imports. HOME stays in the launcher's sandbox because
- * Bun caches homedir(); per-fixture Pi and XDG directories remain independent.
- * Idle-only `caffeinate -i` cannot prevent maintenance sleep, so the helper holds `-disu`;
- * `-w` releases assertions if the runner is killed before cleanup.
- *
- * Parameters:
- *   spawnWake (() => WakeHelper | undefined): starts the wake helper; tests inject a fake.
- */
-export async function isolateStackHome(
-	spawnWake: () => WakeHelper | undefined = holdWake,
-): Promise<{ root: string; cleanup(): Promise<void> }> {
-	let removeScratch!: () => void;
-	const root = makeTestTempDir("pi-stack-", (cleanup) => {
-		removeScratch = cleanup;
-	});
-	let wake: WakeHelper | undefined;
-	const previous = new Map<string, string | undefined>();
-	async function cleanup() {
-		try {
-			for (const [key, value] of previous) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			removeScratch();
-		} finally {
-			if (wake) await stopWake(wake);
-		}
-	}
-	try {
-		try {
-			const child = spawnWake();
-			if (child) await once(child, "spawn");
-			wake = child;
-		} catch (error) {
-			throw new Error("Cannot hold macOS wake assertions for stack tests", { cause: error });
-		}
-		// Subagent task dirs live under XDG_STATE_HOME (os.tmpdir() as fallback); keep both inside this root so cleanup removes them (#678, #900).
-		mkdirSync(join(root, "tmp"));
-		for (const [key, value] of Object.entries({
-			PI_CODING_AGENT_DIR: join(root, "agent"),
-			XDG_CONFIG_HOME: join(root, ".config"),
-			TMPDIR: join(root, "tmp"),
-			XDG_STATE_HOME: join(root, "state"),
-		})) {
-			previous.set(key, process.env[key]);
-			process.env[key] = value;
-		}
-		return { root, cleanup };
-	} catch (error) {
-		try {
-			await cleanup();
-		} catch (cleanupError) {
-			throw new AggregateError([error, cleanupError], "Could not set up or roll back the stack fixture");
-		}
-		throw error;
-	}
+	return {
+		root,
+		cleanup() {
+			reset();
+			restore();
+		},
+	};
 }
 
 /**
@@ -202,8 +70,7 @@ process.exitCode = 1;
 		join(root, "agent/web-search.json"),
 		JSON.stringify({ toolActivation, allowBrowserCookies: false, autoOpenBrowser: false }),
 	);
-	const previous = new Map<string, string | undefined>();
-	for (const [key, value] of Object.entries({
+	return setEnvironment({
 		// An empty entry would put the working directory on PATH.
 		PATH: process.env.PATH ? `${bin}:${process.env.PATH}` : bin,
 		PI_MEMORY_DIR: memory,
@@ -214,33 +81,24 @@ process.exitCode = 1;
 		PI_ALLOW_BROWSER_COOKIES: "0",
 		FEYNMAN_ALLOW_BROWSER_COOKIES: "0",
 		PI_WEB_ACCESS_CACHE_ROOT: join(root, "web-cache"),
-	})) {
-		previous.set(key, process.env[key]);
-		process.env[key] = value;
-	}
-	return () => {
-		for (const [key, value] of previous) {
-			if (value === undefined) delete process.env[key];
-			else process.env[key] = value;
-		}
-	};
+	});
 }
 
 /** Refuse package-local host copies before importing any extension code; tests inject a copy `root`. */
-export function assertHostIdentity(fork: ForkName, root: URL = ROOT): void {
-	const directory = new URL(`packages/${FORK_ENTRIES[fork].dir}/`, root);
+export function assertHostIdentity(workspace: string, root: URL = ROOT): void {
+	const directory = new URL(`packages/${workspace}/`, root);
 	const parent = new URL("package.json", directory);
 	for (const name of HOSTS) {
 		const remove = fileURLToPath(new URL("node_modules/", directory));
 		try {
-			const expected = resolveHost(name, new URL(import.meta.url));
+			const expected = resolveHost(name, new URL("package.json", ROOT));
 			const actual = resolveHost(name, parent);
 			if (actual !== expected) {
-				throw new Error(`${name}: fork resolved '${actual}', stack resolved '${expected}'`);
+				throw new Error(`${name}: workspace resolved '${actual}', stack resolved '${expected}'`);
 			}
 		} catch (error) {
 			throw new Error(
-				`Host identity check failed for ${fork}: ${String(error)}. Delete '${remove}' and use root npm ci.`,
+				`Host identity check failed for ${workspace}: ${String(error)}. Delete '${remove}' and use root npm ci.`,
 				{ cause: error },
 			);
 		}
@@ -290,20 +148,16 @@ export async function loadFactory(url: URL, resetMemory = false): Promise<Extens
 	return loaded.default as ExtensionFactory;
 }
 
-/** Load an imported fork package from `packages/` without installing anything in it. */
-export async function loadFork(fork: ForkName): Promise<ExtensionFactory> {
-	assertHostIdentity(fork);
-	return loadFactory(new URL(`packages/${FORK_ENTRIES[fork].dir}/${FORK_ENTRIES[fork].entry}`, ROOT));
+/** Use the entry the package ships, including compiled extensions. */
+export async function loadExtension(workspace: string): Promise<ExtensionFactory> {
+	assertHostIdentity(workspace);
+	const manifest = new URL(`packages/${workspace}/package.json`, ROOT);
+	const { pi } = JSON.parse(readFileSync(manifest, "utf8"));
+	return loadFactory(new URL(pi.extensions[0], manifest), workspace === "memory");
 }
 
-/** Load an owned workspace's real source entry; callers may also pass its createXxx factory directly. */
-export async function loadOwned(name: OwnedName): Promise<ExtensionFactory> {
-	return loadFactory(new URL(`packages/${OWNED_ENTRIES[name]}/src/index.ts`, ROOT), name === "@nredd/pi-memory");
-}
-
-/** Absolute directory of an owned workspace, for child `packages` settings. */
-export function ownedPackageDir(name: OwnedName): string {
-	return fileURLToPath(new URL(`packages/${OWNED_ENTRIES[name]}/`, ROOT));
+export function packageDir(workspace: string): string {
+	return fileURLToPath(new URL(`packages/${workspace}/`, ROOT));
 }
 
 export interface StackOptions {

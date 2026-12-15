@@ -11,7 +11,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
 import { expect } from "vitest";
 import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
-import { loadFork, startStack } from "../../../subagents/tests/host/support.ts";
+import { loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 
 export type Step = Parameters<Harness["setResponses"]>[0][number];
 export const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -110,7 +110,7 @@ export async function agentStack(
 			fauxProvider: faux,
 			modelsJson,
 			withConfiguredAuth: false,
-			factories: [...(options.first ?? []), await loadFork("pi-subagents"), ...(options.factories ?? [])],
+			factories: [...(options.first ?? []), await loadExtension("subagents"), ...(options.factories ?? [])],
 		});
 		const cleanup = h.cleanup.bind(h);
 		h.cleanup = () => {

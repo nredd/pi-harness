@@ -8,12 +8,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { isolateStackHome } from "../../../subagents/tests/host/support.ts";
 import { agentStack, ask, closeAgentStack, listTools, report, unavailable } from "./agents-support.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 let fixture: ReturnType<typeof makeGitFixture>;
 let removeFixture: (() => void) | undefined;
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	fixture = makeGitFixture((cleanup) => {
 		removeFixture = cleanup;
 	});
@@ -34,7 +34,7 @@ afterAll(async () => {
 	try {
 		removeFixture?.();
 	} finally {
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 

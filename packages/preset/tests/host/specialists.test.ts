@@ -7,8 +7,8 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
 	isolateResearchPackages,
 	isolateStackHome,
-	loadOwned,
-	ownedPackageDir,
+	loadExtension,
+	packageDir,
 } from "../../../subagents/tests/host/support.ts";
 import {
 	agentStack,
@@ -51,20 +51,20 @@ const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 		forbidden: ["git_commit", "git_worktree_remove", "git_worktree_prune", "memory_write", "scratchpad"],
 	},
 };
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 let restoreDependencies: () => void;
 let fetchCalls = 0;
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	restoreDependencies = isolateResearchPackages(home.root);
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 		fetchCalls++;
 		throw new Error("Specialist scope tests must not access the network");
 	});
 	h = await agentStack(home.root, {
-		factories: [await loadOwned("@nredd/pi-web-access"), await loadOwned("@nredd/pi-memory")],
-		packages: [ownedPackageDir("@nredd/pi-web-access"), ownedPackageDir("@nredd/pi-memory")],
+		factories: [await loadExtension("web-access"), await loadExtension("memory")],
+		packages: [packageDir("web-access"), packageDir("memory")],
 	});
 });
 afterAll(async () => {
@@ -74,7 +74,7 @@ afterAll(async () => {
 	} finally {
 		vi.restoreAllMocks();
 		restoreDependencies?.();
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 

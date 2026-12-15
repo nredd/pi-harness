@@ -12,7 +12,7 @@ import {
 	getMessageText,
 } from "@nredd/pi-test-lib/harness";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { isolateStackHome, loadFork, startStack } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 
 const PLAN =
 	"# Ship widgets\n\n## Work\n- Add the `alpha` module\n- Wire `beta` into the CLI\n\n## Verification\n- `make test` passes\n";
@@ -90,16 +90,16 @@ describe("approved plan todos in one real session", () => {
 	let work: string;
 	let factories: ExtensionFactory[];
 	const live = new Set<Harness>();
-	let home: Awaited<ReturnType<typeof isolateStackHome>>;
+	let home: ReturnType<typeof isolateStackHome>;
 	let serial = 0;
 
 	beforeAll(async () => {
-		home = await isolateStackHome();
+		home = isolateStackHome();
 		root = home.root;
-		factories = [await loadFork("pi-plan-mode"), await loadFork("rpiv-todo")];
+		factories = [await loadExtension("plan-mode"), await loadExtension("todo")];
 	});
 	afterAll(async () => {
-		await home.cleanup();
+		home.cleanup();
 	});
 	afterEach(async () => {
 		for (const h of live) await close(h);

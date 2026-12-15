@@ -16,7 +16,7 @@ import { defaultConfig } from "../../../session-kit/src/config.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
 import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { isolateStackHome, loadOwned, startStack } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
 
 const ROUTINE_TOOLS = [
@@ -33,11 +33,11 @@ const ROUTINE_TOOLS = [
 /** Owner policy (#291): used in under 1% of parent sessions, so promoted on demand. */
 const DEFERRED_TOOLS = ["monitor_start", "monitor_read", "monitor_stop", "subscription_usage"] as const;
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		promotionLifetime: "session",
 		alwaysActive: ["search_tools", ...ROUTINE_TOOLS],
@@ -50,7 +50,7 @@ beforeAll(async () => {
 			createDevTools(),
 			createSessionKit({ config: configFor("goal", "monitor"), agentDir: join(home.root, "agent") }),
 			createSubscriptionRouter(),
-			await loadOwned("@nredd/pi-deferred-context-engine"),
+			await loadExtension("deferred-context-engine"),
 		],
 	});
 });
@@ -60,7 +60,7 @@ afterAll(async () => {
 		if (h) await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	} finally {
 		h?.cleanup();
-		await home?.cleanup();
+		home?.cleanup();
 	}
 });
 
@@ -139,7 +139,7 @@ it("keeps routine tools active in the provider request triggered by a real child
 					clock: stack.clock,
 				}),
 				stack.router([{ provider: "kid", id: "child" }]),
-				await loadOwned("@nredd/pi-deferred-context-engine"),
+				await loadExtension("deferred-context-engine"),
 				(pi) => {
 					pi.registerTool({
 						name: "hold",
@@ -200,7 +200,7 @@ it.each([
 	["unmodified defaultConfig()", () => ({ config: defaultConfig() })],
 	["absent config file", () => ({})],
 ])("registers every routine tool by default with %s", async (_label, options) => {
-	const defaults = await isolateStackHome();
+	const defaults = isolateStackHome();
 	let started: Harness | undefined;
 	try {
 		// Deliberately no deferred-tools pins: this proves registration, not DCE visibility.
@@ -222,7 +222,7 @@ it.each([
 });
 
 it("does not override an explicit SessionKit monitor disable", async () => {
-	const disabledHome = await isolateStackHome();
+	const disabledHome = isolateStackHome();
 	let disabled: Harness | undefined;
 	try {
 		jsonFile(join(disabledHome.root, "agent/deferred-tools.json"), {
@@ -233,7 +233,7 @@ it("does not override an explicit SessionKit monitor disable", async () => {
 			cwd: disabledHome.root,
 			factories: [
 				createSessionKit({ config: configFor("goal"), agentDir: join(disabledHome.root, "agent") }),
-				await loadOwned("@nredd/pi-deferred-context-engine"),
+				await loadExtension("deferred-context-engine"),
 			],
 		});
 		const tools = await observeTools(disabled, "inspect disabled monitor");
@@ -260,7 +260,7 @@ it("keeps goal_update state-dependent under real SDK and deferred-tool pinning",
 				clock: stack.clock,
 			}),
 			createSubscriptionRouter(),
-			await loadOwned("@nredd/pi-deferred-context-engine"),
+			await loadExtension("deferred-context-engine"),
 		]);
 		const offered: string[][] = [];
 		const observe = (ctx: ProviderContext) => {

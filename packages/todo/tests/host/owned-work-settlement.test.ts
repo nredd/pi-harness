@@ -6,7 +6,7 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStack, ask, ROOT } from "../../../preset/tests/host/agents-support.ts";
-import { isolateStackHome, loadFork, startStack } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension, startStack } from "../../../subagents/tests/host/support.ts";
 import {
 	CHILD_REMINDER_MESSAGE_TYPE,
 	HELD_REMINDER_MESSAGE_TYPE,
@@ -104,10 +104,10 @@ const cases: Case[] = [
 ];
 
 describe("owned-work settlement diagnostics", () => {
-	let home: Awaited<ReturnType<typeof isolateStackHome>>;
+	let home: ReturnType<typeof isolateStackHome>;
 	let h: Harness | undefined;
 	beforeEach(async () => {
-		home = await isolateStackHome();
+		home = isolateStackHome();
 		vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Ownership diagnostics must stay offline"));
 	});
 	afterEach(async () => {
@@ -116,7 +116,7 @@ describe("owned-work settlement diagnostics", () => {
 		h?.cleanup();
 		h = undefined;
 		vi.restoreAllMocks();
-		await home.cleanup();
+		home.cleanup();
 	});
 
 	it.each(cases)("$name", async ({ tasks, agent, monitor, reminder, group, level }) => {
@@ -147,7 +147,7 @@ describe("owned-work settlement diagnostics", () => {
 		h = await startStack({
 			cwd: home.root,
 			sessionManager: manager,
-			factories: [await loadFork("rpiv-todo"), ownership],
+			factories: [await loadExtension("todo"), ownership],
 			mode: "rpc",
 			ui: createTestUiContext({ notify: (message, severity) => notices.push([message, severity]) }),
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },
@@ -178,7 +178,7 @@ describe("owned-work settlement diagnostics", () => {
 			tasks: [{ ...held, status: "pending" }],
 			nextId: 2,
 		});
-		h = await startStack({ cwd: home.root, sessionManager: manager, factories: [await loadFork("rpiv-todo")] });
+		h = await startStack({ cwd: home.root, sessionManager: manager, factories: [await loadExtension("todo")] });
 		h.setResponses([fauxAssistantMessage("waiting as instructed")]);
 		await h.session.prompt("Wait; do not start this pending item");
 		expect(h.eventsOfType("message_end").filter(({ message }) => message.role === "assistant")).toHaveLength(1);
@@ -187,7 +187,7 @@ describe("owned-work settlement diagnostics", () => {
 
 	it("gives a delegated child activation the child reminder once per prompt, never the parent held-work reminder", async () => {
 		h = await agentStack(home.root, {
-			factories: [await loadFork("rpiv-todo")],
+			factories: [await loadExtension("todo")],
 			packages: [join(ROOT, "packages/todo")],
 		});
 		const seen: Array<{ role?: string; customType?: string; content?: unknown }> = [];

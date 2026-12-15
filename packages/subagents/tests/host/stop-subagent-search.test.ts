@@ -6,23 +6,23 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { agentStack, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { isolateStackHome, loadOwned } from "./support.ts";
+import { isolateStackHome, loadExtension } from "./support.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let h: Harness;
 beforeAll(async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		promotionLifetime: "session",
 		alwaysActive: ["search_tools", "Agent", "get_subagent_result", "steer_subagent"],
 	});
-	h = await agentStack(home.root, { factories: [await loadOwned("@nredd/pi-deferred-context-engine")] });
+	h = await agentStack(home.root, { factories: [await loadExtension("deferred-context-engine")] });
 });
 afterAll(async () => {
 	try {
 		if (h) await closeAgentStack(h);
 	} finally {
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 

@@ -17,14 +17,14 @@ import { createSessionKit } from "../../../session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import childProbe from "./fixtures/child-probe.ts";
 import { OPTIONS } from "./fixtures/pi-session-kit/index.ts";
-import { isolateStackHome, loadOwned, ownedPackageDir } from "./support.ts";
+import { isolateStackHome, loadExtension, packageDir } from "./support.ts";
 
 const TOOLS = ["monitor_start", "monitor_read", "monitor_stop"];
 
 it.each([false, true])(
 	"children cannot regain monitor tools in either factory order: kitFirst=%s",
 	async (kitFirst) => {
-		const home = await isolateStackHome();
+		const home = isolateStackHome();
 		const clock = new FakeClock();
 		const processes = new ControlledProcesses(clock);
 		const kitOptions = {
@@ -46,12 +46,12 @@ it.each([false, true])(
 		jsonFile(join(home.root, "agent/settings.json"), {});
 		const h = await agentStack(home.root, {
 			first: kitFirst ? [kit] : [],
-			factories: [...(kitFirst ? [] : [kit]), childProbe, await loadOwned("@nredd/pi-deferred-context-engine")],
-			packages: [...packages, ownedPackageDir("@nredd/pi-deferred-context-engine")],
+			factories: [...(kitFirst ? [] : [kit]), childProbe, await loadExtension("deferred-context-engine")],
+			packages: [...packages, packageDir("deferred-context-engine")],
 		});
 		// The child runner discovers extensions from explicit fixture settings, not the parent's in-memory loader.
 		jsonFile(join(home.root, "agent/settings.json"), {
-			packages: [join(ROOT, "packages/preset"), ...packages, ownedPackageDir("@nredd/pi-deferred-context-engine")],
+			packages: [join(ROOT, "packages/preset"), ...packages, packageDir("deferred-context-engine")],
 			extensions: [fileURLToPath(new URL("fixtures/child-probe.ts", import.meta.url))],
 		});
 		try {
@@ -97,7 +97,7 @@ it.each([false, true])(
 		} finally {
 			await closeAgentStack(h);
 			delete (globalThis as Record<symbol, unknown>)[OPTIONS];
-			await home.cleanup();
+			home.cleanup();
 		}
 	},
 	// A cold child loads four real packages and runs six turns on both engines.

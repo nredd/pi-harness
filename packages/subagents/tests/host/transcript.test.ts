@@ -8,7 +8,7 @@ import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-tes
 import { afterEach, expect, it } from "vitest";
 import { deferred, GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import { FINAL, reload, rowOf } from "../../../todo/tests/host/todo-support.ts";
-import { loadFork } from "./support.ts";
+import { loadExtension } from "./support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness;
@@ -166,7 +166,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	const h = await start(140, 90, [
 		await stack.subagents(),
 		stack.router([{ provider: "kid", id: "child" }]),
-		await loadFork("rpiv-todo"),
+		await loadExtension("todo"),
 		observe,
 	]);
 	child.setResponses([
@@ -324,7 +324,7 @@ it.each([
 	const h = await start(columns, rows, [
 		await stack.subagents(),
 		stack.router([{ provider: "kid", id: "child" }]),
-		await loadFork("rpiv-todo"),
+		await loadExtension("todo"),
 		observe,
 	]);
 	child.setResponses([fauxAssistantMessage("CHILD HISTORY PROOF")]);

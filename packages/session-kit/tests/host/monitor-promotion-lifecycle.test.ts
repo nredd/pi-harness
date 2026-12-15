@@ -7,7 +7,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
 import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { loadOwned } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { ControlledProcesses, configFor } from "../fixtures/session.ts";
 import { deferred, GoalStack } from "./goal-support.ts";
@@ -57,7 +57,7 @@ it("keeps a promoted monitor callable across parent and subagent notification tu
 					pi.events.on("router:rpc:admit", () => admission.resolve());
 					pi.events.on("subagents:completed", () => completed.resolve());
 				},
-				await loadOwned("@nredd/pi-deferred-context-engine"),
+				await loadExtension("deferred-context-engine"),
 			],
 			{ useModelRuntimeStream: true },
 		);

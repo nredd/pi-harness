@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, it } from "vitest";
 import { deferred, GoalStack, nextEvent, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 
 const MAIN = /^\s+[●○] main\s*$/m;
 const CHILD = /^\s+[●○] Agent\s+probe child/m;
@@ -68,7 +68,7 @@ it("Plan round trip preserves running fleet", async () => {
 			...stack.prepareModels(),
 			allowedToolNames: ["Agent", "read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
 			useModelRuntimeStream: true,
-			extensionFactories: [await stack.subagents(), await loadFork("pi-plan-mode"), observe],
+			extensionFactories: [await stack.subagents(), await loadExtension("plan-mode"), observe],
 		});
 		const h = host.harness;
 		h.setResponses([

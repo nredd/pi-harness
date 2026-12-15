@@ -7,17 +7,17 @@ import { STATUS } from "@nredd/pi-test-lib/terminal";
 import { afterEach, expect, it } from "vitest";
 import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { TerminalFixture } from "../../../session-kit/tests/fixtures/terminal.ts";
-import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { isolateStackHome, loadExtension } from "../../../subagents/tests/host/support.ts";
 
-let home: Awaited<ReturnType<typeof isolateStackHome>>;
+let home: ReturnType<typeof isolateStackHome>;
 let fixture: TerminalFixture;
 afterEach(async () => {
 	await fixture?.dispose();
-	await home?.cleanup();
+	home?.cleanup();
 });
 
 it("Plan permits diff command overlay", async () => {
-	home = await isolateStackHome();
+	home = isolateStackHome();
 	fixture = new TerminalFixture();
 	const repo = join(fixture.root, "repo");
 	mkdirSync(repo);
@@ -31,7 +31,7 @@ it("Plan permits diff command overlay", async () => {
 	const host = await fixture.startTerminal(configFor("diff"), {
 		cwd: repo,
 		allowedToolNames: ["read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
-		extensionFactories: [await loadFork("pi-plan-mode")],
+		extensionFactories: [await loadExtension("plan-mode")],
 	});
 	await host.submit("/plan start");
 	expect(host.harness.sessionManager.getBranch(), host.viewport().join("\n")).toContainEqual(

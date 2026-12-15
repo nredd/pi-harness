@@ -7,18 +7,18 @@ import { isolateStackHome } from "../../../subagents/tests/host/support.ts";
 import { agentStack, closeAgentStack } from "./agents-support.ts";
 
 it("rejects a faux provider with no registered transport", async () => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const faux = registerFauxProvider({ api: "missing-agent-fixture" });
 	faux.unregister();
 	try {
 		await expect(agentStack(home.root, { fauxProvider: faux })).rejects.toThrow("Missing faux transport");
 	} finally {
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 
 it.each([false, true])("releases the faux bridge on failure (provided=%s)", async (provided) => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const faux = provided ? registerFauxProvider({ api: "caller-owned-agent-fixture" }) : undefined;
 	try {
 		await expect(
@@ -34,12 +34,12 @@ it.each([false, true])("releases the faux bridge on failure (provided=%s)", asyn
 		expect(Reflect.has(globalThis, Symbol.for("pi-subagents:test-faux-bridge"))).toBe(false);
 	} finally {
 		faux?.unregister();
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 
 it("aborts and drains a running reviewer and parent before disposing their session", async () => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const h = await agentStack(home.root);
 	let entered!: () => void;
 	const started = new Promise<void>((resolve) => {
@@ -81,12 +81,12 @@ it("aborts and drains a running reviewer and parent before disposing their sessi
 		await h.session.abort();
 		await turn;
 		h.cleanup();
-		await home.cleanup();
+		home.cleanup();
 	}
 });
 
 it("leaves a supplied transport registered when the child sessions close", async () => {
-	const home = await isolateStackHome();
+	const home = isolateStackHome();
 	const faux = registerFauxProvider({ api: "parent-owned-transport" });
 	try {
 		const h = await agentStack(home.root, { fauxProvider: faux });
@@ -95,6 +95,6 @@ it("leaves a supplied transport registered when the child sessions close", async
 		expect(Reflect.has(globalThis, Symbol.for("pi-subagents:test-faux-bridge"))).toBe(false);
 	} finally {
 		faux.unregister();
-		await home.cleanup();
+		home.cleanup();
 	}
 });

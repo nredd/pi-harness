@@ -11,7 +11,7 @@ import { NOTIFICATION_HOLD_MS } from "../../../subagents/src/completion-outbox.t
 import { CHILD_DEFERRED_FLAG } from "../../../subagents/src/status-note.ts";
 import type { AgentRecord } from "../../../subagents/src/types.ts";
 import { answer, notices, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { loadExtension } from "../../../subagents/tests/host/support.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const CHILD_GUIDANCE =
@@ -48,7 +48,7 @@ describe("child todo deferrals across real subagents + todo (#1475)", () => {
 			}),
 			answer("Handing back"),
 		]);
-		const h = await fixture.start({ factories: [await loadFork("rpiv-todo")] });
+		const h = await fixture.start({ factories: [await loadExtension("todo")] });
 		const completed = fixture.completion();
 		let notified = false;
 		const settled = nextEvent(h, (e) => {
@@ -92,7 +92,7 @@ describe("child todo deferrals across real subagents + todo (#1475)", () => {
 			}),
 			answer("Finished everything"),
 		]);
-		const h = await fixture.start({ factories: [await loadFork("rpiv-todo")] });
+		const h = await fixture.start({ factories: [await loadExtension("todo")] });
 		const completed = fixture.completion();
 		let notified = false;
 		const settled = nextEvent(h, (e) => {
@@ -123,7 +123,7 @@ describe("child todo deferrals across real subagents + todo (#1475)", () => {
 
 	it("keeps parent deferrals unchanged with no child warning", async () => {
 		fixture = new ScenarioSession();
-		const h = await fixture.start({ factories: [await loadFork("rpiv-todo")] });
+		const h = await fixture.start({ factories: [await loadExtension("todo")] });
 		h.setResponses([
 			toolCalls({ name: "todo", args: { action: "create", subject: "Optional cleanup" } }),
 			toolCalls({
