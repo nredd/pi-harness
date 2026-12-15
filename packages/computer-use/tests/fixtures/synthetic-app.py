@@ -6,6 +6,7 @@ References:
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import time
@@ -25,6 +26,9 @@ def main() -> int:
     Returns:
         int: Zero after clean exit, or 77 when GTK is unavailable.
     """
+    # GTK must only ever reach the X11 display it was handed, never a Wayland socket (WSLg).
+    os.environ["GDK_BACKEND"] = "x11"
+    os.environ.pop("WAYLAND_DISPLAY", None)
     try:
         gtk = ctypes.CDLL("libgtk-3.so.0")
         atk = ctypes.CDLL("libatk-1.0.so.0")
@@ -49,8 +53,8 @@ def main() -> int:
 
     init = bind(gtk, "gtk_init_check", number, [pointer, pointer])
     if not init(None, None):
-        sys.stderr.write("NOT RUN: GTK could not connect to the supplied display\n")
-        return 77
+        sys.stderr.write("GTK could not connect to the supplied display\n")
+        return 1
     window_new = bind(gtk, "gtk_window_new", pointer, [number])
     set_title = bind(gtk, "gtk_window_set_title", None, [pointer, text])
     set_class = bind(gtk, "gtk_window_set_wmclass", None, [pointer, text, text])
