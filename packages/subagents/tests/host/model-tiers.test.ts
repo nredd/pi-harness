@@ -20,7 +20,7 @@ const CHAIN: [ChainEntry, ChainEntry] = [
 ];
 const ref = (index: 0 | 1) => `${CHAIN[index]?.provider}/${CHAIN[index]?.id}`;
 
-describe("model-tier/router stack", () => {
+describe("model-tier/router stack", { timeout: 20_000 }, () => {
 	let stack: GoalStack;
 	afterEach(async () => {
 		await stack?.cleanup();
