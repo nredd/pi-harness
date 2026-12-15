@@ -1422,3 +1422,13 @@ def test_legacy_plan_edits_abort_only_if_they_affect_migration(
         assert configure(agent) == 1
         assert not plan.exists()
     assert get(legacy)["defaultPlanTools"] == ["grep"]
+
+
+def test_plan_reader_limit_preserves_existing_tool_restrictions(agent: Path) -> None:
+    put(agent / "pi-plan-mode.json", {"defaultPlanTools": ["read"]})
+    access = agent.parent / "access.json"
+    put(access, {"trustedDirectories": [f"~/project/{i:04d}/" + "x" * 100 for i in range(540)]})
+    assert access.stat().st_size < 64 * 1024
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}

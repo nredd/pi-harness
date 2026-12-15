@@ -523,10 +523,10 @@ def configure(agent: Path, access: dict, link: str) -> None:
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2, allow_nan=False) + "\n")
-        require(
-            all((stage / name).stat().st_size <= doctor.LIMIT for name in files),
-            "generated file exceeds the read limit",
-        )
+        for name in files:
+            # Plan enforces a smaller document limit in packages/plan-mode/src/settings.ts.
+            limit = 64 * 1024 if name == "pi-plan-mode.json" else doctor.LIMIT
+            require((stage / name).stat().st_size <= limit, "generated file exceeds the read limit")
         watched = files.keys() | {"enterprise.local.json", "personal.local.json"}
         if agent / STATE not in before:
             watched.add("subscription-router.json")
