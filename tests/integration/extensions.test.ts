@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
 import {
@@ -30,12 +30,15 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 	vi.stubEnv("PI_MEMORY_EXIT_SUMMARY", "0");
 	vi.stubEnv("PI_WEB_ACCESS_CACHE_ROOT", join(root, "web-cache"));
 	vi.stubEnv("PI_ALLOW_BROWSER_COOKIES", "0");
+	const packages: string[] = [];
 	const expected = readdirSync("packages", { withFileTypes: true })
 		.filter((entry) => entry.isDirectory())
 		.flatMap(({ name }) => {
 			const dir = join("packages", name);
 			const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-			return (manifest.pi?.extensions ?? []).map((path: string) => realpathSync(join(dir, path)));
+			const entries: string[] = manifest.pi?.extensions ?? [];
+			if (entries.length) packages.push(realpathSync(dir));
+			return entries.map((path) => realpathSync(join(dir, path)));
 		})
 		.sort();
 	// An independent product expectation catches a missing manifest declaration too.
@@ -52,6 +55,9 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		todo: "todo",
 		"web-access": "fetch_content",
 	};
+	// Use the same package directory settings as a dotfiles install, including for child discovery.
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: packages.sort() }));
+	const settingsManager = SettingsManager.create(cwd, agentDir);
 	const loader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
@@ -59,7 +65,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		noSkills: true,
 		noPromptTemplates: true,
 		noThemes: true,
-		additionalExtensionPaths: expected,
+		settingsManager,
 	});
 	await loader.reload();
 	const { extensions, errors, warnings = [] } = loader.getExtensions();
@@ -88,7 +94,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		agentDir,
 		modelRuntime,
 		resourceLoader: loader,
-		settingsManager: SettingsManager.inMemory({}),
+		settingsManager,
 		sessionManager: SessionManager.inMemory(cwd),
 	});
 	const issues: unknown[] = [];

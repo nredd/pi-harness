@@ -90,7 +90,7 @@ const MAX_KEY_LENGTH = 64;
  * pi-subagents' `handleBase` turns a spawner `name` into a handle, so the owner
  * `Auth Audit` or `@auth-audit` matches the payload `nameBase` `auth-audit`.
  * Unlike `handleBase`, an empty slug is no key rather than `agent`.
- * `agents.test.ts` pins the two against each other.
+ * `channels.test.ts` compares nonempty slugs.
  */
 export function ownerKey(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
