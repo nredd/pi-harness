@@ -88,7 +88,7 @@ make check
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
 
-Each package includes the root Makefile and owns its special build and test steps. To repeat a consumer check, pass the inspected archive's absolute path in `TARBALL` to `make -C packages/<name> contract`. External consumers install npm dependencies in a temporary project and may need registry access.
+Each package includes the root Makefile and owns its special build and test steps. A full run packs once per package and supplies the inspected archive to both tests and consumer checks. To repeat them run `make -C packages/<name> check contract TARBALL=/absolute/path/to/package.tgz`. Focused package tests use the local build when an archive is absent. External consumers install npm dependencies in a temporary project and may need registry access.
 
 **Dependency direction matters.** A package may use its own fixtures, another workspace and the neutral test library. Nothing under `packages/` may call repository-root `scripts/` or `tests/`, including through a wrapper, config, hook, lifecycle command or shared Make recipe. CI moves both directories out of the checkout before package installation, builds, tests and packing. The read-only archive inspector runs outside the package.
 

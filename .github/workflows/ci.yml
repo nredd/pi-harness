@@ -120,8 +120,14 @@ jobs:
             echo "PI_CU_LINUX_ARM64_CHECK=1"
             echo "PI_CU_UPSTREAM_SYNC=1"
           } >> "$GITHUB_ENV"
-      - name: Run package tests
-        run: make -C "packages/$PACKAGE" check
+      - name: Pack and inspect the workspace
+        run: |
+          mkdir archives
+          npm pack --silent -w "packages/$PACKAGE" --pack-destination archives
+          PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive archives --package "$PACKAGE"
+          cd archives && shasum -a 512 ./*.tgz > SHA512SUMS
+      - name: Run package tests and the external consumer with the inspected tarball
+        run: make -C "packages/$PACKAGE" check contract TARBALL="$(echo "$PWD"/archives/*.tgz)"
       - name: Exercise the Linux helper on X11
         if: matrix.package == 'computer-use' && matrix.host.id == 'linux-x64'
         working-directory: packages/computer-use
@@ -130,15 +136,8 @@ jobs:
           node scripts/setup-helper.mjs --platform linux
           cargo test --locked --lib --no-run --manifest-path native/linux/bridge-rs/Cargo.toml
           npm run test:linux-live
-      - name: Inspect and install the same tarball
-        run: |
-          mkdir archives
-          npm pack --silent -w "packages/$PACKAGE" --pack-destination archives
-          PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive archives --package "$PACKAGE"
-          make -C "packages/$PACKAGE" contract TARBALL="$(echo "$PWD"/archives/*.tgz)"
-      - name: Retain the tested publication payload
-        if: inputs.publish-package == matrix.package && matrix.host.id == 'linux-x64'
-        run: cd archives && shasum -a 512 ./*.tgz > SHA512SUMS
+      - name: Confirm the tested tarball is unchanged
+        run: cd archives && shasum -a 512 -c SHA512SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.publish-package == matrix.package && matrix.host.id == 'linux-x64'
         with:

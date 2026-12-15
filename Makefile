@@ -18,7 +18,7 @@ PI_VERSION := $(shell node -p 'require("../../package.json").overrides["@earendi
 PEERS = @earendil-works/pi-coding-agent@$(PI_VERSION) typebox@$(shell node -p 'require("../../package-lock.json").packages["node_modules/typebox"].version')
 CONSUME = node --input-type=module -e '\
 	import assert from "node:assert/strict"; \
-	import {readFileSync, realpathSync} from "node:fs"; \
+	import {existsSync, readFileSync, realpathSync} from "node:fs"; \
 	import {DefaultResourceLoader, SettingsManager} from "@earendil-works/pi-coding-agent"; \
 	const dir = process.cwd()+"/node_modules/@nredd/pi-$(PACKAGE)"; \
 	const manifest = JSON.parse(readFileSync(dir+"/package.json","utf8")); \
@@ -93,8 +93,7 @@ check-contracts:
 check-packages:
 	$(if $(REUSE_ARCHIVES),,$(MAKE) check-contracts)
 	@set -eu; for name in $(PACKAGES); do \
-		$(MAKE) -C packages/$$name check; \
-		$(MAKE) -C packages/$$name contract TARBALL="$$(echo $(PACKS)/nredd-pi-$$name-*.tgz)"; \
+		$(MAKE) -C packages/$$name check contract TARBALL="$$(echo "$(PACKS)"/nredd-pi-$$name-*.tgz)"; \
 	done
 
 check-integration:

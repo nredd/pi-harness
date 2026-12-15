@@ -187,17 +187,8 @@ test("resource loader discovers the footer, skills, and themes without diagnosti
 
 test("packed package resources load through Pi after an isolated npm install", () =>
 	withSandbox(async (box) => {
-		const tarballs = join(box.root, "tarballs");
 		const consumer = join(box.root, "consumer");
-		mkdirSync(tarballs);
 		mkdirSync(consumer);
-		const packed = JSON.parse(
-			execFileSync("npm", ["pack", pkgRoot, "--pack-destination", tarballs, "--json", "--ignore-scripts"], {
-				encoding: "utf8",
-			}),
-		) as Array<{ filename?: unknown }>;
-		const filename = packed[0]?.filename;
-		if (typeof filename !== "string") throw new Error("npm pack did not report a tarball filename");
 		writeFileSync(join(consumer, "package.json"), '{"name":"preset-resource-contract","private":true}\n');
 		execFileSync(
 			"npm",
@@ -208,7 +199,8 @@ test("packed package resources load through Pi after an isolated npm install", (
 				"--offline",
 				"--no-audit",
 				"--no-fund",
-				join(tarballs, filename),
+				"--install-links",
+				process.env.TARBALL ?? pkgRoot,
 			],
 			{ cwd: consumer, encoding: "utf8" },
 		);
