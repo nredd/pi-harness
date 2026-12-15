@@ -76,9 +76,10 @@ const LAYOUT = resolveLayout(REPO);
 
 /** Run the benchmarks in `cwd`, returning task name → median ms per sample. */
 function runBench(cwd, filter, jsonPath) {
-	// Use one runner configuration even when the baseline revision predates the shared test library.
+	// Use the same runtime and runner for both trees, even when the baseline predates test-lib.
 	const args = [
-		"vitest",
+		join(REPO, "..", "test-lib", "src", "run-vitest.ts"),
+		process.env.PI_TEST_RUNTIME ?? "node",
 		"bench",
 		"--config",
 		join(REPO, "vitest.config.ts"),
@@ -88,7 +89,7 @@ function runBench(cwd, filter, jsonPath) {
 		`--outputFile=${jsonPath}`,
 	];
 	try {
-		execFileSync("npx", args, { cwd, stdio: "ignore" });
+		execFileSync("node", args, { cwd, stdio: "ignore" });
 	} catch {
 		// A failed task still writes the file for everything that did run; a missing
 		// file means the whole run died, which the caller reports as "n/a".
