@@ -16,7 +16,7 @@ from types import FrameType
 try:
     import ctypes
 except (ImportError, OSError) as error:
-    sys.stderr.write(f"NOT RUN: ctypes unavailable: {error}\n")
+    sys.stderr.write(f"NOT RUN: `ctypes` unavailable: '{error}'\n")
     raise SystemExit(77) from error
 
 
@@ -34,7 +34,7 @@ def main() -> int:
         atk = ctypes.CDLL("libatk-1.0.so.0")
         gobject = ctypes.CDLL("libgobject-2.0.so.0")
     except OSError as error:
-        sys.stderr.write(f"NOT RUN: GTK runtime unavailable: {error}\n")
+        sys.stderr.write(f"NOT RUN: GTK runtime unavailable: '{error}'\n")
         return 77
 
     pointer = ctypes.c_void_p
@@ -45,7 +45,17 @@ def main() -> int:
     def bind(
         lib: ctypes.CDLL, name: str, result: object, args: list[object]
     ) -> Callable:
-        """Bind one GTK function with explicit pointer-safe argument and result types."""
+        """Bind one GTK function with explicit pointer-safe argument and result types.
+
+        Parameters:
+            lib (ctypes.CDLL): Loaded library that exports the function.
+            name (str): Exported function name.
+            result (object): ctypes result type, or `None` for void.
+            args (list[object]): ctypes argument types.
+
+        Returns:
+            Callable: The typed foreign function.
+        """
         function = getattr(lib, name)
         function.restype = result
         function.argtypes = args
@@ -101,16 +111,40 @@ def main() -> int:
     window_closed = False
 
     def stop(_signum: int, _frame: FrameType | None) -> None:
-        """Request a clean shutdown from Python's signal handler."""
+        """Request a clean shutdown from Python's signal handler.
+
+        Parameters:
+            _signum (int): Received signal number.
+            _frame (FrameType | None): Interrupted frame.
+
+        Returns:
+            None: The event loop observes `running`.
+        """
         nonlocal running
         running = False
 
     def applied(_widget: int, _data: int) -> None:
-        """Publish the entry value in the independently readable status label."""
+        """Publish the entry value in the independently readable status label.
+
+        Parameters:
+            _widget (int): Clicked button pointer.
+            _data (int): Unused user data pointer.
+
+        Returns:
+            None: The status label text changes.
+        """
         label_set(status, b"Applied: " + (entry_text(entry) or b""))
 
     def closed(_widget: int, _data: int) -> None:
-        """Stop the event loop when the fixture window closes."""
+        """Stop the event loop when the fixture window closes.
+
+        Parameters:
+            _widget (int): Destroyed window pointer.
+            _data (int): Unused user data pointer.
+
+        Returns:
+            None: The event loop observes `running` and `window_closed`.
+        """
         nonlocal running, window_closed
         running = False
         window_closed = True
