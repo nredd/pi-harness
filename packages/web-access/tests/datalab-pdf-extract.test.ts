@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterAll, test } from "vitest";
+import { afterAll, test, vi } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalKey = process.env.DATALAB_API_KEY;
@@ -278,30 +278,17 @@ test("Datalab conversion rejects empty markdown", async () => {
 });
 
 test("Datalab conversion times out while polling without waiting a full poll interval", async () => {
-	globalThis.fetch = async (url, init) => {
-		if (String(url).endsWith("/convert")) {
-			return jsonResponse({
-				status: "processing",
-				request_check_url: "/check/abc",
-			});
-		}
-		if (String(url).endsWith("/check/abc")) {
-			return jsonResponse({ status: "processing" });
-		}
-		// @ts-expect-error -- untyped upstream test double
-		return route(url, init);
-	};
-
-	const started = Date.now();
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), {
-			maxPages: 1,
-			title: "Doc",
-			timeoutMs: 60,
-		}),
-		/timed out/,
-	);
-	assert.ok(Date.now() - started < 500, "polling must not delay a 60ms timeout by its 1.5s interval");
+	// The fixture completes on the first poll, so a request at the deadline would resolve the conversion.
+	globalThis.fetch = async (url) => route(url);
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+	try {
+		const started = Date.now();
+		const conversion = extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc", timeoutMs: 60 });
+		await Promise.all([assert.rejects(conversion, /timed out/), vi.runAllTimersAsync()]);
+		assert.equal(Date.now() - started, 60);
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 test("Datalab cancellation returns without awaiting best-effort cleanup", async () => {
