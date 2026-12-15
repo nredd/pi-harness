@@ -31,6 +31,7 @@ export function isolateStackHome() {
 	const { sandbox: root, restore } = sandboxTmpdir();
 	const reset = setEnvironment({
 		PI_CODING_AGENT_DIR: join(root, "agent"),
+		PI_DEFERRED_TOOLS_CONFIG: join(root, "agent/deferred-tools.json"),
 		XDG_CONFIG_HOME: join(root, ".config"),
 	});
 	return {

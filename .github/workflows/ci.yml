@@ -103,9 +103,9 @@ jobs:
           tool: cargo-nextest,ripgrep@14.1.1,fd-find@10.5.0
       - *npm
       - *install
-      - name: Build libraries and extension entries
+      - name: Build test support and extension entries
         run: |
-          npm run build -w packages/resource-sampler -w packages/test-lib
+          npm run build -w packages/test-lib
           npm run build -w packages/plan-mode -w packages/subagents
           if [[ $PACKAGE == computer-use ]]; then npm run build -w packages/computer-use; fi
       - name: Prepare Linux bridge, coverage and desktop dependencies

@@ -31,6 +31,7 @@ it("keeps spawn-time HOME while isolating each Pi and XDG fixture", () => {
 	try {
 		expect(process.env.HOME).toBe(launchHome);
 		expect(process.env.PI_CODING_AGENT_DIR).toBe(join(fixture.root, "agent"));
+		expect(process.env.PI_DEFERRED_TOOLS_CONFIG).toBe(join(fixture.root, "agent/deferred-tools.json"));
 		expect(process.env.XDG_CONFIG_HOME).toBe(join(fixture.root, ".config"));
 		// Subagent task dirs follow XDG_STATE_HOME (os.tmpdir() as fallback), so they land in the fixture and go with it (#678, #900).
 		expect(process.env.XDG_STATE_HOME).toBe(join(fixture.root, "state"));
@@ -41,6 +42,7 @@ it("keeps spawn-time HOME while isolating each Pi and XDG fixture", () => {
 		fixture.cleanup();
 	}
 	expect(process.env.PI_CODING_AGENT_DIR).toBe(join(home.root, "agent"));
+	expect(process.env.PI_DEFERRED_TOOLS_CONFIG).toBe(join(home.root, "agent/deferred-tools.json"));
 	expect(process.env.XDG_CONFIG_HOME).toBe(join(home.root, ".config"));
 	expect(tmpdir()).toBe(home.root);
 });
