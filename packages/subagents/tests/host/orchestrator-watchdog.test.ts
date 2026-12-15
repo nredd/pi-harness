@@ -12,14 +12,9 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { ControlledProcesses, configFor, spoken } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import {
-	advance,
-	type Notify,
-	notifyMock,
-	reconcileTurn,
-} from "../../../../packages/session-kit/tests/fixtures/watchdog.ts";
+import { createSessionKit } from "../../../session-kit/src/index.ts";
+import { ControlledProcesses, configFor, spoken } from "../../../session-kit/tests/fixtures/session.ts";
+import { advance, type Notify, notifyMock, reconcileTurn } from "../../../session-kit/tests/fixtures/watchdog.ts";
 import { isolateStackHome, loadFork } from "./support.ts";
 
 const HOUR = 3_600_000;

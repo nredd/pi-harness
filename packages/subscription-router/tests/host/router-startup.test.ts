@@ -26,11 +26,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createTestUiContext, type FauxProviderRegistration, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Profile } from "../../../../packages/subscription-router/src/config.ts";
-import { loadConfig } from "../../../../packages/subscription-router/src/config.ts";
-import { createSubscriptionRouter } from "../../../../packages/subscription-router/src/index.ts";
-import type { UsageGetOptions } from "../../../../packages/subscription-router/src/usage.ts";
 import { GoalStack, routePhysical } from "../../../session-kit/tests/host/goal-support.ts";
+import type { Profile } from "../../src/config.ts";
+import { loadConfig } from "../../src/config.ts";
+import { createSubscriptionRouter } from "../../src/index.ts";
+import type { UsageGetOptions } from "../../src/usage.ts";
 
 const CHAIN: Profile["chain"] = [
 	{ provider: "spike-a", id: "sonnet-a" },
@@ -156,7 +156,7 @@ describe("router/default startup, quota dispatch and resume", () => {
 		}
 		const viaPackage = options.router === "package" || options.router === "package-disabled";
 		if (viaPackage) {
-			const source = fileURLToPath(new URL("../../../../packages/subscription-router", import.meta.url));
+			const source = fileURLToPath(new URL("../..", import.meta.url));
 			const entry = options.router === "package-disabled" ? { source, extensions: ["-src/index.ts"] } : { source };
 			writeFileSync(settingsPath(), JSON.stringify({ ...savedSettings(), packages: [entry] }));
 		}

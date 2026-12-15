@@ -6,7 +6,7 @@
  * and could launch a real process if the child guard regressed. Keep this injection boundary.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createSessionKit, type SessionKitOptions } from "../../../../../../packages/session-kit/src/index.ts";
+import { createSessionKit, type SessionKitOptions } from "../../../../../session-kit/src/index.ts";
 
 export const OPTIONS = Symbol.for("pi-stack-tests:kit-options");
 

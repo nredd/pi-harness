@@ -1,4 +1,4 @@
-/** Native graph controls for the public-SDK stack fixture: guard and scenarios live in `tests/fixtures/native-*.mjs`. */
+/** Native graph controls for the public-SDK stack fixture: guard and scenarios live in `fixtures/native-*.mjs`. */
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -7,7 +7,7 @@ import { runTree } from "@nredd/pi-test-lib/run-tree";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it } from "vitest";
 
-/** Same bound as `runtime-surface.test.ts`: a loaded runner must not time out a healthy child. */
+/** Allow the native child to exit before the enclosing test times out. */
 const CHILD_TIMEOUT_MS = 30_000;
 const TEST_TIMEOUT_MS = 40_000;
 
@@ -27,7 +27,7 @@ interface Receipt {
  *
  * Parameters:
  *   executable (string): runtime to launch.
- *   script (string): fixture file name under `tests/fixtures/`.
+ *   script (string): fixture file name under `fixtures/`.
  *   args (string[]): script arguments.
  *
  * Returns:
@@ -45,7 +45,7 @@ async function run(executable: string, script: string, args: string[] = []): Pro
 		mkdirSync(temp);
 		const result = await runTree(
 			executable,
-			[fileURLToPath(new URL(`./tests/fixtures/${script}`, import.meta.url)), ...args],
+			[fileURLToPath(new URL(`./fixtures/${script}`, import.meta.url)), ...args],
 			{
 				cwd: fileURLToPath(new URL(".", import.meta.url)),
 				env: {
@@ -106,7 +106,7 @@ it.each([
 it(
 	"the guard refuses a relative import that only resolves into a fork testing directory",
 	async () => {
-		const entry = fileURLToPath(new URL("./tests/fixtures/fork-like/pi-coding-agent/dist/entry.mjs", import.meta.url));
+		const entry = fileURLToPath(new URL("./fixtures/fork-like/pi-coding-agent/dist/entry.mjs", import.meta.url));
 		const result = await run("node", "native-injected.mjs", [pathToFileURL(entry).href]);
 		expect(result.error).toMatch(/^FORK_BOUNDARY: file:\/\/.*pi-coding-agent\/dist\/testing\/probe\.mjs$/);
 	},

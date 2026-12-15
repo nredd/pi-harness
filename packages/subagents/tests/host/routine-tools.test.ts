@@ -9,14 +9,14 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createDevTools } from "../../../../packages/dev-tools/src/index.ts";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
-import { defaultConfig } from "../../../../packages/session-kit/src/config.ts";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import { createSubscriptionRouter } from "../../../../packages/subscription-router/src/index.ts";
+import { createDevTools } from "../../../dev-tools/src/index.ts";
+import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
+import { defaultConfig } from "../../../session-kit/src/config.ts";
+import { createSessionKit } from "../../../session-kit/src/index.ts";
+import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
+import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
 import { isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 const ROUTINE_TOOLS = [

@@ -358,7 +358,7 @@ it("refuses a fork that resolves its own host copy", ({ onTestFinished }) => {
 });
 
 it("resolves a dual-format host identically through both engines' resolvers", () => {
-	const parent = new URL("../../../../packages/todo/package.json", import.meta.url);
+	const parent = new URL("../../../todo/package.json", import.meta.url);
 	const bun = resolveHost("typebox", parent, true);
 	expect(bun).toContain(join("node_modules", "typebox"));
 	expect(resolveHost("typebox", parent, false)).toBe(bun);

@@ -7,20 +7,20 @@ import type { ExtensionContext, ExtensionFactory, ModelRuntime } from "@earendil
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import type { Harness, HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import { fauxModelsJson } from "../../../../packages/subagents/tests/fixtures/faux-models-json.ts";
-import type { Profile } from "../../../../packages/subscription-router/src/config.ts";
-import { ProviderDenialLatch } from "../../../../packages/subscription-router/src/exhaustion.ts";
-import { createSubscriptionRouter } from "../../../../packages/subscription-router/src/index.ts";
+import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
+import { freezeNativeTimers } from "../../../subagents/tests/host/native-timers.ts";
+import { assertHostIdentity, isolateStackHome, startStack } from "../../../subagents/tests/host/support.ts";
+import type { Profile } from "../../../subscription-router/src/config.ts";
+import { ProviderDenialLatch } from "../../../subscription-router/src/exhaustion.ts";
+import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
 import {
 	type UsageGetOptions,
 	UsageService,
 	type UsageSnapshot,
 	type UsageTransport,
-} from "../../../../packages/subscription-router/src/usage.ts";
-import { freezeNativeTimers } from "../../../subagents/tests/host/native-timers.ts";
-import { assertHostIdentity, isolateStackHome, startStack } from "../../../subagents/tests/host/support.ts";
+} from "../../../subscription-router/src/usage.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { configFor } from "../fixtures/session.ts";
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { nextEvent, outcomes, toolCall as tool } from "@nredd/pi-test-lib/faux";
@@ -30,7 +30,7 @@ export {
 	nudges,
 	spoken,
 	tick,
-} from "../../../../packages/session-kit/tests/fixtures/session.ts";
+} from "../fixtures/session.ts";
 
 /** The usage transport's side effects, refused: stack scenarios read neither credentials nor the network. */
 export const OFFLINE: Pick<UsageTransport, "fetch" | "getAccessToken"> = {
@@ -162,9 +162,7 @@ export class GoalStack {
 		const extensions = Array.isArray(settings.extensions) ? settings.extensions : [];
 		settings.extensions = [
 			...extensions,
-			fileURLToPath(
-				new URL("../../../../packages/subagents/tests/fixtures/faux-transport-bridge.mjs", import.meta.url),
-			),
+			fileURLToPath(new URL("../../../subagents/tests/fixtures/faux-transport-bridge.mjs", import.meta.url)),
 		];
 		writeFileSync(settingsPath, JSON.stringify(settings));
 		return { modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
@@ -185,7 +183,7 @@ export class GoalStack {
 	 */
 	async subagents(): Promise<ExtensionFactory> {
 		assertHostIdentity("pi-subagents");
-		const url = new URL("../../../../packages/subagents/src/index.ts", import.meta.url);
+		const url = new URL("../../../subagents/src/index.ts", import.meta.url);
 		const { createSubagentsExtension } = (await import(/* @vite-ignore */ url.href)) as {
 			createSubagentsExtension(options: { clock: FakeClock }): ExtensionFactory;
 		};

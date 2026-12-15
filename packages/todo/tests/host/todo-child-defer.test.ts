@@ -7,15 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { afterEach, describe, expect, it } from "vitest";
-import { NOTIFICATION_HOLD_MS } from "../../../../packages/subagents/src/completion-outbox.ts";
-import { CHILD_DEFERRED_FLAG } from "../../../../packages/subagents/src/status-note.ts";
-import type { AgentRecord } from "../../../../packages/subagents/src/types.ts";
-import {
-	answer,
-	notices,
-	ScenarioSession,
-	spawn,
-} from "../../../../packages/subagents/tests/fixtures/scenario-session.ts";
+import { NOTIFICATION_HOLD_MS } from "../../../subagents/src/completion-outbox.ts";
+import { CHILD_DEFERRED_FLAG } from "../../../subagents/src/status-note.ts";
+import type { AgentRecord } from "../../../subagents/src/types.ts";
+import { answer, notices, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
 import { loadFork } from "../../../subagents/tests/host/support.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));

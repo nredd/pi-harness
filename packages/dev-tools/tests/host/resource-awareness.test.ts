@@ -4,11 +4,11 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createDevTools } from "../../../../packages/dev-tools/src/index.ts";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
-import { createSubscriptionRouter, type RouterUsage } from "../../../../packages/subscription-router/src/index.ts";
 import { agentStack, ask, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { isolateStackHome, loadOwned } from "../../../subagents/tests/host/support.ts";
+import { createSubscriptionRouter, type RouterUsage } from "../../../subscription-router/src/index.ts";
+import { createDevTools } from "../../src/index.ts";
+import { runTools } from "../fixtures/session.ts";
 
 const ROUTER_USAGE: RouterUsage = {
 	get: async () => ({

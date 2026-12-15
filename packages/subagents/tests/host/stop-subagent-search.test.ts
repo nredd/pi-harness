@@ -4,7 +4,7 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
+import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { agentStack, closeAgentStack, jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { isolateStackHome, loadOwned } from "./support.ts";
 

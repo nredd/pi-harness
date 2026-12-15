@@ -7,7 +7,7 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { SubagentTracker } from "../../../../packages/session-kit/src/goal/subagents.ts";
+import { SubagentTracker } from "../../src/goal/subagents.ts";
 import { complete, deferred, GoalStack, goalStates, nudges, outcomes, spoken, tick, tool } from "./goal-support.ts";
 
 /** A real Agent request, not a replacement manager/runner. */
@@ -38,7 +38,7 @@ describe("goal and real subagent sessions", () => {
 		writeFileSync(
 			join(agentDir, "settings.json"),
 			JSON.stringify({
-				extensions: [fileURLToPath(new URL("../../../../packages/session-kit/src/index.ts", import.meta.url))],
+				extensions: [fileURLToPath(new URL("../../src/index.ts", import.meta.url))],
 				enabledModels: ["kid/child"],
 				packages: [],
 			}),

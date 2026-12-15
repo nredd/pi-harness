@@ -13,17 +13,17 @@ import { fileURLToPath } from "node:url";
 import { type Context, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
-import { registerAgents } from "../../../../packages/subagents/src/agent-types.ts";
-import { loadCustomAgents } from "../../../../packages/subagents/src/custom-agents.ts";
+import { registerAgents } from "../../../subagents/src/agent-types.ts";
+import { loadCustomAgents } from "../../../subagents/src/custom-agents.ts";
 import {
 	agentCall,
 	type FauxReply,
 	type PrintModeRun,
 	runPrintMode,
 	toolResultsNamed,
-} from "../../../../packages/subagents/tests/fixtures/print-mode-runner.ts";
+} from "../../../subagents/tests/fixtures/print-mode-runner.ts";
 
-const PLAN_MODE_EXTENSION = fileURLToPath(new URL("../../../../packages/plan-mode/src/index.ts", import.meta.url));
+const PLAN_MODE_EXTENSION = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 const TURN = "Plan the change.";
 
 type Result = { name: string; text: string };

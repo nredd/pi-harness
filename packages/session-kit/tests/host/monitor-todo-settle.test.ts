@@ -5,10 +5,10 @@ import { nextEvent } from "@nredd/pi-test-lib/faux";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { ControlledProcesses, configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
+import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { isolateStackHome, loadFork, startStack } from "../../../subagents/tests/host/support.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { ControlledProcesses, configFor } from "../fixtures/session.ts";
 
 const WAITING = "waiting on a monitor, which wakes the parent: #1 CI green (monitor ci)";
 const HELD = "held by the parent: #1 CI green";

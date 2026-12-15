@@ -5,13 +5,10 @@ import { fileURLToPath } from "node:url";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
-import { answer, ScenarioSession, spawn } from "../../../../packages/subagents/tests/fixtures/scenario-session.ts";
-import { ProviderDenialLatch } from "../../../../packages/subscription-router/src/exhaustion.ts";
-import {
-	createSubscriptionRouter,
-	type SubscriptionRouterOptions,
-} from "../../../../packages/subscription-router/src/index.ts";
-import { CachedUsage, Clock } from "../../../../packages/subscription-router/tests/fixtures/router.ts";
+import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
+import { ProviderDenialLatch } from "../../src/exhaustion.ts";
+import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../src/index.ts";
+import { CachedUsage, Clock } from "../fixtures/router.ts";
 
 let fixture: ScenarioSession | undefined;
 afterEach(async () => {

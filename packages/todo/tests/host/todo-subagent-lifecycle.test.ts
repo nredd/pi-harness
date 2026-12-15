@@ -7,20 +7,20 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import type * as AgentRunner from "../../../../packages/subagents/src/agent-runner.ts";
-import { agentLookup, agentStateFor, applyAgentEvent, forgetAgents } from "../../../../packages/todo/src/agents.ts";
-import { formatInProgressNotice } from "../../../../packages/todo/src/plan/hooks.ts";
+import type * as AgentRunner from "../../../subagents/src/agent-runner.ts";
+import { agentLookup, agentStateFor, applyAgentEvent, forgetAgents } from "../../src/agents.ts";
+import { formatInProgressNotice } from "../../src/plan/hooks.ts";
 
-vi.mock("../../../../packages/subagents/src/agent-runner.ts", async () => {
-	const actual = await vi.importActual<typeof AgentRunner>("../../../../packages/subagents/src/agent-runner.ts");
+vi.mock("../../../subagents/src/agent-runner.ts", async () => {
+	const actual = await vi.importActual<typeof AgentRunner>("../../../subagents/src/agent-runner.ts");
 	return { ...actual, resumeAgent: vi.fn(), runAgent: vi.fn() };
 });
 
-import { resumeAgent, runAgent } from "../../../../packages/subagents/src/agent-runner.ts";
-import { registerAgents } from "../../../../packages/subagents/src/agent-types.ts";
-import { bootPi, ctx, flush, startSession } from "../../../../packages/subagents/tests/fixtures/boot-extension.ts";
-import subagentsExtension from "../../../../packages/subagents/tests/fixtures/home-extension.ts";
-import { runnerResolution } from "../../../../packages/subagents/tests/fixtures/runner-resolution.ts";
+import { resumeAgent, runAgent } from "../../../subagents/src/agent-runner.ts";
+import { registerAgents } from "../../../subagents/src/agent-types.ts";
+import { bootPi, ctx, flush, startSession } from "../../../subagents/tests/fixtures/boot-extension.ts";
+import subagentsExtension from "../../../subagents/tests/fixtures/home-extension.ts";
+import { runnerResolution } from "../../../subagents/tests/fixtures/runner-resolution.ts";
 
 const PARENT = { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" };
 const MANAGER = Symbol.for("pi-subagents:manager");

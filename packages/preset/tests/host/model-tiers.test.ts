@@ -5,17 +5,14 @@ import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_AGENTS } from "../../../../packages/subagents/src/default-agents.ts";
-import { explainModel } from "../../../../packages/subagents/src/model-explanation.ts";
-import { setAgentModels } from "../../../../packages/subagents/src/model-resolver.ts";
-import { setModelTiers, type TierDisclosure } from "../../../../packages/subagents/src/model-tiers.ts";
-import { hasFallback } from "../../../../packages/subagents/src/ui/fallback-flag.ts";
-import { type ChainEntry, parseConfig } from "../../../../packages/subscription-router/src/config.ts";
-import {
-	createSubscriptionRouter,
-	type SubscriptionRouterOptions,
-} from "../../../../packages/subscription-router/src/index.ts";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
+import { DEFAULT_AGENTS } from "../../../subagents/src/default-agents.ts";
+import { explainModel } from "../../../subagents/src/model-explanation.ts";
+import { setAgentModels } from "../../../subagents/src/model-resolver.ts";
+import { setModelTiers, type TierDisclosure } from "../../../subagents/src/model-tiers.ts";
+import { hasFallback } from "../../../subagents/src/ui/fallback-flag.ts";
+import { type ChainEntry, parseConfig } from "../../../subscription-router/src/config.ts";
+import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
 
 const CHAIN: [ChainEntry, ChainEntry] = [
 	{ provider: "tier-haiku", id: "haiku" },
@@ -35,7 +32,11 @@ describe("model-tier/router stack", () => {
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(
 			join(dir, "settings.json"),
-			JSON.stringify({ extensions: [fileURLToPath(new URL("./fixtures/tier-router.ts", import.meta.url))] }),
+			JSON.stringify({
+				extensions: [
+					fileURLToPath(new URL("../../../subscription-router/tests/host/fixtures/tier-router.ts", import.meta.url)),
+				],
+			}),
 		);
 		writeFileSync(
 			join(dir, "subagents.json"),
@@ -79,7 +80,7 @@ describe("model-tier/router stack", () => {
 		const shipped = parseConfig(
 			JSON.parse(
 				readFileSync(
-					new URL("../../../../packages/subscription-router/examples/subscription-router.json", import.meta.url),
+					new URL("../../../subscription-router/examples/subscription-router.json", import.meta.url),
 					"utf8",
 				),
 			),
@@ -555,7 +556,9 @@ describe("model-tier/router stack", () => {
 		writeFileSync(
 			join(stack.home.root, "agent", "settings.json"),
 			JSON.stringify({
-				extensions: [fileURLToPath(new URL("./fixtures/tier-router.ts", import.meta.url))],
+				extensions: [
+					fileURLToPath(new URL("../../../subscription-router/tests/host/fixtures/tier-router.ts", import.meta.url)),
+				],
 				retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 },
 			}),
 		);

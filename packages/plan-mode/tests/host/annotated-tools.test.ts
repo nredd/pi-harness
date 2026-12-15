@@ -6,11 +6,10 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { git } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDevTools } from "../../../../packages/dev-tools/src/index.ts";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { ControlledProcesses, configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import { createSubscriptionRouter, type RouterUsage } from "../../../../packages/subscription-router/src/index.ts";
+import { createDevTools } from "../../../dev-tools/src/index.ts";
+import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
+import { createSessionKit } from "../../../session-kit/src/index.ts";
+import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import {
 	isolateStackHome,
 	loadFactory,
@@ -18,12 +17,12 @@ import {
 	loadOwned,
 	startStack,
 } from "../../../subagents/tests/host/support.ts";
+import { createSubscriptionRouter, type RouterUsage } from "../../../subscription-router/src/index.ts";
 
-const SSH = new URL("../../../../packages/dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
-const SCP = new URL("../../../../packages/dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
-const FAKE_VITEST = new URL("../../../../packages/dev-tools/tests/fixtures/js/fake-vitest.mjs", import.meta.url)
-	.pathname;
-const GH = new URL("../../../../packages/dev-tools/tests/fixtures/gh/fake-gh", import.meta.url).pathname;
+const SSH = new URL("../../../dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
+const SCP = new URL("../../../dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
+const FAKE_VITEST = new URL("../../../dev-tools/tests/fixtures/js/fake-vitest.mjs", import.meta.url).pathname;
+const GH = new URL("../../../dev-tools/tests/fixtures/gh/fake-gh", import.meta.url).pathname;
 
 const ROUTER_USAGE: RouterUsage = {
 	get: async () => ({
@@ -45,8 +44,8 @@ const ROUTER_USAGE: RouterUsage = {
 	formatForPrompt: () => "available",
 };
 
-const COMPUTER_USE_ENTRY = new URL("../../../../packages/computer-use/src/index.ts", import.meta.url);
-const COMPUTER_USE_PLATFORM = new URL("../../../../packages/computer-use/src/platform/index.ts", import.meta.url);
+const COMPUTER_USE_ENTRY = new URL("../../../computer-use/src/index.ts", import.meta.url);
+const COMPUTER_USE_PLATFORM = new URL("../../../computer-use/src/platform/index.ts", import.meta.url);
 
 /** Register all 13 computer-use tools (including darwin-only desktop tools) on every OS. */
 async function loadComputerUseAllTools(): Promise<ExtensionFactory> {

@@ -2,7 +2,7 @@
 import { imports } from "./native-guard.mjs";
 
 const { existsSync } = await import("node:fs");
-const { isolateStackHome, startStack } = await import("../../support.ts");
+const { isolateStackHome, startStack } = await import("../support.ts");
 const { fauxAssistantMessage } = await import("@nredd/pi-test-lib/harness");
 const { toolCall, outcomes } = await import("@nredd/pi-test-lib/faux");
 

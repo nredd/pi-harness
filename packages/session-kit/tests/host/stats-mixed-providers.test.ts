@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
-import { configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import { assistant, chart, history, layout } from "../../../../packages/session-kit/tests/fixtures/stats.ts";
-import { TerminalFixture } from "../../../../packages/session-kit/tests/fixtures/terminal.ts";
 import { isolateStackHome } from "../../../subagents/tests/host/support.ts";
+import { configFor } from "../fixtures/session.ts";
+import { assistant, chart, history, layout } from "../fixtures/stats.ts";
+import { TerminalFixture } from "../fixtures/terminal.ts";
 
 it("counts three providers in one session with thinking included in output", async () => {
 	const home = await isolateStackHome();

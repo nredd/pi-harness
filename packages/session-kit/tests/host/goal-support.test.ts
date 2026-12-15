@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
-import { UsageService } from "../../../../packages/subscription-router/src/usage.ts";
+import { UsageService } from "../../../subscription-router/src/usage.ts";
 import { GoalStack, OFFLINE, routePhysical, StackUsage } from "./goal-support.ts";
 
 const ctx = {} as Pick<ExtensionContext, "modelRegistry">;

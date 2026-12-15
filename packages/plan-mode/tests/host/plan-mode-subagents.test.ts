@@ -9,23 +9,23 @@ import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-a
 import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
-import planMode from "../../../../packages/plan-mode/src/plan-mode.ts";
-import { NOTIFICATION_HOLD_MS } from "../../../../packages/subagents/src/completion-outbox.ts";
+import { agentStack, ask, closeAgentStack, report } from "../../../preset/tests/host/agents-support.ts";
+import { NOTIFICATION_HOLD_MS } from "../../../subagents/src/completion-outbox.ts";
 import {
 	PLAN_MODE_GATE_QUERY,
 	PLAN_PARK_REFUSAL,
 	PLAN_SCHEDULE_REFUSAL,
 	planSteerRefusal,
-} from "../../../../packages/subagents/src/plan-mode-children.ts";
-import type { AgentRecord } from "../../../../packages/subagents/src/types.ts";
-import { answer, ScenarioSession, spawn } from "../../../../packages/subagents/tests/fixtures/scenario-session.ts";
-import { agentStack, ask, closeAgentStack, report } from "../../../preset/tests/host/agents-support.ts";
+} from "../../../subagents/src/plan-mode-children.ts";
+import type { AgentRecord } from "../../../subagents/src/types.ts";
+import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
 import {
 	isolateResearchPackages,
 	isolateStackHome,
 	loadOwned,
 	ownedPackageDir,
 } from "../../../subagents/tests/host/support.ts";
+import planMode from "../../src/plan-mode.ts";
 
 type Harness = Awaited<ReturnType<ScenarioSession["start"]>>;
 

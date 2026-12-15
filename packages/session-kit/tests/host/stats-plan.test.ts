@@ -1,19 +1,11 @@
 /** Real Plan and stats factories over native cross-machine snapshots and raw terminal input. */
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { exportStats, importStats } from "../../../../packages/session-kit/src/stats/snapshot.ts";
-import { configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
-import {
-	chart,
-	footer,
-	history,
-	hourly,
-	layout,
-	selectFilter,
-	selectTotal,
-} from "../../../../packages/session-kit/tests/fixtures/stats.ts";
-import { RESIZES, TerminalFixture } from "../../../../packages/session-kit/tests/fixtures/terminal.ts";
 import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { exportStats, importStats } from "../../src/stats/snapshot.ts";
+import { configFor } from "../fixtures/session.ts";
+import { chart, footer, history, hourly, layout, selectFilter, selectTotal } from "../fixtures/stats.ts";
+import { RESIZES, TerminalFixture } from "../fixtures/terminal.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let fixture: TerminalFixture;

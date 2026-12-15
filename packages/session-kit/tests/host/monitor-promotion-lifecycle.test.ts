@@ -5,11 +5,11 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
-import { runTools } from "../../../../packages/dev-tools/tests/fixtures/session.ts";
-import { createSessionKit } from "../../../../packages/session-kit/src/index.ts";
-import { ControlledProcesses, configFor } from "../../../../packages/session-kit/tests/fixtures/session.ts";
+import { runTools } from "../../../dev-tools/tests/fixtures/session.ts";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
 import { loadOwned } from "../../../subagents/tests/host/support.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { ControlledProcesses, configFor } from "../fixtures/session.ts";
 import { deferred, GoalStack } from "./goal-support.ts";
 
 /** Inspect schemas supplied to the real parent model request. */

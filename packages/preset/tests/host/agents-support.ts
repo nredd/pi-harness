@@ -10,7 +10,7 @@ import { toolCall } from "@nredd/pi-test-lib/faux";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
 import { expect } from "vitest";
-import { fauxModelsJson } from "../../../../packages/subagents/tests/fixtures/faux-models-json.ts";
+import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
 import { loadFork, startStack } from "../../../subagents/tests/host/support.ts";
 
 export type Step = Parameters<Harness["setResponses"]>[0][number];

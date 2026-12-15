@@ -11,11 +11,11 @@ import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { afterEach, expect, it, vi } from "vitest";
-import { AgentManager } from "../../../../packages/subagents/src/agent-manager.ts";
-import { answer, ScenarioSession, spawn } from "../../../../packages/subagents/tests/fixtures/scenario-session.ts";
-import subscriptionRouter from "../../../../packages/subscription-router/src/index.ts";
+import { AgentManager } from "../../../subagents/src/agent-manager.ts";
+import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
+import subscriptionRouter from "../../src/index.ts";
 
-const ROUTER_SOURCE = fileURLToPath(new URL("../../../../packages/subscription-router/src/index.ts", import.meta.url));
+const ROUTER_SOURCE = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 /** Past the longest record retention, so the sweep disposes a finished child no matter who read it. */
 const PAST_RETENTION_MS = 61 * 60_000;
 

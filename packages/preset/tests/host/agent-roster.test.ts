@@ -7,15 +7,15 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { outcomes, settled, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { createHarness, createTestUiContext, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
-import planMode from "../../../../packages/plan-mode/src/plan-mode.ts";
-import { AgentManager } from "../../../../packages/subagents/src/agent-manager.ts";
-import type { RootAuditEvent, RosterEntry } from "../../../../packages/subagents/src/agent-roster.ts";
-import { createSubagentsExtension } from "../../../../packages/subagents/src/index.ts";
-import { PLAN_MODE_STATE_QUERY } from "../../../../packages/subagents/src/plan-mode-children.ts";
-import type { AgentRecord } from "../../../../packages/subagents/src/types.ts";
-import { createWorkflowHost } from "../../../../packages/subagents/src/workflow/host.ts";
-import { workflowRunId } from "../../../../packages/subagents/src/workflow/task.ts";
-import { answer, ScenarioSession, spawn } from "../../../../packages/subagents/tests/fixtures/scenario-session.ts";
+import planMode from "../../../plan-mode/src/plan-mode.ts";
+import { AgentManager } from "../../../subagents/src/agent-manager.ts";
+import type { RootAuditEvent, RosterEntry } from "../../../subagents/src/agent-roster.ts";
+import { createSubagentsExtension } from "../../../subagents/src/index.ts";
+import { PLAN_MODE_STATE_QUERY } from "../../../subagents/src/plan-mode-children.ts";
+import type { AgentRecord } from "../../../subagents/src/types.ts";
+import { createWorkflowHost } from "../../../subagents/src/workflow/host.ts";
+import { workflowRunId } from "../../../subagents/src/workflow/task.ts";
+import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
 
 let fixture: ScenarioSession;
 afterEach(async () => {
