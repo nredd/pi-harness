@@ -14,7 +14,6 @@ const config = definePackageConfig(sources, {
 		include: ["tests/**/*.test.ts"],
 		globalSetup: ["./tests/fixtures/vitest.global-setup.ts"],
 		pool: "forks",
-		runner: "./tests/fixtures/vitest.runner.ts",
 		setupFiles: ["./tests/fixtures/vitest.setup.ts"],
 		teardownTimeout: 10_000,
 		testTimeout: 5_000,

@@ -22,7 +22,6 @@ const config = definePackageConfig(
 			include: ["packages/plan-mode/tests/build-runtime.test.ts"],
 			globalSetup: ["./packages/plan-mode/tests/fixtures/vitest.global-setup.ts"],
 			pool: "forks",
-			runner: "./packages/plan-mode/tests/fixtures/vitest.runner.ts",
 			setupFiles: ["./packages/plan-mode/tests/fixtures/vitest.setup.ts"],
 			teardownTimeout: 10_000,
 			testTimeout: 5_000,

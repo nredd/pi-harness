@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
-import { afterEach, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentStack, ask, closeAgentStack, report } from "../../../preset/tests/host/agents-support.ts";
 import { NOTIFICATION_HOLD_MS } from "../../../subagents/src/completion-outbox.ts";
 import {
@@ -30,7 +30,12 @@ import planMode from "../../src/plan-mode.ts";
 type Harness = Awaited<ReturnType<ScenarioSession["start"]>>;
 
 let fixture: ScenarioSession;
-afterEach(async () => fixture?.dispose());
+
+function scenarioSession() {
+	const session = new ScenarioSession();
+	onTestFinished(() => session.dispose());
+	return session;
+}
 
 const RAN = "__planModeSessionRan";
 
@@ -129,7 +134,7 @@ async function steerFinished(h: Harness, agent_id: string) {
 }
 
 it("a child started while planning classifies its own extension tools under the parent's Plan policy", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	Reflect.set(globalThis, RAN, []);
 	// User scope: trusted, so an annotated tool is admitted by default.
 	mkdirSync(join(fixture.agentDir, "extensions"), { recursive: true });
@@ -176,7 +181,7 @@ it("a child started while planning classifies its own extension tools under the 
 });
 
 it("a child started while planning runs unannotated user-scope web tools with no selection", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	Reflect.set(globalThis, RAN, []);
 	mkdirSync(join(fixture.agentDir, "extensions"), { recursive: true });
 	writeFileSync(
@@ -219,17 +224,13 @@ const STORED_ERROR = /No stored results for responseId/u;
  * Real pi-web-access and pi-plan-mode in a real stack. `activation: "auto"` is pi-web-access's default:
  * on a model with mid-conversation tool-change support only `web_enable` starts active.
  */
-async function withPlanWebStack(
-	options: { activation: "eager" | "auto"; planSettings?: unknown },
-	body: (h: Awaited<ReturnType<typeof agentStack>>) => Promise<void>,
-) {
+function startPlanWebStack(options: { activation: "eager" | "auto"; planSettings?: unknown }) {
 	const home = isolateStackHome();
 	const restore = isolateResearchPackages(home.root, options.activation);
-	let fetchCalls = 0;
-	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-		fetchCalls++;
+	const fetch = vi.fn(async () => {
 		throw new Error("Plan web admission tests must not access the network");
 	});
+	vi.stubGlobal("fetch", fetch);
 	// `auto` activation keys on the Anthropic API, so the faux provider takes that API name for the test.
 	const faux = registerFauxProvider(options.activation === "auto" ? { api: "anthropic-messages" } : {});
 	if (options.activation === "auto") {
@@ -240,23 +241,27 @@ async function withPlanWebStack(
 	}
 	const settingsPath = join(home.root, "pi-plan-mode.json");
 	if (options.planSettings !== undefined) writeFileSync(settingsPath, JSON.stringify(options.planSettings));
-	let h: Awaited<ReturnType<typeof agentStack>> | undefined;
-	try {
-		h = await agentStack(home.root, {
+	const stack = loadExtension("web-access").then((web) =>
+		agentStack(home.root, {
 			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
-			factories: [await loadExtension("web-access")],
+			factories: [web],
 			packages: [packageDir("web-access")],
 			fauxProvider: faux,
-		});
-		await body(h);
-		expect(fetchCalls).toBe(0);
-	} finally {
-		if (h) await closeAgentStack(h);
-		faux.unregister();
-		vi.restoreAllMocks();
-		restore();
-		home.cleanup();
-	}
+		}),
+	);
+	// A timed-out test can still be awaiting a child. Drain it before the next test takes over the environment.
+	onTestFinished(async () => {
+		try {
+			await closeAgentStack(await stack);
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+			faux.unregister();
+			restore();
+			home.cleanup();
+		}
+	});
+	return stack;
 }
 
 /** Results of the parent's tool calls named `name` in its latest turns. */
@@ -268,9 +273,11 @@ function parentResults(h: Awaited<ReturnType<typeof agentStack>>, name: string, 
 		.map((e) => ({ isError: e.isError, text: text(e.result) }));
 }
 
-it("the parent calls web tools under Plan with no web in defaultPlanTools", async () => {
-	// Plan admits `Agent` only when selected, so that is the one configured name: no web name anywhere.
-	await withPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
+// Real parent and child sessions cold-load the web extension, as in the preset host suite.
+describe("Plan web access", { timeout: 20_000 }, () => {
+	it("the parent calls web tools under Plan with no web in defaultPlanTools", async () => {
+		// Plan admits `Agent` only when selected, so that is the one configured name: no web name anywhere.
+		const h = await startPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } });
 		await h.session.prompt("/plan start");
 		const before = h.eventsOfType("tool_execution_end").length;
 		h.setResponses([STORED, answer("PARENT WEB DONE")]);
@@ -278,11 +285,10 @@ it("the parent calls web tools under Plan with no web in defaultPlanTools", asyn
 		const [direct] = parentResults(h, "get_search_content", before);
 		expect(direct?.text, "parent").toMatch(STORED_ERROR);
 	});
-});
 
-it("the parent planner calls web_enable then a web tool under Plan on pi-web-access's default activation", async () => {
-	// No `pi-plan-mode.json` at all: the owner's literal case, so the parent gets web from Plan's defaults alone.
-	await withPlanWebStack({ activation: "auto" }, async (h) => {
+	it("the parent planner calls web_enable then a web tool under Plan on pi-web-access's default activation", async () => {
+		// No `pi-plan-mode.json` at all: the owner's literal case, so the parent gets web from Plan's defaults alone.
+		const h = await startPlanWebStack({ activation: "auto" });
 		// The tools start inactive: only the loader is offered.
 		expect(h.session.getActiveToolNames()).toContain("web_enable");
 		expect(h.session.getActiveToolNames()).not.toContain("get_search_content");
@@ -297,25 +303,24 @@ it("the parent planner calls web_enable then a web tool under Plan on pi-web-acc
 		expect(direct?.text).toMatch(STORED_ERROR);
 		expect(direct?.text).not.toContain("Plan mode blocks");
 	});
-});
 
-for (const activation of ["eager", "auto"] as const) {
-	it.each(["researcher", "architect", "principal-investigator"])(
-		`%s keeps web under Plan with ${activation} activation and only Agent configured`,
-		async (type) => {
-			await withPlanWebStack({ activation, planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
+	for (const activation of ["eager", "auto"] as const) {
+		it.each(["researcher", "architect", "principal-investigator"])(
+			`%s keeps web under Plan with ${activation} activation and only Agent configured`,
+			async (type) => {
+				const h = await startPlanWebStack({ activation, planSettings: { defaultPlanTools: ["Agent"] } });
 				await h.session.prompt("/plan start");
 				const reply = await ask(h, type, [STORED, report]);
 				expect(reply).toMatch(/^REPORT\n/u);
 				expect(reply).toMatch(STORED_ERROR);
 				expect(reply).not.toContain("Plan mode blocks");
-			});
-		},
-	);
-}
+			},
+		);
+	}
+});
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const write = (path: string) => toolCalls({ name: "write", args: { path, content: "x" } });
 	fixture.physical("kid", "child", [
 		write("spawned.txt"),
@@ -352,7 +357,7 @@ it("a resume follows Plan: normal after exit, restricted again after re-entry", 
 });
 
 it("steer_subagent resumes a finished pre-Plan child under Plan once Plan is on", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const write = (path: string) => toolCalls({ name: "write", args: { path, content: "x" } });
 	fixture.physical("kid", "child", [write("before-plan.txt"), answer("C1"), write("steered.txt"), answer("C2")]);
 	const h = await startHost([], []);
@@ -372,7 +377,7 @@ it("steer_subagent resumes a finished pre-Plan child under Plan once Plan is on"
 });
 
 it("steer_subagent resumes a child started during Plan with its normal surface after Plan exit", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const write = (path: string) => toolCalls({ name: "write", args: { path, content: "x" } });
 	fixture.physical("kid", "child", [write("planned.txt"), answer("C1"), write("steered.txt"), answer("C2")]);
 	const h = await startPlanning([], []);
@@ -389,7 +394,7 @@ it("steer_subagent resumes a child started during Plan with its normal surface a
 });
 
 it("a running pre-Plan child cannot be steered while planning, and can be after Plan exit", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const hold = fixture.heldTool();
 	fixture.physical("kid", "child", [
 		toolCalls({ name: "hold", args: {} }),
@@ -431,7 +436,7 @@ it("a running pre-Plan child cannot be steered while planning, and can be after 
 });
 
 it("another extension cannot steer a running pre-Plan child over RPC while planning", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const hold = fixture.heldTool();
 	fixture.physical("kid", "child", [
 		toolCalls({ name: "hold", args: {} }),
@@ -482,7 +487,7 @@ it("another extension cannot steer a running pre-Plan child over RPC while plann
 });
 
 it("stop_subagent stays available while planning and never asks for the subagent gate", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const hold = fixture.heldTool();
 	fixture.physical("kid", "child", [toolCalls({ name: "hold", args: {} }), answer("NEVER")]);
 	let gateQueries = 0;
@@ -516,7 +521,7 @@ it("stop_subagent stays available while planning and never asks for the subagent
 });
 
 it("a schedule is refused while planning", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	fixture.physical("kid", "child", []);
 	const h = await startPlanning([], []);
 	h.setResponses([toolCalls(spawn("later", { schedule: "+1h" })), answer("P1")]);
@@ -525,7 +530,7 @@ it("a schedule is refused while planning", async () => {
 });
 
 it("a quota-blocked dispatch is not parked while planning", async () => {
-	fixture = new ScenarioSession();
+	fixture = scenarioSession();
 	const child = fixture.physical("kid", "child", [answer("MUST NOT RUN")]);
 	const blocked: ExtensionFactory = (pi) => {
 		pi.events.on("router:rpc:admit", (raw) => {

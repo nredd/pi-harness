@@ -14,7 +14,6 @@ import {
 	registerRuntimeBuilderContract,
 } from "./fixtures/runtime-builder-contract.ts";
 import { builtinTool, createPlanContext, extensionTool } from "./fixtures/support.ts";
-import { jitiRuntimeLoadBudgetMs, jitiRuntimeLoadTestName } from "./fixtures/test-timeout-policy.ts";
 import { nativeTool } from "./fixtures/tool-exposure-support.ts";
 
 const lstatFailure = vi.hoisted(() => ({ path: undefined as string | undefined }));
@@ -426,8 +425,8 @@ test("publication rejects aliased staging and rethrows a first-publish rename fa
 	assert.deepEqual(await listFiles(root), ["staging/next.ts"]);
 });
 
-// Cold jiti transform of a fresh build; budget measured in `jitiRuntimeLoadBudgetMs` (#312).
-test(jitiRuntimeLoadTestName, { timeout: jitiRuntimeLoadBudgetMs }, async () => {
+// Jiti transforms the freshly built entry and chunk with a cold cache (#312).
+test("generated runtime is loadable by Pi's Jiti resource loader", { timeout: 13_000 }, async () => {
 	const builder = await loadBuilder();
 	const root = makePackageBuildTempDir(packageRoot, ".pi-plan-mode-build-test-");
 	const agentDir = join(root, "agent");
