@@ -1159,6 +1159,32 @@ def test_native_extension_overrides_import_once_and_global_choices_win(agent: Pa
     assert "custom" not in get(agent / "subagents.json")["modelTiers"]
 
 
+@pytest.mark.parametrize("source", ["native", "manifest"])
+@pytest.mark.parametrize(("role", "prior"), [("Explore", "explore"), ("explore", " Explore ")])
+def test_global_agent_bindings_replace_earlier_spellings(
+    agent: Path, source: str, role: str, prior: str
+) -> None:
+    previous = {
+        "agentModels": {prior: "demo/prior", "critic": "demo/critic"},
+        "modelAliases": {" alias ": ["demo/old"], "other": ["demo/other"]},
+    }
+    if source == "native":
+        put(agent / "subagents.json", previous)
+    else:
+        put(agent / "personal.local.json", {"version": 1, "settings": {"piHarness": {"subagents": previous}}})
+    selected = {"agentModels": {role: "demo/desired"}, "modelAliases": {"Alias": ["demo/new"]}}
+    put(agent / "settings.json", {"piHarness": {"subagents": selected}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        preferences = get(agent / "settings.json")["piHarness"]["subagents"]
+        assert preferences["agentModels"] == {role: "demo/desired", "critic": "demo/critic"}
+        assert preferences["modelAliases"] == {"Alias": ["demo/new"], "other": ["demo/other"]}
+        native = get(agent / "subagents.json")
+        assert [key for key in native["agentModels"] if key.strip().lower() == "explore"] == [role]
+        assert native["agentModels"][role] == "demo/desired"
+        assert native["modelAliases"] == preferences["modelAliases"]
+
+
 def test_work_first_keeps_personal_router_and_isolates_native_work_choices(agent: Path) -> None:
     choice = {"defaultProvider": "work", "defaultModel": "selected"}
     put(agent / "settings.json", choice)

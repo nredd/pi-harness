@@ -56,6 +56,18 @@ def merge(base: dict, extra: dict) -> dict:
     return result
 
 
+def merge_subagents(base: dict, extra: dict) -> dict:
+    """Match role and alias names as the extension does. Keep the winning spelling."""
+    result = base.copy()
+    for key in ("agentModels", "modelAliases"):
+        if key in base and key in extra:
+            replaced = {name.strip().lower() for name in extra[key]}
+            result[key] = {
+                name: value for name, value in base[key].items() if name.strip().lower() not in replaced
+            }
+    return merge(result, extra)
+
+
 def existing(path: Path) -> dict:
     """Read an optional local configuration without following links."""
     require(not path.is_symlink(), "refusing a linked configuration file")
@@ -333,7 +345,8 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     ):
         if extra := custom_values(current, generated):
             options = settings.setdefault("piHarness", {})
-            options[key] = merge(extra, options.get(key, {}))
+            combine = merge_subagents if key == "subagents" else merge
+            options[key] = combine(extra, options.get(key, {}))
 
 
 def router_settings(seed: dict, override: dict) -> dict:
@@ -418,11 +431,12 @@ def preferences(
             state["firstPersonal"] = True
         return policy | shared
     if seed:
-        initial = policy.get("piHarness", {}).get("router")
-        preferred = choices.get("piHarness", {}).get("router")
+        initial = policy.get("piHarness", {})
+        preferred = choices.get("piHarness", {})
         choices = merge(policy, choices)
-        if isinstance(initial, dict) and isinstance(preferred, dict):
-            choices["piHarness"]["router"] = router_settings(initial, preferred)
+        for key, combine in (("router", router_settings), ("subagents", merge_subagents)):
+            if isinstance(initial.get(key), dict) and isinstance(preferred.get(key), dict):
+                choices["piHarness"][key] = combine(initial[key], preferred[key])
     return shared | choices
 
 
@@ -465,7 +479,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
             router = automatic | router
         files["subscription-router.json"] = router
         apply_routing(personal, router, subagents, settings, defaults["sessionKit"])
-    files["subagents.json"] = merge(subagents, options.get("subagents", {}))
+    files["subagents.json"] = merge_subagents(subagents, options.get("subagents", {}))
     files["deferred-tools.json"] = deferred(
         native("deferredTools", existing(agent / "deferred-tools.json"), previous, state, options),
         defaults["deferredTools"],
