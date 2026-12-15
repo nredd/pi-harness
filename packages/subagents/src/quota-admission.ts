@@ -7,10 +7,10 @@
  * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted physical model; `waitMs` carries the relative wait budget).
  *
  * Admission fails open. No router installed, a slow router, a malformed reply
- * or a router error all admit the dispatch: quota is advisory here, and the
- * router still routes (or fails) each request inside the child. That holds for
- * fresh dispatches, a live-wait fire, and a spent-wait revalidation
- * (`floored: false`), which all start on silence, error or garbage.
+ * or a router error all admit the dispatch. Virtual models still route inside
+ * the child. Restricted children fall back to the available physical members
+ * in preview order. This applies to fresh dispatches, a live-wait fire and a
+ * spent-wait revalidation (`floored: false`).
  * Only the revalidation of a persisted quota park after a restart
  * (`floored: true`) deliberately does not: an admit (or no answer) there never
  * starts the job while its saved target is still ahead; see `SubagentScheduler`.

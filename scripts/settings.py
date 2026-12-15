@@ -25,6 +25,7 @@ LOGGER = logging.getLogger(__name__)
 PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
 PINS = ("alwaysActive", "neverDefer", "activeSkills")
+PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
 
 
 # One-time matches for previously generated profiles and scope. Only exact matches are
@@ -61,6 +62,18 @@ def existing(path: Path) -> dict:
     return document(path) if path.exists() else {}
 
 
+def model_index(models: list) -> dict:
+    """Index one provider's model list before merging it with another source."""
+    require(isinstance(models, list), "expected a model list")
+    indexed = {}
+    for model in models:
+        key = model.get("id")
+        require(isinstance(key, str) and key.strip(), "invalid model ID")
+        require(key not in indexed, "duplicate model ID")
+        indexed[key] = model
+    return indexed
+
+
 def providers(current: dict, additions: dict, prior: dict, state: dict) -> dict:
     """Undo the outgoing overlay, then merge models by ID, retaining unowned fields and order."""
     catalog = current.setdefault("providers", {})
@@ -81,14 +94,8 @@ def providers(current: dict, additions: dict, prior: dict, state: dict) -> dict:
         previous = catalog.get(name, {})
         updated = merge(previous, entry)
         if "models" in entry:
-            models = {model["id"]: model for model in previous.get("models", [])}
-            require(len(models) == len(previous.get("models", [])), "duplicate local model ID")
-            require(
-                len({model["id"] for model in entry["models"]}) == len(entry["models"]),
-                "duplicate overlay model ID",
-            )
-            for model in entry["models"]:
-                key = model["id"]
+            models = model_index(previous.get("models", []))
+            for key, model in model_index(entry["models"]).items():
                 models[key] = merge(models.get(key, {}), model)
             updated["models"] = list(models.values())
         changed = {k: updated[k] for k in entry if k not in previous or previous[k] != updated[k]}
@@ -142,9 +149,10 @@ def deferred(current: dict, defaults: dict, options: dict) -> dict:
     """Keep dialog pins and explicit denials. The doctor reports conflicting memory rules."""
     result = merge(current, merge(defaults, options))
     for key in PINS:
-        values = [*current.get(key, []), *defaults[key], *options.get(key, [])]
+        values = [*current.get(key, []), *defaults[key]]
         if key == "neverDefer":
             values.extend(defaults["alwaysActive"])
+        values.extend(options.get(key, []))
         result[key] = list(dict.fromkeys(values))
     return result
 
@@ -216,6 +224,8 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict,
 def read_web(path: Path, defaults: dict) -> dict:
     """Migrate the old managed pin before remembering native preferences."""
     current = existing(path)
+    if (path.parent / STATE).exists(follow_symlinks=False):
+        return current
     legacy = {key: value for key, value in defaults.items() if key != "searchRouting"}
     legacy.update(provider="duckduckgo", fetchRouting={"allowRemoteHostedProviders": True})
     if "searchRouting" not in current and all(current.get(key) == value for key, value in legacy.items()):
@@ -233,9 +243,10 @@ def search_names(values: list) -> set[str]:
 
 def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     """Preserve user routing and enforce local provider limits before activation."""
-    web = merge(merge(current, defaults), overrides)
-    if "searchRouting" in current and "searchRouting" not in overrides:
-        web["searchRouting"] = current["searchRouting"]
+    web = merge(current, defaults)
+    if "searchRouting" in current:
+        web["searchRouting"] = merge(defaults["searchRouting"], current["searchRouting"])
+    web = merge(web, overrides)
     limits = web.get("webSearch", {})
     allowed = search_names(limits["allowedProviders"]) if "allowedProviders" in limits else None
     if allowed and "searchRouting" not in overrides and web["searchRouting"] == defaults["searchRouting"]:
@@ -303,7 +314,14 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     web = existing(agent / "web-search.json")
     # Provider data and custom routes stay in their native file.
     choices = {key: web[key] for key in defaults["webSearch"] if key in web and key != "searchRouting"}
+    plan_path = agent / "pi-plan-mode.json"
+    if not plan_path.exists(follow_symlinks=False):
+        plan_path = agent / "plan-mode.json"
+    plan = existing(plan_path)
+    for field in PLAN_ACCESS:
+        plan.pop(field, None)
     for key, current, generated in (
+        ("planMode", plan, defaults["planMode"]),
         ("subagents", sub, base),
         ("webSearch", choices, defaults["webSearch"]),
         ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
@@ -311,17 +329,6 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
         if extra := custom_values(current, generated):
             options = settings.setdefault("piHarness", {})
             options[key] = merge(extra, options.get(key, {}))
-    plan = existing(agent / "pi-plan-mode.json")
-    for key in (
-        "toggleShortcut",
-        "thinkingLevel",
-        "planModel",
-        "defaultImplementationModel",
-        "defaultImplementationThinkingLevel",
-        "defaultPlanExportPath",
-    ):
-        if key in plan:
-            settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault(key, plan[key])
 
 
 def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
@@ -330,10 +337,14 @@ def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
     options = settings.get("piHarness", {})
     if "router" in options:
         override = options["router"]
-        if native_router and isinstance(override, dict) and "profiles" not in override:
-            options["router"] = merge(native_router, override)
-            if "providerOrder" in override:
-                options["router"].setdefault("auto", True)
+        if native_router and isinstance(override, dict):
+            if "profiles" in override:
+                if "providers" in native_router:
+                    override.setdefault("providers", native_router["providers"])
+            else:
+                options["router"] = merge(native_router, override)
+                if "providerOrder" in override:
+                    options["router"].setdefault("auto", True)
         return
     for item in packages:
         entry = item if isinstance(item, dict) else {"source": item}
@@ -408,7 +419,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     Returns:
         tuple[dict, list, list]: File contents, checkout package specs and local extras.
     """
-    require(access.keys() <= {"safeSubcommands", "trustedDirectories"}, "expected only Plan access rules")
+    require(access.keys() <= PLAN_ACCESS, "expected only Plan access rules")
     defaults = document(PRESET)
     manifest = enterprise or agent / "personal.local.json"
     overlay = doctor.profile(manifest) if manifest.exists(follow_symlinks=False) else {}
@@ -497,7 +508,16 @@ def configure(agent: Path, access: dict, link: str) -> None:
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
-        for name in (*files, "enterprise.local.json", "personal.local.json"):
+        require(
+            all((stage / name).stat().st_size <= doctor.LIMIT for name in files),
+            "generated file exceeds the read limit",
+        )
+        watched = files.keys() | {"enterprise.local.json", "personal.local.json"}
+        if agent / STATE not in before:
+            watched.add("subscription-router.json")
+            if agent / "pi-plan-mode.json" not in before:
+                watched.add("plan-mode.json")
+        for name in watched:
             path = agent / name
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")

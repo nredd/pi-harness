@@ -537,8 +537,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 		});
 
-		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
-		// session_start there is no context to read usage through, so everything is admitted.
+		// `{ model: "provider/id", refresh?: boolean, portable?: boolean }` -> `Admission`.
+		// Portable requests only consider providers available to a child without extensions.
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";

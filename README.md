@@ -76,11 +76,13 @@ limits concurrency. Reapply the preset after editing overrides and restart Pi.
   `piHarness.router`. A customized `enabledModels` list stays in place.
   An empty list leaves all models available. For a nonempty scope with `defaultProvider`
   set to `router`, include the startup route and list all `router/` entries first.
-- First personal setup imports edited subagent, Web Access and Session Kit settings
+- First personal setup imports edited Plan, subagent, Web Access and Session Kit settings
   once. Global preferences win. Personal titles use `router/cheap` when available. Work titles
   stay off unless the manifest sets `piHarness.sessionKit.titles.model`.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
+  Each apply replaces the `packages` list in `settings.json`. Before the first apply, put any
+  independent extras in the active manifest's `settings.packages` and maintain them there.
   The writer ignores project settings. At runtime projects can tune ordinary options
   such as `maxConcurrent`. Model bindings and `maxActiveSubagents` stay global.
 - The writer preserves dialog pins and writes native extension files. Its private

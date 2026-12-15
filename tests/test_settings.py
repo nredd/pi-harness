@@ -96,7 +96,8 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     )
     put(
         agent / "settings.json",
-        get(agent / "settings.json") | {"piHarness": {"router": {"profiles": PROFILES}}},
+        get(agent / "settings.json")
+        | {"piHarness": {"router": {"profiles": PROFILES}, "deferredTools": {"neverDefer": ["local"]}}},
     )
     old_web(agent)
     put(agent / "models.json", {"providers": {"private": {"apiKey": "private"}}})
@@ -122,6 +123,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     pins = get(agent / "deferred-tools.json")
     assert pins["blockedTools"] == ["other"]
     assert pins["blockedPrefixes"] == ["private_"]
+    assert "local" in pins["neverDefer"]
     assert "local" in pins["activeSkills"]
     assert "ship-issue" in pins["activeSkills"]
     assert {"git_status", "ssh_exec", "monitor_start", "local_pin"} <= set(pins["alwaysActive"]) & set(
@@ -275,6 +277,33 @@ def test_user_provider_and_authoritative_restrictions(agent: Path) -> None:
     assert "searchRouting" not in web
 
 
+def test_native_provider_choice_cannot_become_a_legacy_pin_on_repeat(agent: Path) -> None:
+    native = {
+        "provider": "duckduckgo",
+        "fetchRouting": {"allowRemoteHostedProviders": True},
+        "webSearch": {"allowedProviders": ["duckduckgo", "brave"]},
+    }
+    put(agent / "web-search.json", native)
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert native.items() <= get(agent / "web-search.json").items()
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_partial_web_route_preserves_native_providers(agent: Path, restricted: bool) -> None:
+    route = {"providers": ["brave"], "fallbackOn": ["network"]}
+    limits = {"allowedProviders": ["brave"]} if restricted else {}
+    put(agent / "web-search.json", {"webSearch": limits, "searchRouting": route})
+    override = {"fallbackOn": ["empty"]}
+    put(agent / "settings.json", {"piHarness": {"webSearch": {"searchRouting": override}}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "web-search.json")["searchRouting"] == route | override
+    put(agent / "settings.json", {})
+    assert configure(agent) == 0
+    assert get(agent / "web-search.json")["searchRouting"] == route
+
+
 def test_explicit_primary_provider_beats_default_routing(agent: Path) -> None:
     put(agent / "settings.json", {"piHarness": {"webSearch": {"provider": "duckduckgo"}}})
     for _ in range(2):
@@ -363,11 +392,21 @@ def test_enterprise_cannot_add_router_by_its_candidate_path(agent: Path) -> None
 
 
 @pytest.mark.parametrize("incoming", [True, False])
-def test_provider_with_duplicate_ids_is_not_silently_replaced(agent: Path, incoming: bool) -> None:
-    duplicate = {"providers": {"work": {"models": [{"id": "a"}, {"id": "a", "name": "second"}]}}}
+@pytest.mark.parametrize(
+    "models",
+    [
+        [{"id": "a"}, {"id": "a", "name": "second"}],
+        {},
+        [{"id": None}],
+        [{"id": 42}],
+        [{"id": " "}],
+    ],
+)
+def test_invalid_models_are_rejected_before_writes(agent: Path, incoming: bool, models: object) -> None:
+    invalid = {"providers": {"work": {"models": models}}}
     empty = {"providers": {"work": {"models": []}}}
-    put(agent / "models.json", empty if incoming else duplicate)
-    put(agent / "enterprise.local.json", {"version": 1, "models": duplicate if incoming else empty})
+    put(agent / "models.json", empty if incoming else invalid)
+    put(agent / "enterprise.local.json", {"version": 1, "models": invalid if incoming else empty})
     before = {p: p.read_bytes() for p in agent.iterdir()}
     assert configure(agent) == 1
     assert before == {p: p.read_bytes() for p in agent.iterdir()}
@@ -917,20 +956,43 @@ def test_first_work_switch_does_not_confuse_two_models_from_one_provider(agent: 
     assert restored["piHarness"]["planMode"]["toggleShortcut"] == "alt+p"
 
 
-def test_personal_plan_choices_migrate_without_importing_old_access_or_overriding_global(agent: Path) -> None:
+@pytest.mark.parametrize("source", ["pi-plan-mode.json", "plan-mode.json"])
+def test_personal_plan_choices_migrate_without_importing_old_access_or_overriding_global(
+    agent: Path, source: str
+) -> None:
     personal = {
         "planModel": "@deep",
         "defaultImplementationModel": {"provider": "example", "modelId": "one"},
         "defaultImplementationThinkingLevel": "high",
         "defaultPlanExportPath": "docs/PLAN.md",
+        "defaultPlanTools": ["read"],
+        "implementationPlanRetention": "keep",
+        "modelPlanEntry": False,
         "toggleShortcut": "alt+p",
     }
-    put(agent / "pi-plan-mode.json", personal | {"trustedDirectories": ["~/old"], "thinkingLevel": "low"})
+    put(
+        agent / source,
+        personal
+        | {"trustedDirectories": ["~/old"], "safeSubcommands": {"ssh": ["old"]}, "thinkingLevel": "low"},
+    )
+    original = (agent / source).read_bytes()
     prefs = {"planMode": {"thinkingLevel": "high"}, "router": {"profiles": PROFILES}}
     put(agent / "settings.json", {"piHarness": prefs})
     assert configure(agent) == 0
     assert get(agent / "settings.json")["piHarness"]["planMode"] == personal | {"thinkingLevel": "high"}
-    assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
+    plan = agent / "pi-plan-mode.json"
+    assert get(plan)["trustedDirectories"] == ["~/project"]
+    assert "safeSubcommands" not in get(plan)
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1})
+    assert configure(agent) == 0
+    assert get(plan)["defaultPlanTools"] == get(settings.PRESET)["planMode"]["defaultPlanTools"]
+    work.unlink()
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert personal.items() <= get(plan).items()
+    if source != plan.name:
+        assert (agent / source).read_bytes() == original
 
 
 def test_first_personal_apply_seeds_preferences_even_when_enterprise_started_first(agent: Path) -> None:
@@ -1043,6 +1105,7 @@ def test_legacy_extensions_retire_defaults_and_keep_edits(
     if edited:
         bindings["Explore"] = "example/small"
         session["titles"]["enabled"] = False
+    put(agent / "pi-plan-mode.json", preset["planMode"])
     put(agent / "subagents.json", old)
     put(agent / "pi-session-kit.json", session)
     assert configure(agent) == 0
@@ -1214,3 +1277,69 @@ def test_partial_routing_preferences_preserve_edited_profiles_and_declarations(
         assert configure(agent) == 0
         assert get(agent / "subscription-router.json") == expected
         assert get(agent / "settings.json")["piHarness"]["router"] == expected
+
+
+@pytest.mark.parametrize("profiles", [{}, {"custom": PROFILES["cheap"]}])
+@pytest.mark.parametrize("providers", [None, {"local": {"quotaGroup": "shared"}}])
+def test_replacing_profiles_keeps_native_provider_declarations(
+    agent: Path, profiles: dict, providers: dict | None
+) -> None:
+    native = {"profiles": PROFILES}
+    if providers:
+        native["providers"] = providers
+    put(agent / "subscription-router.json", native)
+    put(agent / "settings.json", {"piHarness": {"router": {"profiles": profiles}}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        router = get(agent / "subscription-router.json")
+        assert router.get("providers") == providers
+        assert router["profiles"] == profiles
+
+
+def test_work_first_does_not_park_a_stale_router(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    put(agent / "enterprise.local.json", {"version": 1})
+    router = agent / "subscription-router.json"
+    put(router, {"profiles": PROFILES})
+    monkeypatch.setattr(installer, "verify", lambda *_: put(router, {"auto": True}))
+    assert configure(agent) == 1
+    assert get(router) == {"auto": True}
+    assert not (agent / settings.STATE).exists()
+
+
+@pytest.mark.parametrize("target", ["models", "settings", "state"])
+def test_oversize_output_leaves_previous_files_readable(
+    agent: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    monkeypatch.setattr(doctor, "LIMIT", 8192)
+    large = "a" * 5000
+    put(agent / "models.json", {"providers": {"local": {"models": [{"id": "one", "name": large}]}}})
+    if target == "state":
+        put(agent / "settings.json", {"theme": large})
+    addition = {"id": "two", "name": large} if target == "models" else {"id": "one", "name": "small"}
+    put(
+        agent / "enterprise.local.json",
+        {"version": 1, "models": {"providers": {"local": {"models": [addition]}}}},
+    )
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    link = "~/" + large if target == "settings" else "~/current"
+    assert settings.main(["--agent-dir", str(agent), "--link", link]) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_legacy_plan_edits_abort_only_if_they_affect_migration(
+    agent: Path, canonical: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy = agent / "plan-mode.json"
+    put(legacy, {"defaultPlanTools": ["read"]})
+    plan = agent / "pi-plan-mode.json"
+    if canonical:
+        put(plan, {})
+    monkeypatch.setattr(installer, "verify", lambda *_: put(legacy, {"defaultPlanTools": ["grep"]}))
+    if canonical:
+        assert configure(agent) == 0
+        assert get(plan)["defaultPlanTools"] == get(settings.PRESET)["planMode"]["defaultPlanTools"]
+    else:
+        assert configure(agent) == 1
+        assert not plan.exists()
+    assert get(legacy)["defaultPlanTools"] == ["grep"]
