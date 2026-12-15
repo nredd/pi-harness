@@ -1,8 +1,6 @@
 /**
  * Unit tests for pi-memory extension.
  *
- * Run:   bun test test/unit.test.ts
- *
  * Uses temp directories for all file I/O — does not touch real memory files.
  */
 
@@ -151,62 +149,6 @@ describe("runtime package scope", () => {
 		expect(packageJson.peerDependencies["@mariozechner/pi-ai"]).toBeUndefined();
 		expect(packageJson.peerDependencies["@mariozechner/pi-coding-agent"]).toBeUndefined();
 		expect(packageJson.peerDependencies["@sinclair/typebox"]).toBeUndefined();
-	});
-});
-
-describe("GitHub Actions workflows", () => {
-	const ciWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/ci.yml.txt", import.meta.url), "utf-8");
-	const e2eWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/e2e.yml.txt", import.meta.url), "utf-8");
-	const publishWorkflow = fs.readFileSync(
-		new URL("./fixtures/upstream-workflows/publish-npm.yml.txt", import.meta.url),
-		"utf-8",
-	);
-	const qmdWorkflow = fs.readFileSync(
-		new URL("./fixtures/upstream-workflows/windows-qmd-smoke.yml.txt", import.meta.url),
-		"utf-8",
-	);
-
-	test("runs feature-branch CI once and cancels superseded runs", () => {
-		expect(ciWorkflow).toContain("push:\n    branches: [main]\n  pull_request:");
-		expect(ciWorkflow).toContain(
-			`group: ci-\${{ github.workflow }}-\${{ github.event.pull_request.number || github.ref }}`,
-		);
-		expect(ciWorkflow).toContain("cancel-in-progress: true");
-	});
-
-	test("installs once per OS for the fast verification path", () => {
-		expect(ciWorkflow.match(/- run: npm ci/g)).toHaveLength(2);
-		expect(ciWorkflow).toContain("name: verify (ubuntu-latest)");
-		expect(ciWorkflow).toContain("name: unit (windows-latest)");
-		expect(ciWorkflow).not.toContain("matrix:");
-		expect(ciWorkflow).not.toContain("windows-qmd-smoke");
-		expect(ciWorkflow).not.toContain("OPENAI_API_KEY");
-	});
-
-	test("pins and caches the path-filtered Windows qmd smoke", () => {
-		expect(qmdWorkflow).toContain("name: Windows qmd smoke");
-		expect(qmdWorkflow).toContain("paths:");
-		expect(qmdWorkflow).toContain('QMD_VERSION: "2.5.3"');
-		expect(qmdWorkflow).toContain("uses: actions/cache@v4");
-		expect(qmdWorkflow).toContain('"@tobilu/qmd@$env:QMD_VERSION"');
-	});
-
-	test("keeps API-backed e2e explicit and uses the e2e command", () => {
-		expect(e2eWorkflow).toContain("workflow_dispatch:");
-		expect(e2eWorkflow).not.toContain("pull_request:");
-		expect(e2eWorkflow).toContain("run: npm run test:e2e");
-	});
-
-	test("publishes matching release tags on the supported Node runtime with provenance", () => {
-		expect(publishWorkflow).toContain('tags:\n      - "v*"');
-		expect(publishWorkflow).toContain(`NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}`);
-		expect(publishWorkflow).toContain('node-version: "22.19.0"');
-		expect(publishWorkflow).toContain("id-token: write");
-		expect(publishWorkflow).toContain(`tag="\${GITHUB_REF_NAME#v}"`);
-		expect(publishWorkflow).toContain("npm run lint");
-		expect(publishWorkflow).toContain("npm run build");
-		expect(publishWorkflow).toContain("npm test");
-		expect(publishWorkflow).toContain("npm publish --provenance");
 	});
 });
 

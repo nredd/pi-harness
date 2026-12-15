@@ -15,7 +15,7 @@ Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported t
 - Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.9.0 requires
 - `before_agent_start` reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`), so per-turn search works for custom-message runs too
 - Exit summaries authenticate with `modelRegistry.getApiKeyAndHeaders` and forward the provider headers; the old `getApiKey` / `getApiKeyForProvider` feature detection is gone
-- Tests run under vitest on node and bun at 100% statements, branches, functions and lines. The upstream unit tests are kept; the upstream workflow files they assert on live in `tests/fixtures/upstream-workflows/`, and the live-model scripts (`tests/fixtures/e2e.ts`, `tests/fixtures/eval-recall.ts`) are typechecked but not run, since they need a real `pi` and credentials
+- Vitest exercises memory operations in disposable directories on Node and Bun. The package tests need no provider credentials.
 - Run `make -C packages/memory check` for the package tests and `make check-packages` for external consumers.
 
 [![npm version](https://img.shields.io/npm/v/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
