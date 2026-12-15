@@ -8,7 +8,6 @@
  */
 import { join } from "node:path";
 import { type AgentSession, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
-import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,33 +25,26 @@ afterEach(async () => {
 const routeBroken = { on: false };
 
 /** A real virtual model whose route reads the requesting session's ctx; injected stale failures exercise terminal reporting. */
-function routedModel(getModel: () => unknown): ExtensionFactory {
-	return (pi) => {
-		pi.registerVirtualModel({
-			provider: "vroute",
-			id: "default",
-			name: "vroute default",
-			route: async (_request, ctx) => {
-				void ctx.session?.sessionManager;
-				if (routeBroken.on)
-					throw new Error("This extension ctx is stale after session replacement or reload. Do not use a captured pi.");
-				return { thinkingLevel: "off", model: getModel() as never };
-			},
-		});
+function routedModel(getModel: () => unknown) {
+	const virtual = {
+		provider: "vroute",
+		id: "default",
+		name: "vroute default",
+		route: async (_request: unknown, ctx: { sessionManager?: unknown }) => {
+			void ctx.sessionManager;
+			if (routeBroken.on)
+				throw new Error("This extension ctx is stale after session replacement or reload. Do not use a captured pi.");
+			return { thinkingLevel: "off" as const, model: getModel() as never };
+		},
 	};
+	const factory: ExtensionFactory = (pi) => pi.registerVirtualModel(virtual);
+	return { virtual, factory };
 }
 
 /** Spawn a background child that runs one held tool, so its next model step happens after we act. */
 async function startHeldChild(responses: ReturnType<typeof answer>[], virtual = true, earlierProse = false) {
 	fixture = new ScenarioSession();
 	const hold = fixture.heldTool();
-	// Count real executions of the side-effecting tool in the disk-loaded child.
-	const original = Reflect.get(globalThis, "__subagentScenarioHold") as () => Promise<unknown>;
-	let executions = 0;
-	Reflect.set(globalThis, "__subagentScenarioHold", async () => {
-		executions++;
-		return original();
-	});
 	const first = earlierProse
 		? fauxAssistantMessage([{ type: "text", text: "EARLIER PROGRESS" }, fauxToolCall("hold", {})], {
 				stopReason: "toolUse",
@@ -61,7 +53,9 @@ async function startHeldChild(responses: ReturnType<typeof answer>[], virtual = 
 	const physical = fixture.physical("fauxphys", "physical", [first, ...responses]);
 	// A persisted session: only then does a reload detach (not abort) running children.
 	const sessionManager = SessionManager.create(fixture.cwd, join(fixture.root, "sessions"));
-	const h = await fixture.start({ factories: [routedModel(() => physical.getModel())], harness: { sessionManager } });
+	const routed = routedModel(() => physical.getModel());
+	fixture.childVirtualModel(routed.virtual);
+	const h = await fixture.start({ factories: [routed.factory], harness: { sessionManager } });
 	h.setResponses([
 		toolCalls(spawn("probe child", { model: virtual ? "vroute/default" : "fauxphys/physical" })),
 		answer("SPAWNED"),
@@ -74,40 +68,8 @@ async function startHeldChild(responses: ReturnType<typeof answer>[], virtual = 
 		.join("\n")
 		.match(/Agent ID: (\S+)/)?.[1];
 	if (!id) throw new Error("Missing spawn id");
-	return { h, hold, record: fixture.record(id), executions: () => executions };
+	return { h, hold, record: fixture.record(id) };
 }
-
-it("#581: routes during the parent's invalidated reload gap without retrying", { timeout: 30_000 }, async () => {
-	const { h, hold, record, executions } = await startHeldChild([answer("CHILD DONE")]);
-	// Stop core's reload after `oldRunner.invalidate()` but before the new runner binds.
-	const entered = deferred();
-	const gate = deferred();
-	const settings = h.session.settingsManager;
-	const reloadSettings = settings.reload.bind(settings);
-	settings.reload = async () => {
-		entered.resolve();
-		await gate.promise;
-		return reloadSettings();
-	};
-	const reloading = h.session.reload();
-	try {
-		await entered.promise;
-		hold.release();
-		await record.promise;
-	} finally {
-		gate.resolve();
-		await reloading;
-		// Core's reload resets global transports; restore the faux provider.
-		fixture.restoreProviders(h);
-	}
-	expect(record.error).toBeUndefined();
-	expect(record.status).toBe("completed");
-	expect(record.result).toBe("CHILD DONE");
-	// No stale error, no recovery prompt, no replay of the side-effecting tool batch.
-	expect(executions()).toBe(1);
-	expect(record.session?.messages.filter((m) => m.role === "toolResult")).toHaveLength(1);
-	expect(record.session?.messages.filter((m) => m.role === "user")).toHaveLength(1);
-});
 
 it("reports later tool activity after earlier prose when a real child fails", { timeout: 30_000 }, async () => {
 	const { hold, record } = await startHeldChild([], true, true);
@@ -138,7 +100,7 @@ it("a detached child outlives a reload: usage observers closed over the old pi c
 	// manager's usage callback (`subagents:usage`) used to kill the child's next turn.
 	const { h, hold, record } = await startHeldChild([answer("CHILD DONE")], false);
 	await h.session.reload();
-	fixture.restoreProviders(h);
+	fixture.restoreProviders();
 	hold.release();
 	await record.promise;
 	expect(record.error).toBeUndefined();

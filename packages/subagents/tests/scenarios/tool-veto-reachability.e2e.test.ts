@@ -38,13 +38,14 @@
  * No network/LLM: a faux Model satisfies `createAgentSession`, and the veto is
  * invoked directly rather than through a model turn.
  */
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
+import { writeFauxModels } from "../fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -66,8 +67,11 @@ describe("tool veto reachability against real pi-mono", () => {
 			provider: "faux",
 			models: [{ id: "faux-1", contextWindow: 200_000 }],
 		});
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+		writeFauxModels([faux]);
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		faux.unregister();
 	});
 
@@ -100,6 +104,9 @@ describe("tool veto reachability against real pi-mono", () => {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
@@ -111,7 +118,7 @@ describe("tool veto reachability against real pi-mono", () => {
 		let session: any;
 		try {
 			await runAgent(ctx, "veto", "go", {
-				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 				model,
 				onSessionCreated: (s: any) => {
 					session = s;

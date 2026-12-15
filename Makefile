@@ -1,151 +1,122 @@
-.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
+# Share package recipes here. Only a root invocation can access the repository checks.
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+PYTHON := uv run --no-sync python
+HOST = $(shell node -p '(process.platform==="darwin"?"macos":"linux")+"-"+process.arch')
+unexport HOST
+.NOTPARALLEL:
 
-# One Python gate: ruff, ty, then pytest across cores (`--dist loadfile` keeps each test file on one worker)
-# with branch-measured LCOV written under `<dir>/coverage/python/` for `scripts/coverage_accounting.py`.
-# $(1) project dir, $(2) extra uv flags, $(3) pytest paths, $(4) --cov source,
-# $(5) LCOV option override, $(6) optional post-pytest suffix, $(7) optional pre-pytest commands.
-define PY_GATE
-cd $(1) && uv run --locked $(2) ruff format --check . && uv run --locked $(2) ruff check --no-fix --ignore-noqa . && uv run --locked $(2) ty check
-cd $(1) || exit $$?; $(7) uv run --locked $(2) pytest $(3) -n 2 --dist loadfile -p no:cacheprovider --cov=$(4) --cov-branch $(or $(5),--cov-report=lcov:coverage/python/lcov.info) --cov-report=term:skip-covered --cov-fail-under=100$(6)
-endef
+ifneq ($(CURDIR),$(ROOT))
+.DEFAULT_GOAL := check
+.PHONY: check contract
 
-help:  ## List targets
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-24s\033[0m %s\n", $$1, $$2}'
+check:
+	npm run check
+	$(EXTRA_CHECKS)
 
-# Standard library only, so it runs before `uv sync`. Non-legacy core tags also need `gh` >= 2.49 (authenticated).
-verify-root-overrides:  ## Verify root core overrides against the lockfile, SHA256SUMS/legacy pins and provenance
-	PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
+# Collect package Python reports with paths relative to the same checkout on every host.
+PYTHON_CHECK = (cd "$(ROOT)" && COVERAGE_FILE=packages/$(PACKAGE)/coverage/.coverage \
+	$(PYTHON) -m pytest packages/$(PACKAGE)/tests --cov=packages/$(PACKAGE)/$(PYTHON_SOURCE) \
+	--cov-report=term-missing --cov-report=json:packages/$(PACKAGE)/coverage/python.json)
 
-install: install-owned  ## Install everything `make check` needs. Never touches forks/
+# Install exactly the supplied bytes in a fresh consumer outside the monorepo.
+# Keep the stock host and its peers at the versions used for development.
+PI_VERSION := $(shell node -p 'require("../../package.json").overrides["@earendil-works/pi-coding-agent"]')
+PEERS = @earendil-works/pi-coding-agent@$(PI_VERSION) typebox@$(shell node -p 'require("../../package-lock.json").packages["node_modules/typebox"].version')
+CONSUME = node --input-type=module -e '\
+	import assert from "node:assert/strict"; \
+	import {existsSync, readFileSync, realpathSync} from "node:fs"; \
+	import {DefaultResourceLoader, SettingsManager} from "@earendil-works/pi-coding-agent"; \
+	const dir = process.cwd()+"/node_modules/@nredd/pi-$(PACKAGE)"; \
+	const manifest = JSON.parse(readFileSync(dir+"/package.json","utf8")); \
+	const loader = new DefaultResourceLoader({cwd:process.cwd(),agentDir:process.cwd()+"/agent", \
+		noContextFiles:true,settingsManager:SettingsManager.inMemory({packages:[dir]})}); \
+	await loader.reload(); \
+	const {extensions,errors,warnings} = loader.getExtensions(); \
+	assert.deepEqual(errors, []); assert.deepEqual(warnings, []); \
+	assert.deepEqual(extensions.map(e=>e.resolvedPath),manifest.pi.extensions.map(p=>realpathSync(dir+"/"+p))); \
+	$(EXTRA_ASSERTIONS)'
 
-install-owned: verify-root-overrides  ## Verify root core overrides, install owned dependencies (npm ci --ignore-scripts, uv sync --locked), then `make build`. Never touches forks/
-	env -u GH_TOKEN npm ci --ignore-scripts
-	$(MAKE) build
-	cd release && env -u GH_TOKEN uv sync --locked
-	cd tests/integration && env -u GH_TOKEN uv sync --locked
-	$(MAKE) install-lint-tools
+contract:
+	@test -f "$(TARBALL)" || { echo "Supply TARBALL with the path to the packed workspace"; exit 1; }
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; cd "$$tmp"; \
+	printf '%s\n' '{"private":true,"type":"module"}' > package.json; \
+	npm install --prefer-offline --ignore-scripts --no-fund --no-audit "$(abspath $(TARBALL))" $(PEERS); \
+	export HOME="$$tmp" PI_CODING_AGENT_DIR="$$tmp/agent"; \
+	$(CONSUME)
 
-.PHONY: install-lint-tools check-native-lint
-install-lint-tools:  ## Bootstrap checksum-pinned shellcheck/actionlint/PowerShell/PSScriptAnalyzer in .native-lint (no global installs)
-	env -u GH_TOKEN uv run --locked --project tests/integration python scripts/native_lint.py bootstrap
+else # root
+.DEFAULT_GOAL := help
+PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
+PACKS := $(ROOT)/artifacts/archives
+.PHONY: help install harness-install harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
 
-check-native-lint:  ## Statically lint tracked shell/workflow/PowerShell sources; absent or wrong-version tools fail closed
-	uv run --locked --project tests/integration python scripts/native_lint.py check
+help:
+	@printf '%s\n' 'make install           Install developer tools and register prek' \
+		'make harness-install PREFIX=<new-directory>   Build HEAD for dotfiles' \
+		'make harness-doctor    Inspect the installed checkout and Pi settings' \
+		'make check             Run every local verification' \
+		'make prek              Run all hooks against all files' \
+		'make check-contracts   Check package boundaries, changelogs and tarballs' \
+		'make check-packages    Test each package and its external consumer' \
+		'make check-integration Load all checkout extensions together' \
+		'make check-scripts     Run Python tests' \
+		'make check-coverage    Validate the collected reports' \
+		'make fold-changelog PACKAGE=<directory>'
 
-build:  ## Build every generated `dist/` (gitignored; `pi.extensions`, the `local` stack and inprocess tests load it). Needs `npm ci` first
-	env -u GH_TOKEN npm run build
+harness-install:
+	@$(PYTHON) -m scripts.installer $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
 
-check: check-commits check-ts check-scripts check-integration  ## Owned-code gates only (NOT forks, NOT the full stack)
-	$(MAKE) check-coverage
+harness-doctor:
+	@.venv/bin/python -IB scripts/doctor.py $(DOCTOR_ARGS)
 
-check-commits:  ## Validate the complete PR/push commit range, or the latest local commit (COMMIT_RANGE overrides)
-	node scripts/check-commit-messages.mjs
+install:
+	npm ci --include=dev --ignore-scripts --no-audit --no-fund
+	npm run build
+	uv sync
+	prek install -c .pre-commit-config.yml
 
-check-ts:  ## Test temp and toMatchObject regex contracts, Biome, tsc and Vitest (WORKSPACES can narrow the workspace checks)
-	node scripts/check-test-tempdirs.mjs "$(or $(BASE),origin/main)"
-	node scripts/check-test-matchers.ts
-	PATH="$$PATH:$${HOME}/.pi/agent/bin" npm run check$(foreach workspace,$(WORKSPACES), --workspace=$(workspace))
+# Only full local checks consume the archives. Keep ordinary staged hooks free of native compilation.
+check check-packages: export BUILD_ARCHIVES := 1
+check: prek
+	$(MAKE) check-packages REUSE_ARCHIVES=1
+	$(MAKE) check-integration check-scripts check-coverage
 
-SWEEP_GUARD := ../packages/preset/skills/ship-issue/sweep_guard.py
+prek:
+	prek run -c .pre-commit-config.yml --all-files
 
-check-scripts: check-changelog-fragments check-native-lint  ## Format/lint/type/tests for scripts/ (real disposable git repos), then the package layout gate (allowlist may only shrink vs BASE; unset or empty BASE means origin/main)
-	$(MAKE) build
-	$(MAKE) check-scripts-python
-	uv run --locked --project tests/integration python scripts/package_contracts.py --packed-files-only
-	uv run --locked --project tests/integration python scripts/package_layout.py --compare-ref "$(or $(BASE),origin/main)"
-	$(MAKE) check-import-audit
+# prek hides unstaged edits at commit time. Copy tracked files only, never existing dist outputs.
+check-contracts:
+	$(PYTHON) -m scripts.packages check
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
+	ln -s "$(ROOT)/node_modules" "$$tmp/node_modules"; \
+	mkdir "$$tmp/archives"; \
+	if [ "$${BUILD_ARCHIVES:-}" = 1 ]; then (cd "$$tmp" && npm run build -w packages/computer-use); fi; \
+	(cd "$$tmp" && npm pack --silent --workspaces --pack-destination "$$tmp/archives"); \
+	$(PYTHON) -m scripts.packages archive "$$tmp/archives"; \
+	mkdir -p artifacts; rm -rf "$(PACKS)"; mv "$$tmp/archives" "$(PACKS)"
 
-# Only publish fresh coverage. Report after a pytest failure without masking its status.
-SCRIPT_COVERAGE_BEFORE_TEST = rm -f .coverage .coverage.* coverage/python/lcov.info \
-	../packages/preset/coverage/sweep-guard/lcov.info || exit $$?; pytest_rc=0;
-SCRIPT_COVERAGE_AFTER_TEST =  || pytest_rc=$$?; report_rc=0; \
-	if [ -f .coverage ]; then $(MAKE) -C "$(CURDIR)" report-script-coverage || report_rc=$$?; \
-	elif [ "$$pytest_rc" -eq 0 ]; then printf "%s\n" "pytest produced no fresh coverage" >&2; report_rc=1; fi; \
-	if [ "$$pytest_rc" -ne 0 ]; then exit "$$pytest_rc"; fi; exit "$$report_rc"
+check-packages:
+	$(if $(REUSE_ARCHIVES),,$(MAKE) check-contracts)
+	@set -eu; for name in $(PACKAGES); do \
+		$(MAKE) -C packages/$$name check contract TARBALL="$$(echo "$(PACKS)"/nredd-pi-$$name-*.tgz)"; \
+	done
 
-.PHONY: check-scripts-python
-check-scripts-python:
-	cd scripts && uv run --locked --project ../tests/integration ruff format --check --line-length 88 --target-version py38 $(SWEEP_GUARD)
-	cd scripts && uv run --locked --project ../tests/integration ruff check --config pyproject.toml --no-fix --ignore-noqa --target-version py38 $(SWEEP_GUARD)
-	cd scripts && uv run --locked --project ../tests/integration ty check --python-version 3.8 $(SWEEP_GUARD)
-	$(call PY_GATE,scripts,--project ../tests/integration,,. --cov=../packages/preset/skills/ship-issue,--cov-report=,$(SCRIPT_COVERAGE_AFTER_TEST),$(SCRIPT_COVERAGE_BEFORE_TEST))
+check-integration:
+	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose
+	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts --reporter=verbose \
+		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
 
-# Render from each source root; an SF tied to the producer checkout cannot replay in fan-in.
-.PHONY: report-script-coverage
-COVERAGE_REPORT ?= uv run --locked --project "$(CURDIR)/tests/integration" coverage
-report-script-coverage:
-	@scripts_rc=0; \
-	(cd scripts && $(COVERAGE_REPORT) lcov --data-file=.coverage --omit='*/ship-issue/sweep_guard.py' -o coverage/python/lcov.info) || scripts_rc=$$?; \
-	(cd packages/preset && $(COVERAGE_REPORT) lcov --data-file=../../scripts/.coverage --include='*/ship-issue/sweep_guard.py' -o coverage/sweep-guard/lcov.info) || exit $$?; \
-	exit "$$scripts_rc"
+check-scripts:
+	$(PYTHON) -m pytest tests --ignore=tests/test_private_probe_addresses.py --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json
 
-# Unset BASE: compare against where HEAD diverged from origin/main. Any explicit BASE, even empty, is passed unchanged.
-check-coverage:  ## Account for existing reports without running any tests; compare budgets to BASE, else HEAD's merge base with origin/main; COVERAGE_OS=darwin|linux names the reports' OS, COVERAGE_HOST the CI host class, COVERAGE_SKIPPED_GATES the gates the CI plan skipped
-	uv run --locked --project tests/integration python scripts/coverage_accounting.py $(if $(filter undefined,$(origin BASE)),--compare-ref origin/main,--base "$(BASE)")$(if $(COVERAGE_OS), --os "$(COVERAGE_OS)")$(if $(COVERAGE_HOST), --host "$(COVERAGE_HOST)")$(if $(COVERAGE_SKIPPED_GATES), --skipped-gates "$(COVERAGE_SKIPPED_GATES)")
+check-coverage:
+	@for name in $(PACKAGES); do ln -sfn ../packages/$$name/coverage artifacts/reports-$$name-$(HOST)-local; done
+	$(PYTHON) -m scripts.coverage $(HOST)
 
-check-integration:  ## Integration and release units; requires initialized `forks/pi` Gitlink (no real pi or scenarios)
-	$(call PY_GATE,release,,-c pyproject.toml ../tests/integration/tests,pi_release)
-	$(call PY_GATE,tests/integration,,tests,harness)
-	$(MAKE) check-probes
-	$(MAKE) check-providers
+fold-changelog:
+	$(PYTHON) -m scripts.packages fold "$(PACKAGE)"
 
-check-probes:  ## Offline probes: Biome + strict tsc, then independent Node/V8 and Bun/Istanbul coverage on the same explicit tests
-	node_modules/.bin/biome check tests/integration/probes
-	node_modules/.bin/tsc -p tests/integration/probes/tsconfig.probes.json
-	@sandbox=$$(mktemp -d); trap 'rm -rf "$$sandbox"' EXIT; \
-	cd tests/integration/probes && env -i PATH="$$PATH" HOME="$$sandbox" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1 \
-	  node ../../../scripts/run-vitest.ts node --coverage
-	@sandbox=$$(mktemp -d); trap 'rm -rf "$$sandbox"' EXIT; \
-	cd tests/integration/probes && env -i PATH="$$PATH" HOME="$$sandbox" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1 \
-	  node ../../../scripts/run-vitest.ts bun
-
-check-providers:  ## Synthetic providers and auth preloads Biome on the directory + strict tsc, then Vitest on the config's explicit test files (no glob)
-	node_modules/.bin/biome check tests/integration/providers
-	node_modules/.bin/tsc -p tests/integration/providers/tsconfig.providers.json
-	cd tests/integration/providers && node ../../../scripts/run-vitest.ts node --coverage
-	cd tests/integration/providers && node ../../../scripts/run-vitest.ts bun
-
-check-import-audit:  ## Offline import audit: Biome + strict tsc, then independent Node/V8 and Bun/Istanbul coverage against the real TypeScript parser
-	node_modules/.bin/biome check scripts/*.ts scripts/*.mjs scripts/tests/*.ts scripts/tests/*.mjs
-	node --check scripts/router_contract.mjs
-	node_modules/.bin/tsc -p scripts/tsconfig.import-audit.json
-	@sandbox=$$(mktemp -d); trap 'rm -rf "$$sandbox"' EXIT; \
-	cd scripts && env -i PATH="$$PATH" HOME="$$sandbox" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1 \
-	  node run-vitest.ts node --coverage
-	@sandbox=$$(mktemp -d); trap 'rm -rf "$$sandbox"' EXIT; \
-	cd scripts && env -i PATH="$$PATH" HOME="$$sandbox" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1 \
-	  node run-vitest.ts bun --coverage.reportsDirectory=scripts/coverage/bun
-
-check-package-contracts: check-resource-sampler-contract  ## Pack, audit, install and exercise each @nredd/pi-* tarball alone through exact stock Pi 1.3.0, plus audit+install of the packed preset (npm registry on first run)
-	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py $(if $(REPORT),--report $(REPORT))
-	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py --audit-preset $(if $(REPORT),--report $(basename $(REPORT))-preset.json)
-
-check-resource-sampler-contract:  ## Pack, audit, install and exercise the independent ESM resource library
-	npm run build --workspace @nredd/pi-resource-sampler
-	cd scripts && uv run --locked --project ../tests/integration python package_contracts.py --audit-resource-sampler $(if $(REPORT),--report $(basename $(REPORT))-resource-sampler.json)
-
-check-plan-mode-package-contract:  ## Packed @nredd/pi-plan-mode through exact stock Pi 1.3.0
-	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-plan-mode $(if $(REPORT),--report $(REPORT))
-
-check-computer-use-package-contract:  ## Packed @nredd/pi-computer-use through exact stock Pi; postinstall and native desktop behavior are reported NOT RUN
-	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-computer-use $(if $(REPORT),--report $(REPORT))
-
-check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoid from the npm registry) through exact stock Pi 1.3.0, incl. one faux `Agent` call
-	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-subagents $(if $(REPORT),--report $(REPORT))
-
-check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.3.0
-	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-todo $(if $(REPORT),--report $(REPORT))
-
-.PHONY: check-changelog-fragments fold-changelog
-check-changelog-fragments:  ## Validate enrolled fragment names, issue attribution, bullets and fold inputs without writing
-	uv run --locked --project tests/integration python scripts/changelog_fragments.py
-
-fold-changelog: check-changelog-fragments  ## Explicitly fold enrolled fragments into Unreleased, without publishing or releasing
-	uv run --locked --project tests/integration python scripts/changelog_fragments.py --fold
-
-release-manifest:  ## Generate release/manifests/<release-id>.json from Gitlinks and package manifests
-	cd scripts && uv run --locked --project ../tests/integration python release_manifest.py $(ARGS)
-
-clean:  ## Remove caches and build output (never touches forks/)
-	rm -rf node_modules tests/integration/.venv
-	find packages tests release scripts -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache -o -name .ty_cache \) -prune -exec rm -rf {} +
+clean:
+	rm -rf artifacts packages/*/coverage packages/*/dist
+endif

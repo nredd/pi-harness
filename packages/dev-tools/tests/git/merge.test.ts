@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -643,6 +652,6 @@ describe("git_commit merge approval", () => {
 		);
 		expect(result.isError).toBe(blocks);
 		expect(parents(repo)).toHaveLength(blocks ? 1 : 2);
-		if (blocks) expect(mock.text(result)).toContain(join(hooks, hook));
+		if (blocks) expect(mock.text(result)).toContain(join(realpathSync(hooks), hook));
 	});
 });

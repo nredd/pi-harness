@@ -2,16 +2,16 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "vitest";
 import { serializeOutline } from "../src/outline.ts";
-import { REQUIRED_PLATFORM_INVARIANTS, assertPlatformArchitecture } from "../src/platform/architecture.ts";
-import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
-import { SavedStates } from "../src/state.ts";
 import {
-	MODEL_TEXT_MAX_BYTES,
 	applyOutputEnvelope,
 	boundToolError,
 	clearStoredOutputs,
+	MODEL_TEXT_MAX_BYTES,
 	readStoredOutput,
 } from "../src/output.ts";
+import { assertPlatformArchitecture, REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
+import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
+import { SavedStates } from "../src/state.ts";
 import { outlineNode as n, outlineOf } from "./support/outline-nodes.mjs";
 
 describe("StateStore", () => {

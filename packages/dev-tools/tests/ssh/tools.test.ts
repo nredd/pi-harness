@@ -20,8 +20,8 @@ beforeAll(() => {
 	});
 	registerSshTools(mock.pi, {
 		knownHosts: () => new Set(["home", "down"]),
-		sshBin: join(FIXTURES, "fake-ssh"),
-		scpBin: join(FIXTURES, "fake-scp"),
+		sshBin: join(FIXTURES, "fake-ssh.mjs"),
+		scpBin: join(FIXTURES, "fake-scp.mjs"),
 	});
 });
 

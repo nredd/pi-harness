@@ -381,28 +381,19 @@ it("pure allowlist projection hashes fixture paths and keeps raw attribution", (
 });
 
 describe("actual portable bundled CLI", () => {
-	/** Pack the prebuilt workspace artifact without running its shared-output prepack build. */
+	/** Full checks supply the inspected tarball. A focused test can use the local build. */
 	function packedArtifact(artifactDir: string): string {
-		const tarballs = join(artifactDir, "tarballs");
-		const extracted = join(artifactDir, "extracted");
-		mkdirSync(tarballs, { recursive: true });
-		mkdirSync(extracted, { recursive: true });
-		const sharedBefore = statSync(resolve("dist/pi-stats-export.mjs"));
-		const packed = spawnSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", tarballs], {
-			cwd: resolve("."),
-			encoding: "utf8",
-		});
-		expect(packed.status, packed.stderr).toBe(0);
-		const sharedAfter = statSync(resolve("dist/pi-stats-export.mjs"));
-		expect(sharedAfter.ino).toBe(sharedBefore.ino);
-		expect(sharedAfter.mtimeMs).toBe(sharedBefore.mtimeMs);
-		const [result] = JSON.parse(packed.stdout) as { filename: string }[];
-		if (!result) throw new Error("npm pack returned no tarball");
-		const unpacked = spawnSync("tar", ["-xzf", join(tarballs, result.filename), "-C", extracted], {
-			encoding: "utf8",
-		});
+		mkdirSync(artifactDir, { recursive: true });
+		const entry = "dist/pi-stats-export.mjs";
+		if (!process.env.TARBALL) {
+			const local = join(artifactDir, "pi-stats-export.mjs");
+			copyFileSync(entry, local);
+			return local;
+		}
+		const file = `package/${entry}`;
+		const unpacked = spawnSync("tar", ["-xzf", process.env.TARBALL, "-C", artifactDir, file], { encoding: "utf8" });
 		expect(unpacked.status, unpacked.stderr).toBe(0);
-		return join(extracted, "package", "dist", "pi-stats-export.mjs");
+		return join(artifactDir, file);
 	}
 
 	/** Run a packed standalone executable with a credential-free environment. */
@@ -425,7 +416,7 @@ describe("actual portable bundled CLI", () => {
 			},
 		);
 	}
-	it("runs from tarball-extracted bytes without kit, Pi or node_modules; stdout is one object", () => {
+	it("runs from standalone bytes without kit, Pi or node_modules; stdout is one object", () => {
 		seed(a);
 		const artifact = packedArtifact(join(dir, "packed artifact é"));
 		const exported = run(artifact, ["export", "--agent-dir", a, "--output", repo]);

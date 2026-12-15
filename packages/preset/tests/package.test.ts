@@ -1,5 +1,5 @@
-// Package contract: public-publishable metadata, exact content allowlist from `npm pack`, host
-// peers vs devDependencies, privacy scan of every shipped byte, and README honesty.
+// Package contract: public-publishable metadata, host
+// peers vs devDependencies, privacy of shipped resources, and usable configuration examples.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "vitest";
@@ -13,8 +13,11 @@ const EMAIL_PATTERN = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i;
 // Kept local to the pack privacy gate; diagnostics additionally scan binary streams and auth formats.
 const TOKEN_PATTERN =
 	/\b(?:sk|pk)-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{36,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}/;
-const HOST_RELEASE_TARBALL =
-	/^https:\/\/github\.com\/nredd\/pi\/releases\/download\/v1\.3\.0-nredd\.\d+\/earendil-works-pi-[a-z-]+-1\.3\.0\.tgz$/;
+const STOCK_HOST_VERSION = "1.9.0";
+
+test("manifest names no fork release tarball or Pi fork URL", () => {
+	assert.doesNotMatch(JSON.stringify(manifest()), /\.tgz|nredd\/pi\/releases/);
+});
 
 test("metadata: public, versioned, correctly attributed", () => {
 	const pkg = manifest();
@@ -28,7 +31,7 @@ test("metadata: public, versioned, correctly attributed", () => {
 		directory: "packages/preset",
 	});
 	assert.ok(pkg.keywords.includes("pi-package"));
-	assert.deepEqual(Object.keys(pkg.scripts).sort(), ["check", "format", "lint", "test", "test:bun", "typecheck"]);
+	assert.deepEqual(Object.keys(pkg.scripts).sort(), ["check", "test", "test:bun", "typecheck"]);
 	for (const hook of ["preinstall", "install", "postinstall", "prepare", "prepublishOnly", "prepack"]) {
 		assert.ok(!(hook in pkg.scripts), `lifecycle script '${hook}'`);
 	}
@@ -55,9 +58,9 @@ test("host packages are peers (*) and exact-pinned devDependencies; none are bun
 	for (const name of HOST_PEERS) assert.equal(pkg.peerDependencies[name], "*");
 	assert.ok(!pkg.dependencies && !pkg.bundledDependencies && !pkg.bundleDependencies, "no runtime dependencies");
 	for (const name of HOST_PACKAGES) assert.ok(!(name in (pkg.dependencies ?? {})), name);
-	// The host is the core fork's immutable release tarball of upstream 1.3.0; everything else is an exact version.
+	// The host is stock Pi, exact-pinned from the registry; everything else is an exact version.
 	for (const name of ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"])
-		assert.match(pkg.devDependencies[name] ?? "", HOST_RELEASE_TARBALL, name);
+		assert.equal(pkg.devDependencies[name], STOCK_HOST_VERSION, name);
 	for (const [name, range] of Object.entries(pkg.devDependencies))
 		if (!name.startsWith("@earendil-works/pi-")) assert.match(range, /^\d+\.\d+\.\d+(?:-nredd\.\d+)?$/, name);
 });
@@ -119,22 +122,23 @@ test("nothing from global, machine, or private configuration ships", () => {
 	}
 });
 
-test("README states public publication and keeps the pending work explicit", () => {
-	const readme = readText("README.md");
-	for (const needle of [
-		"Published to npm as `@nredd/pi-preset` (public)",
-		"not a supported release",
-		"npm:@nredd/pi-preset@0.4.0",
-		'"packageAgents": false',
-		"tests/footer-render.test.ts",
-		"no installer, no profile resolver, no activation path",
-		"No `role:` references are introduced",
-		"**Pending.**",
-		"**pending** too",
-		'"packageAgents": ["pi-preset"]',
-		"Pending, not claimed",
-		"1.3.0",
-	]) {
-		assert.ok(readme.includes(needle), needle);
+test("the documented Pi filters select the shipped footer and optional skills", () => {
+	const filters = Array.from(readText("README.md").matchAll(/```json\n([^`]+)```/g), ([, json = ""]) =>
+		JSON.parse(json),
+	);
+	const { name, pi } = manifest();
+	assert.equal(filters.length, 2);
+	for (const filter of filters) {
+		assert.ok(filter.source.startsWith(`npm:${name}@`));
+		assert.deepEqual(
+			filter.extensions,
+			pi.extensions.map((entry) => entry.replace(/^\.\//, "")),
+		);
+		assert.deepEqual(filter.themes, []);
+		assert.deepEqual(filter.prompts, []);
 	}
+	assert.deepEqual(
+		filters.map((filter) => filter.skills),
+		[[], ["skills/**"]],
+	);
 });

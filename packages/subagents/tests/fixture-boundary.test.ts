@@ -7,7 +7,9 @@
  * `require.resolve` (CJS condition) while Vitest uses the import condition, so the two can diverge if
  * that package ever ships condition-specific entries.
  */
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
@@ -28,7 +30,7 @@ const HEADLESS = [
  * edge: only case 2 (the terminal fixture itself) and `scenario-session-headless.test.ts` (a headless
  * run never evaluates it) cover it.
  */
-function testGraph(entryPoints: string[], lazyTerminal = false) {
+function testGraph(entryPoints: string[], options: { lazyTerminal?: boolean; injectFork?: boolean } = {}) {
 	return build({
 		absWorkingDir: testDir,
 		entryPoints,
@@ -44,7 +46,13 @@ function testGraph(entryPoints: string[], lazyTerminal = false) {
 			{
 				name: "public-sdk-only",
 				setup(builder) {
-					if (lazyTerminal) {
+					if (options.injectFork)
+						builder.onLoad({ filter: /packages[\\/]test-lib[\\/]dist[\\/]interactive\.js$/ }, ({ path }) => ({
+							loader: "ts",
+							resolveDir: dirname(path),
+							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
+						}));
+					if (options.lazyTerminal) {
 						builder.onResolve({ filter: /^\.\/scenario-terminal\.ts$/ }, (args) => ({
 							path: args.path,
 							external: true,
@@ -61,23 +69,35 @@ function testGraph(entryPoints: string[], lazyTerminal = false) {
 }
 
 it("headless stale-ctx and restart tests reach the shared public-SDK harness without fork testing exports", async () => {
-	const { metafile } = await testGraph(HEADLESS, true);
+	const { metafile } = await testGraph(HEADLESS, { lazyTerminal: true });
 	const inputs = Object.keys(metafile.inputs);
 	for (const entry of HEADLESS) {
 		// Each entry's own harness import is walked into the owned harness, not left external.
 		const imports = metafile.inputs[entry.slice(2)]?.imports.map((edge) => edge.path) ?? [];
 		expect(
-			imports.filter((path) => path.endsWith("tests/lib/src/harness.ts")),
+			imports.filter((path) => path.endsWith("test-lib/dist/harness.js")),
 			entry,
 		).toHaveLength(1);
 	}
 	expect(inputs).toContain("fixtures/scenario-session.ts");
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
 	expect(inputs.some((path) => path.endsWith("scenario-terminal.ts"))).toBe(false);
 });
 
-it("the same graph guard rejects the real terminal fixture's fork-only dependency", async () => {
-	await expect(testGraph(["./fixtures/scenario-terminal.ts"])).rejects.toThrow(
-		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
-	);
+it("rejects an injected fork terminal import", async () => {
+	await expect(testGraph(["./fixtures/scenario-terminal.ts"], { injectFork: true })).rejects.toMatchObject({
+		errors: [{ text: "fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive" }],
+	});
+});
+
+it("terminal fixtures reach the shared harness without fork testing exports", async () => {
+	const { metafile } = await testGraph(["./fixtures/scenario-terminal.ts"]);
+	const inputs = Object.keys(metafile.inputs);
+	expect(
+		Object.values(metafile.inputs)
+			.flatMap((input) => input.imports.map((edge) => edge.path))
+			.filter((path) => path.startsWith("@earendil-works/") && path.includes("/testing")),
+	).toEqual([]);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/interactive.js"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
 });

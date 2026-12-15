@@ -1,16 +1,16 @@
 import { chmodSync, closeSync, constants, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	enterpriseCases,
 	enterpriseFixtureJson,
 	MANIFEST_NAME,
 	materializeEnterpriseCase,
-} from "@nredd/pi-test-lib/enterprise-corpus";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+} from "../../test-lib/src/enterprise-corpus.ts";
 import { openManifest, readEnterpriseLocalManifest } from "../src/enterprise-local.ts";
 
-/** One shared corpus: `pi_release.enterprise_local` and the session-kit alias reader run the same cases. */
+/** The session-kit alias reader runs the same conformance cases. */
 describe.skipIf(process.platform === "win32")("enterprise.local.json conformance corpus", () => {
 	it.each(enterpriseCases())("$name -> $verdict", (entry) => {
 		// A home whose default agent dir is the case's directory; the env override must not win.

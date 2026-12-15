@@ -7,9 +7,9 @@ import { test, vi } from "vitest";
 import {
 	GROUP_KILL_WAIT_MS,
 	GROUP_TERM_GRACE_MS,
-	PS_TIMEOUT_MS,
 	isOwnableGroup,
 	listGroupStates,
+	PS_TIMEOUT_MS,
 	reapProcessGroup,
 	runCancellable,
 	zombieOnlyListing,

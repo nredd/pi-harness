@@ -8,14 +8,14 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it, onTestFinished } from "vitest";
 
 const fixture = new URL("./fixtures/scenario-session.ts", import.meta.url).href;
-const faux = new URL("../../../tests/lib/src/faux.ts", import.meta.url).href;
+const faux = "@nredd/pi-test-lib/faux";
 
 /** Record the native runtime's evaluated graph, and refuse the two fork-only boundaries. */
 const guard = `
 const imports = new Set();
 function check(specifier) {
  imports.add(specifier);
- if (specifier.includes("pi-coding-agent/testing") || specifier.includes("pi-coding-agent/dist/testing") || specifier.endsWith("scenario-terminal.ts")) {
+ if (/pi-(?:coding-agent|tui)\\/(?:dist\\/)?testing/.test(specifier) || specifier.endsWith("scenario-terminal.ts")) {
   throw new Error("FORK_BOUNDARY: " + specifier);
  }
 }
@@ -24,7 +24,7 @@ if (globalThis.Bun) {
  Bun.plugin({name: "headless-graph", setup(build) {
   build.onResolve({filter: /.*/}, args => { check(args.path); });
   // Observe only the relevant ESM boundary, leaving third-party CommonJS loading native.
-  build.onLoad({filter: /scenario-session\\.ts$|tests\\/lib\\/src\\/harness\\.ts$|pi-coding-agent\\/dist\\/.*\\.js$/}, args => {
+  build.onLoad({filter: /scenario-session\\.ts$|packages\\/test-lib\\/dist\\/harness\\.js$|pi-(?:coding-agent|tui)\\/dist\\/.*\\.js$/}, args => {
    check(args.path);
    const extension = args.path.split(".").at(-1);
    return {contents: readFileSync(args.path, "utf8"), loader: ["ts", "tsx", "jsx"].includes(extension) ? extension : "js"};
@@ -32,7 +32,7 @@ if (globalThis.Bun) {
  }});
 } else {
  const {registerHooks} = await import("node:module");
- registerHooks({resolve(specifier, context, next) { check(specifier); return next(specifier, context); }});
+ registerHooks({resolve(specifier, context, next) { check(specifier); const resolved = next(specifier, context); check(resolved.url); return resolved; }});
 }
 `;
 
@@ -104,28 +104,31 @@ console.log(JSON.stringify({...receipt, cleaned: !existsSync(root)}));
 	});
 	expect(result.imports).toEqual(expect.arrayContaining([expect.stringContaining("/fixtures/scenario-session.ts")]));
 	expect(result.imports).toEqual(
-		expect.arrayContaining([expect.stringMatching(/@nredd\/pi-test-lib\/harness|\/tests\/lib\/src\/harness.ts/)]),
+		expect.arrayContaining([
+			expect.stringMatching(/@nredd\/pi-test-lib\/harness|\/packages\/test-lib\/dist\/harness.js/),
+		]),
 	);
 	expect(result.imports).toEqual(expect.arrayContaining([expect.stringMatching(/@earendil-works\/pi-coding-agent/)]));
 });
 
-it.each(["@earendil-works/pi-coding-agent/testing", "@earendil-works/pi-coding-agent/testing/interactive"])(
-	"refuses the injected eager import %s in the native graph",
-	async (specifier) => {
-		const result = await run(`
+it.each([
+	"@earendil-works/pi-coding-agent/testing",
+	"@earendil-works/pi-coding-agent/testing/interactive",
+	"@earendil-works/pi-tui/testing",
+])("refuses the injected eager import %s in the native graph", async (specifier) => {
+	const result = await run(`
 const sdk = await import("@earendil-works/pi-coding-agent");
 let error;
 try { await import(${JSON.stringify(specifier)}); }
 catch (cause) { error = cause.message; }
 console.log(JSON.stringify({publicSdk: typeof sdk.AgentSession === "function", error, imports: [...imports]}));
 `);
-		// Bun reports an absent export as a missing package; prove the root exists first.
-		expect(result.publicSdk).toBe(true);
-		expect(result.error).toMatch(
-			/FORK_BOUNDARY|not exported|not defined by "exports"|Cannot find package '@earendil-works\/pi-coding-agent'/,
-		);
-	},
-);
+	// Bun reports an absent export as a missing package; prove the root exists first.
+	expect(result.publicSdk).toBe(true);
+	expect(result.error).toMatch(
+		/FORK_BOUNDARY|not exported|not defined by "exports"|Cannot find package '@earendil-works\/pi-(?:coding-agent|tui)'/,
+	);
+});
 
 it("refuses a terminal request at the separate fork boundary", async () => {
 	const result = await run(`

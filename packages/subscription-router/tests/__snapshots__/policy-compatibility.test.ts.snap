@@ -203,46 +203,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     }
   },
   {
-    "state": "measured",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
     "state": "fallback",
     "reason": "user",
     "profile": {
@@ -431,46 +391,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     }
   },
   {
-    "state": "fallback",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
     "state": "unlimited",
     "reason": "user",
     "profile": {
@@ -647,46 +567,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "state": "unlimited",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -899,46 +779,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     }
   },
   {
-    "state": "stale",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
     "state": "expired",
     "reason": "user",
     "profile": {
@@ -1127,46 +967,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     }
   },
   {
-    "state": "expired",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
     "state": "blocked",
     "reason": "user",
     "profile": {
@@ -1256,47 +1056,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": false,
-      "resetAt": 1893459600000,
-      "wait": true
-    }
-  },
-  {
-    "state": "blocked",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ]
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,
@@ -1511,48 +1270,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "ordered",
-    "state": "measured",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "ordered",
     "state": "fallback",
     "reason": "user",
     "profile": {
@@ -1747,48 +1464,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "ordered",
-    "state": "fallback",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "ordered",
     "state": "unlimited",
     "reason": "user",
     "profile": {
@@ -1970,48 +1645,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "ordered",
-    "state": "unlimited",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2231,48 +1864,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "ordered",
-    "state": "stale",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "ordered",
     "state": "expired",
     "reason": "user",
     "profile": {
@@ -2467,48 +2058,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "ordered",
-    "state": "expired",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "ordered",
     "state": "blocked",
     "reason": "user",
     "profile": {
@@ -2603,49 +2152,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": false,
-      "resetAt": 1893459600000,
-      "wait": true
-    }
-  },
-  {
-    "strategy": "ordered",
-    "state": "blocked",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "ordered"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,
@@ -2817,48 +2323,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "balanced",
-    "state": "measured",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "b/terra"
-    }
-  },
-  {
-    "strategy": "balanced",
     "state": "fallback",
     "reason": "user",
     "profile": {
@@ -3016,48 +2480,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "balanced",
-    "state": "fallback",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "balanced",
     "state": "unlimited",
     "reason": "user",
     "profile": {
@@ -3205,48 +2627,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "balanced",
-    "state": "unlimited",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -3420,48 +2800,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "balanced",
-    "state": "stale",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "b/terra"
-    }
-  },
-  {
-    "strategy": "balanced",
     "state": "expired",
     "reason": "user",
     "profile": {
@@ -3619,48 +2957,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
   },
   {
     "strategy": "balanced",
-    "state": "expired",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
-    "admission": {
-      "ok": true,
-      "resolvedModel": "a/sonnet"
-    }
-  },
-  {
-    "strategy": "balanced",
     "state": "blocked",
     "reason": "user",
     "profile": {
@@ -3755,49 +3051,6 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "decisions": [],
     "text": [],
     "reads": [],
-    "admission": {
-      "ok": false,
-      "resetAt": 1893459600000,
-      "wait": true
-    }
-  },
-  {
-    "strategy": "balanced",
-    "state": "blocked",
-    "reason": "retry",
-    "profile": {
-      "id": "golden",
-      "name": "Router golden",
-      "chain": [
-        {
-          "provider": "a",
-          "id": "sonnet",
-          "thinking": "high"
-        },
-        {
-          "provider": "b",
-          "id": "terra"
-        },
-        {
-          "provider": "c",
-          "id": "third"
-        }
-      ],
-      "strategy": "balanced"
-    },
-    "route": {
-      "model": {
-        "provider": "b",
-        "id": "terra",
-        "api": "test"
-      },
-      "thinkingLevel": "low"
-    },
-    "decisions": [],
-    "text": [],
-    "reads": [
-      "b"
-    ],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,

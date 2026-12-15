@@ -6,7 +6,6 @@
 	"theme": "belafonte-day/tokyonight-storm",
 	"tuiMode": "fullscreen",
 	"fullscreenExitOutput": "resume-hint",
-	"enableInstallTelemetry": false,
 	"hideThinkingBlock": true,
 	"outputPad": 0,
 	"quietStartup": "header",

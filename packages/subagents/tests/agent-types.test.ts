@@ -1,6 +1,7 @@
 // One shared guard (#505): its planted cases live with it in the preset; keep this path in step.
-import { dataModelLeaks } from "@nredd/pi-test-lib/model-guard";
+
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dataModelLeaks } from "../../test-lib/src/model-guard.ts";
 import {
 	BUILTIN_TOOL_NAMES,
 	getAgentConfig,

@@ -1,8 +1,8 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
 // forks, not threads: same reason as pi-dev-tools (extension timers stall under the threads pool).
-const config = definePackageConfig("session-kit", {
-	provider: "v8",
+const config = definePackageConfig([...sources, "tests/host/goal-support.ts", "tests/host/native-timers.ts"], {
+	provider: "istanbul",
 	test: {
 		server: { deps: { inline: ["@nredd/pi-resource-sampler"] } },
 		pool: "forks",

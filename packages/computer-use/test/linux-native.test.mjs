@@ -32,9 +32,7 @@ const FAKE_COMPILER_LIFETIME_SECONDS = 300;
 // Tests and the alternate target each compile in cold scratch caches under CI contention.
 const CARGO_TEST_TIMEOUT_MS = 15 * 60 * 1000;
 const ARM64_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
-// --ignore-scripts only archives local files: no compiler/network work, even on a loaded runner.
-const PACKAGE_PACK_TIMEOUT_MS = 2 * 60 * 1000;
-const ARCHIVE_EXTRACT_TIMEOUT_MS = 60_000;
+const PACKAGE_INSTALL_TIMEOUT_MS = 2 * 60 * 1000;
 const PERMISSION_CHANGE_TIMEOUT_MS = 30_000;
 const NATIVE_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
@@ -42,8 +40,7 @@ const NATIVE_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 // one bounded TERM/KILL cleanup. Vitest's backstop is their sum, so it never pre-empts a labelled timeout.
 const NATIVE_CHECKS_TIMEOUT_MS =
 	CARGO_TEST_TIMEOUT_MS +
-	PACKAGE_PACK_TIMEOUT_MS +
-	ARCHIVE_EXTRACT_TIMEOUT_MS +
+	PACKAGE_INSTALL_TIMEOUT_MS +
 	2 * PERMISSION_CHANGE_TIMEOUT_MS +
 	2 * SETUP_COMPLETION_TIMEOUT_MS +
 	READINESS_TIMEOUT_MS +
@@ -214,31 +211,27 @@ describe.skipIf(process.platform !== "linux")(
 					);
 					console.log("cargo test --locked passed");
 
-					// 2. Pack the real tarball and extract it read-only: the build must not write into the npm install.
-					const { stdout } = await runCheckCommand(
+					// 2. Install the inspected bytes. Standalone tests install a copy of the local package.
+					await fs.writeFile(path.join(work, "package.json"), '{"private":true}');
+					await runCheckCommand(
 						"npm",
-						["pack", "--ignore-scripts", "--silent", "--pack-destination", work],
-						{
-							label: "native package npm pack",
-							timeoutMs: PACKAGE_PACK_TIMEOUT_MS,
-							cwd: rootDir,
-						},
+						[
+							"install",
+							"--install-links",
+							"--offline",
+							"--ignore-scripts",
+							"--legacy-peer-deps",
+							"--no-audit",
+							"--no-fund",
+							process.env.TARBALL ?? rootDir,
+						],
+						{ label: "install native sources", timeoutMs: PACKAGE_INSTALL_TIMEOUT_MS, cwd: work },
 					);
-					const tarball = path.join(
-						work,
-						stdout
-							.trim()
-							.split("\n")
-							.reverse()
-							.find((line) => line.endsWith(".tgz")),
+					const packageDir = path.join(work, "node_modules", "@nredd", "pi-computer-use");
+					assert.equal(
+						await fs.realpath(packageDir),
+						path.join(await fs.realpath(work), "node_modules/@nredd/pi-computer-use"),
 					);
-					const extractDir = path.join(work, "extract");
-					await fs.mkdir(extractDir);
-					await runCheckCommand("tar", ["-xzf", tarball, "-C", extractDir], {
-						label: "native package extraction",
-						timeoutMs: ARCHIVE_EXTRACT_TIMEOUT_MS,
-					});
-					const packageDir = path.join(extractDir, "package");
 					await runCheckCommand("chmod", ["-R", "a-w", packageDir], {
 						label: "make packed native sources read-only",
 						timeoutMs: PERMISSION_CHANGE_TIMEOUT_MS,

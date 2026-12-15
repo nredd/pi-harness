@@ -1,0 +1,2 @@
+PACKAGE := subagents
+include ../../Makefile

@@ -8,8 +8,8 @@ import { loadCustomAgents as loadCustomAgentsAtHome } from "../src/custom-agents
 import { MAX_PACKAGE_RESOURCE_BYTES, resetPackageState, setProjectTrusted } from "../src/package-resources.ts";
 import type { AgentConfig } from "../src/types.ts";
 
-const loadCustomAgents: typeof loadCustomAgentsAtHome = (cwd, strict, opts = {}) =>
-	loadCustomAgentsAtHome(cwd, strict, { homeDir: cwd, ...opts });
+const loadCustomAgents: typeof loadCustomAgentsAtHome = (cwd, opts = {}) =>
+	loadCustomAgentsAtHome(cwd, { homeDir: cwd, ...opts });
 
 describe("loadCustomAgents", () => {
 	let tmpDir: string;
@@ -58,7 +58,7 @@ describe("loadCustomAgents", () => {
 		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 		delete process.env.PI_CODING_AGENT_DIR;
 		try {
-			expect(loadCustomAgents(tmpDir, false, { homeDir: injectedHome }).get("injected")?.description).toBe("Injected");
+			expect(loadCustomAgents(tmpDir, { homeDir: injectedHome }).get("injected")?.description).toBe("Injected");
 		} finally {
 			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
@@ -1222,15 +1222,9 @@ Good body.`,
 		}
 	});
 
-	// strictAgentFiles: opt in to failing closed rather than running a substitute.
-	it("throws naming the file when strict, and skips it when not", () => {
+	it("skips an unparseable file with a warning and keeps the healthy one", () => {
 		writeAgent("broken", "---\nname: broken\ndescription: Use this: that\n---\n\nBroken.");
 		writeAgent("healthy", "---\ndescription: Fine\n---\n\nFine.");
-		const brokenPath = join(tmpDir, ".pi", "agents", "broken.md");
-
-		expect(() => loadCustomAgents(tmpDir, true)).toThrow(brokenPath);
-		expect(() => loadCustomAgents(tmpDir, true)).toThrow("Nested mappings are not allowed");
-
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			const result = loadCustomAgents(tmpDir);
@@ -1481,8 +1475,8 @@ describe("package-provided agents", () => {
 	}
 
 	/** Load with the package tier pinned, bypassing pi's settings. */
-	function load(strict = false) {
-		return loadCustomAgents(tmpDir, strict, { packageDirs: [pkgDir] });
+	function load() {
+		return loadCustomAgents(tmpDir, { packageDirs: [pkgDir] });
 	}
 
 	it("registers an agent from a package directory", () => {
@@ -1495,7 +1489,7 @@ describe("package-provided agents", () => {
 
 	it("registers an individually declared package file", () => {
 		const path = writePackageAgent("solo", "---\nname: solo\ndescription: One file\n---\nBody.");
-		const agents = loadCustomAgents(tmpDir, false, { packageDirs: [], packageFiles: [path] });
+		const agents = loadCustomAgents(tmpDir, { packageDirs: [], packageFiles: [path] });
 		expect(agents.get("solo")?.source).toBe("package");
 	});
 
@@ -1572,41 +1566,15 @@ describe("package-provided agents", () => {
 		writePackageAgent("shared", "---\nname: shared\ndescription: first\n---\nA");
 		writeFileSync(join(second, "shared.md"), "---\nname: shared\ndescription: second\n---\nB");
 
-		const agents = loadCustomAgents(tmpDir, false, { packageDirs: [pkgDir, second] });
+		const agents = loadCustomAgents(tmpDir, { packageDirs: [pkgDir, second] });
 		expect(agents.get("shared")?.description).toBe("second");
-	});
-
-	it("does not let strictAgentFiles abort a load over a third-party package file", () => {
-		// Strict mode exists so a checked-in `.pi/agents/` fails loudly rather than
-		// falling through to a same-named agent elsewhere. A file inside an
-		// installed package is not the user's to fix, and throwing here would stop
-		// pi from starting at all over someone else's broken `.md`.
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		try {
-			writePackageAgent("broken", "---\nname: [unclosed\n---\nBody.");
-			writePackageAgent("fine", "---\nname: fine\ndescription: ok\n---\nBody.");
-			expect(() => load(true)).not.toThrow();
-			expect(load(true).has("fine")).toBe(true);
-		} finally {
-			warn.mockRestore();
-		}
-	});
-
-	it("still lets strictAgentFiles abort over a local file", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		try {
-			writeLocalAgent(".pi", "broken", "---\nname: [unclosed\n---\nBody.");
-			expect(() => load(true)).toThrow(/broken\.md/);
-		} finally {
-			warn.mockRestore();
-		}
 	});
 
 	it("skips a package file a ! manifest entry excluded", () => {
 		const path = writePackageAgent("wip", "---\nname: wip\ndescription: unfinished\n---\nB");
 		writePackageAgent("shipped", "---\nname: shipped\ndescription: ready\n---\nB");
 		const excluded = new Set([realpathSync(path)]);
-		const agents = loadCustomAgents(tmpDir, false, {
+		const agents = loadCustomAgents(tmpDir, {
 			packageDirs: [pkgDir],
 			packageExcluded: (p) => excluded.has(realpathSync(p)),
 		});

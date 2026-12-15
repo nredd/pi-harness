@@ -60,7 +60,7 @@ describe("monitor worker death", () => {
 			const targetPath = join(tmp.dir, "target.pid");
 			const childPath = join(tmp.dir, "child.pid");
 			const ackPath = join(tmp.dir, "ack");
-			// The nested Vitest bypasses `scripts/run-vitest.ts`, so it gets the same isolated home here.
+			// The nested Vitest bypasses `the shared Vitest launcher`, so it gets the same isolated home here.
 			const home = join(tmp.dir, "home");
 			mkdirSync(home);
 			try {

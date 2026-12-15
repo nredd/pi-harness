@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
-import { desktopRoot, installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { observeBrowser } from "./support/fake-browser.mjs";
+import { desktopRoot, installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -28,7 +28,7 @@ test("observe_ui maps mode and readText onto the native look request", async ({ 
 	});
 	assert.match(
 		semantic.text,
-		/^Observed semantic @r1 App1 — Main\. Returned the latest outline state\.\n\nnote @r1 "Main" \(pairing low, looked just now\)\n  go +seen\n\nControls \(1 of 2 nodes, stateId /,
+		/^Observed semantic @r1 App1 — Main\. Returned the latest outline state\.\n\nnote @r1 "Main" \(pairing low, looked just now\)\n {2}go +seen\n\nControls \(1 of 2 nodes, stateId /,
 	);
 	assert.equal(semantic.result.details.detail, "compact");
 

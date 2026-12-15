@@ -43,7 +43,7 @@ export interface JsToolOptions {
 /**
  * Pin the Rust toolchain homes to the account's before HOME is isolated, so a test that shells
  * out to rustup's `cargo` proxy still finds its toolchain. Explicit values win; the account home
- * comes from the passwd entry, not a possibly isolated HOME. Mirrors `scripts/run-vitest.ts`.
+ * comes from the passwd entry, not a possibly isolated HOME. Mirrors `the shared Vitest launcher`.
  */
 export function toolchainHomeEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
 	const account = userInfo().homedir;

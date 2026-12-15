@@ -285,7 +285,10 @@ test("Swift system-agent list mirrors the TypeScript list", async () => {
 	const recheckAt = pasteBody.indexOf("pid, delivery, admitKeyboard)", postAt);
 	assertLiveActionBindings(swift);
 	// Admission runs per key-down inside the pair post, before the down event is posted.
-	const pairBody = swift.match(/private func postKeyPair\([^)]*\) throws \{[\s\S]*?postEvent\(down, pid: pid, delivery: delivery\)/)?.[0] ?? "";
+	const pairBody =
+		swift.match(
+			/private func postKeyPair\([^)]*\) throws \{[\s\S]*?postEvent\(down, pid: pid, delivery: delivery\)/,
+		)?.[0] ?? "";
 	assert.ok(
 		/try beforeKeyDown\(true\)\s*\n\s*postEvent\(down/.test(pairBody),
 		"postKeyPair must run the keyboard admission immediately before it posts the key-down",

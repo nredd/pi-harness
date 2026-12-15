@@ -18,6 +18,21 @@ const COMMAND_MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Polling cadence for fixture-local signal-listener observation, in milliseconds. */
 export const SIGNAL_READINESS_POLL_MS = 20;
 
+/** Keep cancellation active between commands, including while a child group is shutting down. */
+export function watchInterrupts(signals) {
+	const controller = new AbortController();
+	const interrupt = (signal) => controller.abort(new Error(`interrupted by ${signal}`));
+	signals.on("SIGINT", interrupt);
+	signals.on("SIGTERM", interrupt);
+	return {
+		signal: controller.signal,
+		dispose() {
+			signals.off("SIGINT", interrupt);
+			signals.off("SIGTERM", interrupt);
+		},
+	};
+}
+
 /**
  * Create a fixture-owned readiness promise without introducing a startup delay.
  * @returns {{ promise: Promise<unknown>, resolve: (value?: unknown) => void }} The promise and its resolver.
@@ -183,16 +198,17 @@ export async function stopCheckChild(child, closed, label, group = false) {
  * Execute a no-shell check command with a contextual deadline and capped group cleanup.
  * @param {string} command Executable, never a shell command string.
  * @param {string[]} args Executable arguments.
- * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number}} options Explicit operation budget and capture options.
+ * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number, inheritGroup?: boolean, signal?: AbortSignal}} options Explicit operation budget, cancellation and capture options.
  * @returns {Promise<{stdout: string, stderr: string}>} UTF-8 output after successful close.
  * @throws {Error} On spawn/nonzero-exit/deadline failure; includes operation context and child PID.
  */
 export async function runCheckCommand(
 	command,
 	args,
-	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES },
+	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES, inheritGroup = false, signal },
 ) {
 	let child;
+	let onAbort;
 	let didClose = false;
 	let markClosed;
 	const closed = new Promise(
@@ -201,13 +217,18 @@ export async function runCheckCommand(
 			markClosed = resolve;
 		},
 	);
-	const group = process.platform !== "win32";
+	const group = process.platform !== "win32" && !inheritGroup;
 	let stdout = "";
 	let stderr = "";
 	const sizes = { stdout: 0, stderr: 0 };
 	const result = new Promise(
 		/** @returns {void} Spawns and observes the owned command. @throws {Error} Invalid spawn arguments reject this promise. */
 		(resolve, reject) => {
+			// Reject here so the same bounded cleanup owns the whole group on cancellation.
+			// Passing the signal directly to spawn would stop only the group leader.
+			onAbort = () => reject(signal.reason);
+			signal?.throwIfAborted();
+			signal?.addEventListener("abort", onAbort);
 			child = spawn(command, args, {
 				cwd,
 				env,
@@ -272,6 +293,8 @@ export async function runCheckCommand(
 		failure.pid = child?.pid;
 		if (cleanupFailure) failure.cleanupFailure = cleanupFailure;
 		throw failure;
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
 	}
 }
 

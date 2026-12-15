@@ -10,12 +10,10 @@ __pycache__/
 .coverage
 .coverage.*
 .DS_Store
-packages/**/coverage/
-tests/integration/**/coverage/
-tests/**/coverage/
-scripts/coverage/
-release/coverage/
-/coverage/summary.json
+coverage/
+/uv.lock
+/artifacts/
+/tests/integration/artifacts/
 packages/*/dist/
 packages/plan-mode/.pi-plan-mode-*
 packages/*/*.tgz

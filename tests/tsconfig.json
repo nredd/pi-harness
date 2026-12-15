@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "erasableSyntaxOnly": false
+  },
+  "include": ["integration/**/*.ts", "../packages/*/tests/host/**/*.ts"]
+}

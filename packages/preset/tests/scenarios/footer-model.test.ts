@@ -1,13 +1,17 @@
 /** Physical request metadata reaches the real replacement footer without changing selection. */
-import { type ExtensionFactory, type ModelRouteContext, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
+import {
+	createAgentSession,
+	type ExtensionContext,
+	type ExtensionFactory,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { WIDTHS } from "@nredd/pi-test-lib/terminal";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
-import { FooterFixture } from "../fixtures/footer.ts";
+import { FooterFixture, type InteractiveHarness } from "../fixtures/footer.ts";
 
 let fixture: FooterFixture;
 afterEach(async () => fixture?.dispose());
@@ -20,10 +24,35 @@ function stats(host: InteractiveHarness): string {
 }
 
 /** Require fixture registry entries without manufacturing a physical model when resolution fails. */
-function model(ctx: Pick<ModelRouteContext, "modelRegistry">, provider: string, id: string) {
+function model(ctx: Pick<ExtensionContext, "modelRegistry">, provider: string, id: string) {
 	const found = ctx.modelRegistry.find(provider, id);
 	if (!found) throw new Error(`Missing fixture model ${provider}/${id}`);
 	return found;
+}
+
+/**
+ * Rehydrate only what the owned harness omits, without recording a new model_change.
+ *
+ * The interactive test harness constructs `AgentSession` directly and skips `createAgentSession`'s
+ * branch selection restoration. Recover the persisted virtual selection for footer-only scenarios.
+ */
+function restoreProfile(host: InteractiveHarness, id: string) {
+	const { session, sessionManager } = host.harness;
+	const saved = sessionManager.buildSessionContext();
+	const change = sessionManager
+		.getEntries()
+		.reverse()
+		.find((entry) => entry.type === "model_change");
+	if (change?.provider !== "router" || change.modelId !== id || saved.thinkingLevel !== "medium") {
+		throw new Error(`Invalid saved selection ${change?.provider}/${change?.modelId}, thinking ${saved.thinkingLevel}`);
+	}
+	const selected = session.modelRuntime.getModel(change.provider, change.modelId);
+	if (!selected) {
+		throw new Error(`Missing restored profile ${change.provider}/${change.modelId}, thinking ${saved.thinkingLevel}`);
+	}
+	session.state.model = selected;
+	session.state.thinkingLevel = saved.thinkingLevel;
+	session.state.messages = saved.messages;
 }
 
 /** Select only on a fresh session: reload/resume must restore the branch, not append a model change. */
@@ -31,7 +60,7 @@ function selectProfile(id: string): ExtensionFactory {
 	return (pi) => {
 		pi.on("session_start", async (_event, ctx) => {
 			if (ctx.model?.api !== "pi-virtual") {
-				await pi.setModel(model(ctx, "router", id));
+				if (!(await pi.setModel(model(ctx, "router", id)))) throw new Error(`Failed to select router/${id}`);
 				pi.setThinkingLevel("medium");
 			}
 		});
@@ -124,6 +153,8 @@ it.each(["default", "deep"])("shows the actual model and thinking without replac
 	await host.settle();
 	expect(stats(host)).toContain(`${id} • medium -> (faux) alpha • low`);
 	expect(host.harness.session.model?.id).toBe(id);
+	expect(host.harness.session.model?.provider).toBe("router");
+	expect(host.harness.session.thinkingLevel).toBe("medium");
 	expect(host.harness.settingsManager.getDefaultModel()).toBe(id);
 	const response = host.harness.session.state.messages.find((message) => message.role === "assistant");
 	expect(response).toMatchObject({ provider: "faux", model: "alpha", thinkingLevel: "low" });
@@ -379,11 +410,7 @@ it.each([
 					sessionManager: manager,
 					sessionStartEvent: { type: "session_start", reason: "resume" },
 				});
-				const restored = host.harness.session.modelRuntime.getModel("router", "fast");
-				if (!restored) throw new Error("Missing restored race selection");
-				host.harness.session.state.model = restored;
-				host.harness.session.state.thinkingLevel = "medium";
-				host.harness.session.state.messages = manager.buildSessionContext().messages;
+				restoreProfile(host, "fast");
 				host.resize(241, 40);
 				await host.settle();
 				expect(stats(host)).toContain("(unresolved)");
@@ -400,6 +427,57 @@ it.each([
 		}
 	},
 );
+
+it("restores virtual selection through stock createAgentSession", async () => {
+	const route: ExtensionFactory = (pi) =>
+		pi.registerVirtualModel({
+			provider: "router",
+			id: "deep",
+			name: "Fixture",
+			thinkingLevels: ["medium"],
+			route: (_request, ctx) => ({ model: model(ctx, "faux", "alpha"), thinkingLevel: "low" }),
+		});
+	fixture = new FooterFixture();
+	const host = await fixture.start({
+		models: [{ id: "alpha", reasoning: true }],
+		useModelRuntimeStream: true,
+		extensionFactories: [route, selectProfile("deep")],
+	});
+	host.harness.setResponses([fauxAssistantMessage("persisted answer")]);
+	await host.harness.session.prompt("persist this response");
+	const file = host.harness.sessionManager.getSessionFile();
+	if (!file) throw new Error("Expected persisted fixture session");
+	const branch = SessionManager.open(file).getBranch();
+	const selection = branch.findIndex(
+		(entry) => entry.type === "model_change" && entry.provider === "router" && entry.modelId === "deep",
+	);
+	const answer = branch.findIndex(
+		(entry) =>
+			entry.type === "message" &&
+			entry.message.role === "assistant" &&
+			entry.message.provider === "faux" &&
+			entry.message.model === "alpha" &&
+			entry.message.stopReason === "stop",
+	);
+	expect(selection).toBeGreaterThanOrEqual(0);
+	expect(answer).toBeGreaterThan(selection);
+	expect(branch[answer]).toMatchObject({ message: { content: [{ type: "text", text: "persisted answer" }] } });
+	const { session, modelFallbackMessage } = await createAgentSession({
+		cwd: host.harness.cwd,
+		agentDir: host.harness.tempDir,
+		modelRuntime: host.harness.session.modelRuntime,
+		resourceLoader: host.harness.session.resourceLoader,
+		settingsManager: host.harness.settingsManager,
+		sessionManager: SessionManager.open(file),
+	});
+	try {
+		expect(modelFallbackMessage).toBeUndefined();
+		expect([session.model?.provider, session.model?.id, session.thinkingLevel]).toEqual(["router", "deep", "medium"]);
+		expect(session.state.messages).toEqual(SessionManager.open(file).buildSessionContext().messages);
+	} finally {
+		session.dispose();
+	}
+});
 
 it("restores only the resumed branch's physical response and clears a cancelled route", async () => {
 	const entered = deferred<void>();
@@ -440,13 +518,7 @@ it("restores only the resumed branch's physical response and clears a cancelled 
 		sessionManager: manager,
 		sessionStartEvent: { type: "session_start", reason: "resume" },
 	});
-	// The testing harness starts with its physical fixture model, unlike SDK resume.
-	// Restore the saved pair/messages without recording a new selection in that branch.
-	const virtual = host.harness.session.modelRuntime.getModel("router", "deep");
-	if (!virtual) throw new Error("Missing resumed fixture model");
-	host.harness.session.state.model = virtual;
-	host.harness.session.state.thinkingLevel = "medium";
-	host.harness.session.state.messages = manager.buildSessionContext().messages;
+	restoreProfile(host, "deep");
 	host.resize(241, 40);
 	await host.settle();
 	expect(stats(host)).toContain("deep • medium -> (faux) alpha • low");

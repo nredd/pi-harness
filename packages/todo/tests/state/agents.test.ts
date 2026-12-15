@@ -259,9 +259,10 @@ describe("agentStateFor", () => {
 		expect(stateOf("@explore")).toBe("done");
 	});
 
-	it("returns nothing for free text, a blank owner or no owner", () => {
-		apply(SUBAGENT_STARTED_EVENT, { id: "a1", handle: "explore" });
-		for (const owner of ["Sergii", "", "  @ ", undefined]) expect(stateOf(owner)).toBeUndefined();
+	it("never assigns an empty owner slug to the fallback handle", () => {
+		apply(SUBAGENT_STARTED_EVENT, { id: "a1", handle: "agent" });
+		expect(stateOf("@agent")).toBe("running");
+		for (const owner of ["someone else", "", "!!!", "  @ ", undefined]) expect(stateOf(owner), owner).toBeUndefined();
 	});
 
 	it("takes the most recently updated of two exact matches", () => {

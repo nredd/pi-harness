@@ -11,7 +11,7 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { AgentRecord, ChildDeferredTodo } from "./types.ts";
 
-/** Custom session-entry type emitted by `rpiv-todo`; pinned in `tests/inprocess/channel-contracts.test.ts`. */
+/** Custom session-entry type emitted by `rpiv-todo`; pinned in todo’s `channels.test.ts`. */
 export const TODO_STATE_ENTRY_TYPE = "rpiv-todo-state";
 
 /** Flag surfaced to parents when a child session settles with deferred non-plan task todos. */

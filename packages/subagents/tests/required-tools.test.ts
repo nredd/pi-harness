@@ -1,6 +1,6 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import type { PlanToolPolicy } from "../src/plan-mode-children.ts";
+import { type PlanToolPolicy, queryPlanPolicy } from "../src/plan-mode-children.ts";
 import {
 	findUnknownBuiltinTools,
 	formatMissingRequiredToolsError,
@@ -473,7 +473,13 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 describe("required tools under a Plan policy (#1535)", () => {
 	const tools = ["read", "edit", "write", "bash", "powershell", "ssh_exec", "Agent", "alpha_lookup"];
 	const planSession = () => ({
-		getAllTools: vi.fn(() => tools.map((name) => ({ name, sourceInfo: { source: "builtin" } })) as any),
+		getAllTools: vi.fn(
+			() =>
+				tools.map((name) => ({
+					name,
+					sourceInfo: name === "Agent" ? { source: "sdk", path: "<sdk:Agent>" } : { source: "builtin" },
+				})) as any,
+		),
 		getActiveToolNames: vi.fn(() => [...tools]),
 	});
 	const seen: Array<{ toolName: string; input: unknown; cwd: string; source: string | undefined }> = [];
@@ -482,6 +488,28 @@ describe("required tools under a Plan policy (#1535)", () => {
 		seen.push({ toolName, input, cwd, source: tool?.sourceInfo?.source });
 		return toolName === "read" ? undefined : `Plan blocks ${toolName}`;
 	};
+
+	it("rechecks owned read provenance for required tools across resume", () => {
+		const session = planSession();
+		let owned = true;
+		registerSessionPlanScope(session as unknown as AgentSession, {
+			cwd: "/repo",
+			exempt: new Set(),
+			ownedBuiltin: () => owned,
+		});
+		const planPolicy = queryPlanPolicy({
+			emit(_channel, data) {
+				(data as { reply: (answer: unknown) => void }).reply({ version: 1, active: true });
+			},
+		});
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["read"], planPolicy }),
+		).toBeUndefined();
+		owned = false;
+		expect(
+			validateResumeTools({ type: "worker", session, agentConfig: undefined, requiredTools: ["read"], planPolicy }),
+		).toContain('Plan mode blocks required tool "read"');
+	});
 
 	it("refuses a Plan-blocked required tool with the session's own tool metadata", () => {
 		seen.length = 0;

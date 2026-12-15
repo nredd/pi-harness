@@ -157,7 +157,7 @@ describe("subagent usage reaches the parent session's stats (real pi)", () => {
 					...message,
 					stopReason: "stop",
 					errorMessage: undefined,
-					usage: { ...usage, cost: { ...usage.cost, unpriced: undefined } },
+					usage: { ...usage, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 				},
 			]);
 			try {

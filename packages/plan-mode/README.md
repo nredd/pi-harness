@@ -8,10 +8,10 @@ Differences from upstream. The presentational ones come first; the ready-plan fl
 
 - "Planning" and "implementing" (Plan mode on with no plan ready yet, and actively implementing an approved plan) have no above-editor widget at all -- no `Plan mode — ...` / `Implementing plan — ...` line, no divider. Both are steady states with nothing pending, so the widget only duplicated the footer. The only indicator is the footer status chip, colored with the theme's `accent` role like Codex's `Plan mode` footer badge, instead of upstream's plain unstyled text. The tool policy is still reachable via `/plan` and `/plan settings`.
 - States with a concrete pending action (`plan ready`, `plan saved`) keep their existing one-line above-editor widget, since there's a decision to make that the footer chip alone doesn't surface. After a valid plan settles, Pi opens a compact, once-only action chooser with no policy prose: use arrows, Tab, Enter, or click an action cell. The completed plan remains directly above it for review.
-- Both Plan tools render for Pi 1.0's one-line collapsed rows (`<renderCall first line> · <renderResult first line>`), so the summary sits on the first line and expanded rendering carries the detail:
+- Both Plan tools render the summary collapsed and the detail expanded. Stock Pi 1.9.0 shows the `renderCall` line and the `renderResult` first line as two plain rows and toggles expansion with `Ctrl+O`; it has no one-line `<call> · <result>` row, disclosure gutter or click-to-expand (see "Cuts" below):
   - `plan_mode_question`: call `plan question · Scope, Tests`; collapsed result `Scope → Small · Tests → Full` or `cancelled (reason)`; expanded shows every question with its options (the chosen one marked) and notes. No more raw JSON.
-  - `plan_mode_complete`: call is the plan title (first heading); collapsed result `plan proposed`, so the row reads `<title> · plan proposed`; expanded shows the full plan.
-  - The `proposed-plan` transcript message (shown when a plan settles, and by `/plan show`) has a registered renderer too, so it sits in the same disclosure gutter as tool rows: collapsed it is `Proposed Plan · <title>` (or `Saved Plan`, `Active Implementation Plan`), click or `Ctrl+O` expands the full plan. The message carries `details: { version: 1, title, plan }`; messages persisted before this fall back to parsing the `**Title**` content. Upstream renders it as an always-expanded purple box.
+  - `plan_mode_complete`: call is the plan title (first heading); collapsed result `plan proposed`, shown on a separate row below the title; expanded shows the full plan.
+  - The `proposed-plan` transcript message (shown when a plan settles, and by `/plan show`) has a registered renderer too: collapsed it is `Proposed Plan · <title>` (or `Saved Plan`, `Active Implementation Plan`), `Ctrl+O` expands the full plan. The message carries `details: { version: 1, title, plan }`; messages persisted before this fall back to parsing the `**Title**` content.
 - Ready-plan approval opens by itself once a valid `plan_mode_complete` settles idle with no queued messages. Upstream leaves it closed until `/plan`. Cancellation, incomplete prose, reload, supersession, exit, and session replacement don't open it.
 - Escape in the ready-plan chooser runs `Stay in Plan mode`: the plan is kept and Plan mode stays active. Ctrl+C closes the chooser with no action. The plan is discarded *only* through the explicit `Discard plan and exit` item.
 - `Edit plan…` in the ready-plan chooser (or `Ctrl+G` while it is open), the `/plan` ready menu and the saved-plan menu opens the plan in `ctx.ui.editor`, which Pi wires to `externalEditor`/`$VISUAL`/`$EDITOR` through its own `Ctrl+G` (RPC uses its `editor` dialog). Saving replaces the stored plan with the same 50,000-character limit and empty-plan rejection as `plan_mode_complete`, persists it with the Plan state as source `user_edit` so reload, resume and tree moves restore it, and reopens the menu on the edited plan. The model is told once through a hidden `plan-mode-plan-edit` message carrying a unified diff. Implement here, Start fresh, `/plan show`, export and `pi-plan-mode:plan-approved` all use the edited text verbatim. Editing is refused while an agent run is active. A cancelled or unchanged edit changes nothing. An edit refused after the editor closes (run started, rejected, or the plan changed meanwhile) is reported and not applied, and its text prefills the editor the next time you edit the same plan in this session; a tree move or session switch drops it. Editing is not a decline.
@@ -50,6 +50,7 @@ Use a Codex-like `/plan` mode to explore a codebase, resolve important questions
 ## 📦 Install
 
 This release requires Pi 0.80.6 or newer.
+That is the loading floor. The stock Pi changelog lists `context_with_system` under 0.87.0; earlier 0.8x sources are unchecked. On a core that does not emit it, the package still loads but the hook-dependent features below may not run.
 Native PowerShell tool support requires Pi 0.84.3 or newer on Windows; earlier Pi versions omit that optional tool and retain the existing Plan policy.
 
 ```bash
@@ -65,11 +66,11 @@ pi -e npm:@nredd/pi-plan-mode
 Build and try this package locally from the repository root:
 
 ```bash
-make install-owned
+make install
 pi -e ./packages/plan-mode
 ```
 
-The package declares `dist/index.ts`, which is gitignored build output: run `make install-owned` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
+The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
 Install only from sources you trust because Pi extensions run with Pi's permissions.
 
 ## 🚀 Quick start
@@ -175,7 +176,7 @@ Limited `bash` uses a fail-closed Bash policy, including when an extension overr
 It accepts common inspection commands, read-only Git and npm queries, pipelines and command lists composed entirely of accepted commands, plus selected checks such as `npm test`, `npm run typecheck`, and `cargo test`.
 Case-insensitive `-i` is allowed for inspection commands such as `rg`, `grep`, and `git grep`. Commands where `-i` edits in place, including `sed`, stay blocked.
 It also accepts `hostname` without arguments and local Windows `tasklist` queries using reviewed display, filter, module, and service flags.
-Reviewed Git inspections may place `--no-pager` before the accepted subcommand.
+Reviewed Git inspections may place `--no-pager` or `--no-optional-locks` before the accepted subcommand.
 They may also place one or more complete `-C <path>` pairs before the accepted subcommand only when every path stays under the Pi working directory or a `trustedDirectories` entry (no `..`, no flags, no expansion beyond a leading `~`).
 Other targets are rejected so `git -C` cannot introduce executable configuration, hooks, filters, signing programs, or lazy-fetch remotes from an untrusted repository.
 `cd <dir>` follows the same rule and moves the effective directory for the following segments (`cd ~/code/pi && git status`).
@@ -341,7 +342,12 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Implement here** retains the Plan dialogue, structured questions, tool calls, completion evidence, and `Implement the plan.` kickoff in order.
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
-The `context` hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
+Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
+If the hook is never emitted, Plan still sends its transition contract messages and keeps `tool_call` enforcement, but the request-time work below does not happen: inserting the effective contract (or a fallback when compaction removed the transition), the decline contract, plan retention, and late tool-selection resolution or revalidation.
+If the host swallows a handler error, any of that work done before the error may already have happened, and the rest is skipped for that request.
+`tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
+After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
+The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.
 An inactive legacy state entry does not inject a Normal contract, so sessions that never entered Plan mode keep their ordinary context after resume or reload.
@@ -454,16 +460,16 @@ pi-plan-mode/
 │   ├── child-policy.ts                # State query and the Plan policy for subagent children
 │   └── plan-mode.ts                   # Planning policy and implementation handoff
 ├── dist/                              # Generated Jiti runtime (gitignored; `npm run build`)
-├── scripts/build-runtime.mjs          # Thin options for the shared root `scripts/runtime-builder.mjs`
+├── scripts/build-runtime.mjs          # Thin options for the shared `packages/test-lib/src/runtime-builder.mjs`
 └── tests/                             # Behavior and lifecycle coverage
     └── fixtures/                      # Package-specific helpers, doubles, and data
 ```
 
 The generated runtime is built from `src/index.ts` and does not import back into `src`.
 
-`tests/{confirmation,decline,policy,transcript}-session.test.ts` ports the seven retired process scenarios through the real core session and interactive harnesses. File-backed restore, canonical RPC select choices, all seven allowed/eleven blocked shell rows, and raw terminal clicks/Escape run without Pi binaries, owner configuration, polling, or sleeps. Only the Bash executor is inert; the production factory and admission hook run unchanged. `npm run check` includes these scenarios on Bun (verified with 1.3.14); `npm test` runs the full Vitest suite. Non-interactive session tests use the public-SDK `@nredd/pi-test-lib/harness`, verified on the pinned fork and stock Pi 1.5.2 with Node and Bun. The fixed stock scope is `tests/**/*.test.ts` excluding only `tests/transcript-session.test.ts` (`node ../../scripts/run-vitest.ts <node|bun> --exclude=tests/transcript-session.test.ts --maxWorkers=2` after building the package in an isolated stock dependency graph). This is not a stock full-package suite or typecheck claim; the full fork inventory is unchanged. Peer dependencies and the shipped runtime are unchanged.
+`tests/{confirmation,decline,policy,transcript}-session.test.ts` exercises planning, approval and handoff through real core sessions. The child-session cases live in `tests/host/`.
 
-`tests/transcript-session.test.ts` deliberately retains `createInteractiveHarness`/`InteractiveHarness` from `@earendil-works/pi-coding-agent/testing/interactive` and `VirtualTerminal` from `@earendil-works/pi-tui/testing`. That fork-only host imports core internals `AgentSessionRuntime`, `FooterDataProvider`, `KeybindingsManager`, `InteractiveMode`, and the core testing harness. It mounts `InteractiveMode.init()`, stops it with `stop()`, and drains rendering through `InteractiveMode.flushRender()` -> `TUI.flushRender()`; the terminal emulator needs `@xterm/headless@5.5.0`. None of those interactive seams is replaced or approximated by the shared harness.
+`tests/transcript-session.test.ts` mounts stock `InteractiveMode` through `@nredd/pi-test-lib/interactive` (an injected `@xterm/headless` terminal). That host activates no tools by default, so the scenario names `plan_mode_question` and `plan_mode_complete` in `allowedToolNames`; without them neither Plan tool registers and the questionnaire cannot mount. It asserts the plain collapsed question, answer and plan rows, then that `Ctrl+O` expands the full questionnaire and plan. It no longer imports `@earendil-works/pi-coding-agent/testing/interactive` or `@earendil-works/pi-tui/testing`, which stock Pi 1.9.0 does not export.
 
 Fork maintenance follows the split/diff-replay queue, never unreleased upstream main. Exclude `dist/` from replay; builds regenerate it and it is never committed. Run `npm run check` locally; the typecheck covers source and tests and inherits `noUncheckedIndexedAccess` and `erasableSyntaxOnly` from the shared strict configuration. Fixtures resolve relative to the package rather than the runner's working directory. The shared `@nredd/pi-test-lib` supplies `createRecordingPi`, recording contexts, faux turns, and deferred promises; package-specific adapters live in `tests/fixtures/`. Both Vitest configurations use `definePackageConfig` from the root factory. Runtime-builder tests publish only into per-test temporary output directories, never the package's shared `dist/`: concurrent SDK tests discover the package through it. The build script accepts an optional output directory (`node scripts/build-runtime.mjs <output-directory>`) under a build-owned test directory; normal builds still publish to `dist/`.
 
@@ -631,7 +637,7 @@ Custom tools and overrides of built-in names still require explicit Plan-policy 
 
 #### Plan reinjection
 
-The stable JSON field `implementationPlanRetention` controls whether and how long the `context` hook restores the exact approved plan when ordinary model context no longer contains it.
+The stable JSON field `implementationPlanRetention` controls whether and how long the `context_with_system` hook restores the exact approved plan when ordinary model context no longer contains it.
 Omit it or use `clear-on-start` for **Off — conversation history only**, the default Codex-like behavior with no active-plan state or hidden context injection.
 In the planning session, this policy sends `Implement the plan.` and relies on the accepted plan already present in ordinary conversation history.
 A fresh session or saved-plan implementation instead places the complete plan in one ordinary kickoff prompt because its planning history is unavailable or intentionally excluded.
@@ -683,7 +689,7 @@ Set it to a Pi key identifier, or omit it to disable the shortcut on the next lo
 Enabling, changing, or removing the shortcut requires `/reload` or restarting Pi, whether saved through Settings or edited in JSON.
 The current binding stays unchanged until then; Settings shows the configured value separately from the value loaded at startup.
 Pi snapshots shortcut registrations when binding the editor, so Plan mode registers once per extension runtime rather than attempting live rebinding.
-Other settings retain their existing watched reload behavior, and `/plan` commands are unchanged.
+Other settings retain their existing watched reload behavior; its debounce timer does not keep the process alive. `/plan` commands are unchanged.
 
 Avoid conflicts with Pi or other extension shortcuts; the startup value is a registration preference, not a guarantee that Pi accepts it or the terminal sends that key combination.
 Tree navigation and compaction do not apply pending shortcut changes.
@@ -849,8 +855,8 @@ Escape or `Stay in Plan mode` on a ready plan, or a message sent while a plan aw
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=plan-mode` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The #932 migration preserves 16 historical bullets: 0 exact bullets move to fragments
@@ -861,3 +867,18 @@ Historical attribution and released sections are unchanged; no issue IDs are inv
 
 MIT.
 See [`LICENSE`](./LICENSE).
+
+## Cuts
+
+Owner-approved cuts for the stock Pi 1.9.0 migration ([#1715](https://github.com/nredd/pi-harness/issues/1715)); production and test-only cuts are listed separately.
+
+Production:
+
+- Stock Pi 1.9.0 is the only supported host after fork removal. Context-only hosts are unsupported: request-time filtering of discarded and saved proposals uses stock's `context_with_system` hook.
+- Fork one-line collapsed tool rows, disclosure gutter and click-to-expand for `plan_mode_question`, `plan_mode_complete` and the `proposed-plan` message: stock 1.9.0 has no such rendering, so collapsed output is two plain rows and `Ctrl+O` expands. Approved by the owner; reason: fork-only TUI feature. The renderers in `src/question-tool.ts`, `src/completion-tool.ts` and `src/presentation.ts` are unchanged.
+
+Test-only:
+
+- `tests/transcript-session.test.ts`: dropped the `▸`/`▾` one-line row, per-row click-to-expand and re-collapse assertions. Approved by the owner; reason: the feature does not exist on stock. Kept: question/answer/plan rows and the `Ctrl+O` full-plan expansion check.
+
+Dead code: none removed. The Plan renderers in `src/question-tool.ts`, `src/completion-tool.ts` and `src/presentation.ts` are still called by stock Pi (including the expanded path used by `Ctrl+O`).

@@ -2,8 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { CHILD_ENTRY, isChildSession } from "../src/child.ts";
 import { register as registerGoal } from "../src/goal/index.ts";
-import { register as registerMonitor, TOOL_NAMES } from "../src/monitor/index.ts";
+import { register as registerMonitor } from "../src/monitor/index.ts";
 import { CONFIG, createGoalHost } from "./fixtures/goal-host.ts";
+import { TOOL_NAMES } from "./fixtures/monitor/helpers.ts";
 
 const NAMES = ["goal_update", ...TOOL_NAMES];
 

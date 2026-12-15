@@ -82,7 +82,7 @@ describe("preloaded skills in real child prompts", () => {
 					join(agentsDir, "scout.md"),
 					"---\nname: scout\ndescription: scout\ntools: read\nskills: review\nextensions: false\n---\nScout.\n",
 				);
-				registerAgents(loadCustomAgents(cwd!, false, { projectTrusted: false }));
+				registerAgents(loadCustomAgents(cwd!, { projectTrusted: false }));
 			},
 		});
 
@@ -119,7 +119,7 @@ describe("preloaded skills in real child prompts", () => {
 				const agentDir = getAgentDir();
 				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [packageRoot] }));
 				writeScout(agentDir);
-				registerAgents(loadCustomAgents(cwd!, false, { projectTrusted: false }));
+				registerAgents(loadCustomAgents(cwd!, { projectTrusted: false }));
 			},
 		});
 

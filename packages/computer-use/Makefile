@@ -1,3 +1,19 @@
+PACKAGE := computer-use
+include ../../Makefile
+
+PYTHON_SOURCE := tests/fixtures
+EXTRA_CHECKS = $(PYTHON_CHECK)
+ifeq ($(HOST),macos-arm64)
+EXTRA_CHECKS += && npm run coverage:swift
+EXTRA_ASSERTIONS = for (const arch of ["arm64","x64"]) { \
+	const binary=readFileSync(dir+"/prebuilt/macos/"+arch+"/bridge"); \
+	assert.equal(binary.readUInt32LE(0),0xfeedfacf); \
+	assert.equal(binary.readUInt32LE(4),arch==="arm64"?0x0100000c:0x01000007); }
+endif
+ifeq ($(HOST),linux-x64)
+EXTRA_CHECKS += && npm run coverage:rust -- --crate linux --output coverage/native-linux
+endif
+
 .PHONY: bridge bridge-all signing-cert
 
 bridge:  ## Build both macOS architectures for dev bundles and packed contracts; no-op elsewhere

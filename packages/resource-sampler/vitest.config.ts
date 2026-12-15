@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("resource-sampler", {
+const config = definePackageConfig(sources, {
 	provider: "v8",
 	test: { maxWorkers: 1 },
 });

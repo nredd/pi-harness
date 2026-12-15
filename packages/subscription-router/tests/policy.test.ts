@@ -386,7 +386,7 @@ it("adding an applicable active window cannot increase a measured binding score"
 		}
 });
 
-it("empty sets, unknown rules and retry exception are typed and deterministic", () => {
+it("empty sets and unknown rules are typed and deterministic", () => {
 	const a = member(0);
 	const b = member(1);
 	a.filters.push({ name: "confirmed-quota", result: { outcome: "unknown", reason: "unknown", rule: "pass" } });
@@ -398,11 +398,7 @@ it("empty sets, unknown rules and retry exception are typed and deterministic", 
 		emptyReason: "no eligible members",
 		recheckAt: NOW + 10,
 	});
-	expect(evaluate(remaining, [a, b], { reason: "retry", retryUnconfirmed: "p1/sonnet" })).toMatchObject({
-		chosen: "p1/sonnet",
-		override: "unconfirmed-retry",
-	});
-	expect(evaluate(remaining, [], { reason: "retry", retryUnconfirmed: "missing/ref" }).chosen).toBeNull();
+	expect(evaluate(remaining, []).chosen).toBeNull();
 	const legacy = { id: "l", name: "l", chain: [a.ref, b.ref], strategy: "balanced" as const };
 	b.filters = [];
 	a.filters = [];

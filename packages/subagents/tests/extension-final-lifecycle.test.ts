@@ -1,12 +1,14 @@
 /** Public index menu, workflow and lifecycle callbacks with real child sessions and private files. */
+
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
-import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { type FauxResponseStep, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { initTheme, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
@@ -31,6 +33,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -79,19 +82,7 @@ beforeEach(async () => {
 	sessionFile = join(env.dir, "parent.jsonl");
 	writeFileSync(sessionFile, "");
 	provider = registerFauxProvider({ provider: "index-final-lifecycle", models: [{ id: "child" }] });
-	const model = provider.getModel();
-	const runtime = await ModelRuntime.create({
-		authPath: join(env.dir, "auth.json"),
-		modelsPath: null,
-		refreshOnCreate: false,
-	});
-	registry = new ModelRegistry(runtime);
-	registry.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		api: provider.api,
-		apiKey: "faux",
-		models: provider.models,
-	});
+	registry = await fauxModelRegistry([provider]);
 });
 afterEach(async () => {
 	try {
@@ -127,7 +118,7 @@ async function bind(
 	bus.on("router:rpc:admit", ({ requestId }: { requestId: string }) =>
 		bus.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: true } }),
 	);
-	createSubagentsExtension({ clock, homeDir: env.dir })(boot.pi);
+	createSubagentsExtension({ clock, homeDir: homedir() })(boot.pi);
 	const context = ctx({
 		cwd: env.dir,
 		model: registry.find(provider.getModel().provider, "child"),
@@ -475,7 +466,7 @@ describe("index menu and branch races", () => {
 });
 
 describe("index scheduler and file errors", () => {
-	it("rethrows a non-strict canonical load error instead of binding a partially loaded registry", async () => {
+	it("rethrows a canonical load error instead of binding a partially loaded registry", async () => {
 		const dir = join(env.dir, ".pi", "agents");
 		mkdirSync(dir);
 		// Valid YAML, invalid tools shape: String(fm.tools) cannot invoke a string
@@ -491,15 +482,6 @@ describe("index scheduler and file errors", () => {
 		rmSync(join(dir, "broken-tools.md"));
 		await startSession(bound.boot.lifecycle, true, bound.context);
 		expect(bound.boot.pi.events.emit).toHaveBeenCalledWith("subagents:ready", {});
-	});
-
-	it("fails the canonical strict bind on malformed project frontmatter without starting a child", async () => {
-		configure({ strictAgentFiles: true });
-		const dir = join(env.dir, ".pi", "agents");
-		mkdirSync(dir);
-		writeFileSync(join(dir, "broken.md"), "---\ndescription: [unterminated\n---\nPrivate prompt.");
-		await expect(bind()).rejects.toMatchObject({ name: "ExtensionStartupError" });
-		expect(provider.state.callCount).toBe(0);
 	});
 
 	it("refuses resuming a real startup failure that never acquired a session", async () => {
@@ -908,7 +890,17 @@ describe("index retained defensive guards", () => {
 	});
 
 	it("skips only the unformattable group member and delivers its healthy sibling", async () => {
-		provider.setResponses([answer("bad member result"), answer("healthy member result")]);
+		// Children start in any order: every step answers the member its own prompt names.
+		const results: Record<string, string> = {
+			"bad member": "bad member result",
+			"good member": "healthy member result",
+		};
+		const step: FauxResponseStep = (context) => {
+			const prompt = JSON.stringify(context.messages.filter((m) => m.role === "user"));
+			const member = Object.keys(results).find((name) => prompt.includes(name));
+			return answer(member ? results[member]! : "unmatched");
+		};
+		provider.setResponses([step, step]);
 		const bound = await bind();
 		const bad = await spawn(bound, "bad member");
 		const good = await spawn(bound, "good member");
@@ -1187,7 +1179,14 @@ describe("index retained lifecycle callbacks", () => {
 		configure({ notificationResultChars: 1_000 });
 		const bodies = Array.from({ length: 6 }, (_, i) => `S${i}-HEAD${"x".repeat(1_500)}S${i}-TAIL`);
 		const holds = bodies.map((body) => heldResponse(body));
-		provider.setResponses(holds.map((h) => h.response));
+		// Children start in any order: each step answers the survivor its own prompt names.
+		provider.setResponses(
+			holds.map(() => (context) => {
+				const prompt = JSON.stringify(context.messages.filter((m) => m.role === "user"));
+				const index = holds.findIndex((_, i) => prompt.includes(`survivor ${i}`));
+				return holds[index]!.response();
+			}),
+		);
 		const first = await bind();
 		const ids = await Promise.all(bodies.map((_, i) => spawn(first, `survivor ${i}`)));
 		await Promise.all(holds.map((h) => h.entered));

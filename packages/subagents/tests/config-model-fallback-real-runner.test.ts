@@ -22,6 +22,7 @@ import { SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
 import { bootPi, flush, startSession, textOf } from "./fixtures/boot-extension.ts";
 import { fauxModelBackend } from "./fixtures/faux-model-backend.ts";
+import { writeFauxModels } from "./fixtures/faux-models-json.ts";
 import subagentsExtension from "./fixtures/home-extension.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 
@@ -47,6 +48,9 @@ function ctxFor(model: any, extra: Record<string, unknown> = {}) {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
@@ -72,6 +76,7 @@ beforeEach(({ onTestFinished }) => {
 	process.chdir(cwd);
 	process.env.PI_CODING_AGENT_DIR = join(cwd, "agent-dir");
 	faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+	writeFauxModels([faux]);
 });
 
 afterEach(() => {
@@ -186,7 +191,7 @@ describe("real runAgent honors and discloses an unavailable agentModels override
 		});
 
 		function schedule(requestedModel?: string, maxTurns?: number) {
-			registerAgents(loadCustomAgents(cwd, false, { projectTrusted: true }));
+			registerAgents(loadCustomAgents(cwd, { projectTrusted: true }));
 			const pi = {
 				events: { emit: vi.fn(), on: vi.fn(() => vi.fn()) },
 				exec: async () => ({ code: 1, stdout: "", stderr: "" }),

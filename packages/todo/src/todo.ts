@@ -129,7 +129,7 @@ export function registerTodoTool(pi: ExtensionAPI, options: { homeDir?: string }
 			// Legacy/error rows without a result snapshot still read the live store.
 			// A repaint alone cannot refresh Pi's settled-row cache. Subscribe weakly
 			// instead of polling forever; valid historical snapshots remain immutable.
-			// `probe` is a fork-core field; upstream 1.5 omits it, so read it structurally (absent = real render).
+			// Stock Pi 1.9.0's `ToolRenderContext` has no `probe` field, so read it structurally: absent = real render. Hosts that do probe set it true.
 			const probe = (context as { probe?: boolean } | undefined)?.probe;
 			if (state && !state.taskSnapshot && !probe && context?.invalidate) {
 				state.onRenderStateChange = () => {
@@ -154,7 +154,7 @@ export function registerTodoTool(pi: ExtensionAPI, options: { homeDir?: string }
 				state.taskSnapshot = { tasks: details.tasks, nextId: details.nextId };
 				queueMicrotask(() => context?.invalidate());
 			}
-			return renderTodoResult(result, theme, opts);
+			return renderTodoResult(result, theme, { ...opts, isError: context?.isError });
 		},
 	});
 }

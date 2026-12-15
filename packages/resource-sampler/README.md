@@ -44,7 +44,7 @@ Semantics:
 - `cpu` copies every `os.cpus()` counter when sampled. Bun returns lazy placeholders that read native
   counters on first property access; an unread stored baseline would describe a later instant.
 - Darwin enumerates metadata with fixed `/bin/ps -A -o pid=,ppid=,lstart=,time=,rss=,ucomm=`
-  and `LC_ALL=C`. Builtin FFI (Node >=26.1, Bun; toolchain pin in root `.bun-version`) then reads fixed symbols
+  and `LC_ALL=C`. Builtin FFI (Node >=26.1, Bun; Bun pin in the root `package.json`) then reads fixed symbols
   `proc_pidinfo`, `proc_pid_rusage` and `mach_timebase_info` from `/usr/lib/libproc.dylib`, without
   root, a compiler, addon or new binary/package dependency. Import/construction does not load FFI.
   Node emits its builtin experimental-FFI warning on first use; Bun does not. Node 22-25 keeps
@@ -170,26 +170,21 @@ of that exact child (never a PID probe); a cleanup failure is reported alongside
 (`AggregateError`), never instead of it. Regressions make readiness and the negative control fail
 and require the child reaped, including a child that ignores SIGTERM and needs SIGKILL, and inject a
 cleanup failure to require both errors. This cleanup is in-process only: if the test worker itself
-is SIGKILLed, no JavaScript runs and the child outlives it. The packed contract probe below instead
-runs in its own process group, which the gate kills on its Python timeout or `KeyboardInterrupt`
-while the leader is unreaped; an already reaped leader, or an unhandled SIGTERM/SIGHUP or SIGKILL of
-the gate, skips that cleanup and may leave members behind. The privacy
+is SIGKILLed, no JavaScript runs and the child outlives it. The privacy
 check samples with the library maxima (5s, 16384 PIDs, 16MiB) and never accepts a missing child as
 a pass: on a host whose processes exceed those bounds, or whose enumeration reaches the child only
 after them, it fails with the snapshot's coverage in the error. On Linux each process costs two
 `stat` reads, the `/proc/PID/exe` target bytes and `status`, so the byte bound can bind before the
-PID bound. `make check-resource-sampler-contract` builds and exercises an isolated installed
-tarball, with no Pi or siblings. Both run on existing macOS/Linux CI jobs.
-`dist` contains compiled ESM and declarations; the exact packed payload is contract-pinned. No install
-scripts or runtime dependencies. Releases publish through `publish.yml` with npm provenance; see
-[releases](../../docs/releases.md).
+PID bound. The package contract installs the archive without Pi or any sibling and checks the exported sampler.
+The `dist` directory contains ESM and declarations. The package needs no runtime dependencies or install scripts.
+Use the [monorepo workflow](../../docs/releases.md) for npm publication.
 
 ## Changelog fragments
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=resource-sampler` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The #932 migration preserves 1 historical bullet: 0 exact bullets move to fragments

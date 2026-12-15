@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { afterAll, test } from "vitest";
+
+import { generateSummaryDraft } from "../src/summary-review.ts";
+import { tempDir } from "./fixtures/harness.ts";
+
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+const testAgentDir = tempDir("pi-web-access-provider-summary-");
+process.env.PI_CODING_AGENT_DIR = testAgentDir;
+
+afterAll(async () => {
+	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	await rm(testAgentDir, { recursive: true, force: true });
+});
+
+test("summary generation preserves registered provider behavior", async () => {
+	const model = {
+		provider: "custom-gateway",
+		id: "upstream/test-model",
+		api: "custom-gateway-api",
+		baseUrl: "https://gateway.example.test",
+	};
+	const result = await generateSummaryDraft(
+		[
+			{
+				query: "test query",
+				answer: "Provider search answer.",
+				// @ts-expect-error -- untyped upstream test double
+				results: [{ title: "Source", url: "https://example.test/source" }],
+				error: null,
+				provider: "search-provider",
+			},
+		],
+		{
+			modelRegistry: {
+				find: () => model,
+				getAvailable: () => [model],
+				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
+				complete: async (_model, _context, options) => {
+					assert.equal(options.apiKey, undefined);
+					assert.equal(options.headers, undefined);
+					return {
+						stopReason: "stop",
+						content: [{ type: "text", text: "Summary from the registered gateway provider." }],
+					};
+				},
+			},
+			scopedModels: [],
+		},
+		undefined,
+		"custom-gateway/upstream/test-model",
+		undefined,
+		undefined,
+		1000,
+	);
+
+	assert.equal(result.summary, "Summary from the registered gateway provider.");
+});

@@ -9,7 +9,7 @@
  * - every child dies on `session_shutdown`, which pi fires for quit AND for /new, /resume, /fork
  *   and /reload (a reload replaces the extension runtime, so a monitor could not be reattached
  *   anyway). A SIGKILLed pi leaves pidfiles; the next session sweeps only dead owners' files
- * - plan mode: only `monitor_read` carries `readOnlyHint`, so the `pi-plan-mode` fork admits just
+ * - plan mode: only `monitor_read` carries `readOnlyHint`, so `@nredd/pi-plan-mode` admits just
  *   that. `monitor_start` runs arbitrary argv and goes through the normal `tool_call` guards
  */
 
@@ -27,7 +27,6 @@ import { MAX_MONITORS, MAX_TIMEOUT_S, MAX_TODO_LINKS } from "./validate.ts";
 import { MonitorWidget } from "./widget.ts";
 
 export const MESSAGE_TYPE = "session-kit:monitor";
-export const TOOL_NAMES = ["monitor_start", "monitor_read", "monitor_stop"] as const;
 /**
  * Lifecycle on `pi.events`, payload `{ sessionId, id, name, wake, match?, todos? }`: `started` once
  * per running monitor, `stopped` once when it exits, times out, is stopped or its session shuts

@@ -66,7 +66,7 @@ describe("git tools through a real session", () => {
 	it("commits only the named paths in house style and pushes; the guard blocks bash bypasses", async () => {
 		const { harness, repo, remote } = await session();
 		const [badSubject, broad, committed, noVerify, force, lease] = await runTools(harness, [
-			{ name: "git_commit", args: { subject: "lowercase subject", paths: ["a.txt"] } },
+			{ name: "git_commit", args: { subject: "first\nsecond", paths: ["a.txt"] } },
 			{ name: "git_commit", args: { subject: "Sweep everything", paths: ["."] } },
 			{
 				name: "git_commit",

@@ -4,5 +4,6 @@
     // nredd/pi-harness#880: constructor parameter properties
     "erasableSyntaxOnly": false
   },
-  "include": ["src", "tests", "*.ts"]
+  "include": ["src", "tests", "*.ts"],
+  "exclude": ["tests/host"]
 }

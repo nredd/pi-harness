@@ -1,6 +1,16 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("subagents", {
+// Vitest's environment override otherwise overrides even a project's fileParallelism: false.
+// Preserve the requested worker count for the ordinary project and serialize home writers.
+const workers = Number(process.env.VITEST_MAX_WORKERS ?? 2);
+delete process.env.VITEST_MAX_WORKERS;
+const homeFiles = [
+	"tests/skill-loader.test.ts",
+	"tests/resource-loader-settings.test.ts",
+	"tests/scenarios/worktree-isolation-e2e.test.ts",
+];
+
+const config = definePackageConfig([...sources, "tests/host/support.ts"], {
 	// `istanbul`, NOT the `v8` default. v8 under-reports badly on this suite:
 	// `src/env.ts` came out at 54.54% for the full run but 90.9% for
 	// `vitest run --coverage test/env.test.ts` — coverage cannot fall as more
@@ -30,7 +40,14 @@ const config = definePackageConfig("subagents", {
 	// subagent session the extension spawns. dedupe alone is insufficient (it only
 	// affects modules Vite resolves; without inline the runtime stays externalized).
 	test: {
-		maxWorkers: 2,
+		maxWorkers: workers,
+		projects: [
+			{ extends: true, test: { name: "ordinary", include: ["tests/**/*.test.ts"], exclude: homeFiles } },
+			{
+				extends: true,
+				test: { name: "home", include: homeFiles, fileParallelism: false, maxWorkers: 1, benchmark: { include: [] } },
+			},
+		],
 		setupFiles: ["./tests/fixtures/tmp-root-setup.ts"],
 		server: { deps: { inline: [/@earendil-works\/pi-/] } },
 		// Measure on every run, not only under `--coverage`.

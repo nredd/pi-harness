@@ -114,7 +114,7 @@ it("keeps a live survivor ahead of saved terminal history for that id", { timeou
 		status: "completed",
 	});
 	await h.session.reload();
-	fixture.restoreProviders(h);
+	fixture.restoreProviders();
 	h.setResponses([toolCalls({ name: "get_subagent_result", args: { agent_id: id } }), answer("LOOKED UP")]);
 	await h.session.prompt("lookup");
 	expect(outcomes(h, "get_subagent_result")[0]?.text).toContain("Status: running");

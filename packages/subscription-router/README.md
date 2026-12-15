@@ -4,10 +4,8 @@
 quota, confirmed exhaustion and explicit per-profile policy. Start with [installation and configuration](#standalone-use),
 then [reset/recovery commands](#reset-schedules-and-free-codex-resets) or [routing policies](#routing-policies-v1).
 
-Published to npm as `@nredd/pi-subscription-router` (public). Releases from `0.4.0` use signed package
-tags, npm provenance and tarball/checksum/manifest releases through the monorepo
-[release workflow](../../docs/releases.md); earlier versions were published manually without provenance.
-Use the [monorepo development commands](../../README.md), not the archived standalone repository.
+The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
+See the [monorepo development commands](../../README.md).
 
 ## Development
 
@@ -17,17 +15,13 @@ recording Pi doubles come from `@nredd/pi-test-lib`. The byte-pinned legacy orac
 formatting, linting and assists there. Snapshot provenance and oracle rules are below;
 `tests/policy-compatibility.test.ts` and `tests/policy-differential.test.ts` keep warning headers.
 
-Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router
-suite through its shared helpers and reject the real fork-only `tests/inprocess/footer-router.test.ts`
-graph. The fixed 494-case Node/Bun scope for the pinned fork and stock Pi `1.5.2` is the router
-suite minus these four `tests/scenarios/` files, which still run in the full fork suite:
+Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router suite and the package-local
+`tests/footer-router.test.ts` through the public SDK. Both run on Node and Bun. Historical stock-port decisions follow.
 
-- `core-settle-cancellation.test.ts` needs an active-run `ctx.signal` in `agent_before_settle`
-  that aborts while the handler is awaiting confirmation.
-- `ownership.test.ts` needs settlement cancellation and requester-owned selection state so a pin,
-  profile switch (including away-and-back), shutdown or abort invalidates in-flight recovery.
-- `recovery.test.ts` needs settlement cancellation to prevent recovery edits and a second
-  physical dispatch when a terminal failure is being confirmed.
+- `core-settle-cancellation.test.ts` was deleted (see "Approved test-only cut T1" below).
+- `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
+  away-and-back), shutdown or abort invalidates an in-flight retry confirmation.
+- `recovery.test.ts` runs the retry-recovery cases and pins that a terminal error stays inert.
 - `shared-runtime.test.ts` needs retry routing to carry the requesting session and its durable
   model changes, even if only a sibling session loaded the router extension.
 
@@ -43,11 +37,152 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 
 ### Cancellation ownership
 
-Recovery relies on core's active-run `ctx.signal` (core `v1.3.0-nredd.12` or later; `.11` and
-older hosts lack it and can commit a stale recovery after an abort). The real-child proofs live in
-the in-process stack suite, `tests/inprocess/router-{failover,ownership}.test.ts`.
-Core's ordinary retry omission happens *before* retry routing; invalidating that retry prevents
-new recovery edits, not rollback of an earlier committed edit.
+**Approved cut R1 (production feature, owner-approved, #1720): no settle-time recovery.** The owner approved this in the #1720 working
+session (no issue comment records it, so it is named here). The router registers no `agent_before_settle` handler: a terminal quota error
+(`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) is never confirmed, omitted with a `context_edit`, continued,
+marked or announced at the settle boundary, so the original error stands and only a fresh user request retries. Settle-time partial-output
+marking and the per-turn recovery caps went with it. The removal does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
+
+Unchanged by R1: the retry route (upstream auto-retries, `reason: "retry"`) was changed by R2-R6 and D2-D4 below, so it no longer confirms, marks or fails over; a route without a requester that is not a retry still writes through the registrant as before (retries: R2-R4 below); the usage cache, in-flight read coalescing and the
+provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
+stays an open owner decision; nothing here claims it.
+
+**Approved cuts R2-R4 (production feature, owner-approved, #1720): requesterless retry.** Stock passes `route()` the registering session's
+context and no requester, and the router cannot tell whether that session is the one asking or which credential the request used. For a
+`retry` carrying a failed model on such a route (`Router.retain`):
+- R2: no failure-inferred block and no physical-model switch. The failed model is kept, after the abort and denial checks; a failed model
+  outside the profile is refused rather than replaced. Nothing is picked, so nothing is silently substituted.
+- R3: no read-confirmed mark and no usage read, because the credential domain cannot be established; no cross-credential quota data is used.
+- R4: no policy trace (`router:decision`) is recorded; the retained model is still visible in the returned route.
+- Kept: a provider denial is latched and refused, a latched provider is refused, and an aborted request is refused. These are the same
+  checks the requester route runs (`refuseDenied`); nothing new is introduced.
+- Known ambiguity, unresolved: the denial latch is keyed by provider, never by credential. A denial seen on a requesterless retry latches
+  the provider for every credential in the process, so one credential's denial can refuse another's requests until `/router reset`. This
+  is existing behavior, shared with the requester route and `message_end`; it is not changed or fixed here, and credential isolation
+  remains an open owner decision.
+- Unchanged: a retry with a requester, and a requesterless route that is not a retry, route and write as before.
+
+**Approved cut R5 (production feature, owner-approved, #1720): refuse requesterless partial replay on any quota-shaped error.** A
+requesterless retry whose failed message is quota-shaped (`isQuotaError`) and already emitted output (nonempty text/thinking or a tool call)
+is refused with `PARTIAL_REPLAY_REFUSED`, without any exhaustion confirmation, because none can run there. Possible false positives: a
+transient per-minute throttle, a plain `429`, or any text matching the quota pattern is refused although the quota was never exhausted,
+where the requester route would confirm first and replay on the same model if unconfirmed. The user must retry explicitly. A non-quota
+failure with output still replays on the same model. R5 is separate from R2-R4.
+
+**Approved cut R6 (production feature, owner-approved, #1715): refuse a requesterless retry with no identified failed model.** Stock can
+omit `failed` (e.g. routing itself failed). With no requester and no failed model there is nothing to keep, and routing normally would pick
+another model without the credential domain being known. The route is refused with `RETRY_TARGET_UNKNOWN` and no model is substituted; the
+user retries explicitly. This also applies when a quota-shaped error already emitted output, even if exhaustion is unconfirmed. Separate from R2-R5.
+
+Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
+assertion was removed or weakened. Both run in the package `test` gate (default Vitest include).
+
+**Dropped production feature D1 (owner-approved, #1715): cross-credential isolation.** The credentials candidate
+(`nredd/stock-router-credentials-1715@74d3bb77`) is dropped wholesale and nothing from it is ported: there are no per-credential domains and no
+cold admit or usage refusal. Usage state stays provider-keyed and process-wide, exactly as on `35020bf6` (the usage cache, in-flight read
+coalescing and the provider denial latch), so one credential's quota data or denial can affect another's requests in the same process until
+`/router reset`. This is a production cut, separate from R1-R6 and from the test-only cuts below.
+
+**Dropped production code D2 (owner-approved, #1715): the requester-owned retry confirmation path in `src/index.ts`.** A retry never confirms,
+marks or switches on stock (R2-R4), so the requester branch of the route handler no longer routes retries at all: every retry, with or without
+a requester, keeps its failed model or is refused (R6). Removed from `src/index.ts`: `captureSelection` and the requester selection epoch
+(bumped on `session_start`, `model_select` and `session_shutdown`; the `model_select` handler is gone), the `assertCurrent` guard, the
+`routeEnv` usage `read` and `refresh` evidence confirmation, the `Confirmation` wiring, and the process-wide `FailureHistory` (its
+`succeeded()` call in `message_end` and `clear()` in `/router reset`). `RouteEnv.refresh` in `src/router.ts` is now optional and confirms
+nothing when absent; `Router.confirm`, `FailureHistory` and `confirmEvidence` were left for D3. Production cut, separate from the test-only cuts below.
+
+**Approved test-only cut T3 (coverage, owner-approved, #1715): `tests/usage-rpc.test.ts` "refuses a retry when its captured manager view becomes
+stale".** It pinned the requester selection guard removed by D2. Added `tests/router.test.ts` "confirms nothing when the host supplies no
+evidence refresh" for the optional `RouteEnv.refresh`. No threshold changed.
+
+**Dropped production code D3 (owner-approved, #1715): `Router.confirm` and the evidence-confirmation chain.** With no production caller left after
+D2, removed from `src/router.ts`: `Router.confirm`, the retry-confirmation block of `Router.route` (a retry reaching `route()` now picks like a
+fresh request; the extension never sends one), `RouteEnv.refresh`, `RouteEnv.assertCurrent` and `isCurrent`. Removed from `src/evidence.ts`:
+`FailureHistory`, `confirmEvidence`, `evidenceChain`, `failureEvidence`, `readEvidence`, `composeEvidence`, `neverMarks`, `UsageRead`,
+`FailureContext`, `ConfirmationEvidence`, `Evidence` and the `MAX_*_BLOCK_MS` caps. `src/evidence.ts` is deleted and the `EvidenceDecision` type no longer exists. Removed from
+`src/policy.ts`: `PolicyContext.retryUnconfirmed` and its `unconfirmed-retry` override. Proof of deadness: `grep` finds no caller of any of these
+outside tests, and no route in the extension reaches them. Removed with it: `ExhaustionTracker.record`, `markEvidence`, the `evidence`/`expiry`/`cause`/`markedAt` mark fields, the failure-dedupe and
+collector-lifetime logic of `ExhaustionTracker`, `COLLECTOR_EVIDENCE` and `COLLECTOR_FRESHNESS`. The remaining mark machinery and the
+provider declarations are removed by D4 below. Production cut, separate from the test-only cuts.
+
+**Dropped production code D4 (owner-approved, #1715): the exhaustion-mark machinery, failure classification and the evidence declarations.**
+After D3 nothing in the extension ever wrote a mark, so `grep` found no production caller of `ExhaustionTracker.mark`/`blocking`/`active`/
+`reconcile`/`subscribe` (callers were `Router.quotaFilters`, `subscription_usage`, the usage RPC, the view writer and
+`CodexResets`). Removed:
+- `src/exhaustion.ts`: `ExhaustionMark`, marks, backoff, projection, `blocking`, `active`, `reconcile`, `subscribe` and the clock
+  constructor arguments. The tracker is now the provider denial latch only, `new ProviderDenialLatch(denialDir?)`;
+  The legacy `ExhaustionTracker` alias has been removed.
+- `src/router.ts`: the confirmed-mark branch of `quotaFilters` and the `observeResets` hook (`UsageService.observeResets`,
+  `UsageDecider.observeResets`). The always-passing `confirmed-quota` filter is kept so persisted decision JSON keeps its shape.
+- `src/failure.ts`: every non-denial class (`billing`, `daily`, `rolling`, `hinted`, `per-minute`, `unknown-quota`, `weak`, `not-quota`),
+  `nextPacificMidnight` and the quota parsers. Only `isProviderDenied` remains, which `Router.refuseDenied` and `message_end` use.
+- `src/config.ts` and `schemas/subscription-router.schema.json`: the provider declarations `evidence`, `fallbackOnReadError` and `failure`
+  (`parser`, `minHintSeconds`, `repeat`, `maxBlockMinutes`). A config that sets them is now rejected as an unknown key. The "Confirming
+  evidence" README section and `examples/providers.json` entries were removed with them.
+- `src/index.ts` output: the `subscription_usage` tool no longer lists `blocked ...` lines or `details.blocks`, the usage RPC reply is
+  `{ snapshots }` without `blocks`, and `/router reset` only clears provider denials.
+- `src/view.ts`: `describe`, `ProviderView` and `UsageReplyV2` (the v2 reply was never served); only `ProviderDisplay` remains.
+- `src/view-store.ts`: mark rows and the tracker subscription; `bindViewStore(agentDir, usage)`. Rows carry no `marks` field. Readers
+  (`session-kit`, `preset`) treat `marks` and RPC `blocks` as optional, so they are unchanged; `tests/fixtures/router-view.json` (writer and
+  `session-kit` copies) lost its `marks` entries and one `session-kit` reader assertion went with the fixture's observed mark. The shared
+  `views.json` reader fixture still carries `marks`/`blocks` for readers that tolerate them.
+- `src/usage.ts`: the `subscribe` unsubscribe closure (never called).
+Still present, not dead: the always-pass `confirmed-quota` filter name, so `router:decision` entries keep their shape. Production cut.
+
+**Approved test-only cuts T5 (coverage, owner-approved, #1715): tests that only exercised the code removed by D4.**
+- `tests/scenarios/inferred-evidence.test.ts`, `tests/reset-reconciliation.test.ts`, `tests/failure.test.ts` (classification tables; replaced by
+  a small `isProviderDenied` table), `tests/view.test.ts`
+- `tests/view-store.test.ts`: the mark-based cases "publishes the latest marks and clears them without a usage read", "cold publisher
+  preserves live rows", "oversized reading does not retain cleared blocks", "unsubscribes from cache and tracker updates" and "replaces a
+  nonempty prior view with a bounded projection when the current view exceeds the reader cap"; the symlink, total-cap and stale-alias cases
+  were rewritten without marks
+- `tests/router.test.ts`: "leaves a continuation's previous model once its family is marked", the `ExhaustionTracker` backoff and reset
+  cases; `tests/usage-rpc.test.ts`: "expires a confirmed no-reset block by elapsed time after rollback", "keeps confirmed no-reset backoff across
+  wall jumps until elapsed expiry", the mark clamp case of the admission test, and "tool names the families of a model-scoped block" (the
+  non-string admission test was rewritten without a mark)
+- `tests/codex-resets.test.ts` and `tests/usage.test.ts`: the mark and `reconcile` assertions (the cases themselves stay)
+- `tests/policy-differential.test.ts`: random tracker marks are no longer generated or compared with the oracle; the snapshots were regenerated
+- `tests/policy-schema.test.ts`: the `evidence`, `fallbackOnReadError` and `failure` accept and reject rows, replaced by three "unknown key" rows
+- `tests/antigravity.test.ts`: the `describe()` view assertion
+- `tests/fixture-boundary.test.ts`: "rejects the real router footer test's transitive fork interactive host" is replaced by "the real router footer test reaches the stock interactive host without fork testing exports" and "rejects an injected fork interactive host in the real router footer test graph"
+- `tests/usage-rpc.test.ts`: "notifies terminal exhaustion only for an active requester (cancelled=%s)" (two params; it pinned the settle-time notice removed by R1)
+- `tests/scenarios/failover-bounds.test.ts`: "an already-running exhausted profile settles with error, not a parked or scheduled replacement" and "changing quota evidence and physical destinations never resets terminal recovery budgets" were replaced by R1 cases of the same files
+
+**Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
+requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
+behavior changes and no threshold was lowered; R2-R4 behavior is covered by `tests/retry-target.test.ts` and `tests/extension-retry.test.ts`.
+Deleted files:
+- `tests/scenarios/ownership.test.ts` (stale selection after pin, other profile, away-and-back, shutdown, abort during confirmation) and its `tests/fixtures/ownership.ts` (plus the `fixture-boundary.test.ts` assertion on it)
+- `tests/scenarios/concurrent-confirmation.test.ts` (concurrent confirmation recovery, 3 orderings)
+- `tests/scenarios/destination-context.test.ts` (provider switch on retry then destination overflow)
+- `tests/concurrent-deadline.test.ts` (R1 at 20s with R2 still fetching)
+Deleted tests:
+- `tests/scenarios/inferred-evidence.test.ts`: P2/S5/K1/L3 daily 429, S6/L1/L2 95s hint, two-hour hint cap, S8/L7 unknown 429 backoff, P5 anthropic API key, S1 fresh read, S6 raised `minHintSeconds`, S3 `fallbackOnReadError`, declared evidence without `read`, C1/C3, C1 earliest reset, C4, C6, C8, both C9 cancellation cases, both C9 selection-change cases, C10 partial output marked
+- `tests/scenarios/shared-runtime.test.ts`: "invalidates a requester without its own router extension" (both cases)
+- `tests/scenarios/policies.test.ts`: "new policy trace records unconfirmed retry affinity", and the `retry` row of "empty-output $failure error"
+- `tests/scenarios/recovery.test.ts`: the `retry` case of "does not replay emitted text or tool calls", the `unconfirmed quota` case of "preserves core same-model recovery after partial %s", and "retry quota error recovers to B"
+- `tests/policy-compatibility-edges.test.ts`: the `confirmed-retry` state, with its snapshot entries removed
+
+**Approved test-only cuts T4 (coverage, owner-approved, #1715): tests that only exercised the code removed by D3.**
+- `tests/evidence.test.ts` (whole file: evidence chain, `FailureHistory`, `confirmEvidence`)
+- `tests/router.test.ts` (added instead: "provider denial latch" tests for the live denial branches): "refuses confirmation before and after a denial during refresh", "confirms nothing when the host supplies no evidence refresh", "stops a retry if denial arrives during quota confirmation", "stops a repeated terminal retry without reannouncing the denial", "refuses terminal retries without reading usage and skips sibling models on a later route", "retries the same model on a 429 that a fresh usage read does not confirm", "does not mark from a confirming read that returned no live data", "honors an aborted signal before routing and after a confirming read", "advances the chain on a confirmed 429 and pins the entry's thinking level", "keeps another family of the same provider eligible after a family-scoped block", "keeps confirmed and unconfirmed retry semantics under balancing"
+- `tests/antigravity.test.ts`: the `Router.confirm` admission cases "does not extend or revive a %s reset after rollback", "shortens admission on a forward step without restoring the wait on rollback", "expires overlapping %s resets hidden behind an earlier block" and "bounds implausible resets"
+- `tests/collectors.test.ts`: "admits a model once the collector that confirmed its block retires"
+- `tests/usage.test.ts`: "Router.confirm writes nothing when no-reset evidence expires before commit"
+- `tests/policy.test.ts`: the `retry` exception part of "empty sets, unknown rules and retry exception ..." (the test is kept as "empty sets and unknown rules are typed and deterministic")
+- `tests/router.test.ts`: "does not read usage for a non-quota retry" and "falls through to the first eligible entry for a retry of a model outside the chain"
+- `tests/usage.test.ts`: "no-reset evidence expires before commit" (`ExhaustionTracker.record`)
+- `tests/policy-compatibility-edges.test.ts`: "preserves overlapping exact-snapshot confirmations in both completion orders" (snapshot entries removed)
+- `tests/policy-compatibility.test.ts` and `tests/policy-differential.test.ts`: the `retry` reason is no longer generated or compared against the legacy oracle (snapshot regenerated); `tests/policy-routing.test.ts`: the `unconfirmed-retry` override assertion
+
+**Approved test-only cut T1 (coverage, owner-approved, #1715): delete `tests/scenarios/core-settle-cancellation.test.ts`.** It was a core-only
+contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.signal` aborting while a handler awaits). Cut R1 removed the
+router's use of that hook, and `tests/scenarios/recovery.test.ts` and `tests/usage-rpc.test.ts:806` pin that no handler is registered. No
+production behavior changes; this is separate from the production cuts R1-R6. No coverage threshold was lowered.
+
+The terminal cases in `tests/scenarios/` and `../session-kit/tests/host/quota-goal.test.ts` require the original error to stand without a second dispatch.
+Retryable 429 cases exercise dispatch, ownership and cancellation in this package. The package contract checks the shipped extension against stock Pi.
+Scripted responses stay with the relevant tests.
 
 ### Legacy routing receipts
 
@@ -70,19 +205,21 @@ JITI_FS_CACHE=false npx vitest run test/policy-compatibility-edges.test.ts -u
 These commands use the historical base's `test/` directory, not the current `tests/` layout.
 That old-base run wrote three snapshots, with all three tests passing. The resulting snapshot was
 copied back unchanged; both compatibility suites then passed against the policy implementation
-without snapshot updates. All observations, credentials and errors are synthetic.
+without snapshot updates. Later approved cuts changed the live snapshots. All observations, credentials and errors are synthetic.
 
 SHA-256:
-- `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
-- `policy-compatibility-edges.test.ts.snap`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
+- Original `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
+- Current `policy-compatibility.test.ts.snap`: `35d4485bcd5782818600f6401359bd4648c51f77916e5da9e4861018dd734141`
+- Archived `policy-compatibility-edges.test.ts.snap` at `3a0df3a9e71f987bf27d410bd514933a44078e9f`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
+- Current `policy-compatibility-edges.test.ts.snap`: `acbdf9144cc8eb4b786a28362a1459ff760c9d0c53411b1812572fe32b0e3536`
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
-differential property over random snapshots, tracker marks, incumbents, request reasons and retry
-outcomes. Git blob pins prove the reference source is unchanged; the oracle never delegates to
+differential property over random snapshots, incumbents and request reasons (tracker marks and retry
+outcomes were dropped by D4 and R2-R6). Git blob pins prove the reference source is unchanged; the oracle never delegates to
 production selection/routing. No new generator dependency is required.
 
 The receipts include route/thinking, legacy parsed omissions, complete decision JSON/text, complete
-status output, confirmation reads, tracker marks, admission/recheck hints and failures across all
+status output, admission/recheck hints and failures across all
 legacy strategies. Edge cases include numeric hysteresis/roundoff, missing timing, exact/past resets,
 stale-grace boundaries, family/provider overlap, all-blocked multi-window hints, overlapping exact
 confirmations in both completion orders, partial output and cancellation. Do not update these against
@@ -104,7 +241,7 @@ because any tool rewrite would violate the byte pins.
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
 `router/<profile>` virtual models for pi (>= 0.99) that route across included subscription quota.
 Each profile has a chain of physical models and an optional routing strategy. Ordered routing
@@ -156,16 +293,14 @@ legacy strategies keep their behavior and serialized decisions.
 
 ### Provider declarations
 
-Optional top-level `providers` entries are keyed by Pi provider ID. `collector`, `evidence`,
-`fallbackOnReadError` and `failure` apply now (see [confirming evidence](#confirming-evidence));
+Optional top-level `providers` entries are keyed by Pi provider ID. `collector` applies now;
 `label` (#1403), `quotaGroup` (#1405) and `windows` (#1401) are validated and loaded but not applied yet ([design decisions](#design-decisions)).
 
 Merge declarations from [here](examples/providers.json) into an existing config, keeping its
 `profiles`. The example's `profiles: {}` registers nothing. No declarations are installed by default.
 
-- `label` takes both `full` and `compact` display names. `quotaGroup` opts providers into shared
-  exhaustion marks: set the same group on each provider that really shares quota. Leave it unset
-  to keep marks separate, including API-key and Vertex identities.
+- `label` takes both `full` and `compact` display names. `quotaGroup` is validated but not applied (see
+  [design decisions](#design-decisions)).
 - `windows` declare `requests`, `tokens` or `usd` limits. A rolling window needs positive
   `durationMinutes`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`),
   `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`) and `every: "day"`.
@@ -177,18 +312,9 @@ Merge declarations from [here](examples/providers.json) into an existing config,
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
   client is shipped; the built-in `antigravity` collector reads the credential Pi's
   `pi-antigravity` provider already holds (see [here](#antigravity-collector)).
-- `evidence` lists unique adapter IDs in order: `read`, `failure` and `observed`.
-  `fallbackOnReadError` opts in to continuing after a failed read; `failure` can declare
-  `parser`, `minHintSeconds` (non-negative), `repeat` (`count` and `withinMinutes`) and
-  `maxBlockMinutes` (at most 1440). `minHintSeconds` sets the hint floor: 60 seconds by default, and
-  a lower value lets shorter hints mark. A higher value only narrows what the `failure` adapter
-  infers: the never-mark line stays at 60 seconds, so a collected provider still reads a longer hint. `maxBlockMinutes` only lowers: the 24-hour and 60-minute
-  caps and the billing and unknown-shape backoff. `parser` is accepted, but one
-  classifier reads both generic and Google RPC bodies. `observed` is skipped until the request
-  ledger lands (#1401).
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
-settings except inside `collector.options`. The loader also checks that `timeZone` is known
+settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
 by `Intl`. Configs that omit `providers` keep their existing behavior. `providers` is now a
 reserved root key: an invalid value such as `null` rejects the whole file, so no profiles
 register. Other unknown root keys are still ignored.
@@ -198,38 +324,20 @@ register. Other unknown root keys are still ignored.
 Owner decisions for the provider-agnostic router (2026-11-21, #1398; re-derived slice list [here](https://github.com/nredd/pi-harness/issues/1398#issuecomment-7122570197)). Each holds today unless an
 issue is named:
 
-- Evidence chain: a mark needs evidence, and a fresh read is one adapter of several. Decision
-  record 1 is in [confirming evidence](#confirming-evidence)
-- Inferred thresholds (the `failure` adapter, which runs only when the evidence chain reaches
-  `failure`; full rules in [confirming evidence](#confirming-evidence)): a daily token wall, a 10-minute
-  spend window, a retry hint of at least `minHintSeconds` (default 60), or a 402/billing code or
-  affirmative payment-exhaustion failure marks on the first failure; a bare quota status marks the
-  model on its second distinct failure within 10 minutes with no success between (`failure.repeat`
-  can override `count` and `withinMinutes`); a per-minute limit never marks. An inferred mark lasts
-  at most 24 hours for a daily limit and 60 minutes otherwise (`failure.maxBlockMinutes` can only
-  lower these caps and the 5-minute doubling backoff); read-confirmed marks use the provider's
-  reported reset (or the 5-to-60-minute backoff when none is reported)
-- Auth failures (401/403) surface to the caller and never create quota marks. A credential-level
+- Auth failures (401/403) surface to the caller. A credential-level
   service denial is handled separately (see [terminal provider denial](#terminal-provider-denial)).
 - Collectors register across extensions through the versioned registry in
   [collector extensions](#collector-extensions)
 - Credit and overage `pools` are display-only. In collector readings (`UsageService.decisionFor`),
-  only percentage windows block; a live confirmed mark (inferred or read-confirmed) still blocks
-  in `Router.quotaFilters` before `decisionFor` runs, even when the cached snapshot has
-  `credits.unlimited: true`. Of `credits`, only `unlimited` affects collector decisions and scoring
+  only percentage windows block. Of `credits`, only `unlimited` affects collector decisions and scoring
   (it prevents `decisionFor` from blocking on windows and scores as `unlimited` while the snapshot
   is fresh; expired/stale snapshots never score as `unlimited`), and a balance never bypasses a
   window
-- Decision record 2, persistence: inferred marks and the request ledger persist under
-  `<agentDir>/router-state/`, eventually consistent across processes, and bad state fails open.
-  Read-confirmed marks stay in memory only. Not built yet: marks live in memory (#1402, with L8
-  reload) and the ledger does not exist (#1401, with declared `windows`, `observed` and L5 early
-  clear)
-- The router atomically writes cached quota readings and active blocks to
+- The router atomically writes cached quota readings to
   `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
   disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
   capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
-  reading exceeds either budget, its active blocks are still kept if they fit, later rows that fit
+  reading exceeds either budget, it is dropped, later rows that fit
   are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
   its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
   preserves the prior file). Broken or blank collector display metadata falls back to the provider
@@ -239,9 +347,9 @@ issue is named:
   Limits:
   - Pi processes sharing an agent directory are last-writer-wins. A cold process preserves the
     previous file until it has data to publish. After the original publisher exits, `/stats`
-    ages its readings to stale and shows blocks until their actual provider `until` deadlines.
+    ages its readings to stale.
     #1440 tracks a lease design with writer-owned views and retrieval-time selection.
-  - When the file budget runs out, later providers or blocks can be dropped without a
+  - When the file budget runs out, later providers can be dropped without a
     reader-visible truncation indicator (#1440).
   - Labels, families and `display.full` come from trusted in-process collectors. Built-ins are
     fixed, but a custom collector returning account text as a label will persist it. #1440
@@ -259,7 +367,7 @@ issue is named:
 - Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below
 - Balanced `direct`: stays on the eligible previous model when supplied, otherwise uses the balanced pick
 - `continuation`: stays on the model that last answered, unless unavailable or quota-blocked; balancing applies only when it must leave
-- `retry` (upstream auto-retry, e.g. a 429): runs the provider's [evidence chain](#confirming-evidence). Confirmed -> mark and advance. Otherwise retry the same model
+- `retry` (upstream auto-retry, e.g. a 429): keeps the failed model, or is refused when it names none or a denial or partial quota replay applies; never confirms, marks or advances (cuts R2-R6, D3)
 - All blocked: the request fails with the earliest known reset
 
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
@@ -292,7 +400,7 @@ Limits:
   are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
-  proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
+  proof (a failed provider read admits), so it keeps waiting for
   the saved target while that is still ahead; only a fresh refusal re-parks from `waitMs`.
 
 Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
@@ -314,7 +422,7 @@ agrees across a wall-only step; only timestamp-only snapshots fall back to `wall
 (`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take the caller's captured observation (`fresh`) and
 never read a clock for it. Failed refreshes still make cached usage stale.
 
-The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
+A read with a `notBefore` boundary needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or
 backed-off read confirms nothing. If a later failure supersedes an in-flight read, earlier callers
 follow the newer read (or its fresh cached result), rather than treating supersession as failure.
@@ -330,14 +438,15 @@ Confirmation evaluates that exact returned snapshot, not a potentially different
 
 When the router receives a `403` with a recognized affirmative service denial for the credential,
 rather than a temporary error or permission refusal for a request or model, it latches the provider
-and surfaces a fixed diagnostic instead of the response body. Later router selections and admission
+and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
+malformed or truncated JSON never latches a denial. Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
 blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
 sessions also recheck it before handing off credentials. Other providers stay eligible.
 
 Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
 `<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
-Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
+Only an explicit `/router reset` clears these markers; it does not
 change provider state. If the marker cannot be written, the process keeps the denial in memory.
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
 Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
@@ -351,162 +460,6 @@ and a routed request can cross the final send boundary after another session lat
 These core boundaries are tracked in [#1658](https://github.com/nredd/pi-harness/issues/1658).
 Some core transports can also discard HTTP status before the router receives an error; the router
 cannot classify a statusless error as a 403.
-
-### Confirming evidence
-
-Decision record: marks need evidence, and a fresh usage read is one of several adapters. This
-replaces the old rule that only a fresh read may mark: without it a metered provider, or a
-collected provider used with an API key, never failed over.
-
-Decision records (owner, 2026-11-23). The C9 rule has a test that fails if it is widened or removed;
-the others rest on the named existing tests (S15, the failure classifier rows, the L7 dedupe test):
-
-- C9 (commit only while the requester's selection is current) applies to inferred marks only. A
-  read-confirmed mark is shared provider state and is written whether or not the requester's
-  selection is still current (after a pin or profile switch). A cancelled request (aborted signal)
-  writes no mark of either kind
-- A weak match never reads (S15): it is never confirmed, so a collected provider's read never
-  runs for it
-- Unlisted wrapper labels are ignored by design: `Gateway error (503): Daily quota exceeded` is
-  prose and reads as daily. A status counts only from a leading status or a wrapper listed in
-  `PREFIXED_STATUS` (`src/failure.ts`), so a new core wrapper label must be added there
-- An explicit per-minute limit, unquoted or structured, beats a 402 or billing wording; a quoted
-  value (`402: payment required for plan "PerMinute"`) stays billing
-- Dedupe follows L7: a failure keyed by model and message timestamp counts once while its mark
-  is live. Dedupe never compares `markedAt` with the failure time (`markedAt >= evidenceAt`),
-  which would drop a distinct failure that happened before the first confirmation finished.
-  `markedAt` is provenance for the status views only
-
-Never-mark rules run first, for every provider: an auth (401/403), 5xx, transport, safety,
-per-minute or weak failure is never confirmed, whatever its wording, so not even a collected
-provider's read can mark one. Per-minute means an explicit per-minute window, which beats billing
-and daily wording in the same error (against billing only a structured window or unquoted wording:
-`402: payment required for plan "PerMinute"` stays billing), or a hint under 60 seconds (under `minHintSeconds` when that
-is lower). Weak means the gate matched with no quota verdict, e.g. `processed 429 tokens` (S15).
-Affirmative window exhaustion prose is a verdict, not weak: Anthropic streams statusless
-`You have reached your weekly usage limit` or `5-hour limit reached`, so a usage, weekly, 5-hour
-or session limit followed by reached/hit/exceeded (or reached your ... limit, unnegated) reaches
-the read, and without a usage source counts as a bare quota status.
-A status counts only in leading (`429: ...`) or core's wrapper position, `<provider> API error (<status>): `,
-`OpenAI Decisions error (<status>): ` or `llama.cpp error (<status>): `;
-any other parenthesized number, e.g. `Request ID (402)`, is prose. Error types such as `SAFETY` or
-`UNAVAILABLE` veto only as a structured field or at the start of the message; inside a quota
-message they, like free-text words such as "blocked", are not negative evidence.
-
-Then each provider runs its `evidence` chain in order, default `read` then `failure`. An adapter
-blocks (mark), clears (authoritative "not blocked", stop) or abstains (ask the next one):
-
-- `read`: the fresh usage read above. An available read blocks or clears, so a collected
-  provider keeps read-only confirmation. No collector, or an API-key credential (`sk-ant-api...`
-  on `anthropic`), abstains: only then may the failure infer. Every other read clears unless
-  `fallbackOnReadError`: failed, stale, older than the failure, without a usage credential, or
-  from a collector replaced or retired during the read
-- `failure`: classifies the failure text. A daily window token marks the model on the first
-  failure until the next 00:00 `America/Los_Angeles`, at most 24 hours. A retry hint of at least
-  `minHintSeconds` (default 60) marks it until the hint, at most 60 minutes, and a 10-minute spend
-  window until it ends. A 402, a billing error code (`billing_hard_limit_reached`,
-  `insufficient_credits`, ...) or affirmative payment exhaustion (`payment required`,
-  `credits depleted`, `insufficient credits` or `balance`, `credit balance is too low`,
-  `billing hard limit`) marks the whole provider with the 5-minute doubling backoff. Wording
-  inside a quoted value or a 4xx validation error, e.g. `Invalid enum value 'insufficient credits'`,
-  never does, nor does a bare mention of billing, e.g. `Invalid billing address`. A bare quota status marks the model with that backoff on
-  its second distinct failure within 10 minutes, with no success between. A failure at or before
-  the model's latest success never counts or marks, however late its confirmation finishes. Auth
-  errors surface as they are
-
-A deadline is measured from the failure: a hint or window reset that already passed when
-confirmation finishes writes no mark, and only a decision without a deadline backs off. One
-failure, keyed by model and message timestamp, counts once: confirmed twice, e.g. by racing
-requests, it neither adds a repeat nor grows the backoff, while distinct failures count separately
-even when both precede the first confirmation. Late or weaker evidence never shortens a live
-inferred mark: an older 95 s hint confirmed after a newer daily 429 counts, but the daily deadline
-stays. The deadline check and the write share one clock sample. Cancellation during the evidence
-wait writes nothing, and an inferred mark is committed only while the requester's selection is
-still current, checked right before the write on every path (retry, settle recovery and the
-partial-output mark). A read-confirmed mark is shared provider state and is written regardless. Inferred marks carry `evidence: "inferred"` plus `expiry` (`hinted`, `window-reset` or
-`backoff`) and `cause` (`quota` or `billing`); their window names start with `inferred:`, so the
-display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
-Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
-provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
-and failure counts. Inferred marks live in memory only for now (#1402).
-
-Mid-run recovery: upstream doesn't retry terminal quota errors (`insufficient_quota`, billing,
-`subscription_sharing_usage_limit_exceeded`), so they end the run. At `agent_before_settle` the
-router confirms the block, omits the failed assistant message with a `context_edit` (pi won't
-continue a context ending in an assistant message), and continues once on the next chain model.
-Each chain model gets at most one recovery per user prompt. Router quota failover refuses failed
-messages containing nonempty text/thinking or any tool call: emitted output cannot be retracted
-safely, so retry explicitly instead of switching models. Core's same-model transient retries and
-recoverable length/overflow retries are unchanged, including partial attempts core already omitted.
-A partial quota error, retryable or terminal, is confirmed and marked before refusing failover, so
-the next prompt skips the exhausted scope; the partial message is never omitted or continued. Prior successful tool turns remain in context and
-are not re-executed by router recovery.
-
-Continuous failover requires a routed binding, e.g. a subagent tier `deep: ["router/deep"]`.
-A static list of physical tier members selects once at admission; neither that list nor a manual
-physical pin gains implicit cross-provider recovery. A routed child keeps its agent/session,
-virtual selection, tools and completed results. Actual physical response/activity metadata and
-effective thinking follow the destination; core retains responsibility for thinking clamping,
-context limits and compaction. Failure to compact does not authorize truncation or tool replay;
-a provider context error remains explicit if ordinary core recovery cannot finish.
-
-The default remains hybrid: cached eligibility before each request and evidence after
-quota-looking failures. Low remaining quota alone is not exhaustion. Authentication, permission,
-model and transport errors never mark; a billing failure infers a provider-wide mark only through
-the `failure` adapter, after any authoritative read. There is no predictive switch, new recovery engine,
-cross-tier or paid API fallback.
-
-Recovery captures the requesting session's selection generation, durable model-change identity
-and cancellation signal before awaiting confirmation. The durable identity also guards requesters
-using a shared route without loading their own router extension. Manual pins, another profile, away-and-back selection, session replacement
-or cancellation invalidate its permission to omit context, continue, record a routing decision,
-announce a switch or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
-dispatching under the new selection. Physical response metadata updates do not invalidate selection. Valid shared
-quota observations remain shared; a cancelled collector still cannot confirm a block. Recovery
-budgets and edits remain session-owned, including when siblings share one runtime. An exhausted
-running child settles with error rather than becoming scheduled work; pre-dispatch wait/fail,
-parking, reset expiry and manual-resume semantics are unchanged.
-
-Terminal recovery announces the confirmed source and forecast
-destination once. It never hides partial text, thinking or tool calls. Confirmation must still
-precede the context edit and continuation; manual changes or aborts while it waits suppress both
-the edit and notice. Hosts older than core `v1.3.0-nredd.12` lack the cancellation signal this depends on.
-
-Built-in usage collectors: Anthropic OAuth (`/api/oauth/usage`), ChatGPT Codex (`wham/usage`) and
-Antigravity (`antigravity`, described [here](#antigravity-collector)). API-key
-auth has no subscription window, so only failure-inferred evidence blocks it. Codex window names follow the reported
-`limit_window_seconds`, not their primary/secondary position: some plans expose only a weekly
-primary window. Missing durations retain the legacy positional fallback; other durations stay
-explicit in seconds rather than being mislabeled as 5h or weekly. Normalized windows carry optional
-`durationMs`: Anthropic's known 5h/7d durations (5h only when `five_hour` is reported; an absent, `null` or
-`{ utilization: null }` window is dropped, and some plans report only `seven_day`) and Codex's reported duration (legacy positional
-fallback when absent). Older or third-party snapshots without durations still score safely. Windows also carry optional `spanSource` (`reported` when the provider stated the span: Anthropic's fixed windows, Codex `limit_window_seconds` and Antigravity's `window`; `assumed` for the Codex positional fallback). It is display provenance only, so a footer can avoid calling a guessed window 5h or weekly; scoring, admission and blocking never read it.
-
-Surfaces:
-
-- `subscription_usage` tool: windows plus active blocks. Declares `annotations.readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default (direct, deferred via `search_tools`, and in Plan-restricted subagents). Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
-- Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
-- `router:decision` entries go to the requesting session through `ctx.appendEntry` when core's `route` context carries one (core with request-owned routing), and are never written through a possibly disposed registrant. Older cores and raw `ModelRuntime` calls carry no requester identity: entries then go to the session that last registered the route and are dropped once that session is disposed
-- `router:decision` session entries: one per profile's first scored pick in a session and each later change of chosen model, not every route. This slows growth but is not a hard bound: entries are never pruned, flapping between models and every session restart still append (profile, reason, chosen model, each candidate's score, limiting window, stale flag and data age, ineligible entries). Sticky continuations and repeat picks of the same model are not persisted; status still lists the last five. Read them from the session file to prove why a model was picked
-- `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
-- `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session (of the process, on a core without request-owned routing). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
-- `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
-  - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
-  - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Before session start it remains cached-only. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
-
-Usage and block state is process-global, so in-process subagent sessions share it. A newer
-confirmation read supersedes older in-flight reads for cache and backoff writes, even when the older
-read finishes last. Superseded callers only follow later owners, so no cyclic wait is possible;
-each caller waits at most 20 seconds total, even across repeated supersessions. Cancelled callers
-detach without aborting shared reads; pre-cancelled requests return cancellation even with a usable
-cache, and neither read credentials nor consume the manual refresh allowance. An initiated manual
-refresh consumes its allowance even if later superseded or cancelled. Unsupported collector names never
-resolve credentials. Out-of-range reset timestamps normalize to an unknown reset.
-
-Core owns OAuth acquisition, refresh and persistence. The router bounds its wait for credential
-lookup to 10 seconds, then reports a sanitized error and backs off; it cannot cancel core's lookup.
-The subsequent usage read has its own 10-second timeout. No token or response body appears
-in usage errors. These bounds do not prove live OAuth refresh or revocation behavior.
 
 ### Collector extensions
 
@@ -764,8 +717,8 @@ Development:
 
 ```sh
 # From the monorepo root:
-make install-owned
-npm run check --workspace @nredd/pi-subscription-router  # Biome, types, full Node and Bun suites
+make install
+make -C packages/subscription-router check
 make check
 ```
 
@@ -773,11 +726,11 @@ Journal permission tests explicitly set and verify insecure fixture modes after 
 `0077` umask does not turn the rejection case into valid private state. Production directory checks still
 reject group/other access and symlinks without repairing existing state.
 
-The `lint` and `format` commands run Biome on the package directory using the shared root configuration.
+Run `make prek` at the root for the shared static checks.
 
-`tests/scenarios/` covers terminal/retry/unconfirmed recovery, partial-stream refusal, cancellation,
-bounded retries, direct `subscription_usage` execution, all six balanced cases and inferred-evidence
-failover (faux `google`, `google-vertex` and API-key `anthropic`) through the real router factory and
+`tests/scenarios/` covers requesterless retry refusal (cuts R2-R6), terminal-error inertness (cut R1), partial-stream refusal, cancellation,
+bounded retries, direct `subscription_usage` execution, all six balanced cases
+through the real router factory and
 core session harness, under Vitest and Bun. Policy tests add pre-calculus golden
 receipts (including full status, numeric/timing boundaries, confirmation races, cancellation and partial
 output), a Git-blob-pinned merge-base oracle with 4,096 seeded differential cases, deterministic
@@ -786,7 +739,7 @@ family caps, confirmed recovery and shared-runtime isolation.
 
 `createSubscriptionRouter({ config, usage, tracker?, now?, codexResets? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
 
-`tests/inprocess/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
+`tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 
 ## Routing policies v1
 
@@ -839,8 +792,8 @@ scoring grace expires. Adding model references never creates provider capacity.
 Legacy `ordered` and `balanced` compile to legacy affinity and reset-headroom primitives. They retain
 historical numeric operations, 20% margin, direct/continuation affinity, serialized decisions and timing
 of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
-the failed member, confirmed-quota-only failover, partial-output replay refusal and per-turn terminal
-recovery caps. `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
+the failed member, confirmed-quota-only failover and partial-output replay refusal (the per-turn terminal
+recovery caps went with cut R1). `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
 only a recheck hint; dispatch may park again. No policy borrows a different router profile.
 
 `/router explain <profile> [--json]` is a cached-only fresh-dispatch forecast with no incumbent, refresh,
@@ -947,7 +900,7 @@ exhaustion fails open. A fresh unlimited snapshot does not bypass a tracker bloc
 
 These statements deliberately distinguish selection-time guarantees from accounting
 models. The deterministic simulator calls the real `Router.route`, `Router.pick`,
-`ExhaustionTracker` and `UsageService.decisionFor`; quota observations, clock and
+`ProviderDenialLatch` and `UsageService.decisionFor`; quota observations, clock and
 physical resolution are fixtures. `CachedUsage.peek` is also substituted: it returns
 mutable snapshots without production `peek`'s expiry-to-stale conversion (the scorer
 itself handles both forms). These tests
@@ -1108,8 +1061,8 @@ subscription opt-in and reporting are not implemented by this documentation (see
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=subscription-router` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

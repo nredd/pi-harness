@@ -2,9 +2,7 @@
  * pi-subscription-router: `router/<profile>` virtual models that route across
  * included subscription quota.
  *
- * Wiring only; the logic lives in `router.ts` (chain routing), `recovery.ts`
- * (mid-run terminal quota errors), `evidence.ts` (what confirms a block),
- * `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
+ * Wiring only; the logic lives in `router.ts` (chain routing), `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
  * every session in the process, including in-process subagent children that
  * load their own copy of this module, sees the same confirmed blocks.
  */
@@ -30,12 +28,10 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
-import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
-import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
-import { classify } from "./failure.ts";
+import { PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
+import { isProviderDenied } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
-import { SettleRecovery } from "./recovery.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
 import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
@@ -54,61 +50,7 @@ export {
 
 const SHARED_KEY: unique symbol = Symbol.for("pi-subscription-router.shared");
 const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decisions");
-const SELECTIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.selections");
-const FAILURES_KEY: unique symbol = Symbol.for("pi-subscription-router.failures");
 
-/**
- * Failure counts belong to the marks they can create: every router sharing a tracker, including
- * disk-loaded copies in in-process children, counts one model's failures together.
- */
-function failureHistory(tracker: ExhaustionTracker): FailureHistory {
-	const host = globalThis as typeof globalThis & { [FAILURES_KEY]?: WeakMap<ExhaustionTracker, FailureHistory> };
-	host[FAILURES_KEY] ??= new WeakMap();
-	let history = host[FAILURES_KEY].get(tracker);
-	if (!history) {
-		history = new FailureHistory();
-		host[FAILURES_KEY].set(tracker, history);
-	}
-	return history;
-}
-
-/** Selection epochs belong to the requester, even when a sibling registered its route. */
-function selectionEpoch(manager: object | undefined): { generation: number } {
-	// Partial legacy hosts have no session identity, just like sessionDecisions below.
-	if (!manager) return { generation: 0 };
-	const host = globalThis as typeof globalThis & { [SELECTIONS_KEY]?: WeakMap<object, { generation: number }> };
-	host[SELECTIONS_KEY] ??= new WeakMap();
-	let epoch = host[SELECTIONS_KEY].get(manager);
-	if (!epoch) {
-		epoch = { generation: 0 };
-		host[SELECTIONS_KEY].set(manager, epoch);
-	}
-	return epoch;
-}
-
-/** Capture before awaiting evidence. Physical response metadata never changes this epoch. */
-function captureSelection(ctx: ExtensionContext, signal: AbortSignal | undefined): () => boolean {
-	const manager = ctx.sessionManager;
-	const epoch = selectionEpoch(manager);
-	const generation = epoch.generation;
-	// A runtime may serve a requester that never loaded this extension. Its durable
-	// model-change identity still detects manual pins and ABA without an event listener.
-	const selectionId = () =>
-		manager
-			?.getBranch?.()
-			.filter((entry) => entry.type === "model_change")
-			.at(-1)?.id;
-	const selected = selectionId();
-	return () => {
-		if (signal?.aborted || epoch.generation !== generation) return false;
-		try {
-			return selectionId() === selected;
-		} catch {
-			// A retained manager view can become stale during session replacement.
-			return false;
-		}
-	};
-}
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const PROMPT_SECTION = "subscription_usage";
@@ -122,24 +64,21 @@ const DECISION_ENTRY = "router:decision";
 const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
-export type RouterUsage = Pick<
-	UsageService,
-	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
-> &
+export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
 	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
 	config: ConfigResult;
 	usage: RouterUsage;
-	tracker?: ExhaustionTracker;
+	tracker?: ProviderDenialLatch;
 	now?: () => number;
 	codexResets?: Pick<CodexResets, "inspect" | "redeem">;
 }
 
 interface Shared {
 	usage: RouterUsage;
-	tracker: ExhaustionTracker;
+	tracker: ProviderDenialLatch;
 	codex?: CodexResets;
 	view?: ViewStore;
 }
@@ -178,41 +117,18 @@ function shared(): Shared {
 	if (!host[SHARED_KEY]) {
 		const usage = new UsageService();
 		const agentDir = getAgentDir();
-		const tracker = new ExhaustionTracker(Date.now, undefined, join(agentDir, "router-state", "provider-denials"));
-		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage, tracker) };
+		const tracker = new ProviderDenialLatch(join(agentDir, "router-state", "provider-denials"));
+		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage) };
 	}
 	return host[SHARED_KEY];
 }
 
-/** How a failure is confirmed: the shared usage cache and failure counts, per provider declaration. */
-interface Confirmation {
-	declarations: Readonly<Record<string, ProviderConfig>>;
-	history: FailureHistory;
-}
-
-/** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
-function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
-	const read: UsageRead = {
-		get: (provider, options) => usage.get(ctx, provider, options),
-		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
-	};
+/** `RouteEnv` backed by the model registry. Retries never confirm evidence here (cuts R2-R4), so it has no `refresh`. */
+function routeEnv(ctx: RegistryContext): RouteEnv {
 	return {
 		resolve: (entry: ChainEntry) => {
 			const model = ctx.modelRegistry.find(entry.provider, entry.id);
 			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
-		},
-		refresh: (model, signal, notBefore, failed) => {
-			const declared = Object.hasOwn(declarations, model.provider) ? declarations[model.provider] : undefined;
-			return confirmEvidence(
-				read,
-				history,
-				declared,
-			)({
-				model,
-				failedAt: notBefore,
-				signal,
-				message: failed,
-			});
 		},
 	};
 }
@@ -296,7 +212,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 	return async (pi: ExtensionAPI): Promise<void> => {
 		const now = options?.now ?? Date.now;
 		const state: Shared = options
-			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker(now) }
+			? { usage: options.usage, tracker: options.tracker ?? new ProviderDenialLatch() }
 			: shared();
 		const { usage: cache, tracker } = state;
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -318,7 +234,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 			peek: (provider) => (tracker.isDenied(provider) ? undefined : cache.peek(provider)),
 			decisionFor: (...args) => cache.decisionFor(...args),
-			observeResets: (provider) => cache.observeResets(provider),
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
@@ -362,13 +277,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const recordFor = (requester: Required<RequesterContext>, decision: RouteDecision): void =>
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
 		const router = new Router(usage, tracker, now, record);
-		const recovery = new SettleRecovery(router);
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
 		const profiles = config.ok ? config.profiles : [];
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		usage.configureCollectors?.(declarations);
-		const history = failureHistory(tracker);
-		const confirmation: Confirmation = { declarations, history };
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
 		/**
 		 * Child sessions share their parent's model runtime and each re-registers `router/*` into it,
@@ -376,10 +288,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		 * extension ctx dies with this session; the registry fronts the shared runtime and does not.
 		 */
 		let registry: RegistryContext | undefined;
-
-		/** The router profile behind the current selection, if it is one of ours. */
-		const selectedProfile = (ctx: ExtensionContext): Profile | undefined =>
-			ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
 
 		for (const profile of profiles) {
 			compilePolicy(profile);
@@ -389,30 +297,20 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				name: profile.name,
 				thinkingLevels: THINKING_LEVELS,
 				route: async (request, ctx) => {
+					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
+					// retry never confirms, marks or switches: `Router.route` retains or refuses it before consulting the requester.
+					if (request.reason === "retry") return router.route(profile, request, routeEnv(registry ?? ctx));
 					const { session, appendEntry } = ctx as RequesterContext;
+					const env = routeEnv(registry ?? ctx);
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
-					if (!session || !appendEntry || !("sessionManager" in session)) {
-						// Registrant context: `ctx` only serves the gap before session_start, when this session cannot have been disposed.
-						return router.route(profile, request, routeEnv(registry ?? ctx, usage, confirmation));
-					}
+					if (!session || !appendEntry || !("sessionManager" in session)) return router.route(profile, request, env);
 					const requester = { session, appendEntry };
-					const current = request.reason === "retry" ? captureSelection(session, request.signal) : () => true;
-					const assertCurrent = (): void => {
-						if (!current()) throw new Error("subscription-router: request selection changed or was cancelled");
-					};
-					// Shared confirmation may finish, but only its original requester can commit a route.
-					return router.route(
-						profile,
-						request,
-						{ ...routeEnv(registry ?? ctx, usage, confirmation), assertCurrent },
-						(decision) => recordFor(requester, decision),
-					);
+					return router.route(profile, request, env, (decision) => recordFor(requester, decision));
 				},
 			});
 		}
 
 		pi.on("session_start", (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
 			registry = { modelRegistry: ctx.modelRegistry };
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
@@ -425,7 +323,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Cached data only: a slow usage endpoint must not delay the turn. Coarse
 		// buckets keep the section stable so the prompt-cache prefix survives.
 		pi.on("before_agent_start", (event, ctx) => {
-			recovery.resetTurn();
 			const providers = sessionProviders(ctx, profiles, declarations);
 			warm(ctx, usage, providers);
 			if (providers.length === 0) return;
@@ -440,51 +337,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const { message } = event;
 			if (message.role !== "assistant" || message.stopReason === "aborted") return;
 			if (message.stopReason === "error") {
-				if (classify(message.errorMessage, message.timestamp).class !== "provider-denied") return;
+				if (!isProviderDenied(message.errorMessage)) return;
 				const first = router.denyProvider(message.provider);
 				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
 				return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
 			}
-			// A success between two ambiguous quota failures means they were not one exhaustion.
-			history.succeeded({ provider: message.provider, id: message.model }, message.timestamp);
 		});
 
-		pi.on("model_select", (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
-		});
-		pi.on("session_shutdown", async (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
+		pi.on("session_shutdown", async () => {
 			await state.view?.flush();
 		});
 
-		pi.on("agent_before_settle", async (event, ctx) => {
-			const profile = selectedProfile(ctx);
-			if (!profile) return undefined;
-			const signal = ctx.signal;
-			const current = captureSelection(ctx, signal);
-			const assertCurrent = (): void => {
-				if (!current()) throw new Error("subscription-router: settle selection changed or was cancelled");
-			};
-			// Every confirmation below (partial mark, recovery) re-checks the selection before it commits.
-			const env = { ...routeEnv(ctx, usage, confirmation), assertCurrent };
-			// Partial output is marked for the next prompt but never omitted or continued.
-			if (await recovery.markPartial(event, profile, env, signal)) return undefined;
-			const outcome = await recovery.handle(event, profile, env, signal, current);
-			if (!current()) return undefined;
-			if (outcome.kind === "exhausted") {
-				ctx.ui.notify(outcome.error.message, "error");
-				return undefined;
-			}
-			if (outcome.kind !== "continue") return undefined;
-			ctx.ui.notify(`subscription-router: ${outcome.from} is out of quota, continuing on ${outcome.to}`, "warning");
-			return outcome.result;
-		});
+		// No `agent_before_settle` handler (owner-approved cut R1, #1720): a terminal quota error is never confirmed,
+		// omitted or continued here, so the original error stands and only a fresh user request retries.
 
 		pi.registerTool({
 			name: "subscription_usage",
 			label: "Subscription Usage",
 			description:
-				"Inspect subscription quota windows and the router's confirmed exhaustion blocks. Exhausted families are skipped by router/* models until they reset.",
+				"Inspect subscription quota windows. Exhausted windows are skipped by router/* models until they reset.",
 			promptSnippet: "Inspect subscription quota before expensive subagent fan-out",
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 			parameters: Type.Object({
@@ -497,20 +368,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					providers.map((provider) => usage.get(ctx, provider, { force: params.refresh, signal })),
 				);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
-				for (const mark of tracker.active()) {
-					const scope = mark.families ? `${mark.provider} ${mark.families.join(",")}` : mark.provider;
-					lines.push(`blocked ${scope}: ${mark.window} until ${new Date(mark.until).toISOString()}`);
-				}
 				return {
 					content: [{ type: "text", text: lines.join("\n") || "No subscription providers in use." }],
-					details: { snapshots, blocks: tracker.active() },
+					details: { snapshots },
 				};
 			},
 		});
 
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL blocks and provider denials",
+				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL provider denials",
 			handler: async (args, ctx) => {
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
@@ -524,7 +391,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
 						return;
 					}
-					const evaluation = router.explain(profile, routeEnv(ctx, usage, confirmation));
+					const evaluation = router.explain(profile, routeEnv(ctx));
 					const json = JSON.stringify(evaluation, null, 2);
 					ctx.ui.notify(
 						flags.length
@@ -581,11 +448,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action === "reset") {
 					tracker.clear();
-					history.clear();
-					ctx.ui.notify(
-						"subscription-router: cleared LOCAL blocks and provider denials; provider state unchanged",
-						"info",
-					);
+					ctx.ui.notify("subscription-router: cleared LOCAL provider denials; provider state unchanged", "info");
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
@@ -603,7 +466,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 								const snapshot = usage.peek(provider);
 								return snapshot ? [snapshot] : [];
 							});
-				const env = routeEnv(ctx, usage, confirmation);
+				const env = routeEnv(ctx);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				for (const profile of profiles) {
 					const picked = router.pick(profile, env);
@@ -636,7 +499,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (params.refresh === true) {
 				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
 			}
-			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));
+			const admission = router.admit(ref, profileById, routeEnv(ctx));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});
@@ -652,7 +515,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const snapshot = usage.peek(provider);
 					return snapshot ? [snapshot] : [];
 				}),
-				blocks: tracker.active(),
 			};
 		});
 	};

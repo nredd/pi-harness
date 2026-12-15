@@ -6,8 +6,8 @@
  *   node tests/fixtures/ab.mjs HEAD~1 --rounds 5 --filter viewer
  *
  * Run it from `packages/subagents`: the working tree is `process.cwd()`. The
- * base ref is exported with `git archive` (whole repo, so root scripts and
- * configs exist) and benchmarked at the same package-relative path.
+ * base ref is exported without repository tooling and benchmarked at the same
+ * package-relative path.
  *
  * This is the question `vitest bench --compare` cannot answer. `--compare` only
  * annotates a run with a stored baseline and never fails; more importantly the
@@ -76,9 +76,20 @@ const LAYOUT = resolveLayout(REPO);
 
 /** Run the benchmarks in `cwd`, returning task name → median ms per sample. */
 function runBench(cwd, filter, jsonPath) {
-	const args = ["vitest", "bench", "--run", ...(filter ? [filter] : []), "--reporter=json", `--outputFile=${jsonPath}`];
+	// Use the same runtime and runner for both trees, even when the baseline predates test-lib.
+	const args = [
+		join(REPO, "..", "test-lib", "src", "run-vitest.ts"),
+		process.env.PI_TEST_RUNTIME ?? "node",
+		"bench",
+		"--config",
+		join(REPO, "vitest.config.ts"),
+		"--run",
+		...(filter ? [filter] : []),
+		"--reporter=json",
+		`--outputFile=${jsonPath}`,
+	];
 	try {
-		execFileSync("npx", args, { cwd, stdio: "ignore" });
+		execFileSync("node", args, { cwd, stdio: "ignore" });
 	} catch {
 		// A failed task still writes the file for everything that did run; a missing
 		// file means the whole run died, which the caller reports as "n/a".

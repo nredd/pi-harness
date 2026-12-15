@@ -358,7 +358,7 @@ describe("config model that does not resolve", () => {
 
 		it("prefixes the note, read from the child's record", async () => {
 			writeAgent("scout", "claude-haiku-4-5");
-			registerAgents(loadCustomAgents(cwd, false, { projectTrusted: true }));
+			registerAgents(loadCustomAgents(cwd, { projectTrusted: true }));
 			const manager = new AgentManager();
 
 			const result = await run(nestedAgentTool(manager), ctx([PARENT]));
@@ -370,7 +370,7 @@ describe("config model that does not resolve", () => {
 
 		it("adds nothing when the config model resolves", async () => {
 			writeAgent("scout", "anthropic/claude-haiku-5-5");
-			registerAgents(loadCustomAgents(cwd, false, { projectTrusted: true }));
+			registerAgents(loadCustomAgents(cwd, { projectTrusted: true }));
 			const manager = new AgentManager();
 
 			const result = await run(nestedAgentTool(manager), ctx());

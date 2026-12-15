@@ -1244,7 +1244,7 @@ describe.each(paths)("%s model selection parity", (path) => {
 			join(sandbox.dir, ".pi", "agents", "scout.md"),
 			"---\ndescription: scout\ntools: read\nmodel: portable\n---\nScout.",
 		);
-		registerAgents(loadCustomAgents(sandbox.dir, false, { projectTrusted: true }));
+		registerAgents(loadCustomAgents(sandbox.dir, { projectTrusted: true }));
 		setModelAliases({ portable: [ref("typed")] });
 		const { invocation, record } = await invoke(path);
 		expect(invocation?.[3].model).toMatchObject({ id: "typed" });
@@ -1253,7 +1253,7 @@ describe.each(paths)("%s model selection parity", (path) => {
 
 	it("inherits the parent when no model input is configured", async () => {
 		writeFileSync(join(sandbox.dir, ".pi", "agents", "scout.md"), "---\ndescription: scout\ntools: read\n---\nScout.");
-		registerAgents(loadCustomAgents(sandbox.dir, false, { projectTrusted: true }));
+		registerAgents(loadCustomAgents(sandbox.dir, { projectTrusted: true }));
 		const { invocation, record } = await invoke(path);
 		expect(invocation?.[3].model).toBe(parent);
 		expect(record?.modelSelection).toMatchObject({ source: "parent", outcome: "inherited", model: parent });
@@ -1264,7 +1264,7 @@ describe.each(paths)("%s model selection parity", (path) => {
 			join(sandbox.dir, ".pi", "agents", "scout.md"),
 			`---\ndescription: scout\ntools: read\nmodel: ${JSON.stringify(blank)}\n---\nScout.`,
 		);
-		registerAgents(loadCustomAgents(sandbox.dir, false, { projectTrusted: true }));
+		registerAgents(loadCustomAgents(sandbox.dir, { projectTrusted: true }));
 		const { invocation, record } = await invoke(path);
 		expect(invocation?.[3].model).toBe(parent);
 		expect(record?.modelSelection).toMatchObject({ source: "parent", outcome: "inherited" });

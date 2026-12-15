@@ -8,7 +8,7 @@ import { type Api, fauxAssistantMessage, type Model, type ModelThinkingLevel } f
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { formatDecision, type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
 import { type QuotaScore, selectCandidate } from "../src/selection.ts";
@@ -57,7 +57,6 @@ class Generator {
 interface Input {
 	profile: Profile;
 	snapshots: Record<string, UsageSnapshot>;
-	marks: { ref: ModelRef; decision: UsageDecision; repeats: number }[];
 	unavailable: string[];
 	incumbent?: ModelRef;
 	reason: ModelRouteRequest["reason"];
@@ -128,19 +127,6 @@ function input(random: Generator): Input {
 			credits: random.integer(4) === 0 ? { available: true, unlimited: random.integer(2) === 0 } : undefined,
 		};
 	}
-	const marks = chain
-		.filter(() => random.integer(5) === 0)
-		.map((entry) => ({
-			ref: entry,
-			repeats: 1 + random.integer(3),
-			decision: {
-				block: true,
-				window: "confirmed",
-				scope: random.choose(["provider", "model"] as const),
-				families: random.choose([undefined, [entry.id], ["other"]]),
-				resetAt: random.choose([undefined, NOW - 1, NOW, NOW + 1, NOW + 3_600_000]),
-			},
-		}));
 	return {
 		profile: {
 			id: "property",
@@ -155,10 +141,9 @@ function input(random: Generator): Input {
 			]),
 		},
 		snapshots,
-		marks,
 		unavailable: chain.filter(() => random.integer(5) === 0).map(refKey),
 		incumbent: random.choose([...chain, undefined, { provider: "outside", id: "foreign" }]),
-		reason: random.choose(["user", "direct", "continuation", "retry"]),
+		reason: random.choose(["user", "direct", "continuation"]),
 		failed: random.choose([...chain, { provider: "outside", id: "foreign" }]),
 		error: random.choose(["429", "insufficient_quota", "overloaded", "billing limit", "cancelled"]),
 		partial: random.choose(["none", "none", "text", "thinking", "toolCall"]),
@@ -176,13 +161,8 @@ function input(random: Generator): Input {
 /** Independent copies isolate mutable tracker/cache/abort state and record dependency call ordering. */
 function pair(state: Input) {
 	const now = () => NOW;
-	const currentTracker = new ExhaustionTracker(now, () => 0);
+	const currentTracker = new ProviderDenialLatch();
 	const oracleTracker = new LegacyTracker(now);
-	for (const mark of state.marks)
-		for (let index = 0; index < mark.repeats; index++) {
-			currentTracker.mark(mark.ref, mark.decision);
-			oracleTracker.mark(mark.ref, mark.decision);
-		}
 	const transport = {
 		now,
 		fetch: async (): Promise<Response> => {
@@ -201,7 +181,6 @@ function pair(state: Input) {
 	const currentSnapshots = structuredClone(state.snapshots);
 	const oracleSnapshots = structuredClone(state.snapshots);
 	const decider = (usage: UsageService | LegacyUsage, snapshots: Input["snapshots"], calls: string[]) => ({
-		observeResets: () => {},
 		decisionFor: (ref: ModelRef) => {
 			calls.push(`decision ${refKey(ref)}`);
 			return usage.decisionFor(ref, snapshots[ref.provider]);
@@ -219,7 +198,12 @@ function pair(state: Input) {
 	const currentAbort = controller();
 	const oracleAbort = controller();
 	const model = (ref: ModelRef): Model<Api> => ({ ...ref, api: "test" }) as unknown as Model<Api>;
-	const env = (calls: string[], abort: AbortController): RouteEnv => ({
+	const env = (
+		calls: string[],
+		abort: AbortController,
+	): RouteEnv & {
+		refresh: (ref: ModelRef, signal: AbortSignal | undefined, notBefore: number) => Promise<UsageDecision | undefined>;
+	} => ({
 		resolve: (entry) => {
 			calls.push(`resolve ${refKey(entry)}`);
 			return state.unavailable.includes(refKey(entry)) ? undefined : model(entry);
@@ -345,7 +329,6 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 		expect(h.current.admit(`router/${state.profile.id}`, profiles, h.currentEnv), label).toEqual(
 			h.oracle.admit(`router/${state.profile.id}`, profiles, h.oracleEnv),
 		);
-		expect(h.currentTracker.active(), label).toEqual(h.oracleTracker.active());
 		expect(h.currentCalls, label).toEqual(h.oracleCalls);
 		expect(state, label).toEqual(before);
 		const scores: QuotaScore[] = Array.from({ length: random.integer(8) }, () =>
@@ -367,6 +350,6 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 	}
 	expect(mixedKnowledge).toBeGreaterThan(100);
 	expect(nonBestIncumbents).toBeGreaterThan(100);
-	expect([...reasons].sort()).toEqual(["continuation", "direct", "retry", "user"]);
+	expect([...reasons].sort()).toEqual(["continuation", "direct", "user"]);
 	expect([...strategies].sort()).toEqual(["balanced", "omitted", "ordered"]);
 }, 30_000);

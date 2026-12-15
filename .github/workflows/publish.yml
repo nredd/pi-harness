@@ -1,207 +1,89 @@
-# Trusted publisher: nredd/pi-harness + publish.yml + environment npm. No npm credentials.
 name: Publish
 
 on:
   push:
     tags: ['@nredd/*@*']
 
+permissions:
+  contents: read
+
 concurrency:
-  group: npm-publish-${{ github.ref }}
-  cancel-in-progress: false
-
-permissions: {}
-
-# Policy: Verified-byte publication and OIDC policy
-# `.github/workflows/publish.yml`, pushes of tags matching `@nredd/*@*`:
-#
-# | Job | Runs | Permissions |
-# | --- | --- | --- |
-# | `verify (ubuntu-24.04)` | `scripts/npm_release.py` validates package/version, tag commit ancestry on freshly fetched `origin/main`, and npm absence; installs, checks the selected package with pinned Bun, packs once, runs applicable contracts on those exact bytes, generates SHA-256/SHA-512 identity and release manifest, uploads the artifact | `contents: read` |
-# | `publish (ubuntu-24.04)` | Environment `npm`; downloads and validates the artifact, asserts/prints Node >=22.14.0 and npm >=11.5.1, publishes the verified tarball via trusted publishing; checks npm integrity, runs `npm audit signatures` in a one-package throwaway install, and binds the fetched DSSE provenance to the tarball, workflow, tag and commit. Matching existing bytes skip publication; different bytes fail | `contents: read`, `id-token: write` |
-# | `release (ubuntu-24.04)` | Creates a verified-tag GitHub release with the original tarball, checksum, identity and manifest attached | `contents: write` |
-#
-# The jobs have bounded timeouts and per-tag concurrency without cancellation. No npm tokens, no rebuild
-# in publish, no manual dispatch. External trusted-publisher/environment/tag protections and failed-job
-# recovery are documented [here](../../docs/releases.md#owned-npm-packages). Only a real tag-triggered publication
-# can prove the external OIDC binding, automatic provenance and registry acceptance end to end.
+  group: publish-${{ github.ref }}
 
 jobs:
-  verify:
-    # Swift compiles both architectures on macOS; no signing keys or desktop setup.
-    # Keep release verification and publishing hosted for OIDC and attestation.
-    runs-on: ${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}
-    # Leave room after the longer computer-use check for the separate native build and packed contracts.
-    timeout-minutes: ${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 75 || 30 }}
-    permissions:
-      contents: read
-      actions: read
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.tag.outputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Fetch current main for ancestry check
-        run: git fetch origin main:refs/remotes/origin/main
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          # No root `npm ci` writes setup-node's own key; restore CI's `setup-ci-tools` npm cache instead (#531).
-          package-manager-cache: false
-      - name: Pin npm to packageManager
-        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
-      - name: Locate the npm cache
-        id: npm-cache
-        run: echo "dir=$(npm config get cache)" >>"$GITHUB_OUTPUT"
-      # Restore only: a tag run reads `main`'s entry; the release workflow never writes a cache. npm still checks
-      # every cached tarball against its lockfile `integrity`.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-ci-${{ runner.os }}-${{ runner.arch }}-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        with:
-          version: "0.13.1"
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
-        with:
-          tool: cargo-nextest
-      - name: Require frozen combined candidate full verification
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.sha }}
-          # Trusted absolute `gh`: the computer-use cell runs on macOS, where the runner image ships it in Homebrew.
-          RELEASE_GATE_GH: ${{ runner.os == 'macOS' && '/opt/homebrew/bin/gh' || '/usr/bin/gh' }}
-        run: >-
-          PYTHONPATH=tests/integration uv run --locked --project tests/integration python -m pi_release.release_gate
-          --repo "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA"
-      - name: Resolve and validate release tag
-        id: target
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: uv run --locked --project tests/integration python scripts/npm_release.py preflight --tag "$RELEASE_TAG"
-      - name: Verify root core overrides before install
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
-      - name: Install, check package, pack once, exercise tarball and generate manifest
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          # Tag pushes have no comparison base; check the tagged commit itself.
-          COMMIT_RANGE: ${{ github.sha }}~1..${{ github.sha }}
-        run: >-
-          uv run --locked --project tests/integration python scripts/npm_release.py verify
-          --tag "$RELEASE_TAG" --artifact-dir "$RUNNER_TEMP/npm-release"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: npm-release-${{ github.run_id }}
-          path: ${{ runner.temp }}/npm-release/
-          if-no-files-found: error
-          retention-days: 30
+      - name: Match one public package at a commit on main
+        id: tag
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          matches=()
+          for manifest in packages/*/package.json; do
+            if jq -e --arg tag "$GITHUB_REF_NAME" '(.name + "@" + .version == $tag) and (.private != true)' "$manifest" >/dev/null; then
+              matches+=("$(basename "$(dirname "$manifest")")")
+            fi
+          done
+          [[ ${#matches[@]} == 1 ]]
+          package=${matches[0]}
+          [[ $package =~ ^[a-z][a-z0-9-]*$ && $GITHUB_REF_NAME == "@nredd/pi-$package@"* ]]
+          if [[ $package == computer-use ]]; then
+            echo "Native desktop coverage is still advisory. Publication is disabled."
+            exit 1
+          fi
+          version=${GITHUB_REF_NAME##*@}
+          status=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@nredd%2Fpi-$package/$version")
+          [[ $status == 404 ]] || { echo "Expected an unpublished version, registry returned $status"; exit 1; }
+          echo "package=$package" >> "$GITHUB_OUTPUT"
 
-  attest:
-    needs: verify
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      # No checkout, package execution, npm credentials or signing identity here.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-release-${{ github.run_id }}
-          path: ${{ runner.temp }}/npm-release/
-      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
-        with:
-          subject-path: ${{ runner.temp }}/npm-release/*.tgz
+  ci:
+    needs: select
+    uses: ./.github/workflows/ci.yml
+    with:
+      publish-package: ${{ needs.select.outputs.package }}
 
   publish:
-    needs: attest
+    name: Publish ${{ needs.select.outputs.package }}
+    needs: [select, ci]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     environment: npm
     permissions:
-      id-token: write
       contents: read
-      actions: read
-      attestations: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .node-version
-          registry-url: https://registry.npmjs.org
+          node-version-file: package.json
           package-manager-cache: false
-      - name: Pin npm to packageManager
-        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        with:
-          version: "0.13.1"
+      - run: npm install --global --ignore-scripts "$(node -p 'require("./package.json").packageManager')"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: npm-release-${{ github.run_id }}
-          path: ${{ runner.temp }}/npm-release/
-      - name: Recheck full candidate evidence before publication
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.sha }}
-        run: >-
-          PYTHONPATH=tests/integration uv run --locked --project tests/integration python -m pi_release.release_gate
-          --repo "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA"
-      - name: Assert toolchain, verify bytes, refuse duplicate publication
-        id: candidate
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: >-
-          uv run --locked --project tests/integration python scripts/npm_release.py publish-check
-          --tag "$RELEASE_TAG" --artifact-dir "$RUNNER_TEMP/npm-release"
-      - name: Verify CI-built tarball provenance at the exact tag and source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARBALL: ${{ steps.candidate.outputs.tarball }}
-        run: >-
-          gh attestation verify "$RUNNER_TEMP/npm-release/$TARBALL"
-          --repo "$GITHUB_REPOSITORY"
-          --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml"
-          --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
-          --deny-self-hosted-runners
-      - name: Publish verified tarball with OIDC
-        if: steps.candidate.outputs.publish == 'true'
-        env:
-          TARBALL: ${{ steps.candidate.outputs.tarball }}
-        run: npm publish "$RUNNER_TEMP/npm-release/$TARBALL" --access public --tag latest
-      - name: Verify registry integrity, npm signatures and source-bound DSSE provenance
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: >-
-          uv run --locked --project tests/integration python scripts/npm_release.py registry-check
-          --tag "$RELEASE_TAG" --artifact-dir "$RUNNER_TEMP/npm-release"
-
-  release:
-    needs: publish
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-release-${{ github.run_id }}
-          path: ${{ runner.temp }}/npm-release/
-      - name: Create release from verified artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: >-
-          gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "Verified npm publication."
-          "$RUNNER_TEMP/npm-release/"*.tgz
-          "$RUNNER_TEMP/npm-release/SHA256SUMS"
-          "$RUNNER_TEMP/npm-release/identity.json"
-          "$RUNNER_TEMP/npm-release/manifest.json"
+          name: publish-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: archives
+      - name: Publish only the verified bytes through npm trusted publishing
+        working-directory: archives
+        run: |
+          files=(./*.tgz)
+          [[ ${#files[@]} == 1 ]]
+          tarball=${files[0]}
+          shasum -a 512 "$tarball" | diff - SHA512SUMS
+          tar -xOf "$tarball" package/package.json | jq -e --arg tag "$GITHUB_REF_NAME" '(.name + "@" + .version == $tag) and (.private != true)'
+          expected="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          npm publish "$tarball" --ignore-scripts --access public --tag latest --provenance
+          for delay in 1 2 4 8 16 32; do
+            if [[ $(npm view "$GITHUB_REF_NAME" dist.integrity --prefer-online) == "$expected" ]]; then exit 0; fi
+            sleep "$delay"
+          done
+          echo "Registry integrity did not match the tested tarball"
+          exit 1

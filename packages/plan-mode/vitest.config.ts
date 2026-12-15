@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("plan-mode", {
+const config = definePackageConfig(sources, {
 	provider: "istanbul",
 	test: {
 		maxWorkers: 2,
@@ -14,7 +14,6 @@ const config = definePackageConfig("plan-mode", {
 		include: ["tests/**/*.test.ts"],
 		globalSetup: ["./tests/fixtures/vitest.global-setup.ts"],
 		pool: "forks",
-		runner: "./tests/fixtures/vitest.runner.ts",
 		setupFiles: ["./tests/fixtures/vitest.setup.ts"],
 		teardownTimeout: 10_000,
 		testTimeout: 5_000,

@@ -1,4 +1,4 @@
-// Real Pi 1.3.0 resource discovery over this package, as a configured local package.
+// Real stock Pi 1.9.0 resource discovery over this package, as a configured local package.
 // No model calls, no auth: only the resource loader and package manager run, against a temporary
 // agent directory and project, so nothing under the real `~/.pi` is read or written.
 import assert from "node:assert/strict";
@@ -6,23 +6,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-	DefaultPackageManager,
-	DefaultResourceLoader,
-	parseFrontmatter,
-	type ResolvedResource,
-	SettingsManager,
-	VERSION,
+import type {
+	ResolvedResource,
+	DefaultResourceLoader as ResourceLoader,
+	SettingsManager as Settings,
 } from "@earendil-works/pi-coding-agent";
-import { loadCustomAgents } from "@nredd/pi-subagents/src/custom-agents.ts";
-import {
-	packageAgentDirs,
-	resetPackageState,
-	setPackageAgentsGate,
-} from "@nredd/pi-subagents/src/package-resources.ts";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { onTestFinished, test } from "vitest";
-import { manifest, pkgRoot } from "./fixtures/package.ts";
+import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, onTestFinished, test } from "vitest";
 
 const PROMPTS = ["orchestrator"];
 const SKILLS = [
@@ -46,10 +36,8 @@ const THEMES = ["belafonte-day", "tokyonight-storm"];
  * network-capable path. The agent dir is also passed explicitly to every Pi API used below, so
  * the env redirection is a second layer, not the only one.
  *
- * Limit: this runs in the test process, after `@earendil-works/pi-coding-agent` was imported, so a
- * constant computed at import time would not see the redirection. Pi 1.3.0 computes none of the
- * paths used here at import time (verified in `dist/config.js` and `dist/core/package-manager.js`).
- * A different Pi version would need a subprocess with a clean env instead.
+ * Pi and its dependent fixtures are dynamically imported only after a disposable import environment
+ * is established. Each test then supplies its own sandbox and explicit agent directory.
  */
 const ISOLATED_ENV = [
 	"HOME",
@@ -66,12 +54,39 @@ const ISOLATED_ENV = [
 	"XDG_STATE_HOME",
 ] as const;
 
+const importDir = makeOwnedTempDir("pi-preset-import-");
+const importRoot = realpathSync(importDir.dir);
+const savedImportEnv = new Map(ISOLATED_ENV.map((key) => [key, process.env[key]]));
+for (const key of ISOLATED_ENV) process.env[key] = key === "PI_OFFLINE" ? "1" : importRoot;
+// Let Pi locate its installed package rather than an inherited package override.
+delete process.env.PI_PACKAGE_DIR;
+let pi: typeof import("@earendil-works/pi-coding-agent");
+let agents: typeof import("@nredd/pi-subagents/src/custom-agents.ts");
+let resources: typeof import("@nredd/pi-subagents/src/package-resources.ts");
+let pkg: typeof import("./fixtures/package.ts");
+try {
+	pi = await import("@earendil-works/pi-coding-agent");
+	agents = await import("@nredd/pi-subagents/src/custom-agents.ts");
+	resources = await import("@nredd/pi-subagents/src/package-resources.ts");
+	pkg = await import("./fixtures/package.ts");
+} finally {
+	for (const [key, value] of savedImportEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+}
+afterAll(() => importDir.remove());
+const { DefaultPackageManager, DefaultResourceLoader, parseFrontmatter, SettingsManager, VERSION } = pi;
+const { loadCustomAgents } = agents;
+const { packageAgentDirs, resetPackageState, setPackageAgentsGate } = resources;
+const { manifest, pkgRoot } = pkg;
+
 interface Sandbox {
 	root: string;
 	home: string;
 	agentDir: string;
 	cwd: string;
-	settingsManager: SettingsManager;
+	settingsManager: Settings;
 }
 
 /**
@@ -114,7 +129,7 @@ async function withSandbox<T>(fn: (box: Sandbox) => Promise<T>): Promise<T> {
 	}
 }
 
-async function load({ agentDir, cwd, settingsManager }: Sandbox): Promise<DefaultResourceLoader> {
+async function load({ agentDir, cwd, settingsManager }: Sandbox): Promise<ResourceLoader> {
 	const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noContextFiles: true });
 	await loader.reload();
 	return loader;
@@ -136,9 +151,9 @@ test("sandbox redirects every env var that can move Pi's reads, and restores the
 	);
 });
 
-test("host is the declared Pi 1.3.0 release", () => {
-	assert.equal(VERSION, "1.3.0");
-	assert.match(manifest().devDependencies["@earendil-works/pi-coding-agent"] ?? "", new RegExp(`-${VERSION}\\.tgz$`));
+test("host is the declared stock Pi 1.9.0 release", () => {
+	assert.equal(VERSION, "1.9.0");
+	assert.equal(manifest().devDependencies["@earendil-works/pi-coding-agent"], VERSION);
 });
 
 test("resource loader discovers the footer, skills, and themes without diagnostics", () =>
@@ -172,17 +187,8 @@ test("resource loader discovers the footer, skills, and themes without diagnosti
 
 test("packed package resources load through Pi after an isolated npm install", () =>
 	withSandbox(async (box) => {
-		const tarballs = join(box.root, "tarballs");
 		const consumer = join(box.root, "consumer");
-		mkdirSync(tarballs);
 		mkdirSync(consumer);
-		const packed = JSON.parse(
-			execFileSync("npm", ["pack", pkgRoot, "--pack-destination", tarballs, "--json", "--ignore-scripts"], {
-				encoding: "utf8",
-			}),
-		) as Array<{ filename?: unknown }>;
-		const filename = packed[0]?.filename;
-		if (typeof filename !== "string") throw new Error("npm pack did not report a tarball filename");
 		writeFileSync(join(consumer, "package.json"), '{"name":"preset-resource-contract","private":true}\n');
 		execFileSync(
 			"npm",
@@ -193,7 +199,8 @@ test("packed package resources load through Pi after an isolated npm install", (
 				"--offline",
 				"--no-audit",
 				"--no-fund",
-				join(tarballs, filename),
+				"--install-links",
+				process.env.TARBALL ?? pkgRoot,
 			],
 			{ cwd: consumer, encoding: "utf8" },
 		);
@@ -215,7 +222,7 @@ test("packed package resources load through Pi after an isolated npm install", (
 		);
 		assert.ok(loader.getSkills().skills.every((entry) => entry.filePath.startsWith(`${installed}/`)));
 		setPackageAgentsGate(["pi-preset"]);
-		const agents = loadCustomAgents(box.cwd, true, { homeDir: box.home });
+		const agents = loadCustomAgents(box.cwd, { homeDir: box.home });
 		assert.equal(agents.size, 9);
 		assert.ok([...agents.values()].every((agent) => agent.source === "package"));
 		assert.deepEqual(packageAgentDirs(box.cwd, { homeDir: box.home }), [join(installed, "agents")]);
@@ -295,7 +302,7 @@ test("package agents load with the shared skills, independently of Pi's source f
 			box.settingsManager.setPackages([entry]);
 			setPackageAgentsGate(["pi-preset"]);
 			assert.deepEqual(packageAgentDirs(box.cwd, { homeDir: box.home }), [join(pkgRoot, "agents")]);
-			const agents = loadCustomAgents(box.cwd, true, { homeDir: box.home });
+			const agents = loadCustomAgents(box.cwd, { homeDir: box.home });
 			assert.deepEqual([...agents.keys()].sort(), [
 				"architect",
 				"code-reviewer",
@@ -316,7 +323,7 @@ test("package agents load with the shared skills, independently of Pi's source f
 				SKILLS,
 			);
 			setPackageAgentsGate(false);
-			assert.equal(loadCustomAgents(box.cwd, true, { homeDir: box.home }).size, 0);
+			assert.equal(loadCustomAgents(box.cwd, { homeDir: box.home }).size, 0);
 			assert.deepEqual(
 				(await load(box))
 					.getSkills()
@@ -338,7 +345,7 @@ test("a global agent copy shadows the packaged agent until it is retired, then o
 		writeFileSync(copy, "---\nname: critic\ndescription: Local copy.\n---\nLocal.\n");
 		type Origin = [name: string, source: string | undefined, path: string | undefined];
 		const sources = (): Origin[] =>
-			[...loadCustomAgents(box.cwd, true, { homeDir: box.home }).entries()]
+			[...loadCustomAgents(box.cwd, { homeDir: box.home }).entries()]
 				.map(([name, agent]): Origin => [name, agent.source, agent.sourcePath])
 				.sort(([a], [b]) => a.localeCompare(b));
 		const overlap = sources();
@@ -366,7 +373,7 @@ test("a trusted project agent copy also shadows the packaged agent, an untrusted
 		mkdirSync(join(box.cwd, ".pi/agents"), { recursive: true });
 		writeFileSync(copy, "---\nname: critic\ndescription: Project copy.\n---\nProject.\n");
 		const origin = (projectTrusted: boolean) => {
-			const critic = loadCustomAgents(box.cwd, true, { homeDir: box.home, projectTrusted }).get("critic");
+			const critic = loadCustomAgents(box.cwd, { homeDir: box.home, projectTrusted }).get("critic");
 			return [critic?.source, critic?.sourcePath];
 		};
 		assert.deepEqual(origin(true), ["project", copy]);

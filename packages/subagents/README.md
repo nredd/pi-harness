@@ -1,5 +1,7 @@
 # @nredd/pi-subagents
 
+Child runtime (#1719): selected extensions are trusted code in the same process and trust domain as the child, with the child's credential and model configuration; nothing here is a sandbox. Children use separate session and model runtime state; see [In-process factory, clock and home](#in-process-factory-clock-and-home) for home handling. A child starts only on a model its own runtime resolves from configuration (built-in catalog, `models.json`) with configured auth; otherwise startup fails with a message naming it, and the model is never substituted. Credentials: only a runtime-source key (e.g. `--api-key`) is copied to the child; stored credentials come from the shared process home. A model whose provider the parent registered at runtime (an extension or native provider) is refused with an error naming the provider: equal metadata in the child is not proof it is the same provider. A parent virtual route is not inherited either (stock exposes no parent registrant): it starts only when a selected `extensions:` entry registers the same route, and otherwise fails saying so. `extensions: true` and `"*"` pass every configured extension path explicitly to the child; stock autoload is never used. Conflicting selected-provider registrations and observed selection drift fail the run, including on resume; this does not undo a dispatched request. Reloads stay in child context. Tool scope and Plan are checked at execution on private arguments, not just at hook entry. If the Plan policy is unavailable, the read-only built-in exception requires the live winning owned definition; the existing SDK delegation exemptions still apply. See [Graceful Max Turns](#graceful-max-turns) for capped runs.
+
 `@nredd/pi-subagents` is maintained in [`nredd/pi-harness`](https://github.com/nredd/pi-harness/tree/main/packages/subagents). It was imported with history from [`nredd/pi-subagents`](https://github.com/nredd/pi-subagents) commit [`526fa2df76ba85df31bd14a843fae370e8efe78a`](https://github.com/nredd/pi-subagents/commit/526fa2df76ba85df31bd14a843fae370e8efe78a), tagged `v0.22.0-nredd.5`, which is rebased on [`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) master commit `ca93a5247e72e7053fcd10bea7125d6c4205f949`. Original authorship and the MIT `LICENSE` are retained; subsequent local changes are maintained by nredd.
 
 A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-agents and workflow orchestration** to pi. Spawn specialized agents that run in isolated sessions — each with its own tools, system prompt, model, and thinking level. Run them in the background (the default) or block on them, steer them mid-run, resume completed sessions, and define your own custom agent types. When the orchestration shouldn't be improvised, hand a deterministic JavaScript script to the `SubagentWorkflow` tool — `agent()`, `parallel()`, `pipeline()` — and scripts written for Claude Code's `Workflow` tool run here unchanged.
@@ -39,7 +41,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses `message_recorded` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run (as on the pinned fork), preserving successful retries after omitted failed turns. Otherwise, including on stock Pi without that event or when a run settles before mode selection, it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
+Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
 
 ### In-process factory, clock and home
 
@@ -59,7 +61,10 @@ const extension = createSubagentsExtension({ clock });
 
 `SubagentsExtensionOptions` accepts `clock?: Clock` and `homeDir?: string`. An explicit home binds
 user-scoped discovery, settings and child-session paths without mutating `HOME`; omitted homes keep
-call-time host defaults. Explicit agent/session directory overrides still win.
+call-time host defaults. Explicit agent/session directory overrides still win. Stock Pi resolves its own
+home (e.g. the automatic `<home>/.agents/skills` root) from `process.env.HOME` and has no per-child home, so
+a child, mention clone or skill preload for a `homeDir` that is not the process home is refused with
+`does not support a distinct child home`; there is no per-child home isolation.
 
 The exported clock contract matches session-kit's scheduling boundary:
 
@@ -94,8 +99,7 @@ A fired job keeps a lease-renewal interval on the injected clock until its run
 settles, so `clock.pending` counts it: drain the run's promise chain (e.g.
 `setImmediate`) before asserting `pending === 0`.
 
-`npm test` launches Vitest through the shared
-`scripts/run-vitest.ts` launcher. It gives the child a temporary `HOME`, `USERPROFILE`,
+`npm test` launches Vitest through `../test-lib/src/run-vitest.ts`. It gives the child a temporary `HOME`, `USERPROFILE`,
 `XDG_CONFIG_HOME`, `PI_CODING_AGENT_DIR` and `PI_SUBAGENTS_CONFIG_DIR` before imports,
 then removes that home on exit. Operator `agentModels`/model-tier policy must not affect
 fixture dispatch; runtime tier defaults and operator files remain unchanged. The command-level
@@ -105,15 +109,13 @@ retains its operator environment. The explicit live smoke command
 `PI_E2E_LIVE=1 npm run test:e2e` needs the operator's configured Pi login; it is not a
 hermetic verification gate. Without that opt-in, `test:e2e` runs the scripted faux suite.
 
-`npm run check` runs Biome, TypeScript, the full Vitest suite and `test:bun`, the same full suite on Bun 1.4.4 through
-`scripts/run-vitest.ts bun` (no native `bun test` subset). The four session scenario
+`npm run check` runs the package's Node and Bun suites through `../test-lib/src/run-vitest.ts`.
+The four session scenario
 files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tests/scenarios/worktree-isolation-e2e.test.ts`) run under
-both engines on core `v1.3.0-nredd.10` release tarballs. They use exported `createHarness`
-and `createInteractiveHarness`/`VirtualTerminal`, real child sessions and git, one injected extension
+both engines. They target stock Pi 1.9 via the shared test workspace’s `createHarness`
+and `createInteractiveHarness`/`@xterm/headless`, real child sessions and git, one injected extension
 clock, promise-held tools/streams and raw SGR mouse input. Homes, settings and provider credentials
-are fixtures; no installed pi or real-clock sleeps are needed. Existing old-host strict-mode
-coverage explicitly removes the optional SDK export; the shared faux runtime uses the host's real
-`withBeforeProviderRequest` facade.
+are fixtures; no installed pi or real-clock sleeps are needed. The shared faux runtime uses the host's real `withBeforeProviderRequest` facade.
 
 ### Other hosts
 
@@ -175,7 +177,7 @@ A fired one-shot (or one whose time was missed), or a deadline job past its dead
 
 When a schedule fires, the spawn runs in background and its completion notification arrives the same way as a manually-spawned background agent's — your parent agent reasons about the result the same way. Model selection runs at fire time with the manual-dispatch precedence: stored `model` request (including a captured configured tier), current `agentModels[type]`, `agentModels["*"]`, definition, parent. A stored explicit model that no longer resolves or is out of scope fails the job instead of being replaced. Tier jobs retain the `@tier` request, including a configured tier, and re-resolve its binding at fire time. Other quota-parked jobs retain the original explicit input, not a snapshot of the configured or parent model. The job stores the resolved thinking level when you create it: an explicit `Agent({ thinking })` wins over the agent definition then, while an omitted value keeps the definition's default. Editing the agent file later does not replace that stored level.
 
-**Session switches.** `/new`, `/resume`, `/fork` and `/reload` do not stop running background agents. They keep showing in the fleet list of the reloaded session while they run (open, stop and steer work from there), finish on their own, and the session that spawned them gets the completion notification when you return to it (immediately if it is already open). Held notices survive the switch too: unread results are transferred to the session spool and re-enter the same boundary outbox on return, without repeating their history entries. The notification carries the result as a live one would, up to [`notificationResultChars`](#completion-notice-results); past that the full output is in the transcript file it names, since `get_subagent_result` cannot reach an agent that finished in a previous session. While a survivor is still running, `get_subagent_result`, `steer_subagent` and `stop_subagent` reach it from the reloaded session by its exact id, or by its handle or name in any letter case. Quitting pi still aborts everything. `router/*` routing is unaffected by the switch. A step that fails with a stale extension context ends `error` immediately, with the original diagnostic and a bounded summary of its latest tool activity. The trigger is reported as unknown, not assumed to be a user reload. Re-prompting cannot replace a captured context: no automatic recovery, structured-output retry or forced report runs against that stale session. A fresh launch may fail for the same reason if the shared virtual route still captures the invalidated context. Existing transcripts remain available under the configured persistence/output settings; inspect them before deciding how to resume. Earlier prose is labeled as progress if tools ran after it. The activity summary names only built-in tools (other names become `other tool`) and completion status, never tool arguments or output; inspect the transcript to recover artifacts. Usage and compaction observers bound to the old session are dropped rather than failing the run (any other observer error is logged once and also kept from failing it), and the structured-output retry and forced final report are not attempted on a runtime that is still stale, so `subagents:usage` and `subagents:compacted` stop for an agent detached by a switch.
+**Session switches.** `/new`, `/resume`, `/fork` and `/reload` do not stop running background agents. They keep showing in the fleet list of the reloaded session while they run (open, stop and steer work from there), finish on their own, and the session that spawned them gets the completion notification when you return to it (immediately if it is already open). Held notices survive the switch too: unread results are transferred to the session spool and re-enter the same boundary outbox on return, without repeating their history entries. The notification carries the result as a live one would, up to [`notificationResultChars`](#completion-notice-results); past that the full output is in the transcript file it names, since `get_subagent_result` cannot reach an agent that finished in a previous session. While a survivor is still running, `get_subagent_result`, `steer_subagent` and `stop_subagent` reach it from the reloaded session by its exact id, or by its handle or name in any letter case. Quitting pi still aborts everything. `router/*` routing is unaffected by the switch. A step that fails with a stale extension context ends `error` immediately, with the original diagnostic and a bounded summary of its latest tool activity. The trigger is reported as unknown, not assumed to be a user reload. Re-prompting cannot replace a captured context: no automatic recovery or structured-output retry runs against that stale session. A fresh launch may fail for the same reason if the shared virtual route still captures the invalidated context. Existing transcripts remain available under the configured persistence/output settings; inspect them before deciding how to resume. Earlier prose is labeled as progress if tools ran after it. The activity summary names only built-in tools (other names become `other tool`) and completion status, never tool arguments or output; inspect the transcript to recover artifacts. Usage and compaction observers bound to the old session are dropped rather than failing the run (any other observer error is logged once and also kept from failing it), and the structured-output retry is not attempted on a runtime that is still stale, so `subagents:usage` and `subagents:compacted` stop for an agent detached by a switch.
 
 Schedules are **session-scoped**: they reset on `/new` and restore on `/resume`. List and cancel via `/agents → Scheduled jobs` (creation is the `Agent` tool's job — there is no parallel manual-create wizard). Storage at `<cwd>/.pi/subagent-schedules/<sessionId>.json` with PID-based file locking for cross-instance safety.
 
@@ -430,7 +432,7 @@ An explicit `0` means unlimited but cannot override a finite cap. The project
 `defaultMaxTurns` is only a fallback when neither side specifies a cap.
 
 Turn 12 steers `Explore` to wrap up. The default five grace turns allow up to 17
-ordinary turns, followed, if needed, by one tool-free final-report turn (18 total).
+ordinary turns; a run still without a report then settles as incomplete (no extra turn).
 `graceTurns` changes that allowance globally. Replacing the built-in definition also
 replaces these defaults. `Plan`, implementation agents and review roles are unchanged.
 
@@ -451,11 +453,11 @@ Agents are discovered from four locations (higher priority wins):
 | 3 | `$PI_CODING_AGENT_DIR/agents/<name>.md` (default `~/.pi/agent/agents/<name>.md`) | Global — available everywhere |
 | 4 (lowest) | Paths declared by an installed pi package | Package — see [Shipping agents in a pi package](#shipping-agents-in-a-pi-package) |
 
-**Project agents need project trust.** `.pi/agents/` and `.agents/agents/` are project-supplied, so they load only when pi trusts the project (`/trust`, a saved decision, `defaultProjectTrust: "always"`, or `--approve`). In an untrusted project (including `--no-approve`) both roots are skipped unread: they cannot override or disable a global or package agent, and a malformed file there neither warns nor aborts a `strictAgentFiles` startup. Global agents and packages configured globally stay available; packages configured only by the project's `.pi/settings.json` are gated by the same decision. The decision is pi's canonical one, `ctx.isProjectTrusted()` at `session_start` (so `--approve`/`--no-approve` and `/trust` override a saved `trust.json`), which this extension never reads itself. Activation runs before that answer exists, so it loads global and globally configured package agents only; the first `session_start` loads the project roots and re-registers the `Agent` tool so its description and `subagent_type` list match, before any provider turn. This gates reading project *agent definitions* (and a project `agent-tool-description.md`); the extension still reads operational project settings such as `.pi/subagents.json` before trust is known. A nested subagent applies its parent's decision, including after a spawn with a custom `cwd`: the decision for the parent's config root travels with that root through every later generation, and never extends to the custom working directory. The `/agents` menu writes new project agents to `.pi/agents/`, which an untrusted project does not list. Trusted projects keep the order above.
+**Project agents need project trust.** `.pi/agents/` and `.agents/agents/` are project-supplied, so they load only when pi trusts the project (`/trust`, a saved decision, `defaultProjectTrust: "always"`, or `--approve`). In an untrusted project (including `--no-approve`) both roots are skipped unread: they cannot override or disable a global or package agent, and a malformed file there is never read, so it neither warns nor loads. Global agents and packages configured globally stay available; packages configured only by the project's `.pi/settings.json` are gated by the same decision. The decision is pi's canonical one, `ctx.isProjectTrusted()` at `session_start` (so `--approve`/`--no-approve` and `/trust` override a saved `trust.json`), which this extension never reads itself. Activation runs before that answer exists, so it loads global and globally configured package agents only; the first `session_start` loads the project roots and re-registers the `Agent` tool so its description and `subagent_type` list match, before any provider turn. This gates reading project *agent definitions* (and a project `agent-tool-description.md`); the extension still reads operational project settings such as `.pi/subagents.json` before trust is known. A nested subagent applies its parent's decision, including after a spawn with a custom `cwd`: the decision for the parent's config root travels with that root through every later generation, and never extends to the custom working directory. The `/agents` menu writes new project agents to `.pi/agents/`, which an untrusted project does not list. Trusted projects keep the order above.
 
 Project-level agents override global ones with the same name, so you can customize a global agent for a specific project. If both project locations define the same name, **`.pi/agents/` wins** — `.pi` stays the project authority; `.agents/agents/` is an additional read location for projects that keep their agent assets in the `.agents` workspace. The global location follows the upstream `PI_CODING_AGENT_DIR` env var — set it to relocate all pi-coding-agent state (agents, skills, settings) to a custom directory. An agent's name is its frontmatter `name:`, falling back to the filename, so two files can now claim the same one — the later load wins, and the warning below names the file that took over.
 
-An unreadable or unparseable agent file is skipped, not fatal — a warning names the file and the error. If it was overriding a same-named agent, a second line names the file that loads instead. Set `strictAgentFiles: true` in `subagents.json` (or `/agents → Settings → Strict agent files`) to fail startup on a broken file instead; mid-session reloads still only warn. Strict validation runs in two phases. At activation, a malformed global agent file fails the factory as an ordinary load error; a malformed file from a package (even one configured globally) only warns, since it is a third party's file and not the user's to fix. At the first canonical `session_start`, once trust is known, the trusted project roots are loaded and validated, and a malformed file there throws the host's `ExtensionStartupError` (an untrusted project's files are never read, so they never trip it). The host class is needed for the second phase: on an older host with `strictAgentFiles: true` the extension refuses at activation with an upgrade message, before any agent file is read, rather than degrading to warnings. Non-strict use works on any host in the peer range.
+An unreadable or unparseable agent file is skipped, not fatal — a warning names the file and the error. If it was overriding a same-named agent, a second line names the file that loads instead.
 
 ### Example: `.pi/agents/auditor.md`
 
@@ -656,6 +658,7 @@ A few rules the examples don't make obvious:
 - Subagents inherit the parent session's **project trust**: in a project you did not trust, a subagent loads none of its `.pi` extensions or settings and never starts the servers in its `.pi/mcp.json`. A subagent spawned into another directory (RPC `cwd`) treats that directory as untrusted.
 - Extensions that register tools **lazily** work too. MCP-backed extensions typically can't enumerate their tools until their servers connect, so they register from `session_start` or `before_agent_start` rather than at load. Subagent scoping is re-derived as tools appear, so these surface normally — including under `ext:` selectors, which keep narrowing correctly no matter when a tool shows up.
 - Extensions bound into a subagent see **both ends** of that session's lifecycle: `session_start` when the agent starts, `session_shutdown` (reason `quit`) when its session is disposed — on quit, and when its record is evicted (10 minutes after its result was consumed, 60 after it finished if nobody read it). Release per-session resources there; anything left armed outlives the session it belongs to. Handlers are given three seconds on quit, after which teardown proceeds regardless.
+- An explicit path selects the entries Pi resolves for that file or package directory. Other packages with the same entry filename stay unselected.
 - An installed **package** extension matches by its package short name (`@scope/pi-subagents` → `[pi-subagents]`), in addition to its path-derived name (a package whose entry is `src/index.ts` also answers to `[src]`). A directory entry counts too: `pi-web-access` declares `./dist`, pi loads `dist/index.js`, and it answers to `[pi-web-access]` as well as `[dist]`. Prefer the package name — the path-derived one is incidental.
 - Plain `tools:` typos refuse before the child starts work: `tools: reed, grep` fails spawn and resume with an error naming the unknown built-in(s) instead of starting an under-tooled agent.
 - `exclude_extensions:` wins over `extensions:` and over `ext:` selectors — an excluded extension never loads and a `tools: ext:` entry can't pull it back. Plain names only (no paths, no `*`); a name matching nothing fires an `extension-error:…` warning.
@@ -794,7 +797,7 @@ A finished agent (`completed`, `steered`, `aborted` at the turn limit, or `error
 
 Stop a running or queued background agent, like Claude Code's `TaskStop`. A steer asking an agent to stop is read only after its current tool call and can be ignored; this cannot. It goes through the same stop as a viewer's `x`: the run is aborted at once, its current tool call gets the abort signal, and it starts no further tool call, so the record ends `stopped`. The tool returns that state (type, tool uses, tokens). A running agent then sends one completion notice, flagged `stopped by the parent with stop_subagent` rather than `STOPPED BY THE USER`, carrying its partial output and, under worktree isolation, the branch its changes were saved to. It counts as read like any `stopped` notice (see [Completion notice results](#completion-notice-results)). A queued agent never starts, frees its place in the queue, and sends no notice; it still emits `subagents:failed` with `status: "stopped"` so event listeners see it end.
 
-`agent_id` takes an id, handle or name, like `steer_subagent`, and reaches a background agent that survived a session switch. A `SubagentWorkflow` Task ID stops that run and its agents, and its notice says `Stopped by the parent with stop_subagent`. An unknown id, or one that is no longer running, is an error that lists every running or queued agent (id, `@handle`, status, description) and workflow run. Ownership is unchanged: a nested or workflow child is not reachable from the top-level tool. A nested parent gets its own scoped `stop_subagent` for its own children. Like the other orchestration tools, it is excluded from a child's tools unless the child sets `allowed_subagents`. A stopped agent is not resumed by `steer_subagent`. The tool declares `readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default: it edits nothing and starts nothing, it only ends work already running, so a planning session can still stand a fan-out down. A second stop of the same agent says it is already `stopped`, and of a workflow still unwinding, that it is already stopping. Runs of another extension's `workflow` tool are outside this package, and the tool description says so: `@quintinshaw/pi-dynamic-workflows` stops its own with `workflow_control` action `stop`.
+`agent_id` takes an id, handle or name, like `steer_subagent`, and reaches a background agent that survived a session switch. A `SubagentWorkflow` Task ID stops that run and its agents, and its notice says `Stopped by the parent with stop_subagent`. An unknown id, or one that is no longer running, is an error that lists every running or queued agent (id, `@handle`, status, description) and workflow run. Ownership is unchanged: a nested or workflow child is not reachable from the top-level tool. A nested parent gets its own scoped `stop_subagent` for its own children. Like the other orchestration tools, it is excluded from a child's tools unless the child sets `allowed_subagents`. A stopped agent is not resumed by `steer_subagent`. The tool declares `readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default: it edits nothing and starts nothing, it only ends work already running, so a planning session can still stand a fan-out down. A second stop of the same agent says it is already `stopped`, and of a workflow still unwinding, that it is already stopping. Runs of another extension's `workflow` tool are outside this package, and the tool description says so: The extension providing that tool must stop its own runs.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -890,15 +893,15 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 1. At `max_turns` — steering message: *"Wrap up immediately — provide your final answer now."*
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
-4. Whenever a limit fired and the agent did not end on a finished answer (text, no pending tool call), one more tool-less turn asks for the full final report. The steer is only a request: an agent deep in a tool loop ignores it, and without that turn the result was whatever it narrated before the abort ("Now let me check the tests..."). That turn is tool-free even when another extension re-activates its tools from `before_agent_start` (e.g. pi-deferred-context-engine): the loadout is pinned empty for the turn, any call that still gets through is refused, and the turn is stopped if it calls a tool or runs past one turn
+4. A run that fired the limit and did not end on a finished answer (text, no pending tool call) settles as incomplete: `aborted: true` with the failure "The agent reached its turn limit without a complete report." There is no extra tool-free report turn (removed for the stock child runtime, #1715). A provider error on the last turn is kept as the failure, and a captured structured payload counts as a complete report.
 
-A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same bounded, tool-free final report applies on resume. A caller stop, including one arriving while an aborted batch drains, never launches that report.
+A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same settlement applies on resume: no report turn is sent.
 
 | Status | Meaning | Icon |
 |--------|---------|------|
 | `completed` | Finished naturally | `✓` green |
-| `steered` | Hit limit, wrapped up (on its own, or via the forced final report) | `✓` yellow |
-| `aborted` | Grace period exceeded and the final report turn produced nothing | `✗` red |
+| `steered` | Hit limit, wrapped up on its own | `✓` yellow |
+| `aborted` | Hit the limit and never ended on a complete report | `✗` red |
 | `stopped` | User-initiated abort | `■` dim |
 
 ## Concurrency
@@ -927,7 +930,7 @@ Waiting starts are served first come, first served among those that fit: a child
 
 Both settings are read from global configuration only (`~/.pi/agent/subagents.json` or the enterprise manifest); a project file's value is ignored with a warning, since the budget spans every session in the process. The same goes for the depth it reserves for: the global `maxSubagentDepth`, not a project's. The last activation to apply its settings wins, and removing the key turns the budget off. Turning it off or raising a limit applies at once; turning it on, lowering a limit or changing the global depth waits until no subagent in the process holds a slot, since running parents were admitted under the old limits. A stderr warning names a deferred policy; the previous policy remains in force, and continuous work can delay the change indefinitely. Stop starting work and let the process become idle to apply it safely.
 
-Managers loaded from a pi-subagents build without the budget are not counted; restart pi after upgrading for a complete count. A reload between builds with incompatible budget state versions refuses the entire new activation: no tools, commands or manager are registered, and `session_start` fails the bind with the host's `ExtensionStartupError` and an explicit restart diagnostic, even if the requested policy is off. On an older host without that fatal-bind API, the factory refuses immediately with the restart and host-upgrade diagnostic. It never continues unbudgeted or creates a parallel private count; existing runs in the old build can still settle under their original state.
+Managers loaded from a pi-subagents build without the budget are not counted; restart pi after upgrading for a complete count. A reload between builds with incompatible budget state versions refuses the entire new activation: the factory throws an explicit restart diagnostic before any tool, command, handler or manager is registered, even if the requested policy is off. It never continues unbudgeted or creates a parallel private count; existing runs in the old build can still settle under their original state.
 
 ### Sending to the background
 
@@ -935,7 +938,7 @@ Sending a foreground agent to the background moves its slot: it gives up the for
 
 ## Join Strategies
 
-When background agents complete, they notify the main agent. As in Claude Code, a notification reaches a busy parent after its current batch of tool calls, before its next model call — running tools are not interrupted — and everything that finished during that batch arrives as one message. An idle parent gets a turn about 200 ms after a completion, together with anything else that finished in that window. If you interrupt the parent (Esc), what was waiting is kept and delivered once the interrupted turn has stopped, starting a turn — as Claude Code does. The **join mode** decides whether a result waits for its siblings. It applies only to background agents.
+When background agents complete, they notify the main agent. As in Claude Code, a notification reaches a busy parent after its current batch of tool calls, before its next model call — running tools are not interrupted — and everything that finished during that batch arrives as one message. An idle parent gets a turn about 200 ms after a completion, together with anything else that finished in that window. While busy, one unreferenced check per outbox runs every 200 ms until the batch drains or the session closes. If the run signal clears without an end event, the check starts the normal idle hold instead of sending. If you interrupt the parent (Esc), what was waiting is kept and delivered once the interrupted turn has stopped, starting a turn — as Claude Code does. The **join mode** decides whether a result waits for its siblings. It applies only to background agents.
 
 | Mode | Behavior |
 |------|----------|
@@ -979,17 +982,17 @@ Limits: Apply commands cooperate through the adjacent `subagents.json.lock`. App
 
 Node has no directory-handle-relative filesystem operations. An editor save or directory swap can still race the final identity checks and atomic rename in the last microseconds. If the rename succeeds despite the race, apply reports success even if it overwrote an edit or wrote to a replacement directory. Don't edit `subagents.json` or move its directory while applying tiers.
 
-Routed personal setup (configure the router profiles separately):
+Set a physical default and opt into a routed tier for children that load the router. Configure the router profile separately.
 
 ```json
 {
-  "modelTiers": { "cheap": ["router/cheap"], "default": ["router/default"], "deep": ["router/deep"], "frontier": ["router/frontier"], "review": ["router/review"] },
+  "modelTiers": { "default": ["openai/gpt-6-luna"], "deep": ["router/deep"] },
   "modelResolution": { "onUnmapped": "error", "onUnavailable": "error" },
-  "agentModels": { "*": "@default", "Explore": "@cheap", "code-reviewer": "@review" }
+  "agentModels": { "*": "@default", "general-purpose": "@deep", "debugger": "@deep" }
 }
 ```
 
-A routed tier starts on its virtual model, not a physical chain member. The router owns headroom ranking, admission and mid-run failover. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
+The built-in Explore and Plan agents and the preset code-reviewer disable extensions. Startup warns if an isolated or extension-free child would select a virtual model, including one inherited from its parent. At dispatch the child must register that model itself. The preset specialists that allow only dev-tools or web-access also need physical bindings. Without an override, Explore uses `@cheap`, so check that binding after proposing routed tiers. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
 
 GPT-only setup, with no Anthropic dependency or router required:
 
@@ -1095,7 +1098,7 @@ Alias candidates are resolved in order against authenticated models. Agent recor
 
 ### `enterprise.local.json` format
 
-The one definition of the manifest; `release/pi_release/enterprise_local.py` (`load` / `validate`) is the reference validator, and `pi-subagents`, `pi-session-kit` (title aliases) and the validator agree on every case in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps each case to its mode bits and verdict). A manifest is accepted only when all hold:
+The subagents and session-kit readers share the cases in `packages/test-lib/tests/fixtures/enterprise-local/`. Their respective tests check model aliases and titles.
 
 - It is a regular file at `<agentDir>/enterprise.local.json`: a symlink (even to a valid file) is refused (opened with `O_NOFOLLOW`; where that flag is unavailable, an explicit `lstat` refuses it first), and absence is not an error
 - Its mode has no group or other bits (`0600`; `0644`, `0640` and `0604` are refused)
@@ -1145,7 +1148,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 ## Persistent Settings
 
-Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, notice result chars, fallback agent, default join mode, scheduling on/off, scope models on/off, disable defaults on/off, strict agent files on/off, package agents on/off, package workflows on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off, viewer markdown off/assistant/all) persist across pi restarts. Two files, merged on load:
+Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, notice result chars, fallback agent, default join mode, scheduling on/off, scope models on/off, disable defaults on/off, package agents on/off, package workflows on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off, viewer markdown off/assistant/all) persist across pi restarts. Two files, merged on load:
 
 - **Global:** `~/.pi/agent/subagents.json` -- your machine-wide defaults. Edit by hand, except that [`/agents apply-tiers`](#model-tiers) can add `modelTiers` after confirmation.
 - **Project:** `<cwd>/.pi/subagents.json` -- per-project overrides. `/agents -> Settings` writes only this file.
@@ -1158,7 +1161,6 @@ Runtime tuning values set via `/agents` → Settings (max concurrency, max foreg
 
 **Fallback agent** (`fallbackSubagent`, default `general-purpose`): the agent used when a caller-supplied `subagent_type` doesn't resolve to exactly one enabled agent — unknown, disabled, or ambiguous because two agents differ only by case. Name any enabled agent to route those calls there instead, or set `none` for **strict**, fail-closed dispatch: the call is refused with an error listing the available types, and nothing spawns. Strict mode matters most for background and scheduled calls, which would otherwise start executing a substituted agent before the caller learns anything. Also settable from `/agents → Settings → Fallback agent`. The boolean `false` is accepted as a spelling of `none`, because it would otherwise be dropped as the wrong type and silently leave the permissive default in place. Every other value is read as an agent name, so a mistaken `off` fails loudly at dispatch rather than meaning one thing in the settings file and another in the resolver. A fallback agent that is itself unknown or disabled is a misconfiguration and is reported rather than quietly replaced. Note the default is unchanged and stays permissive by design: with `disableDefaultAgents` and no `general-purpose` of your own, an unresolvable type still resolves to a built-in config carrying *all* tools — set `none` (or name one of your own agents) to close that.
 
-**Strict agent files** (`strictAgentFiles`, default `false`): when on, an unreadable or unparseable [agent file](#custom-agents) aborts extension load at startup and names the file, instead of being skipped with a warning — so a checked-in `.pi/agents/` can't silently fall through to a same-named agent from another location. Startup only: the mid-session reload that runs on each `Agent` call keeps warning either way, since a bad edit shouldn't kill a session on an unrelated spawn. Two phases: a malformed global file fails at activation as an ordinary factory error; a malformed package file only warns, in both phases; a malformed trusted-project file fails at the first `session_start`, once project trust is known, with the host's `ExtensionStartupError`. Strict mode needs a newer pi host that exports that class. On an older supported host, activation refuses before reading any agent file; upgrade pi or set `strictAgentFiles: false`. Also settable from `/agents → Settings → Strict agent files`.
 
 **Package agents / package workflows** (`packageAgents` and `packageWorkflows`, both default `true`): whether agents and workflow scripts declared by installed pi packages are loaded, and from which packages. `true` admits every declaring package, `false` none, and a list admits only the packages it names — matched case-insensitively against the unscoped short name (`@acme/tools` → `tools`), the full package name, or the settings source string. The two are separate so package agents can be accepted while package workflow scripts are refused; an agent is markdown handed to a model, a workflow is `.js` this extension executes. Toggle both from `/agents → Settings`; an allowlist is hand-written in `subagents.json`, and toggling the row replaces it (the toast names what it replaced). See [Shipping agents in a pi package](#shipping-agents-in-a-pi-package).
 
@@ -1441,6 +1443,8 @@ What Plan does not reach:
 
 ## Worktree Isolation
 
+The `isolation` tool parameter is a provider-compatible string enum: `off` (the default) or `worktree`.
+
 Set `isolation: worktree` to run an agent in a temporary git worktree:
 
 ```
@@ -1494,7 +1498,7 @@ Named preloads use Pi's configured-resource resolution and parser. Trusted proje
 
 **Name matching:** Pi matches a skill by its frontmatter `name:`. The compatibility lookup runs only when Pi finds no enabled or disabled skill of that name, and matches by file or directory name instead, so a `review/` directory declaring `name: other` answers both `other` and `review`. Per root, `foo` resolves to the first of `<root>/foo.md`, `<root>/foo/SKILL.md`, then `<root>/*/.../foo/SKILL.md` by recursive descent. Descent skips dotfile directories and `node_modules`, never enters a directory that has its own `SKILL.md`, and is byte-order sorted. An unreadable match is skipped and the walk continues. Names with path-traversal characters are rejected: anything but a leading letter or digit followed by letters, digits, `.`, `_` or `-`, or longer than 128 chars. The project compatibility roots (`.pi/skills`, each `.agents/skills`) are walked only for a trusted project.
 
-**Project links:** automatically discovered project roots reject symlinks at `<cwd>/.pi`, `.pi/skills`, each ancestor `.agents`, `.agents/skills`, and their skill entries. This filter runs before this extension accepts project candidates; a separate untrusted Pi resolution restores only a user or package candidate that Pi's realpath deduplication hid behind a rejected project alias, retaining Pi's package-identity precedence. A candidate whose path cannot be canonicalized (raced away or unreadable) is never restored, and the rest of the preload continues. User compatibility roots and installed package resources retain Pi's normal link handling, so a project or global package's `skills/<name>` symlink that points outside the package is followed and injected. The former loader refused links under project roots only; packages were never covered by that refusal, and this matches Pi. An explicit injected home excludes the runtime process's ambient `~/.agents/skills` result while preserving `<home>/.agents/skills`, so ambient content cannot enter a child prompt. The host still scans the ambient location; this extension filters returned resources rather than providing filesystem isolation.
+**Project links:** automatically discovered project roots reject symlinks at `<cwd>/.pi`, `.pi/skills`, each ancestor `.agents`, `.agents/skills`, and their skill entries. This filter runs before this extension accepts project candidates; a separate untrusted Pi resolution restores only a user or package candidate that Pi's realpath deduplication hid behind a rejected project alias, retaining Pi's package-identity precedence. A candidate whose path cannot be canonicalized (raced away or unreadable) is never restored, and the rest of the preload continues. User compatibility roots and installed package resources retain Pi's normal link handling, so a project or global package's `skills/<name>` symlink that points outside the package is followed and injected. The former loader refused links under project roots only; packages were never covered by that refusal, and this matches Pi. Preloading uses the process home; a distinct injected home is refused as described in [In-process factory, clock and home](#in-process-factory-clock-and-home).
 
 ## Tool Denylist
 
@@ -1511,7 +1515,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ## Architecture
 
-`pi.extensions` loads the generated `dist/index.ts` bundle. Edit `src/`, never `dist/`; `npm run build`, `npm run check` and root `make install-owned` build it. The map below groups the runtime boundaries; contributor commands are [here](#package-layout-and-development).
+Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it.
 
 ```
 examples/
@@ -1529,7 +1533,6 @@ src/
   # Agent registry
   default-agents.ts   # Embedded default agent configs (general-purpose, Explore, Plan)
   custom-agents.ts    # Load user-defined agents from .pi/agents/, .agents/agents/, global agents, and pi packages
-  startup-error.ts    # Optional bridge to the host's ExtensionStartupError (strictAgentFiles)
   package-resources.ts # Agents/workflows declared by installed pi packages (pi.subagents manifest)
   agent-types.ts      # Unified agent registry (defaults + user), tool name resolution
   agent-file-toggle.ts # Locate/edit an agent's .md: enabled: toggle, eject to frontmatter
@@ -2241,7 +2244,6 @@ A declared `.md` agent is strictly less privileged than what the same package al
 
 **A file over 1 MB is skipped.** Package files are third-party content re-read on every spawn, so there is a per-file ceiling, matching Claude Code's for plugin agents. Local files are unbounded.
 
-**`strictAgentFiles` and a broken package file.** Strict mode fails startup over an unparseable file in *your* `.pi/agents/`, which is the point of it. It deliberately does not extend to files inside installed packages — those are not yours to fix, and one bad `.md` in a dependency should not stop pi from starting.
 
 ### Reference
 
@@ -2470,6 +2472,32 @@ If what you want is many coordinated agents rather than one, hand a script to [`
 
 MIT — [tintinweb](https://github.com/tintinweb)
 
+## Stock Pi 1.9.0 removals
+
+Owner-approved cuts for the stock Pi migration (nredd/pi-harness#1715). Production cuts:
+
+- `strictAgentFiles` setting, its `/agents -> Settings` row, `src/startup-error.ts` and the `strict` parameter of `loadCustomAgents`: stock Pi exports no `ExtensionStartupError`, so strict agent files could only refuse. An unparseable agent file now always warns and is skipped, and an existing `strictAgentFiles` key is ignored.
+- Fatal bind for an incompatible process budget: the factory now throws the restart diagnostic directly (stock has no `ExtensionStartupError`).
+- Per-child home isolation: a child, clone or preload for a `homeDir` other than the process home is refused (see the `homeDir` note above).
+- Turn-cap forced report (#1719): `forceFinalReport` and `FINAL_REPORT_PROMPT` are removed from `src/agent-runner.ts`. A capped run without a complete report settles as incomplete (`aborted`, "reached its turn limit without a complete report") with no extra tool-free turn, on spawn and resume (see the turn-limit section above).
+- Child model refusal (#1719): `childModelFor` in `src/child-model.ts` refuses a model whose provider the parent registered at runtime, naming the provider, and a parent virtual route starts only when a selected `extensions:` entry registers it again. Child model drift and registration conflicts fail the run; no model is substituted.
+- Explicit extension paths (#1719): `extensions: true` and `"*"` pass every configured extension path, never stock autoload.
+- Runtime-key-only credentials (#1719): only runtime-source keys (e.g. `--api-key`) are copied to a child; stored credentials come from the shared process home.
+- `src/execution-boundary.ts` (new, #1719) and the `src/agent-runner.ts` rewrite: child tools are guarded where they enter an `Extension` and policy runs in `execute` against a private argument snapshot, because stock `tool_call` hooks share one mutable `input`. The legacy `modelRuntime` and registry shim handling in the runner is removed in favor of the stock services model runtime.
+- The in-run retry of a failing `!command` API key helper no longer exists (stock resolves it once); it is also a test-only cut below.
+
+Test-only cuts:
+
+- `tests/strict-agent-files-wiring.test.ts`, `tests/strict-agent-files-old-host.test.ts`, `tests/fixtures/host-startup-error.ts` and the strict cases in `custom-agents`, `project-agent-trust`, `package-agents-wiring`, `extension-final-lifecycle`, `settings` and `extension-settings*`: they covered only the removed setting.
+- `tests/credential-command.test.ts` now asserts a single attempt: stock Pi does not retry a failing `!command` API key helper in the run, so the fork's 3-attempt retry assertions are gone (redaction and resumable-child assertions are kept).
+- `tests/stale-ctx-recovery.test.ts` "#581: routes during the parent's invalidated reload gap": stock hands a virtual route the extension's own context, which is stale during a reload gap, so the recovery contract does not exist on stock.
+- `tests/agent-runner.test.ts`: "passes the parent model runtime while retaining the legacy model registry", "omits modelRuntime when the legacy registry does not expose one", "beforeToolCall preserves a hook pi installed before us" and the whole "final report after a cap" describe (forces a tool-less report turn on a hard abort, looks past a trailing tool result, restores the tool set after the report turn, forces the report when the steer was ignored, does not re-abort or re-steer during the report turn, leaves a run that wrapped up alone, does not force a report on a user stop, keeps the report turn tool-free when another extension re-activates tools, hard-stops a report turn that calls a tool or runs past one turn, keeps the hard abort when the report turn fails): they covered the legacy registry shim and the removed forced report turn (#1719)
+- `tests/budget-activation.test.ts`: "fails session_start with a restart diagnostic instead of leaving a partial activation" and "refuses before registration when the host lacks the fatal-bind API": the factory now throws the diagnostic and there is no fatal-bind API
+- `tests/skill-loader.test.ts`: "treats only the runtime home's auto-discovered user .agents skills as ambient" (`isAmbientUserAgentsSkill` is removed)
+- `tests/resource-loader-settings.test.ts`: the `normalizeResourceSettings` cases (bare and backslash `~` expansion, also on Windows), "builds its own settings manager from cwd and agentDir when none is given" and "wraps a supplied settings manager so its readers see the injected home" (the functions are removed)
+- `tests/resource-loader-home.test.ts`: the "real resource-loader settings home" describe, the injected-home preload and real child prompt cases, the project package filter case, the `#179` ambient `.agents/skills` runner and clone cases, the ambient-home bypass probe records and "normalizes copied settings and package filters without changing other source forms": they drove the removed injected-home loaders (the file now asserts refusal)
+- `tests/fixture-boundary.test.ts`: "the same graph guard rejects the real terminal fixture's fork-only dependency" was replaced by "rejects an injected fork terminal import" and "terminal fixtures reach the shared harness without fork testing exports"
+
 ## Package layout and development
 
 Tests live in `tests/`, grouped by UI, workflow and real-host scenarios. Non-test helpers, child programs and data live in `tests/fixtures/`. Benchmarks remain opt-in. Runtime source stays in `src/`; `dist/` is generated by `npm run build` and never committed. Test launcher invocations are unchanged.
@@ -2478,9 +2506,9 @@ Formatting and linting use the root `biome.json`. Four scoped rules retain the f
 
 `npm run typecheck` includes all TypeScript tests and fixtures with unchecked indexed access and erasable syntax enforced. The JavaScript build entry opts into TypeScript checking too. Indexed fixture lookups make their existing setup/bounds assumptions explicit; malformed-input probes retain their original runtime inputs. The recording hook map deliberately erases SDK event signatures because it stores every hook and wiring probes pass only the fields that hook reads. Real-host suites retain the complete SDK boundary.
 
-`npm run bench` runs Vitest benchmarks once through the shared temp sandbox without replacing the operator home. For interactive watch mode, run `node ../../scripts/run-vitest.ts node --keep-home bench --watch` from this package directory and press `q` to quit cleanly. Appending `-- --watch` to the npm script does not override its `--run`. Vitest 5 moved `bench` from a top-level export to the test context, so a fixture adapter preserves the named cases and sampling options through that native API. Vitest's dedicated benchmark project selects only `tests/*.bench.ts`, not the ordinary test suite. The A/B comparison command is `node tests/fixtures/ab.mjs <ref>`, run from this package directory; it has no npm script because the layout standard allows only `bench` for benchmarks. It exports the base ref with `git archive` and benchmarks it at the same package-relative path, reading medians from Vitest's JSON reporter. Workspace siblings resolve to the working tree on both sides, so a comparison is invalid when the change under test is in a sibling package.
+`npm run bench` runs Vitest benchmarks once through the shared temp sandbox without replacing the operator home. For interactive watch mode, run `node ../test-lib/src/run-vitest.ts node --keep-home bench --watch` from this package directory and press `q` to quit cleanly. Appending `-- --watch` to the npm script does not override its `--run`. Vitest 5 moved `bench` from a top-level export to the test context, so a fixture adapter preserves the named cases and sampling options through that native API. Vitest's dedicated benchmark project selects only `tests/*.bench.ts`, not the ordinary test suite. The A/B comparison command is `node tests/fixtures/ab.mjs <ref>`, run from this package directory; it has no npm script because the layout standard allows only `bench` for benchmarks. It exports the base ref with `git archive` and benchmarks it at the same package-relative path, reading medians from Vitest's JSON reporter. Workspace siblings resolve to the working tree on both sides, so a comparison is invalid when the change under test is in a sibling package.
 
-`prepublishOnly` is removed because publishing is owned by the monorepo release workflow, not a package-local shortcut: `scripts/release_descriptors.py` runs this workspace's `check`, and `scripts/npm_release.py` packs once and exercises those bytes through stock Pi before `.github/workflows/publish.yml` publishes the verified tarball. `prepack` still builds local tarballs. Use the release workflow, not direct `npm publish`, for publication.
+The [publication workflow](../../docs/releases.md) publishes the tested package archive. The local `prepack` runs the build.
 
 ### Changelog fragments
 
@@ -2493,11 +2521,9 @@ references and attribution stay in the bullet. One file per issue/category; upda
 when the same issue has more to say. Nested paths, extra files, symlinks and duplicate bullets
 are refused. Issue numbers are checked syntactically, not against GitHub's live API.
 
-From the repository root, `make check-changelog-fragments` validates without writing and runs
-under `make check-scripts` / `make check`. `make fold-changelog` explicitly inserts fragments
-into `[Unreleased]`, then removes only consumed files. It does not choose a version, create a
-release heading, publish, tag or run automatically during publication. Review and commit the
-fold separately before a release. See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
+From the repository root, `make check-contracts` validates without writing.
+`make fold-changelog PACKAGE=subagents` inserts validated fragments into Unreleased and removes the consumed files.
+Review the result and prepare the release heading before [publication](../../docs/releases.md#changelog-fragments).
 
 The initial migration moves 49 exact historical bullets. Eighteen bullets remain in
 `[Unreleased]`: the repeated issue/category groups `330.fixed` (five), `436.fixed` (two),
@@ -2518,7 +2544,7 @@ compatibility change is agreed. Keep prose short and factual; report measured ev
 From the repository root:
 
 ```sh
-make install-owned
+make install
 npm run check --workspace @nredd/pi-subagents
 make check
 ```
@@ -2526,7 +2552,7 @@ make check
 For iteration from `packages/subagents`:
 
 ```sh
-node ../../scripts/run-vitest.ts node tests/tool-description-mode.test.ts
+node ../test-lib/src/run-vitest.ts node tests/tool-description-mode.test.ts
 npm run test:e2e
 npm run bench
 ```
@@ -2537,12 +2563,11 @@ The full workspace check builds the runtime and runs Biome, strict TypeScript an
 suite on Node and Bun. `test:e2e` defaults to scripted faux providers;
 `PI_E2E_LIVE=1 npm run test:e2e` uses the operator's login (optional `PI_PROVIDER` /
 `PI_MODEL`), not an isolated gate. Benchmarks are opt-in and separate from ordinary performance
-tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the fork's interactive host. The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing and stale-context recovery (`tests/stale-ctx-*.test.ts`), terminal/workflow rendering, credential-command retries, detached-session reload, fatal startup and injected-home discovery remain fork contracts, with their existing assertions retained in the full fork suite. Stock tests do not manufacture `ctx.session`, resource-loader `homeDir` or `ExtensionStartupError`.
+tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the [stock Pi 1.9 terminal fixture](../../packages/test-lib/src/interactive.ts). The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing, detached-session reload and injected-home discovery are not stock contracts. Stock tests do not manufacture `ctx.session` or resource-loader `homeDir`.
 
 `tests/{restart-lifecycle-diagnosis,stale-ctx-captured,stale-ctx-recovery}.test.ts` import
 `createHarness` and the faux builders from `@nredd/pi-test-lib/harness`, not the fork's `/testing`
-root. They still run only against the fork: the shared harness changes their imports, not their
-fork contracts.
+root. They run against the shared stock Pi harness.
 
 `tests/fixture-boundary.test.ts` bundles those three entries with esbuild and rejects any
 `@earendil-works/pi-coding-agent` or `@earendil-works/pi-tui` `/testing` import it can see: static
@@ -2552,11 +2577,12 @@ imports and `import()`/`require()` with a literal specifier. It does not see com
 condition. `ScenarioSession`'s on-demand `./scenario-terminal.ts` edge is external in that graph;
 only the test's control case and `scenario-session-headless.test.ts` check it.
 
-Still open under #916: `tests/integration/probes/compaction-children.test.ts`,
-`packages/session-kit/tests/{monitor/extension-terminal,scenarios/titles}.test.ts` and
-`packages/todo/tests/fixtures/settled-row.ts` still import the fork's headless `/testing` root.
-The interactive hosts (`/testing/interactive`, `pi-tui/testing`) stay on the fork by design. The
-list of core internals the interactive harness needs is not written yet.
+Fleet and viewer terminal scenarios share their owned settings sandbox with Pi and opt into `Agent` and
+`get_subagent_result`. They retain real child lifecycle, raw editor reload, mouse and disk resume
+checks.
+
+The terminal graph control follows the adapter into `@nredd/pi-test-lib/harness`. It does
+not verify runtime rendering, child discovery or reload behavior.
 
 Read affected modules completely and check installed SDK types before changing APIs. Keep changes
 small, avoid unnecessary `any` and abstractions, and follow root Biome/type rules. Use
@@ -2566,10 +2592,7 @@ Update this README for user behavior, defaults, events, RPC fields and workflow 
 not unstable line numbers. Never alter another worktree or use destructive Git commands to pass a gate.
 The root contribution, commit and release policies replace the retired standalone conventions.
 
-Publish through the signed-tag monorepo [release workflow](../../docs/releases.md), not direct
-`npm publish` or the removed `prepublishOnly`. `prepack` builds local tarballs;
-`npm pack --dry-run` inspects membership. Root packed-package contracts verify the shipped bytes.
-The upstream lightweight-auditor example is superseded by the [custom-agent example](#custom-agents).
+Use the [monorepo release workflow](../../docs/releases.md). The package contract loads the inspected archive in a temporary project.
 
 ## Security Policy
 

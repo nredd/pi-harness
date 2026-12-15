@@ -1,33 +1,25 @@
 # @nredd/pi-preset
 
-Published to npm as `@nredd/pi-preset` (public). This package is the canonical source of the
-generic agent and workflow skill definitions below. Deployments select resources explicitly;
-it is not an automatic machine-configuration installer. The personal stack still selects preset
-`skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
-The contract derives from the author's private shipping contract, with the original-base clause replaced by a
-`code-review` step 1 pointer and the retry reference pointing at the step 5 review-state table. The shipping skills
-also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
-`Closes`/`Refs`.
-Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
-manual-publication receipt is `release/manifests/2026-10-18-npm-publication.json`.
+Published to npm as `@nredd/pi-preset`. The package supplies the generic agent and workflow definitions below.
+Consumers select which resources to enable. Dotfiles owns personal configuration.
+Releases use the monorepo [publication workflow](../../docs/releases.md).
 
-The full managed preset is still not a supported release: no installer, no profile resolver, no activation path exists yet.
+Use your configuration manager to select resources. The package provides no installer or profile resolver.
 
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
 
-Tested hosts: the package tests run on core `v1.3.0-nredd.10` (upstream `1.3.0` plus the fork's patch queue,
-the release tarballs pinned in `devDependencies`); `make check-package-contracts` installs the packed
-preset into exact stock Pi `1.3.0` and loads its footer and skills through that host's resource loader. Peers are `*` per Pi's package rules.
+Tested hosts: `devDependencies` pin stock Pi `1.9.0`; see [Development](#development) for local gate coverage.
+Peers are `*` per Pi's package rules.
 
 ## Install only the footer
 
-For published `0.4.0`, add this object to `settings.json`'s `packages` array:
+For published `0.7.0`, add this object to `settings.json`'s `packages` array:
 
 ```json
 {
-  "source": "npm:@nredd/pi-preset@0.4.0",
-  "extensions": ["extensions/expanded-footer.ts"],
+  "source": "npm:@nredd/pi-preset@0.7.0",
+  "extensions": ["src/index.ts"],
   "skills": [],
   "prompts": [],
   "themes": []
@@ -36,9 +28,7 @@ For published `0.4.0`, add this object to `settings.json`'s `packages` array:
 
 Pi's package-source filters narrow its declared resources. The native discovery test exercises
 the workspace's `src/index.ts` filter against the real resource loader, without invoking a Pi binary.
-The example above remains the published `0.4.0` filter. Workspace builds now declare
-`./src/index.ts`; change the promoted filter to `src/index.ts` only when promoting a new
-preset version containing that entry. Do not apply the new filter to published `0.4.0`.
+The workspace and the published example both use that entry.
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
@@ -53,13 +43,12 @@ local themes, skills, agents and their configuration. Restart sessions after act
 
 ## Select the shared agents and skills
 
-After `0.5.0` is published, select `npm:@nredd/pi-preset@0.5.0` unfiltered in
-`settings.json`'s `packages` (or a stack's `sources`) to load the footer, skills and themes.
-To keep themes disabled, use:
+Select `npm:@nredd/pi-preset@0.7.0` in the `packages` list in `settings.json` to load all resources.
+Use this filter to enable only the footer and skills.
 
 ```json
 {
-  "source": "npm:@nredd/pi-preset@0.5.0",
+  "source": "npm:@nredd/pi-preset@0.7.0",
   "extensions": ["src/index.ts"],
   "skills": ["skills/**"],
   "prompts": [],
@@ -80,11 +69,8 @@ So widening the selection before the copies go changes nothing those copies defi
 retiring copies before the widened release is selected removes those agents and skills.
 A project agent file (`.pi/agents/<name>.md`) shadows the packaged agent the same way, but only when the project is trusted. After cutover, discovery is duplicate-free only when the skill diagnostics contain no `collision` and no global or trusted-project agent file declares a packaged agent's name (the frontmatter `name:`; the filename only matters when `name:` is absent).
 
-Retire duplicate generic definitions through the deployment's configuration manager only
-when the selected release is published and available. Keep machine-local agents, skills,
-third-party skill installs and `AGENTS.md` local. Do not remove working local copies before
-the replacement package is selected. Publication, stack promotion and activation are separate
-steps; a version bump alone changes none of them.
+Select the replacement package before removing duplicate definitions through your configuration
+manager. Keep machine-local agents, skills, third-party skill installs and `AGENTS.md` local.
 
 Keep `agentModels` and `modelTiers` in each user's own `subagents.json`, not this package.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
@@ -205,24 +191,20 @@ router configuration files, `cacheWarming`, or the persisted compaction setting.
 Runtime TypeScript lives in `src/`. Tests live in `tests/`, with helper code in
 `tests/fixtures/`. Headless helpers use `@nredd/pi-test-lib/harness`; the neutral
 `tests/fixtures/usage.ts` keeps the router bus independent of the interactive host.
-The same three `footer-headless.test.ts` cases (RPC, print and JSON bindings) run on
-stock Pi `1.5.2` under Node and Bun. This is not a stock full-suite or typecheck claim:
-`tests/fixtures/footer.ts` still imports `createInteractiveHarness`, `InteractiveHarness`
-and `InteractiveHarnessOptions` from the fork's `/testing/interactive`, and
-`tests/scenarios/footer-model.test.ts` still imports its `InteractiveHarness` type.
-Those hosts depend on private `InteractiveMode` and TUI render flushing; private model-route
-and interactive behavior are unchanged. Run `npm run check` for lint, types, Node and Bun tests plus the
-packed-file contract. `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes under `[Unreleased]` and
-[changelog fragments](#changelog-fragments);
-earlier history remains in the root `docs/releases.md`. Pi resource directories and license texts keep their names.
+Interactive footer scenarios are wired to the shared stock `InteractiveMode` host from
+`@nredd/pi-test-lib/interactive` (sandboxed agent directory, xterm cells, `/new` opt-in);
+`tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
+The local package gate checks the port, footer scenarios and headless cases against stock Pi `1.9.0`
+under Node and Bun. Run `make -C packages/preset check` from the root for the package suites.
+`CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes in [changelog fragments](#changelog-fragments).
 
 ## Contents
 
 - `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
-  through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
+  through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (with `scripts/evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree sweep, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+- `skills/`: `code-review` (discovers documented standards and bundles them for review, with `scripts/evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree sweep, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
   of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -257,7 +239,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `orchestrator`, `principal-investigator` and `researcher`
 
-Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The forked
+Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The pinned
 pi-subagents strips the npm scope when it matches package names (`@nredd/pi-dev-tools` ->
 `pi-dev-tools`). Do **not** change these to `ext:@nredd/pi-dev-tools/...`: the selector parser
 splits on the first `/`, and a scoped string in `extensions:` is read as a path. Tests reject any
@@ -286,7 +268,7 @@ Installing this package does not activate anything else or change a deployment's
 ## Agent tool matrix
 
 Source of truth: each `agents/<name>.md` frontmatter and `packages/subagents/src/default-agents.ts`
-(`Explore`, `Plan`). `tests/resources.test.ts` pins the frontmatter and `tests/inprocess/specialists.test.ts`
+(`Explore`, `Plan`). `tests/resources.test.ts` pins the frontmatter and `tests/host/specialists.test.ts`
 pins what a real child is offered.
 
 | Agent | Built-ins | `git_*` reads | `gh_*` | `pi-web-access` | Tests | Writes or shell |
@@ -348,7 +330,7 @@ and call arguments, flow lists and maps, `--model` flags and pi's `/model` comma
 `subagentModel`, `model_id`, `agentModels`, ...), comments in data fences included. Only pi's
 `--model`/`--models` flags may add a thinking suffix (`--models @review:high`); pi-subagents never
 parses one, so `model: "@review:high"` fails. A best-effort prose scan also fails on
-provider-qualified refs, model ids and family names. The guard lives in `tests/lib/src/model-guard.ts` (`@nredd/pi-test-lib/model-guard`);
+provider-qualified refs, model ids and family names. The guard lives in `packages/test-lib/src/model-guard.ts`;
 pi-subagents' default-agent test shares it.
 
 `code-review` bundles (a single format, v4) scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. Source labels matching `Object.prototype` properties are reserved.
@@ -401,8 +383,8 @@ worktree of another gitdir), and a worktree that
 passes the same raw checks as the candidate's (including conversion attributes and configuration).
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
-(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.native-lint`, `.ruff_cache`,
-`.pytest_cache`, `.ty_cache`, `tests/integration/artifacts`, `coverage/summary.json`, `.coverage`
+(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.ruff_cache`,
+`.pytest_cache`, `.ty_cache`, `artifacts`, `uv.lock`, `.coverage`
 and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
 are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
 directory or anything else (e.g. `.env`)
@@ -543,7 +525,7 @@ acceptance are **pending** too. Public managed workflows must not be activated b
 
 ## Precedence and collisions
 
-Local wins. Verified against real Pi 1.3.0 (`tests/discovery.test.ts`) and the pinned
+Local wins. Historically checked against Pi 1.3.0, not re-run on 1.9.0 (`tests/discovery.test.ts`) and the pinned
 pi-subagents source (below):
 
 - Skills: Pi keeps the first discovered skill of a name and reports the packaged one as a
@@ -559,57 +541,61 @@ known managed copies only during explicit activation. Tests never read a deploym
 
 ## Evidence and what is pending
 
-The [development gate](#development) covers footer helpers, real interactive footer scenarios
+The [development gate](#development) is meant to cover footer helpers, real interactive footer scenarios
 (quota, cache, widths, lifecycle), headless bindings, resource/schema/privacy/dependency checks,
-packed-file allowlist/licenses and real Pi 1.3.0 resource discovery in a temporary home/agent directory.
+packed-file allowlist/licenses and real Pi resource discovery in a temporary home/agent directory.
 Node and Bun run the tests without live model calls or operator auth. Quota assertions use the
 current reset-time/OpenAI-window contract above, not the retired helper's display strings.
 
-Packed-tarball evidence (`make check-package-contracts`): the packed preset is audited and installed alone.
-The native preset package gate separately loads its installed skill/extension resources through Pi
-from the tarball path. Child behavior of the `code-reviewer` agent (tools exactly
-the read-only allowlist, denied tools refused, global/project overrides, untrusted project agents
-ignored) is exercised against real children from these sources by
-`tests/inprocess/{reviewer,specialists}.test.ts`.
-
-Pending, not claimed: profile resolution, model roles, activation, the full assembled-stack check,
-Bun compiled-artifact behavior, any other fork commit or Pi version, `pi install npm:@nredd/pi-preset` through a live Pi, and npm provenance attestation.
+The package contract installs the inspected archive and checks that Pi loads the extension, code-review skill,
+orchestrator prompt and theme. The reviewer and specialist suites under `tests/host/` exercise child tools,
+denied operations and agent discovery using actual sessions.
 
 ## Development
 
 From the repository root:
 
 ```sh
-npm ci --ignore-scripts
-npm run check -w @nredd/pi-preset   # biome, strict tsc, full Vitest on Node and Bun 1.4.4
+make install
+make prek
+make -C packages/preset check
 ```
 
-- `tests/scenarios/`: real core `createInteractiveHarness`/`VirtualTerminal` footer scenarios and mode-correct headless binds, run under Vitest and Bun; no Pi process, timer preloads or wall-clock waits.
+- `tests/scenarios/`: footer scenarios configured for the shared stock `InteractiveMode` host and mode-correct headless binds, run under Vitest and Bun; no live model calls.
 - `createExpandedFooter({ clock, timeZone, homeDir })` optionally injects one clock, an IANA zone pinning reset labels, and a home for cwd presentation (all default to process values) for deferred startup, quota polling/staleness and cache expiry. Its local `FooterClock`/`TimerHandle` interfaces mirror `packages/session-kit/src/clock.ts`: `now()` reads time; `setTimeout()` and `setInterval()` return handles owning `cancel()`. The default uses unreferenced real timers, 60s polls, 12s replies and the 50ms cache repaint margin.
 - `tests/*.test.ts` and `tests/fixtures/` are checked by strict TypeScript, including the migrated footer helper assertions. Everything under `src/` and `tests/` is Biome-formatted.
 - The footer provides the optional factory/clock seam and routed physical model/thinking labels. `src/footer-quota.ts` additionally drops OpenAI 5h, shows Anthropic 5h only when reported, adds reset times, router window-identity handling and width-fitting rows; `src/footer-cache.ts` remains byte-identical. The migrated helper tests use static sibling imports and Vitest instead of `node:test`.
 - All live dotfiles helper assertions exist here, except the OpenAI 5h and quota row-text expectations, which this package deliberately superseded (see the quota row above). `tests/footer-render.test.ts` adds previously uncovered usage-entry totals, token-format boundaries, subscription detection, context warning thresholds, cwd/status handling and model labels. Footer-only adoption is independent of the deferred full profile split (#21). Retire duplicate local footer files through the configuration manager during explicit activation, not by loading both implementations.
 
-Discovery tests redirect `HOME`, `USERPROFILE`, `PI_CODING_AGENT_DIR`, `TMPDIR`/`TMP`/`TEMP`, `XDG_*`,
-and `PI_OFFLINE` into a temporary directory (restored afterwards) and pass the agent dir explicitly.
-They run in the test process, so a path Pi computed at import time would not be redirected; Pi 1.3.0
-computes none of the ones used (see the comment in `tests/discovery.test.ts`).
+Discovery tests import Pi under a disposable environment, then redirect `HOME`, `USERPROFILE`,
+`PI_CODING_AGENT_DIR`, `TMPDIR`/`TMP`/`TEMP`, `XDG_*` and `PI_OFFLINE` into a per-test temporary
+directory (restored afterwards) and pass the agent dir explicitly.
 
 ## Changelog fragments
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=preset` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without
-a fold omits pending fragments from the shipped changelog. Run `make fold-changelog`
-during release prep and commit the result before tagging. The pending fragment list is kept in
-one place, the release contract's Changelog fragments section.
+a fold omits pending fragments from the shipped changelog. Commit the fold before tagging.
 
 The #932 migration preserves 11 historical bullets: 4 exact bullets move to `fixed` fragments,
 their original category, and 7 remain in `CHANGELOG.md`. The two `1025.changed` bullets share one
 issue/category and remain; the #1175 and four #1178 bullets lack the required issue link.
 The emptied `### Fixed` heading is dropped; a fold recreates it.
 Historical attribution and released sections are unchanged; no issue IDs are invented.
+
+## Cuts
+
+Owner-approved cuts for the stock Pi 1.9.0 migration ([#1715](https://github.com/nredd/pi-harness/issues/1715)).
+
+Production:
+
+- `settings/personal-defaults.json`: removed `enableInstallTelemetry`. Approved by the owner; reason: stock Pi 1.9.0 removed install telemetry and the setting, so the key is dead.
+
+Test-only: none. `tests/scenarios/footer-cache.test.ts` and `footer-model.test.ts` were adapted to stock host semantics with no assertion removed.
+
+Dead code: none removed. The telemetry key had no production code behind it; the only consumers were the settings file and its test.

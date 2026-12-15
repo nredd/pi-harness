@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { STATUS, WIDTHS } from "@nredd/pi-test-lib/terminal";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { formatCwd } from "../../src/index.ts";
 import {
 	COLD,
@@ -117,12 +117,16 @@ it("idle cache expiry repaints once and disposes", async () => {
 	});
 	expect(layout(160).rows[1]).toContain(" warm ");
 	const initialTime = fixture.clock.now();
-	await fixture.advance(45_049);
+	// `advance` forces a frame; only the footer's timer may repaint here.
+	await fixture.advanceWithoutFrame(45_049);
 	expect(layout(160).rows[1]).toContain(" warm ");
 	const fired = fixture.clock.fired.length;
-	await fixture.advance(1);
+	await fixture.advanceWithoutFrame(1);
 	expect(fixture.clock.now() - initialTime).toBe(45_050);
-	expect(layout(160).rows[1]).toContain(" cold ");
+	await vi.waitFor(async () => {
+		await fixture.requireHost().drain();
+		expect(layout(160).rows[1]).toContain(" cold ");
+	});
 	expect(fixture.clock.fired.length - fired).toBe(1);
 	const pending = fixture.clock.pending;
 	await fixture.advance(1000);

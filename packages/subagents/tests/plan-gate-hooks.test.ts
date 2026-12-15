@@ -1,14 +1,16 @@
 /**
  * plan-gate-hooks.test.ts -- #437: the hooks a child session installs for a Plan gate, driven through the real
  * `runAgent` on a faux model with a hand-written policy. The same gate under the real pi-plan-mode runs in
- * `tests/inprocess/plan-mode-children.test.ts` (#867).
+ * `packages/plan-mode/tests/host/plan-mode-children.test.ts` (#867).
  */
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
 import type { PlanGate } from "../src/plan-mode-children.ts";
 import type { AgentConfig } from "../src/types.ts";
+import { writeFauxModels } from "./fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 
@@ -28,12 +30,15 @@ describe("the child's Plan gate (#437)", () => {
 	let cwd: string | undefined;
 	let faux: ReturnType<typeof registerFauxProvider> | undefined;
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		faux?.unregister();
 	});
 
 	it("vetoes model calls and nested executeTool calls, reads the gate per call, and briefs the child", async () => {
 		cwd = makeTestTempDir("plan-gate-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+		writeFauxModels([faux]);
 		registerAgents(
 			new Map([
 				[
@@ -57,6 +62,9 @@ describe("the child's Plan gate (#437)", () => {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
@@ -112,6 +120,8 @@ describe("the child's Plan gate (#437)", () => {
 	it("refuses a spawn whose required tool the Plan gate blocks, before the first prompt (#1535)", async () => {
 		cwd = makeTestTempDir("plan-gate-required-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+		writeFauxModels([faux]);
 		registerAgents(
 			new Map([
 				[
@@ -135,6 +145,9 @@ describe("the child's Plan gate (#437)", () => {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},

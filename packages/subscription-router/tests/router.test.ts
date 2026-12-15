@@ -2,7 +2,7 @@ import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-a
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { refKey } from "../src/model-ref.ts";
 import {
 	ChainExhaustedError,
@@ -24,7 +24,7 @@ const MINUTE = 60_000;
 const SONNET_55: ChainEntry = { provider: "anthropic", id: "claude-sonnet-5-5" };
 const TERRA: ChainEntry = { provider: "openai-codex", id: "gpt-5.6-terra", thinking: "high" };
 const SONNET_5: ChainEntry = { provider: "anthropic", id: "claude-sonnet-5" };
-const OPUS: ChainEntry = { provider: "anthropic", id: "claude-opus-5-5" };
+const _OPUS: ChainEntry = { provider: "anthropic", id: "claude-opus-5-5" };
 const PROFILE: Profile = { id: "default", name: "Router default", chain: [SONNET_55, TERRA, SONNET_5] };
 
 function model(entry: ChainEntry): Model<Api> {
@@ -39,10 +39,9 @@ function model(entry: ChainEntry): Model<Api> {
 function harness(options: { live?: Record<string, UsageDecision>; unknown?: string[]; stale?: boolean } = {}) {
 	const clock = { now: T0 };
 	const cached: Record<string, UsageDecision> = {};
-	const live = options.live ?? {};
+	const _live = options.live ?? {};
 	const refreshed: string[] = [];
 	const usage: UsageDecider = {
-		observeResets: () => {},
 		decisionFor: (m) => {
 			const decision = cached[`${m.provider}/${m.id}`] ?? cached[m.provider];
 			if (!decision?.block) return { block: false };
@@ -50,21 +49,9 @@ function harness(options: { live?: Record<string, UsageDecision>; unknown?: stri
 			return applies ? decision : { block: false };
 		},
 	};
-	const tracker = new ExhaustionTracker(
-		() => clock.now,
-		() => clock.now - T0,
-	);
+	const tracker = new ProviderDenialLatch();
 	const env: RouteEnv = {
 		resolve: (entry) => (options.unknown?.includes(entry.id) ? undefined : model(entry)),
-		refresh: async (model) => {
-			const { provider } = model;
-			refreshed.push(provider);
-			if (options.stale) return undefined;
-			for (const [key, decision] of Object.entries(live)) {
-				if (key === provider || key.startsWith(`${provider}/`)) cached[key] = decision;
-			}
-			return usage.decisionFor(model);
-		},
 	};
 	return { router: new Router(usage, tracker), tracker, env, clock, cached, refreshed };
 }
@@ -86,7 +73,7 @@ function failure(entry: ChainEntry, errorMessage: string): ModelRouteRequest["fa
 	};
 }
 
-const sonnetWeekly: UsageDecision = {
+const _sonnetWeekly: UsageDecision = {
 	block: true,
 	window: "seven_day_sonnet",
 	scope: "model",
@@ -95,81 +82,12 @@ const sonnetWeekly: UsageDecision = {
 };
 
 describe("Router.route", () => {
-	it("refuses confirmation before and after a denial during refresh", async () => {
-		const { router, tracker, env } = harness();
-		const checking = router.confirm(
-			model(SONNET_55),
-			{
-				...env,
-				refresh: async () => {
-					tracker.deny(SONNET_55.provider);
-					return { block: true };
-				},
-			},
-			undefined,
-			T0,
-		);
-		expect(await checking).toBe(false);
-		expect(await router.confirm(model(SONNET_55), env, undefined, T0)).toBe(false);
-	});
-
-	it("stops a retry if denial arrives during quota confirmation", async () => {
-		const { router, tracker, env } = harness();
-		const racing = {
-			...env,
-			refresh: async () => {
-				tracker.deny(SONNET_55.provider);
-				return { block: true };
-			},
-		};
-		await expect(
-			router.route(PROFILE, request({ reason: "retry", failed: failure(SONNET_55, "429: quota exceeded") }), racing),
-		).rejects.toThrow("Provider route blocked.");
-	});
-
-	it("stops a repeated terminal retry without reannouncing the denial", async () => {
-		const { router, tracker, env } = harness();
-		tracker.deny(SONNET_55.provider);
-		await expect(
-			router.route(
-				PROFILE,
-				request({ reason: "retry", failed: failure(SONNET_55, "403: Service denied for this credential.") }),
-				env,
-			),
-		).rejects.toThrow("Provider route blocked.");
-	});
 	it("does not repeat the denial diagnostic for an already blocked profile", async () => {
 		const { router, env, tracker } = harness();
 		tracker.deny(SONNET_55.provider);
 		await expect(router.route({ ...PROFILE, chain: [SONNET_55, SONNET_5] }, request(), env)).rejects.not.toThrow(
 			"explicit reset required",
 		);
-	});
-
-	it("refuses terminal retries without reading usage and skips sibling models on a later route", async () => {
-		const { router, env, tracker, refreshed } = harness();
-		const retry = (entry: ChainEntry, text: string) =>
-			router.route(PROFILE, request({ reason: "retry", failed: failure(entry, text) }), env);
-		await expect(retry(SONNET_55, "403: Service access denied for this credential.")).rejects.toThrow(
-			"explicit reset required",
-		);
-		await expect(retry(SONNET_5, "503: unavailable")).rejects.toThrow("Provider route blocked.");
-		expect(refreshed).toEqual([]);
-		const sameProvider = { ...PROFILE, chain: [SONNET_55, SONNET_5] };
-		expect(router.admit("router/default", new Map([[PROFILE.id, sameProvider]]), env)).toEqual({
-			ok: false,
-			resetAt: undefined,
-			wait: false,
-		});
-		expect(router.explain(sameProvider, env).members.map((member) => member.eligible)).toEqual([false, false]);
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "continuation", previous: { model: model(SONNET_55) } }),
-			env,
-		);
-		expect(route.model.id).toBe(TERRA.id);
-		tracker.clear();
-		expect((await router.route(PROFILE, request(), env)).model.id).toBe(SONNET_55.id);
 	});
 
 	it("picks the first chain entry at user, direct, and first continuation", async () => {
@@ -189,72 +107,6 @@ describe("Router.route", () => {
 			env,
 		);
 		expect(route).toMatchObject({ model: { id: TERRA.id }, thinkingLevel: "high" });
-	});
-
-	it("leaves a continuation's previous model once its family is marked", async () => {
-		const { router, env, tracker } = harness();
-		tracker.mark(model(TERRA), { block: true, window: "5h", scope: "provider", resetAt: T0 + MINUTE });
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "continuation", previous: { model: model(TERRA) } }),
-			env,
-		);
-		expect(route.model.id).toBe(SONNET_55.id);
-	});
-
-	it("retries the same model on a 429 that a fresh usage read does not confirm", async () => {
-		const { router, env, refreshed, tracker } = harness();
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "retry", failed: failure(TERRA, "429 Too Many Requests") }),
-			env,
-		);
-		expect(route.model.id).toBe(TERRA.id);
-		expect(refreshed).toEqual(["openai-codex"]);
-		expect(tracker.active()).toEqual([]);
-	});
-
-	it("does not mark from a confirming read that returned no live data", async () => {
-		const { router, env, tracker } = harness({
-			live: { "openai-codex": { block: true, window: "5h", resetAt: T0 + MINUTE } },
-			stale: true,
-		});
-		const route = await router.route(PROFILE, request({ reason: "retry", failed: failure(TERRA, "429") }), env);
-		expect(route.model.id).toBe(TERRA.id);
-		expect(tracker.active()).toEqual([]);
-	});
-
-	it("does not read usage for a non-quota retry", async () => {
-		const { router, env, refreshed } = harness();
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "retry", failed: failure(SONNET_55, "overloaded_error") }),
-			env,
-		);
-		expect(route.model.id).toBe(SONNET_55.id);
-		expect(refreshed).toEqual([]);
-	});
-
-	it("advances the chain on a confirmed 429 and pins the entry's thinking level", async () => {
-		const { router, env, tracker } = harness({ live: { anthropic: { ...sonnetWeekly } } });
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "retry", failed: failure(SONNET_55, "429 rate_limit_error") }),
-			env,
-		);
-		expect(route).toMatchObject({ model: { id: TERRA.id }, thinkingLevel: "high" });
-		expect(tracker.active()).toMatchObject([{ provider: "anthropic", families: ["sonnet"] }]);
-	});
-
-	it("keeps another family of the same provider eligible after a family-scoped block", async () => {
-		const { router, env } = harness({ live: { anthropic: { ...sonnetWeekly } } });
-		const deep: Profile = { id: "deep", name: "deep", chain: [SONNET_55, OPUS, TERRA] };
-		const route = await router.route(
-			deep,
-			request({ reason: "retry", failed: failure(SONNET_55, "429 rate_limit_error") }),
-			env,
-		);
-		expect(route.model.id).toBe(OPUS.id);
 	});
 
 	it("skips entries whose cached usage is already exhausted, without a network read", async () => {
@@ -279,37 +131,26 @@ describe("Router.route", () => {
 		await expect(attempt).rejects.toMatchObject({ resetAt: T0 + 30 * MINUTE });
 		await expect(attempt).rejects.toThrow(isoSeconds(T0 + 30 * MINUTE));
 	});
+});
 
-	it("honors an aborted signal before routing and after a confirming read", async () => {
-		const { router, env } = harness();
-		const aborted = AbortSignal.abort();
-		await expect(router.route(PROFILE, request({ signal: aborted }), env)).rejects.toThrow();
+describe("provider denial latch", () => {
+	const profiles = new Map([[PROFILE.id, PROFILE]]);
 
-		const controller = new AbortController();
-		const slow: RouteEnv = {
-			...env,
-			refresh: async () => {
-				controller.abort();
-				return { block: true };
-			},
-		};
-		await expect(
-			router.route(
-				PROFILE,
-				request({ reason: "retry", signal: controller.signal, failed: failure(SONNET_55, "429") }),
-				slow,
-			),
-		).rejects.toThrow();
+	it("blocks routing, admission and explanation for a denied provider", async () => {
+		const { router, env, tracker } = harness();
+		tracker.deny(SONNET_55.provider);
+		expect(router.blockedBy(SONNET_55)?.reason).toContain("denied");
+		expect(router.admit("anthropic/claude-sonnet-5-5", profiles, env)).toEqual({ ok: false, wait: false });
+		expect((await router.route(PROFILE, request(), env)).model.id).toBe(TERRA.id);
+		expect(() => router.explain({ ...PROFILE, strategy: "balanced" }, env)).not.toThrow();
 	});
 
-	it("falls through to the first eligible entry for a retry of a model outside the chain", async () => {
-		const { router, env } = harness();
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "retry", failed: failure(OPUS, "429 rate limit") }),
-			env,
-		);
-		expect(route.model.id).toBe(SONNET_55.id);
+	it("refuses a retry on a latched provider without choosing another model", () => {
+		const { router, tracker } = harness();
+		tracker.deny(SONNET_55.provider);
+		expect(() =>
+			router.retain(PROFILE, failure(SONNET_55, "429") as NonNullable<ModelRouteRequest["failed"]>, request()),
+		).toThrow("Provider route blocked.");
 	});
 });
 
@@ -320,7 +161,6 @@ describe("balanced routing", () => {
 		const h = harness();
 		const snapshots: Record<string, UsageSnapshot> = {};
 		const usage: UsageDecider = {
-			observeResets: () => {},
 			decisionFor: (entry) => h.cached[entry.provider] ?? { block: false },
 			peek: (provider) => snapshots[provider],
 		};
@@ -340,7 +180,6 @@ describe("balanced routing", () => {
 		const { tracker, env, snapshots, set } = balanced();
 		const decisions: RouteDecision[] = [];
 		const usage: UsageDecider = {
-			observeResets: () => {},
 			decisionFor: () => ({ block: false }),
 			peek: (provider) => snapshots[provider],
 		};
@@ -377,7 +216,7 @@ describe("balanced routing", () => {
 		expect(decisions).toHaveLength(1);
 	});
 	it("shares pure >=3-provider selection with admission and diagnostic pick", async () => {
-		const { router, env, set, refreshed, tracker } = balanced();
+		const { router, env, set, refreshed } = balanced();
 		set(SONNET_55, 0.2);
 		set(TERRA, 0.4);
 		set(third, 0.8);
@@ -397,7 +236,6 @@ describe("balanced routing", () => {
 		});
 		expect((await router.route(profile, request(), env)).model.id).toBe(third.id);
 		expect(refreshed).toEqual([]);
-		expect(tracker.active()).toEqual([]);
 	});
 	it("switches on new prompts only above hysteresis and preserves balanced direct/continuations", async () => {
 		const { router, env, set } = balanced();
@@ -415,7 +253,7 @@ describe("balanced routing", () => {
 		).toBe(SONNET_55.id);
 	});
 	it("retains all-unmeasured incumbent, promotes measured, leaves sticky model when unavailable or blocked", async () => {
-		const { router, env, set, tracker, snapshots } = balanced();
+		const { router, env, set, snapshots } = balanced();
 		const previous = { model: model(third) };
 		expect((await router.route(profile, request({ previous }), env)).model.id).toBe(third.id);
 		set(TERRA, 0.3);
@@ -426,9 +264,6 @@ describe("balanced routing", () => {
 		stale.status = "stale";
 		stale.retrievedAt = T0 - STALE_GRACE_MS - 1;
 		expect((await router.route(profile, request(), env)).model.id).toBe(TERRA.id);
-		tracker.mark(model(third), { block: true, window: "weekly", resetAt: T0 + MINUTE });
-		expect((await router.route(profile, request({ reason: "continuation", previous }), env)).model.id).toBe(TERRA.id);
-		tracker.clear();
 		expect(
 			(
 				await router.route(profile, request({ reason: "direct", previous }), {
@@ -437,54 +272,6 @@ describe("balanced routing", () => {
 				})
 			).model.id,
 		).toBe(TERRA.id);
-	});
-	it("keeps confirmed and unconfirmed retry semantics under balancing", async () => {
-		const { router, env, tracker, set, refreshed, cached } = balanced();
-		set(SONNET_55, 0.2);
-		set(TERRA, 0.4);
-		set(third, 0.8);
-		const failed = failure(SONNET_55, "429");
-		expect((await router.route(profile, request({ reason: "retry", failed }), env)).model.id).toBe(SONNET_55.id);
-		expect(refreshed).toEqual(["anthropic"]);
-		expect(tracker.active()).toEqual([]);
-		const confirmedEnv: RouteEnv = {
-			...env,
-			refresh: async () => {
-				cached.anthropic = { block: true, window: "weekly", scope: "provider", resetAt: T0 + MINUTE };
-				return cached.anthropic;
-			},
-		};
-		expect((await router.route(profile, request({ reason: "retry", failed }), confirmedEnv)).model.id).toBe(third.id);
-		expect(tracker.active()).toHaveLength(1);
-	});
-});
-
-describe("ExhaustionTracker", () => {
-	it("backs off 5m doubling to 60m when no reset is known, then starts over after a quiet cycle", () => {
-		const { tracker, clock } = harness();
-		const sonnet = model(SONNET_55);
-		const durations: number[] = [];
-		for (let i = 0; i < 6; i++) {
-			const mark = tracker.mark(sonnet, { block: true, window: "five_hour", scope: "provider" });
-			durations.push((mark.until - clock.now) / MINUTE);
-			expect(mark.resetKnown).toBe(false);
-			clock.now = mark.until;
-		}
-		expect(durations).toEqual([5, 10, 20, 40, 60, 60]);
-		expect(tracker.blocking(sonnet)).toBeUndefined();
-		clock.now += 61 * MINUTE;
-		expect(tracker.mark(sonnet, { block: true, window: "five_hour", scope: "provider" }).until - clock.now).toBe(
-			5 * MINUTE,
-		);
-	});
-
-	it("uses a known future reset and ignores one already past", () => {
-		const { tracker, clock } = harness();
-		expect(tracker.mark(model(TERRA), { block: true, resetAt: T0 + 3 * MINUTE }).until).toBe(T0 + 3 * MINUTE);
-		clock.now = T0 + 10 * MINUTE;
-		const mark = tracker.mark(model(TERRA), { block: true, resetAt: T0 });
-		expect(mark.resetKnown).toBe(false);
-		expect(mark.until).toBeGreaterThan(clock.now);
 	});
 });
 

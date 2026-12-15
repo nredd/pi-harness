@@ -115,18 +115,11 @@ it.each(["routing", "config-count", "config-parameters"])(
 	},
 );
 
-it("returns body-validation and unreadable-HEAD errors without claiming a push", async () => {
+it("returns an unreadable-HEAD error without claiming a push", async () => {
 	const f = wrapperFixture("Cargo.toml");
 	execFileSync("git", ["init", "-q", "-b", "main", f.root]);
 	const mock = createToolHost();
 	registerGitTools(mock.pi);
-	const invalid = await mock.call(
-		"git_commit",
-		{ subject: "Validate body", why: "bad\u2014body", paths: ["a"] },
-		f.root,
-	);
-	expect(invalid.structuredContent).toMatchObject({ stage: "validate", sha: null, pushed: false });
-	expect(mock.text(invalid)).toContain("commit body must not contain");
 	writeFileSync(join(f.root, "a"), "a");
 	execFileSync("git", ["-C", f.root, "config", "user.name", "fixture"]);
 	execFileSync("git", ["-C", f.root, "config", "user.email", "fixture@example.invalid"]);

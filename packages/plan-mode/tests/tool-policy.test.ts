@@ -18,6 +18,31 @@ import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./f
 
 const HOME_POLICY = { workingDirectory: "/work", platform: "darwin", homeDir: "/isolated/home" } as const;
 
+test("reviewed Git inspections accept only the exact no optional locks flag", () => {
+	for (const [command, accepted] of [
+		["git --no-optional-locks status --short", true],
+		["git --no-pager --no-optional-locks -C . status", true],
+		["git --no-optional-locks", false],
+		["git --optional-locks status", false],
+		["git --no-optional-locks=true status", false],
+		["git --no-optional-locks -c color.ui=false status", false],
+		["git --no-optional-locks -C /outside status", false],
+		["git --no-optional-locks checkout main", false],
+		["git --no-optional-locks diff --ext-diff", false],
+	] as const) {
+		assert.equal(isPolicySafeCommand(command, {}, HOME_POLICY), accepted, command);
+		assert.equal(isSafePowerShellCommand(command, {}, HOME_POLICY), accepted, command);
+	}
+	assert.equal(
+		findBlockedCommandSegment("git --no-optional-locks status && touch output", {}, HOME_POLICY),
+		"touch output",
+	);
+	assert.equal(
+		findBlockedPowerShellCommandSegment("git --no-optional-locks status; Remove-Item output", {}, HOME_POLICY),
+		"Remove-Item output",
+	);
+});
+
 test("injected homes govern trusted tilde roots for Bash and PowerShell", () => {
 	const policy = { ...HOME_POLICY, trustedDirectories: ["/isolated/home/trusted"] };
 	for (const command of ["cd ~/trusted && git status", "git -C ~/trusted status"]) {

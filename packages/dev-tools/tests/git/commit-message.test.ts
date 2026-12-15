@@ -2,29 +2,15 @@ import { describe, expect, it } from "vitest";
 import { ATTRIBUTION, buildCommitMessage, validateSubject } from "../../src/git/commit-message.ts";
 
 describe("validateSubject", () => {
-	it.each(["Add shared core", "Pin pi-plan-mode v0.59.2-nredd.2 and add pi-dev-tools v0.1.0", "rtl: Fix the thing"])(
-		"accepts %s",
-		(s) => {
-			expect(validateSubject(s)).toBeUndefined();
-		},
-	);
+	it.each(["a lowercase subject.", "feat: example", "Plan — implement", "a".repeat(200)])("accepts %s", (subject) => {
+		expect(validateSubject(subject)).toBeUndefined();
+	});
 	it.each([
 		["", /empty/],
-		["add thing", /capital/],
-		["rtl: fix thing", /capital/],
-		["Add thing.", /period/],
-		["feat: add thing", /conventional/],
-		["Fix(scope)!: thing", /conventional/],
-		["Add thing \u2014 now", /dash/],
-		["Add thing \u2013 now", /dash/],
 		[" Add thing", /whitespace/],
 		["Add\nthing", /one line/],
-		[`Add ${"x".repeat(70)}`, /max 72/],
-	])("rejects %j", (s, re) => {
-		expect(validateSubject(s)).toMatch(re);
-	});
-	it("accepts a subject that is exactly 72 chars", () => {
-		expect(validateSubject(`A${"b".repeat(71)}`)).toBeUndefined();
+	])("rejects %j", (subject, re) => {
+		expect(validateSubject(subject)).toMatch(re);
 	});
 });
 
@@ -37,7 +23,7 @@ describe("buildCommitMessage", () => {
 	it("omits empty sections", () => {
 		expect(buildCommitMessage({ subject: "Do it", changes: ["  "] })).toBe(`Do it\n\n${ATTRIBUTION}\n`);
 	});
-	it("refuses dashes in the body", () => {
-		expect(() => buildCommitMessage({ subject: "Do it", why: "a \u2014 b" })).toThrow(/dash/);
+	it("preserves punctuation in prose", () => {
+		expect(buildCommitMessage({ subject: "change", why: "a — b" })).toContain("a — b");
 	});
 });

@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { outcomes, toolCall } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { register } from "../../src/monitor/index.ts";
 import { WIDGET_KEY } from "../../src/monitor/widget.ts";
@@ -55,7 +55,10 @@ it("surfaces an unexpected widget adapter error, retains owned children for clea
 			};
 		});
 	};
-	const host = await terminal.startTerminal(configFor(), { extensionFactories: [monitor, observe] });
+	const host = await terminal.startTerminal(configFor(), {
+		extensionFactories: [monitor, observe],
+		allowedToolNames: ["monitor_start"],
+	});
 	host.harness.setResponses([
 		toolCall("monitor_start", { argv: ["fixture"], name: "first" }),
 		fauxAssistantMessage("error surfaced"),

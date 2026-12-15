@@ -128,7 +128,10 @@ describe("completion delivery to a running parent", () => {
 
 		runs.settle("alpha");
 		await vi.advanceTimersByTimeAsync(0);
+		// Stock Pi keeps the run open (signal set) through `agent_end`; only `agent_settled` follows it.
 		b.lifecycle.get("agent_end")!({ type: "agent_end", messages: [] });
+		b.parent.running = false;
+		b.lifecycle.get("agent_settled")!({ type: "agent_settled" });
 		await vi.advanceTimersByTimeAsync(200);
 
 		expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);

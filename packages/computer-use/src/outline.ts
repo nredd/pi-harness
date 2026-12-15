@@ -334,7 +334,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
-function toString(value: unknown): string {
+function wireString(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
 
@@ -382,7 +382,7 @@ function readRect(raw: unknown): OutlineRect | undefined {
  */
 function readText(item: unknown, ownValueOf?: string): OutlineText | undefined {
 	if (!isRecord(item)) return undefined;
-	const string = toString(item.string);
+	const string = wireString(item.string);
 	if (!string) return undefined;
 	const text: OutlineText = { string, confidence: Math.max(0, Math.min(1, toNumber(item.confidence))) };
 	const rect = readRect(item.rect);
@@ -413,16 +413,16 @@ export interface ParseLookOptions {
 
 function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode): OutlineNode {
 	const record = isRecord(raw) ? raw : {};
-	const wireRef = toString(record.ref) || undefined;
+	const wireRef = wireString(record.ref) || undefined;
 	const node: OutlineNode = {
 		ref: "",
 		wireRef,
-		role: toString(record.role),
-		subrole: toString(record.subrole),
-		identifier: toString(record.identifier),
-		title: toString(record.title),
-		description: toString(record.description),
-		value: toString(record.value),
+		role: wireString(record.role),
+		subrole: wireString(record.subrole),
+		identifier: wireString(record.identifier),
+		title: wireString(record.title),
+		description: wireString(record.description),
+		value: wireString(record.value),
 		actions: Array.isArray(record.actions)
 			? record.actions.filter((value): value is string => typeof value === "string")
 			: [],
@@ -445,7 +445,7 @@ function parseNode(raw: unknown, options: ParseLookOptions, parent?: OutlineNode
 					total: Math.max(0, Math.trunc(toNumber(record.scrollExtent.total))),
 				}
 			: undefined,
-		text: parseText(record.text, options.ownValueText ? toString(record.value) : undefined),
+		text: parseText(record.text, options.ownValueText ? wireString(record.value) : undefined),
 		children: [],
 		parent,
 	};
@@ -463,29 +463,29 @@ export function parseLookResponse(raw: unknown, options: ParseLookOptions = {}):
 	const metadata = isRecord(window.metadata) ? window.metadata : undefined;
 	const root = parseNode(record.outline, options);
 	dropTextOverProtected(root);
-	const outline = buildOutline(toString(record.lookId), root);
+	const outline = buildOutline(wireString(record.lookId), root);
 	const readText = isRecord(record.readText) ? record.readText : undefined;
 	const requestedReadText =
 		readText?.requested === "auto" || readText?.requested === "always" || readText?.requested === "never"
 			? readText.requested
 			: undefined;
 	const look: LookResponse = {
-		lookId: toString(record.lookId),
+		lookId: wireString(record.lookId),
 		capturedAt: toNumber(record.capturedAt, Date.now() / 1000),
 		window: {
 			windowId: Math.trunc(toNumber(window.windowId)),
-			rootRef: toString(window.rootRef) || undefined,
-			kind: toString(window.kind) || undefined,
+			rootRef: wireString(window.rootRef) || undefined,
+			kind: wireString(window.kind) || undefined,
 			framePoints: parseRect(window.framePoints),
 			scaleFactor: Math.max(1, toNumber(window.scaleFactor, 1)),
 			isModal: toBoolean(window.isModal),
 			metadata,
-			role: toString(window.role),
-			subrole: toString(window.subrole),
+			role: wireString(window.role),
+			subrole: wireString(window.subrole),
 		},
 		image: image
 			? {
-					jpegBase64: toString(image.jpegBase64),
+					jpegBase64: wireString(image.jpegBase64),
 					mimeType: image.mimeType === "image/png" ? "image/png" : "image/jpeg",
 					width: Math.max(1, Math.trunc(toNumber(image.width, 1))),
 					height: Math.max(1, Math.trunc(toNumber(image.height, 1))),
@@ -951,13 +951,13 @@ function normalizeRestored(raw: SerializedOutlineNode, parent?: OutlineNode): Ou
 	const record = raw as Partial<SerializedOutlineNode>;
 	const node: OutlineNode = {
 		...raw,
-		ref: toString(record.ref),
-		role: toString(record.role),
-		subrole: toString(record.subrole),
-		identifier: toString(record.identifier),
-		title: toString(record.title),
-		description: toString(record.description),
-		value: toString(record.value),
+		ref: wireString(record.ref),
+		role: wireString(record.role),
+		subrole: wireString(record.subrole),
+		identifier: wireString(record.identifier),
+		title: wireString(record.title),
+		description: wireString(record.description),
+		value: wireString(record.value),
 		actions: Array.isArray(record.actions)
 			? record.actions.filter((value): value is string => typeof value === "string")
 			: [],

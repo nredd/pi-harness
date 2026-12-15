@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { toolchainHomeEnv as scriptToolchainHomeEnv } from "../../../../scripts/run-vitest.ts";
+import { toolchainHomeEnv as scriptToolchainHomeEnv } from "../../../test-lib/src/run-vitest.ts";
 import { createDevTools } from "../../src/index.ts";
 import { findPackageRoot, findVitest, registerJsTools, sandboxEnv, toolchainHomeEnv } from "../../src/js/index.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
@@ -331,7 +331,7 @@ describe("js_test argv, environment and cleanup", () => {
 		expect(existsSync(env.TMPDIR)).toBe(false);
 	});
 
-	it("pins the toolchain homes exactly like scripts/run-vitest.ts", () => {
+	it("pins the toolchain homes exactly like the shared Vitest launcher", () => {
 		for (const env of [{}, { CARGO_HOME: "/c" }, { RUSTUP_HOME: "/r" }])
 			expect(toolchainHomeEnv(env)).toEqual(scriptToolchainHomeEnv(env));
 	});

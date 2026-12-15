@@ -501,14 +501,16 @@ async function thinkTags(
 	const stream = fixture.holdStream(physical);
 	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	const virtual = {
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",
 		thinkingLevels: c.virtualLevels,
 		// Like a real router: the session's level passes through unchanged.
-		route: async (request) => ({ model, thinkingLevel: request.thinkingLevel }),
-	});
+		route: async (request: { thinkingLevel: ModelThinkingLevel }) => ({ model, thinkingLevel: request.thinkingLevel }),
+	};
+	h.session.modelRuntime.registerVirtualModel(virtual);
+	fixture.childVirtualModel(virtual);
 	h.setResponses([
 		toolCalls(spawn("probe child", { model: "vroute/default", ...(c.asked ? { thinking: c.asked } : {}) })),
 		answer("SPAWNED"),
@@ -597,6 +599,8 @@ it.each<ThinkingCase>([
 async function twoTurnTags(
 	turns: readonly [boolean, boolean],
 ): Promise<{ first: string; second: string; usage: UsagePayload[] }> {
+	// The interactive host is a singleton: release the previous run's before starting another.
+	await fixture?.dispose();
 	fixture = new ScenarioSession();
 	const usage: UsagePayload[] = [];
 	const hold = fixture.heldTool();
@@ -605,13 +609,18 @@ async function twoTurnTags(
 	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
 	const models = [one.getModel(), two.getModel()];
 	let routed = 0;
-	h.session.modelRuntime.registerVirtualModel({
+	const virtual = {
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",
-		thinkingLevels: ["off", "low", "high"],
-		route: async (request) => ({ model: models[Math.min(routed++, 1)]!, thinkingLevel: request.thinkingLevel }),
-	});
+		thinkingLevels: ["off", "low", "high"] as ModelThinkingLevel[],
+		route: async (request: { thinkingLevel: ModelThinkingLevel }) => ({
+			model: models[Math.min(routed++, 1)]!,
+			thinkingLevel: request.thinkingLevel,
+		}),
+	};
+	h.session.modelRuntime.registerVirtualModel(virtual);
+	fixture.childVirtualModel(virtual);
 	h.setResponses([toolCalls(spawn("probe child", { model: "vroute/default", thinking: "high" })), answer("SPAWNED")]);
 	await h.session.prompt("go");
 	await hold.entered;

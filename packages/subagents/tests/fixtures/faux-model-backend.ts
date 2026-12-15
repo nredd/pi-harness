@@ -16,7 +16,6 @@
  * no auth.json, no network, no local login state.
  */
 import type { Model } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { streamSimple } from "./pi-ai.ts";
 
 /** Both option shapes for `createAgentSession`, for the given faux model. */
@@ -30,6 +29,10 @@ export function fauxModelBackend(model: Model<string>): {
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			// The model is configured, not registered at runtime: a child may inherit it (#1719).
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			// createAgentSession's injected streamFn checks `auth.ok` and throws
 			// Error(auth.error) otherwise — so the `ok: true` flag is mandatory, not
@@ -39,8 +42,6 @@ export function fauxModelBackend(model: Model<string>): {
 			unregisterProvider: () => {},
 		},
 		modelRuntime: {
-			// Use the host's real session-owned facade instead of bypassing its startup gate.
-			withBeforeProviderRequest: ModelRuntime.prototype.withBeforeProviderRequest,
 			getModel: () => model,
 			getModels: () => [model],
 			getProvider: () => undefined,

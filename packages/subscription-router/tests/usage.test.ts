@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import type { ModelRef } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { scoreQuota as observedScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
@@ -71,19 +71,6 @@ describe("UsageService", () => {
 		expect(other.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
 
-	it("no-reset evidence expires before commit", async () => {
-		let elapsed = 0;
-		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
-		const snapshot = await service.get(ctx, "anthropic");
-		const decision = service.decisionFor(SONNET, snapshot);
-		const tracker = new ExhaustionTracker(
-			() => clock.now,
-			() => elapsed,
-		);
-		elapsed = 5 * MINUTE;
-		expect(tracker.record(SONNET, decision)).toBeUndefined();
-		expect(tracker.active()).toEqual([]);
-	});
 	it("returns a read that resolved after its elapsed budget as stale, never available", async () => {
 		let elapsed = 0;
 		const service = new UsageService({
@@ -177,33 +164,13 @@ describe("UsageService", () => {
 		await Promise.all([first, second]);
 	});
 
-	it("Router.confirm writes nothing when no-reset evidence expires before commit", async () => {
-		let elapsed = 0;
-		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
-		const tracker = new ExhaustionTracker(
-			() => clock.now,
-			() => elapsed,
-		);
-		const router = new Router(service, tracker, () => clock.now);
-		const decision = service.decisionFor(SONNET, await service.get(ctx, "anthropic"));
-		const env: RouteEnv = {
-			resolve: () => undefined,
-			refresh: async () => {
-				elapsed = 5 * MINUTE;
-				return decision;
-			},
-		};
-		expect(await router.confirm({ ...SONNET, api: "test" } as never, env, undefined, T0)).toBe(false);
-		expect(tracker.active()).toEqual([]);
-	});
-
 	it("scores and ranks a shared snapshot identically in another module copy across a wall-only step", async () => {
 		let elapsed = 0;
 		const { service, clock } = harness([{ body: { five_hour: { utilization: 10 } } }], "token", () => elapsed);
 		const snapshot = await service.get(ctx, "anthropic");
 		snapshot.credits = { available: true, unlimited: true };
 		vi.resetModules();
-		const [usageB, selectionB, policyB, exhaustionB] = await Promise.all([
+		const [usageB, selectionB, policyB, _exhaustionB] = await Promise.all([
 			import("../src/usage.ts"),
 			import("../src/selection.ts"),
 			import("../src/policy.ts"),
@@ -227,13 +194,6 @@ describe("UsageService", () => {
 		expect(row?.legacyScore).toEqual({ kind: "unlimited" });
 		expect(row?.metric).toEqual({ kind: "unlimited" });
 		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({ kind: "unlimited" });
-		const tracker = new exhaustionB.ExhaustionTracker(
-			() => clock.now,
-			() => elapsed,
-		);
-		tracker.mark(SONNET, { block: true, window: "five_hour" });
-		tracker.reconcile(snapshot);
-		expect(tracker.active()).toEqual([]);
 		elapsed = 5 * MINUTE;
 		expect(usageB.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
@@ -1061,8 +1021,8 @@ describe("Anthropic snapshots without a 5h window", () => {
 			now: () => wall,
 			getAccessToken: async () => "synthetic",
 		});
-		const router = new Router(usage, new ExhaustionTracker(() => wall), () => wall);
-		const env: RouteEnv = { resolve: () => undefined, refresh: async () => undefined };
+		const router = new Router(usage, new ProviderDenialLatch(), () => wall);
+		const env: RouteEnv = { resolve: () => undefined };
 		const ref = `${SONNET.provider}/${SONNET.id}`;
 		const admit = () => router.admit(ref, new Map(), env);
 		const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
@@ -1086,9 +1046,9 @@ describe("Anthropic snapshots without a 5h window", () => {
 			{ body: { seven_day: SEVEN_DAY } },
 		]);
 		// End to end through the router: the same admission subagent dispatches go through.
-		const router = new Router(service, new ExhaustionTracker(() => clock.now), () => clock.now);
+		const router = new Router(service, new ProviderDenialLatch(), () => clock.now);
 		// A physical ref never resolves chain entries or refreshes, so the env is inert.
-		const env: RouteEnv = { resolve: () => undefined, refresh: async () => undefined };
+		const env: RouteEnv = { resolve: () => undefined };
 		const admit = () => router.admit(`${SONNET.provider}/${SONNET.id}`, new Map(), env);
 		const parked = { ok: false, resetAt: FUTURE_RESET_MS, wait: true };
 		await service.get(ctx, "anthropic");

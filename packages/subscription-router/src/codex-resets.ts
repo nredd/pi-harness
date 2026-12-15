@@ -10,7 +10,7 @@ import {
 	record,
 } from "./codex-contract.ts";
 import { type CodexSession, openCodexSession } from "./codex-session.ts";
-import type { ExhaustionTracker } from "./exhaustion.ts";
+import type { ProviderDenialLatch } from "./exhaustion.ts";
 import { PROVIDER_BLOCKED } from "./failure.ts";
 import { type ResetAttempt, ResetJournal, type ResetOutcome } from "./reset-journal.ts";
 import { isFreshReading, type UsageService } from "./usage.ts";
@@ -31,7 +31,7 @@ export interface RedemptionResult {
 export interface CodexResetOptions {
 	root: string;
 	usage: Pick<UsageService, "get"> & Partial<Pick<UsageService, "invalidate">>;
-	tracker?: Pick<ExhaustionTracker, "reconcile"> & Partial<Pick<ExhaustionTracker, "isDenied">>;
+	tracker?: Partial<Pick<ProviderDenialLatch, "isDenied">>;
 	now?: () => number;
 	getToken?: (ctx: ExtensionContext) => Promise<string | undefined>;
 	open?: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<CodexSession>;
@@ -293,7 +293,6 @@ export class CodexResets {
 						});
 						await session.checkIdentity();
 						quotaRefreshed = isFreshReading(refreshed, this.now());
-						if (quotaRefreshed) this.options.tracker?.reconcile(refreshed);
 					} catch {
 						/* Redemption remains confirmed even when identity/refresh subsequently fails. */
 					}

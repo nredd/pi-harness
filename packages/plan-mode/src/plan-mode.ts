@@ -623,6 +623,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			settingsReloadTimer = undefined;
 			void applyPlanModeSettings(generation, currentSessionContext, false);
 		}, 75);
+		settingsReloadTimer.unref?.();
 	};
 
 	const startPlanModeSettingsWatch = (generation: number) => {
@@ -915,7 +916,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 	});
 
-	pi.on("context", async (event, ctx) => {
+	pi.on("context_with_system", async (event, ctx) => {
 		resolvePendingWorkflowToolPolicy(ctx);
 		const result = implementationRetention.transformContext(event.messages, state);
 		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);

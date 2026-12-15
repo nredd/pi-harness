@@ -1,5 +1,7 @@
 /** Real parent/child sessions with explicit homes, provider barriers and one extension clock. */
+
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
@@ -15,15 +17,14 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { createSubagentsExtension } from "../../src/index.ts";
 import type { AgentRecord } from "../../src/types.ts";
+import { fauxModelsJson } from "./faux-models-json.ts";
 import type { InteractiveHarness } from "./scenario-terminal.ts";
 
 export { fauxAssistantMessage as answer } from "@nredd/pi-test-lib/harness";
-
-/** Shared observations only; the terminal host owns its fork-specific credential store. */
-type ScenarioHarness = Omit<Harness, "credentials">;
 
 /** Default child spawn; callers override only the scenario's distinguishing arguments. */
 export function spawn(description: string, extra: Record<string, unknown> = {}) {
@@ -41,7 +42,7 @@ export function spawn(description: string, extra: Record<string, unknown> = {}) 
 }
 
 /** Completion notices as actually delivered to the parent transcript. */
-export function notices(h: ScenarioHarness) {
+export function notices(h: Harness) {
 	return h.session.messages.filter((m) => m.role === "custom" && m.customType === "subagent-notification").map(text);
 }
 
@@ -52,23 +53,25 @@ export class ScenarioSession {
 		this.cleanupRoot = cleanup;
 	});
 	readonly cwd = join(this.root, "work");
-	readonly agentDir = join(this.root, "agent");
+	private readonly agentSandbox = sandboxAgentDir(this.root);
+	readonly agentDir = this.agentSandbox.dir;
 	readonly clock = new FakeClock();
 	readonly providers: FauxProviderRegistration[] = [];
 	readonly admission = deferred();
 	private readonly previousCwd = process.cwd();
-	private readonly previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	private h?: ScenarioHarness;
+	private h?: Harness;
+	private main?: FauxProviderRegistration;
 	host?: InteractiveHarness;
 	pi?: ExtensionAPI;
 	private releases: (() => void)[] = [];
+	private readonly globals: string[] = [];
+	/** `models.json` `apiKey` per provider (e.g. a `!command`), read by parent and child alike. Set before `start()`. */
+	readonly apiKeys: Record<string, string> = {};
 	private readonly transports = new Map<string, NonNullable<ReturnType<typeof getApiProvider>>>();
 
 	constructor(settings: Record<string, unknown> = {}) {
 		mkdirSync(this.cwd, { recursive: true });
-		mkdirSync(this.agentDir, { recursive: true });
 		process.chdir(this.cwd);
-		process.env.PI_CODING_AGENT_DIR = this.agentDir;
 		this.settings(settings);
 	}
 
@@ -95,7 +98,7 @@ export class ScenarioSession {
 		const transport = getApiProvider(p.api);
 		if (!transport) throw new Error(`Missing transport ${p.api}`);
 		this.transports.set(p.api, transport);
-		if (this.h) this.installProvider(this.h, p);
+		if (this.h) throw new Error("Register physical providers before start(): the child reads models.json at spawn.");
 		return p;
 	}
 
@@ -170,6 +173,23 @@ export class ScenarioSession {
 		return { entered: entered.promise, release: () => release.resolve(), factory };
 	}
 
+	/**
+	 * Let the real, disk-discovered child resolve a virtual route the parent registered. Stock exposes no
+	 * parent registrant, so the child only has the route through a selected extension that registers it
+	 * again (#1719). The parent registers its own copy directly.
+	 */
+	childVirtualModel(definition: { provider: string; id: string }): void {
+		const key = `__subagentScenarioVirtual:${definition.provider}/${definition.id}`;
+		Reflect.set(globalThis, key, definition);
+		this.globals.push(key);
+		const extensions = join(this.cwd, ".pi", "extensions");
+		mkdirSync(extensions, { recursive: true });
+		writeFileSync(
+			join(extensions, `virtual-${definition.provider}-${definition.id}.ts`),
+			`export default pi => pi.registerVirtualModel(globalThis[${JSON.stringify(key)}]);\n`,
+		);
+	}
+
 	/** Bind the actual extension; admission replies are an optional advisory-service double. */
 	async start(
 		options: {
@@ -179,6 +199,15 @@ export class ScenarioSession {
 			harness?: HarnessOptions;
 		} = {},
 	) {
+		// Parent and child both resolve physical providers from configuration, never from a runtime registration.
+		// The parent's own default model is configured too, so a child that inherits it resolves it.
+		this.main = registerFauxProvider();
+		this.providers.push(this.main);
+		const mainTransport = getApiProvider(this.main.api);
+		if (!mainTransport) throw new Error(`Missing transport ${this.main.api}`);
+		this.transports.set(this.main.api, mainTransport);
+		const modelsJson = fauxModelsJson(this.providers, this.apiKeys);
+		writeFileSync(join(this.agentDir, "models.json"), JSON.stringify(modelsJson));
 		const observer: ExtensionFactory = (pi) => {
 			this.pi = pi;
 			pi.events.on("router:rpc:admit", (raw) => {
@@ -198,29 +227,37 @@ export class ScenarioSession {
 				fullscreenScrollbar: "hidden",
 			},
 			extensionFactories: [
-				createSubagentsExtension({ clock: this.clock, homeDir: this.root }),
+				createSubagentsExtension({ clock: this.clock, homeDir: homedir() }),
 				observer,
 				...(options.factories ?? []),
 			],
+			modelsJson,
+			fauxProvider: this.main,
+			withConfiguredAuth: false,
 			...options.harness,
 		};
 		if (options.terminal) {
-			// A headless import never evaluates the fork's InteractiveMode or terminal testing exports.
+			// Keep the terminal adapter and xterm out of the headless graph.
 			const { createInteractiveHarness } = await import("./scenario-terminal.ts");
-			this.host = await createInteractiveHarness({ ...config, columns: 160, rows: 40 });
+			this.host = await createInteractiveHarness({
+				...config,
+				agentSandbox: this.agentSandbox,
+				initialActiveToolNames: config.initialActiveToolNames ??
+					config.allowedToolNames ?? ["Agent", "get_subagent_result"],
+				columns: 160,
+				rows: 40,
+			});
 			this.h = this.host.harness;
 		} else {
 			this.h = await createHarness(config);
 			await this.h.session.bindExtensions({ mode: "print" });
 		}
-		for (const p of this.providers) this.installProvider(this.h, p);
 		return this.h;
 	}
 
 	/** Core reload clears global transports; restore owned doubles, never a live credential provider. */
-	restoreProviders(h: ScenarioHarness) {
+	restoreProviders() {
 		for (const transport of this.transports.values()) registerApiProvider(transport, this.root);
-		for (const p of this.providers) this.installProvider(h, p);
 	}
 
 	/** Get the public manager registry's actual record after a real Agent result. */
@@ -251,30 +288,23 @@ export class ScenarioSession {
 			const manager = Reflect.get(globalThis, Symbol.for("pi-subagents:manager")) as
 				| { waitForAll(): Promise<void> }
 				| undefined;
-			await manager?.waitForAll();
-			if (this.host) await this.host.dispose();
-			else if (this.h) {
-				await this.h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-				this.h.cleanup();
+			const childrenDone = manager?.waitForAll();
+			if (this.host) await this.host.dispose(childrenDone);
+			else {
+				await childrenDone;
+				if (this.h) {
+					await this.h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+					this.h.cleanup();
+				}
 			}
 		} finally {
 			unregisterApiProviders(this.root);
 			for (const p of this.providers) p.unregister();
 			Reflect.deleteProperty(globalThis, "__subagentScenarioHold");
+			for (const key of this.globals) Reflect.deleteProperty(globalThis, key);
 			process.chdir(this.previousCwd);
-			if (this.previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-			else process.env.PI_CODING_AGENT_DIR = this.previousAgentDir;
+			this.agentSandbox.restore();
 			this.cleanupRoot?.();
 		}
-	}
-
-	private installProvider(h: ScenarioHarness, p: FauxProviderRegistration) {
-		const model = p.getModel();
-		h.session.modelRuntime.registerProvider(model.provider, {
-			baseUrl: model.baseUrl,
-			apiKey: "faux",
-			api: p.api,
-			models: p.models,
-		});
 	}
 }

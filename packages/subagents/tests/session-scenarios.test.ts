@@ -1,4 +1,4 @@
-/** Ports of tests/integration/test_subagents.py and router run.sh/no-router on the real core host. */
+/** Subagent and router scenarios on the real core host. */
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
@@ -395,7 +395,7 @@ it("dispatch applies all five model precedence levels", async () => {
 	// Rebinding reloads the global-only mapping from disk, as a fresh activation does.
 	fixture.settings({});
 	await h.session.reload();
-	fixture.restoreProviders(h);
+	fixture.restoreProviders();
 	h.setResponses([
 		toolCalls(spawn("file", { model: undefined, subagent_type: "pinned", run_in_background: false })),
 		toolCalls(spawn("parent", { model: undefined, run_in_background: false })),
@@ -406,6 +406,46 @@ it("dispatch applies all five model precedence levels", async () => {
 	expect(outcomes(h, "Agent")).toHaveLength(5);
 	expect(outcomes(h, "Agent")[3]?.text).toContain("ANSWERED BY pfile");
 	expect(outcomes(h, "Agent")[4]?.text).toContain("ANSWERED BY faux");
+});
+
+it("an inherited router model must be registered again by a selected child extension", async () => {
+	fixture = new ScenarioSession();
+	mkdirSync(join(fixture.agentDir, "agents"));
+	for (const [name, policy] of [
+		["isolated", "isolated: true"],
+		["limited", "extensions: [unrelated]"],
+	]) {
+		writeFileSync(join(fixture.agentDir, "agents", `${name}.md`), `---\ndescription: ${name}\n${policy}\n---\nWork.\n`);
+	}
+	const physical = fixture.physical("kid", "child", [answer("PHYSICAL CHILD")]);
+	const h = await fixture.start();
+	const model = h.session.model!;
+	const route = {
+		provider: "router",
+		id: "work",
+		name: "Work",
+		route: () => ({ model, thinkingLevel: "off" as const }),
+	};
+	h.session.modelRuntime.registerVirtualModel(route);
+	fixture.childVirtualModel(route);
+	await h.session.setModel(h.session.modelRuntime.getModel("router", "work")!);
+	const blocked = ["Plan", "Explore", "isolated", "limited"];
+	const dispatch = (subagent_type: string, model?: string) =>
+		toolCalls(spawn(subagent_type, { subagent_type, model, run_in_background: false }));
+	h.setResponses([
+		...blocked.map((name) => dispatch(name)),
+		dispatch("general-purpose"),
+		answer("ROUTED CHILD"),
+		dispatch("Plan", "kid/child"),
+		answer("PARENT DONE"),
+	]);
+	await h.session.prompt("go");
+	const results = outcomes(h, "Agent");
+	for (const [i, name] of blocked.entries())
+		expect(results[i]?.text, name).toContain("Child model 'router/work' is unavailable");
+	expect(results.at(-2)?.text).toContain("ROUTED CHILD");
+	expect(results.at(-1)?.text).toContain("PHYSICAL CHILD");
+	expect(physical.state.callCount).toBe(1);
 });
 
 it("child workflow stand-in refuses with reason", async () => {

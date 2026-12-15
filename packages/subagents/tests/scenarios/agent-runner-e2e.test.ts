@@ -23,7 +23,9 @@
  * provider registers in a different `pi-ai` module instance than the one
  * pi-coding-agent streams through, which is brittle and orthogonal to gating.)
  */
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -33,6 +35,7 @@ import { registerAgents } from "../../src/agent-types.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi, hermeticDir } from "../fixtures/boot-extension.ts";
+import { writeFauxModels } from "../fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -61,11 +64,13 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 
 	beforeEach(({ onTestFinished }) => {
 		cwd = makeTestTempDir("subagents-e2e-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
 		// Only used as a valid Model object for createAgentSession; we never rely
 		// on it actually streaming (we assert on the pre-prompt gated tool set).
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		faux.unregister();
 	});
 
@@ -102,12 +107,16 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 				],
 			]),
 		);
+		writeFauxModels([faux]); // the child resolves the model from the agent dir the test is running under
 		const model = faux.getModel();
 		const modelRegistry: any = {
 			find: () => model,
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
@@ -126,7 +135,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		try {
 			await runAgent(ctx, "e2e", "go", {
 				...runOpts,
-				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 				model,
 				onSessionCreated: (s) => {
 					active = s.getActiveToolNames();
@@ -144,7 +153,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	it("does not initialize a second subagents extension in an SDK child", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+		// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+		const homeDir = homedir();
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -166,7 +176,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 	it("keeps the subagents extension inert when an SDK child session is reloaded (#548)", async () => {
 		const originalCwd = cwd;
 		const hermetic = hermeticDir();
-		const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+		// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+		const homeDir = homedir();
 		cwd = hermetic.dir;
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -212,7 +223,8 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			// fixture is discoverable under the exact settings the default uses.
 			const originalCwd = cwd;
 			const hermetic = hermeticDir();
-			const homeDir = realpathSync(makeTestTempDir("subagents-e2e-home-", onTestFinished));
+			// Stock Pi resolves its home from `process.env.HOME`: inject the launcher's disposable process home.
+			const homeDir = homedir();
 			cwd = hermetic.dir;
 			const agentDir = process.env.PI_CODING_AGENT_DIR;
 			if (!agentDir) throw new Error("hermeticDir must define PI_CODING_AGENT_DIR");
@@ -490,11 +502,17 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 				]),
 			);
 			const parent = faux.getModel();
+			// The child resolves the inherited parent model from the agent dir it runs under.
+			vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+			writeFauxModels([faux], join(cwd, "agent"));
 			const modelRegistry: any = {
 				find: (provider: string, id: string) => (provider === parent.provider && id === parent.id ? parent : undefined),
 				getAll: () => [parent],
 				getAvailable: () => [parent],
 				hasConfiguredAuth: () => true,
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+				getProviderAuthStatus: () => ({ source: "stored" }),
 				isUsingOAuth: () => false,
 				getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 				registerProvider: () => {},
@@ -510,7 +528,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 			const reported: unknown[] = [];
 			try {
 				await runAgent(ctx, "e2e", "go", {
-					pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+					pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 					...(explicit ? { model: parent } : {}),
 					onModelFallback: (fallback) => reported.push(fallback),
 				});

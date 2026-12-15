@@ -12,7 +12,7 @@ const BASE_OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
 const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /**
- * Open without following a symlink, like `pi_release.enterprise_local`. Where `O_NOFOLLOW` is
+ * Open without following a symlink. Where `O_NOFOLLOW` is
  * unavailable (Windows) a symlink is refused by an explicit `lstat` first, never silently followed.
  * `noFollow` is an explicit argument (not a default, which `undefined` would trigger) so that fallback is
  * testable on any platform. Throws on refusal.

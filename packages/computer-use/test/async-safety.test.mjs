@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, test, vi } from "vitest";
-import { deferred, runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check-async.mjs";
+import { deferred, runCheckCommand, stopCheckChild, watchInterrupts, within } from "../tests/fixtures/check-async.mjs";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
@@ -199,6 +199,42 @@ test("no-shell spawn preserves argv and independent stdout/stderr exact byte cap
 		],
 	]);
 	assert.equal(vi.getTimerCount(), 0);
+});
+
+test("an inherited group command stays in the caller's cancellation group", async () => {
+	const fixture = child();
+	const result = command(fixture, { inheritGroup: true });
+	fixture.exitCode = 0;
+	fixture.emit("close", 0, null);
+	assert.deepEqual(await result, { value: { stdout: "", stderr: "" } });
+	assert.equal(spawn.mock.calls[0][2].detached, false);
+});
+
+test("cancellation reaps the detached group before returning and blocks the next spawn", async () => {
+	const signals = new EventEmitter();
+	const { signal, dispose } = watchInterrupts(signals);
+	const fixture = child();
+	const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+		if (signal === 0) throw gone();
+		fixture.signalCode = signal;
+		fixture.emit("close", null, signal);
+		return true;
+	});
+	const pending = command(fixture, { signal });
+	signals.emit("SIGINT", "SIGINT");
+	signals.emit("SIGTERM", "SIGTERM");
+	await vi.advanceTimersByTimeAsync(101);
+	assert.match((await pending).error.cause.message, /interrupted by SIGINT/);
+	assert.deepEqual(kill.mock.calls, [
+		[-424242, "SIGTERM"],
+		[-424242, 0],
+	]);
+	const next = command(child(), { signal });
+	await vi.advanceTimersByTimeAsync(101);
+	assert.equal((await next).error.cause, signal.reason);
+	assert.equal(spawn.mock.calls.length, 1);
+	dispose();
+	assert.deepEqual(signals.eventNames(), []);
 });
 
 test.each(["stdout", "stderr"])("%s overflow is byte-counted and retains the bounded prefix", async (stream) => {

@@ -2,13 +2,14 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { git } from "@nredd/pi-test-lib/git";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import {
 	createInteractiveHarness,
 	type InteractiveHarness,
 	type InteractiveHarnessOptions,
-} from "@earendil-works/pi-coding-agent/testing/interactive";
-import { FakeClock } from "@nredd/pi-test-lib/clock";
-import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+} from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished } from "vitest";
 import { createExpandedFooter } from "../../src/index.ts";
@@ -16,6 +17,8 @@ import { createExpandedFooter } from "../../src/index.ts";
 import { UsageBus } from "./usage.ts";
 
 export { snapshot, UsageBus } from "./usage.ts";
+/** Interactive host used by footer scenario fixtures. */
+export type { InteractiveHarness };
 
 export interface Turn {
 	age: number;
@@ -65,11 +68,14 @@ export class FooterFixture {
 			ttl?: number;
 			absent?: boolean;
 			deferStart?: boolean;
+			gitBranch?: string;
+			tuiMode?: "regular" | "fullscreen";
 		} = {},
 	): Promise<InteractiveHarness> {
-		const { turns = [], name, compaction, ttl, absent, deferStart, ...hostOptions } = options;
+		const { turns = [], name, compaction, ttl, absent, deferStart, gitBranch, tuiMode, ...hostOptions } = options;
 		const cwd = hostOptions.cwd ?? join(this.root, "project");
 		mkdirSync(cwd, { recursive: true });
+		if (gitBranch) git(cwd, "init", "-q", "-b", gitBranch);
 		const manager = SessionManager.create(cwd, join(this.root, "sessions"));
 		if (name) manager.appendSessionInfo(name);
 		let first: string | null = null;
@@ -100,9 +106,11 @@ export class FooterFixture {
 			cwd,
 			columns: 120,
 			rows: 40,
+			allowNewSession: true,
 			models: [{ id: "main" }, { id: "alt" }],
 			sessionManager: file && turns.length ? SessionManager.open(file) : manager,
 			...hostOptions,
+			settings: { ...(tuiMode && { tuiMode }), ...hostOptions.settings },
 			extensionFactories: [
 				createExpandedFooter({ clock: this.clock, timeZone: "UTC" }),
 				...(absent ? [] : [this.usage.extension]),
@@ -124,6 +132,12 @@ export class FooterFixture {
 	async advance(ms: number): Promise<void> {
 		this.clock.advance(ms);
 		await this.requireHost().settle();
+	}
+
+	/** Advance extension time and fence the terminal writes WITHOUT forcing a frame: only the footer's own timers may repaint. */
+	async advanceWithoutFrame(ms: number): Promise<void> {
+		this.clock.advance(ms);
+		await this.requireHost().drain();
 	}
 
 	/** Require a mounted host rather than silently omitting assertions. */

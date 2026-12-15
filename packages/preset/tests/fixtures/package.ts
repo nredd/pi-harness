@@ -71,7 +71,7 @@ export function frontmatterOf(rel: string): { frontmatter: Json; body: string } 
 	return parseFrontmatter<Json>(readText(rel));
 }
 
-/** Resource files for content assertions; tarball membership belongs to package_contracts.py. */
+/** Resource files for content assertions in the source checkout. */
 export function resourceFiles(): string[] {
 	return [
 		"LICENSE",

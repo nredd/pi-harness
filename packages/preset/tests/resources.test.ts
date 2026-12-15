@@ -5,10 +5,10 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
-import { modelLeaks, modelValues, TIER_REF } from "@nredd/pi-test-lib/model-guard";
-import { RETIRED_WORKER_RULE, retiredWorkerRules } from "@nredd/pi-test-lib/review-policy";
 import Schema from "typebox/schema";
 import { test } from "vitest";
+import { modelLeaks, modelValues, TIER_REF } from "../../test-lib/src/model-guard.ts";
+import { RETIRED_WORKER_RULE, retiredWorkerRules } from "../../test-lib/src/review-policy.ts";
 import { frontmatterOf, type Json, manifest, pkgRoot, readJson, readText, walk } from "./fixtures/package.ts";
 
 const AGENTS = [
@@ -73,6 +73,19 @@ function must<T>(value: T | undefined): T {
 	return value as T;
 }
 const external = () => manifest().piPreset.externalResources;
+
+test("code review discovers every documented standard and includes named sources", () => {
+	const skill = readText("skills/code-review/SKILL.md");
+	assert.ok(skill.includes("Search the repo for every file that documents how code should be written"));
+	assert.ok(skill.includes("When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list"));
+});
+
+test("TDD warns about mock drift and independent dependency contracts", () => {
+	const skill = readText("skills/tdd/SKILL.md");
+	assert.ok(skill.includes("**Mock drift**"));
+	assert.ok(skill.includes("the real dependency never would"));
+	assert.ok(skill.includes("a recorded response, the dependency's docs or types, a contract test"));
+});
 
 test("exactly the nine agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
@@ -1663,7 +1676,6 @@ test("settings defaults are a public-safe subset of keys Pi knows", () => {
 		"theme",
 		"tuiMode",
 		"fullscreenExitOutput",
-		"enableInstallTelemetry",
 		"hideThinkingBlock",
 		"outputPad",
 		"quietStartup",
@@ -1691,7 +1703,7 @@ test("settings defaults are a public-safe subset of keys Pi knows", () => {
 	]) {
 		assert.ok(!(forbidden in settings), forbidden);
 	}
-	assert.equal(settings.enableInstallTelemetry, false);
+	assert.ok(!("enableInstallTelemetry" in settings), "stock Pi 1.9.0 removed install telemetry");
 	assert.equal(settings.theme, "belafonte-day/tokyonight-storm");
 	for (const model of settings.enabledModels) {
 		assert.match(model, /^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/);
@@ -1854,9 +1866,6 @@ const missingReviewPolicy = ({ review, ship, merge }: ShippingSkills): string[] 
 		"get-it-merged needs no latest-main rebase": merge.includes(
 			"Do not require a latest-main rebase solely because the base advanced",
 		),
-		"frozen combined gate before publish/deploy": /frozen combined gate immediately before\s+publish\/deploy/.test(
-			merge,
-		),
 		"parent-only native monitors": merge.includes(
 			"Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `/skill:shipping-contract` (native `monitor_start`, discover via `search_tools` if deferred;",
 		),
@@ -1932,12 +1941,6 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 			"Do not require a latest-main rebase",
 			"Require a latest-main rebase",
 			["get-it-merged needs no latest-main rebase"],
-		],
-		[
-			"merge",
-			"frozen combined gate immediately before",
-			"usual gate after",
-			["frozen combined gate before publish/deploy"],
 		],
 		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only native monitors"]],
 		["merge", ", discover via `search_tools` if deferred;", ";", ["parent-only native monitors"]],

@@ -7,7 +7,7 @@
 // keeps the AX/CGEvent path, so with the env var unset this module is inert.
 
 import { randomUUID } from "node:crypto";
-import { parseLookResponse, serializeOutline, type SerializedOutline } from "./outline.ts";
+import { parseLookResponse, type SerializedOutline, serializeOutline } from "./outline.ts";
 
 export interface CdpConsoleEntry {
 	level: string;

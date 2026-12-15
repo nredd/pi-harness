@@ -20,22 +20,18 @@ async function deadRoute() {
 	fixture = new ScenarioSession();
 	const physical = fixture.physical("fauxphys", "physical", [answer("never reached")]);
 	let routes = 0;
-	const h = await fixture.start({
-		factories: [
-			(pi) => {
-				pi.registerVirtualModel({
-					provider: "vroute",
-					id: "default",
-					name: "vroute default",
-					route: async () => {
-						routes++;
-						void physical;
-						throw new Error(STALE);
-					},
-				});
-			},
-		],
-	});
+	const virtual = {
+		provider: "vroute",
+		id: "default",
+		name: "vroute default",
+		route: async (): Promise<never> => {
+			routes++;
+			void physical;
+			throw new Error(STALE);
+		},
+	};
+	fixture.childVirtualModel(virtual);
+	const h = await fixture.start({ factories: [(pi) => pi.registerVirtualModel(virtual)] });
 	const model = h.session.modelRuntime.getModel("vroute", "default");
 	if (!model || !fixture.pi) throw new Error("virtual model or pi missing");
 	const ctx = h.session.extensionRunner.createContext();

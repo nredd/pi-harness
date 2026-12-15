@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { normalizeFindParams } from "../src/find-params.ts";
 import { test } from "vitest";
+import { normalizeFindParams } from "../src/find-params.ts";
 
 test("find parameters are normalized and validated", async () => {
 	assert.deepEqual(normalizeFindParams(undefined), {

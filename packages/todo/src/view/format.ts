@@ -175,7 +175,8 @@ export function renderTodoCall(
 	state: TaskState,
 ): Text {
 	if (args.ops) {
-		const count = `${args.ops.length} op${args.ops.length === 1 ? "" : "s"}`;
+		// `ops` is model-supplied and may be malformed: never interpolate a missing length.
+		const count = Array.isArray(args.ops) ? `${args.ops.length} op${args.ops.length === 1 ? "" : "s"}` : "invalid ops";
 		return new Text(
 			`${theme.fg("toolTitle", theme.bold("todo ")) + theme.fg("muted", ACTION_GLYPH.batch)} ${theme.fg("dim", count)}`,
 			0,
@@ -204,15 +205,20 @@ export function renderTodoCall(
  * `todo.ts:533-565`.
  */
 export function renderTodoResult(
-	result: { details?: unknown },
+	result: { details?: unknown; content?: Array<{ type: string; text?: string }> },
 	theme: Theme,
-	options: { expanded?: boolean } = {},
+	options: { expanded?: boolean; isError?: boolean } = {},
 ): Text {
 	const details = result.details as TaskDetails | undefined;
 	// A rejected call must never echo the status it asked for: a refused
 	// `completed` rendered as `● completed` is exactly a false "done".
-	if (details?.error) {
-		return new Text(theme.fg("error", `✗ ${sanitizeTerminalText(details.error)}`), 0, 0);
+	if (details?.error || options.isError) {
+		const message = details?.error ?? result.content?.find((item) => item.type === "text")?.text ?? "";
+		// Collapsed rows show the first line; expanded rows show the whole failure.
+		const newline = message.indexOf("\n");
+		const lines = options.expanded ? message.split(/\r?\n/) : [newline < 0 ? message : message.slice(0, newline)];
+		const text = lines.map(sanitizeTerminalText).join("\n");
+		return new Text(theme.fg("error", text ? `✗ ${text}` : "✗"), 0, 0);
 	}
 	let status: TaskStatus | undefined;
 	if (details) {

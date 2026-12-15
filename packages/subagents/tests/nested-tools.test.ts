@@ -75,7 +75,7 @@ beforeEach(({ onTestFinished }) => {
 	cwd = makeTestTempDir("nested-tools-test-", onTestFinished);
 	writeAgent("scout");
 	writeAgent("reviewer");
-	registerAgents(loadCustomAgents(cwd, false, { projectTrusted: true }));
+	registerAgents(loadCustomAgents(cwd, { projectTrusted: true }));
 	records = new Map();
 	spawn = vi.fn((_pi, _ctx, type, _prompt, options) => {
 		const id = `child-${records.size + 1}`;

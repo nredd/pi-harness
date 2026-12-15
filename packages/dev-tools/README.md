@@ -1,13 +1,10 @@
 # pi-dev-tools
 
-Published to npm as `@nredd/pi-dev-tools` (public). From `0.5.1`, each version is cut by the monorepo `Publish` workflow from a signed `@nredd/pi-dev-tools@<version>` tag, with npm provenance and a GitHub release carrying the tarball, checksums and manifest (`docs/releases.md`); earlier versions were published manually without provenance. `0.6.0` moved `resource_snapshot` onto the published `@nredd/pi-resource-sampler`; current source pins `0.3.0` (breaking `structuredContent`, see [Resource awareness](#resource-awareness)). `0.5.1` adds `createDevTools(options)` (injectable `ssh`, `py`, `cargo` tool options; the default export is unchanged) and fixes process output that dropped a short line sharing a chunk with an oversized one.
-Use the [monorepo development commands](https://github.com/nredd/pi-harness/blob/main/README.md). References below to standalone repositories,
-chezmoi pins, and installed-runtime harness gates describe the legacy deployment, not verification
-of this package.
+Published to npm as `@nredd/pi-dev-tools` through the [monorepo workflow](../../docs/releases.md).
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+Pi supplies the host modules and typebox. npm installs the declared `@nredd/pi-resource-sampler` dependency. The package contract checks the archive in an isolated project.
 
 Typed pi tools for the workflows agents otherwise drive through raw Bash: git, GitHub reads, ssh, Python
 (uv, ruff, ty, pytest) and Rust (cargo). Each tool spawns the real binary with an argv array,
@@ -48,7 +45,7 @@ Tool groups land one per PR. Current state is in the table below.
 - Exit codes become named states (`violations`, `no-tests`, `tool-error`, ...), never a bare
   "exit 1"
 - `annotations.readOnlyHint` means no direct edits by the tool, *not* no side effects. The
-  `pi-plan-mode` fork admits annotated read-only tools in Plan mode; everything else is denied
+  `@nredd/pi-plan-mode` extension admits annotated read-only tools in Plan mode; everything else is denied
   there. `cargo_check`, `cargo_test`, `cargo_doc`, `py_test` and `js_test` run repo code (`build.rs`,
   `conftest.py`, Vitest tests and configs), which may write build or cache outputs (`target/`, `.coverage`,
   `.pytest_cache`) or anything else that code chooses. Plan is not a sandbox
@@ -106,8 +103,7 @@ name a state (`not a git repository`, `unknown revision`, `path not tracked`, `n
   the commit, a `post-commit` one only prints the error.
   A rename needs both the old and the new path; a deletion (unstaged
   or already staged) is named like any other path. Nothing to commit is its own state
-- The subject must be a capitalized imperative, <= 72 chars, no trailing period, no
-  conventional-commit prefix, no em or en dash. An `area:` prefix is fine
+- Supply one nonempty subject line without surrounding whitespace. Choose its length, case and punctuation.
 - Message is `subject`, optional `why`, `Changes:` bullets, then
   `Co-Authored-By: Claude <noreply@anthropic.com>`, passed on stdin with `-F -`
 - Never `--no-verify`, `--amend` or `--no-gpg-sign`. Hook output is relayed on failure, and
@@ -255,7 +251,7 @@ overridden and nothing can prompt.
 - No ControlMaster: measured steady-state gain was ~70ms per call, not worth stale sockets
 - No `stdin` parameter (the plan had one): the script already owns stdin, a heredoc in `command`
   covers the need, and Plan mode's gate refuses the key anyway
-- Plan mode: the `pi-plan-mode` fork explicitly admits `ssh_exec` and re-validates `{host, command}`
+- Plan mode: the `@nredd/pi-plan-mode` extension explicitly admits `ssh_exec` and re-validates `{host, command}`
   against `safeSubcommands.ssh` and the remote reviewed policy, so `rm`, `cd`, redirects and pipes
   to interpreters are blocked there. `ssh_exec` remains mutating metadata because outside Plan
   mode it runs whatever it is given, like `bash`; annotations and Plan policy are not an OS sandbox
@@ -412,23 +408,15 @@ All nine are deferred (found via `search_tools`).
 
 External tool implementations are not part of this package's coverage denominator.
 
-```
-# From the monorepo root:
-make install-owned
-make check-ts WORKSPACES="tests/lib packages/dev-tools"  # biome, tsc, coverage on Node and Bun
+```sh
+make install
+make -C packages/dev-tools check
+make prek
 ```
 
 The session fixtures use the canonical `@nredd/pi-test-lib/harness` and its resource loader,
-built from the public Pi root SDK and `pi-ai`/`compat`, not the fork's `/testing` export.
-They exercise the same real session on the locked fork release and stock Pi `1.5.2`.
-For stock-host verification, copy the test workspaces into a disposable dependency tree,
-install matching stock `@earendil-works/pi-*` packages and the SDK's `typebox` version
-(`1.3.27` for Pi `1.5.2`), then run the same checks. Do not change shipped pins or the lockfile.
-The interactive test host elsewhere in the monorepo remains fork-only; this does not establish
-stock compatibility for every package or interactive internals.
-
-Before a tag, run the monorepo gates and the matching stack checks described in
-[the root README](../../README.md#frozen-release-verification).
+built from the public Pi root SDK and `pi-ai`/`compat`, not a `/testing` export.
+They exercise sessions using the stock Pi and typebox versions pinned in [package.json](package.json). Run the [repository checks](../../README.md#development) before release.
 
 ## Layout
 
@@ -443,8 +431,8 @@ Before a tag, run the monorepo gates and the matching stack checks described in
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=dev-tools` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The #932 migration preserves 1 historical bullet: 1 exact bullet moves to a fragment

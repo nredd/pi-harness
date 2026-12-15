@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDevTools } from "../../src/index.ts";
 import { runTools, startSession } from "../fixtures/session.ts";
 
-const FAKE_SSH = join(import.meta.dirname, "..", "fixtures", "ssh", "fake-ssh");
+const FAKE_SSH = join(import.meta.dirname, "..", "fixtures", "ssh", "fake-ssh.mjs");
 
 describe("ssh_exec through a real session", () => {
 	let harness: Harness;

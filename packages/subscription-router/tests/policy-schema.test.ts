@@ -49,7 +49,6 @@ it("accepts the section 7 Google subscription config and its worked collector de
 		"google-subscription": {
 			...document.providers["google-subscription"],
 			collector: { id: "google-subscription" },
-			evidence: ["read", "failure"],
 			windows: [
 				{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider" },
 				{ name: "7d", kind: "rolling", durationMinutes: 10080, unit: "requests", scope: "provider" },
@@ -89,13 +88,11 @@ it("accepts Unknown/Nowhere in the schema shape but rejects it in the loader via
 it.each([
 	{},
 	{ p: {} },
-	{ p: { evidence: [], fallbackOnReadError: false, failure: {}, windows: [], collector: { options: {} } } },
+	{ p: { windows: [], collector: { options: {} } } },
 	{
-		p: { failure: { parser: "generic" }, windows: [rolling, { ...calendar, limits: {} }], collector: { id: "new-id" } },
+		p: { windows: [rolling, { ...calendar, limits: {} }], collector: { id: "new-id" } },
 	},
 	{ p: { collector: { options: { custom: [{ nested: null }] } } } },
-	{ p: { failure: { minHintSeconds: 0 } } },
-	{ p: { failure: { minHintSeconds: 0.5 } } },
 ])("accepts optional provider data: %j", (providers) => {
 	const document = { profiles: {}, providers, otherRootKey: true };
 	expect(Check(schema, document)).toBe(true);
@@ -128,25 +125,10 @@ it.each([
 	[{ p: { label: { full: "New", compact: " " } } }, "providers.p.label.compact:"],
 	[{ p: { label: { full: "New", compact: "N", typo: 0 } } }, "providers.p.label.typo: unknown key"],
 	[{ p: { quotaGroup: " " } }, "providers.p.quotaGroup:"],
-	[{ p: { evidence: "read" } }, "providers.p.evidence: expected an array"],
-	[{ p: { evidence: ["other"] } }, "providers.p.evidence[0]: expected one of"],
-	[{ p: { evidence: ["read", "read"] } }, "providers.p.evidence: duplicate source"],
-	[{ p: { fallbackOnReadError: "yes" } }, "providers.p.fallbackOnReadError: expected a boolean"],
-	[{ p: { failure: { parser: "other" } } }, "providers.p.failure.parser:"],
-	[{ p: { failure: { typo: 1 } } }, "providers.p.failure.typo: unknown key"],
-	[{ p: { failure: { minHintSeconds: -1 } } }, "providers.p.failure.minHintSeconds:"],
-	[{ p: { failure: { minHintSeconds: "0" } } }, "providers.p.failure.minHintSeconds:"],
-	[{ p: { failure: { minHintSeconds: Number.POSITIVE_INFINITY } } }, "providers.p.failure.minHintSeconds:"],
-	[{ p: { failure: { maxBlockMinutes: 1441 } } }, "providers.p.failure.maxBlockMinutes: must not exceed 1440"],
-	[
-		{ p: { failure: { repeat: { count: 1.5, withinMinutes: 10 } } } },
-		"providers.p.failure.repeat.count: expected a safe integer",
-	],
-	[{ p: { failure: { repeat: { count: 2 } } } }, "providers.p.failure.repeat.withinMinutes:"],
-	[
-		{ p: { failure: { repeat: { count: 2, withinMinutes: 10, typo: 0 } } } },
-		"providers.p.failure.repeat.typo: unknown key",
-	],
+	// Removed by cut D4 (#1715): these keys are now unknown.
+	[{ p: { evidence: ["read"] } }, "providers.p.evidence: unknown key"],
+	[{ p: { fallbackOnReadError: true } }, "providers.p.fallbackOnReadError: unknown key"],
+	[{ p: { failure: {} } }, "providers.p.failure: unknown key"],
 	[{ p: { collector: { options: [] } } }, "providers.p.collector.options: expected an object"],
 	[{ p: { collector: { module: "example" } } }, "providers.p.collector.module: unknown key"],
 	[{ p: { windows: {} } }, "providers.p.windows: expected an array"],

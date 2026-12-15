@@ -199,7 +199,6 @@ import {
 	TierSettingsTargetError,
 	type ToolDescriptionMode,
 } from "./settings.ts";
-import { hostStartupErrorClass } from "./startup-error.ts";
 import {
 	CHILD_DEFERRED_FLAG,
 	formatDeferredTodoLine,
@@ -612,24 +611,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// injected as scoped custom tools by the existing manager instead.
 	if (inChildSessionContext()) return;
 
-	// A factory throw is only a load warning. Check shared-state compatibility
-	// before registering anything, and make an incompatible reload fail the
-	// bind through the host's fatal session_start path instead of loading half
-	// an extension (or continuing without the process-wide budget).
-	const StartupError = hostStartupErrorClass();
-	try {
-		getBudgetPolicy();
-	} catch (error) {
-		const message = errorMessage(error);
-		if (!StartupError)
-			throw new Error(`${message} This host also lacks ExtensionStartupError; upgrade pi before retrying.`, {
-				cause: error,
-			});
-		pi.on("session_start", async () => {
-			throw new StartupError(message, { cause: error });
-		});
-		return;
-	}
+	// A factory throw is only a load warning, but it is raised before anything is
+	// registered: an incompatible reload must not load half an extension (or continue
+	// without the process-wide budget).
+	getBudgetPolicy();
 
 	// ---- Register custom notification renderer ----
 	// Core collapses a custom message to this renderer's first line and draws the
@@ -670,16 +655,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Read directly rather than waiting for applyAndEmitLoaded below: these decide
 	// the initial load, which happens hundreds of lines before settings are applied.
 	const bootSettings = loadSettings(process.cwd(), options.homeDir);
-	let strictAgentFiles = bootSettings.strictAgentFiles === true;
-	// Strict agent files fail a bind by throwing the host's `ExtensionStartupError`
-	// from `session_start`. A host without that class would silently degrade to
-	// warnings, so refuse here, before any project agent definition is read.
-	if (strictAgentFiles && !StartupError) {
-		throw new Error(
-			"[pi-subagents] strictAgentFiles requires a pi host that exports ExtensionStartupError, which this host lacks. " +
-				"Upgrade pi, or set strictAgentFiles to false.",
-		);
-	}
 
 	// Seed the package gates from the same merged settings, before the first load
 	// below reads them. `applyAndEmitLoaded` sets them again through the appliers;
@@ -693,17 +668,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	setProjectTrusted(false);
 
 	/** Reload agents from package/global/project agent dirs and merge with defaults (called on init and each Agent invocation). */
-	const reloadCustomAgents = (strict = false) => {
-		const userAgents = loadCustomAgents(process.cwd(), strict, { homeDir: options.homeDir });
+	const reloadCustomAgents = () => {
+		const userAgents = loadCustomAgents(process.cwd(), { homeDir: options.homeDir });
 		registerAgents(userAgents);
 	};
 
 	// Activation load: global and package agents only (project trust is not yet
-	// known). The first canonical load on `session_start` is the strict one; a bad
-	// edit mid-session must not kill the session on the next unrelated spawn, so
-	// every later reload keeps warning.
-	reloadCustomAgents(strictAgentFiles);
-	let canonicalAgentsLoaded = false;
+	// known); `session_start` reloads with the canonical trust answer.
+	reloadCustomAgents();
 
 	// ---- Agent activity tracking + widget ----
 	const agentActivity = createAgentActivityMap();
@@ -1491,18 +1463,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// resumed session all land here, and any of them may follow a `pi install`
 		// that added a package the cached root list predates.
 		invalidatePackageCache();
-		// The first load with the canonical trust answer is strict. Latched until it
-		// succeeds, so a retried bind is strict again.
-		const strictLoad = strictAgentFiles && !canonicalAgentsLoaded;
-		try {
-			reloadCustomAgents(strictLoad);
-		} catch (err) {
-			if (strictLoad && StartupError) {
-				throw new StartupError(errorMessage(err), { cause: err });
-			}
-			throw err;
-		}
-		canonicalAgentsLoaded = true;
+		reloadCustomAgents();
 		// Factories have registered models and canonical discovery has applied trust.
 		// Report structural mistakes only; dispatch still owns the configured failure policy.
 		for (const warning of modelConfigurationWarnings(
@@ -1515,6 +1476,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 								homeDir: options.homeDir,
 								agentType,
 								definitionModel: cfg?.model,
+								extensionsDisabled: cfg?.isolated || cfg?.extensions === false,
 								parentModel: ctx.model,
 								registry: ctx.modelRegistry,
 								cwd: ctx.cwd,
@@ -2352,9 +2314,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			setBackgroundByDefault,
 			setSchedulingEnabled,
 			setScopeModels: setScopeModelsEnabled,
-			setStrictAgentFiles: (b) => {
-				strictAgentFiles = b;
-			},
 			setDisableDefaultAgents: setDisableDefaultAgents,
 			setToolDescriptionMode: setToolDescriptionMode,
 			setFleetView: setFleetViewEnabled,
@@ -4670,7 +4629,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			backgroundByDefault: getBackgroundByDefault(),
 			schedulingEnabled: isSchedulingEnabled(),
 			scopeModels: isScopeModelsEnabled(),
-			strictAgentFiles,
 			disableDefaultAgents: isDefaultsDisabled(),
 			toolDescriptionMode: getToolDescriptionMode(),
 			fleetView: isFleetViewEnabled(),
@@ -4874,13 +4832,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					values: ["on", "off"],
 				},
 				{
-					id: "strictAgentFiles",
-					label: "Strict agent files",
-					description: "Fail startup on an unreadable/unparseable agent .md instead of skipping it with a warning",
-					currentValue: strictAgentFiles ? "on" : "off",
-					values: ["on", "off"],
-				},
-				{
 					id: "disableDefaultAgents",
 					label: "Disable defaults",
 					description: "Hide built-in agents (general-purpose, Explore, Plan) — custom agents are unaffected",
@@ -5078,10 +5029,6 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				const enabled = value === "on";
 				setScopeModelsEnabled(enabled);
 				notifyApplied(ctx, `Scope models ${enabled ? "enabled" : "disabled"}`);
-			} else if (id === "strictAgentFiles") {
-				const enabled = value === "on";
-				strictAgentFiles = enabled;
-				notifyApplied(ctx, `Strict agent files ${enabled ? "enabled" : "disabled"}. Takes effect on next pi session.`);
 			} else if (id === "disableDefaultAgents") {
 				const enabled = value === "on";
 				setDisableDefaultAgents(enabled);

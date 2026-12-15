@@ -41,12 +41,7 @@ function probe(): Probe {
 	};
 }
 
-function homeWith(
-	feature: string,
-	hintConfig: { unavailableToolHint?: { enabled: boolean } } = {
-		unavailableToolHint: { enabled: false },
-	},
-): { home: string; agent: string } {
+function homeWith(feature: string): { home: string; agent: string } {
 	const home = makeTestTempDir("pi-session-kit-injected-home-", onTestFinished);
 	const agent = join(home, ".pi", "agent");
 	mkdirSync(agent, { recursive: true });
@@ -62,7 +57,6 @@ function homeWith(
 			stats: { enabled: feature === "stats" },
 			mon: { enabled: false },
 			watchdog: { enabled: false },
-			...hintConfig,
 		}),
 	);
 	return { home, agent };
@@ -83,22 +77,15 @@ afterEach(() => {
 	}
 });
 
-it.each([
-	["disabled", { unavailableToolHint: { enabled: false } }, []],
-	["omitted", {}, ["tool_not_found"]],
-] as const)("factory loads its config from the injected home with the hint %s", (_label, hint, handlers) => {
-	const { home } = homeWith("none", hint);
+it("factory loads its config from the injected home", () => {
+	const { home } = homeWith("none");
 	const current = probe();
 	createSessionKit({ homeDir: home })(current.pi as never);
-	expect([...current.handlers.keys()]).toEqual(handlers);
+	expect([...current.handlers.keys()]).toEqual([]);
 	expect(current.commands).toEqual(new Map());
 });
 
-it.each([
-	["omitted", {}, ["tool_not_found"]],
-	["false", { unavailableToolHint: false }, []],
-	["non-boolean", { unavailableToolHint: 0 }, ["tool_not_found"]],
-] as const)("factory loads the injected SDK config with the hint flag %s", (_label, hint, handlers) => {
+it("factory loads the injected SDK config", () => {
 	const config = {
 		monitor: defaultConfig().monitor,
 		features: {
@@ -110,13 +97,12 @@ it.each([
 			diff: false,
 			stats: false,
 			mon: false,
-			...hint,
+			watchdog: false,
 		},
 	};
 	const current = probe();
-	// Exercise legacy or untyped callers at the SDK boundary.
 	createSessionKit({ config: config as KitConfig })(current.pi as never);
-	expect([...current.handlers.keys()]).toEqual(handlers);
+	expect([...current.handlers.keys()]).toEqual([]);
 	expect(current.commands).toEqual(new Map());
 });
 

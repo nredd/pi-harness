@@ -8,12 +8,10 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 - [Install and configure](#install-and-config)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
-- [Titles and rules](#titles-and-rules), [unavailable tools](#unavailable-tools), [child restrictions](#subagents-and-verification)
+- [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
 
-Published as `@nredd/pi-session-kit` under MIT. Versions from `0.4.0` use signed package
-tags, npm provenance and release tarballs/checksums/manifests through the monorepo
-[release workflow](https://github.com/nredd/pi-harness/blob/main/docs/releases.md); earlier versions were manual publications.
+The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-session-kit` to npm with provenance under the MIT license.
 
 ## Monitor process and matching limits
 
@@ -32,7 +30,7 @@ These exercise real TERM-resistant descendant processes, leader exit with closed
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, and no sibling plugin is required. Its only runtime dependency in current source is the exact published `@nredd/pi-resource-sampler@0.3.0` library (no Pi imports), which npm installs from the registry for `/mon`. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+Pi provides the host modules and typebox. The package declares its exact published `@nredd/pi-resource-sampler` dependency. The consumer check installs this tarball alone and loads its declared entry with stock Pi.
 
 Persisted goal state follows the active session branch; restored goals remain paused.
 
@@ -52,13 +50,11 @@ pi install npm:@nredd/pi-session-kit@0.12.0
 ```
 
 This release exports and imports only the compact v3 snapshot format. Update portable exporter
-pins only after publication, using the published tarball's SHA-256; stack promotion and
-exporter deployment are separate from this release preparation.
+pins after publication using the published tarball's SHA-256.
 
-`0.12.0` adds the host-supplied `@earendil-works/pi-ai` peer. Current-rate estimates need
-its `estimateTokenCost` export (core `v1.3.0-nredd.12`); older hosts without it retain
-recorded costs and show unknown estimates. This remains a pre-1.0 minor release, not a
-requirement to upgrade the host for existing tools.
+`0.12.0` added current-rate estimates. They now use a package-local estimator (no host
+`estimateTokenCost` export needed, so stock `@earendil-works/pi-ai` works); models without a
+verified pricing `assessment` retain recorded costs and show unknown estimates. Malformed host pricing metadata is refused with the offending field named, never treated as a verified price.
 
 Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
 
@@ -72,7 +68,6 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
-  "unavailableToolHint": { "enabled": true },
   "watchdog": { "enabled": true }
 }
 ```
@@ -308,7 +303,7 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   A quota read error the router reports is a row, `quota read error`. The view file itself fails
   open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
   router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
-  locally and never included in portable stats snapshots.
+  locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
 - The chart is an asciichart-style line plot (`╭╮╰╯`), one line per provider under All (one per
   harness when several have data and none is picked), else the top three models. Where lines overlap they merge into junctions (`┴┬├┤┼`) so every line stays
@@ -383,16 +378,6 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   edit inform subsequent work, not the edit already performed. The agent directory is resolved on
   each tool result, like title aliases and stats, so a later `PI_CODING_AGENT_DIR` change applies
   to the next result.
-
-## Unavailable tools
-
-On Pi hosts with `tool_not_found`, unavailable-tool errors suggest `search_tools` only
-when it is active in the current session. The hint defaults on; set `unavailableToolHint.enabled`
-to `false` to disable it. The hint never claims that the missing name is deferred. Pi keeps
-its default error when the hint is disabled, `search_tools` is inactive or itself missing,
-or the name is empty or would change when terminal escapes and control characters are removed.
-Other tool errors are unchanged. SDK configs passed to `createSessionKit` also default the hint
-on when `config.features.unavailableToolHint` is missing or not a boolean.
 
 ## Subagents and verification
 
@@ -1456,21 +1441,36 @@ Current-rate API-equivalent value:
 
 - `Recorded cost` is the saved observation: never overwritten, never a current-rate fallback, not
   subscription spend. Transcripts, snapshots, event IDs, dedup and deleted-file history are unchanged.
-- `/stats` also estimates each retained physical event with `estimateTokenCost` from the host's
-  `@earendil-works/pi-ai`, over already-loaded models only (no catalogue refresh, auth or network).
+- `/stats` also estimates each retained physical event with the package-local `estimateTokenCost`
+  (`src/stats/estimate.ts`, a port of the fork's estimator; stock `@earendil-works/pi-ai` exports none),
+  over already-loaded models only (no catalogue refresh, auth or network).
   Context tiers apply per event before summing.
 - Overview and Models show the range/filter estimate and priced/unpriced event and token coverage;
   print mode adds a per-model column. Machines adds source, checked date, units, conditions and
   unpriced reasons. A partial sum reads `priced subset only`; no priced events reads `unknown`, never
   $0. Verified free events price at zero.
-- Lookups are exact provider/model identities with assessed rates; aliases are never guessed. A host
-  without the estimator, unavailable models, non-token charges and unassessed rates stay unpriced.
+- Lookups are exact provider/model identities with assessed rates; aliases are never guessed. Unavailable
+  models, non-token charges and unassessed rates stay unpriced. Stock pi-ai catalog rows carry no
+  `cost.assessment`, so `src/stats/price-table.ts` supplies one for exactly the identities verified on
+  2026-12-13 against first-party pages (OpenAI API pricing; Anthropic pricing, models overview and
+  deprecations; Gemini Developer API pricing; Cerebras inference docs). A model that already carries its
+  own assessment, e.g. a custom `models.json` entry, is never overridden. Custom `baseUrl` proxies are not
+  distinguished, so a proxied listed id is priced at the first-party list rate.
+- Assessments expire: a `checkedAt` that is not a real date, or older than 90 days at the evaluation date,
+  is unpriced. Refresh the table and `PRICE_TABLE_CHECKED_AT` from the official pages to extend it.
+- Deliberately unpriced (unknown, not guessed): `openai-codex` (API equivalence unverified),
+  `amazon-bedrock`, xAI (long-context threshold unpublished), OpenAI ids absent from the current page,
+  Google models whose audio rate differs from text, and OpenRouter / Vercel AI Gateway rows (owner-approved
+  omissions, #1715). The fork's
+  archived gateway feed data is third-party and the fork's MIT license covers its code, not that data, so
+  it is not ported.
 - It is list-price value, not request-date billing or an invoice. Bedrock uses published Standard,
   global cross-region, US East (N. Virginia) USD per million tokens as a baseline, not actual routing.
 - Snapshots do not keep cache-write lifetime, service mode, region or provenance, so a write with
   unknown TTL stays unpriced. Classifier/image calls reported inside tool results are not counted.
 - The exporter/importer carries recorded values only; no snapshot migration.
-- `tests/stats/pricing-core.test.ts` runs in the normal suite against the real estimator.
+- `tests/stats/pricing-core.test.ts` and `tests/stats/estimate.test.ts` run in the normal suite against the real
+  package-local estimator.
 
 Harness API:
 
@@ -1494,10 +1494,9 @@ keep these installation files out of synced snapshots but do not routinely delet
 From the repository root:
 
 ```sh
-make install-owned
+make install
 npm run check --workspace @nredd/pi-session-kit
 make check
-make check-package-contracts
 ```
 
 The workspace check runs Biome, strict TypeScript and the full Vitest suite on Node and pinned Bun.
@@ -1508,23 +1507,31 @@ monitor wakes/cursors/caps/timeouts, diffs, stats and resource views without ope
 Cross-extension Plan/subagent/todo behavior remains in the root integration tier.
 
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
-`tests/fixtures/terminal.ts` imports the fork interactive host. The same fixed 38-case scope
-runs on fork and stock Pi 1.5.2, on Node and Bun: `tests/fixture-boundary.test.ts`,
+`tests/fixtures/terminal.ts` imports the stock terminal fixture (`packages/test-lib/src/interactive.ts` in the repository).
+The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
+Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
+and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
+raw input, pending prompt dispatch and reload immediately, then restores the global theme aliases, keybindings and color level.
+An interrupted submission rejects instead of reporting success. Concurrent disposal calls share the same cleanup result.
+
+The historical 38-case headless scope on Node and Bun covered these files: `tests/fixture-boundary.test.ts`,
 `tests/monitor/extension-boundaries.test.ts`, and `tests/scenarios/{goal,goal-restore,loop,monitor,
 child-identity,isolation,rules,command-callbacks}.test.ts`. These cover goal continuation,
 evidence/restore, loop scheduling/isolation, monitor lifecycle/failure/cleanup, child rename/reload,
-command completions and rules. Pass those ten files to `node ../../scripts/run-vitest.ts node
+command completions and rules. Pass those ten files to `node ../test-lib/src/run-vitest.ts node
 --coverage.enabled=false` (replace the engine argument `node` with `bun` for Bun).
-The graph controls follow the shared helpers and reject the real terminal fixture's fork export.
-The full fork suite remains mandatory. Terminal scenarios still require the fork's
-`/testing/interactive` (`InteractiveMode`, runtime replacement, `TUI.flushRender` and virtual
-terminal disposal); title routing also uses `registerVirtualModel`. This fixed headless scope
-is not a full-package stock-compatibility claim.
+The graph controls follow shared helpers and reject non-stock testing exports in both fixtures.
+The terminal fixture targets stock Pi 1.9 `InteractiveMode` with an injected xterm terminal.
+The headless scope does not exercise terminal rendering or virtual title routing.
+The stock port keeps the title fallback, virtual provider routing and manual /name assertions in
+`titles.test.ts`, monitor rendering in `extension-terminal.test.ts` and styled-cell checks in
+`stats-view.test.ts`. The stock editor input dispatch does not replace those assertions.
+Static graph checks do not replace the full suite or establish runtime parity.
 
 Native process tests require macOS or Linux. From `packages/session-kit`:
 
 ```sh
-node ../../scripts/run-vitest.ts node tests/diff/git.test.ts tests/monitor/pidfiles.test.ts tests/monitor/manager.test.ts tests/monitor/matcher.test.ts
+node ../test-lib/src/run-vitest.ts node tests/diff/git.test.ts tests/monitor/pidfiles.test.ts tests/monitor/manager.test.ts tests/monitor/matcher.test.ts
 ```
 
 They exercise TERM-resistant descendants, leader exit/closed pipes, concurrent/interrupted cleaners,
@@ -1543,12 +1550,44 @@ The stats CLI rebuild test writes to per-test temporary output, never shared `di
 Packed CLI tests disable lifecycle scripts and launch Node explicitly, including under Bun;
 byte-identical rebuilds verify the declared standalone Node artifact, not Bun's entry resolver.
 
+## Stock Pi cuts (#1715)
+
+Owner-approved cuts for stock Pi 1.9.0. Production and test-only cuts are listed separately.
+
+Production:
+
+- Price table (owner-approved): unpriced rather than ported are `openai-codex`, `amazon-bedrock`, xAI, the old
+  OpenAI ids (`gpt-5` family, `o3`), Google audio-rate models and the OpenRouter / Vercel feeds; an
+  assessment older than 90 days is unpriced; fork rows for Sonnet 4.5, undated `claude-haiku-4-5` and
+  `gemini-2.5-flash` are not carried; custom `baseUrl` proxies are priced at the first-party list rate; there
+  is no auto-refresh.
+- `unavailableToolHint` (`src/index.ts`, `config.features`): removed. Stock has no `tool_not_found` event, so the
+  `search_tools` suggestion cannot be produced; Pi's default "Tool X not found" error applies. A leftover
+  `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored. Dead code removed with it:
+  `displayToolName`, its name-length constants and the `node:util` import in `src/index.ts`.
+- `TOOL_NAMES` export of `src/monitor/index.ts`: removed, it had no caller outside tests (now
+  `tests/fixtures/monitor/helpers.ts`).
+
+- `createValuer` estimator injection (`src/stats/pricing.ts`): removed, along with the `Estimate` type and the
+  "host has no estimator" branch; only tests overrode it. Valuation always uses `src/stats/estimate.ts`.
+
+Test-only (no coverage threshold changed):
+
+- `tests/stats/pricing.test.ts`: assertions moved from an injected estimator to the real one (pinned clock);
+  unknown-model, malformed-metadata and non-finite-total cases kept.
+- `tests/stats/price-table.test.ts`: dropped the arbitrary `>40 rows` count; the per-row validity sweep and
+  exact-rate assertions stay.
+- `tests/scenarios/tool-not-found.test.ts`: deleted with the hook it exercised.
+- `tests/stats/pricing-core.test.ts`: "resolves the real shared estimator from the installed pi-ai peer" is replaced by "resolves the package-local estimator, independent of the pi-ai peer" (stock 1.9 omits the host estimator export); `tests/stats/pricing.test.ts`: "fails closed on old hosts, unpriced responses and invalid totals" is replaced by "fails closed on unknown models, malformed metadata and non-finite totals" (no old-host or host-estimator case remains)
+- `tests/fixture-boundary.test.ts`: "the same graph guard rejects the real terminal fixture's fork-only dependency" is replaced by "rejects an injected fork terminal import" and "terminal fixtures reach the shared harness without fork testing exports"
+- `tests/scenarios/home-injection.test.ts`: dropped the hint-flag cases; injected-home and SDK-config loading stay covered.
+
 ## Changelog fragments
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=session-kit` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

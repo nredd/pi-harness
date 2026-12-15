@@ -5,20 +5,10 @@ import { fileURLToPath } from "node:url";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { runTree } from "@nredd/pi-test-lib/run-tree";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 const CHILD_TIMEOUT_MS = 60_000;
-
-it("live smoke and benchmarks sandbox temp without replacing the operator home", () => {
-	const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
-	expect(manifest.scripts["test:e2e"]).toBe(
-		"node ../../scripts/run-vitest.ts node --keep-home scenarios --reporter=verbose",
-	);
-	expect(manifest.scripts.bench).toBe("node ../../scripts/run-vitest.ts node --keep-home bench --run");
-	expect(manifest.scripts).not.toHaveProperty("bench:ab");
-	expect(manifest).not.toHaveProperty("type");
-});
 
 it(
 	"npm test cannot inherit operator model tiers through HOME or explicit config roots",
@@ -46,3 +36,23 @@ it(
 	},
 	CHILD_TIMEOUT_MS + 10_000,
 );
+
+it.each([
+	["3", 3],
+	[undefined, 2],
+] as const)("subagents respects the worker limit %s before isolating home writers", async (limit, expected) => {
+	vi.resetModules();
+	vi.stubEnv("VITEST_MAX_WORKERS", limit);
+	try {
+		const { default: config } = await import("../vitest.config.ts");
+		expect(config.test?.maxWorkers).toBe(expected);
+		expect(config.test?.projects).toContainEqual(
+			expect.objectContaining({
+				test: expect.objectContaining({ name: "home", fileParallelism: false, maxWorkers: 1 }),
+			}),
+		);
+		expect(process.env.VITEST_MAX_WORKERS).toBeUndefined();
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});

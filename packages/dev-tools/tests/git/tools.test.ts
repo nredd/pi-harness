@@ -181,7 +181,7 @@ describe("git read tools", () => {
 describe("git_commit", () => {
 	it("rejects bad subjects and broad paths before touching git", async () => {
 		for (const [params, re] of [
-			[{ subject: "lowercase", paths: ["a.txt"] }, /capital/],
+			[{ subject: "", paths: ["a.txt"] }, /empty/],
 			[{ subject: "Ok", paths: ["."] }, /repository root/],
 			[{ subject: "Ok", paths: ["./"] }, /repository root/],
 			[{ subject: "Ok", paths: ["./."] }, /repository root/],

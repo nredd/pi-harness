@@ -1,10 +1,10 @@
 import {
-	serializeOutlineNode,
 	type Outline,
 	type OutlineChange,
 	type OutlineDiff,
 	type OutlineNode,
 	type SerializedOutlineNode,
+	serializeOutlineNode,
 } from "./outline.ts";
 
 function numericRef(ref: string): number {

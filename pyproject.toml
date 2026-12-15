@@ -1,0 +1,38 @@
+[project]
+name = "pi-harness"
+version = "0.0.0"
+requires-python = "==3.13.15"
+dependencies = ["jsonschema==4.26.0"]
+
+[dependency-groups]
+dev = [
+  "coverage==7.18.0",
+  "pytest==9.2.0",
+  "pytest-cov==7.1.0",
+  "ruff==0.17.7",
+  "ty==1.4.0",
+]
+
+[tool.uv]
+package = false
+required-version = "==0.13.15"
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "packages/computer-use/tests", "packages/preset/tests"]
+addopts = "--import-mode=importlib --strict-markers"
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PL", "PT", "C4", "PTH", "RET"]
+ignore = ["PLR0913", "PLR2004"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.coverage.run]
+data_file = "artifacts/.coverage"
+branch = true
+relative_files = true
+patch = ["subprocess"]

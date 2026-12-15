@@ -1,8 +1,7 @@
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createInteractiveHarness, type InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
-import { VirtualTerminal } from "@earendil-works/pi-tui/testing";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, test } from "vitest";
 import { complete, planFactory, QUESTION, SessionFixture, state } from "./fixtures/session-support.ts";
 
@@ -15,35 +14,8 @@ function transcript(rows: string[]): string[] {
 	return rows.slice(start + 1, end);
 }
 
-/** Generic source invariant: no expanded headers, stray output, or a second line per entry. */
-function oneLineEntries(rows: string[]): string[] {
-	const region = transcript(rows);
-	for (const [index, row] of region.entries()) {
-		if (!row.trim() || /^┄{20,}$/.test(row.trim())) continue;
-		expect(row.startsWith("▾ "), row).toBe(false);
-		const staticEntry = row.startsWith("  ") && (index === 0 || /^┄{20,}$/.test(region[index - 1]?.trim() ?? ""));
-		expect(row.startsWith("▸ ") || staticEntry, row).toBe(true);
-		const follower = region[index + 1] ?? "";
-		expect(!follower.trim() || /^(?:▸ |▾ |┄{20,})/.test(follower), `${row}\n${follower}`).toBe(true);
-	}
-	return region.filter((row) => row.startsWith("▸ "));
-}
-
-/** Stable source key, allowing an expanded call to omit inlined arguments. */
-function entryKey(row: string): string {
-	return row.slice(2).trim().split(" · ")[0]?.slice(0, 24).trim() ?? "";
-}
-
-/** Deliver a complete raw SGR press/release through VirtualTerminal and the real TUI. */
-async function click(host: InteractiveHarness, row: number): Promise<void> {
-	host.input(`\x1b[<0;7;${row + 1}M`);
-	host.input(`\x1b[<0;7;${row + 1}m`);
-	await host.settle();
-}
-
-test("real host collapses Plan tools and proposed plan", async () => {
+test("real host renders Plan tools and the proposed plan, and Ctrl+O expands them", async () => {
 	const fixture = new SessionFixture();
-	const terminal = new VirtualTerminal(140, 90);
 	const questionMounted = deferred<void>();
 	const readyMounted = deferred<void>();
 	let mounts = 0;
@@ -60,10 +32,10 @@ test("real host collapses Plan tools and proposed plan", async () => {
 	};
 	const host = await createInteractiveHarness({
 		cwd: fixture.root,
-		terminal,
 		columns: 140,
 		rows: 90,
-		tuiMode: "fullscreen",
+		// The stock host registers no tools unless named; the scenario drives both Plan tools.
+		allowedToolNames: ["plan_mode_question", "plan_mode_complete"],
 		settings: { retry: { enabled: false } },
 		extensionFactories: [planFactory, observe],
 	});
@@ -89,37 +61,29 @@ test("real host collapses Plan tools and proposed plan", async () => {
 		expect(state(host.harness).awaitingAction).toBe(true);
 		await host.harness.session.prompt("/plan show");
 		await host.settle();
-		const rows = host.viewport();
-		const screen = rows.join("\n");
-		const entries = oneLineEntries(rows);
-		expect(screen).toMatch(/^▸ .*Scope → Narrow/m);
-		expect(screen).toMatch(/^▸ .*Tiny plan · plan proposed/m);
-		expect(screen).toMatch(/^▸ Proposed Plan · Tiny plan/m);
-		// Ready presentation and /plan show can each post the same plan. Check every visible entry.
-		expect(entries.length).toBeGreaterThanOrEqual(3);
-		for (const [occurrence, entry] of entries.entries()) {
-			const current = host.viewport();
-			const row = current.map((text, index) => ({ text, index })).filter(({ text }) => text.startsWith("▸ "))[
-				occurrence
-			];
-			if (!row) throw new Error(`Missing collapsed row ${occurrence}`);
-			await click(host, row.index);
-			const expanded = host.viewport();
-			const headers = transcript(expanded).filter((text) => text.startsWith("▾ "));
-			expect(headers, expanded.join("\n")).toHaveLength(1);
-			const expandedKey = entryKey(headers[0] ?? "");
-			const key = entryKey(entry);
-			expect(key.startsWith(expandedKey) || expandedKey.startsWith(key)).toBe(true);
-			await click(
-				host,
-				expanded.findIndex((text) => text.startsWith("▾ ")),
-			);
-			expect(transcript(host.viewport()).filter((text) => text.startsWith("▾ "))).toHaveLength(0);
-			expect(oneLineEntries(host.viewport())).toEqual(entries);
-		}
+		const collapsed = transcript(host.viewport()).join("\n");
+		// Stock Pi 1.9.0 has no disclosure gutter or click-to-expand: collapsed tool rows are call + result lines.
+		expect(collapsed).toMatch(/^ plan question · Scope/m);
+		expect(collapsed).toMatch(/^ Scope → Narrow/m);
+		expect(collapsed).toMatch(/^ Tiny plan\s*\n(?:\s*\n)* plan proposed/m);
+		expect(collapsed).toMatch(/^Proposed Plan · Tiny plan/m);
+		expect(collapsed).not.toContain("Do the Tiny plan thing");
+		expect(collapsed).not.toMatch(/^[▸▾] /m);
+		// Ctrl+O is stock's expansion toggle: full questionnaire and full plan.
+		host.input("\x0f");
+		await host.settle();
+		const expanded = transcript(host.viewport()).join("\n");
+		expect(expanded).toContain("Scope: How wide?");
+		expect(expanded).toMatch(/● Narrow -- Smallest diff\./);
+		expect(expanded).toMatch(/○ Wide -- Everything\./);
+		const completionIndex = expanded.indexOf("Proposed Plan");
+		const proposalIndex = expanded.indexOf("Proposed Plan", completionIndex + 1);
+		expect(completionIndex, expanded).toBeGreaterThan(0);
+		expect(proposalIndex, expanded).toBeGreaterThan(completionIndex);
+		expect(expanded.slice(completionIndex, proposalIndex)).toContain("- Do the Tiny plan thing.");
+		expect(expanded.slice(proposalIndex)).toContain("- Do the Tiny plan thing.");
 	} finally {
 		await host.dispose();
-		terminal.dispose();
 		fixture.cleanup();
 	}
 });
