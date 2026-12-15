@@ -3,11 +3,5 @@
   "compilerOptions": {
     "erasableSyntaxOnly": false
   },
-  "include": ["integration/**/*.ts", "../packages/*/tests/host/**/*.ts"],
-  "exclude": [
-    "../packages/*/tests/host/plan-mode-children.test.ts",
-    "../packages/*/tests/host/plan-mode-subagents.test.ts",
-    "../packages/*/tests/host/router-rebinding.test.ts",
-    "../packages/*/tests/host/todo-subagent-lifecycle.test.ts"
-  ]
+  "include": ["integration/**/*.ts", "../packages/*/tests/host/**/*.ts"]
 }

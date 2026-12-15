@@ -18,8 +18,13 @@ export interface PlanItem {
 const CONTEXT_LABEL =
 	/^(summary|overview|context|background|(key )?findings|not adopted|non-goals|out of scope|assumptions|risks|open questions|notes|references|alternatives( considered)?|rejected|decisions?|scope|diagnosis|current state|constraints|defaults?|goals?|success criteria|intent|compatibility|rationale|approved)\b/i;
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
-const BULLET = /^([-*+]|\d+[.)])\s+(.*)$/;
-const FENCE_OPEN = /^(\s*)(`{3,}|~{3,})(?:.*)$/;
+const BULLET = /^(?:[-*+]|\d+[.)])\s+(.*)$/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
+
+function parseHeading(line: string) {
+	const match = HEADING.exec(line);
+	return match && { level: match[1]!.length, text: match[2]! };
+}
 
 function plainLabel(text: string): string {
 	return text
@@ -45,9 +50,9 @@ function dedent(lines: readonly string[]): string[] {
 /** First `#` heading, else first non-empty line, else `plan`; Markdown emphasis stripped. */
 export function planTitle(markdown: string): string {
 	const lines = markdown.split("\n").map((line) => line.trim());
-	const headings = lines.map((line) => HEADING.exec(line)).filter((match) => match !== null);
-	const heading = headings.find((match) => match[1].length === 1) ?? headings[0];
-	const raw = heading ? heading[2] : (lines.find(Boolean) ?? "");
+	const headings = lines.map(parseHeading).filter((heading) => heading !== null);
+	const heading = headings.find((candidate) => candidate.level === 1) ?? headings[0];
+	const raw = heading ? heading.text : (lines.find(Boolean) ?? "");
 	return raw.replace(/[*_`]/g, "").trim() || "plan";
 }
 
@@ -149,7 +154,7 @@ export function parsePlanItems(markdown: string): PlanItem[] {
 	};
 
 	for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
-		const opener = FENCE_OPEN.exec(line);
+		const marker = FENCE_OPEN.exec(line)?.[1];
 		const indent = indentOf(line);
 		// A nested fenced block ends with its list container on dedent.
 		if (fence && line.trim() && indent < fence.minIndent) fence = undefined;
@@ -157,22 +162,21 @@ export function parsePlanItems(markdown: string): PlanItem[] {
 			if (current) current.detail.push(line);
 			else appendCode(line);
 			if (
-				opener &&
+				marker &&
 				indent <= fence.maxIndent &&
-				opener[2][0] === fence.char &&
-				opener[2].length >= fence.length &&
-				/^\s*$/.test(line.slice(opener[1].length + opener[2].length))
+				marker[0] === fence.char &&
+				marker.length >= fence.length &&
+				/^\s*$/.test(line.slice(indent + marker.length))
 			) {
 				fence = undefined;
 			}
 			continue;
 		}
 		const nestedIndent = current && indent >= current.contentIndent ? current.contentIndent : 0;
-		const opensFence = opener && indent <= nestedIndent + 3;
-		if (opensFence) {
+		if (marker && indent <= nestedIndent + 3) {
 			fence = {
-				char: opener[2][0] as "`" | "~",
-				length: opener[2].length,
+				char: marker[0] as "`" | "~",
+				length: marker.length,
 				minIndent: nestedIndent,
 				maxIndent: nestedIndent + 3,
 			};
@@ -181,12 +185,12 @@ export function parsePlanItems(markdown: string): PlanItem[] {
 			continue;
 		}
 
-		const heading = HEADING.exec(line);
+		const heading = parseHeading(line);
 		if (heading && indent === 0) {
 			flushSection();
-			const level = heading[1].length;
+			const { level, text } = heading;
 			while (headings.length && headings.at(-1)!.level >= level) headings.pop();
-			headings.push({ level, text: heading[2], context: isContextLabel(heading[2]) });
+			headings.push({ level, text, context: isContextLabel(text) });
 			sectionSkipped = inContext();
 			listSkipped = false;
 			continue;
@@ -198,24 +202,24 @@ export function parsePlanItems(markdown: string): PlanItem[] {
 			continue;
 		}
 
-		const bullet = BULLET.exec(line.trimStart());
+		const bullet = BULLET.exec(line.trimStart())?.[1];
 		if (current && indent > current.base) {
 			current.detail.push(line);
 			continue;
 		}
-		if (bullet && indent <= 3) {
+		if (bullet !== undefined && indent <= 3) {
 			flushItem();
-			// `BULLET` consumes every space after the marker, so the content starts where `bullet[2]` does.
-			const contentOffset = line.trimStart().length - bullet[2].length;
+			// BULLET consumes every space after the marker.
+			const contentOffset = line.trimStart().length - bullet.length;
 			const discard = sectionSkipped || listSkipped;
 			current = {
 				group: group(),
 				path: path(),
-				subject: bullet[2].trim(),
+				subject: bullet.trim(),
 				base: indent,
 				contentIndent: indent + contentOffset,
 				detail: [],
-				body: [bullet[2]],
+				body: [bullet],
 				discard,
 			};
 			continue;
@@ -249,7 +253,7 @@ function singletonByIdentity<T>(
 		const key = identityKey(value);
 		grouped.set(key, [...(grouped.get(key) ?? []), entry]);
 	}
-	return new Map([...grouped].flatMap(([key, values]) => (values.length === 1 ? [[key, values[0]]] : [])));
+	return new Map([...grouped].flatMap(([key, values]) => (values.length === 1 ? [[key, values[0]!]] : [])));
 }
 
 export interface PlanApprovalResult {

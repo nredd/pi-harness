@@ -172,8 +172,9 @@ export function remindedSinceLastPrompt(
 	type: string = PLAN_REMINDER_MESSAGE_TYPE,
 ): boolean {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		if (isReminder(messages[i], type)) return true;
-		if (messages[i].role === "user") return false;
+		const message = messages[i]!;
+		if (isReminder(message, type)) return true;
+		if (message.role === "user") return false;
 	}
 	return false;
 }

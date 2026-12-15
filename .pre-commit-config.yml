@@ -22,15 +22,9 @@ repos:
         files: '\.([cm]?[jt]sx?|json)$'
         pass_filenames: false
       - id: root-types
-        name: TypeScript integration tests
+        name: TypeScript integration and host tests
         language: system
         entry: node_modules/.bin/tsc --noEmit -p tests/tsconfig.json
-        files: '\.([cm]?[jt]sx?|json)$'
-        pass_filenames: false
-      - id: host-types
-        name: TypeScript host compatibility cases
-        language: system
-        entry: node_modules/.bin/tsc --noEmit -p tests/tsconfig.host.json
         files: '\.([cm]?[jt]sx?|json)$'
         pass_filenames: false
       - id: ruff
