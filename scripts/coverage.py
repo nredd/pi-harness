@@ -120,13 +120,30 @@ def python_report(path: Path, expected: set[str]) -> int:
     if data["meta"]["branch_coverage"] is not True:
         raise ValueError("Python branch coverage is required")
     exact(str(path), expected, set(data["files"]))
-    lines = 0
+    lines = branches = 0
+    misses = ("missing_lines", "missing_branches", "excluded_lines")
     for source, record in data["files"].items():
         row = record["summary"]
         lines += counter(source, row["num_statements"], row["covered_lines"])
-        counter(source, row["num_branches"], row["covered_branches"])
+        branches += counter(source, row["num_branches"], row["covered_branches"])
         if not row["num_statements"] or row["excluded_lines"]:
             raise ValueError(f"Empty or excluded Python source {source}")
+        if (
+            any(record[key] != [] or row[key] for key in misses)
+            or row["num_partial_branches"]
+            or len(set(record["executed_lines"])) != row["num_statements"]
+            or len(set(map(tuple, record["executed_branches"]))) != row["num_branches"]
+        ):
+            raise ValueError(f"Inconsistent Python evidence for {source}")
+    totals = data["totals"]
+    if (
+        any(totals[key] for key in (*misses, "num_partial_branches"))
+        or totals["num_statements"] != lines
+        or totals["covered_lines"] != lines
+        or totals["num_branches"] != branches
+        or totals["covered_branches"] != branches
+    ):
+        raise ValueError(f"Inconsistent Python totals in {path}")
     return lines
 
 

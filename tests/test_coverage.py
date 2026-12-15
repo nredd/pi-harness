@@ -115,20 +115,59 @@ def test_no_double_count_or_inconsistent_total(tmp_path: Path) -> None:
 
 
 def python_sample(source: str) -> dict:
+    counts = {
+        "num_statements": 3,
+        "covered_lines": 3,
+        "num_branches": 2,
+        "covered_branches": 2,
+        "excluded_lines": 0,
+        "missing_lines": 0,
+        "missing_branches": 0,
+        "num_partial_branches": 0,
+    }
     return {
         "meta": {"branch_coverage": True},
+        "totals": counts.copy(),
         "files": {
             source: {
-                "summary": {
-                    "num_statements": 3,
-                    "covered_lines": 3,
-                    "num_branches": 2,
-                    "covered_branches": 2,
-                    "excluded_lines": 0,
-                }
+                "summary": counts,
+                "executed_lines": [1, 2, 3],
+                "executed_branches": [[1, 2], [1, 3]],
+                "missing_lines": [],
+                "missing_branches": [],
+                "excluded_lines": [],
             }
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("missing_lines", [4]),
+        ("missing_branches", [[1, 4]]),
+        ("excluded_lines", [4]),
+        ("executed_lines", [1, 1, 3]),
+        ("executed_branches", [[1, 2]]),
+    ],
+)
+def test_python_raw_evidence_must_match_summary(tmp_path: Path, key: str, value: list) -> None:
+    path = tmp_path / "scripts.json"
+    data = python_sample("scripts/x.py")
+    data["files"]["scripts/x.py"][key] = value
+    write(path, data)
+    with pytest.raises(ValueError, match="Inconsistent"):
+        gate.python_report(path, {"scripts/x.py"})
+
+
+@pytest.mark.parametrize("key", ["num_statements", "covered_branches", "num_partial_branches"])
+def test_python_aggregate_must_match_individual_sources(tmp_path: Path, key: str) -> None:
+    path = tmp_path / "scripts.json"
+    data = python_sample("scripts/x.py")
+    data["totals"][key] += 1
+    write(path, data)
+    with pytest.raises(ValueError, match="Inconsistent"):
+        gate.python_report(path, {"scripts/x.py"})
 
 
 def test_python_requires_branch_data_and_unexcluded_code(tmp_path: Path) -> None:
