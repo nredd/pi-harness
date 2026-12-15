@@ -19,7 +19,6 @@ METRICS = ("lines", "functions", "branches", "statements")
 SOURCE_TYPES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 PACKAGE_PYTHON = {
     "computer-use": "tests/fixtures/synthetic-app.py",
-    "preset": "skills/ship-issue/sweep_guard.py",
 }
 # Istanbul omits erased modules. V8 can list the same file with zero counters.
 # Always instrument these paths, and check any code they acquire normally.

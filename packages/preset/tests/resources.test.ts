@@ -299,8 +299,8 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 		],
 		"skills/shipping-contract/SKILL.md": [
 			"Tools no longer available: monitor_start",
-			"Never run `git worktree remove` or `git branch -D` by hand",
-			"--handback-head <full-commit-id>",
+			"never remove a PR's worktree before the PR is confirmed `MERGED`",
+			"never `--force`",
 		],
 		"skills/get-it-merged/SKILL.md": [
 			"review-state table in `code-review` step 5",
@@ -314,7 +314,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
 			"Leave the worktree clean at that pushed HEAD before entering step 7",
-			"Never run `git worktree remove` or `git branch -D` by hand",
+			"Do NOT remove a PR's worktree before the PR lands",
 		],
 		"agents/architect.md": [
 			"no edit, write, shell or agent tools",
@@ -412,7 +412,7 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the ten owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
+test("the ten owned skills ship with valid SKILL.md files and evidence.mjs", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
@@ -426,7 +426,6 @@ test("the ten owned skills ship with valid SKILL.md files, evidence.mjs, and the
 			"get-it-merged/SKILL.md",
 			"research/SKILL.md",
 			"ship-issue/SKILL.md",
-			"ship-issue/sweep_guard.py",
 			"shipping-contract/SKILL.md",
 			"tdd/SKILL.md",
 			"tdd/mocking.md",
@@ -1791,21 +1790,16 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
 	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
 	const contract = readText("skills/shipping-contract/SKILL.md");
-	for (const policy of [ship, merge]) assert.ok(policy.includes("`Worktree sweep` rule in `/skill:shipping-contract`"));
-	for (const policy of [contract, readme]) {
-		assert.ok(policy.includes("--worktree <registered-worktree-path> --handback-head <full-commit-id>"));
-		assert.ok(policy.includes("Inspect named paths separately, including ignored and out-of-tree artifacts"));
-		assert.ok(!policy.includes("diff-index --cached --name-only -z HEAD --"));
-		assert.ok(policy.includes("has the owning worker remove remaining verified task-created content"));
-		assert.ok(policy.includes("a worker removes only its own artifacts), then rechecks"));
-	}
-	const guardClauses = (policy: string) =>
-		policy.includes("A `keep` verdict never authorizes deletion") &&
-		policy.includes("not remove worktrees or branches through the guard");
-	assert.ok(guardClauses(contract));
-	assert.ok(merge.includes("A `keep` verdict never authorizes deletion"));
-	assert.ok(!guardClauses(mutate(contract, "A `keep` verdict never authorizes deletion", "")));
-	assert.ok(!guardClauses(mutate(contract, "not remove worktrees or branches through the guard", "")));
+	for (const policy of [ship, merge]) assert.ok(policy.includes("`Worktree cleanup`"));
+	assert.ok(readme.includes("has the owning worker remove remaining verified task-created content"));
+	assert.ok(readme.includes("a worker removes only its own artifacts), then rechecks"));
+	const cleanupClauses = (policy: string) =>
+		policy.includes("never remove a PR's worktree before the PR is confirmed `MERGED`") &&
+		policy.includes("never `--force`") &&
+		policy.includes("keep both the worktree and branch");
+	assert.ok(cleanupClauses(contract));
+	assert.ok(!cleanupClauses(mutate(contract, "never `--force`", "")));
+	assert.ok(!cleanupClauses(mutate(contract, "keep both the worktree and branch", "")));
 });
 
 test("single-issue parents retain terminal ownership", () => {
