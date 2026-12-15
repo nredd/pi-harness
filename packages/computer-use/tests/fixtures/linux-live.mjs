@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { finishCheckCleanup, runCheckCommand, stopCheckChild, within } from "./check-async.mjs";
 
 if (process.env.PI_CU_LIVE !== "1") {
@@ -19,8 +20,8 @@ process.umask(0o077);
 const LIVE_SESSION_TIMEOUT_MS = 5 * 60 * 1000;
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const scratch = await fs.mkdtemp(path.join(packageDir, ".linux-live-"));
-const home = await fs.mkdtemp(path.join(os.tmpdir(), "pi-cu-live-home-"));
+const scratch = makeOwnedTempDir(".linux-live-", { baseDir: packageDir }).dir;
+const home = makeOwnedTempDir("pi-cu-live-home-").dir;
 const target = path.resolve(packageDir, process.env.CARGO_TARGET_DIR ?? path.join(scratch, "target"));
 const env = {
 	...process.env,
