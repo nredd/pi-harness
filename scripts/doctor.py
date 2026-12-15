@@ -212,6 +212,12 @@ def profiles(agent: Path, enabled: set[str]) -> set[str]:
     return set(config.get("profiles", {})) | (set(AUTO_TIERS) if config.get("auto") else set())
 
 
+def router_first(models: list[str]) -> bool:
+    """Check whether every virtual model precedes the physical models in a startup scope."""
+    flags = [model.startswith("router/") for model in models]
+    return flags == sorted(flags, reverse=True)
+
+
 def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     if settings.get("defaultProvider") != "router":
         if "subscription-router" in enabled:
@@ -222,8 +228,7 @@ def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     startup = "router/" + model
     models = settings.get("enabledModels", [])
     require(isinstance(models, list) and (not models or startup in models), "router default must be enabled")
-    flags = [m.startswith("router/") for m in models]
-    require(flags == sorted(flags, reverse=True), "router models must precede physical models")
+    require(router_first(models), "router models must precede physical models")
     return 1
 
 

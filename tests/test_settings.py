@@ -879,11 +879,19 @@ def test_global_router_can_be_removed_and_restored_without_a_provisioned_model_l
     assert "enabledModels" not in cfg
 
 
-def test_enabling_router_respects_an_explicit_physical_scope(agent: Path) -> None:
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ["example/one"],
+        ["example/one", "router/default"],
+        ["router/default", "example/one", "router/cheap"],
+    ],
+)
+def test_enabling_router_respects_an_explicit_physical_scope(agent: Path, scope: list[str]) -> None:
     path = agent / "settings.json"
-    put(path, {"enabledModels": ["example/one"], "piHarness": {"router": {"profiles": PROFILES}}})
+    put(path, {"enabledModels": scope, "piHarness": {"router": {"profiles": PROFILES}}})
     assert configure(agent) == 0
-    assert get(path)["enabledModels"] == ["example/one"]
+    assert get(path)["enabledModels"] == scope
     assert "defaultProvider" not in get(path)
 
 
@@ -1338,12 +1346,26 @@ def test_replacing_profiles_keeps_provider_declarations(agent: Path, profiles: d
         )
 
 
-def test_provider_order_enables_auto_alongside_provisioned_routes(agent: Path) -> None:
-    seed = {"profiles": {"review": PROFILES["review"]}}
-    put(agent / "personal.local.json", {"version": 1, "settings": {"piHarness": {"router": seed}}})
-    put(agent / "settings.json", {"piHarness": {"router": {"providerOrder": ["anthropic"]}}})
+@pytest.mark.parametrize("source", ["native", "manifest"])
+@pytest.mark.parametrize(
+    ("seed", "override", "expected"),
+    [
+        ({"auto": False}, {"providerOrder": ["google"]}, {"auto": True, "providerOrder": ["google"]}),
+        ({"auto": True, "providerOrder": ["anthropic"]}, {"auto": False}, {"auto": False}),
+    ],
+)
+def test_global_auto_order_overrides_initial_routes(
+    agent: Path, source: str, seed: dict, override: dict, expected: dict
+) -> None:
+    profiles = {"profiles": {"review": PROFILES["review"]}}
+    initial = seed | profiles
+    if source == "native":
+        put(agent / "subscription-router.json", initial)
+    else:
+        put(agent / "personal.local.json", {"version": 1, "settings": {"piHarness": {"router": initial}}})
+    put(agent / "settings.json", {"piHarness": {"router": override}})
     assert configure(agent) == 0
-    assert get(agent / "subscription-router.json") == seed | {"auto": True, "providerOrder": ["anthropic"]}
+    assert get(agent / "subscription-router.json") == expected | profiles
 
 
 @pytest.mark.parametrize(

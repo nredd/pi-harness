@@ -203,6 +203,7 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict,
     selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
     if (
         selected
+        and doctor.router_first(enabled)
         and settings.setdefault("defaultProvider", "router") == "router"
         and settings.get("defaultModel") not in available
     ):
@@ -344,7 +345,9 @@ def router_settings(seed: dict, override: dict) -> dict:
         return {key: value for key, value in seed.items() if key in keep} | override
     result = merge(seed, override)
     if "providerOrder" in override:
-        result.setdefault("auto", True)
+        result["auto"] = override.get("auto", True)
+    elif override.get("auto") is False:
+        result.pop("providerOrder", None)
     return result
 
 
