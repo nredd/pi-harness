@@ -65,7 +65,9 @@ ROOT_ALIAS = re.compile(
     r"""|(?:--prefix|-C)[= ]+["']?\$\{?(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\b"""
 )
 JOIN = re.compile(r"""["']\s*(?:,|\+)\s*["']""")
-FILE_RELATIVE = re.compile(r"\b(?:import|from|require|__dirname|__file__)\b")
+FILE_RELATIVE = re.compile(
+    r"""\b(?:(?:import|from|require)\s*(?:\(\s*)?|(?:__dirname|__file__|import\.meta\.dirname)\s*,\s*)["'`]$"""
+)
 
 
 def check_edges(package: Path, path: Path, text: str) -> None:
@@ -88,10 +90,10 @@ def check_edges(package: Path, path: Path, text: str) -> None:
                 continue
             # npm starts nested helpers in the workspace. Imports and tsconfig
             # entries instead resolve against the file that declares them.
-            bases = (
-                {base} if path.name.startswith("tsconfig") or FILE_RELATIVE.search(line) else {base, package}
-            )
-            for relative in PATH.findall(line):
+            for match in PATH.finditer(line):
+                relative = match[1]
+                declared = path.name.startswith("tsconfig") or FILE_RELATIVE.search(line[: match.start()])
+                bases = {base} if declared else {base, package}
                 for directory in bases:
                     target = (directory / relative).resolve()
                     if any(target.is_relative_to(root / tree) for tree in ("scripts", "tests")):

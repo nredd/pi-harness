@@ -49,6 +49,8 @@ def test_root_call(tmp_path: Path, target: str) -> None:
         ("tests/a.ts", r'const path = "..\\..\\..\\scripts\\check.py"'),
         ("tests/a.ts", 'await import("#tests/other.ts")'),
         ("scripts/build.mjs", 'readFileSync("../../tests/data.json")'),
+        ("scripts/build.cjs", 'require("node:fs").readFileSync("../../tests/data.json")'),
+        ("scripts/build.mjs", 'import {readFile} from "node:fs/promises"; readFile("../../scripts/job.py")'),
         ("scripts/build.mjs", 'await readFile(join("..", "..", "scripts", "installer.py"))'),
         ("scripts/build.mjs", 'spawnSync("python", ["../../scripts/doctor.py"])'),
         ("scripts/build.py", 'Path("../../tests/data.json").read_text()'),
