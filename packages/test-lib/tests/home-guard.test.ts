@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { assertHomeDirectory, type GuardListener, installHomeGuard } from "../src/home-guard.ts";
 
 test("matching HOME and homedir pass", () => {
@@ -20,6 +20,20 @@ test("missing HOME fails closed", () => {
 	} finally {
 		if (previous === undefined) delete process.env.HOME;
 		else process.env.HOME = previous;
+	}
+});
+
+test("a worker running the wrong runtime fails before registering hooks", () => {
+	const hooks = { beforeEach: vi.fn(), afterEach: vi.fn() };
+	try {
+		vi.stubEnv("PI_TEST_RUNTIME", process.versions.bun ? "node" : "bun");
+		expect(() => installHomeGuard("worker.test.ts", hooks)).toThrow(/wrong Vitest runtime/);
+		expect(hooks.beforeEach).not.toHaveBeenCalled();
+		expect(hooks.afterEach).not.toHaveBeenCalled();
+		vi.stubEnv("PI_TEST_RUNTIME", undefined);
+		expect(() => installHomeGuard("direct.test.ts", hooks)).not.toThrow();
+	} finally {
+		vi.unstubAllEnvs();
 	}
 });
 

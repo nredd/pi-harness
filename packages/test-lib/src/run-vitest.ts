@@ -20,8 +20,6 @@ const BUN_COVERAGE_ARGS = [
 	"--coverage.reporter=lcov",
 	"--coverage.reporter=json-summary",
 ];
-// Set for every Bun child so a suite can assert it really runs on the pinned Bun, not a Node fallback.
-const BUN_RUNTIME_ENV = { PI_EXPECT_BUN_RUNTIME: "1" } as const;
 const COVERAGE_DISABLED_ARG = "--coverage.enabled=false";
 
 /**
@@ -52,7 +50,7 @@ export function toolchainHomeEnv(env: NodeJS.ProcessEnv): Record<string, string>
  * The child gets the home before any import: Bun caches `os.homedir()`, and Pi can read global model
  * policy. A run that disables coverage must not overwrite another signal's report, so only the
  * exact `--coverage.enabled=false` argument opts out of the Bun signal's appended coverage arguments.
- * Bun children also get `PI_EXPECT_BUN_RUNTIME=1`, which a suite may check to prove its engine.
+ * Each worker checks its actual runtime against `PI_TEST_RUNTIME` during setup.
  *
  * @param argv The engine (`node` or `bun`), optional `--keep-home` for operator-backed commands,
  *   optional `bench` command (default: `run`), then Vitest arguments.
@@ -110,7 +108,7 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 				stdio: "inherit",
 				env: {
 					...env,
-					...(engine === "bun" ? BUN_RUNTIME_ENV : {}),
+					PI_TEST_RUNTIME: engine,
 					...(keepHome ? {} : { ...toolchainHomeEnv(env), ...isolatedHomeEnv(home) }),
 					...TEST_JITI_ENV,
 					PI_COMPUTER_USE_TEST_HOME: home,

@@ -184,12 +184,9 @@ test("separate Bun signals retain an explicit report directory without changing 
 	assert.deepEqual(onlyCall().args, ["--bun", VITEST, "run", "--coverage", ...BUN_COVERAGE.slice(0, -1), directory]);
 });
 
-test("only the Bun engine marks its child with the pinned-runtime expectation", () => {
-	main(["bun"], {});
-	assert.equal(onlyCall().env.PI_EXPECT_BUN_RUNTIME, "1");
-	spawn.calls.length = 0;
-	main(["node"], {});
-	assert.equal(onlyCall().env.PI_EXPECT_BUN_RUNTIME, undefined);
+test.each(["node", "bun"])("the %s launcher replaces an inherited runtime expectation", (engine) => {
+	main([engine], { PI_TEST_RUNTIME: "inherited" });
+	assert.equal(onlyCall().env.PI_TEST_RUNTIME, engine);
 });
 
 test("bun keeps a canary's exact coverage opt-out instead of appending coverage", () => {
