@@ -113,7 +113,7 @@ export class StackUsage extends UsageService {
 
 /** Own every session and its timers, shutting down before restoring the isolated home. */
 export class GoalStack {
-	readonly nativeTimers = freezeNativeTimers();
+	private readonly restoreTimers = freezeNativeTimers();
 	readonly clock = new FakeClock();
 	readonly usage = new StackUsage(this.clock);
 	readonly tracker = new ProviderDenialLatch();
@@ -168,19 +168,7 @@ export class GoalStack {
 		return { modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
 	}
 
-	/**
-	 * Import after home isolation and native-timer freezing. Every positive native timeout/
-	 * interval stays inert through shutdown, proving passing outcomes need none to fire.
-	 * Zero/omitted delays pass through: core retry uses baseDelayMs: 0, a real macrotask
-	 * with no elapsed-time assertion; no core clock seam needed (orchestrator ruling, #33).
-	 * Known residuals (diagnostics, NOT an exhaustive allowlist):
-	 * - Admission fail-open timeout: 100 ms.
-	 * - AgentManager retention sweep: periodic finished-record eviction.
-	 * - Child-shutdown watchdog: 3 s.
-	 * - Foreground spinner and AgentWidget repaint: 80 ms.
-	 * - FleetList repaint: 200 ms.
-	 * - rpiv-todo overlay prewarm: 2000 ms.
-	 */
+	/** Load after isolating the home. Use the source factory to inject the same clock as session-kit. */
 	async subagents(): Promise<ExtensionFactory> {
 		assertHostIdentity("subagents");
 		const url = new URL("../../../subagents/src/index.ts", import.meta.url);
@@ -246,7 +234,7 @@ export class GoalStack {
 				for (const p of this.physical.splice(0)) p.unregister();
 				this.home.cleanup();
 			} finally {
-				this.nativeTimers.restore();
+				this.restoreTimers();
 			}
 		}
 	}
