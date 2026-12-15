@@ -52,23 +52,30 @@ def providers(current: dict, additions: dict) -> dict:
     return current
 
 
-def native(path: Path, previous: dict, state: dict, overrides: dict) -> dict:
+def native(section: str, current: dict, previous: dict, state: dict, options: dict) -> dict:
     """Undo only the previous profile's overrides. Keep pins added in a native dialog."""
-    current = existing(path)
-    for key, original in previous.get(path.name, {}).items():
+    for key, original in previous.get(section, {}).items():
         if key in PINS:
             current[key] = [item for item in current.get(key, []) if item not in original]
         elif original is None:
             current.pop(key, None)
         else:
             current[key] = original
+    overrides = options.get(section, {})
     if overrides:
-        state[path.name] = {
-            key: [item for item in value if item not in current.get(key, [])]
+        keys = set(overrides)
+        # Web Access reads the newer searchProvider first. Treat both spellings as one choice.
+        selectors = {"provider", "searchProvider"}
+        if section == "webSearch" and keys & selectors:
+            keys.update(selectors)
+        state[section] = {
+            key: [item for item in overrides[key] if item not in current.get(key, [])]
             if key in PINS
             else current.get(key)
-            for key, value in overrides.items()
+            for key in sorted(keys)
         }
+        for key in keys - overrides.keys():
+            current.pop(key, None)
     return current
 
 
@@ -120,24 +127,34 @@ def personal(defaults: dict, router: dict, subagents: dict, settings: dict) -> N
     enabled = [f"router/{name}" for name in tiers]
     enabled.extend(model for members in tiers.values() for model in members)
     settings.setdefault("enabledModels", list(dict.fromkeys(enabled)))
-    settings.setdefault("defaultProvider", "router")
-    settings.setdefault("defaultModel", "default")
+    require(tiers, "router requires a profile")
+    if settings.setdefault("defaultProvider", "router") == "router":
+        settings.setdefault("defaultModel", "default" if "default" in tiers else next(iter(tiers)))
     for name in defaults.pop("routedTiers"):
-        tiers["routed-" + name] = ["router/" + name]
-    subagents.update(defaults, modelTiers=tiers)
+        if name in tiers:
+            tiers["routed-" + name] = ["router/" + name]
+    roles = {role: tier for role, tier in defaults.pop("agentModels").items() if tier[1:] in tiers}
+    subagents.update(defaults, modelTiers=tiers, agentModels=roles)
 
 
-def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
-    """Retire the old managed pin without dropping a user's provider or local credentials."""
+def read_web(path: Path, defaults: dict) -> dict:
+    """Migrate the old managed pin before remembering native preferences."""
+    current = existing(path)
     legacy = {key: value for key, value in defaults.items() if key != "searchRouting"}
     legacy.update(provider="duckduckgo", fetchRouting={"allowRemoteHostedProviders": True})
     if "searchRouting" not in current and all(current.get(key) == value for key, value in legacy.items()):
         del current["provider"], current["fetchRouting"]
+    return current
+
+
+def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     web = merge(merge(current, defaults), overrides)
+    if "searchRouting" in current and "searchRouting" not in overrides:
+        web["searchRouting"] = current["searchRouting"]
     allowed = web.get("webSearch", {}).get("allowedProviders")
     if allowed is not None:
         require(isinstance(allowed, list) and allowed, "invalid search provider allowlist")
-        if "searchRouting" not in overrides:
+        if "searchRouting" not in overrides and web["searchRouting"] == defaults["searchRouting"]:
             web.pop("searchRouting")
         for selected in (
             web.get("provider", "auto"),
@@ -151,13 +168,40 @@ def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     return web
 
 
-def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, list, list]:
+def migrate_preferences(agent: Path, settings: dict) -> None:
+    """Move personal choices into global settings on the first checkout install."""
+    shortcut = existing(agent / "pi-plan-mode.json").get("toggleShortcut")
+    if shortcut is not None:
+        settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault("toggleShortcut", shortcut)
+    if "router" not in settings.get("piHarness", {}) and (
+        settings.get("defaultProvider") == "router"
+        or any(model.startswith("router/") for model in settings.get("enabledModels", []))
+    ):
+        settings.setdefault("piHarness", {})["router"] = existing(agent / "subscription-router.json")
+
+
+def reconcile_router(settings: dict, sources: list[str]) -> None:
+    """Removing the global router configuration disables its virtual models."""
+    if "router" not in settings.get("piHarness", {}) and any(
+        source.endswith("/packages/subscription-router") for source in sources
+    ):
+        if settings.get("defaultProvider") == "router":
+            del settings["defaultProvider"]
+            settings.pop("defaultModel", None)
+        if "enabledModels" in settings:
+            settings["enabledModels"] = [
+                name for name in settings["enabledModels"] if not name.startswith("router/")
+            ]
+
+
+def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, list, list]:
     """Build a complete profile without reading any project files or executing provider fields."""
     defaults = document(PRESET)
     live = existing(agent / "settings.json")
     manifest = enterprise or agent / "personal.local.json"
     overlay = doctor.profile(manifest) if manifest.exists(follow_symlinks=False) else {}
-    settings = merge(defaults["settings"], local.get("settings", {}))
+    require(access.keys() <= {"safeSubcommands", "trustedDirectories"}, "expected only Plan access rules")
+    settings = merge(defaults["settings"], overlay.get("settings", {}))
     for key in ("lastChangelogVersion", "extensionChangelogVersions"):
         if key in live:
             settings[key] = live[key]
@@ -167,7 +211,6 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
     # during a switch and restore them once, even if the checkout or package list changes.
     previous = existing(agent / STATE)
     state: dict = {}
-    policy = overlay.get("settings", {})
     saved = previous.get("personal", live)
     excluded = {
         "packages",
@@ -177,21 +220,22 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
         "enableInstallTelemetry",
     }
     choices = {key: value for key, value in saved.items() if key not in excluded}
+    sources = [p["source"] if isinstance(p, dict) else p for p in live.get("packages", [])]
+    managed = any(source.endswith("/packages/preset") for source in sources)
+    if not managed:
+        work_provider = enterprise and settings.get("defaultProvider")
+        if work_provider and choices.get("defaultProvider") == work_provider:
+            # A pre-provisioned work profile has no personal preferences to restore.
+            choices = {}
+        else:
+            migrate_preferences(agent, choices)
     if enterprise:
-        # A pre-provisioned legacy work installation has no personal selection to park.
-        sources = (p["source"] if isinstance(p, dict) else p for p in live.get("packages", []))
-        legacy_work = (
-            "personal" not in previous
-            and choices.get("defaultProvider") == policy.get("defaultProvider")
-            and any(p.startswith(doctor.RETIRED) for p in sources)
-        )
-        state["personal"] = {} if legacy_work else choices
+        state["personal"] = choices
     else:
         settings = merge(settings, choices)
-    settings = merge(settings, policy)
+        reconcile_router(settings, sources)
     extras = settings.pop("packages", [])
-    preferences = settings.get("piHarness", {})
-    options = merge(local, preferences)
+    options = settings.get("piHarness", {})
     subagents = defaults["subagents"]
     if not enterprise and "router" in options:
         files["subscription-router.json"] = options["router"]
@@ -200,17 +244,19 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
         specs = [spec for spec in specs if spec != "subscription-router"]
     files["subagents.json"] = merge(subagents, options.get("subagents", {}))
     files["deferred-tools.json"] = deferred(
-        native(agent / "deferred-tools.json", previous, state, preferences.get("deferredTools", {})),
+        native("deferredTools", existing(agent / "deferred-tools.json"), previous, state, options),
         defaults["deferredTools"],
         options.get("deferredTools", {}),
     )
     files["web-search.json"] = web_search(
-        native(agent / "web-search.json", previous, state, preferences.get("webSearch", {})),
+        native(
+            "webSearch", read_web(agent / "web-search.json", defaults["webSearch"]), previous, state, options
+        ),
         defaults["webSearch"],
         options.get("webSearch", {}),
     )
-    for key, filename in (("planMode", "pi-plan-mode.json"), ("sessionKit", "pi-session-kit.json")):
-        files[filename] = merge(defaults[key], options.get(key, {}))
+    files["pi-plan-mode.json"] = merge(merge(defaults["planMode"], access), options.get("planMode", {}))
+    files["pi-session-kit.json"] = merge(defaults["sessionKit"], options.get("sessionKit", {}))
     additions = overlay.get("models", {}).get("providers", {})
     if additions:
         files["models.json"] = providers(existing(agent / "models.json"), additions)
@@ -220,12 +266,13 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
     return files, specs, extras
 
 
-def configure(agent: Path, local: dict, link: str) -> None:
+def configure(agent: Path, access: dict, link: str) -> None:
     """Check the candidate before changing any file. Replace changed files on the same volume."""
     require(not agent.is_symlink(), "refusing a linked agent directory")
     manifest = agent / "enterprise.local.json"
     enterprise = manifest if manifest.exists(follow_symlinks=False) else None
-    files, specs, extras = render(agent, local, enterprise)
+    before = {path: path.lstat().st_mtime_ns for path in agent.glob("*.json")}
+    files, specs, extras = render(agent, access, enterprise)
     agent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=agent) as directory:
         stage = Path(directory)
@@ -243,6 +290,10 @@ def configure(agent: Path, local: dict, link: str) -> None:
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
+        for name in files.keys() | {STATE}:
+            path = agent / name
+            now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
+            require(before.get(path) == now, "settings changed during validation, retry")
         replace_files(agent, stage, files)
 
 
@@ -274,11 +325,13 @@ def replace_files(agent: Path, stage: Path, files: dict) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-dir", required=True, type=Path)
-    parser.add_argument("--local", type=Path, help="optional machine policy")
+    parser.add_argument("--plan-access", type=Path, help="optional trusted directories and safe subcommands")
     parser.add_argument("--link", default=str(Path.cwd()), help="stable checkout path for Pi package sources")
     args = parser.parse_args(argv)
     try:
-        configure(args.agent_dir.expanduser(), document(args.local) if args.local else {}, args.link)
+        configure(
+            args.agent_dir.expanduser(), document(args.plan_access) if args.plan_access else {}, args.link
+        )
     except Finding as error:
         print(f"Pi configuration: {error}", file=sys.stderr)
         return 1

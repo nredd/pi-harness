@@ -45,32 +45,34 @@ Building a checkout leaves the user's settings alone. From the installed checkou
 offline settings writer with an explicit destination before switching the launcher.
 
 ```sh
-make -s -C "$candidate" harness-config AGENT_DIR="$agent" LOCAL="$machine_config" LINK="$current"
+make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
 ```
 
 [One preset](packages/preset/settings/defaults.json) supplies stock settings, package filters,
 agent roles and the defaults for Plan, deferred tools, Session Kit and Web Access.
 `LINK` is the stable checkout path that dotfiles will select. Omit it to use the installed
-directory directly. Dotfiles owns updates, the launcher, the link and machine-specific policy.
-Keep the previous install available for open sessions.
+directory directly. Keep the previous install available for open sessions.
+The optional `PLAN_ACCESS` file accepts only `trustedDirectories` and `safeSubcommands`
+for Plan mode. Dotfiles selects the checkout and supplies these machine-specific grants.
 
-`LOCAL` is optional JSON. Use `settings` for stock preferences, `planMode` for trusted
-directories and command rules, and `router.profiles` for local provider chains.
-No routes are enabled without a router configuration. An active private `enterprise.local.json`
-takes precedence over personal settings and leaves model selection to the enterprise manifest.
-The writer uses a private `.pi-harness-state.json` only while it needs to park personal
-preferences or undo overrides in the native Web Access and deferred tools files. It removes
-that state when it is no longer needed. Edit preferences in `settings.json` only.
+Edit preferences in `~/.pi/agent/settings.json`. A new install leaves model selection to Pi.
+Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The optional global
+`piHarness` object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and
+`webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
+limits concurrency. Reapply the preset after editing overrides and restart Pi.
 
-On a personal install, edit UI preferences and `enabledModels` in the global `settings.json`. A fresh install
-derives it from the configured routes and their unique candidates. Keep the virtual routes
-before physical candidates when starting on a router model. The optional global `piHarness`
-object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and `webSearch`
-overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}` limits concurrency.
-Run `harness-config` again after editing those overrides and restart Pi. The writer ignores
-project settings, preserves dialog pins and uses the native extension file names.
-It updates `models.json` only for a provisioned provider overlay. Pi owns its model store,
-authentication and sessions.
+- For routing, put the [router configuration](packages/subscription-router/README.md)
+  under `piHarness.router`. A previously routed install imports `subscription-router.json`
+  on its first migration. The writer derives missing model choices and agent tiers from
+  configured profiles. Keep virtual routes before physical candidates in `enabledModels`.
+  Remove `piHarness.router` to stop using the router.
+- An active private `enterprise.local.json` supplies work settings and providers. Without it,
+  `personal.local.json` can provision local providers, package extras and initial preferences.
+  Global personal choices take precedence on reapply. Project settings are ignored.
+- The writer preserves dialog pins and writes native extension files. It updates `models.json`
+  only for a provider overlay. Pi owns its model store, authentication and sessions.
+  A private `.pi-harness-state.json` temporarily holds parked personal preferences and the
+  values needed to undo Web Access or deferred tool overrides. It disappears when unused.
 
 The writer checks the staged configuration and the candidate executable before replacing
 changed files. CI also runs `make check-integration` from the completed installation to verify

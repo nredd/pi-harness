@@ -33,42 +33,17 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "wrong"))
     monkeypatch.setattr(installer, "verify", lambda *_: [])
     monkeypatch.setattr(doctor, "run_doctor", lambda *args, **kwargs: [])
-    put(
-        tmp_path / "local.json",
-        {
-            "settings": {"externalEditor": "vim"},
-            "router": {"profiles": PROFILES},
-            "planMode": {"trustedDirectories": ["~/project"]},
-            "deferredTools": {"activeSkills": ["local"]},
-        },
-    )
+    put(tmp_path / "access.json", {"trustedDirectories": ["~/project"]})
     return root
 
 
 def configure(agent: Path) -> int:
     return settings.main(
-        ["--agent-dir", str(agent), "--local", str(agent.parent / "local.json"), "--link", "~/current"]
+        ["--agent-dir", str(agent), "--plan-access", str(agent.parent / "access.json"), "--link", "~/current"]
     )
 
 
-def test_personal_defaults_and_reapply(agent: Path) -> None:
-    put(
-        agent / "settings.json",
-        {"fullscreen": True, "lastChangelogVersion": "1", "packages": ["npm:@nredd/pi-preset@1"]},
-    )
-    put(
-        agent / "personal.local.json",
-        {"version": 1, "settings": {"defaultThinkingLevel": "high", "packages": ["npm:extra"]}},
-    )
-    put(
-        agent / "deferred-tools.json",
-        {
-            "alwaysActive": ["local_pin"],
-            "neverDefer": ["local_pin"],
-            "blockedTools": ["other"],
-            "blockedPrefixes": ["private_"],
-        },
-    )
+def old_web(agent: Path) -> None:
     put(
         agent / "web-search.json",
         {
@@ -81,6 +56,35 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
             "commands": {"websearch": {"enabled": True}, "curator": {"enabled": False}},
         },
     )
+
+
+def test_personal_defaults_and_reapply(agent: Path) -> None:
+    put(
+        agent / "settings.json",
+        {
+            "externalEditor": "vim",
+            "defaultProvider": "router",
+            "fullscreen": True,
+            "lastChangelogVersion": "1",
+            "packages": ["npm:@nredd/pi-preset@1", "npm:@nredd/pi-subscription-router@1"],
+        },
+    )
+    put(
+        agent / "personal.local.json",
+        {"version": 1, "settings": {"defaultThinkingLevel": "high", "packages": ["npm:extra"]}},
+    )
+    put(
+        agent / "deferred-tools.json",
+        {
+            "alwaysActive": ["local_pin"],
+            "activeSkills": ["local"],
+            "neverDefer": ["local_pin"],
+            "blockedTools": ["other"],
+            "blockedPrefixes": ["private_"],
+        },
+    )
+    put(agent / "subscription-router.json", {"profiles": PROFILES})
+    old_web(agent)
     put(agent / "models.json", {"providers": {"private": {"apiKey": "private"}}})
     put(agent / "auth.json", {"test": "untouched"})
     original = (agent / "models.json").stat()
@@ -92,6 +96,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     assert cfg["lastChangelogVersion"] == "1"
     assert cfg["defaultProvider"] == "router"
     assert cfg["defaultModel"] == "default"
+    assert cfg["piHarness"]["router"] == {"profiles": PROFILES}
     assert cfg["enabledModels"] == [*(f"router/{name}" for name in PROFILES), "example/one", "other/two"]
     assert cfg["packages"][0] == "~/current/packages/preset"
     assert {"source": "~/current/packages/computer-use", "extensions": []} in cfg["packages"]
@@ -136,7 +141,7 @@ def test_global_settings_control_models_and_extension_preferences(agent: Path) -
         "subagents": {"maxConcurrent": 4},
         "webSearch": {"workflow": "auto-summary"},
         "planMode": {"thinkingLevel": "high"},
-        "router": {"profiles": {"cheap": {"chain": [{"model": "new/model"}]}}},
+        "router": {"profiles": {**PROFILES, "cheap": {"chain": [{"model": "new/model"}]}}},
     }
     put(agent / "settings.json", {"enabledModels": ["router/default", "new/model"], "piHarness": overrides})
     assert configure(agent) == 0
@@ -150,6 +155,7 @@ def test_global_settings_control_models_and_extension_preferences(agent: Path) -
 
 
 def test_enterprise_replaces_personal_selection_and_merges_providers(agent: Path) -> None:
+    put(agent / "settings.json", {"piHarness": {"router": {"profiles": PROFILES}}})
     assert configure(agent) == 0
     put(
         agent / "personal.local.json",
@@ -309,7 +315,7 @@ def test_enterprise_only_machine_never_seeds_personal_from_enterprise(agent: Pat
     assert configure(agent) == 0
     work.unlink()
     assert configure(agent) == 0
-    assert "work/model" not in get(agent / "settings.json")["enabledModels"]
+    assert "enabledModels" not in get(agent / "settings.json")
 
 
 def test_global_provider_restriction_also_applies_to_existing_generated_routes(agent: Path) -> None:
@@ -383,16 +389,19 @@ def test_failed_write_rolls_back_changes_and_created_files(
     assert before == {p: p.read_bytes() for p in agent.iterdir()}
 
 
-def test_migrating_an_existing_work_profile_does_not_park_its_work_model_as_personal(agent: Path) -> None:
+@pytest.mark.parametrize("source", ["npm:@nredd/pi-preset", "/old/bundle/pi-preset", "npm:extra"])
+def test_migrating_an_existing_work_profile_does_not_park_its_work_model_as_personal(
+    agent: Path, source: str
+) -> None:
     work = {"defaultProvider": "work", "defaultModel": "one", "enabledModels": ["work/one"]}
-    put(agent / "settings.json", work | {"packages": ["npm:@nredd/pi-preset"]})
+    put(agent / "settings.json", work | {"packages": [source]})
     manifest = agent / "enterprise.local.json"
     put(manifest, {"version": 1, "settings": work})
     assert configure(agent) == 0
     manifest.unlink()
     assert configure(agent) == 0
-    assert get(agent / "settings.json")["defaultProvider"] == "router"
-    assert "work/one" not in get(agent / "settings.json")["enabledModels"]
+    assert "defaultProvider" not in get(agent / "settings.json")
+    assert "enabledModels" not in get(agent / "settings.json")
 
 
 def test_personal_ui_preferences_survive_reapply(agent: Path) -> None:
@@ -447,6 +456,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     tools = agent / "deferred-tools.json"
     cfg = agent / "settings.json"
     options = {
+        "router": {"profiles": PROFILES},
         "webSearch": {"provider": "brave", "fetchRouting": {"allowRemoteHostedProviders": True}},
         "deferredTools": {"activeSkills": ["personal", "shared"]},
     }
@@ -484,7 +494,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert get(web)["provider"] == "brave"
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"]
     edited = get(cfg)
-    edited.pop("piHarness")
+    edited["piHarness"] = {"router": {"profiles": PROFILES}}
     put(cfg, edited)
     assert configure(agent) == 0
     assert "provider" not in get(web)
@@ -502,3 +512,155 @@ def test_disallowed_provider_is_rejected_before_web_access_loads(
     put(agent / "settings.json", {"piHarness": {"webSearch": {"webSearch": {"allowedProviders": ["brave"]}}}})
     assert configure(agent) == 1
     assert get(agent / "web-search.json") == {key: selection}
+
+
+def test_undoing_first_install_overrides_cannot_restore_retired_web_policy(agent: Path) -> None:
+    old_web(agent)
+    prefs = {"fetchRouting": {"allowRemoteHostedProviders": False}, "provider": "brave"}
+    put(agent / "settings.json", {"piHarness": {"webSearch": prefs}})
+    assert configure(agent) == 0
+    assert get(agent / "web-search.json")["provider"] == "brave"
+    put(agent / "enterprise.local.json", {"version": 1})
+    assert configure(agent) == 0
+    web = get(agent / "web-search.json")
+    assert "provider" not in web
+    assert "fetchRouting" not in web
+    assert web["private"] == "keep"
+
+
+def test_no_explicit_enterprise_selection_preserves_legacy_personal_settings(agent: Path) -> None:
+    prefs = {"theme": "dark", "sessionDir": "~/my-sessions"}
+    put(agent / "settings.json", prefs | {"packages": ["npm:@nredd/pi-preset"]})
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "models": {"providers": {"example": {}}}})
+    assert configure(agent) == 0
+    work.unlink()
+    assert configure(agent) == 0
+    assert prefs.items() <= get(agent / "settings.json").items()
+
+
+def test_clean_install_with_device_rules_needs_no_model_choices(agent: Path) -> None:
+    assert configure(agent) == 0
+    cfg = get(agent / "settings.json")
+    assert (
+        not {"enabledModels", "defaultModel", "defaultProvider", "externalEditor", "piHarness"} & cfg.keys()
+    )
+    assert "~/current/packages/subscription-router" not in cfg["packages"]
+    assert not (agent / "subscription-router.json").exists()
+    assert "modelTiers" not in get(agent / "subagents.json")
+    assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
+    assert not (agent / ".pi-harness-state.json").exists()
+
+
+@pytest.mark.parametrize("key", ["settings", "router", "deferredTools", "toggleShortcut"])
+def test_plan_access_file_cannot_become_a_second_settings_source(agent: Path, key: str) -> None:
+    put(agent.parent / "access.json", {key: {}})
+    assert configure(agent) == 1
+    assert not list(agent.iterdir())
+
+
+def test_primary_settings_enable_and_disable_routing_without_reimport(agent: Path) -> None:
+    path = agent / "settings.json"
+    put(path, {"piHarness": {"router": {"profiles": {"default": PROFILES["default"]}}}})
+    assert configure(agent) == 0
+    cfg = get(path)
+    assert cfg["defaultProvider"] == "router"
+    assert get(agent / "subagents.json")["modelTiers"] == {
+        "default": ["example/one", "other/two"],
+        "routed-default": ["router/default"],
+    }
+    del cfg["piHarness"]
+    put(path, cfg)
+    for _ in range(2):
+        assert configure(agent) == 0
+        result = get(path)
+        assert "defaultProvider" not in result
+        assert "defaultModel" not in result
+        assert result["enabledModels"] == ["example/one", "other/two"]
+        assert "piHarness" not in result
+        assert "~/current/packages/subscription-router" not in result["packages"]
+
+
+def test_native_restricted_search_route_is_retained(agent: Path) -> None:
+    route = {"providers": ["duckduckgo"], "fallbackOn": ["network"]}
+    put(
+        agent / "web-search.json", {"webSearch": {"allowedProviders": ["duckduckgo"]}, "searchRouting": route}
+    )
+    assert configure(agent) == 0
+    assert get(agent / "web-search.json")["searchRouting"] == route
+
+
+def test_native_provider_alias_is_restored_after_override(agent: Path) -> None:
+    put(agent / "web-search.json", {"searchProvider": "exa"})
+    put(agent / "settings.json", {"piHarness": {"webSearch": {"provider": "brave"}}})
+    assert configure(agent) == 0
+    web = get(agent / "web-search.json")
+    assert "searchProvider" not in web
+    assert web["provider"] == "brave"
+    put(agent / "settings.json", {})
+    assert configure(agent) == 0
+    web = get(agent / "web-search.json")
+    assert web["searchProvider"] == "exa"
+    assert "provider" not in web
+
+
+def test_a_new_dialog_pin_during_preflight_aborts_the_update(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert configure(agent) == 0
+    path = agent / "deferred-tools.json"
+    current = get(path)
+    current["activeSkills"].append("dialog")
+    monkeypatch.setattr(installer, "verify", lambda *_: put(path, current))
+    assert configure(agent) == 1
+    assert get(path) == current
+
+
+def test_removing_router_keeps_an_explicit_physical_startup_model(agent: Path) -> None:
+    path = agent / "settings.json"
+    put(
+        path,
+        {
+            "defaultProvider": "provider",
+            "defaultModel": "choice",
+            "piHarness": {"router": {"profiles": PROFILES}},
+        },
+    )
+    assert configure(agent) == 0
+    cfg = get(path)
+    assert cfg["defaultProvider"] == "provider"
+    assert cfg["defaultModel"] == "choice"
+    cfg.pop("piHarness")
+    cfg.pop("enabledModels")
+    put(path, cfg)
+    assert configure(agent) == 0
+    result = get(path)
+    assert "enabledModels" not in result
+    assert result["defaultProvider"] == "provider"
+    assert result["defaultModel"] == "choice"
+
+
+@pytest.mark.parametrize("start_at_work", [False, True])
+def test_migration_keeps_routes_with_a_physical_startup_and_a_personal_shortcut(
+    agent: Path, start_at_work: bool
+) -> None:
+    choices = {
+        "defaultProvider": "example",
+        "defaultModel": "one",
+        "enabledModels": ["router/default", "example/one"],
+    }
+    put(agent / "settings.json", choices)
+    put(agent / "subscription-router.json", {"profiles": PROFILES})
+    put(agent / "pi-plan-mode.json", {"toggleShortcut": "alt+p", "trustedDirectories": ["~/old"]})
+    if start_at_work:
+        work = agent / "enterprise.local.json"
+        put(work, {"version": 1, "settings": {"defaultProvider": "work"}})
+        assert configure(agent) == 0
+        assert "piHarness" not in get(agent / "settings.json")
+        work.unlink()
+    assert configure(agent) == 0
+    result = get(agent / "settings.json")
+    assert choices.items() <= result.items()
+    assert result["piHarness"] == {"router": {"profiles": PROFILES}, "planMode": {"toggleShortcut": "alt+p"}}
+    assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
+    assert "~/current/packages/subscription-router" in result["packages"]
