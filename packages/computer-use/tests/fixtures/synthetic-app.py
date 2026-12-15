@@ -1,5 +1,9 @@
 """Disposable GTK3 accessibility fixture, using only the installed GTK runtime.
 
+The launcher must pass the private display it owns in `PI_CU_FIXTURE_OWNED_DISPLAY` (for example `:90`, never
+`:0`) and set `DISPLAY` to the same value; anything else, including an inherited display, exits 1 before GTK
+is initialized.
+
 References:
     https://docs.gtk.org/gtk3/
 """
@@ -7,11 +11,15 @@ References:
 from __future__ import annotations
 
 import os
+import re
 import signal
 import sys
 import time
 from collections.abc import Callable
 from types import FrameType
+
+OWNED_DISPLAY_ENV = "PI_CU_FIXTURE_OWNED_DISPLAY"
+OWNED_DISPLAY_PATTERN = re.compile(r":[1-9][0-9]*")
 
 try:
     import ctypes
@@ -26,6 +34,14 @@ def main() -> int:
     Returns:
         int: Zero after clean exit, or 77 when GTK is unavailable.
     """
+    # Refuse any display the launcher did not declare as its owned private display, before GTK is touched.
+    owned = os.environ.get(OWNED_DISPLAY_ENV, "")
+    if not OWNED_DISPLAY_PATTERN.fullmatch(owned) or os.environ.get("DISPLAY") != owned:
+        sys.stderr.write(
+            f"{OWNED_DISPLAY_ENV}='{owned}' must be a private display equal to `DISPLAY`"
+            f" ('{os.environ.get('DISPLAY', '')}'): refusing a display that is not the owned display\n"
+        )
+        return 1
     # GTK must only ever reach the X11 display it was handed, never a Wayland socket (WSLg).
     os.environ["GDK_BACKEND"] = "x11"
     os.environ.pop("WAYLAND_DISPLAY", None)

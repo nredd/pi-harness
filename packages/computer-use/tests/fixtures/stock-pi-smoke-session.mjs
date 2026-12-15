@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { assertDisplayServer, displayInUse, guardDisplay } from "./linux-display-guard.mjs";
+import { CLEANUP_SCOPE, diagnosticDump, reapOwned } from "./stock-pi-smoke-cleanup.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const prefix = process.env.PI_CU_SMOKE_PREFIX;
@@ -60,15 +61,13 @@ const start = (command, args, options = {}) => {
 };
 const exited = (child) =>
 	new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode)));
-const alive = async (pid) =>
-	fs.access(`/proc/${pid}`).then(
-		() => true,
-		() => false,
-	);
 
 let failure;
 let xvfb;
 let fixture;
+let display;
+let logPath;
+let piOut = "";
 try {
 	let selected;
 	for (let number = 90; number < 120 && !selected; number += 1) {
@@ -87,7 +86,7 @@ try {
 		"tcp",
 		"-ac",
 	]);
-	const display = await new Promise((resolve, reject) => {
+	display = await new Promise((resolve, reject) => {
 		xvfb.once("exit", () => reject(new Error("Xvfb exited before publishing its display")));
 		xvfb.stdio[3].once("data", (data) => resolve(`:${String(data).trim()}`));
 	});
@@ -106,7 +105,19 @@ try {
 		assert(attempt < 100, "window manager never became ready");
 		await delay(300);
 	}
-	fixture = start("/usr/bin/python3", [path.join(here, "synthetic-app.py")]);
+	// The fixture refuses any display other than the one it is told is owned, before touching GTK.
+	const foreign = await promisify(execFile)("/usr/bin/python3", [path.join(here, "synthetic-app.py")], {
+		env: { ...env, DISPLAY: inherited || ":0", PI_CU_FIXTURE_OWNED_DISPLAY: display },
+	}).then(
+		() => ({ code: 0 }),
+		(error) => ({ code: error.code, stderr: error.stderr }),
+	);
+	assert.equal(foreign.code, 1, "fixture must refuse a display that is not the owned one");
+	assert.match(foreign.stderr, /refusing a display that is not the owned display/);
+	pass("fixture refuses a foreign display", `DISPLAY '${inherited || ":0"}' refused before GTK`);
+	fixture = start("/usr/bin/python3", [path.join(here, "synthetic-app.py")], {
+		env: { ...env, PI_CU_FIXTURE_OWNED_DISPLAY: display },
+	});
 	const fixtureExit = exited(fixture);
 	fixtureExit.then((code) => {
 		if (code === 77) process.exitCode = 77;
@@ -114,10 +125,10 @@ try {
 
 	const ext = path.join(prefix, "ext");
 	await fs.mkdir(ext);
-	for (const file of ["stock-pi-smoke-extension.mjs", "linux-display-guard.mjs"]) {
+	for (const file of ["stock-pi-smoke-extension.mjs", "stock-pi-smoke-hooks.mjs", "linux-display-guard.mjs"]) {
 		await fs.copyFile(path.join(here, file), path.join(ext, file));
 	}
-	const logPath = path.join(prefix, "tool-log.jsonl");
+	logPath = path.join(prefix, "tool-log.jsonl");
 	await fs.writeFile(logPath, "");
 	const pi = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
 	const computerUse = path.join(prefix, "node_modules", "@nredd", "pi-computer-use", "src", "index.ts");
@@ -158,7 +169,6 @@ try {
 			},
 		},
 	);
-	let piOut = "";
 	run.stdout.on("data", (chunk) => (piOut += chunk));
 	const code = await within(exited(run), 240_000);
 	if (code !== 0) {
@@ -210,17 +220,13 @@ try {
 } catch (error) {
 	failure = error;
 } finally {
-	for (const child of owned.reverse()) if (child.exitCode === null) child.kill("SIGTERM");
-	await Promise.all(owned.map((child) => within(exited(child), 5000)));
-	const survivors = [];
-	for (const child of owned) if ((await alive(child.pid)) && child.exitCode === null) survivors.push(child.pid);
-	for (const entry of await fs.readdir("/proc")) {
-		if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
-		const cmdline = await fs.readFile(`/proc/${entry}/cmdline`, "utf8").catch(() => "");
-		if (helper && cmdline.includes(helper)) survivors.push(Number(entry));
-	}
+	// Describe the state at failure time, before the reap changes it.
+	const dump = failure ? await diagnosticDump({ owned, display, logPath, piOutput: piOut }) : "";
+	const { survivors, killed } = await reapOwned(owned, helper);
+	if (killed.length) console.error(`cleanup needed SIGKILL for: ${killed.join(", ")}`);
 	if (survivors.length) failure ??= new Error(`survivors after cleanup: ${survivors.join(", ")}`);
-	else if (!failure) pass("cleanup", "no surviving fixture, Xvfb, AT-SPI or helper processes");
+	else if (!failure) pass("cleanup", CLEANUP_SCOPE);
+	if (failure) console.error(dump);
 }
 if (failure) {
 	console.error(`FAILED: ${failure.stack}`);

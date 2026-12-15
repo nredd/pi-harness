@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { assertDisplayServer } from "./linux-display-guard.mjs";
+import { createSmokeHooks } from "./stock-pi-smoke-hooks.mjs";
 
 const TEXT = "smoke text";
 const MAX_DISCOVERY_ATTEMPTS = 40;
@@ -56,34 +57,9 @@ function nextCall(results) {
 
 /** Register the guard hooks and the scripted synthetic provider on the stock Pi extension API. */
 export default function (pi) {
-	pi.on("tool_call", async (event) => {
-		if (event.toolName !== "act_ui") return;
-		try {
-			await guard();
-			log({ guard: "before", tool: event.toolName });
-		} catch (error) {
-			log({ guard: "refused", message: error.message });
-			return { block: true, reason: error.message };
-		}
-	});
-	pi.on("tool_result", async (event) => {
-		const record = {
-			tool: event.toolName,
-			isError: event.isError,
-			text: textOf(event),
-			images: event.content.filter((part) => part.type === "image").length,
-			details: event.details,
-		};
-		if (event.toolName === "act_ui") {
-			try {
-				await guard();
-				record.guardAfter = true;
-			} catch (error) {
-				record.guardAfter = error.message;
-			}
-		}
-		log(record);
-	});
+	const hooks = createSmokeHooks(guard, log, textOf);
+	pi.on("tool_call", hooks.onToolCall);
+	pi.on("tool_result", hooks.onToolResult);
 	pi.registerProvider("synthetic", {
 		name: "Synthetic",
 		baseUrl: "http://127.0.0.1:9",
