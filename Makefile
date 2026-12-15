@@ -61,6 +61,8 @@ install:
 	uv sync
 	prek install -c .pre-commit-config.yml
 
+# Only full local checks consume the archives. Keep ordinary staged hooks free of native compilation.
+check check-packages: export BUILD_ARCHIVES := 1
 check: prek
 	$(MAKE) check-packages REUSE_ARCHIVES=1
 	$(MAKE) check-integration check-scripts check-coverage
@@ -75,6 +77,7 @@ check-contracts:
 	git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
 	ln -s "$(ROOT)/node_modules" "$$tmp/node_modules"; \
 	mkdir "$$tmp/archives"; \
+	if [ "$${BUILD_ARCHIVES:-}" = 1 ]; then (cd "$$tmp" && npm run build); fi; \
 	(cd "$$tmp" && npm pack --silent --workspaces --pack-destination "$$tmp/archives"); \
 	$(PYTHON) -m scripts.packages archive "$$tmp/archives"; \
 	mkdir -p artifacts; rm -rf "$(PACKS)"; mv "$$tmp/archives" "$(PACKS)"

@@ -4,10 +4,8 @@
 quota, confirmed exhaustion and explicit per-profile policy. Start with [installation and configuration](#standalone-use),
 then [reset/recovery commands](#reset-schedules-and-free-codex-resets) or [routing policies](#routing-policies-v1).
 
-Published to npm as `@nredd/pi-subscription-router` (public). Releases from `0.4.0` use signed package
-tags, npm provenance and tarball/checksum/manifest releases through the monorepo
-[release workflow](../../docs/releases.md); earlier versions were published manually without provenance.
-Use the [monorepo development commands](../../README.md), not the archived standalone repository.
+The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
+See the [monorepo development commands](../../README.md).
 
 ## Development
 

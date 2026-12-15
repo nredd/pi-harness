@@ -66,8 +66,7 @@ A delegated worker owns its corrective loop, including adjudication, fixes, gate
 - Stop when every requested PR is merged; otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked, with blocker, owner, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; otherwise report `continuation: none armed`. Ordinary docs, test, or conflict work is not a blocker
 - If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor
 
-A release or deployment is different: run the repository's frozen combined gate immediately before
-publish/deploy. Do not impose that gate on ordinary PR merges.
+Handle release and deployment separately. Follow the repository's publication workflow for the selected revision.
 
 ### Guarded merged-worktree sweep
 

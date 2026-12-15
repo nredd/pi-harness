@@ -1866,9 +1866,6 @@ const missingReviewPolicy = ({ review, ship, merge }: ShippingSkills): string[] 
 		"get-it-merged needs no latest-main rebase": merge.includes(
 			"Do not require a latest-main rebase solely because the base advanced",
 		),
-		"frozen combined gate before publish/deploy": /frozen combined gate immediately before\s+publish\/deploy/.test(
-			merge,
-		),
 		"parent-only native monitors": merge.includes(
 			"Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `/skill:shipping-contract` (native `monitor_start`, discover via `search_tools` if deferred;",
 		),
@@ -1944,12 +1941,6 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 			"Do not require a latest-main rebase",
 			"Require a latest-main rebase",
 			["get-it-merged needs no latest-main rebase"],
-		],
-		[
-			"merge",
-			"frozen combined gate immediately before",
-			"usual gate after",
-			["frozen combined gate before publish/deploy"],
 		],
 		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only native monitors"]],
 		["merge", ", discover via `search_tools` if deferred;", ";", ["parent-only native monitors"]],

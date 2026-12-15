@@ -892,6 +892,7 @@ test("stale sweep without a Linux boot id preserves every runtime", async () => 
 });
 
 test("stale sweep on other platforms probes the pid and tolerates filesystem races", async () => {
+	setPlatform("darwin");
 	const { mod, clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	const owner = (pid: number) => ({ version: 1, pid, platform: process.platform });
@@ -913,6 +914,7 @@ test("stale sweep on other platforms probes the pid and tolerates filesystem rac
 });
 
 test("stale sweep survives races: failing stat, realpath, directory open and close", async () => {
+	setPlatform("darwin");
 	const { mod, clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	const dead = (name: string) => runtimeDir(clonePath, name, { version: 1, pid: 200, platform: process.platform });
@@ -936,6 +938,7 @@ test("stale sweep survives races: failing stat, realpath, directory open and clo
 });
 
 test("owner file reads cope with odd handles and close failures", async () => {
+	setPlatform("darwin");
 	const { mod, clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	const make = (name: string) => runtimeDir(clonePath, name, { version: 1, pid: 200, platform: process.platform });
@@ -983,6 +986,7 @@ test("a failing sweep never affects extraction and runs once per parent director
 });
 
 test("runtime removal guards refuse non-runtime, mismatched and symlinked directories", async () => {
+	setPlatform("darwin");
 	const { mod, clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	const dead = { version: 1, pid: 200, platform: process.platform };
@@ -1107,6 +1111,7 @@ test("runtime cleanup guards refuse paths that are not runtime directories", asy
 });
 
 test("sweep guards: escaping entries are skipped and removal re-validates the runtime path", async () => {
+	setPlatform("darwin");
 	const { clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	vi.spyOn(process, "kill").mockImplementation((() => {
@@ -1139,6 +1144,7 @@ test("a sweep that rejects is swallowed", async () => {
 });
 
 test("owner files open without O_NOFOLLOW where the platform has no such flag", async () => {
+	setPlatform("darwin");
 	const { clonePath } = await load();
 	mkdirSync(clonePath, { recursive: true });
 	vi.spyOn(process, "kill").mockImplementation((() => {

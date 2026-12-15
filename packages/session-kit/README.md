@@ -11,9 +11,7 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 - [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
 
-Published as `@nredd/pi-session-kit` under MIT. Versions from `0.4.0` use signed package
-tags, npm provenance and release tarballs/checksums/manifests through the monorepo
-[release workflow](https://github.com/nredd/pi-harness/blob/main/docs/releases.md); earlier versions were manual publications.
+The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-session-kit` to npm with provenance under the MIT license.
 
 ## Monitor process and matching limits
 
@@ -52,8 +50,7 @@ pi install npm:@nredd/pi-session-kit@0.12.0
 ```
 
 This release exports and imports only the compact v3 snapshot format. Update portable exporter
-pins only after publication, using the published tarball's SHA-256; stack promotion and
-exporter deployment are separate from this release preparation.
+pins after publication using the published tarball's SHA-256.
 
 `0.12.0` added current-rate estimates. They now use a package-local estimator (no host
 `estimateTokenCost` export needed, so stock `@earendil-works/pi-ai` works); models without a

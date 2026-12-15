@@ -1,5 +1,5 @@
-// Package contract: public-publishable metadata, exact content allowlist from `npm pack`, host
-// peers vs devDependencies, privacy scan of every shipped byte, and README honesty.
+// Package contract: public-publishable metadata, host
+// peers vs devDependencies, privacy of shipped resources, and usable configuration examples.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "vitest";
@@ -122,22 +122,23 @@ test("nothing from global, machine, or private configuration ships", () => {
 	}
 });
 
-test("README states public publication and keeps the pending work explicit", () => {
-	const readme = readText("README.md");
-	for (const needle of [
-		"Published to npm as `@nredd/pi-preset` (public)",
-		"not a supported release",
-		"npm:@nredd/pi-preset@0.4.0",
-		'"packageAgents": false',
-		"tests/footer-render.test.ts",
-		"no installer, no profile resolver, no activation path",
-		"No `role:` references are introduced",
-		"**Pending.**",
-		"**pending** too",
-		'"packageAgents": ["pi-preset"]',
-		"Pending, not claimed",
-		"1.3.0",
-	]) {
-		assert.ok(readme.includes(needle), needle);
+test("the documented Pi filters select the shipped footer and optional skills", () => {
+	const filters = Array.from(readText("README.md").matchAll(/```json\n([^`]+)```/g), ([, json = ""]) =>
+		JSON.parse(json),
+	);
+	const { name, pi } = manifest();
+	assert.equal(filters.length, 2);
+	for (const filter of filters) {
+		assert.ok(filter.source.startsWith(`npm:${name}@`));
+		assert.deepEqual(
+			filter.extensions,
+			pi.extensions.map((entry) => entry.replace(/^\.\//, "")),
+		);
+		assert.deepEqual(filter.themes, []);
+		assert.deepEqual(filter.prompts, []);
 	}
+	assert.deepEqual(
+		filters.map((filter) => filter.skills),
+		[[], ["skills/**"]],
+	);
 });

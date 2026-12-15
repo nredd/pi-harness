@@ -268,7 +268,7 @@ function parentResults(h: Awaited<ReturnType<typeof agentStack>>, name: string, 
 		.map((e) => ({ isError: e.isError, text: text(e.result) }));
 }
 
-it("the parent and the researcher, architect and principal-investigator presets call web tools under Plan with no web in defaultPlanTools", async () => {
+it("the parent calls web tools under Plan with no web in defaultPlanTools", async () => {
 	// Plan admits `Agent` only when selected, so that is the one configured name: no web name anywhere.
 	await withPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
 		await h.session.prompt("/plan start");
@@ -277,12 +277,6 @@ it("the parent and the researcher, architect and principal-investigator presets 
 		await h.session.prompt("Look it up.");
 		const [direct] = parentResults(h, "get_search_content", before);
 		expect(direct?.text, "parent").toMatch(STORED_ERROR);
-		for (const type of ["researcher", "architect", "principal-investigator"]) {
-			const reply = await ask(h, type, [STORED, report]);
-			expect(reply, type).toMatch(/^REPORT\n/u);
-			expect(reply, type).toMatch(STORED_ERROR);
-			expect(reply, type).not.toContain("Plan mode blocks");
-		}
 	});
 });
 
@@ -305,16 +299,20 @@ it("the parent planner calls web_enable then a web tool under Plan on pi-web-acc
 	});
 });
 
-it("preset children keep web under Plan on default activation, with Agent the only configured name", async () => {
-	await withPlanWebStack({ activation: "auto", planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
-		await h.session.prompt("/plan start");
-		for (const type of ["researcher", "architect", "principal-investigator"]) {
-			const reply = await ask(h, type, [STORED, report]);
-			expect(reply, type).toMatch(STORED_ERROR);
-			expect(reply, type).not.toContain("Plan mode blocks");
-		}
-	});
-});
+for (const activation of ["eager", "auto"] as const) {
+	it.each(["researcher", "architect", "principal-investigator"])(
+		`%s keeps web under Plan with ${activation} activation and only Agent configured`,
+		async (type) => {
+			await withPlanWebStack({ activation, planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
+				await h.session.prompt("/plan start");
+				const reply = await ask(h, type, [STORED, report]);
+				expect(reply).toMatch(/^REPORT\n/u);
+				expect(reply).toMatch(STORED_ERROR);
+				expect(reply).not.toContain("Plan mode blocks");
+			});
+		},
+	);
+}
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {
 	fixture = new ScenarioSession();

@@ -4,7 +4,7 @@ Published to npm as `@nredd/pi-preset`. The package supplies the generic agent a
 Consumers select which resources to enable. Dotfiles owns personal configuration.
 Releases use the monorepo [publication workflow](../../docs/releases.md).
 
-The full managed preset is still not a supported release: no installer, no profile resolver, no activation path exists yet.
+Use your configuration manager to select resources. The package provides no installer or profile resolver.
 
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
@@ -14,12 +14,12 @@ Peers are `*` per Pi's package rules.
 
 ## Install only the footer
 
-For published `0.4.0`, add this object to `settings.json`'s `packages` array:
+For published `0.7.0`, add this object to `settings.json`'s `packages` array:
 
 ```json
 {
-  "source": "npm:@nredd/pi-preset@0.4.0",
-  "extensions": ["extensions/expanded-footer.ts"],
+  "source": "npm:@nredd/pi-preset@0.7.0",
+  "extensions": ["src/index.ts"],
   "skills": [],
   "prompts": [],
   "themes": []
@@ -28,9 +28,7 @@ For published `0.4.0`, add this object to `settings.json`'s `packages` array:
 
 Pi's package-source filters narrow its declared resources. The native discovery test exercises
 the workspace's `src/index.ts` filter against the real resource loader, without invoking a Pi binary.
-The example above remains the published `0.4.0` filter. Workspace builds now declare
-`./src/index.ts`; change the promoted filter to `src/index.ts` only when promoting a new
-preset version containing that entry. Do not apply the new filter to published `0.4.0`.
+The workspace and the published example both use that entry.
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
@@ -45,13 +43,12 @@ local themes, skills, agents and their configuration. Restart sessions after act
 
 ## Select the shared agents and skills
 
-After `0.5.0` is published, select `npm:@nredd/pi-preset@0.5.0` unfiltered in
-`settings.json`'s `packages` (or a stack's `sources`) to load the footer, skills and themes.
-To keep themes disabled, use:
+Select `npm:@nredd/pi-preset@0.7.0` in the `packages` list in `settings.json` to load all resources.
+Use this filter to enable only the footer and skills.
 
 ```json
 {
-  "source": "npm:@nredd/pi-preset@0.5.0",
+  "source": "npm:@nredd/pi-preset@0.7.0",
   "extensions": ["src/index.ts"],
   "skills": ["skills/**"],
   "prompts": [],
@@ -72,11 +69,8 @@ So widening the selection before the copies go changes nothing those copies defi
 retiring copies before the widened release is selected removes those agents and skills.
 A project agent file (`.pi/agents/<name>.md`) shadows the packaged agent the same way, but only when the project is trusted. After cutover, discovery is duplicate-free only when the skill diagnostics contain no `collision` and no global or trusted-project agent file declares a packaged agent's name (the frontmatter `name:`; the filename only matters when `name:` is absent).
 
-Retire duplicate generic definitions through the deployment's configuration manager only
-when the selected release is published and available. Keep machine-local agents, skills,
-third-party skill installs and `AGENTS.md` local. Do not remove working local copies before
-the replacement package is selected. Publication, stack promotion and activation are separate
-steps; a version bump alone changes none of them.
+Select the replacement package before removing duplicate definitions through your configuration
+manager. Keep machine-local agents, skills, third-party skill installs and `AGENTS.md` local.
 
 Keep `agentModels` and `modelTiers` in each user's own `subagents.json`, not this package.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
@@ -562,8 +556,9 @@ denied operations and agent discovery using actual sessions.
 From the repository root:
 
 ```sh
-npm ci --ignore-scripts
-npm run check -w @nredd/pi-preset   # biome, strict tsc, full Vitest on Node and Bun 1.4.4
+make install
+make prek
+make -C packages/preset check
 ```
 
 - `tests/scenarios/`: footer scenarios configured for the shared stock `InteractiveMode` host and mode-correct headless binds, run under Vitest and Bun; no live model calls.
@@ -585,9 +580,7 @@ all packages and `make fold-changelog PACKAGE=preset` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without
-a fold omits pending fragments from the shipped changelog. Run `make fold-changelog`
-during release prep and commit the result before tagging. The pending fragment list is kept in
-one place, the release contract's Changelog fragments section.
+a fold omits pending fragments from the shipped changelog. Commit the fold before tagging.
 
 The #932 migration preserves 11 historical bullets: 4 exact bullets move to `fixed` fragments,
 their original category, and 7 remain in `CHANGELOG.md`. The two `1025.changed` bullets share one
