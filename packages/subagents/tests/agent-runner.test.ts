@@ -12,6 +12,8 @@ import { preloadSkills } from "../src/skill-loader.ts";
 import { WRITER_CLAIM_SUFFIX } from "../src/transcript-claim.ts";
 import { writeHolder } from "./fixtures/writer-claim.ts";
 
+const resolvedPaths = vi.hoisted(() => new Map<string, string[]>());
+
 const {
 	createAgentSession,
 	defaultResourceLoaderCtor,
@@ -115,7 +117,11 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 		}
 
 		async resolveExtensionSources(paths: string[]) {
-			return { extensions: paths.map((path) => ({ path, enabled: true })) };
+			return {
+				extensions: paths.flatMap((source) =>
+					(resolvedPaths.get(source) ?? [source]).map((path) => ({ path, enabled: true, metadata: { source } })),
+				),
+			};
 		}
 	},
 	// Mock loader simulates pi-mono: reload() applies additionalExtensionPaths
@@ -339,6 +345,7 @@ const ctx = {
 const pi = {} as any;
 
 beforeEach(() => {
+	resolvedPaths.clear();
 	createAgentSession.mockReset();
 	defaultResourceLoaderCtor.mockClear();
 	getAgentDir.mockClear();
@@ -2658,25 +2665,25 @@ describe("parseExtensionsSpec", () => {
 		expect(spec.names.size).toBe(0);
 		expect(spec.paths).toEqual([]);
 	});
-	it("resolves a relative path against cwd and adds its canonical name", () => {
+	it("resolves a relative path against cwd without making it a name selector", () => {
 		const spec = parseExtensionsSpec(["./rel/foo.ts"], "/work");
 		expect(spec.paths).toEqual(["/work/rel/foo.ts"]);
-		expect(spec.names).toEqual(new Set(["foo"]));
+		expect(spec.names.size).toBe(0);
 	});
 	it("keeps an absolute path as-is", () => {
 		const spec = parseExtensionsSpec(["/abs/bar.ts"], "/work");
 		expect(spec.paths).toEqual(["/abs/bar.ts"]);
-		expect(spec.names).toEqual(new Set(["bar"]));
+		expect(spec.names.size).toBe(0);
 	});
 	it("expands a leading ~ to the home directory", () => {
 		const spec = parseExtensionsSpec(["~/ext/baz.ts"], "/work");
 		expect(spec.paths[0]).toBe(`${homedir()}/ext/baz.ts`);
-		expect(spec.names).toEqual(new Set(["baz"]));
+		expect(spec.names.size).toBe(0);
 	});
 	it("composes wildcard, names, and paths", () => {
 		const spec = parseExtensionsSpec(["*", "mcp", "/abs/foo.ts"], "/work");
 		expect(spec.wildcard).toBe(true);
-		expect(spec.names).toEqual(new Set(["mcp", "foo"]));
+		expect(spec.names).toEqual(new Set(["mcp"]));
 		expect(spec.paths).toEqual(["/abs/foo.ts"]);
 	});
 	it("lowercases bare-name entries — extension names match case-insensitively", () => {
@@ -2777,6 +2784,44 @@ describe("agent-runner extension allowlist", () => {
 		expect(lastToolsPassed()).toContain("pkg_tool");
 	});
 
+	it.each(["/packages/todo", "/packages/todo/src/index.ts"])(
+		"selects only the resolved entry of %s even when other packages share its basename",
+		async (source) => {
+			const wanted = "/packages/todo/src/index.ts";
+			const other = "/packages/memory/src/index.ts";
+			resolvedPaths.set(source, [wanted]);
+			setupArrayAgent([source]);
+			withExtensions({ [wanted]: ["todo"], [other]: ["memory_write"] });
+			createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+			const onToolActivity = vi.fn();
+			await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
+			expect(lastLoaderOpts().additionalExtensionPaths).toEqual([wanted]);
+			expect(lastToolsPassed()).toContain("todo");
+			expect(lastToolsPassed()).not.toContain("memory_write");
+			expect(onToolActivity).not.toHaveBeenCalledWith(
+				expect.objectContaining({ toolName: expect.stringContaining("extension-error:") }),
+			);
+			const reload = lastLoaderOpts().extensionsOverride as (loaded: unknown) => typeof loaderExtensionsRef.current;
+			withExtensions({ [wanted]: ["todo"], [other]: ["memory_write"] });
+			const paths = reload(loaderExtensionsRef.current).extensions.map((entry) => entry.path);
+			expect(paths).toContain(wanted);
+			expect(paths).not.toContain(other);
+		},
+	);
+
+	it("reports an explicit package path that resolved to no entries", async () => {
+		resolvedPaths.set("/packages/missing", []);
+		setupArrayAgent(["/packages/missing"]);
+		withExtensions({ "/unrelated/missing.ts": ["wrong_tool"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		const onToolActivity = vi.fn();
+		await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
+		expect(lastLoaderOpts().additionalExtensionPaths).toEqual([]);
+		expect(onToolActivity).toHaveBeenCalledWith(
+			expect.objectContaining({ toolName: expect.stringContaining('extension-error:extension "missing"') }),
+		);
+	});
+
 	it("an absolute path is added to additionalExtensionPaths and its extension survives", async () => {
 		setupArrayAgent(["/abs/foo.ts"]);
 		// Pre-register the path so the mock loader treats it as a successful load.
@@ -2864,8 +2909,7 @@ describe("agent-runner extension allowlist", () => {
 
 	it("warns but proceeds when a path entry fails to load", async () => {
 		setupArrayAgent(["/abs/missing.ts"]);
-		// Not pre-registered → the mock loader records a load error; the path's
-		// canonical name ("missing") is what the unmatched-name check reports.
+		// Resolution succeeded, but the entry did not survive loading.
 		const { session } = createSession("OK");
 		createAgentSession.mockResolvedValue({ session });
 		const onToolActivity = vi.fn();
@@ -2910,6 +2954,15 @@ describe("agent-runner exclude_extensions", () => {
 			.map((c) => c[0]?.toolName)
 			.filter((n): n is string => typeof n === "string" && n.startsWith("extension-error:"));
 	}
+
+	it("excludes an explicit entry before its factory runs", async () => {
+		setupAgent({ extensions: ["/ext/notify.ts"], excludeExtensions: ["notify"] });
+		withExtensions({ "/ext/notify.ts": ["notify_send"] });
+		createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+		await runAgent(ctx, "Explore", "go", { pi });
+		expect(lastLoaderOpts().additionalExtensionPaths).toEqual([]);
+		expect(lastToolsPassed()).not.toContain("notify_send");
+	});
 
 	it("extensions: true + exclude — override installed, excluded tools dropped, others kept", async () => {
 		setupAgent({ extensions: true, excludeExtensions: ["notify"] });

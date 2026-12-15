@@ -249,10 +249,8 @@ export function selectChildExtensionPaths(
  * An entry is a PATH iff it contains a path separator or starts with `~`; otherwise
  * it is a NAME. `"*"` sets the wildcard flag (keep all default-discovered extensions).
  *
- * Path entries are resolved (`~` expanded, made absolute against `cwd`) into `paths`
- * — and their canonical name is also added to `names`. The loader override matches
- * everything by canonical name, so path-loaded extensions are matched via their name
- * rather than their post-staging `Extension.path`.
+ * Keep explicit paths distinct from names. Many packages have the same
+ * src/index.ts basename and a package directory can resolve to several files.
  */
 export function parseExtensionsSpec(
 	entries: string[],
@@ -277,9 +275,7 @@ export function parseExtensionsSpec(
 		// platform, without interpreting file URLs or Windows shell drive forms.
 		let p = entry;
 		if (p === "~" || p.startsWith("~/") || p.startsWith("~\\")) p = homeDir + p.slice(1);
-		const abs = isAbsolute(p) ? p : resolve(cwd, p);
-		paths.push(abs);
-		names.add(extensionCanonicalName(abs));
+		paths.push(isAbsolute(p) ? p : resolve(cwd, p));
 	}
 	return { names, paths, wildcard };
 }
@@ -1327,9 +1323,6 @@ async function runClaimedAgent(
 	// Filter discovered paths before factories run. Selected extensions are trusted.
 	const excludeNames = new Set((excludeExtensions ?? []).map((n) => n.toLowerCase()));
 	const hasExcludes = excludeNames.size > 0;
-	// The override filters loaded extensions down to `keepNames` minus `excludeNames`.
-	// It's only needed when we're neither loading everything without excludes
-	// (`extensions: true` or a `"*"` wildcard) nor nothing (`noExtensions`).
 	const loadAll = extensions === true || extensionsSpec?.wildcard === true;
 	const packageManager = createHomePackageManager(
 		{ cwd: configCwd, agentDir, settingsManager, builtinExtensions: ["codemode", "tool-search", "mcp"] },
@@ -1339,28 +1332,23 @@ async function runClaimedAgent(
 	const explicitExtensions = extensionsSpec?.paths.length
 		? (await packageManager.resolveExtensionSources(extensionsSpec.paths, { temporary: true })).extensions
 		: [];
-	const discoveredExtensions = [...explicitExtensions, ...configuredExtensions];
-	const additionalExtensionPaths = [
-		...new Set(selectChildExtensionPaths(discoveredExtensions, keepNames, excludeNames, loadAll)),
-	];
-	// Pre-filter discovered set, captured by the override — the exclude-typo warning
-	// must compare against this, not the surviving set (absence from survivors is
-	// an exclude *succeeding*).
-	const discoveredNames = new Set(discoveredExtensions.flatMap((e) => extensionCanonicalNames(e.path)));
+	// Explicit sources have already been selected by path. Only configured
+	// extensions need a positive name match. Both groups honor exclusions.
+	const selectedPaths = new Set([
+		...selectChildExtensionPaths(explicitExtensions, keepNames, excludeNames, true),
+		...selectChildExtensionPaths(configuredExtensions, keepNames, excludeNames, loadAll),
+	]);
+	const additionalExtensionPaths = [...selectedPaths];
+	const discoveredNames = new Set(
+		[...explicitExtensions, ...configuredExtensions].flatMap((e) => extensionCanonicalNames(e.path)),
+	);
 	const filterExtensions: ((base: LoadExtensionsResult) => LoadExtensionsResult) | undefined =
 		noExtensions || (loadAll && !hasExcludes)
 			? undefined
-			: (base) => {
-					return {
-						...base,
-						extensions: base.extensions.filter((e) => {
-							if (e.path === SCOPE_GATE_PATH) return true; // ours, not the agent's
-							const canons = extensionCanonicalNames(e.path);
-							if (canons.some((n) => excludeNames.has(n))) return false; // exclude wins
-							return loadAll || canons.some((n) => keepNames.has(n));
-						}),
-					};
-				};
+			: (base) => ({
+					...base,
+					extensions: base.extensions.filter((e) => e.path === SCOPE_GATE_PATH || selectedPaths.has(e.path)),
+				});
 
 	// That trust covers the parent's project (`configCwd`), not a directory a spawn
 	// was sent into. The session answers `ctx.isProjectTrusted()` for its own cwd,
@@ -1432,9 +1420,7 @@ async function runClaimedAgent(
 
 	// A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
 	// than aborts. Two distinct misconfigurations to catch:
-	//   - `extensions: [foo]` but no extension named foo was discovered (typo or
-	//     path that failed to load — path entries fold their canonical name into
-	//     `keepNames`, so this covers them too).
+	//   - A requested name or path did not resolve to a loaded extension.
 	//   - `tools: ext:foo` but foo isn't in the loaded set (because `extensions:`
 	//     didn't include it). Since v0.9, `ext:` no longer pulls extensions in;
 	//     loading is `extensions:`-authoritative.
@@ -1455,6 +1441,17 @@ async function runClaimedAgent(
 				options.onToolActivity?.({
 					type: "end",
 					toolName: `extension-error:exclude_extensions: "${name}" for agent "${type}" did not match any discovered extension`,
+				});
+			}
+		}
+	}
+	if (extensionsSpec?.paths.length) {
+		const loaded = new Set(loader.getExtensions().extensions.map((e) => e.path));
+		for (const source of extensionsSpec.paths) {
+			if (!explicitExtensions.some((e) => e.metadata.source === source && loaded.has(e.path))) {
+				options.onToolActivity?.({
+					type: "end",
+					toolName: `extension-error:extension "${extensionCanonicalName(source)}" requested by agent "${type}" was not loaded`,
 				});
 			}
 		}

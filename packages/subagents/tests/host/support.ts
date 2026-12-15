@@ -190,9 +190,14 @@ export function isolateResearchPackages(root: string, toolActivation: "eager" | 
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(memory, { recursive: true });
 	mkdirSync(join(root, "agent"), { recursive: true });
-	writeFileSync(join(bin, "qmd"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PI_MEMORY_DIR/qmd-calls"\nexit 1\n', {
-		mode: 0o700,
-	});
+	writeFileSync(
+		join(bin, "qmd"),
+		`#!/usr/bin/env node
+require("node:fs").appendFileSync(process.env.PI_MEMORY_DIR + "/qmd-calls", process.argv.slice(2).join(" ") + "\\n");
+process.exitCode = 1;
+`,
+		{ mode: 0o700 },
+	);
 	writeFileSync(
 		join(root, "agent/web-search.json"),
 		JSON.stringify({ toolActivation, allowBrowserCookies: false, autoOpenBrowser: false }),
