@@ -183,14 +183,14 @@ export async function stopCheckChild(child, closed, label, group = false) {
  * Execute a no-shell check command with a contextual deadline and capped group cleanup.
  * @param {string} command Executable, never a shell command string.
  * @param {string[]} args Executable arguments.
- * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number}} options Explicit operation budget and capture options.
+ * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number, inheritGroup?: boolean}} options Explicit operation budget and capture options.
  * @returns {Promise<{stdout: string, stderr: string}>} UTF-8 output after successful close.
  * @throws {Error} On spawn/nonzero-exit/deadline failure; includes operation context and child PID.
  */
 export async function runCheckCommand(
 	command,
 	args,
-	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES },
+	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES, inheritGroup = false },
 ) {
 	let child;
 	let didClose = false;
@@ -201,7 +201,7 @@ export async function runCheckCommand(
 			markClosed = resolve;
 		},
 	);
-	const group = process.platform !== "win32";
+	const group = process.platform !== "win32" && !inheritGroup;
 	let stdout = "";
 	let stderr = "";
 	const sizes = { stdout: 0, stderr: 0 };

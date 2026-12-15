@@ -17,6 +17,10 @@ from pathlib import Path
 LOGGER = logging.getLogger(__name__)
 METRICS = ("lines", "functions", "branches", "statements")
 SOURCE_TYPES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
+PACKAGE_PYTHON = {
+    "computer-use": "tests/fixtures/synthetic-app.py",
+    "preset": "skills/ship-issue/sweep_guard.py",
+}
 # Istanbul omits erased modules. V8 can list the same file with zero counters.
 # Always instrument these paths, and check any code they acquire normally.
 DECLARATIVE = {
@@ -195,9 +199,9 @@ def account(targets: list[str], identity: str) -> list[str]:
     for job, (package, target) in jobs.items():
         folder = artifacts / job
         details = reports(folder, inventory(package))
-        if package.name == "preset":
-            lines = python_report(folder / "sweep.json", {str(package / "skills/ship-issue/sweep_guard.py")})
-            details.append(f"sweep ({lines} lines)")
+        if package.name in PACKAGE_PYTHON:
+            lines = python_report(folder / "python.json", {str(package / PACKAGE_PYTHON[package.name])})
+            details.append(f"Python ({lines} lines)")
         if package.name == "computer-use":
             details.append(native(folder, target))
         rows.append(f"| {package.name} | {target} | {', '.join(filter(None, details))} |")

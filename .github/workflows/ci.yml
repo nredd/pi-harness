@@ -128,14 +128,12 @@ jobs:
           cd archives && shasum -a 512 ./*.tgz > SHA512SUMS
       - name: Run package tests and the external consumer with the inspected tarball
         run: make -C "packages/$PACKAGE" check contract TARBALL="$(echo "$PWD"/archives/*.tgz)"
-      - name: Exercise the Linux helper on X11
+      - name: Exercise the Linux source and packed stock Pi extension on private Xvfb displays
         if: matrix.package == 'computer-use' && matrix.host.id == 'linux-x64'
         working-directory: packages/computer-use
         run: |
-          npm run build:linux
-          node scripts/setup-helper.mjs --platform linux
-          cargo test --locked --lib --no-run --manifest-path native/linux/bridge-rs/Cargo.toml
           npm run test:linux-live
+          TARBALL="$(echo "$GITHUB_WORKSPACE"/archives/*.tgz)" npm run test:stock-pi-smoke
       - name: Confirm the tested tarball is unchanged
         run: cd archives && shasum -a 512 -c SHA512SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,7 +151,7 @@ jobs:
           path: |
             packages/${{ matrix.package }}/coverage/*/coverage-summary.json
             packages/${{ matrix.package }}/coverage/*/lcov.info
-            packages/${{ matrix.package }}/coverage/sweep.json
+            packages/${{ matrix.package }}/coverage/python.json
             packages/${{ matrix.package }}/coverage/native-linux/coverage.json
             packages/${{ matrix.package }}/coverage/swift/summary.json
 

@@ -201,6 +201,15 @@ test("no-shell spawn preserves argv and independent stdout/stderr exact byte cap
 	assert.equal(vi.getTimerCount(), 0);
 });
 
+test("an inherited group command stays in the caller's cancellation group", async () => {
+	const fixture = child();
+	const result = command(fixture, { inheritGroup: true });
+	fixture.exitCode = 0;
+	fixture.emit("close", 0, null);
+	assert.deepEqual(await result, { value: { stdout: "", stderr: "" } });
+	assert.equal(spawn.mock.calls[0][2].detached, false);
+});
+
 test.each(["stdout", "stderr"])("%s overflow is byte-counted and retains the bounded prefix", async (stream) => {
 	Object.defineProperty(process, "platform", { value: "win32" });
 	const fixture = child();

@@ -12,6 +12,11 @@ check:
 	npm run check
 	$(EXTRA_CHECKS)
 
+# Collect package Python reports with paths relative to the same checkout on every host.
+PYTHON_CHECK = (cd "$(ROOT)" && COVERAGE_FILE=packages/$(PACKAGE)/coverage/.coverage \
+	$(PYTHON) -m pytest packages/$(PACKAGE)/tests --cov=packages/$(PACKAGE)/$(PYTHON_SOURCE) \
+	--cov-report=term-missing --cov-report=json:packages/$(PACKAGE)/coverage/python.json)
+
 # Install exactly the supplied bytes in a fresh consumer outside the monorepo.
 # Keep the stock host and its peers at the versions used for development.
 PI_VERSION := $(shell node -p 'require("../../package.json").overrides["@earendil-works/pi-coding-agent"]')

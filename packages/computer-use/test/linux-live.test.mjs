@@ -1,9 +1,12 @@
 // Opt-in live Linux X11 scenario: discovery, semantic/visual observation, background typing, focus
 // preservation, a grounded foreground click and a root-closing launch, all through the real tool executors.
 // It runs only inside the D-Bus session `tests/fixtures/linux-live.mjs` starts (`npm run test:linux-live`);
-// everywhere else Vitest reports it skipped.
+// everywhere else Vitest reports it skipped. Listener checks bracket each input batch, but cannot undo
+// input sent if the server dies or is replaced mid-batch; they are not server authentication. The journal
+// shares the session process group, so outer cancellation signals it and Xvfb together. If Xvfb exits first,
+// a replacement could bind the display until the journal also exits or the group receives SIGKILL.
 import assert from "node:assert/strict";
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -11,6 +14,15 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import { runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check-async.mjs";
+import {
+	assertDisplayServer,
+	createInputGuard,
+	displayInUse,
+	guardDisplay,
+	X11FixtureSafetyError,
+	x11ListenerInodes,
+} from "../tests/fixtures/linux-display-guard.mjs";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
 const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
@@ -22,9 +34,170 @@ const LIVE_SERVICE_TIMEOUT_MS = 60_000;
 const LIVE_PROBE_TIMEOUT_MS = 5000;
 const execFileAsync = promisify(execFile);
 
+test("refuses the inherited WSLg display before starting input", () => {
+	let inputStarted = false;
+	assert.throws(() => {
+		guardDisplay(":0", ":0", "/mnt/wslg/.X11-unix/X0");
+		inputStarted = true;
+	}, /inherited display/);
+	assert.equal(inputStarted, false);
+	assert.throws(() => guardDisplay(":0", ":0", "localhost:0.0"), /inherited display/);
+	assert.throws(() => guardDisplay(":90", ":90", ":090.0"), /inherited display/);
+	assert.throws(() => guardDisplay(":0", ":1", ":2"), /owned Xvfb/);
+	assert.doesNotThrow(() => guardDisplay(":90", ":90", ":0"));
+});
+
+test("refuses dead or foreign Xvfb listeners and latches failed batches", async () => {
+	const child = { pid: 123, exitCode: null, signalCode: null };
+	const socket = "0000: 00000002 00000000 00010000 0001 01 42 /tmp/.X11-unix/X90";
+	const io = {
+		readFile: async (file) => (file === "/proc/net/unix" ? socket : "123 (Xvfb) S 1"),
+		readdir: async () => ["3"],
+		readlink: async () => "socket:[42]",
+	};
+	await assertDisplayServer(child, ":90", ":90", ":0", io);
+	await assert.rejects(assertDisplayServer(child, ":91", ":90", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(assertDisplayServer(child, ":91", ":91", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async () => {
+				throw new Error("denied");
+			},
+		}),
+		X11FixtureSafetyError,
+	);
+	await assert.rejects(assertDisplayServer({ ...child, exitCode: 1 }, ":90", ":90", ":0", io), X11FixtureSafetyError);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", { ...io, readlink: async () => "socket:[43]" }),
+		X11FixtureSafetyError,
+	);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async (file) => (file === "/proc/net/unix" ? socket : "123 (Xvfb) Z 1"),
+		}),
+		X11FixtureSafetyError,
+	);
+	// A read-only `/tmp/.X11-unix` (WSLg) leaves only the abstract form, which must pass the same checks.
+	const abstractIo = {
+		...io,
+		readFile: async (file) => (file === "/proc/net/unix" ? socket.replace("/tmp", "@/tmp") : "123 (Xvfb) S 1"),
+	};
+	await assertDisplayServer(child, ":90", ":90", ":0", abstractIo);
+	assert.deepEqual(await x11ListenerInodes(":90", abstractIo), ["42"]);
+	assert.deepEqual(await x11ListenerInodes(":91", abstractIo), []);
+	const missingFile = async () => {
+		throw new Error("ENOENT");
+	};
+	assert.equal(await displayInUse(90, { ...abstractIo, access: missingFile }), true);
+	assert.equal(await displayInUse(91, { ...abstractIo, access: missingFile }), false);
+	assert.equal(await displayInUse(91, { ...abstractIo, access: async () => undefined }), true);
+	// An fd that closes between listing and reading is skipped; losing the listener fd itself still refuses.
+	const gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+	await assertDisplayServer(child, ":90", ":90", ":0", {
+		...io,
+		readdir: async () => ["7", "3"],
+		readlink: async (file) => {
+			if (file.endsWith("/7")) throw gone;
+			return "socket:[42]";
+		},
+	});
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", { ...io, readlink: async () => Promise.reject(gone) }),
+		X11FixtureSafetyError,
+	);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readlink: async () => Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+		}),
+		X11FixtureSafetyError,
+	);
+	// Two listeners where only one is Xvfb's: every listener must be owned.
+	const mixed = `${socket}\n0000: 00000002 00000000 00010000 0001 01 77 @/tmp/.X11-unix/X90`;
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async (file) => (file === "/proc/net/unix" ? mixed : "123 (Xvfb) S 1"),
+		}),
+		X11FixtureSafetyError,
+	);
+	let checks = 0;
+	let inputs = 0;
+	const success = createInputGuard(async () => {
+		checks++;
+	});
+	assert.equal(await success(async () => "done"), "done");
+	assert.equal(checks, 2);
+	checks = 0;
+	const guarded = createInputGuard(async () => {
+		if (++checks === 2) throw new X11FixtureSafetyError("server lost");
+	});
+	await assert.rejects(
+		guarded(async () => ++inputs),
+		/outcome is uncertain/,
+	);
+	await assert.rejects(
+		guarded(async () => ++inputs),
+		/input is disabled/,
+	);
+	assert.equal(inputs, 1);
+	const refused = createInputGuard(async () => {
+		throw new X11FixtureSafetyError("server lost");
+	});
+	await assert.rejects(
+		refused(async () => ++inputs),
+		/server lost/,
+	);
+	assert.equal(inputs, 1);
+});
+
+test("selects exactly one Cargo library test artifact inside the isolated target", () => {
+	const artifact = JSON.stringify({
+		reason: "compiler-artifact",
+		target: { name: "linux_bridge", kind: ["lib"] },
+		profile: { test: true },
+		executable: "/private/target/debug/journal",
+	});
+	assert.equal(journalExecutable(artifact, "/private/target"), "/private/target/debug/journal");
+	assert.throws(() => journalExecutable(`${artifact}\n${artifact}`, "/private/target"), /exactly one/);
+	assert.throws(() => journalExecutable("{}", "/private/target"), /exactly one/);
+	assert.throws(() => journalExecutable(artifact, "/another/target"), /inside the target/);
+	assert.throws(() => journalExecutable(artifact, "relative"), /must be absolute/);
+	assert.throws(() => journalExecutable("invalid", "/private/target"), SyntaxError);
+});
+
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 	"live Linux E2E (inside the launcher's D-Bus session)",
 	() => {
+		test("outer deadline reaps the inherited journal group and Xvfb", async () => {
+			const work = makeTestTempDir("pi-cu-session-group-", onTestFinished);
+			const xvfbMarker = path.join(work, "xvfb.pid");
+			const journalMarker = path.join(work, "journal.pid");
+			const session = spawn(
+				process.execPath,
+				[path.join(process.cwd(), "tests/fixtures/linux-session-group.mjs"), xvfbMarker, journalMarker],
+				{
+					detached: true,
+					stdio: "ignore",
+				},
+			);
+			const closed = new Promise((resolve) => session.once("close", resolve));
+			try {
+				const xvfbPid = Number(await waitFor(() => fs.readFile(xvfbMarker, "utf8"), "fixture Xvfb PID"));
+				const journalPid = Number(await waitFor(() => fs.readFile(journalMarker, "utf8"), "fixture journal PID"));
+				assert(xvfbPid > 0 && journalPid > 0);
+				await assert.rejects(within(new Promise(() => {}), "outer session deadline", 20), /Timed out/);
+				await stopCheckChild(session, closed, "timed-out fixture session", true);
+				for (const pid of [xvfbPid, journalPid]) {
+					await assert.rejects(fs.access(`/proc/${pid}`), { code: "ENOENT" });
+				}
+			} finally {
+				await stopCheckChild(session, closed, "fixture session cleanup", true);
+			}
+		}, 30_000);
+
 		test(
 			"X11 discovery, semantic/visual observation, background typing, and focus preservation",
 			async () => {
@@ -32,6 +205,9 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					throw new Error("Live Linux E2E is disabled. Set PI_CU_LIVE=1 to run it explicitly.");
 				}
 				if (process.platform !== "linux") throw new Error("Live Linux E2E requires Linux.");
+				assert.equal(process.env.WAYLAND_DISPLAY, undefined, "Wayland display leaked into the X11 fixture");
+				assert.equal(process.env.XDG_SESSION_TYPE, "x11", "X11 session type was not isolated");
+				console.log("Linux live fixture: XDG_SESSION_TYPE=x11, WAYLAND_DISPLAY absent");
 
 				const required = [
 					"/usr/bin/Xvfb",
@@ -43,7 +219,26 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				for (const executable of required) await fs.access(executable, fsConstants.X_OK);
 
 				const processes = [];
-				const display = await unusedDisplay();
+				const inheritedDisplay = process.env.DISPLAY;
+				const selectedDisplay = await unusedDisplay();
+				guardDisplay(selectedDisplay, selectedDisplay, inheritedDisplay);
+				const xvfb = spawn(
+					"/usr/bin/Xvfb",
+					[selectedDisplay, "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"],
+					{
+						stdio: ["ignore", "ignore", "pipe", "pipe"],
+					},
+				);
+				xvfb.stderr.on("data", (chunk) => {
+					if (process.env.PI_CU_LIVE_DEBUG === "1") process.stderr.write(chunk);
+				});
+				processes.push(xvfb);
+				onTestFinished(() => stop(xvfb));
+				const display = await xvfbDisplay(xvfb);
+				guardDisplay(display, selectedDisplay, inheritedDisplay);
+				const checkedInput = createInputGuard(() =>
+					assertDisplayServer(xvfb, process.env.DISPLAY, display, inheritedDisplay),
+				);
 				const env = {
 					...process.env,
 					DISPLAY: display,
@@ -81,22 +276,35 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 				 * @returns {Promise<object>} Tool response.
 				 * @throws {Error} Propagates executor failures.
 				 */
-				const tool = async (executor, params) =>
-					await executor(`linux-live-${++calls}`, params, undefined, undefined, ctx);
+				const tool = async (executor, params) => {
+					const invoke = () => executor(`linux-live-${++calls}`, params, undefined, undefined, ctx);
+					return executor === executeAct ? await checkedInput(invoke) : await invoke();
+				};
 
 				try {
-					processes.push(
-						start("/usr/bin/Xvfb", [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"], env),
+					await waitFor(async () => (await x11ListenerInodes(display)).length > 0, "Xvfb socket");
+					const foreignCandidate = await unusedDisplay();
+					const foreign = spawn(
+						"/usr/bin/Xvfb",
+						[foreignCandidate, "-displayfd", "3", "-screen", "0", "640x480x24", "-nolisten", "tcp", "-ac"],
+						{ env, stdio: ["ignore", "ignore", "ignore", "pipe"] },
 					);
-					await waitFor(
-						() =>
-							fs.access(`/tmp/.X11-unix/X${display.slice(1)}`).then(
-								() => true,
-								() => false,
-							),
-						"Xvfb socket",
+					processes.push(foreign);
+					const foreignDisplay = await xvfbDisplay(foreign);
+					assert.equal(foreignDisplay, foreignCandidate);
+					let foreignInput = false;
+					const refuseForeign = createInputGuard(() =>
+						assertDisplayServer(xvfb, foreignDisplay, foreignDisplay, inheritedDisplay),
 					);
-					await runLiveJournal(env);
+					await assert.rejects(
+						refuseForeign(async () => {
+							foreignInput = true;
+						}),
+						X11FixtureSafetyError,
+					);
+					assert.equal(foreignInput, false, "foreign display reached input");
+					stop(foreign);
+					await runLiveJournal(env, checkedInput);
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
 					// Wait on real service readiness before launching windows, so the root polls below only
@@ -137,6 +345,8 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					assert.equal(semantic.details?.target?.windowTitle, appFinder.windowTitle);
 					assert.equal(semantic.details?.helper?.accessibility, true);
 					assert.equal(semantic.details?.helper?.protocolVersion, 11);
+					assert.equal(semantic.details?.helper?.sessionType, "x11");
+					assert.equal(semantic.details?.helper?.backend, "at-spi2+x11");
 					assert(
 						Number(/\((?:\d+ of )?(\d+) nodes/.exec(semantic.content?.[0]?.text ?? "")?.[1] ?? 0) > 1,
 						"semantic observation returned no accessible descendants",
@@ -314,7 +524,8 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					});
 					debug("Launch matches", launchSearch.details?.matches);
 					const launchButton = launchSearch.details?.matches?.find(
-						(match) => match.ref && match.role.toLowerCase() === "push button" && match.label === "Launch",
+						// Toolkit and AT-SPI versions differ on the role name: `push button` or plain `button`.
+						(match) => match.ref && /^(?:push )?button$/.test(match.role.toLowerCase()) && match.label === "Launch",
 					);
 					assert(launchButton?.ref, "Selected Terminal state exposed no exact actionable Launch button");
 					const launchInspection = await tool(executeInspectUi, {
@@ -411,42 +622,85 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 /**
  * Run the production journal and XTEST code against the fresh server in a separate test process.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @param {Function} checkedInput Guard for physical input batches.
  * @returns {Promise<void>} Completion of the live journal test.
  * @throws {Error} If compilation, execution or cleanup fails.
  */
-async function runLiveJournal(env) {
+async function runLiveJournal(env, checkedInput) {
 	const home = makeTestTempDir("pi-cu-live-journal-", onTestFinished);
 	try {
-		const result = spawnSync(
-			"cargo",
-			["test", "--locked", "--lib", "x11::tests::live_x11_journal", "--", "--ignored", "--exact", "--nocapture"],
-			{
-				cwd: path.join(process.cwd(), "native/linux/bridge-rs"),
-				env: {
-					...env,
-					HOME: home,
-					CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
-					RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
-					XDG_SESSION_TYPE: "x11",
-					XDG_SESSION_ID: "pi-cu-live-fixture",
-					PI_CU_LIVE_JOURNAL: "1",
-				},
-				encoding: "utf8",
-				timeout: 180_000,
-			},
+		const journalEnv = {
+			...env,
+			HOME: home,
+			CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+			RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+			XDG_SESSION_TYPE: "x11",
+			XDG_SESSION_ID: "pi-cu-live-fixture",
+			PI_CU_LIVE_JOURNAL: "1",
+		};
+		const cwd = path.join(process.cwd(), "native/linux/bridge-rs");
+		const build = await runCheckCommand("cargo", ["test", "--locked", "--lib", "--no-run", "--message-format=json"], {
+			label: "live X11 journal build",
+			cwd,
+			env: journalEnv,
+			timeoutMs: 180_000,
+		});
+		if (build.stderr) process.stderr.write(build.stderr);
+		const executable = journalExecutable(build.stdout, env.CARGO_TARGET_DIR);
+		assert.equal(journalEnv.DISPLAY, process.env.DISPLAY, "journal DISPLAY differs from the guarded display");
+		const result = await checkedInput(() =>
+			runCheckCommand(executable, ["x11::tests::live_x11_journal", "--ignored", "--exact", "--nocapture"], {
+				label: "live X11 journal test",
+				inheritGroup: true,
+				cwd,
+				env: journalEnv,
+				timeoutMs: 180_000,
+			}),
 		);
 		if (result.stdout) process.stdout.write(result.stdout);
 		if (result.stderr) process.stderr.write(result.stderr);
-		assert.equal(result.error, undefined, `live X11 journal process failed: ${result.error?.message}`);
-		assert.equal(
-			result.status,
-			0,
-			`live X11 journal process exited ${result.status} (${result.signal ?? "no signal"})`,
-		);
-		assert.match(result.stdout, /1 passed; 0 failed/, "live X11 journal test was not executed");
+		assert.match(result.stdout, /^running 1 test$/m);
+		assert.match(result.stdout, /^test x11::tests::live_x11_journal \.\.\. ok$/m);
+		assert.equal((result.stdout.match(/^test result:/gm) ?? []).length, 1);
+		assert.match(result.stdout, /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;/m);
 	} finally {
 		await fs.rm(home, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Select the one library test executable Cargo reported in its JSON messages.
+ * @param {string} output Cargo JSON lines.
+ * @param {string} targetDir Isolated Cargo target directory.
+ * @returns {string} Absolute test executable path within the target directory.
+ * @throws {Error} If the report is malformed, ambiguous or outside the target directory.
+ */
+function journalExecutable(output, targetDir) {
+	assert(path.isAbsolute(targetDir), "Cargo target directory must be absolute");
+	const artifacts = output
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+	const matches = artifacts.filter(
+		(item) =>
+			item.reason === "compiler-artifact" &&
+			item.target?.name === "linux_bridge" &&
+			item.target?.kind?.includes("lib") &&
+			item.profile?.test === true &&
+			typeof item.executable === "string",
+	);
+	assert.equal(matches.length, 1, "Cargo must report exactly one library test executable");
+	const executable = matches[0].executable;
+	const relative = path.relative(targetDir, executable);
+	assert(
+		path.isAbsolute(executable) &&
+			relative !== "" &&
+			relative !== ".." &&
+			!relative.startsWith(`..${path.sep}`) &&
+			!path.isAbsolute(relative),
+		"Cargo test executable must be inside the target directory",
+	);
+	return executable;
 }
 
 /**
@@ -482,19 +736,44 @@ function stop(child) {
 }
 
 /**
- * Find an unused display in the reserved X11 range.
- * @returns {Promise<string>} Available display name.
- * @throws {Error} If every reserved display is occupied.
+ * Select a candidate display; Xvfb must still bind it and publish the same number.
+ * @returns {Promise<string>} Candidate display.
+ * @throws {Error} If the reserved range is occupied.
  */
 async function unusedDisplay() {
 	for (let number = 90; number < 120; number += 1) {
-		try {
-			await fs.access(`/tmp/.X11-unix/X${number}`);
-		} catch {
-			return `:${number}`;
-		}
+		if (!(await displayInUse(number))) return `:${number}`;
 	}
 	throw new Error("No unused X11 display was available in :90..:119.");
+}
+
+/**
+ * Read the display allocated by the owned Xvfb process, without consulting inherited DISPLAY.
+ * @param {import('node:child_process').ChildProcess} child Owned Xvfb process.
+ * @returns {Promise<string>} Server-selected display.
+ * @throws {Error} If Xvfb exits, fails, or does not publish a valid display in time.
+ */
+async function xvfbDisplay(child) {
+	return await new Promise((resolve, reject) => {
+		const timer = setTimeout(
+			() => reject(new Error("Timed out waiting for owned Xvfb display.")),
+			LIVE_READINESS_TIMEOUT_MS,
+		);
+		child.once("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.once("exit", () => {
+			clearTimeout(timer);
+			reject(new Error("Owned Xvfb exited before publishing its display."));
+		});
+		child.stdio[3].once("data", (data) => {
+			clearTimeout(timer);
+			const number = String(data).trim();
+			if (!/^\d+$/.test(number)) return reject(new Error("Invalid Xvfb display."));
+			resolve(`:${number}`);
+		});
+	});
 }
 
 /**

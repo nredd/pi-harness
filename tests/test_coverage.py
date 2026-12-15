@@ -181,6 +181,7 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             {"total": sample(), config: sample()},
         )
     for name, signal, source in [
+        ("todo", "primary", "src/index.ts"),
         ("preset", "primary", "skills/code-review/scripts/evidence.mjs"),
         ("computer-use", "primary", "scripts/build-native.mjs"),
         ("computer-use", "async", "tests/fixtures/check-async.mjs"),
@@ -195,8 +196,13 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                     path / engine / "coverage-summary.json",
                     {"total": sample(), str(folder / source): sample()},
                 )
-            if name == "preset":
-                write(path / "sweep.json", python_sample("packages/preset/skills/ship-issue/sweep_guard.py"))
+            if name in {"preset", "computer-use"} and signal == "primary":
+                python = (
+                    "skills/ship-issue/sweep_guard.py"
+                    if name == "preset"
+                    else "tests/fixtures/synthetic-app.py"
+                )
+                write(path / "python.json", python_sample(str(folder / python)))
     rust = Path("packages/computer-use/native/linux/bridge-rs/src/main.rs")
     write(rust, {})
     (rust.parent / "lib.rs").write_text("//! Bridge\npub mod main;\npub use main::Foo;\n")
@@ -239,12 +245,20 @@ def test_accept_complete_reports_and_write_summary() -> None:
     assert "Rust · 3 missed" in summary
     assert "Swift · 1 missed" in summary
     assert summary.count("| preset |") == len(HOSTS)
+    assert all("Python" not in line for line in summary.splitlines() if line.startswith("| todo |"))
     assert summary.count("| Integration |") == 1
 
 
 def test_integration_requires_both_engines(matrix: Path) -> None:
     (matrix / "reports-integration-12-2-sha/bun/coverage-summary.json").unlink()
     with pytest.raises(ValueError, match="bun"):
+        gate.main()
+
+
+@pytest.mark.parametrize("package", ["computer-use", "preset"])
+def test_every_host_requires_its_own_package_python_report(matrix: Path, package: str) -> None:
+    (matrix / f"reports-{package}-linux-arm64-12-2-sha/python.json").unlink()
+    with pytest.raises(FileNotFoundError, match=f"{package}-linux-arm64.*python.json"):
         gate.main()
 
 

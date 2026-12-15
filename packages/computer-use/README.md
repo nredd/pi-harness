@@ -1355,15 +1355,17 @@ On Windows, development uses the Windows platform backend/helper and the active 
 
 On Linux, install Rust/Cargo and run `npm run build:linux`, `npm test -- test/platform-linux.test.mjs --coverage.enabled=false`, and `npm test -- test/async.test.mjs test/cleanup.test.mjs test/linux-build-scripts.test.mjs --coverage.enabled=false`. Live checks must run inside the target user's graphical D-Bus session. The helper installs to `~/.pi/agent/helpers/pi-computer-use/linux-bridge`.
 
-For an isolated X11 acceptance run, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils) and `gdbus` (libglib2.0-bin), then build and install the helper before running the explicitly gated live suite:
+For the source-level isolated X11 live suite, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils), `gdbus` (libglib2.0-bin) and Rust, then run `npm run test:linux-live`. The launcher builds its helper in a disposable target directory and uses an isolated home, journal and D-Bus session; it does not install a helper into the user's home. `CARGO_TARGET_DIR` can select a separate build directory for repeated runs. The suite recognizes Xvfb's listener both as a socket file under `/tmp/.X11-unix` and as the abstract `@/tmp/.X11-unix/X<n>` socket Xvfb binds alone when that directory is read-only (a WSLg tmpfs); ownership is verified against Xvfb's file descriptors in both forms.
 
-```bash
-npm run build:linux
-node scripts/setup-helper.mjs --platform linux
-npm run test:linux-live
-```
+The fixture starts its own Xvfb, requires its displayfd to confirm the selected display, refuses the inherited display and clears the inherited Wayland display. Before and after each input batch it checks that Xvfb is alive and owns the X11 listener. A failed post-check marks the batch uncertain and stops further input. These checks are not server authentication: a server can die or be replaced mid-batch, and the post-check cannot undo input already sent. The fixture waits for the window manager, an AT-SPI bus round trip and Xfconf activation before launching windows. This source-executor suite does not prove stock Pi, packed-package loading or WSLg behavior.
 
-The harness creates its own D-Bus and Xvfb session and waits for the window manager, an AT-SPI bus round trip and Xfconf activation within a shared deadline before launching windows. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
+`npm run test:stock-pi-smoke` installs stock Pi (the workspace pin, currently 1.9.0) and the packed package into a disposable prefix. It builds the helper there and runs a credential-free synthetic provider against a private Xvfb and the GTK fixture `tests/fixtures/synthetic-app.py`. Linux x64 CI supplies the inspected archive in `TARBALL`. The command packs locally when you leave that variable unset.
+
+Run `make install` at the repository root first. The smoke uses the workspace Python through uv. Missing ctypes or GTK3 exits 77 (NOT RUN). The fixture refuses any `DISPLAY` other than the private display passed in `PI_CU_FIXTURE_OWNED_DISPLAY` before GTK starts. The checks exercise only the owned Xvfb. No input was tested on WSLg or Windows.
+
+- Semantic (AT-SPI, `ax` delivery, `PI_COMPUTER_USE_HEADLESS=1`): discovery and a visual capture with nonzero dimensions, labels `Synthetic entry` and `Apply`, typing with `read_text` readback, a click on `Apply` showing `Applied: <text>`, and the listener guard around those two input batches.
+- Physical (XTEST, `hid` delivery, `PI_COMPUTER_USE_HEADLESS=0`, foreground policy, window manager xfwm4, a fresh fixture): a coordinate click into the entry, unscoped `typeText` and a coordinate click on `Apply`, with the guard before and after both batches. The entry value (`read_text`) and the status label (a separate observation) are checked independently of the action result, which XTEST may report as `unknown`. Every step must report `delivery: hid` and `mechanism: xtest`.
+- Safety: the fixture refuses a foreign display, the smoke's guard hooks latch after any failed check, and cleanup sends SIGTERM, then SIGKILL after a grace period, then verifies. "No survivors" covers the children the session spawned and processes executing the helper binary; the AT-SPI `dbus-daemon` and `at-spi2-registryd` started by the bus launcher, and the window manager's own helpers, are out of scope and not verified. A failed run prints the display, child states, X11 listeners and the tool log tail.
 
 ## macOS release signing
 
@@ -1427,7 +1429,7 @@ The upstream [AT-SPI development guide](https://gnome.pages.gitlab.gnome.org/at-
 
 ## WSL2 limits
 
-Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. Linux apps inside the guest, e.g. through WSLg, work as usual.
+Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. WSLg delivery to Linux guest apps has not been qualified by the isolated Xvfb test; an Xvfb result is not WSLg evidence.
 
 WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. Reaching host windows needs a Windows-host bridge, tracked in [nredd/pi-harness#668](https://github.com/nredd/pi-harness/issues/668); it is not implemented. Native Linux behavior and messages are unchanged.
 

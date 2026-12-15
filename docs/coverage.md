@@ -14,7 +14,7 @@ The table in the job summary identifies each package and host, its verified sign
 | plan-mode and subagents | Build helpers exercised during real runtime builds. Plan-mode measures the shared builder. |
 | subagents | Workflow examples on Node and Bun |
 | preset | Review evidence helper in both engines and the shipped sweep guard under Python, including subprocesses |
-| computer-use | Async fixture checks, Linux x64 LLVM coverage and macOS headless Swift coverage on their hosts |
+| computer-use | Async checks, the stock Pi launcher and the Python GTK fixture. Native reports come from Linux x64 LLVM and macOS headless Swift. |
 | Integration (pinned) | Workspace Vitest configurations on Node and Bun. Both engines also start a real stock Pi session. |
 | Scripts | The package checker, coverage accountant, installer and doctor, measured by pytest with coverage.py |
 
