@@ -65,6 +65,7 @@ ROOT_ALIAS = re.compile(
     r"""|(?:--prefix|-C)[= ]+["']?\$\{?(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\b"""
 )
 JOIN = re.compile(r"""["']\s*(?:,|\+)\s*["']""")
+FILE_RELATIVE = re.compile(r"\b(?:import|from|require|__dirname|__file__)\b")
 
 
 def check_edges(package: Path, path: Path, text: str) -> None:
@@ -85,12 +86,18 @@ def check_edges(package: Path, path: Path, text: str) -> None:
                 raise ValueError(f"{path}:{number}: root dependency via {line.strip()}")
             if not any(word in line for word in ("scripts", "tests", "test-lib")):
                 continue
+            # npm starts nested helpers in the workspace. Imports and tsconfig
+            # entries instead resolve against the file that declares them.
+            bases = (
+                {base} if path.name.startswith("tsconfig") or FILE_RELATIVE.search(line) else {base, package}
+            )
             for relative in PATH.findall(line):
-                target = (base / relative).resolve()
-                if any(target.is_relative_to(root / tree) for tree in ("scripts", "tests")):
-                    raise ValueError(f"{path}:{number}: root dependency {target} via {line.strip()}")
-                if runtime and target.is_relative_to(root / "packages/test-lib"):
-                    raise ValueError(f"{path}:{number}: shipped code cannot depend on {SHARED}")
+                for directory in bases:
+                    target = (directory / relative).resolve()
+                    if any(target.is_relative_to(root / tree) for tree in ("scripts", "tests")):
+                        raise ValueError(f"{path}:{number}: root dependency {target} via {line.strip()}")
+                    if runtime and target.is_relative_to(root / "packages/test-lib"):
+                        raise ValueError(f"{path}:{number}: shipped code cannot depend on {SHARED}")
 
 
 def check_package(package: Path, files: Iterable[Path] | None = None) -> None:
