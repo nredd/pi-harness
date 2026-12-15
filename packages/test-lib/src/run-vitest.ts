@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +88,8 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 	try {
 		const home = join(sandbox, "home");
 		const temp = join(sandbox, "tmp");
+		// Temporary executables must not inherit the module type of a package above TMPDIR.
+		writeFileSync(join(sandbox, "package.json"), "{}\n");
 		if (!keepHome) mkdirSync(home);
 		if (env.PI_TEST_BRIDGE) {
 			const fakeExecutable = join(home, "fake-helper.app", "Contents", "MacOS", "bridge");

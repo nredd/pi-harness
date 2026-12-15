@@ -39,6 +39,7 @@ vi.mock("node:child_process", () => ({
 	spawnSync: (command: string, args: readonly string[], options: SpawnSyncOptions) => {
 		const env = options.env ?? {};
 		assert.ok(env.TMPDIR);
+		assert.deepEqual(JSON.parse(readFileSync(join(dirname(env.TMPDIR), "package.json"), "utf8")), {});
 		const leftover = join(env.TMPDIR, "leftover.lock");
 		writeFileSync(leftover, "fixture");
 		spawn.calls.push({
