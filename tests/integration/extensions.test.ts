@@ -63,7 +63,8 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 	});
 	await loader.reload();
 	const { extensions, errors, warnings = [] } = loader.getExtensions();
-	console.log(process.version, process.platform, process.arch, extensions.length, "loaded of", expected.length);
+	const runtime = process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`;
+	console.log(runtime, process.platform, process.arch, extensions.length, "loaded of", expected.length);
 	assert.deepEqual(errors, []);
 	assert.deepEqual(warnings, []);
 	assert.deepEqual(extensions.map((e) => e.resolvedPath).sort(), expected);

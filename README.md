@@ -41,7 +41,7 @@ paths and moves the completed directory into place only after all checks pass.
 Point the launcher at `node_modules/.bin/pi` and use the selected `packages/<name>` paths in Pi
 settings. Dotfiles owns activation, updates, extension selection, filters and personal settings.
 Keep the previous install available until the new one is active. CI runs `make check-integration`
-from the completed installation to verify all extensions in one offline session.
+from the completed installation to verify all extensions in offline sessions on Node and Bun.
 
 ### Checking an installation
 
@@ -84,7 +84,7 @@ make check
 | `make prek` | All applicable hooks on all tracked files |
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
-| `make check-integration` | Exercise all extensions together in stock Pi, compare shared event names and check workspace coverage configurations on Node and Bun |
+| `make check-integration` | On Node and Bun, start all extensions together in pinned stock Pi, compare shared event names and check workspace coverage configurations |
 | `make check-scripts` | Python unit tests for the four commands in `scripts/` and the tracked-text privacy guard |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
@@ -115,12 +115,19 @@ subscription-router (linux-x64)
 test-lib (linux-x64)
 todo (linux-x64)
 web-access (linux-x64)
-Integration
+Integration (pinned)
+Integration (latest)
 Scripts
 Coverage
 ```
 
-[CI](.github/workflows/ci.yml) expands package jobs to Linux arm64 and macOS arm64 on main, manual runs and publication. The shared jobs run once on Linux x64. [Coverage](docs/coverage.md) independently checks the raw reports from every expected producer. GitHub enforces the required checks. Merge in GitHub after review.
+The two Integration checks run on Linux x64. `pinned` uses the root SDK overrides and lockfile
+(currently Pi 1.9.0). `latest` resolves the npm `latest` tag in a disposable installation, updates
+the four SDK overrides there and checks the actual installed versions. Both checks record the
+resolved version in their job summary. A new upstream release can fail the compatibility check
+before we change the repository pin. Dotfiles always installs the committed lockfile.
+
+[CI](.github/workflows/ci.yml) expands package jobs to Linux arm64 and macOS arm64 on main, manual runs and publication. Package checks and [coverage](docs/coverage.md) use the pinned SDK. GitHub enforces the required checks. Merge in GitHub after review.
 
 ## Distribution
 

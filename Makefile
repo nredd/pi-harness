@@ -97,8 +97,8 @@ check-packages:
 	done
 
 check-integration:
-	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage
-	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts tests/integration/configs.test.ts \
+	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose
+	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts --reporter=verbose \
 		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
 
 check-scripts:

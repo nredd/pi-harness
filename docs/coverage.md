@@ -15,8 +15,11 @@ The table in the job summary identifies each package and host, its verified sign
 | subagents | Workflow examples on Node and Bun |
 | preset | Review evidence helper in both engines and the shipped sweep guard under Python, including subprocesses |
 | computer-use | Async fixture checks, Linux x64 LLVM coverage and macOS headless Swift coverage on their hosts |
-| Integration | Workspace Vitest configurations on both Node and Bun. The stock Pi session runs once on Node. |
+| Integration (pinned) | Workspace Vitest configurations on Node and Bun. Both engines also start a real stock Pi session. |
 | Scripts | The package checker, coverage accountant, installer and doctor, measured by pytest with coverage.py |
+
+`Integration (latest)` runs the same tests against npm's current Pi release. It is an independent
+compatibility check. Only the pinned installation supplies the Integration report for coverage.
 
 The accountant compares the checkout’s JS and TS sources with the files present in each report.
 Vitest instruments the full workspace source tree, apart from declarations and the separately
