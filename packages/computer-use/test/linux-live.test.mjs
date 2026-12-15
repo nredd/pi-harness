@@ -2,7 +2,9 @@
 // preservation, a grounded foreground click and a root-closing launch, all through the real tool executors.
 // It runs only inside the D-Bus session `tests/fixtures/linux-live.mjs` starts (`npm run test:linux-live`);
 // everywhere else Vitest reports it skipped. Listener checks bracket each input batch, but cannot undo
-// input sent if the server dies or is replaced mid-batch; they are not server authentication.
+// input sent if the server dies or is replaced mid-batch; they are not server authentication. The journal
+// shares the session process group, so outer cancellation signals it and Xvfb together. If Xvfb exits first,
+// a replacement could bind the display until the journal also exits or the group receives SIGKILL.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
@@ -12,7 +14,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
-import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
+import { runCheckCommand, stopCheckChild, within } from "../tests/fixtures/check-async.mjs";
 import {
 	assertDisplayServer,
 	createInputGuard,
@@ -123,6 +125,33 @@ test("selects exactly one Cargo library test artifact inside the isolated target
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 	"live Linux E2E (inside the launcher's D-Bus session)",
 	() => {
+		test("outer deadline reaps the inherited journal group and Xvfb", async () => {
+			const work = makeTestTempDir("pi-cu-session-group-", onTestFinished);
+			const xvfbMarker = path.join(work, "xvfb.pid");
+			const journalMarker = path.join(work, "journal.pid");
+			const session = spawn(
+				process.execPath,
+				[path.join(process.cwd(), "tests/fixtures/linux-session-group.mjs"), xvfbMarker, journalMarker],
+				{
+					detached: true,
+					stdio: "ignore",
+				},
+			);
+			const closed = new Promise((resolve) => session.once("close", resolve));
+			try {
+				const xvfbPid = Number(await waitFor(() => fs.readFile(xvfbMarker, "utf8"), "fixture Xvfb PID"));
+				const journalPid = Number(await waitFor(() => fs.readFile(journalMarker, "utf8"), "fixture journal PID"));
+				assert(xvfbPid > 0 && journalPid > 0);
+				await assert.rejects(within(new Promise(() => {}), "outer session deadline", 20), /Timed out/);
+				await stopCheckChild(session, closed, "timed-out fixture session", true);
+				for (const pid of [xvfbPid, journalPid]) {
+					await assert.rejects(fs.access(`/proc/${pid}`), { code: "ENOENT" });
+				}
+			} finally {
+				await stopCheckChild(session, closed, "fixture session cleanup", true);
+			}
+		}, 30_000);
+
 		test(
 			"X11 discovery, semantic/visual observation, background typing, and focus preservation",
 			async () => {
@@ -582,6 +611,7 @@ async function runLiveJournal(env, checkedInput) {
 		const result = await checkedInput(() =>
 			runCheckCommand(executable, ["x11::tests::live_x11_journal", "--ignored", "--exact", "--nocapture"], {
 				label: "live X11 journal test",
+				inheritGroup: true,
 				cwd,
 				env: journalEnv,
 				timeoutMs: 180_000,

@@ -102,27 +102,43 @@ const exited = new Promise(
 		);
 	},
 );
+const interruptionHandlers = new Map();
+const interrupted = new Promise((_, reject) => {
+	for (const signal of ["SIGINT", "SIGTERM"]) {
+		const handler = () => reject(new Error(`Live Linux E2E interrupted by ${signal}.`));
+		interruptionHandlers.set(signal, handler);
+		process.on(signal, handler);
+	}
+});
 let sessionFailure;
 try {
-	process.exitCode = await within(exited, "live Linux E2E D-Bus session", LIVE_SESSION_TIMEOUT_MS);
+	process.exitCode = await within(
+		Promise.race([exited, interrupted]),
+		"live Linux E2E D-Bus session",
+		LIVE_SESSION_TIMEOUT_MS,
+	);
 } catch (error) {
 	sessionFailure = error;
 	throw error;
 } finally {
-	await finishCheckCleanup(
-		"live Linux E2E session",
-		[
-			/**
-			 * A completed leader permits probes only; a running leader retains cleanup ownership.
-			 * @returns {Promise<void>} Bounded observation or owned-group cancellation.
-			 * @throws {Error} On quiescence or cancellation failure.
-			 */
-			async () => {
-				await stopCheckChild(child, closed, "live Linux E2E D-Bus session", true);
-				await fs.rm(scratch, { recursive: true, force: true });
-				await fs.rm(home, { recursive: true, force: true });
-			},
-		],
-		sessionFailure,
-	);
+	try {
+		await finishCheckCleanup(
+			"live Linux E2E session",
+			[
+				/**
+				 * A completed leader permits probes only; a running leader retains cleanup ownership.
+				 * @returns {Promise<void>} Bounded observation or owned-group cancellation.
+				 * @throws {Error} On quiescence or cancellation failure.
+				 */
+				async () => {
+					await stopCheckChild(child, closed, "live Linux E2E D-Bus session", true);
+					await fs.rm(scratch, { recursive: true, force: true });
+					await fs.rm(home, { recursive: true, force: true });
+				},
+			],
+			sessionFailure,
+		);
+	} finally {
+		for (const [signal, handler] of interruptionHandlers) process.off(signal, handler);
+	}
 }
