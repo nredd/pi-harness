@@ -335,7 +335,7 @@ test("Linkup is exposed in Pi and MCP schemas and Curator, and obeys the provide
 		const { generateCuratorPage } = await import(${JSON.stringify(moduleUrl("curator-page"))});
 		const available = new Proxy({ all: false, linkup: true }, { get: (obj, key) => obj[key] ?? false });
 		const page = generateCuratorPage(["q"], "token", 20, available, "linkup", "linkup", [], null);
-		console.log(JSON.stringify({ mcpErrors, sourceProvider: sourceCheck.details.artifact.provider, schemas: tools.filter(t => ["web_search", "source_check"].includes(t.name)).map(t => t.parameters.properties.provider.description), button: page.includes('data-provider="linkup"'), label: page.includes('provider === "linkup") return "Linkup"') }));
+		console.log(JSON.stringify({ mcpErrors, sourceProvider: sourceCheck.details.artifact.provider, schemas: tools.filter(t => ["web_search", "source_check"].includes(t.name)).map(t => t.parameters.properties.provider.description), button: page.includes('data-provider="linkup"'), label: page.includes('>Linkup</button>') }));
 	`,
 	);
 	assert.equal(output.schemas.length, 2);

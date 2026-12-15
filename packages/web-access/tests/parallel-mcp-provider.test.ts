@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
 import { test } from "vitest";
 import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
@@ -176,40 +178,31 @@ test("Parallel MCP stays outside provider all and the default fetch route", asyn
 	assert.equal(calls.includes("https://search.parallel.ai/mcp"), false);
 });
 
-test("Curator page exposes a usable Parallel MCP provider entry", async () => {
+test("Curator labels Parallel MCP results and uses each provider's button label for alternatives", async () => {
 	const { generateCuratorPage } = await import(curatorPageModuleUrl);
-	const available = {
-		all: false,
-		openai: false,
-		brave: false,
-		parallel: false,
-		"parallel-mcp": true,
-		tinyfish: false,
-		search1api: false,
-		searchinfinity: false,
-		querit: false,
-		tavily: false,
-		firecrawl: false,
-		jina: false,
-		serpdive: false,
-		kagi: false,
-		bocha: false,
-		ollama: false,
-		searxng: false,
-		duckduckgo: false,
-		perplexity: false,
-		exa: false,
-		gemini: false,
-		kimi: false,
-		anysearch: false,
-		xai: false,
-		brightdata: false,
-		serpbase: false,
-		serper: false,
-		valyu: false,
-	};
-	const page = generateCuratorPage(["query"], "session-token", 20, available, "parallel-mcp", "parallel-mcp", [], null);
-	assert.match(page, /data-provider="parallel-mcp"/);
-	assert.match(page, />Parallel MCP<\/button>/);
-	assert.match(page, /"parallel", "parallel-mcp", "tinyfish"/);
+	const { RESOLVED_SEARCH_PROVIDERS } = await import(searchModuleUrl);
+	const providers = ["all", ...RESOLVED_SEARCH_PROVIDERS];
+	const available = Object.fromEntries(providers.map((name) => [name, true]));
+	const page = generateCuratorPage(["one", "two"], "token", 20, available, "parallel-mcp", "parallel-mcp", [], null);
+	const { document } = parseHTML(page);
+	const events = new EventTarget();
+	function EventSource() {
+		return events;
+	}
+	runInNewContext(document.querySelector("script:not([src])").textContent, {
+		document,
+		EventSource,
+		setInterval() {},
+	});
+	for (const [queryIndex, provider] of ["parallel-mcp", "exa"].entries()) {
+		const data = JSON.stringify({ queryIndex, provider, results: [], answer: "ok" });
+		events.dispatchEvent(new MessageEvent("result", { data }));
+	}
+	assert.equal(document.querySelector('[data-provider="parallel-mcp"]').textContent, "Parallel MCP");
+	assert.equal(document.querySelector(".provider-tag.provider-parallel-mcp").textContent, "Parallel MCP");
+	for (const name of providers) {
+		const button = document.querySelector(`[data-provider="${name}"]`);
+		const alternate = document.querySelector(`[data-alt-provider="${name}"]`);
+		assert.equal(alternate.textContent, button.textContent, name);
+	}
 });

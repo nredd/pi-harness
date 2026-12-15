@@ -502,8 +502,6 @@ test("Outcrawl redacts API errors and appears in the Curator", async () => {
 	const page = generateCuratorPage(["query"], "token", 20, available, "outcrawl", "outcrawl", [], null);
 	assert.match(page, /data-provider="outcrawl"/);
 	assert.match(page, />Outcrawl<\/button>/);
-	assert.match(page, /provider === "outcrawl"\) return "Outcrawl"/);
-	assert.match(page, /var providers = \[[^\]]*"outcrawl"[^\]]*\]/);
 	await rm(home, { recursive: true, force: true });
 });
 

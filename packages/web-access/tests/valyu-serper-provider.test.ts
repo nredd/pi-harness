@@ -114,41 +114,14 @@ test("Serper maps organic results and reads its environment credential", async (
 
 test("Curator page exposes usable Serper and Valyu provider entries", async () => {
 	const { generateCuratorPage } = await import(curatorPageModuleUrl);
-	const available = {
-		all: false,
-		openai: false,
-		brave: false,
-		parallel: false,
-		tinyfish: false,
-		search1api: false,
-		searchinfinity: false,
-		querit: false,
-		tavily: false,
-		firecrawl: false,
-		jina: false,
-		serpdive: false,
-		kagi: false,
-		bocha: false,
-		ollama: false,
-		searxng: false,
-		duckduckgo: false,
-		perplexity: false,
-		exa: false,
-		gemini: false,
-		kimi: false,
-		anysearch: false,
-		xai: false,
-		brightdata: false,
-		serpbase: false,
-		serper: true,
-		valyu: true,
-	};
+	const available = { serpbase: false, serper: true, valyu: true };
 	const page = generateCuratorPage(["query"], "session-token", 20, available, "serper", "valyu", [], null);
-	assert.match(page, /data-provider="serper"/);
 	assert.match(page, />Serper<\/button>/);
-	assert.match(page, /data-provider="valyu"/);
 	assert.match(page, />Valyu<\/button>/);
-	assert.match(page, /"serpbase", "serpapi", "serper", "serply", "valyu"/);
+	assert.deepEqual(
+		[...page.matchAll(/data-provider="([^"]+)"/g)].map((match) => match[1]),
+		["serper", "valyu"],
+	);
 });
 
 test("Valyu maps domain and recency filters to documented request fields", async () => {

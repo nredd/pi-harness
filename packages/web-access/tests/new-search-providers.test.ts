@@ -253,6 +253,4 @@ test("Curator page exposes Bocha as a manual provider", async () => {
 	);
 	assert.match(page, /data-provider="bocha"/);
 	assert.match(page, />Bocha<\/button>/);
-	assert.match(page, /"bocha"/);
-	assert.match(page, /provider === "bocha"\) return "Bocha"/);
 });

@@ -803,8 +803,6 @@ test("cloro redacts API errors and appears in the Curator", async () => {
 	const page = generateCuratorPage(["query"], "token", 20, available, "cloro", "cloro", [], null);
 	assert.match(page, /data-provider="cloro"/);
 	assert.match(page, />cloro<\/button>/);
-	assert.match(page, /provider === "cloro"\) return "cloro"/);
-	assert.match(page, /var providers = \[[^\]]*"cloro"[^\]]*\]/);
 	await rm(home, { recursive: true, force: true });
 });
 

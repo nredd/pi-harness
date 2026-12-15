@@ -504,8 +504,6 @@ test("Sofya redacts API errors and appears in the Curator", async () => {
 	const page = generateCuratorPage(["query"], "token", 20, available, "sofya", "sofya", [], null);
 	assert.match(page, /data-provider="sofya"/);
 	assert.match(page, />Sofya<\/button>/);
-	assert.match(page, /provider === "sofya"\) return "Sofya"/);
-	assert.match(page, /var providers = \[[^\]]*"sofya"[^\]]*\]/);
 	await rm(home, { recursive: true, force: true });
 });
 

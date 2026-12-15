@@ -456,5 +456,4 @@ test("Curator page exposes Mistral as an available manual provider", async () =>
 	const page = generateCuratorPage(["query"], "token", 20, available, "mistral", "mistral", [], null);
 	assert.match(page, /data-provider="mistral"/);
 	assert.match(page, />Mistral<\/button>/);
-	assert.match(page, /provider === "mistral"\) return "Mistral"/);
 });

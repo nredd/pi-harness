@@ -348,7 +348,6 @@ test("degoog is env-overridable and appears in the Curator", async () => {
 	const page = generateCuratorPage(["query"], "token", 20, available, "degoog", "degoog", [], null);
 	assert.match(page, /data-provider="degoog"/);
 	assert.match(page, />degoog<\/button>/);
-	assert.match(page, /provider === "degoog"\) return "degoog"/);
 });
 
 test("degoog groups multi-domain clauses, drops unusable links, and deduplicates", async () => {

@@ -223,7 +223,6 @@ test("DeepSeek appears in the Curator", async () => {
 	const html = generateCuratorPage(["query"], "token", 20, available, "deepseek", "deepseek", [], null);
 	assert.match(html, /data-provider="deepseek"/);
 	assert.match(html, />DeepSeek<\/button>/);
-	assert.match(html, /provider === "deepseek"\) return "DeepSeek"/);
 });
 
 test("DeepSeek includeContent requests native page content and maps inlineContent", () =>
