@@ -224,15 +224,23 @@ const hoistedModules = fileURLToPath(new URL("../../../node_modules", import.met
 let binDir;
 async function builtBinDir() {
 	if (binDir) return binDir;
-	const build = spawnSync("npm", ["run", "build"], {
-		cwd: repoRoot,
-		encoding: "utf8",
-		shell: process.platform === "win32",
-	});
-	assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
 	const dir = sharedTempDir("pi-web-access-mcp-bin-");
 	await writeFile(join(dir, "package.json"), JSON.stringify({ type: "module" }));
-	await copyFile(join(repoRoot, "dist", "mcp-cli.js"), join(dir, "mcp-cli.js"));
+	if (process.env.TARBALL) {
+		const unpack = spawnSync("tar", ["-xzf", process.env.TARBALL, "--strip-components=2", "package/dist/mcp-cli.js"], {
+			cwd: dir,
+			encoding: "utf8",
+		});
+		assert.equal(unpack.status, 0, unpack.stderr);
+	} else {
+		const build = spawnSync("npm", ["run", "build"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+			shell: process.platform === "win32",
+		});
+		assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+		await copyFile(join(repoRoot, "dist", "mcp-cli.js"), join(dir, "mcp-cli.js"));
+	}
 	await writeFile(join(dir, "mock-fetch.mjs"), fetchMock);
 	const modules = join(dir, "node_modules");
 	await mkdir(modules);

@@ -42,7 +42,7 @@
     "prepack": "npm run build",
     "test": "node ../test-lib/src/run-vitest.ts node --coverage",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/fixtures/tsconfig.json",
-    "check": "npm run build && npm test && npm run test:bun",
+    "check": "npm test && npm run test:bun",
     "test:bun": "node ../test-lib/src/run-vitest.ts bun"
   },
   "files": [

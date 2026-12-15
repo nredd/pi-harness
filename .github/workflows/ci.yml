@@ -106,7 +106,7 @@ jobs:
       - name: Build libraries and extension entries
         run: |
           npm run build -w packages/resource-sampler -w packages/test-lib
-          npm run build -w packages/plan-mode -w packages/session-kit -w packages/subagents -w packages/web-access
+          npm run build -w packages/plan-mode -w packages/subagents
           if [[ $PACKAGE == computer-use ]]; then npm run build -w packages/computer-use; fi
       - name: Prepare Linux bridge, coverage and desktop dependencies
         if: matrix.package == 'computer-use' && matrix.host.id == 'linux-x64'
@@ -118,7 +118,6 @@ jobs:
           {
             echo "RUSTUP_TOOLCHAIN=1.97.1"
             echo "PI_CU_LINUX_ARM64_CHECK=1"
-            echo "PI_CU_UPSTREAM_SYNC=1"
           } >> "$GITHUB_ENV"
       - name: Pack and inspect the workspace
         run: |

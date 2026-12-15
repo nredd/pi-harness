@@ -37,7 +37,7 @@
   },
   "scripts": {
     "build": "node scripts/build-runtime.mjs",
-    "check": "npm run build && npm test && npm run test:runtime-build && npm run test:bun",
+    "check": "npm test && npm run test:runtime-build && npm run test:bun",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
     "test": "node ../test-lib/src/run-vitest.ts node --coverage",

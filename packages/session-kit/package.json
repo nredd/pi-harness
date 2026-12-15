@@ -39,7 +39,7 @@
     "prepack": "npm run build",
     "test": "npm run build && node ../test-lib/src/run-vitest.ts node --coverage --exclude tests/scenarios/home-injection.test.ts && node ../test-lib/src/run-vitest.ts node tests/scenarios/home-injection.test.ts --coverage.enabled=false",
     "test:bun": "node ../test-lib/src/run-vitest.ts bun --exclude tests/scenarios/home-injection.test.ts && node ../test-lib/src/run-vitest.ts bun tests/scenarios/home-injection.test.ts --coverage.enabled=false",
-    "check": "npm run build && npm run test && npm run test:bun"
+    "check": "npm test && npm run test:bun"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.9.0",

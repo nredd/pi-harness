@@ -47,7 +47,7 @@
     "test": "node ../test-lib/src/run-vitest.ts node --coverage",
     "test:e2e": "node ../test-lib/src/run-vitest.ts node --keep-home scenarios --reporter=verbose",
     "typecheck": "tsc --noEmit",
-    "check": "npm run build && npm run test:runtime-build && npm run test && npm run test:workflow-examples && npm run test:bun",
+    "check": "npm run test:runtime-build && npm test && npm run test:workflow-examples && npm run test:bun",
     "test:bun": "node ../test-lib/src/run-vitest.ts bun",
     "test:workflow-examples": "node ../test-lib/src/run-vitest.ts node --config vitest.workflow-examples.config.ts --coverage && node ../test-lib/src/run-vitest.ts bun --config vitest.workflow-examples.config.ts --coverage.reportsDirectory=coverage/workflow-examples-bun",
     "bench": "node ../test-lib/src/run-vitest.ts node --keep-home bench --run",

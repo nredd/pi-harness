@@ -90,7 +90,7 @@ check-contracts:
 	git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
 	ln -s "$(ROOT)/node_modules" "$$tmp/node_modules"; \
 	mkdir "$$tmp/archives"; \
-	if [ "$${BUILD_ARCHIVES:-}" = 1 ]; then (cd "$$tmp" && npm run build); fi; \
+	if [ "$${BUILD_ARCHIVES:-}" = 1 ]; then (cd "$$tmp" && npm run build -w packages/computer-use); fi; \
 	(cd "$$tmp" && npm pack --silent --workspaces --pack-destination "$$tmp/archives"); \
 	$(PYTHON) -m scripts.packages archive "$$tmp/archives"; \
 	mkdir -p artifacts; rm -rf "$(PACKS)"; mv "$$tmp/archives" "$(PACKS)"
