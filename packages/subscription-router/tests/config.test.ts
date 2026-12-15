@@ -34,8 +34,14 @@ function expectLegacyProfiles(document: unknown): void {
 	expect(parseConfigDocument(document)).toStrictEqual({ profiles: parseConfig(document) });
 }
 
-it.each(["subscription-router", "policies"])("preserves the existing %s config example", async (name) => {
-	expectLegacyProfiles(JSON.parse(await readFile(new URL(`../examples/${name}.json`, import.meta.url), "utf8")));
+it("preserves the existing explicit policies example", async () => {
+	expectLegacyProfiles(JSON.parse(await readFile(new URL("../examples/policies.json", import.meta.url), "utf8")));
+});
+
+it("preserves explicit profile strategies alongside automatic tiers", () => {
+	const profiles = { cheap: { strategy: "ordered", chain: [{ model: "p/one" }] } };
+	expectLegacyProfiles({ profiles });
+	expect(parseConfigDocument({ auto: true, profiles }).profiles).toEqual(baseParseConfig({ profiles }));
 });
 
 it.each(POLICY_CASES)("preserves the existing policy config fixture $policy", ({ policy, valid }) => {
@@ -66,30 +72,9 @@ it("keeps provider IDs and model limits independent of Object.prototype", () => 
 });
 
 describe("parseConfig", () => {
-	it("ships valid opt-in cheap and frontier profiles rather than registering implicit defaults", async () => {
+	it("ships automatic routing without pinning any models", async () => {
 		const raw = JSON.parse(await readFile(new URL("../examples/subscription-router.json", import.meta.url), "utf8"));
-		expect(parseConfig(raw)).toEqual([
-			{
-				id: "cheap",
-				name: "Router cheap",
-				strategy: "ordered",
-				exhaustion: { policy: "wait" },
-				chain: [
-					{ provider: "anthropic", id: "claude-haiku-5-5" },
-					{ provider: "openai-codex", id: "gpt-6-luna" },
-				],
-			},
-			{
-				id: "frontier",
-				name: "Router frontier",
-				strategy: "balanced",
-				exhaustion: { policy: "wait" },
-				chain: [
-					{ provider: "anthropic", id: "claude-fable-5-1" },
-					{ provider: "openai-codex", id: "gpt-6-astra" },
-				],
-			},
-		]);
+		expect(parseConfigDocument(raw)).toEqual({ auto: true, profiles: [] });
 		const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 		expect(manifest.files).toContain("examples");
 	});

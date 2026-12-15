@@ -1,6 +1,6 @@
 /**
  * pi-subscription-router: `router/<profile>` virtual models that route across
- * included subscription quota.
+ * available API and subscription models.
  *
  * Wiring only; the logic lives in `router.ts` (chain routing), `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
  * every session in the process, including in-process subagent children that
@@ -30,6 +30,7 @@ import {
 } from "./config.ts";
 import { PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied } from "./failure.ts";
+import { automaticProfiles, resolveFamilies } from "./families.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
@@ -278,7 +279,39 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
 		const router = new Router(usage, tracker, now, record);
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
-		const profiles = config.ok ? config.profiles : [];
+		const explicit = config.ok ? config.profiles : [];
+		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
+		const profiles = [...explicit, ...automatic];
+		const portable = new Map<string, Profile>();
+		// Register virtual names before Pi selects the startup model. The catalog only
+		// becomes available at session start and can change after login or reload.
+		function refreshFamilies({ modelRegistry }: RegistryContext): void {
+			if (config.ok && automatic.length) resolveFamilies(automatic, modelRegistry, config.providerOrder);
+		}
+		function refreshTiers(ctx: RegistryContext): void {
+			refreshFamilies(ctx);
+			const { modelRegistry } = ctx;
+			if (!modelRegistry?.getRegisteredProviderConfig || !modelRegistry.getRegisteredNativeProvider) return;
+			// Restricted children have no extension providers. Share only portable model
+			// references, never the registry, credentials or provider configuration.
+			const tiers = Object.fromEntries(
+				profiles.map((profile) => {
+					const chain = profile.chain.filter(
+						({ provider }) =>
+							!modelRegistry.getRegisteredProviderConfig(provider) &&
+							!modelRegistry.getRegisteredNativeProvider(provider),
+					);
+					// Keep provider order for admission. A preview can go stale before dispatch.
+					portable.set(profile.id, { ...profile, chain: [...chain] });
+					if (chain.length > 1) {
+						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }));
+						if (pick.ok) chain.unshift(...chain.splice(chain.indexOf(pick.entry), 1));
+					}
+					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
+				}),
+			);
+			pi.events.emit("router:tiers", tiers);
+		}
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		usage.configureCollectors?.(declarations);
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
@@ -300,6 +333,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
 					// retry never confirms, marks or switches: `Router.route` retains or refuses it before consulting the requester.
 					if (request.reason === "retry") return router.route(profile, request, routeEnv(registry ?? ctx));
+					// The registering session and its event bus may already be disposed.
+					refreshFamilies(registry ?? ctx);
+					if (!profile.chain.length)
+						throw new Error(
+							`router/${profile.id}: no available model matches this tier. Check /login and /router status.`,
+						);
 					const { session, appendEntry } = ctx as RequesterContext;
 					const env = routeEnv(registry ?? ctx);
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
@@ -312,10 +351,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.on("session_start", (_event, ctx) => {
 			registry = { modelRegistry: ctx.modelRegistry };
+			refreshTiers(registry);
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
 			if (!config.ok) ctx.ui.notify(`subscription-router: ignoring config. ${config.error}`, "error");
+			if (automatic.length && !profiles.some((profile) => profile.chain.length)) {
+				ctx.ui.notify("No available models match the router tiers. Use /login, then check /router status.", "info");
+			}
 			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));
 			void state.view?.schedule();
 		});
@@ -323,6 +366,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Cached data only: a slow usage endpoint must not delay the turn. Coarse
 		// buckets keep the section stable so the prompt-cache prefix survives.
 		pi.on("before_agent_start", (event, ctx) => {
+			refreshTiers(ctx);
 			const providers = sessionProviders(ctx, profiles, declarations);
 			warm(ctx, usage, providers);
 			if (providers.length === 0) return;
@@ -379,6 +423,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			description:
 				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL provider denials",
 			handler: async (args, ctx) => {
+				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
 					const [, id, ...flags] = action.split(/\s+/);
@@ -469,6 +514,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				const env = routeEnv(ctx);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				for (const profile of profiles) {
+					if (!profile.chain.length) {
+						lines.push(`router/${profile.id}: no available model matches this tier`);
+						continue;
+					}
 					const picked = router.pick(profile, env);
 					lines.push(
 						`router/${profile.id} (${profile.policy?.kind ?? profile.strategy ?? "ordered"}) -> ${picked.ok ? refKey(picked.entry) : "exhausted"}`,
@@ -488,18 +537,20 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 		});
 
-		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
-		// session_start there is no context to read usage through, so everything is admitted.
+		// `{ model: "provider/id", refresh?: boolean, portable?: boolean }` -> `Admission`.
+		// Portable requests only consider providers available to a child without extensions.
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
-			const denied = router.admitDenial(ref, profileById);
+			if (ctx) refreshTiers(ctx);
+			const pool = params.portable === true ? portable : profileById;
+			const denied = router.admitDenial(ref, pool);
 			if (denied) return denied;
 			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
-				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
+				await Promise.all(admitProviders(ref, pool, declarations).map((provider) => usage.get(ctx, provider)));
 			}
-			const admission = router.admit(ref, profileById, routeEnv(ctx));
+			const admission = router.admit(ref, pool, routeEnv(ctx));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});

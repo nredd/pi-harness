@@ -11,12 +11,16 @@ import { setAgentModels, setModelAliases, setModelScopeProvider } from "../src/m
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
 import { admitModelSelection, describeSelection, modelSelectionNote, selectModel } from "../src/model-selection.ts";
 import {
+	configuredTierNames,
 	isTierDisclosure,
 	parseTierBinding,
 	resolveTier,
 	setModelTiers,
+	setRouterTiers,
+	tierBinding,
 	tierDisclosure,
 	tierNote,
+	tierThinking,
 } from "../src/model-tiers.ts";
 import { appendModelTierEntry } from "../src/output-file.ts";
 import { loadSettings } from "../src/settings.ts";
@@ -82,6 +86,62 @@ function select(model: string) {
 const open = async () => ({ quotaSignal: false });
 
 describe("exact model tiers", () => {
+	it("takes fresh physical tiers only when enabled and keeps explicit bindings authoritative", async () => {
+		const tiers = {
+			cheap: [{ model: ref("b") }],
+			deep: [{ model: ref("a") }, { model: ref("b"), thinking: "xhigh" }],
+			default: [{ model: ref("b"), thinking: "medium" }],
+			empty: [],
+			mixed: [null],
+			virtual: [{ model: "router/loop" }],
+			invalid: "string",
+		};
+		setRouterTiers(tiers);
+		expect(configuredTierNames()).toEqual([]);
+		setModelTiers({ cheap: [ref("a")] }, { routerTiers: true });
+		setRouterTiers(null);
+		setRouterTiers("bad");
+		setRouterTiers(tiers);
+		expect(configuredTierNames()).toEqual(["cheap", "deep", "default", "empty"]);
+		expect(select("@cheap")).toMatchObject({ model: { id: "a" } });
+		expect(select("@deep")).toMatchObject({ model: { id: "a" } });
+		const choice = await resolveTier("deep", {
+			registry,
+			admit: async (model) => (model === ref("a") ? { quotaSignal: true, block: { model } } : open()),
+		});
+		if (choice.kind !== "static") throw Error("expected physical choice");
+		expect(choice.member).toBe(ref("b"));
+		expect(tierThinking(tierBinding("deep"), choice.model)).toBe("xhigh");
+		expect(tierThinking(tierBinding("default"), choice.model)).toBe("medium");
+		expect(tierThinking(tierBinding("cheap"), choice.model)).toBeUndefined();
+		expect(tierThinking(undefined, choice.model)).toBeUndefined();
+		setRouterTiers({ deep: [] });
+		expect(configuredTierNames()).toEqual(["cheap", "deep"]);
+		setRouterTiers(tiers);
+		setModelTiers({}, {});
+		expect(configuredTierNames()).toEqual([]);
+	});
+
+	it("respects a fresh portable decision, refusal or missing member without crossing tiers", async () => {
+		setModelTiers(undefined, { routerTiers: true });
+		setRouterTiers({ cheap: [{ model: ref("a") }, { model: ref("b") }] });
+		const admit = vi.fn(async () => ({ quotaSignal: true, resolvedModel: ref("b") }));
+		expect(await resolveTier("cheap", { registry, admit })).toMatchObject({ kind: "static", member: ref("b") });
+		expect(admit).toHaveBeenCalledExactlyOnceWith("router/cheap", true);
+		for (const resolvedModel of [ref("parent"), undefined]) {
+			expect(
+				await resolveTier("cheap", { registry, admit: async () => ({ quotaSignal: true, resolvedModel }) }),
+			).toMatchObject({ kind: "unavailable" });
+		}
+		const block = { model: "router/cheap", resetAt: 1234 };
+		expect(await resolveTier("cheap", { registry, admit: async () => ({ quotaSignal: true, block }) })).toEqual({
+			kind: "exhausted",
+			tier: "cheap",
+			block,
+			skipped: [],
+		});
+	});
+
 	it("binds built-in Explore to cheap and never overrides an explicit unavailable binding with the enterprise alias", () => {
 		const request = {
 			agentType: "Explore",
@@ -674,16 +734,22 @@ describe("tier configuration boundary", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		writeFileSync(
 			join(dir, "subagents.json"),
-			JSON.stringify({ modelTiers: { cheap: [ref("a")], bad: ["@cheap"] }, modelResolution: { onUnmapped: "error" } }),
+			JSON.stringify({
+				modelTiers: { cheap: [ref("a")], bad: ["@cheap"] },
+				modelResolution: { routerTiers: true, onUnmapped: "error" },
+			}),
 		);
 		mkdirSync(join(dir, ".pi"));
 		writeFileSync(
 			join(dir, ".pi", "subagents.json"),
-			JSON.stringify({ modelTiers: { cheap: [ref("b")] }, modelResolution: { onUnmapped: "inherit" } }),
+			JSON.stringify({
+				modelTiers: { cheap: [ref("b")] },
+				modelResolution: { routerTiers: false, onUnmapped: "inherit" },
+			}),
 		);
 		expect(loadSettings(dir)).toMatchObject({
 			modelTiers: { cheap: [ref("a")] },
-			modelResolution: { onUnmapped: "error" },
+			modelResolution: { routerTiers: true, onUnmapped: "error" },
 		});
 		expect(loadSettings(dir).modelTiers).not.toHaveProperty("bad");
 		const manifest = join(dir, "enterprise.local.json");

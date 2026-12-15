@@ -53,12 +53,6 @@ const AGENT_KEYS = new Set([
 const SHORT_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const SELECTOR = /^ext:([a-z0-9][a-z0-9-]*)(?:\/[a-z0-9_]+)?$/;
 
-interface Settings extends Json {
-	enabledModels: string[];
-	defaultProvider: string;
-	defaultModel: string;
-}
-
 const csv = (value: unknown): string[] =>
 	String(value)
 		.split(",")
@@ -1661,58 +1655,44 @@ test("license texts are the pinned upstream copies and the root license is not c
 	for (const rel of ["README.md"]) assert.ok(readText(rel).includes("does **not** cover the"), rel);
 });
 
-test("settings defaults are a public-safe subset of keys Pi knows", () => {
-	const settings = readJson<Settings>("settings/personal-defaults.json");
+test("checkout defaults leave providers, models, credentials and machine policy to the user", () => {
+	const defaults = readJson<Record<string, Json>>("settings/defaults.json");
+	const { settings, subagents, personal, planMode } = defaults;
+	assert.ok(settings && subagents && personal && planMode);
 	const schema = piSchema("settings");
-	assert.ok(
-		Schema.Compile(schema).Check(settings),
-		JSON.stringify([...Schema.Compile(schema).Errors(settings)].slice(0, 2)),
-	);
-	const ALLOWED = [
-		"$schema",
-		"defaultProvider",
-		"defaultModel",
-		"defaultThinkingLevel",
-		"theme",
-		"tuiMode",
-		"fullscreenExitOutput",
-		"hideThinkingBlock",
-		"outputPad",
-		"quietStartup",
-		"compaction",
-		"terminal",
-		"warnings",
-		"enabledModels",
-	];
-	assert.deepEqual(Object.keys(settings).sort(), [...ALLOWED].sort());
-	for (const key of ALLOWED.filter((k) => k !== "$schema"))
-		assert.ok(key in (schema.properties as Json), `Pi knows '${key}'`);
-	for (const forbidden of [
-		"packages",
-		"externalEditor",
-		"shellPath",
-		"httpProxy",
-		"npmCommand",
-		"sessionDir",
-		"extensions",
-		"skills",
-		"themes",
-		"prompts",
-		"trackingId",
-		"deviceId",
-	]) {
-		assert.ok(!(forbidden in settings), forbidden);
-	}
-	assert.ok(!("enableInstallTelemetry" in settings), "stock Pi 1.9.0 removed install telemetry");
+	assert.ok(Schema.Compile(schema).Check(settings));
+	for (const key of Object.keys(settings)) assert.ok(key in (schema.properties as Json), key);
 	assert.equal(settings.theme, "belafonte-day/tokyonight-storm");
-	for (const model of settings.enabledModels) {
-		assert.match(model, /^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/);
-		assert.ok(!model.startsWith("router/"), "router models belong to the personal router profile");
+	assert.ok(!("defaultProvider" in settings));
+	assert.ok(!("defaultModel" in settings));
+	assert.ok(!("enabledModels" in settings));
+	assert.ok(!("modelTiers" in subagents));
+	assert.ok(!("agentModels" in subagents));
+	assert.deepEqual(personal.router, { auto: true });
+	assert.equal(personal.titleTier, "cheap");
+	const packages = defaults.packages;
+	assert.ok(Array.isArray(packages));
+	assert.ok(packages.includes("subscription-router"));
+	assert.ok(packages.indexOf("subscription-router") < packages.indexOf("subagents"));
+	assert.deepEqual(subagents.packageAgents, ["pi-preset"]);
+	assert.ok(!("trustedDirectories" in planMode));
+	assert.ok(!("safeSubcommands" in planMode));
+	assert.doesNotMatch(
+		JSON.stringify(defaults),
+		/enabledModels|apiKey|httpProxy|externalEditor|shellPath|trackingId|deviceId|https?:|\b(?:claude-|gpt-)/i,
+	);
+	const roles = personal.agentModels as Record<string, string>;
+	for (const [role, tier] of Object.entries(roles)) {
+		assert.ok(["*", "Explore", ...AGENTS].includes(role), role);
+		assert.match(tier, TIER_REF);
 	}
-	assert.ok(settings.enabledModels.includes(`${settings.defaultProvider}/${settings.defaultModel}`));
-	assert.deepEqual(JSON.stringify(settings).match(/https?:\/\/[^"]+/g), [
-		"https://pi.dev/schemas/settings.schema.json",
-	]);
+	assert.equal(roles["*"], "@default");
+	assert.equal(roles.Explore, "@cheap");
+	assert.equal(roles["code-reviewer"], "@review");
+	for (const agent of AGENTS) {
+		const routed = (roles[agent] ?? roles["*"]).startsWith("@routed-");
+		assert.equal(routed, ["debugger", "general-purpose"].includes(agent), agent);
+	}
 });
 
 test("footer code imports only node built-ins, declared peers, and its own siblings", () => {

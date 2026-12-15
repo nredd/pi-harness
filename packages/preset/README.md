@@ -1,10 +1,10 @@
 # @nredd/pi-preset
 
 Published to npm as `@nredd/pi-preset`. The package supplies the generic agent and workflow definitions below.
-Consumers select which resources to enable. Dotfiles owns personal configuration.
+Consumers select which resources to enable. Personal preferences live in `~/.pi/agent/settings.json`.
 Releases use the monorepo [publication workflow](../../docs/releases.md).
 
-Use your configuration manager to select resources. The package provides no installer or profile resolver.
+The full checkout reads `settings/defaults.json` through [`make harness-config`](../../README.md#applying-the-preset). Installing the package on its own leaves Pi settings unchanged.
 
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
@@ -72,11 +72,14 @@ A project agent file (`.pi/agents/<name>.md`) shadows the packaged agent the sam
 Select the replacement package before removing duplicate definitions through your configuration
 manager. Keep machine-local agents, skills, third-party skill installs and `AGENTS.md` local.
 
-Keep `agentModels` and `modelTiers` in each user's own `subagents.json`, not this package.
+The full checkout maps roles to tiers. Personal installs enable the
+[router's automatic tiers](../subscription-router/README.md#automatic-tiers).
+Session Kit uses `router/cheap` for personal session titles when that tier exists.
+The active enterprise manifest controls work model selection.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
 -> definition `model:` -> parent. Thus even a wildcard binding outranks a definition's model.
 The built-in `Explore` already requests `@cheap`; no duplicate Explore definition is needed.
-Bind that tier locally, and keep any intentional `agentModels["Explore"]` binding locally too.
+The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot override it.
 
 ## Footer behavior and configuration
 
@@ -183,7 +186,7 @@ Bind that tier locally, and keep any intentional `agentModels["Explore"]` bindin
 There is no footer config file, command, or custom settings key. It reads model metadata,
 OAuth state, context usage, branch/session entries and footer data from Pi; home abbreviation
 uses `HOME`, then `USERPROFILE`, then the OS home; SDK callers can instead inject `homeDir` through
-`createExpandedFooter`. It does not read `settings/personal-defaults.json`,
+`createExpandedFooter`. It does not read `settings/defaults.json`,
 router configuration files, `cacheWarming`, or the persisted compaction setting.
 
 ## Development layout
@@ -210,13 +213,18 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
   The quota row stays hidden unless a `router:rpc:usage` responder (the subscription router) answers
 - `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below
-- `settings/personal-defaults.json`: reference data only. Pi does not read it from a package. A
-  public-safe subset of the author's defaults: no `packages` pins, editor, shell, proxy, endpoint,
-  path, or auth settings, and no router models
+- [`settings/defaults.json`](settings/defaults.json) supplies the full checkout defaults.
+  The checkout loads agents, skills, prompts, themes and the footer directly from the preset.
+  Personal role assignments reference tiers only. Restricted children use the physical
+  candidates the router selects from Pi's current catalog. Only `general-purpose` and
+  `debugger` load the router in the child.
+  Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
+  selection wins. The preset keeps raw results and disables the browser and curator.
+  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
 
 Not included: global instructions (`AGENTS.md`), LAN, hardware, account, or credential details,
-private manifests, `keybindings.json` (empty), and the machine skills `chezmoi-sync` and
+private manifests, keybindings, and the machine skills `chezmoi-sync` and
 the home-automation skills. Those stay in dotfiles.
 
 ## Licenses
@@ -315,14 +323,14 @@ local copies (e.g. `packageAgents: false`) gets these grants only after it updat
 
 ## Models and roles
 
-Agents carry no `model:`; skills name tiers only. Bind tiers in your own `subagents.json`
-(`agentModels`, `modelTiers`), never here. A quota-parked tier waits; it never falls back to another tier.
+Agents carry no `model:` and skills name tiers only. For a full checkout, override
+`agentModels` and `modelTiers` under `piHarness.subagents` in `~/.pi/agent/settings.json`.
+Standalone installations use `subagents.json`. A quota-parked tier waits for its own reset.
 
 `principal-investigator` (a multi-round judge of findings, not diffs) is unpinned too; route it with
 `agentModels["principal-investigator"] = "@deep"` next to `code-reviewer` -> `@review`, and pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply: a parked tier waits, never substitutes. The binding itself is
-profile config, not preset content.
+dispatch. The same tier rules apply to its binding.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a

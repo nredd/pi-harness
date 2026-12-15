@@ -48,11 +48,12 @@ else # root
 .DEFAULT_GOAL := help
 PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
 PACKS := $(ROOT)/artifacts/archives
-.PHONY: help install harness-install harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
+.PHONY: help install harness-install harness-config harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
 
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
 		'make harness-install PREFIX=<new-directory>   Build HEAD for dotfiles' \
+		'make harness-config AGENT_DIR=<directory> [PLAN_ACCESS=<file>]   Apply the preset offline' \
 		'make harness-doctor    Inspect the installed checkout and Pi settings' \
 		'make check             Run every local verification' \
 		'make prek              Run all hooks against all files' \
@@ -65,6 +66,10 @@ help:
 
 harness-install:
 	@$(PYTHON) -m scripts.installer $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
+
+harness-config:
+	@test -n "$(AGENT_DIR)" || { echo 'Set AGENT_DIR to the destination Pi agent directory' >&2; exit 2; }
+	@.venv/bin/python -EsB -m scripts.settings --agent-dir "$(AGENT_DIR)" $(if $(PLAN_ACCESS),--plan-access "$(PLAN_ACCESS)") $(if $(LINK),--link "$(LINK)")
 
 harness-doctor:
 	@.venv/bin/python -IB scripts/doctor.py $(DOCTOR_ARGS)

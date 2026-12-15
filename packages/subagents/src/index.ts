@@ -145,7 +145,7 @@ import {
 	proposeModelTiers,
 	selectModel,
 } from "./model-selection.ts";
-import { configuredTierNames, tierDisclosure } from "./model-tiers.ts";
+import { configuredTierNames, setRouterTiers, THINKING_LEVELS, tierDisclosure } from "./model-tiers.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
 import {
 	clipNotice,
@@ -297,15 +297,6 @@ function formatLifetimeTokens(o: { lifetimeUsage: LifetimeUsage }): string {
 	const t = getLifetimeTotal(o.lifetimeUsage);
 	return t > 0 ? formatTokens(t) : "";
 }
-
-/**
- * Advertised thinking levels, ordered to mirror pi-ai's EXTENDED_THINKING_LEVELS
- * (`off` + every `ThinkingLevel`). Single source for the Agent tool description,
- * the generated-agent template, and the `/agents` wizard so these lists can't
- * drift behind pi again (#147). Availability of any level still depends on the
- * host pi version and the selected model — pi clamps unsupported levels down.
- */
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** Run time of an agent: frozen at `completedAt` once settled, else measured to `now`. */
 function recordElapsedMs(record: { startedAt: number; completedAt?: number }, now: number): number {
@@ -1822,6 +1813,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		const sessionFile = currentCtx?.sessionManager?.getSessionFile?.();
 		unwatchDetached?.();
 		unwatchDetached = undefined;
+		unwatchTiers();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();
@@ -2338,6 +2330,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		process.cwd(),
 		options.homeDir,
 	);
+
+	const unwatchTiers = pi.events.on("router:tiers", setRouterTiers);
 
 	// ---- Agent tool ----
 
@@ -3475,9 +3469,10 @@ Terse command-style prompts produce shallow, generic work.
 	let registeredAgentTool = withUsageReporting(agentTool);
 	let shownDescription = agentTool.description;
 	let shownTypeDescription = buildSubagentTypeDescription();
+	let shownModelDescription = modelParamDescription();
 	pi.registerTool(registeredAgentTool);
 	/**
-	 * Re-register `Agent` with a description and `subagent_type` text rebuilt from
+	 * Re-register `Agent` with a description, `model` and `subagent_type` text rebuilt from
 	 * the current registry. Wraps the unwrapped `agentTool` again, never the
 	 * previous wrapper, so usage is reported once. A no-op when nothing the model
 	 * sees changed. `registeredAgentTool` is what the mention path reads, so it
@@ -3486,12 +3481,20 @@ Terse command-style prompts produce shallow, generic work.
 	function refreshAgentTool(): void {
 		const description = buildAgentToolDescription();
 		const typeDescription = buildSubagentTypeDescription();
-		if (description === shownDescription && typeDescription === shownTypeDescription) return;
+		const modelDescription = modelParamDescription();
+		if (
+			description === shownDescription &&
+			typeDescription === shownTypeDescription &&
+			modelDescription === shownModelDescription
+		)
+			return;
+		shownModelDescription = modelDescription;
 		shownDescription = description;
 		shownTypeDescription = typeDescription;
 		const properties = {
 			...agentTool.parameters.properties,
 			subagent_type: Type.String({ description: typeDescription }),
+			model: Type.Optional(Type.String({ description: modelDescription })),
 		};
 		registeredAgentTool = withUsageReporting({
 			...agentTool,

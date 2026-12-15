@@ -315,7 +315,7 @@ export async function admitModelSelection(
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
 		registry,
 		binding: selection.tierBinding,
-		admit: (ref) => admissionOutcome(events, ref, options),
+		admit: (ref, portable) => admissionOutcome(events, ref, { ...options, portable }),
 	});
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;

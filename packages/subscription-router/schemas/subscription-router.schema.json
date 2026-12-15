@@ -2,8 +2,17 @@
 	"$schema": "http://json-schema.org/draft-07/schema#",
 	"title": "Subscription router configuration",
 	"type": "object",
-	"required": ["profiles"],
+	"anyOf": [{ "required": ["profiles"] }, { "required": ["auto"], "properties": { "auto": { "const": true } } }],
+	"if": { "required": ["providerOrder"] },
+	"then": { "required": ["auto"], "properties": { "auto": { "const": true } } },
 	"properties": {
+		"auto": { "type": "boolean" },
+		"providerOrder": {
+			"type": "array",
+			"items": { "$ref": "#/definitions/providerId" },
+			"minItems": 1,
+			"uniqueItems": true
+		},
 		"profiles": {
 			"type": "object",
 			"propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]*$" },

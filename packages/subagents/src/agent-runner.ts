@@ -63,6 +63,7 @@ import { withMemoryTools } from "./memory-tools.ts";
 import type { ModelCallEvent } from "./model-call.ts";
 import type { ModelFallback } from "./model-resolver.ts";
 import type { ModelSelection } from "./model-selection.ts";
+import { tierThinking } from "./model-tiers.ts";
 import {
 	createNestedSubagentTools,
 	getMaxSubagentDepth,
@@ -1482,8 +1483,8 @@ async function runClaimedAgent(
 	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
-	// Resolve thinking level: explicit option > agent config > undefined (inherit)
-	const thinkingLevel = options.thinkingLevel ?? agentConfig?.thinking;
+	const thinkingLevel =
+		options.thinkingLevel ?? tierThinking(options.modelSelection.tierBinding, childModel) ?? agentConfig?.thinking;
 
 	const disallowedSet = agentConfig?.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
 

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { formatToolsSuffix } from "../src/index.ts";
+import { setRouterTiers } from "../src/model-tiers.ts";
 import { setWorktreeIsolationEnabled } from "../src/worktree.ts";
 import { bootPi, type SessionStartHandler, startSession } from "./fixtures/boot-extension.ts";
 import subagentsExtension from "./fixtures/home-extension.ts";
@@ -157,6 +158,23 @@ describe("toolDescriptionMode", () => {
 		const visible = `${tool.description}\n${JSON.stringify(tool.parameters)}`;
 		for (const member of members) expect(visible).not.toContain(member);
 		expect(visible).not.toContain('"haiku"');
+	});
+
+	it("refreshes compact model guidance after automatic tiers arrive at session start", async () => {
+		const tools = setup({ toolDescriptionMode: "compact" }, () => {
+			writeFileSync(
+				join(hermeticAgentDir, "subagents.json"),
+				JSON.stringify({
+					modelTiers: { "routed-default": ["router/default"] },
+					modelResolution: { routerTiers: true },
+				}),
+			);
+		});
+		setRouterTiers({ cheap: [{ model: "vendor/fast" }], default: [{ model: "vendor/main" }] });
+		await startSession(handlers, true);
+		const text = tools.get("Agent").parameters.properties.model.description;
+		expect(text).toContain("@cheap, @default");
+		expect(text).not.toContain("vendor/");
 	});
 
 	it("keeps the generic model guidance when no tiers are configured", () => {

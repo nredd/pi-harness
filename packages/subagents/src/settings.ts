@@ -618,6 +618,7 @@ function sanitize(raw: unknown): SubagentsSettings {
 	}
 	if (r.modelResolution && typeof r.modelResolution === "object" && !Array.isArray(r.modelResolution)) {
 		out.modelResolution = {};
+		if ((r.modelResolution as ModelResolution).routerTiers === true) out.modelResolution.routerTiers = true;
 		for (const key of ["onUnmapped", "onUnavailable"] as const) {
 			const mode = (r.modelResolution as Record<string, unknown>)[key];
 			if (mode === "error" || mode === "inherit") out.modelResolution[key] = mode;
