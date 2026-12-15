@@ -33,8 +33,9 @@ make -s harness-install PREFIX="$candidate" INSTALL_ARGS=--json
 
 The same CLI is available as `uv run --no-sync python -m scripts.installer --prefix "$candidate"`.
 It prints the installation path, or with `--json`, the `revision`, `root`, `cli` and `packages` paths.
-Build logs go to stderr. The installer extracts the committed source beside the destination, installs
-the locked workspace, builds the packages, checks each extension entry and runs the pinned Pi CLI
+Build logs go to stderr. The installer extracts the committed source beside the destination, prepares
+the doctor's Python environment from `pyproject.toml`, installs the locked npm workspace,
+builds the packages, checks each extension entry and runs the pinned Pi CLI
 in a disposable home. It needs Git, uv, Node, npm and the host build tools. It refuses existing
 paths and moves the completed directory into place only after all checks pass.
 
@@ -45,8 +46,8 @@ from the completed installation to verify all extensions in offline sessions on 
 
 ### Checking an installation
 
-Run `make harness-doctor` in the selected checkout. The read-only doctor uses uv and the root
-Python project. On first use uv installs the JSON Schema validator.
+Run `make harness-doctor` in the selected checkout. The doctor uses the installed Python environment
+and works offline, including on its first run. It leaves the checkout and profile unchanged.
 The doctor reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example, dotfiles
 can inspect an explicit profile and consume the result as JSON.
 

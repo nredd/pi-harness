@@ -61,6 +61,10 @@ def install(prefix: Path) -> dict[str, object]:
         root = stage / "checkout"
         with tarfile.open(archive) as source:
             source.extractall(root, filter="data")
+        # The doctor must work offline after the staged directory moves to its final path.
+        env = {**os.environ, "UV_PROJECT": ".", "UV_PROJECT_ENVIRONMENT": ".venv", "VIRTUAL_ENV": ""}
+        for args in (["uv", "venv", "--relocatable", ".venv"], ["uv", "sync", "--no-dev"]):
+            subprocess.run(args, cwd=root, env=env, check=True, stdout=sys.stderr)
         subprocess.run(
             ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
             cwd=root,

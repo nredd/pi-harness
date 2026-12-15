@@ -66,7 +66,7 @@ harness-install:
 	@$(PYTHON) -m scripts.installer $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
 
 harness-doctor:
-	@uv run --no-dev python -m scripts.doctor $(DOCTOR_ARGS)
+	@.venv/bin/python -IB scripts/doctor.py $(DOCTOR_ARGS)
 
 install:
 	npm ci --include=dev --ignore-scripts --no-audit --no-fund

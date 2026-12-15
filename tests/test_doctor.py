@@ -89,9 +89,12 @@ def checks(home: Path, *, strict: bool = False) -> dict[str, str]:
 
 
 def test_installed_checkout_is_read_only(
-    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    def snapshot() -> dict[Path, bytes | None]:
+        return {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
     assert doctor.main(["--strict", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["ok"] is True
@@ -105,7 +108,7 @@ def test_installed_checkout_is_read_only(
         "model-tiers": "pass",
         "memory-pins": "pass",
     }
-    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+    assert snapshot() == before
     monkeypatch.setenv("PI_CODING_AGENT_DIR", home.as_uri())
     monkeypatch.setattr("sys.argv", ["doctor"])
     with pytest.raises(SystemExit) as result:

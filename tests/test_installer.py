@@ -20,15 +20,16 @@ VERSION = "1.9.0"
 
 @pytest.fixture
 def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Model the three external programs. No executable test fixtures or real installations."""
+    """Model the external programs without installing anything."""
     calls: list[str] = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "outside")
     monkeypatch.setenv("PI_MEMORY_DIR", "outside")
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "outside")
 
     def run(args: list[str], **options: object) -> subprocess.CompletedProcess:
         command = Path(args[0]).name
-        calls.append(command)
+        calls.append(" ".join(args) if command == "uv" else command)
         assert options["check"]
         stdout = ""
         if command == "git" and args[1] == "rev-parse":
@@ -46,6 +47,13 @@ def tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
                     member = tarfile.TarInfo(name)
                     member.size = len(data)
                     archive.addfile(member, io.BytesIO(data))
+        elif command == "uv":
+            root = options["cwd"]
+            assert isinstance(root, Path)
+            assert (root / "package.json").is_file()
+            env = options["env"]
+            assert isinstance(env, dict)
+            assert env["UV_PROJECT_ENVIRONMENT"] == ".venv"
         elif command == "npm":
             if args[1] == "ci":
                 assert "--ignore-scripts" in args
@@ -82,7 +90,7 @@ def test_install(tools: list[str], capsys: pytest.CaptureFixture[str]) -> None:
         "cli": str(target / "node_modules/.bin/pi"),
         "packages": [str(target / "packages/one")],
     }
-    assert tools == ["git", "git", "npm", "npm", "pi"]
+    assert tools == ["git", "git", "uv venv --relocatable .venv", "uv sync --no-dev", "npm", "npm", "pi"]
     assert (target / "packages/one/dist/index.ts").is_file()
     assert list(target.parent.iterdir()) == [target]
 
@@ -116,7 +124,7 @@ def test_existing_install_is_untouched(kind: str, tools: list[str]) -> None:
 
 @pytest.mark.usefixtures("tools")
 @pytest.mark.parametrize(
-    "failure", ["fetch", "install", "build", "version", "entry", "empty", "missing-program"]
+    "failure", ["fetch", "venv", "sync", "install", "build", "version", "entry", "empty", "missing-program"]
 )
 def test_failure_discards_staging(
     failure: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -129,7 +137,7 @@ def test_failure_discards_staging(
     def fail(args: list[str], **options: Any) -> subprocess.CompletedProcess:
         if failure == "missing-program":
             raise FileNotFoundError("git")
-        if args[1] == {"fetch": "archive", "install": "ci", "build": "run"}.get(failure):
+        if args[1] == {"fetch": "archive", "install": "ci", "build": "run"}.get(failure, failure):
             raise subprocess.CalledProcessError(1, args)
         result = run(args, **options)
         if failure == "version" and args[1] == "--version":
