@@ -7,16 +7,14 @@
 use crate::guard::Bounds;
 use crate::{ErrorCode, ProtocolError};
 
-/// Advisory read-only identity of the helper's Windows session and input desktop.
-/// A disconnect/reconnect can race both state checks. This is not authorization;
-/// action-time desktop and session validation remains the sole guard.
+/// Read-only identity of the helper's Windows session and input desktop.
 #[derive(Debug, serde::Serialize)]
 pub struct SessionDiagnostics {
     /// Windows session ID of the helper process.
     pub session_id: u32,
     /// Name of the helper process's window station.
     pub window_station: String,
-    /// Sampled input desktop name, which may be stale across a reconnect.
+    /// Name of the current input desktop.
     pub input_desktop: String,
     /// Mandatory integrity-level RID of the helper process token.
     pub integrity_level: u32,
