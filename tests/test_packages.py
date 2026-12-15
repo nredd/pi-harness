@@ -283,3 +283,81 @@ def test_deletion_only_change(workspace: Path) -> None:
     (workspace / "package.json").unlink()
     with pytest.raises(ValueError, match="manifest"):
         packages.check()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        'const inputs = ["unrelated", "../../tests/tool.ts"]',
+        'const target = join(repoRoot, "scripts", "release.py")',
+        'process.env.GITHUB_WORKSPACE + "/tests/one.ts"',
+        'const target = join(\n  "..",\n  "..",\n  "scripts",\n  "tool.py"\n)',
+        'const job = "npm --prefix $INIT_CWD run check"',
+        'const cmd = "$INIT_CWD/scripts/foo"',
+    ],
+)
+def test_computed_root_edges(tmp_path: Path, expression: str) -> None:
+    package = tmp_path / "packages/example"
+    package.mkdir(parents=True)
+    (package / "fixture.mjs").write_text(expression)
+    with pytest.raises(ValueError, match="root dependency"):
+        check_package(package)
+
+
+@pytest.mark.parametrize("literal", ["../../scripts/packages.py", "../../tests/integration/test.ts"])
+def test_relative_dependency_in_shared_recipes(workspace: Path, literal: str) -> None:
+    Path("Makefile").write_text(f"check:\n\tnode {literal}\nelse # root\n")
+    with pytest.raises(ValueError, match="Makefile"):
+        packages.check()
+
+
+@pytest.mark.parametrize("target", ["@nredd/pi-test-lib/clock", "../../test-lib/src/clock.ts"])
+def test_test_lib_is_not_a_product_dependency(workspace: Path, target: str) -> None:
+    (workspace / "src/index.ts").write_text(f'import "{target}"')
+    with pytest.raises(ValueError, match="shipped"):
+        packages.check()
+
+
+def test_nested_stock_sdk_cannot_disagree(workspace: Path) -> None:
+    path = Path("package-lock.json")
+    lock = json.loads(path.read_text())
+    lock["packages"]["packages/example/node_modules/@earendil-works/pi-ai"] = {"version": "0.1.0"}
+    path.write_text(json.dumps(lock))
+    with pytest.raises(ValueError, match="stock"):
+        packages.check()
+
+
+def test_fold_preserves_existing_entries_and_headings(workspace: Path) -> None:
+    folder = workspace / "changes"
+    folder.mkdir()
+    log = workspace / "CHANGELOG.md"
+    log.write_text(
+        "# Heading\n\n## [Unreleased]\n\n### Changed\n\n- Existing entry\n\n"
+        "## [1.0.0]\n\n### Changed\n\n- Released entry\n"
+    )
+    bullet = "- An update ([#9](https://github.com/nredd/pi-harness/issues/9))\n"
+    (folder / "9.changed.md").write_text(bullet)
+    (folder / "9.fixed.md").write_text(bullet.replace("An update", "A fix"))
+    packages.fold(workspace, write=True)
+    current, previous = log.read_text().split("## [1.0.0]")
+    assert current.count("### Changed") == 1
+    assert current.index("Existing entry") < current.index("An update") < current.index("### Fixed")
+    assert previous == "\n\n### Changed\n\n- Released entry\n"
+    (folder / "9.changed.md").write_text(bullet)
+    with pytest.raises(ValueError, match="already"):
+        packages.fold(workspace, write=True)
+    assert (folder / "9.changed.md").is_file()
+
+
+def test_declared_file_must_ship(sample: tuple[Path, dict]) -> None:
+    package, data = sample
+    data["files"].append("scripts/setup.mjs")
+    (package / "package.json").write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=r"scripts/setup\.mjs"):
+        packages.archive(package, pack(package, data))
+
+
+def test_unlisted_material_fails(sample: tuple[Path, dict]) -> None:
+    package, data = sample
+    with pytest.raises(ValueError, match="unlisted material"):
+        packages.archive(package, pack(package, data, extra="private.json"))

@@ -59,14 +59,42 @@ DELEGATE = re.compile(
     r"|(?:\$\(MAKE\)|\bmake)\s+(?:check-contracts|check-scripts|check-integration|prek)\b"
 )
 ROOT_ALIAS = re.compile(
-    r"""(?:\$\(ROOT\)|\$\{(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\}|\$ROOT|@/|#)(?:/)?(scripts|tests)/"""
+    r"""(?:\$\(ROOT\)|\$\{?(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\}?|@/|#)/*(?:scripts|tests)\b"""
+    r"""|\b(?:repoRoot|workspaceRoot|REPO_ROOT|ROOT|GITHUB_WORKSPACE|INIT_CWD)"""
+    r"""\s*[, +]\s*["'`]/*(?:scripts|tests)\b"""
+    r"""|(?:--prefix|-C)[= ]+["']?\$\{?(?:ROOT|INIT_CWD|GITHUB_WORKSPACE)\b"""
 )
 JOIN = re.compile(r"""["']\s*(?:,|\+)\s*["']""")
 
 
+def check_edges(package: Path, path: Path, text: str) -> None:
+    """Inspect literal paths, including component lists, without parsing the source language."""
+    root = package.resolve().parents[1]
+    base = package if path.name == "Makefile" else path.parent
+    runtime = path.is_relative_to(package / "src") and package.name != "test-lib"
+    # Join literal components in calls that wrap over several lines. Keep the raw lines too:
+    # joining adjacent unrelated array strings could otherwise hide a complete path.
+    normalized = re.sub(r"\\+", "/", unquote(text))
+    for source in (normalized, JOIN.sub("/", normalized)):
+        for number, line in enumerate(source.splitlines(), 1):
+            if line.lstrip().startswith(("//", "#", "*", "/*")):
+                continue
+            if runtime and SHARED in line:
+                raise ValueError(f"{path}:{number}: shipped code cannot depend on {SHARED}")
+            if DELEGATE.search(line) or ROOT_ALIAS.search(line):
+                raise ValueError(f"{path}:{number}: root dependency via {line.strip()}")
+            if not any(word in line for word in ("scripts", "tests", "test-lib")):
+                continue
+            for relative in PATH.findall(line):
+                target = (base / relative).resolve()
+                if any(target.is_relative_to(root / tree) for tree in ("scripts", "tests")):
+                    raise ValueError(f"{path}:{number}: root dependency {target} via {line.strip()}")
+                if runtime and target.is_relative_to(root / "packages/test-lib"):
+                    raise ValueError(f"{path}:{number}: shipped code cannot depend on {SHARED}")
+
+
 def check_package(package: Path, files: Iterable[Path] | None = None) -> None:
     """Check package paths relative to their caller, even if the target was deleted."""
-    root = package.resolve().parents[1]
     for path in files if files is not None else package.rglob("*"):
         if path.is_symlink():
             raise ValueError(f"{path}: root dependency or ambiguous symlink to {path.resolve()}")
@@ -75,19 +103,26 @@ def check_package(package: Path, files: Iterable[Path] | None = None) -> None:
         text = path.read_bytes()
         if text.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe")):
             raise ValueError(f"{path}: tracked executable")
-        base = package if path.name == "Makefile" else path.parent
-        for number, line in enumerate(text.decode(errors="replace").splitlines(), 1):
-            if line.lstrip().startswith(("//", "#", "*", "/*")):
-                continue
-            edge = re.sub(r"\\+", "/", unquote(line))
-            if DELEGATE.search(edge) or ROOT_ALIAS.search(edge):
-                raise ValueError(f"{path}:{number}: root dependency via {line.strip()}")
-            if "scripts" not in edge and "tests" not in edge:
-                continue
-            for relative in PATH.findall(JOIN.sub("/", edge)):
-                target = (base / relative).resolve()
-                if any(target.is_relative_to(root / tree) for tree in ("scripts", "tests")):
-                    raise ValueError(f"{path}:{number}: root dependency {target} via {line.strip()}")
+        check_edges(package, path, text.decode(errors="replace"))
+
+
+def merge_fragments(log: Path, section: str, bullets: dict[str, tuple[int, str]]) -> str:
+    """Keep existing headings and legacy bullets while adding each new entry exactly once."""
+    blocks = re.split(r"(?m)(?=^### )", section)
+    for category in CATEGORIES:
+        entries = [line for line in sorted(bullets, key=bullets.__getitem__) if bullets[line][1] == category]
+        if not entries:
+            continue
+        if any(line.rstrip() in section.splitlines() for line in entries):
+            raise ValueError(f"{log}: fragment already in Unreleased")
+        title = f"### {category.title()}"
+        for i, block in enumerate(blocks):
+            if block.partition("\n")[0] == title:
+                blocks[i] = block.rstrip() + "\n" + "".join(entries)
+                break
+        else:
+            blocks.append(title + "\n" + "".join(entries))
+    return "\n\n".join(block.strip() for block in blocks if block.strip())
 
 
 def fold(package: Path, *, write: bool = False) -> None:
@@ -115,13 +150,10 @@ def fold(package: Path, *, write: bool = False) -> None:
     if before.count(heading) != 1:
         raise ValueError(f"{log}: expected one Unreleased section")
     above, below = before.split(heading)
-    for category in CATEGORIES:
-        entries = [line for line in sorted(bullets, key=bullets.__getitem__) if bullets[line][1] == category]
-        if entries:
-            above += "" if above.endswith("\n") else "\n"
-            heading += f"\n### {category.title()}\n\n" + "".join(entries)
+    section, boundary, history = below.partition("\n## ")
+    section = merge_fragments(log, section, bullets)
     if write:
-        log.write_text(above + heading + below)
+        log.write_text(above + heading + "\n" + section + "\n" + boundary + history)
         for path in files:
             path.unlink()
 
@@ -135,7 +167,10 @@ def check_manifest(package: Path, data: dict, lock: dict) -> None:
         raise ValueError(f"{name}: missing verification entry")
     if not (data.get("pi", {}).get("extensions") or data.get("exports")):
         raise ValueError(f"{name}: declare extensions or library exports")
-    if SHARED in data.get("dependencies", {}):
+    if any(
+        SHARED in data.get(field, {})
+        for field in ("dependencies", "optionalDependencies", "peerDependencies")
+    ):
         raise ValueError(f"{name}: shipped code cannot depend on {SHARED}")
     for group in ("dependencies", "devDependencies"):
         for dependency, version in data.get(group, {}).items():
@@ -153,7 +188,16 @@ def check() -> None:
     for name in STOCK:
         dependency = f"@earendil-works/{name}"
         pin = root["overrides"][dependency]
-        if not re.fullmatch(r"\d+\.\d+\.\d+", pin) or lock["node_modules/" + dependency]["version"] != pin:
+        key = "node_modules/" + dependency
+        if (
+            not re.fullmatch(r"\d+\.\d+\.\d+", pin)
+            or key not in lock
+            or any(
+                item["version"] != pin
+                for path, item in lock.items()
+                if path == key or path.endswith("/" + key)
+            )
+        ):
             raise ValueError(f"{dependency}: stock pin differs from lock")
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "packages"]).decode().split("\0")
     paths = [Path(path) for path in tracked if path]
@@ -166,11 +210,10 @@ def check() -> None:
         entries = {f.parts[2] for f in files}
         if not REQUIRED <= entries <= ALLOWED:
             raise ValueError(f"{package}: missing {REQUIRED - entries}, unexpected {entries - ALLOWED}")
+        check_edges(package, Path("Makefile"), shared)
         check_package(package, files)
         check_manifest(package, json.loads((package / "package.json").read_text()), lock)
         fold(package)
-    if DELEGATE.search(shared) or ROOT_ALIAS.search(shared):
-        raise ValueError("Makefile: package mode has a root dependency")
 
 
 def entries(value: object) -> Iterator[str]:
@@ -235,6 +278,12 @@ def archive(package: Path, path: Path) -> None:
                 raise ValueError(f"{path}: development file {name}")
             names.add(name)
         required = {"package.json", "README.md", "LICENSE"}
+        # npm's files list selects subtrees or patterns. Only literal files are obligations.
+        selected = [item.rstrip("/") for item in data["files"]]
+        required.update(item for item in selected if Path(item).suffix and not re.search(r"[*?[]", item))
+        for name in names - required:
+            if not any(name.startswith(item + "/") or Path(name).full_match(item) for item in selected):
+                raise ValueError(f"{path}: unlisted material {name}")
         notices = [package / "LICENSE", *package.glob("NOTICE*"), *package.glob("licenses/*")]
         required.update(str(f.relative_to(package)) for f in notices)
         if missing := required - names:
