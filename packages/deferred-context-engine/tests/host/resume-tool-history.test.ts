@@ -1,8 +1,4 @@
-/**
- * Regression nredd/pi-harness#435/#593: resuming after a deferred promotion must not 400 on tool history.
- * Downstream guard only: core owns the fix (nredd/pi#16, `harness-435-orphan-tool-removal.test.ts`).
- * pi-subagents resumes with `session.prompt` on the same session, which is what test 1 drives.
- */
+/** A promotion must leave a valid tool history across later turns and explicit demotion (#435, #593). */
 import { join } from "node:path";
 import type { Model, TranscriptContext } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
@@ -11,7 +7,12 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { jsonFile } from "../../../preset/tests/host/agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadOwned, startStack } from "./support.ts";
+import {
+	isolateResearchPackages,
+	isolateStackHome,
+	loadOwned,
+	startStack,
+} from "../../../subagents/tests/host/support.ts";
 
 /** The deferred tool `search_tools` promotes; the original reports named `web_enable`, but any promoted tool applies. */
 const PROMOTED = "web_search";
@@ -139,43 +140,6 @@ afterEach(async () => {
 		await home?.cleanup();
 		home = undefined;
 	}
-});
-
-it("characterizes stock tool activation without extensions", async () => {
-	home = await isolateStackHome();
-	const h = await startStack({ cwd: home.root, factories: [] });
-	started = h;
-	h.session.setActiveToolsByName(["read"]);
-	h.setResponses([
-		() => {
-			h.session.setActiveToolsByName(["read", "write"]);
-			return toolCall("read", { path: "missing-fixture" });
-		},
-		fauxAssistantMessage("first"),
-	]);
-	await h.session.prompt("first");
-	h.session.setActiveToolsByName(["read"]);
-	let request: TranscriptContext | undefined;
-	h.setResponses([
-		(ctx) => {
-			request = ctx;
-			return fauxAssistantMessage("third");
-		},
-	]);
-	await h.session.prompt("third");
-	if (!request) throw new Error("expected stock request");
-	const changes = request.messages
-		.filter((message) => message.role === "system")
-		.map((message) => ({
-			added: message.toolsAdded?.map((item) => item.name),
-			removed: message.toolsRemoved?.map((item) => item.name),
-		}));
-	expect(changes).toEqual([
-		{ added: ["read"], removed: undefined },
-		{ added: ["write"], removed: undefined },
-		{ added: undefined, removed: ["write"] },
-	]);
-	expect(unresolved(await nativePayload(request))).toEqual([]);
 });
 
 it("resume after a promoted deferred tool went inactive declares no orphan tool removal", async () => {

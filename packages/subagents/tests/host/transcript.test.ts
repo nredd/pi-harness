@@ -6,9 +6,9 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
-import { loadFork } from "../../../subagents/tests/host/support.ts";
+import { deferred, GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import { FINAL, reload, rowOf } from "../../../todo/tests/host/todo-support.ts";
-import { deferred, GoalStack, outcomes, tool } from "./goal-support.ts";
+import { loadFork } from "./support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness;

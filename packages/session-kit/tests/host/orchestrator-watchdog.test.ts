@@ -1,5 +1,5 @@
 /** Exercise the real prompt-template expansion and root settlement with a fake clock. */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DefaultResourceLoader, type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -12,10 +12,10 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionKit } from "../../../session-kit/src/index.ts";
-import { ControlledProcesses, configFor, spoken } from "../../../session-kit/tests/fixtures/session.ts";
-import { advance, type Notify, notifyMock, reconcileTurn } from "../../../session-kit/tests/fixtures/watchdog.ts";
-import { isolateStackHome, loadFork } from "./support.ts";
+import { isolateStackHome, loadFork } from "../../../subagents/tests/host/support.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { ControlledProcesses, configFor, spoken } from "../fixtures/session.ts";
+import { advance, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
 
 const HOUR = 3_600_000;
 
@@ -48,9 +48,9 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		notify = notifyMock();
 		const agentDir = join(home.root, "agent");
 		mkdirSync(join(agentDir, "prompts"), { recursive: true });
-		writeFileSync(
+		copyFileSync(
+			new URL("../../../preset/prompts/orchestrator.md", import.meta.url),
 			join(agentDir, "prompts", "orchestrator.md"),
-			"---\ndescription: Drive the scoped issue and PR fleet in this main session\n---\nRead `~/.pi/agent/agents/orchestrator.md` and execute its main session loop here. You own dispatch, monitoring and merge admission; do not delegate the driver role.\n\nUser scope and constraints: $ARGUMENTS\n",
 		);
 		const loader = new DefaultResourceLoader({
 			cwd: home.root,

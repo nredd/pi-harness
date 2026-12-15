@@ -12,10 +12,10 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
-import { createSessionKit } from "../../../session-kit/src/index.ts";
-import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
-import { reconcileTurn } from "../../../session-kit/tests/fixtures/watchdog.ts";
-import { isolateStackHome, loadOwned } from "./support.ts";
+import { isolateStackHome, loadOwned } from "../../../subagents/tests/host/support.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { configFor } from "../fixtures/session.ts";
+import { reconcileTurn } from "../fixtures/watchdog.ts";
 
 const PINNED_TOOLS = ["search_tools", "orchestrator_checkpoint"];
 

@@ -10,7 +10,7 @@ const homeFiles = [
 	"tests/scenarios/worktree-isolation-e2e.test.ts",
 ];
 
-const config = definePackageConfig([...sources, "tests/host/native-timers.ts", "tests/host/support.ts"], {
+const config = definePackageConfig([...sources, "tests/host/support.ts"], {
 	// `istanbul`, NOT the `v8` default. v8 under-reports badly on this suite:
 	// `src/env.ts` came out at 54.54% for the full run but 90.9% for
 	// `vitest run --coverage test/env.test.ts` — coverage cannot fall as more

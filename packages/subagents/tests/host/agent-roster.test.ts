@@ -1,4 +1,4 @@
-/** Slice 1 on real, headless parent/child sessions and credential-free faux transports. */
+/** Roster permissions on real, headless parent/child sessions and credential-free faux transports. */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8,14 +8,14 @@ import { outcomes, settled, text, toolCall, toolCalls } from "@nredd/pi-test-lib
 import { createHarness, createTestUiContext, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import planMode from "../../../plan-mode/src/plan-mode.ts";
-import { AgentManager } from "../../../subagents/src/agent-manager.ts";
-import type { RootAuditEvent, RosterEntry } from "../../../subagents/src/agent-roster.ts";
-import { createSubagentsExtension } from "../../../subagents/src/index.ts";
-import { PLAN_MODE_STATE_QUERY } from "../../../subagents/src/plan-mode-children.ts";
-import type { AgentRecord } from "../../../subagents/src/types.ts";
-import { createWorkflowHost } from "../../../subagents/src/workflow/host.ts";
-import { workflowRunId } from "../../../subagents/src/workflow/task.ts";
-import { answer, ScenarioSession, spawn } from "../../../subagents/tests/fixtures/scenario-session.ts";
+import { AgentManager } from "../../src/agent-manager.ts";
+import type { RootAuditEvent, RosterEntry } from "../../src/agent-roster.ts";
+import { createSubagentsExtension } from "../../src/index.ts";
+import { PLAN_MODE_STATE_QUERY } from "../../src/plan-mode-children.ts";
+import type { AgentRecord } from "../../src/types.ts";
+import { createWorkflowHost } from "../../src/workflow/host.ts";
+import { workflowRunId } from "../../src/workflow/task.ts";
+import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
 
 let fixture: ScenarioSession;
 afterEach(async () => {

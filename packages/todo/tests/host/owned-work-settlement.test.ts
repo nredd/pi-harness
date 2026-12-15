@@ -6,13 +6,13 @@ import type { Harness } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStack, ask, ROOT } from "../../../preset/tests/host/agents-support.ts";
+import { isolateStackHome, loadFork, startStack } from "../../../subagents/tests/host/support.ts";
 import {
 	CHILD_REMINDER_MESSAGE_TYPE,
 	HELD_REMINDER_MESSAGE_TYPE,
 	STATE_ENTRY_TYPE,
 	type Task,
-} from "../../../todo/src/tool/types.ts";
-import { isolateStackHome, loadFork, startStack } from "./support.ts";
+} from "../../src/tool/types.ts";
 
 const CHILD_REMINDER_MARKER = "[rpiv-todo] Delegated task had in_progress todos when this run tried to finish.";
 

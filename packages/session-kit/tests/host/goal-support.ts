@@ -8,7 +8,6 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import type { Harness, HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
-import { freezeNativeTimers } from "../../../subagents/tests/host/native-timers.ts";
 import { assertHostIdentity, isolateStackHome, startStack } from "../../../subagents/tests/host/support.ts";
 import type { Profile } from "../../../subscription-router/src/config.ts";
 import { ProviderDenialLatch } from "../../../subscription-router/src/exhaustion.ts";
@@ -21,6 +20,7 @@ import {
 } from "../../../subscription-router/src/usage.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { configFor } from "../fixtures/session.ts";
+import { freezeNativeTimers } from "./native-timers.ts";
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { nextEvent, outcomes, toolCall as tool } from "@nredd/pi-test-lib/faux";
@@ -125,7 +125,7 @@ export class GoalStack {
 
 	private constructor(readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
 
-	/** Isolate the home (and hold macOS wake assertions) before freezing timers. */
+	/** Isolate the home before freezing timers. */
 	static async create(): Promise<GoalStack> {
 		return new GoalStack(await isolateStackHome());
 	}

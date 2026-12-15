@@ -6,13 +6,13 @@ import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earend
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { DEFAULT_AGENTS } from "../../../subagents/src/default-agents.ts";
-import { explainModel } from "../../../subagents/src/model-explanation.ts";
-import { setAgentModels } from "../../../subagents/src/model-resolver.ts";
-import { setModelTiers, type TierDisclosure } from "../../../subagents/src/model-tiers.ts";
-import { hasFallback } from "../../../subagents/src/ui/fallback-flag.ts";
 import { type ChainEntry, parseConfig } from "../../../subscription-router/src/config.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
+import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
+import { explainModel } from "../../src/model-explanation.ts";
+import { setAgentModels } from "../../src/model-resolver.ts";
+import { setModelTiers, type TierDisclosure } from "../../src/model-tiers.ts";
+import { hasFallback } from "../../src/ui/fallback-flag.ts";
 
 const CHAIN: [ChainEntry, ChainEntry] = [
 	{ provider: "tier-haiku", id: "haiku" },

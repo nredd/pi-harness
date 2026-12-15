@@ -16,8 +16,8 @@ import { defaultConfig } from "../../../session-kit/src/config.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
 import { configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { complete, GoalStack, goalStates, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
+import { isolateStackHome, loadOwned, startStack } from "../../../subagents/tests/host/support.ts";
 import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
-import { isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 const ROUTINE_TOOLS = [
 	"git_status",
