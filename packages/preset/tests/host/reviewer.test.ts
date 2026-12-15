@@ -38,30 +38,37 @@ afterAll(async () => {
 	}
 });
 
-it("reviewer exposes only read under isolated portable-evidence mode", async () => {
+it("reviewer exposes read-only file and git tools without edit, write, or shell", async () => {
 	const answer = await ask(h, "code-reviewer", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
-	expect(answer.slice(6).trim().split(",").sort()).toEqual(["read"]);
+	expect(answer.slice(6).trim().split(",").sort()).toEqual([
+		"ext:pi-dev-tools/git_diff",
+		"ext:pi-dev-tools/git_log",
+		"ext:pi-dev-tools/git_show",
+		"ext:pi-dev-tools/git_status",
+		"find",
+		"grep",
+		"read",
+	]);
 });
 
-it("reviewer executes read and rejects git/search tools", async () => {
+it("reviewer executes read-only file and git inspection tools", async () => {
 	// The checkout has a real bare remote.
 	const { repo } = fixture;
-	const readAnswer = await ask(h, "code-reviewer", [toolCall("read", { path: join(repo, "a.txt") }), report]);
-	expect(readAnswer.startsWith("REPORT\n"), readAnswer).toBe(true);
-	expect(readAnswer, "read").toContain("one");
-	expect(readAnswer).not.toMatch(unavailable());
-	const blocked: { name: string; args: Parameters<typeof toolCall>[1] }[] = [
+	const calls: { name: string; args: Parameters<typeof toolCall>[1]; expectText?: string }[] = [
+		{ name: "read", args: { path: join(repo, "a.txt") }, expectText: "one" },
 		{ name: "git_diff", args: { cwd: repo } },
 		{ name: "git_show", args: { cwd: repo, rev: "HEAD" } },
 		{ name: "git_log", args: { cwd: repo } },
 		{ name: "git_status", args: { cwd: repo } },
-		{ name: "grep", args: { pattern: "two", path: join(repo, "a.txt") } },
-		{ name: "find", args: { pattern: "a.txt", path: repo } },
+		{ name: "grep", args: { pattern: "one", path: join(repo, "a.txt") }, expectText: "one" },
+		{ name: "find", args: { pattern: "a.txt", path: repo }, expectText: "a.txt" },
 	];
-	for (const entry of blocked) {
+	for (const entry of calls) {
 		const answer = await ask(h, "code-reviewer", [toolCall(entry.name, entry.args), report]);
-		expect(answer, entry.name).toMatch(unavailable(entry.name));
+		expect(answer.startsWith("REPORT\n"), entry.name).toBe(true);
+		expect(answer, entry.name).not.toMatch(unavailable());
+		if (entry.expectText) expect(answer, entry.name).toContain(entry.expectText);
 	}
 });
 

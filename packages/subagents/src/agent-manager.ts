@@ -64,7 +64,6 @@ import {
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
-import { reviewContextFor } from "./review-context.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -1380,13 +1379,6 @@ export class AgentManager {
 		// slot back and remove the copy, since nothing will ever settle this run.
 		// The lease goes back in `launch`, after the cleanup.
 		try {
-			// Anchor on the host session rather than the per-agent transcript.
-			record.reviewContext = reviewContextFor(
-				record,
-				this.agents.get(record.parentAgentId ?? ""),
-				ctx.cwd,
-				ctx.sessionManager?.getSessionId?.(),
-			);
 			this.onStart?.(record);
 		} catch (err) {
 			this.chargePool(record.chargedPool, -1);
@@ -1427,7 +1419,6 @@ export class AgentManager {
 			thinkingLevel: options.thinkingLevel,
 			structuredOutput: options.structuredOutput,
 			planGate: record.planGate,
-			reviewContext: record.reviewContext,
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,

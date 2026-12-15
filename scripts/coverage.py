@@ -50,8 +50,6 @@ def inventory(root: Path) -> dict[str, set[str]]:
     files.discard("packages/test-lib/src/runtime-builder.mjs")
     files |= {str(p) for p in root.glob("tests/host/*.ts") if not p.name.endswith(".test.ts")}
     reports = {"primary": files, "bun": files}
-    if name == "preset":
-        files.add(str(root / "skills/code-review/scripts/evidence.mjs"))
     if name == "computer-use":
         files |= {str(p) for p in root.glob("scripts/*.mjs")}
         reports["async"] = {str(root / "tests/fixtures/check-async.mjs")}
