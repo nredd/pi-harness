@@ -6,7 +6,8 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { assertDisplayServer } from "./linux-display-guard.mjs";
 import { createSmokeHooks } from "./stock-pi-smoke-hooks.mjs";
 
-const TEXT = "smoke text";
+const PHYSICAL = process.env.PI_CU_SMOKE_PHASE === "physical";
+const TEXT = PHYSICAL ? "physical text" : "smoke text";
 const MAX_DISCOVERY_ATTEMPTS = 40;
 const MAX_APPLIED_OBSERVATIONS = 10;
 const log = (record) => fs.appendFileSync(process.env.PI_CU_SMOKE_LOG, `${JSON.stringify(record)}\n`);
@@ -21,8 +22,56 @@ const call = (name, args) => ({ name, args });
 const rootOf = (results) => /@r\d+/.exec(textOf(results[0]))?.[0];
 const stateOf = (result) => result.details?.capture?.stateId;
 
+const center = (result) => {
+	const rect = result.details?.target?.rect;
+	return rect ? { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 } : undefined;
+};
+
+/**
+ * The physical script: coordinate clicks and unscoped typing, so every step is XTEST delivery. The entry value
+ * and the status label are then observed through separate semantic reads.
+ */
+function nextPhysicalCall(results) {
+	const last = results.at(-1);
+	const text = last ? textOf(last) : "";
+	switch (results.length) {
+		case 0:
+			return call("find_roots", { text: "PI CU SYNTHETIC FIXTURE" });
+		case 1:
+			// Coordinates need an image-bearing state, so the physical script observes visually.
+			return call("observe_ui", { root: rootOf(results), mode: "visual" });
+		case 2:
+			return call("inspect_ui", { stateId: stateOf(last), ref: refFor(text, "Synthetic entry") });
+		case 3:
+			return call("inspect_ui", { stateId: stateOf(results[1]), ref: refFor(textOf(results[1]), "Apply") });
+		case 4:
+			return call("act_ui", {
+				stateId: stateOf(results[1]),
+				actions: [
+					{ action: "click", ...center(results[2]) },
+					{ action: "typeText", text: TEXT },
+				],
+			});
+		case 5:
+			return call("observe_ui", { root: rootOf(results), mode: "visual" });
+		case 6:
+			return call("read_text", { ref: refFor(text, "Synthetic entry"), stateId: stateOf(last) });
+		case 7:
+			return call("act_ui", {
+				stateId: stateOf(results[5]),
+				actions: [{ action: "click", ...center(results[3]) }],
+			});
+		default: {
+			const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");
+			const observe = results.length === 8 || (!applied && results.length < 8 + MAX_APPLIED_OBSERVATIONS);
+			return observe ? call("observe_ui", { root: rootOf(results), mode: "semantic" }) : undefined;
+		}
+	}
+}
+
 /** Choose the next scripted tool call from the tool results so far; `undefined` ends the run. */
 function nextCall(results) {
+	if (PHYSICAL) return nextPhysicalCall(results);
 	const last = results.at(-1);
 	const text = last ? textOf(last) : "";
 	switch (results.length) {

@@ -132,53 +132,61 @@ try {
 	await fs.writeFile(logPath, "");
 	const pi = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
 	const computerUse = path.join(prefix, "node_modules", "@nredd", "pi-computer-use", "src", "index.ts");
-	const run = start(
-		process.execPath,
-		[
-			pi,
-			"--offline",
-			"--no-session",
-			"-ne",
-			"-ns",
-			"-np",
-			"-nc",
-			"--no-mcp",
-			"--agent-dir",
-			path.join(home, "agent"),
-			"-e",
-			path.join(ext, "stock-pi-smoke-extension.mjs"),
-			"-e",
-			computerUse,
-			"--provider",
-			"synthetic",
-			"--model",
-			"script",
-			"--print",
-			"Run the synthetic computer-use script.",
-		],
-		{
-			cwd: prefix,
-			stdio: ["ignore", "pipe", "pipe"],
-			env: {
-				...env,
-				PI_CU_SMOKE_LOG: logPath,
-				PI_CU_SMOKE_XVFB_PID: String(xvfb.pid),
-				PI_CU_SMOKE_DISPLAY: display,
-				PI_CU_SMOKE_INHERITED: inherited ?? "",
-				PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
+	/** Run one scripted stock Pi session and return the records the extension logged. */
+	const runPi = async (phase, extraEnv) => {
+		piOut = "";
+		await fs.writeFile(logPath, "");
+		const run = start(
+			process.execPath,
+			[
+				pi,
+				"--offline",
+				"--no-session",
+				"-ne",
+				"-ns",
+				"-np",
+				"-nc",
+				"--no-mcp",
+				"--agent-dir",
+				path.join(home, "agent"),
+				"-e",
+				path.join(ext, "stock-pi-smoke-extension.mjs"),
+				"-e",
+				computerUse,
+				"--provider",
+				"synthetic",
+				"--model",
+				"script",
+				"--print",
+				"Run the synthetic computer-use script.",
+			],
+			{
+				cwd: prefix,
+				stdio: ["ignore", "pipe", "pipe"],
+				env: {
+					...env,
+					...extraEnv,
+					PI_CU_SMOKE_PHASE: phase,
+					PI_CU_SMOKE_LOG: logPath,
+					PI_CU_SMOKE_XVFB_PID: String(xvfb.pid),
+					PI_CU_SMOKE_DISPLAY: display,
+					PI_CU_SMOKE_INHERITED: inherited ?? "",
+					PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
+				},
 			},
-		},
-	);
-	run.stdout.on("data", (chunk) => (piOut += chunk));
-	const code = await within(exited(run), 240_000);
-	if (code !== 0) {
-		run.kill("SIGKILL");
-		throw new Error(`stock Pi exited with ${code}: ${piOut}`);
-	}
-	const records = (await fs.readFile(logPath, "utf8"))
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line));
+		);
+		run.stdout.on("data", (chunk) => (piOut += chunk));
+		const code = await within(exited(run), 240_000);
+		if (code !== 0) {
+			run.kill("SIGKILL");
+			throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
+		}
+		return (await fs.readFile(logPath, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+	};
+	const records = await runPi("semantic", {});
 	const results = records.filter((record) => record.tool && !record.guard);
 	const named = (tool) => results.filter((record) => record.tool === tool);
 	const failed = results.find((record) => record.isError);
@@ -217,6 +225,43 @@ try {
 	fixture.kill("SIGTERM");
 	assert.equal(await within(fixtureExit, 10_000), 0, "fixture did not exit cleanly on SIGTERM");
 	pass("fixture SIGTERM", "exited 0");
+
+	// Physical phase: a fresh fixture, foreground policy, coordinate clicks and unscoped typing through XTEST on
+	// the private Xvfb under its window manager. The existing guards stay on; a refusal is reported, not bypassed.
+	const PHYSICAL_TEXT = "physical text";
+	fixture = start("/usr/bin/python3", [path.join(here, "synthetic-app.py")], {
+		env: { ...env, PI_CU_FIXTURE_OWNED_DISPLAY: display },
+	});
+	const physicalRecords = await runPi("physical", { PI_COMPUTER_USE_HEADLESS: "0" });
+	const physical = physicalRecords.filter((record) => record.tool && !record.guard);
+	const physicalFailed = physical.find((record) => record.isError);
+	assert(!physicalFailed, `physical tool error: ${physicalFailed?.text}`);
+	const [entryBatch, applyBatch] = physical.filter((record) => record.tool === "act_ui");
+	assert(entryBatch && applyBatch, "both physical input batches must run");
+	const steps = [entryBatch, applyBatch].flatMap((act) => act.details.execution.steps);
+	assert.equal(steps.length, 3, "click entry, type, click Apply");
+	for (const step of steps) {
+		assert.equal(step.performed?.delivery, "hid", `step was not physical: ${JSON.stringify(step.performed)}`);
+		assert.equal(step.performed?.mechanism, "xtest", `step was not XTEST: ${JSON.stringify(step.performed)}`);
+		assert.notEqual(step.outcome, "didnt", JSON.stringify(step));
+	}
+	// Independent observation: the entry value through `read_text`, the status label through a fresh observation.
+	assert.match(physical.find((record) => record.tool === "read_text").text, new RegExp(PHYSICAL_TEXT));
+	const finalLook = physical.filter((record) => record.tool === "observe_ui").at(-1);
+	assert.match(finalLook.details?.renderedOutline ?? "", new RegExp(`label "Applied: ${PHYSICAL_TEXT}"`));
+	const physicalGuards = physicalRecords.filter((record) => record.guard === "before" || record.guardAfter === true);
+	assert.equal(physicalGuards.length, 4, "every physical batch needs a guard before and after");
+	assert(
+		!physicalRecords.some((record) => record.guard === "refused" || (record.guardAfter && record.guardAfter !== true)),
+	);
+	console.log(
+		`DELIVERY: physical (hid/xtest) [${steps.map((step) => `${step.performed.delivery}/${step.performed.mechanism}`)}]`,
+	);
+	pass(
+		"physical XTEST input",
+		`click+type into the entry, click Apply on ${display}; read_text and status label '${`Applied: ${PHYSICAL_TEXT}`}' observed separately; guards held before and after both batches`,
+	);
+	fixture.kill("SIGTERM");
 } catch (error) {
 	failure = error;
 } finally {
