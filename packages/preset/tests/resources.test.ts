@@ -1668,6 +1668,11 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 	assert.ok(!("enabledModels" in settings));
 	assert.ok(!("modelTiers" in subagents));
 	assert.ok(!("agentModels" in subagents));
+	assert.deepEqual(personal.router, { auto: true });
+	const packages = defaults.packages;
+	assert.ok(Array.isArray(packages));
+	assert.ok(packages.includes("subscription-router"));
+	assert.ok(packages.indexOf("subscription-router") < packages.indexOf("subagents"));
 	assert.deepEqual(subagents.packageAgents, ["pi-preset"]);
 	assert.ok(!("trustedDirectories" in planMode));
 	assert.ok(!("safeSubcommands" in planMode));

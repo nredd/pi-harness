@@ -1,12 +1,12 @@
 /** Exact, provider-neutral model tiers. Router profiles retain ownership of failover. */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "./model-resolver.ts";
 import type { QuotaBlock } from "./quota-admission.ts";
 
 /** One registered router profile OR an ordered exact physical chain, never both. */
 export type TierBinding =
 	| { kind: "routed"; tier: string; profile: string }
-	| { kind: "static"; tier: string; members: string[] };
+	| { kind: "static"; tier: string; members: string[]; thinking?: Record<string, ThinkingLevel> };
 
 /** Why an earlier static member could not be selected. */
 interface TierSkip {
@@ -46,6 +46,8 @@ export function tierDisclosure(outcome: TierDisclosure): TierDisclosure {
 
 /** Trusted policy for configuration failures; quota exhaustion is handled separately. */
 export interface ModelResolution {
+	/** Accept the router's current physical choices for children that run without extensions. */
+	routerTiers?: boolean;
 	onUnmapped?: "error" | "inherit";
 	onUnavailable?: "error" | "inherit";
 }
@@ -67,6 +69,7 @@ export function isTierName(tier: string): boolean {
 
 let bindings: Record<string, string[]> = {};
 let policy: ModelResolution = {};
+const automatic = new Map<string, TierBinding>();
 
 /** Reject the entire binding, never silently shorten a malformed chain. */
 export function parseTierBinding(tier: string, members: unknown): TierBinding | undefined {
@@ -91,11 +94,36 @@ export function setModelTiers(
 ): void {
 	bindings = Object.fromEntries(Object.entries(tiers ?? {}).map(([key, refs]) => [key, [...refs]]));
 	policy = { ...resolution };
+	automatic.clear();
+}
+
+/** Replace the session's available physical tiers, including on logout. Global bindings win. */
+export function setRouterTiers(data: unknown): void {
+	if (!policy.routerTiers || !data || typeof data !== "object") return;
+	automatic.clear();
+	for (const [tier, entries] of Object.entries(data)) {
+		if (!Array.isArray(entries)) continue;
+		const binding = parseTierBinding(
+			tier,
+			entries.map((entry) => entry?.model),
+		);
+		if (binding?.kind !== "static") continue;
+		const thinking: Record<string, ThinkingLevel> = {};
+		for (const { model, thinking: level } of entries) {
+			if (level === "medium" || level === "xhigh") thinking[model] = level;
+		}
+		automatic.set(tier, { ...binding, thinking });
+	}
+}
+
+/** A quota skip can change which model supplies the thinking level. */
+export function tierThinking(binding: TierBinding | undefined, model: Pick<Model<Api>, "provider" | "id">) {
+	return binding?.kind === "static" ? binding.thinking?.[`${model.provider}/${model.id}`] : undefined;
 }
 
 /** Configured tier keys, sorted, for prompt guidance. Never the members: those are profile config. */
 export function configuredTierNames(): string[] {
-	return Object.keys(bindings).sort();
+	return [...new Set([...Object.keys(bindings), ...automatic.keys()])].sort();
 }
 
 /** Return a snapshot; missing policies mean inherit with disclosure. */
@@ -105,7 +133,7 @@ export function getModelResolution(): ModelResolution {
 
 /** A missing or malformed name is unmapped, including bare @ and mixed case. */
 export function tierBinding(tier: string): TierBinding | undefined {
-	return parseTierBinding(tier, bindings[tier]);
+	return parseTierBinding(tier, bindings[tier]) ?? automatic.get(tier);
 }
 
 /** Exact lookup independent of enabledModels, version ranking and provider retry. */

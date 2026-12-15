@@ -452,3 +452,22 @@ def test_router_with_physical_startup_still_validates_chains(home: Path) -> None
     assert "fail" not in checks(home, strict=True).values()
     write(home / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}] * 2}}})
     assert checks(home, strict=True)["router-startup"] == "fail"
+
+
+def test_automatic_tiers_are_validated_offline_without_asserting_model_availability(home: Path) -> None:
+    path = home / "settings.json"
+    cfg = json.loads(path.read_text())
+    cfg.pop("enabledModels")
+    write(path, cfg | {"defaultModel": "default"})
+    write(home / "subscription-router.json", {"auto": True})
+    sub = {
+        "modelResolution": {"routerTiers": True},
+        "agentModels": {"*": "@default", "Explore": "@cheap"},
+        "modelTiers": {"routed-default": ["router/default"]},
+    }
+    write(home / "subagents.json", sub)
+    assert "fail" not in checks(home, strict=True).values()
+    write(home / "subagents.json", sub | {"agentModels": {"*": "@unknown"}})
+    assert checks(home)["model-tiers"] == "fail"
+    write(home / "subscription-router.json", {"auto": True, "providerOrder": ["google", "google"]})
+    assert checks(home)["router-startup"] == "fail"

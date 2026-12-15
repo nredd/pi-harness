@@ -16,6 +16,17 @@ PROFILES = {
 }
 
 
+MANAGED = {
+    name: {
+        "name": f"Router {name}",
+        "strategy": "ordered" if name == "cheap" else "balanced",
+        "exhaustionPolicy": "wait",
+        "chain": [{"model": "anthropic/first"}, {"model": "openai-codex/second"}],
+    }
+    for name in PROFILES
+}
+
+
 def put(path: Path, value: object) -> None:
     path.write_text(json.dumps(value))
     path.chmod(0o600)
@@ -83,7 +94,10 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
             "blockedPrefixes": ["private_"],
         },
     )
-    put(agent / "subscription-router.json", {"profiles": PROFILES})
+    put(
+        agent / "settings.json",
+        get(agent / "settings.json") | {"piHarness": {"router": {"profiles": PROFILES}}},
+    )
     old_web(agent)
     put(agent / "models.json", {"providers": {"private": {"apiKey": "private"}}})
     put(agent / "auth.json", {"test": "untouched"})
@@ -231,7 +245,7 @@ def test_module_without_local_policy(agent: Path, monkeypatch: pytest.MonkeyPatc
     assert not (agent / "models-store.json").exists()
     assert not (agent / "keybindings.json").exists()
     assert "enabledModels" not in get(agent / "settings.json")
-    assert "modelTiers" not in get(agent / "subagents.json")
+    assert get(agent / "subagents.json")["modelResolution"]["routerTiers"]
 
 
 def test_failed_preflight_leaves_originals_alone(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,7 +320,7 @@ def test_personal_choices_follow_the_profile_and_survive_a_checkout_change(agent
     assert configure(agent) == 0
     assert choices.items() <= get(agent / "settings.json").items()
     assert get(agent / "subagents.json")["maxConcurrent"] == 7
-    assert get(agent / settings.STATE) == {"routed": True}
+    assert get(agent / settings.STATE) == {}
 
 
 def test_enterprise_only_machine_never_seeds_personal_from_enterprise(agent: Path) -> None:
@@ -402,7 +416,7 @@ def test_migrating_an_existing_work_profile_does_not_park_its_work_model_as_pers
     assert configure(agent) == 0
     manifest.unlink()
     assert configure(agent) == 0
-    assert "defaultProvider" not in get(agent / "settings.json")
+    assert get(agent / "settings.json")["defaultProvider"] == "router"
     assert "enabledModels" not in get(agent / "settings.json")
 
 
@@ -502,7 +516,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert "provider" not in get(web)
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert "personal" not in get(tools)["activeSkills"]
-    assert get(agent / settings.STATE) == {"routed": True}
+    assert get(agent / settings.STATE) == {}
 
 
 @pytest.mark.parametrize("key", ["provider", "searchProvider"])
@@ -541,17 +555,54 @@ def test_no_explicit_enterprise_selection_preserves_legacy_personal_settings(age
     assert prefs.items() <= get(agent / "settings.json").items()
 
 
-def test_clean_install_with_device_rules_needs_no_model_choices(agent: Path) -> None:
+def test_personal_install_routes_automatically_without_choosing_physical_models(agent: Path) -> None:
     assert configure(agent) == 0
     cfg = get(agent / "settings.json")
-    assert (
-        not {"enabledModels", "defaultModel", "defaultProvider", "externalEditor", "piHarness"} & cfg.keys()
-    )
-    assert "~/current/packages/subscription-router" not in cfg["packages"]
-    assert not (agent / "subscription-router.json").exists()
-    assert "modelTiers" not in get(agent / "subagents.json")
+    assert not {"enabledModels", "externalEditor", "piHarness"} & cfg.keys()
+    assert (cfg["defaultProvider"], cfg["defaultModel"]) == ("router", "default")
+    assert "~/current/packages/subscription-router" in cfg["packages"]
+    assert get(agent / "subscription-router.json") == {"auto": True}
+    sub = get(agent / "subagents.json")
+    assert sub["modelTiers"] == {"routed-default": ["router/default"], "routed-deep": ["router/deep"]}
+    assert sub["modelResolution"]["routerTiers"]
+    assert sub["agentModels"]["Explore"] == "@cheap"
+    assert sub["agentModels"]["code-reviewer"] == "@review"
     assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
-    assert get(agent / settings.STATE) == {}
+    assert configure(agent) == 0
+    assert get(agent / "settings.json") == cfg
+
+
+@pytest.mark.parametrize("customized", [False, True])
+def test_retire_five_pinned_chains_and_only_their_generated_scope(agent: Path, customized: bool) -> None:
+    scope = ["router/default", "example/one"]
+    if not customized:
+        scope = [*(f"router/{name}" for name in MANAGED), "anthropic/first", "openai-codex/second"]
+    put(
+        agent / "settings.json",
+        {"defaultProvider": "router", "defaultModel": "default", "enabledModels": scope},
+    )
+    put(agent / "subscription-router.json", {"profiles": MANAGED})
+    assert configure(agent) == 0
+    assert get(agent / "subscription-router.json") == {"auto": True}
+    cfg = get(agent / "settings.json")
+    assert "piHarness" not in cfg
+    assert cfg.get("enabledModels") == (scope if customized else None)
+
+
+def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None:
+    custom = {"profiles": PROFILES}
+    put(agent / "subscription-router.json", custom)
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["piHarness"]["router"] == custom
+    assert get(agent / "subscription-router.json") == custom
+
+
+def test_provider_order_only_needs_one_preference(agent: Path) -> None:
+    cfg = {"piHarness": {"router": {"providerOrder": ["openai-codex", "anthropic"]}}}
+    put(agent / "settings.json", cfg)
+    assert configure(agent) == 0
+    assert get(agent / "subscription-router.json") == {"auto": True, **cfg["piHarness"]["router"]}
+    assert "enabledModels" not in get(agent / "settings.json")
 
 
 @pytest.mark.parametrize("key", ["settings", "router", "deferredTools", "toggleShortcut"])
@@ -571,7 +622,7 @@ def test_primary_settings_enable_and_disable_routing_without_reimport(agent: Pat
         "default": ["example/one", "other/two"],
         "routed-default": ["router/default"],
     }
-    del cfg["piHarness"]
+    cfg["piHarness"] = {"router": False}
     put(path, cfg)
     for _ in range(2):
         assert configure(agent) == 0
@@ -579,7 +630,7 @@ def test_primary_settings_enable_and_disable_routing_without_reimport(agent: Pat
         assert "defaultProvider" not in result
         assert "defaultModel" not in result
         assert "enabledModels" not in result
-        assert "piHarness" not in result
+        assert result["piHarness"] == {"router": False}
         assert "~/current/packages/subscription-router" not in result["packages"]
 
 
@@ -632,7 +683,7 @@ def test_removing_router_keeps_an_explicit_physical_startup_model(agent: Path) -
     cfg = get(path)
     assert cfg["defaultProvider"] == "provider"
     assert cfg["defaultModel"] == "choice"
-    cfg.pop("piHarness")
+    cfg["piHarness"] = {"router": False}
     cfg["enabledModels"] = ["router/default", "provider/choice"]
     put(path, cfg)
     assert configure(agent) == 0
@@ -652,7 +703,7 @@ def test_migration_keeps_routes_with_a_physical_startup_and_a_personal_shortcut(
         "enabledModels": ["router/default", "example/one"],
     }
     put(agent / "settings.json", choices)
-    put(agent / "subscription-router.json", {"profiles": PROFILES})
+    put(agent / "subscription-router.json", {"profiles": MANAGED})
     put(agent / "pi-plan-mode.json", {"toggleShortcut": "alt+p", "trustedDirectories": ["~/old"]})
     if start_at_work:
         work = agent / "enterprise.local.json"
@@ -663,7 +714,8 @@ def test_migration_keeps_routes_with_a_physical_startup_and_a_personal_shortcut(
     assert configure(agent) == 0
     result = get(agent / "settings.json")
     assert choices.items() <= result.items()
-    assert result["piHarness"] == {"router": {"profiles": PROFILES}, "planMode": {"toggleShortcut": "alt+p"}}
+    assert result["piHarness"] == {"planMode": {"toggleShortcut": "alt+p"}}
+    assert get(agent / "subscription-router.json") == {"auto": True}
     assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
     assert "~/current/packages/subscription-router" in result["packages"]
 
@@ -712,7 +764,9 @@ def test_global_router_can_be_removed_and_restored_without_a_provisioned_model_l
     assert configure(agent) == 0
     cfg = get(path)
     assert "piHarness" not in cfg
-    assert "defaultProvider" not in cfg
+    assert cfg["defaultProvider"] == "router"
+    assert cfg["defaultModel"] == "default"
+    assert get(agent / "subscription-router.json") == {"auto": True}
     assert "npm:extra" in cfg["packages"]
     put(path, cfg | {"piHarness": {"router": router}})
     assert configure(agent) == 0
@@ -728,3 +782,76 @@ def test_enabling_router_respects_an_explicit_physical_scope(agent: Path) -> Non
     assert configure(agent) == 0
     assert get(path)["enabledModels"] == ["example/one"]
     assert "defaultProvider" not in get(path)
+
+
+@pytest.mark.parametrize(
+    ("filters", "active"),
+    [
+        ({"autoload": False}, False),
+        ({"extensions": ["!index.ts"]}, False),
+        ({"autoload": False, "extensions": ["+src/index.ts"]}, True),
+    ],
+)
+def test_migration_obeys_existing_router_filters(agent: Path, filters: dict, active: bool) -> None:
+    entry = {"source": "~/old/packages/subscription-router", **filters}
+    put(agent / "settings.json", {"packages": [entry]})
+    put(agent / "subscription-router.json", {"profiles": MANAGED})
+    assert configure(agent) == 0
+    cfg = get(agent / "settings.json")
+    assert ("~/current/packages/subscription-router" in cfg["packages"]) == active
+    assert ("defaultProvider" in cfg) == active
+
+
+def test_first_work_switch_does_not_confuse_two_models_from_one_provider(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    choices = {"defaultProvider": "shared", "defaultModel": "personal", "sessionDir": "~/sessions"}
+    put(agent / "settings.json", choices)
+    put(agent / "pi-plan-mode.json", {"toggleShortcut": "alt+p"})
+    put(work, {"version": 1, "settings": {"defaultProvider": "shared", "defaultModel": "work"}})
+    assert configure(agent) == 0
+    assert "sessionDir" not in get(agent / "settings.json")
+    work.unlink()
+    assert configure(agent) == 0
+    restored = get(agent / "settings.json")
+    assert choices.items() <= restored.items()
+    assert restored["piHarness"]["planMode"]["toggleShortcut"] == "alt+p"
+
+
+def test_personal_plan_choices_migrate_without_importing_old_access_or_overriding_global(agent: Path) -> None:
+    personal = {
+        "planModel": "@deep",
+        "defaultImplementationModel": {"provider": "example", "modelId": "one"},
+        "defaultImplementationThinkingLevel": "high",
+        "defaultPlanExportPath": "docs/PLAN.md",
+        "toggleShortcut": "alt+p",
+    }
+    put(agent / "pi-plan-mode.json", personal | {"trustedDirectories": ["~/old"], "thinkingLevel": "low"})
+    prefs = {"planMode": {"thinkingLevel": "high"}, "router": {"profiles": PROFILES}}
+    put(agent / "settings.json", {"piHarness": prefs})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["piHarness"]["planMode"] == personal | {"thinkingLevel": "high"}
+    assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
+
+
+def test_first_personal_apply_seeds_preferences_even_when_enterprise_started_first(agent: Path) -> None:
+    put(agent / "settings.json", {"theme": "dark"})
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "settings": {"defaultProvider": "work"}})
+    put(
+        agent / "personal.local.json",
+        {"version": 1, "settings": {"piHarness": {"router": {"profiles": PROFILES}}}},
+    )
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert "piHarness" not in get(agent / "settings.json")
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["theme"] == "dark"
+    assert get(agent / "settings.json")["piHarness"]["router"] == {"profiles": PROFILES}
+
+
+def test_a_generated_virtual_tier_cannot_overwrite_a_physical_one(agent: Path) -> None:
+    profiles = {"routed-deep": PROFILES["default"], "deep": PROFILES["deep"]}
+    put(agent / "settings.json", {"piHarness": {"router": {"profiles": profiles}}})
+    assert configure(agent) == 1
+    assert not (agent / "subagents.json").exists()

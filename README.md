@@ -55,25 +55,31 @@ directory directly. Keep the previous install available for open sessions.
 The optional `PLAN_ACCESS` file accepts only `trustedDirectories` and `safeSubcommands`
 for Plan mode. Dotfiles selects the checkout and supplies these machine-specific grants.
 
-Edit preferences in `~/.pi/agent/settings.json`. A new install leaves model selection to Pi.
+Edit preferences in `~/.pi/agent/settings.json`. A fresh personal install starts on
+`router/default`. Use `/login` to make your providers available. API keys and subscriptions
+both qualify, so eligible models may incur API charges.
 Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The optional global
 `piHarness` object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and
 `webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
 limits concurrency. Reapply the preset after editing overrides and restart Pi.
 
-- For routing, put the [router configuration](packages/subscription-router/README.md)
-  under `piHarness.router`. A previously routed install imports `subscription-router.json`
-  on its first migration. The writer derives agent tiers and a missing router startup
-  choice from those profiles. It never creates an `enabledModels` list. If you set one,
-  keep virtual routes before physical candidates when starting on a router model.
-  Remove `piHarness.router` to stop using the router.
+- The [router](packages/subscription-router/README.md#automatic-tiers) builds five tiers
+  from the current catalog and balances each by remaining quota and time to reset. The
+  generated `subscription-router.json` contains only `{"auto":true}` by default. No model
+  IDs or `enabledModels` list need updating as versions change.
+- Optionally set `piHarness.router.providerOrder` to an ordered list of providers to use.
+  Set `piHarness.router` to `false` to disable routing. Removing that preference restores
+  automatic routing. Explicit `profiles` replace the automatic set unless `auto` is true,
+  in which case they override individual tiers.
+- The first migration retires the five former managed profiles and their generated
+  model list. Other route configurations move into `piHarness.router`. An explicit
+  `enabledModels` list remains yours. Put virtual routes first when starting on one.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
   Global personal choices take precedence on reapply. Project settings are ignored.
 - The writer preserves dialog pins and writes native extension files. It updates `models.json`
   only for a provider overlay. Pi owns its model store, authentication and sessions.
-  A private `.pi-harness-state.json` records that migration ran. It tracks active routing,
-  holds personal preferences during work and restores Web Access and deferred tool choices
+  A private `.pi-harness-state.json` records that migration ran. It holds personal preferences during work and restores Web Access and deferred tool choices
   when overrides end. The writer manages this file. Keep edits in `settings.json`.
 
 The writer checks the staged configuration and the candidate executable before replacing

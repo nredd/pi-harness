@@ -1,6 +1,6 @@
 # pi-subscription-router
 
-`router/<profile>` virtual models route requests across configured subscription models using cached
+`router/<profile>` virtual models route requests across API and subscription models using cached
 quota, confirmed exhaustion and explicit per-profile policy. Start with [installation and configuration](#standalone-use),
 then [reset/recovery commands](#reset-schedules-and-free-codex-resets) or [routing policies](#routing-policies-v1).
 
@@ -243,7 +243,7 @@ because any tool rewrite would violate the byte pins.
 
 The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
-`router/<profile>` virtual models for pi (>= 0.99) that route across included subscription quota.
+Pi (>= 0.99) presents each profile as a `router/<profile>` virtual model.
 Each profile has a chain of physical models and an optional routing strategy. Ordered routing
 (default) picks the first eligible model. Balanced routing spends fresh cached quota according
 to remaining capacity and reset timing, without adding network reads or changing quota blocks.
@@ -256,6 +256,45 @@ pi install npm:@nredd/pi-subscription-router
 
 Config lives in `<agentDir>/subscription-router.json` (`~/.pi/agent/` by default). No file means
 no virtual models. An invalid file is rejected whole and reported on session start.
+
+### Automatic tiers
+
+The personal checkout preset writes [`{"auto":true}`](examples/subscription-router.json).
+Standalone installs can opt in with the same file. Pi's available models determine the
+candidates at runtime. Sign in with `/login` and inspect them with `/router status`.
+The router keeps one newest numbered release per matching provider and family, skips
+specialist suffixes, and never borrows a different tier to fill a gap.
+
+| Tier | Anthropic | OpenAI | Gemini | xAI |
+| --- | --- | --- | --- | --- |
+| `cheap` | Haiku | Luna | Hydrogen | |
+| `default` | Sonnet | Terra | Neon, medium | Grok |
+| `deep` | Opus | Sol | Neon, xhigh | |
+| `frontier` | Fable | Astra | Carbon | |
+| `review` | Sonnet | Sol | Neon, xhigh | |
+
+All five use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
+quota first, then providers with measurable quota, then those without readings. Each
+model's tightest applicable window controls its score. For example, 10% left with only
+an hour until a weekly reset can beat 70% with several days left. New prompts keep the
+current measured choice unless a challenger scores more than 20% higher. Continuations
+keep an eligible current model. See `/router explain cheap` for a fresh forecast.
+
+Provider order breaks fresh ties. The default order is `anthropic`, `openai-codex`,
+`openai`, `xai`, `antigravity`, `google-ai-ultra`, `google-subscription`, `google`.
+API keys and subscriptions are eligible regardless of price. **API usage can cost money.**
+To restrict the automatic choices to specific providers and set their tie order,
+edit `~/.pi/agent/settings.json` on a full checkout and reapply the preset.
+
+```json
+{ "piHarness": { "router": { "providerOrder": ["openai-codex", "anthropic"] } } }
+```
+
+For standalone use, put `providerOrder` beside `auto: true` in `subscription-router.json`.
+An explicit profile with the same name replaces an automatic tier. With `auto` omitted,
+only explicit profiles register.
+
+### Explicit profiles
 
 ```json
 {
@@ -273,10 +312,6 @@ no virtual models. An invalid file is rejected whole and reported on session sta
 
 Before configuring a chain, review the [provider expectations](#chain-entry-provider-expectations)
 for API-key-backed and consumer-subscription-backed entries.
-
-The shipped [cheap profile](examples/subscription-router.json) is opt-in: merge its `profiles.cheap` into this file to register `router/cheap`. It uses `strategy: "ordered"`, Haiku 5.5 then GPT 6 Luna, and `exhaustionPolicy: "wait"`. This keeps dispatch inside the inexpensive model class and prefers the first healthy entry, rather than letting headroom reorder the chain. It never borrows `default`, `deep` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Models and pricing are explicit configuration, not a live price catalog. Nothing is installed or registered just by importing the router.
-
-The shipped [frontier profile](examples/subscription-router.json) is opt-in the same way: merge `profiles.frontier` to register `router/frontier` for the hardest design and architecture work, which skills and agents reach as `@frontier`, never by model id. It uses `strategy: "balanced"`, Fable 5.1 and GPT 6 Astra, `exhaustionPolicy: "wait"`, no `maxWaitMinutes` and no `thinking` pin. The two are peers, so headroom picks rather than chain order. It never borrows `deep`, `default` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Fable is not free headroom: it spends the provider-wide Anthropic `five_hour` / `seven_day` windows that `default` and `deep` share, and is also capped by its own Fable-scoped weekly window (`seven_day_fable`, below).
 
 - `strategy` (`"ordered"` default, or `"balanced"`) selects chain-order routing or reset-aware balancing. Opt in per profile, e.g. `"strategy": "balanced"`; arbitrary chain lengths and providers work, unknown collectors remain usable fallbacks
 - `exhaustionPolicy` (`"wait"` default, or `"fail"`) says what a dispatcher that can wait (pi-subagents background jobs) does when every quota-eligible entry is exhausted: park until the earliest reset, or fail now. `maxWaitMinutes` (default unlimited) caps how far ahead a reset may be waited for, and a reset that is unknown always fails. Foreground requests cannot wait and fail either way

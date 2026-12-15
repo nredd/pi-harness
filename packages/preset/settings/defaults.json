@@ -16,8 +16,8 @@
 		"preset",
 		"web-access",
 		"todo",
-		"subagents",
 		"subscription-router",
+		"subagents",
 		"plan-mode",
 		"dev-tools",
 		"deferred-context-engine",
@@ -54,6 +54,7 @@
 		"viewerMarkdown": "assistant"
 	},
 	"personal": {
+		"router": { "auto": true },
 		"routedTiers": ["default", "deep"],
 		"modelResolution": { "onUnmapped": "error", "onUnavailable": "error" },
 		"agentModels": {

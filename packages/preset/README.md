@@ -72,7 +72,9 @@ A project agent file (`.pi/agents/<name>.md`) shadows the packaged agent the sam
 Select the replacement package before removing duplicate definitions through your configuration
 manager. Keep machine-local agents, skills, third-party skill installs and `AGENTS.md` local.
 
-The full checkout maps agent roles to tier names. The machine supplies the models for each tier.
+The full checkout maps roles to tiers. Personal installs enable the
+[router's automatic tiers](../subscription-router/README.md#automatic-tiers).
+The active enterprise manifest controls work model selection.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
 -> definition `model:` -> parent. Thus even a wildcard binding outranks a definition's model.
 The built-in `Explore` already requests `@cheap`; no duplicate Explore definition is needed.
@@ -212,8 +214,9 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 - `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below
 - [`settings/defaults.json`](settings/defaults.json) supplies the full checkout defaults.
   The checkout loads agents, skills, prompts, themes and the footer directly from the preset.
-  Personal role assignments reference tiers only. Restricted children use ordered candidates
-  from local chains. Only `general-purpose` and `debugger` load the router in the child.
+  Personal role assignments reference tiers only. Restricted children use the physical
+  candidates the router selects from Pi's current catalog. Only `general-purpose` and
+  `debugger` load the router in the child.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
   All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.

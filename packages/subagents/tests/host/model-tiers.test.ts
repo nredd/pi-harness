@@ -6,7 +6,8 @@ import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earend
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { type ChainEntry, parseConfig } from "../../../subscription-router/src/config.ts";
+import type { ChainEntry } from "../../../subscription-router/src/config.ts";
+import { automaticProfiles } from "../../../subscription-router/src/families.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
@@ -51,48 +52,16 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		);
 	}
 
-	/** What each shipped example profile must parse to before the test substitutes faux members. */
-	const SHIPPED = {
-		cheap: {
-			strategy: "ordered",
-			chain: [
-				{ provider: "anthropic", id: "claude-haiku-5-5" },
-				{ provider: "openai-codex", id: "gpt-6-luna" },
-			],
-		},
-		frontier: {
-			strategy: "balanced",
-			chain: [
-				{ provider: "anthropic", id: "claude-fable-5-1" },
-				{ provider: "openai-codex", id: "gpt-6-astra" },
-			],
-		},
-	} as const;
-
-	/**
-	 * Build the real router extension from a shipped example profile, selected by id.
-	 *
-	 * @param policy - Exhaustion policy to substitute into the profile for this scenario.
-	 * @param id - Shipped profile to route; its real chain is swapped for the faux `CHAIN`.
-	 * @returns An extension factory backed by this stack's real router dependencies.
-	 */
-	function router(policy: "wait" | "fail" = "wait", id: keyof typeof SHIPPED = "cheap"): ExtensionFactory {
-		const shipped = parseConfig(
-			JSON.parse(
-				readFileSync(
-					new URL("../../../subscription-router/examples/subscription-router.json", import.meta.url),
-					"utf8",
-				),
-			),
-		).find((profile) => profile.id === id);
-		if (!shipped) throw new Error(`Missing shipped ${id} profile`);
-		expect(shipped).toMatchObject({ id, exhaustion: { policy: "wait" }, ...SHIPPED[id] });
+	/** Exercise the real tier policy with the two local fixture providers. */
+	function router(policy: "wait" | "fail" = "wait", id: "cheap" | "frontier" = "cheap"): ExtensionFactory {
+		const profile = automaticProfiles([]).find((entry) => entry.id === id);
+		if (!profile) throw new Error(`Missing automatic ${id} profile`);
 		const options: SubscriptionRouterOptions = {
 			config: {
 				ok: true,
 				profiles: [
 					{
-						...shipped,
+						...profile,
 						chain: CHAIN,
 						exhaustion: { policy },
 					},

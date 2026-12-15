@@ -122,19 +122,33 @@ def staged_extras(extras: list, root: str, agent: Path) -> list:
 def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict) -> None:
     """Read each chain once. Only children loading the router can use virtual tiers."""
     tiers = {
-        name: [step["model"] for step in profile["chain"]] for name, profile in router["profiles"].items()
+        name: [step["model"] for step in profile["chain"]]
+        for name, profile in router.get("profiles", {}).items()
     }
-    require(tiers, "router requires a profile")
-    fallback = "default" if "default" in tiers else next(iter(tiers))
-    # An explicit allowlist belongs to the user. Never synthesize or broaden it.
+    available = set(tiers)
+    if router.get("auto"):
+        available.update(doctor.AUTO_TIERS)
+        defaults["modelResolution"]["routerTiers"] = True
+    require(available, "router requires a profile")
+    fallback = "default" if "default" in available else next(iter(tiers))
     enabled = settings.get("enabledModels", ["router/" + fallback])
-    selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in tiers), None)
-    if selected and settings.setdefault("defaultProvider", "router") == "router":
-        settings.setdefault("defaultModel", selected)
+    selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
+    if (
+        selected
+        and settings.setdefault("defaultProvider", "router") == "router"
+        and settings.get("defaultModel") not in available
+    ):
+        settings["defaultModel"] = selected
     for name in defaults.pop("routedTiers"):
-        if name in tiers:
-            tiers["routed-" + name] = ["router/" + name]
-    roles = {role: tier for role, tier in defaults.pop("agentModels").items() if tier[1:] in tiers}
+        if name in available:
+            alias = "routed-" + name
+            require(alias not in available, f"{alias} is reserved for routed children")
+            tiers[alias] = ["router/" + name]
+    roles = {
+        role: tier
+        for role, tier in defaults.pop("agentModels").items()
+        if tier[1:] in available | tiers.keys()
+    }
     roles.setdefault("*", "@" + fallback)
     subagents.update(defaults, modelTiers=tiers, agentModels=roles)
 
@@ -170,27 +184,57 @@ def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     return web
 
 
-def router_package(package: str | dict) -> bool:
-    entry = package if isinstance(package, dict) else {"source": package}
-    source = entry["source"].rstrip("/")
-    npm = "npm:@nredd/pi-subscription-router"
-    return entry.get("extensions") != [] and (
-        source.endswith("/packages/subscription-router") or source == npm or source.startswith(npm + "@")
-    )
-
-
 def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
-    """Move personal choices into global settings on the first checkout install."""
-    shortcut = existing(agent / "pi-plan-mode.json").get("toggleShortcut")
-    if shortcut is not None:
-        settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault("toggleShortcut", shortcut)
-    path = agent / "subscription-router.json"
-    if "router" not in settings.get("piHarness", {}) and (
-        settings.get("defaultProvider") == "router"
-        or any(model.startswith("router/") for model in settings.get("enabledModels", []))
-        or (path.exists() and any(map(router_package, packages)))
+    """Keep personal overrides. Retire the five old pinned routes and their generated scope."""
+    plan = existing(agent / "pi-plan-mode.json")
+    for key in (
+        "toggleShortcut",
+        "thinkingLevel",
+        "planModel",
+        "defaultImplementationModel",
+        "defaultImplementationThinkingLevel",
+        "defaultPlanExportPath",
     ):
-        settings.setdefault("piHarness", {})["router"] = existing(path)
+        if key in plan:
+            settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault(key, plan[key])
+    native_router = existing(agent / "subscription-router.json")
+    profiles = native_router.get("profiles", {})
+    if (
+        set(native_router) == {"profiles"}
+        and set(profiles) == set(doctor.AUTO_TIERS)
+        and all(
+            profile
+            == {
+                "name": f"Router {name}",
+                "strategy": "ordered" if name == "cheap" else "balanced",
+                "exhaustionPolicy": "wait",
+                "chain": profile["chain"],
+            }
+            and [step["model"].split("/")[0] for step in profile["chain"] if set(step) == {"model"}]
+            == ["anthropic", "openai-codex"]
+            and len(profile["chain"]) == 2
+            for name, profile in profiles.items()
+        )
+    ):
+        generated = {f"router/{name}" for name in profiles}
+        generated.update(step["model"] for profile in profiles.values() for step in profile["chain"])
+        if set(settings.get("enabledModels", [])) == generated:
+            del settings["enabledModels"]
+        native_router = {}
+    if "router" in settings.get("piHarness", {}):
+        return
+    for item in packages:
+        entry = item if isinstance(item, dict) else {"source": item}
+        source = entry["source"].rstrip("/")
+        npm = "npm:@nredd/pi-subscription-router"
+        if source.endswith("/packages/subscription-router") or source == npm or source.startswith(npm + "@"):
+            manifest = document(Path("packages/subscription-router/package.json"))
+            entries = {p.removeprefix("./") for p in manifest["pi"]["extensions"]}
+            if not doctor.enabled_by_filters(Path(source).expanduser(), entries, entry):
+                settings.setdefault("piHarness", {})["router"] = False
+                return
+    if native_router and native_router != {"auto": True}:
+        settings.setdefault("piHarness", {})["router"] = native_router
 
 
 def disable_router(settings: dict) -> None:
@@ -214,17 +258,20 @@ def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: di
     # Checkout package paths predate this writer. Only its private state proves a prior apply.
     first = not (agent / STATE).exists(follow_symlinks=False)
     if first:
-        work_provider = enterprise and policy.get("defaultProvider")
-        if work_provider and choices.get("defaultProvider") == work_provider:
+        selection = {
+            key: policy[key] for key in ("defaultProvider", "defaultModel", "enabledModels") if key in policy
+        }
+        if enterprise and selection and all(choices.get(k) == v for k, v in selection.items()):
             choices = {}  # A pre-provisioned work profile has no personal preferences to restore.
         else:
             migrate_preferences(agent, choices, live.get("packages", []))
-    elif previous.get("routed") and "router" not in choices.get("piHarness", {}):
-        disable_router(choices)
+    seed = first or previous.get("firstPersonal")
     if enterprise:
         state["personal"] = choices
+        if seed:
+            state["firstPersonal"] = True
         return policy | shared
-    if first or previous.get("personal") == {}:
+    if seed:
         choices = merge(policy, choices)
     return shared | choices
 
@@ -244,12 +291,18 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     settings = merge(defaults["settings"], preferences(agent, enterprise, policy, previous, state))
     options = settings.get("piHarness", {})
     subagents = defaults["subagents"]
-    if not enterprise and "router" in options:
-        state["routed"] = True
-        files["subscription-router.json"] = options["router"]
-        apply_routing(defaults["personal"], options["router"], subagents, settings)
-    else:
+    router = options.get("router", {})
+    if enterprise or router is False:
         specs = [spec for spec in specs if spec != "subscription-router"]
+        if not enterprise:
+            disable_router(settings)
+    else:
+        personal = defaults["personal"]
+        automatic = personal.pop("router")
+        if "profiles" not in router:
+            router = automatic | router
+        files["subscription-router.json"] = router
+        apply_routing(personal, router, subagents, settings)
     files["subagents.json"] = merge(subagents, options.get("subagents", {}))
     files["deferred-tools.json"] = deferred(
         native("deferredTools", existing(agent / "deferred-tools.json"), previous, state, options),

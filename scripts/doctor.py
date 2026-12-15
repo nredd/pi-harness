@@ -25,6 +25,7 @@ ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
     / "packages/subscription-router/schemas/subscription-router.schema.json"
 )
+AUTO_TIERS = ("default", "cheap", "deep", "frontier", "review")
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")
@@ -204,10 +205,10 @@ def profiles(agent: Path, enabled: set[str]) -> set[str]:
         for window in provider.get("windows", []):
             if window["kind"] == "calendar":
                 ZoneInfo(window["resetRule"]["timeZone"])
-    for profile in config["profiles"].values():
+    for profile in config.get("profiles", {}).values():
         models = [step["model"] for step in profile["chain"]]
         require(len(set(models)) == len(models), "duplicate model in router chain")
-    return set(config["profiles"])
+    return set(config.get("profiles", {})) | (set(AUTO_TIERS) if config.get("auto") else set())
 
 
 def router(agent: Path, settings: dict, enabled: set[str]) -> int:
@@ -242,6 +243,7 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
         )
         aliases[key] = [member.strip() for member in members]
     require(all(ID.fullmatch(key) for key in bindings), "invalid tier name")
+    dynamic = profiles(agent, enabled) if config.get("modelResolution", {}).get("routerTiers") else set()
     static = False
     for targets in (*bindings.values(), *aliases.values()):
         require(
@@ -257,7 +259,7 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
         require(name.strip() and model, "invalid agent model override")
         if model.startswith("@"):
             require("subagents" in enabled, "tiers require the subagents extension")
-            require(model[1:] in bindings, "unmapped agent model tier")
+            require(model[1:] in bindings or model[1:] in dynamic, "unmapped agent model tier")
         elif model.startswith("router/"):
             require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static

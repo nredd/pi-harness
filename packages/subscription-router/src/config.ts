@@ -1,25 +1,9 @@
 /**
  * `<agentDir>/subscription-router.json`: the router profiles.
  *
- * Each profile becomes one virtual model `router/<id>` whose ordered `chain`
- * names physical models. A missing file registers nothing; an invalid one is
- * rejected whole with a message, never partially applied.
- *
- * ```json
- * {
- *   "profiles": {
- *     "default": {
- *       "name": "Router default",
- *       "chain": [
- *         { "model": "anthropic/claude-sonnet-5-5" },
- *         { "model": "openai-codex/gpt-5.6-terra", "thinking": "high" }
- *       ],
- *       "exhaustionPolicy": "wait",
- *       "maxWaitMinutes": 360
- *     }
- *   }
- * }
- * ```
+ * With `auto: true` the router resolves available families at runtime.
+ * Explicit profiles bind physical models and take precedence by name.
+ * A missing file registers nothing. An invalid file is rejected as a whole.
  */
 
 import { readFile } from "node:fs/promises";
@@ -94,6 +78,9 @@ export interface ProviderConfig {
 
 interface ConfigDocument {
 	profiles: Profile[];
+	/** Add family-based tiers for names without explicit profiles. */
+	auto?: true;
+	providerOrder?: string[];
 	/** Absent in legacy documents. Only explicit declarations are returned. */
 	providers?: Readonly<Record<string, ProviderConfig>>;
 }
@@ -286,9 +273,23 @@ function parseProfiles(profiles: unknown): Profile[] {
 /** Validate a parsed config document. `providers` is reserved; invalid values reject the whole file. */
 export function parseConfigDocument(raw: unknown): ConfigDocument {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("expected a JSON object");
-	const { profiles, providers } = raw as Record<string, unknown>;
-	const parsed = parseProfiles(profiles);
-	return providers === undefined ? { profiles: parsed } : { profiles: parsed, providers: parseProviders(providers) };
+	const { profiles, providers, auto, providerOrder } = raw as Record<string, unknown>;
+	if (auto !== undefined && typeof auto !== "boolean") throw new Error("auto: expected a boolean");
+	const result: ConfigDocument = { profiles: parseProfiles(auto && profiles === undefined ? {} : profiles) };
+	if (providers !== undefined) result.providers = parseProviders(providers);
+	if (auto) result.auto = true;
+	if (providerOrder !== undefined) {
+		if (
+			!auto ||
+			!Array.isArray(providerOrder) ||
+			!providerOrder.length ||
+			new Set(providerOrder).size !== providerOrder.length
+		)
+			throw new Error("providerOrder: automatic routing requires a non-empty list of distinct providers");
+		for (const id of providerOrder) textField(id, PROVIDER_ID, "providerOrder", "provider id");
+		result.providerOrder = providerOrder;
+	}
+	return result;
 }
 
 /** Keep the legacy profile-array API while validating the whole document. */

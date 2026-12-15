@@ -145,7 +145,7 @@ import {
 	proposeModelTiers,
 	selectModel,
 } from "./model-selection.ts";
-import { configuredTierNames, tierDisclosure } from "./model-tiers.ts";
+import { configuredTierNames, setRouterTiers, tierDisclosure } from "./model-tiers.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
 import {
 	clipNotice,
@@ -1822,6 +1822,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		const sessionFile = currentCtx?.sessionManager?.getSessionFile?.();
 		unwatchDetached?.();
 		unwatchDetached = undefined;
+		unwatchTiers();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();
@@ -2338,6 +2339,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		process.cwd(),
 		options.homeDir,
 	);
+
+	const unwatchTiers = pi.events.on("router:tiers", setRouterTiers);
 
 	// ---- Agent tool ----
 
