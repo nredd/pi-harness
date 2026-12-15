@@ -36,7 +36,6 @@
 		"backgroundByDefault": true,
 		"schedulingEnabled": true,
 		"scopeModels": true,
-		"strictAgentFiles": true,
 		"packageAgents": ["pi-preset"],
 		"disableDefaultAgents": false,
 		"toolDescriptionMode": "compact",
@@ -143,7 +142,6 @@
 	"webSearch": {
 		"workflow": "none",
 		"autoOpenBrowser": false,
-		"fetchRouting": { "allowRemoteHostedProviders": true },
 		"shortcuts": { "activity": "alt+w" },
 		"commands": { "websearch": { "enabled": true }, "curator": { "enabled": false } },
 		"searchRouting": {

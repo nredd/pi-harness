@@ -11,7 +11,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -261,11 +261,11 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
 
 
-def memory(agent: Path, enabled: set[str]) -> int:
+def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) -> int:
     if not {"memory", "deferred-context-engine"} <= enabled:
         return 0
-    override = os.getenv("PI_DEFERRED_TOOLS_CONFIG") or os.getenv("OMP_DEFERRED_TOOLS_CONFIG")
-    root = os.getenv("PI_CONFIG_DIR") or os.getenv("OMP_CONFIG_DIR")
+    override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
+    root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
         nested = Path(root) / "agent"
         agent = nested if (nested / "deferred-tools.json").exists(follow_symlinks=False) else Path(root)
@@ -291,7 +291,12 @@ def memory(agent: Path, enabled: set[str]) -> int:
 
 
 def run_doctor(
-    agent: Path, *, schema: Path | None = None, overlay: Path | None = None, strict: bool = False
+    agent: Path,
+    *,
+    schema: Path | None = None,
+    overlay: Path | None = None,
+    strict: bool = False,
+    env: Mapping[str, str] = os.environ,
 ) -> list[Check]:
     """Keep independent checks visible when one input is missing or malformed."""
     rows: list[Check] = []
@@ -341,7 +346,7 @@ def run_doctor(
         lambda: tiers(agent, enabled, overrides),
         required=strict and "subagents" in enabled,
     )
-    check("memory-pins", lambda: memory(agent, enabled))
+    check("memory-pins", lambda: memory(agent, enabled, env))
     return rows
 
 

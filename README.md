@@ -58,8 +58,10 @@ Keep the previous install available for open sessions.
 directories and command rules, and `router.profiles` for local provider chains.
 No routes are enabled without a router configuration. An active private `enterprise.local.json`
 takes precedence over personal settings and leaves model selection to the enterprise manifest.
+While it is active, the writer parks personal preferences in a private `.personal-settings.json`.
+Switching back restores them to `settings.json` and removes the temporary file.
 
-On a personal install, edit `enabledModels` in the global `settings.json`. A fresh install
+On a personal install, edit UI preferences and `enabledModels` in the global `settings.json`. A fresh install
 derives it from the configured routes and their unique candidates. Keep the virtual routes
 before physical candidates when starting on a router model. The optional global `piHarness`
 object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and `webSearch`

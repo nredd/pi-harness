@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -14,6 +15,7 @@ from scripts import doctor, installer
 from scripts.doctor import Finding, document, require
 
 PRESET = Path("packages/preset/settings/defaults.json")
+PARKED = ".personal-settings.json"
 
 
 def merge(base: dict, extra: dict) -> dict:
@@ -40,6 +42,7 @@ def providers(current: dict, additions: dict) -> dict:
         updated = merge(previous, entry)
         if "models" in entry:
             models = {model["id"]: model for model in previous.get("models", [])}
+            require(len(models) == len(previous.get("models", [])), "duplicate local model ID")
             for model in entry["models"]:
                 key = model["id"]
                 models[key] = merge(models.get(key, {}), model)
@@ -49,19 +52,13 @@ def providers(current: dict, additions: dict) -> dict:
 
 
 def deferred(current: dict, defaults: dict, options: dict) -> dict:
-    """Keep dialog pins and unrelated state. A memory block wins over a pin in the engine."""
+    """Keep dialog pins and explicit denials. The doctor reports conflicting memory rules."""
     result = merge(current, merge(defaults, options))
     for key in ("alwaysActive", "neverDefer", "activeSkills"):
         values = [*current.get(key, []), *defaults[key], *options.get(key, [])]
         if key == "neverDefer":
             values.extend(defaults["alwaysActive"])
         result[key] = list(dict.fromkeys(values))
-    if "blockedTools" in result:
-        result["blockedTools"] = [t for t in result["blockedTools"] if t not in doctor.MEMORY]
-    if "blockedPrefixes" in result:
-        result["blockedPrefixes"] = [
-            p for p in result["blockedPrefixes"] if not p or not any(t.startswith(p) for t in doctor.MEMORY)
-        ]
     return result
 
 
@@ -76,16 +73,22 @@ def packages(specs: list, root: str, extras: list) -> list:
     return result + extras
 
 
-def check_extras(extras: list, root: str, agent: Path) -> None:
+def staged_extras(extras: list, root: str, agent: Path) -> list:
+    """Resolve relative sources at their final location before running the staged doctor."""
     require(isinstance(extras, list), "invalid extra packages")
+    managed = (Path(root).expanduser().resolve(), Path.cwd())
+    result = []
     for package in extras:
         source = package["source"] if isinstance(package, dict) else package
         require(isinstance(source, str) and source, "invalid package source")
         if source.startswith(("npm:", "git:", "https://", "ssh:")):
             require(not source.startswith(doctor.RETIRED), "cannot replace a checkout package")
+            result.append(package)
             continue
         path = doctor.local_path(source, agent)
-        require(not path.is_relative_to(Path(root).expanduser().resolve()), "duplicate checkout source")
+        require(not any(path.is_relative_to(base) for base in managed), "duplicate checkout source")
+        result.append({**package, "source": str(path)} if isinstance(package, dict) else str(path))
+    return result
 
 
 def personal(defaults: dict, router: dict, subagents: dict, settings: dict) -> None:
@@ -103,7 +106,26 @@ def personal(defaults: dict, router: dict, subagents: dict, settings: dict) -> N
     subagents.update(defaults, modelTiers=tiers)
 
 
-def render(agent: Path, local: dict, link: str, enterprise: Path | None) -> tuple[dict, list, list]:
+def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
+    """Retire the old managed pin without dropping a user's provider or local credentials."""
+    legacy = {key: value for key, value in defaults.items() if key != "searchRouting"}
+    legacy.update(provider="duckduckgo", fetchRouting={"allowRemoteHostedProviders": True})
+    if all(current.get(key) == value for key, value in legacy.items()):
+        del current["provider"], current["fetchRouting"]
+    web = merge(merge(current, defaults), overrides)
+    allowed = web.get("webSearch", {}).get("allowedProviders")
+    if allowed is not None:
+        if "searchRouting" not in overrides:
+            web.pop("searchRouting")
+        else:
+            require(
+                set(web["searchRouting"]["providers"]) <= set(allowed),
+                "search route uses a disabled provider",
+            )
+    return web
+
+
+def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, list, list]:
     """Build a complete profile without reading any project files or executing provider fields."""
     defaults = document(PRESET)
     live = existing(agent / "settings.json")
@@ -114,18 +136,25 @@ def render(agent: Path, local: dict, link: str, enterprise: Path | None) -> tupl
         if key in live:
             settings[key] = live[key]
     specs = defaults["packages"]
-    if not enterprise:
-        # On a switch do not copy the previous enterprise selection back to personal.
-        refs = live.get("packages", [])
-        if not refs or f"{link}/packages/subscription-router" in refs:
-            for key in ("enabledModels", "defaultProvider", "defaultModel", "piHarness"):
-                if key in live:
-                    settings[key] = live[key]
-    settings = merge(settings, overlay.get("settings", {}))
-    extras = settings.pop("packages", [])
-    check_extras(extras, link, agent)
-    options = merge(local, settings.get("piHarness", {}))
     files: dict = {}
+    # Only the active profile belongs in settings.json. Keep personal preferences private
+    # during a switch and restore them once, even if the checkout or package list changes.
+    parked = agent / PARKED
+    already_parked = parked.exists(follow_symlinks=False)
+    saved = existing(parked) if already_parked else live
+    keys = (*defaults["settings"], "enabledModels", "defaultProvider", "defaultModel", "piHarness")
+    choices = {key: saved[key] for key in keys if key in saved}
+    policy = overlay.get("settings", {})
+    if enterprise:
+        # A machine may already have been provisioned before its first checkout install.
+        if not already_parked:
+            choices = {key: value for key, value in choices.items() if policy.get(key) != value}
+        files[PARKED] = choices
+    else:
+        settings = merge(settings, choices)
+    settings = merge(settings, policy)
+    extras = settings.pop("packages", [])
+    options = merge(local, settings.get("piHarness", {}))
     subagents = defaults["subagents"]
     if not enterprise and "router" in options:
         files["subscription-router.json"] = options["router"]
@@ -136,12 +165,9 @@ def render(agent: Path, local: dict, link: str, enterprise: Path | None) -> tupl
     files["deferred-tools.json"] = deferred(
         existing(agent / "deferred-tools.json"), defaults["deferredTools"], options.get("deferredTools", {})
     )
-    web = existing(agent / "web-search.json")
-    if web.get("provider") == "duckduckgo" and "webSearch" not in web:
-        del web["provider"]
-    if "allowedProviders" in web.get("webSearch", {}):
-        defaults["webSearch"].pop("searchRouting")
-    files["web-search.json"] = merge(merge(web, defaults["webSearch"]), options.get("webSearch", {}))
+    files["web-search.json"] = web_search(
+        existing(agent / "web-search.json"), defaults["webSearch"], options.get("webSearch", {})
+    )
     for key, filename in (("planMode", "pi-plan-mode.json"), ("sessionKit", "pi-session-kit.json")):
         files[filename] = merge(defaults[key], options.get(key, {}))
     additions = overlay.get("models", {}).get("providers", {})
@@ -153,28 +179,53 @@ def render(agent: Path, local: dict, link: str, enterprise: Path | None) -> tupl
 
 def configure(agent: Path, local: dict, link: str) -> None:
     """Check the candidate before changing any file. Replace changed files on the same volume."""
+    require(not agent.is_symlink(), "refusing a linked agent directory")
     manifest = agent / "enterprise.local.json"
     enterprise = manifest if manifest.exists(follow_symlinks=False) else None
-    files, specs, extras = render(agent, local, link, enterprise)
+    files, specs, extras = render(agent, local, enterprise)
     agent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=agent) as directory:
         stage = Path(directory)
         cfg = files["settings.json"]
-        cfg["packages"] = packages(specs, str(Path.cwd()), extras)
+        cfg["packages"] = packages(specs, str(Path.cwd()), staged_extras(extras, link, agent))
         for name, data in files.items():
             existing(agent / name)  # Reject malformed or linked targets before replacing any files.
             (stage / name).write_text(json.dumps(data, indent=2) + "\n")
             (stage / name).chmod(0o600)
-        checks = doctor.run_doctor(stage, overlay=enterprise, strict="subscription-router.json" in files)
+        checks = doctor.run_doctor(
+            stage, overlay=enterprise, strict="subscription-router.json" in files, env={}
+        )
         for check in checks:
             require(check.status != "fail", f"{check.name} failed")
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
-        for name, data in files.items():
+        replace_files(agent, stage, files)
+
+
+def replace_files(agent: Path, stage: Path, files: dict) -> None:
+    """Keep the original inodes until the last replacement succeeds."""
+    original = stage / "original"
+    original.mkdir()
+    changed = []
+    try:
+        for name in files:
             path = agent / name
-            if not path.exists() or existing(path) != data or path.stat().st_mode & 0o077:
-                (stage / name).replace(path)
+            if path.exists():
+                if path.read_bytes() == (stage / name).read_bytes() and not path.stat().st_mode & 0o077:
+                    continue
+                os.link(path, original / name)
+            (stage / name).replace(path)
+            changed.append(name)
+        if PARKED not in files:
+            (agent / PARKED).unlink(missing_ok=True)
+    except OSError:
+        for name in changed:
+            if (original / name).exists():
+                (original / name).replace(agent / name)
+            else:
+                (agent / name).unlink()
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:

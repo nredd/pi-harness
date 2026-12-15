@@ -38,7 +38,7 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         {
             "settings": {"externalEditor": "vim"},
             "router": {"profiles": PROFILES},
-            "planMode": {"trustedDirectories": ["project"]},
+            "planMode": {"trustedDirectories": ["~/project"]},
             "deferredTools": {"activeSkills": ["local"]},
         },
     )
@@ -65,11 +65,22 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
         {
             "alwaysActive": ["local_pin"],
             "neverDefer": ["local_pin"],
-            "blockedTools": ["other", "memory_write"],
-            "blockedPrefixes": ["memory_", "private_"],
+            "blockedTools": ["other"],
+            "blockedPrefixes": ["private_"],
         },
     )
-    put(agent / "web-search.json", {"private": "keep", "provider": "duckduckgo"})
+    put(
+        agent / "web-search.json",
+        {
+            "private": "keep",
+            "provider": "duckduckgo",
+            "workflow": "none",
+            "autoOpenBrowser": False,
+            "fetchRouting": {"allowRemoteHostedProviders": True},
+            "shortcuts": {"activity": "alt+w"},
+            "commands": {"websearch": {"enabled": True}, "curator": {"enabled": False}},
+        },
+    )
     put(agent / "models.json", {"providers": {"private": {"apiKey": "private"}}})
     put(agent / "auth.json", {"test": "untouched"})
     original = (agent / "models.json").stat()
@@ -104,12 +115,13 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     )
     assert doctor.memory(agent, {"memory", "deferred-context-engine"}) == 5
     plan = get(agent / "pi-plan-mode.json")
-    assert plan["trustedDirectories"] == ["project"]
+    assert plan["trustedDirectories"] == ["~/project"]
     assert "Agent" in plan["defaultPlanTools"]
     assert get(agent / "web-search.json")["private"] == "keep"
     web = get(agent / "web-search.json")
     assert web["workflow"] == "none"
     assert "provider" not in web
+    assert "fetchRouting" not in web
     assert web["searchRouting"]["providers"] == ["searxng", "exa", "duckduckgo", "keenable"]
     assert get(agent / "pi-session-kit.json")["monitor"] == {"enabled": True}
     assert (agent / "models.json").stat().st_ino == original.st_ino
@@ -259,3 +271,171 @@ def test_provider_changes_do_not_require_a_model_list(agent: Path) -> None:
     put(agent / "enterprise.local.json", {"version": 1, "models": {"providers": {"work": {"name": "test"}}}})
     assert configure(agent) == 0
     assert get(agent / "models.json") == {"providers": {"work": {"name": "test"}}}
+
+
+def test_personal_choices_follow_the_profile_and_survive_a_checkout_change(agent: Path) -> None:
+    router = {"profiles": PROFILES}
+    choices = {
+        "piHarness": {"subagents": {"maxConcurrent": 7}, "router": router},
+        "enabledModels": ["router/default", "other/two"],
+        "defaultProvider": "router",
+        "defaultModel": "default",
+    }
+    args = ["--agent-dir", str(agent)]
+    assert settings.main(args) == 0
+    put(agent / "settings.json", get(agent / "settings.json") | choices)
+    assert settings.main(args) == 0
+    assert get(agent / "subagents.json")["maxConcurrent"] == 7
+    assert settings.main([*args, "--link", "~/different"]) == 0
+    assert get(agent / "settings.json")["enabledModels"] == choices["enabledModels"]
+
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "settings": {"defaultProvider": "work", "enabledModels": ["work/model"]}})
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert "piHarness" not in get(agent / "settings.json")
+        assert "other/two" not in (agent / "settings.json").read_text()
+        assert get(agent / "subagents.json")["maxConcurrent"] == 30
+    work.unlink()
+    assert configure(agent) == 0
+    assert choices.items() <= get(agent / "settings.json").items()
+    assert get(agent / "subagents.json")["maxConcurrent"] == 7
+    assert not (agent / ".personal-settings.json").exists()
+
+
+def test_enterprise_only_machine_never_seeds_personal_from_enterprise(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "settings": {"defaultProvider": "work", "enabledModels": ["work/model"]}})
+    assert configure(agent) == 0
+    work.unlink()
+    assert configure(agent) == 0
+    assert "work/model" not in get(agent / "settings.json")["enabledModels"]
+
+
+def test_global_provider_restriction_also_applies_to_existing_generated_routes(agent: Path) -> None:
+    assert configure(agent) == 0
+    cfg = get(agent / "settings.json")
+    cfg["piHarness"] = {"webSearch": {"webSearch": {"allowedProviders": ["brave"]}}}
+    put(agent / "settings.json", cfg)
+    assert configure(agent) == 0
+    web = get(agent / "web-search.json")
+    assert web["webSearch"]["allowedProviders"] == ["brave"]
+    assert "searchRouting" not in web
+
+
+def test_staged_package_paths_are_relative_to_the_final_agent_directory(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "local/addon"
+    source = {"source": path, "extensions": []}
+    put(agent / "personal.local.json", {"version": 1, "settings": {"packages": [source, "another"]}})
+
+    def inspect(stage: Path, **_: object) -> list:
+        refs = get(stage / "settings.json")["packages"]
+        assert refs[-2:] == [{"source": str(agent / path), "extensions": []}, str(agent / "another")]
+        return []
+
+    monkeypatch.setattr(doctor, "run_doctor", inspect)
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["packages"][-2:] == [source, "another"]
+
+
+def test_enterprise_cannot_add_router_by_its_candidate_path(agent: Path) -> None:
+    router = str(Path.cwd() / "packages/subscription-router")
+    put(agent / "enterprise.local.json", {"version": 1, "settings": {"packages": [router]}})
+    assert configure(agent) == 1
+    assert not (agent / "settings.json").exists()
+
+
+def test_provider_with_duplicate_ids_is_not_silently_replaced(agent: Path) -> None:
+    private = {"providers": {"work": {"models": [{"id": "a"}, {"id": "a", "name": "second"}]}}}
+    put(agent / "models.json", private)
+    put(agent / "enterprise.local.json", {"version": 1, "models": {"providers": {"work": {"models": []}}}})
+    assert configure(agent) == 1
+    assert get(agent / "models.json") == private
+
+
+def test_remote_page_extraction_is_opt_in(agent: Path) -> None:
+    assert configure(agent) == 0
+    path = agent / "web-search.json"
+    assert "allowRemoteHostedProviders" not in get(path).get("fetchRouting", {})
+    for opt_in in (False, True):
+        put(path, {"fetchRouting": {"allowRemoteHostedProviders": opt_in}})
+        assert configure(agent) == 0
+        assert get(path)["fetchRouting"]["allowRemoteHostedProviders"] is opt_in
+
+
+def test_failed_write_rolls_back_changes_and_created_files(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(agent / "subagents.json", {"user": True})
+    put(agent / "settings.json", {"theme": "keep"})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    replace = Path.replace
+
+    def fail(path: Path, target: Path) -> Path:
+        if target == agent / "settings.json":
+            raise OSError("out of space")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+def test_migrating_an_existing_work_profile_does_not_park_its_work_model_as_personal(agent: Path) -> None:
+    work = {"defaultProvider": "work", "defaultModel": "one", "enabledModels": ["work/one"]}
+    put(agent / "settings.json", work | {"packages": ["npm:@nredd/pi-preset"]})
+    manifest = agent / "enterprise.local.json"
+    put(manifest, {"version": 1, "settings": work})
+    assert configure(agent) == 0
+    manifest.unlink()
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["defaultProvider"] == "router"
+    assert "work/one" not in get(agent / "settings.json")["enabledModels"]
+
+
+def test_personal_ui_preferences_survive_reapply(agent: Path) -> None:
+    assert configure(agent) == 0
+    path = agent / "settings.json"
+    put(path, get(path) | {"theme": "dark", "defaultThinkingLevel": "high"})
+    assert configure(agent) == 0
+    assert get(path)["theme"] == "dark"
+    assert get(path)["defaultThinkingLevel"] == "high"
+
+
+def test_detect_conflicting_explicit_search_policy_before_writing(agent: Path) -> None:
+    put(
+        agent / "settings.json",
+        {
+            "piHarness": {
+                "webSearch": {
+                    "webSearch": {"allowedProviders": ["brave"]},
+                    "searchRouting": {"providers": ["exa"]},
+                }
+            }
+        },
+    )
+    assert configure(agent) == 1
+    assert not (agent / "web-search.json").exists()
+
+
+def test_existing_personal_duckduckgo_choice_survives_without_the_legacy_profile(agent: Path) -> None:
+    put(agent / "web-search.json", {"provider": "duckduckgo"})
+    assert configure(agent) == 0
+    assert get(agent / "web-search.json")["provider"] == "duckduckgo"
+
+
+def test_dont_remove_local_tool_denials_to_satisfy_memory_pins(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    current = {"blockedPrefixes": ["m"], "blockedTools": ["scratchpad", "unrelated"]}
+    put(agent / "deferred-tools.json", current)
+
+    def inspect(stage: Path, **_: object) -> list:
+        doctor.memory(stage, {"memory", "deferred-context-engine"})
+        return []
+
+    monkeypatch.setattr(doctor, "run_doctor", inspect)
+    assert configure(agent) == 1
+    assert get(agent / "deferred-tools.json") == current

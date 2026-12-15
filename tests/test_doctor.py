@@ -434,3 +434,10 @@ def test_router_calendar_uses_installed_time_zones(home: Path, zone: str, status
     write(path, json.loads(path.read_text()) | {"providers": {"test": provider}})
     rows = checks(home, strict=True)
     assert rows["router-startup"] == rows["model-tiers"] == status
+
+
+def test_config_preflight_uses_its_staged_pins(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PI_DEFERRED_TOOLS_CONFIG", str(home / "different.json"))
+    assert checks(home)["memory-pins"] == "fail"
+    rows = {row.name: row.status for row in doctor.run_doctor(home, env={})}
+    assert rows["memory-pins"] == "pass"
