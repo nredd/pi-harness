@@ -102,7 +102,7 @@ describe("exact model tiers", () => {
 		setRouterTiers(null);
 		setRouterTiers("bad");
 		setRouterTiers(tiers);
-		expect(configuredTierNames()).toEqual(["cheap", "deep", "default"]);
+		expect(configuredTierNames()).toEqual(["cheap", "deep", "default", "empty"]);
 		expect(select("@cheap")).toMatchObject({ model: { id: "a" } });
 		expect(select("@deep")).toMatchObject({ model: { id: "a" } });
 		const choice = await resolveTier("deep", {
@@ -116,10 +116,30 @@ describe("exact model tiers", () => {
 		expect(tierThinking(tierBinding("cheap"), choice.model)).toBeUndefined();
 		expect(tierThinking(undefined, choice.model)).toBeUndefined();
 		setRouterTiers({ deep: [] });
-		expect(configuredTierNames()).toEqual(["cheap"]);
+		expect(configuredTierNames()).toEqual(["cheap", "deep"]);
 		setRouterTiers(tiers);
 		setModelTiers({}, {});
 		expect(configuredTierNames()).toEqual([]);
+	});
+
+	it("respects a fresh portable decision, refusal or missing member without crossing tiers", async () => {
+		setModelTiers(undefined, { routerTiers: true });
+		setRouterTiers({ cheap: [{ model: ref("a") }, { model: ref("b") }] });
+		const admit = vi.fn(async () => ({ quotaSignal: true, resolvedModel: ref("b") }));
+		expect(await resolveTier("cheap", { registry, admit })).toMatchObject({ kind: "static", member: ref("b") });
+		expect(admit).toHaveBeenCalledExactlyOnceWith("router/cheap", true);
+		for (const resolvedModel of [ref("parent"), undefined]) {
+			expect(
+				await resolveTier("cheap", { registry, admit: async () => ({ quotaSignal: true, resolvedModel }) }),
+			).toMatchObject({ kind: "unavailable" });
+		}
+		const block = { model: "router/cheap", resetAt: 1234 };
+		expect(await resolveTier("cheap", { registry, admit: async () => ({ quotaSignal: true, block }) })).toEqual({
+			kind: "exhausted",
+			tier: "cheap",
+			block,
+			skipped: [],
+		});
 	});
 
 	it("binds built-in Explore to cheap and never overrides an explicit unavailable binding with the enterprise alias", () => {

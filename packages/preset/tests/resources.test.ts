@@ -1669,6 +1669,7 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 	assert.ok(!("modelTiers" in subagents));
 	assert.ok(!("agentModels" in subagents));
 	assert.deepEqual(personal.router, { auto: true });
+	assert.equal(personal.titleTier, "cheap");
 	const packages = defaults.packages;
 	assert.ok(Array.isArray(packages));
 	assert.ok(packages.includes("subscription-router"));

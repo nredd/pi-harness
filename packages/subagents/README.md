@@ -191,7 +191,7 @@ Restrictions:
 
 ### Quota admission
 
-With a subscription router installed (e.g. [pi-subscription-router](https://github.com/nredd/pi-subscription-router)), a fresh `Agent` dispatch first asks it whether the model is out of included quota, over `pi.events`: `router:rpc:admit` `{ requestId, model: "provider/id", refresh?: boolean }`, replied on `router:rpc:admit:reply:<requestId>` as `{ success, data: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted model for tiers; `waitMs` is the router's relative wait budget in milliseconds; `wait: false` is the router's exhaustion policy saying fail now, absent means wait).
+With a subscription router installed (e.g. [pi-subscription-router](https://github.com/nredd/pi-subscription-router)), a fresh `Agent` dispatch first asks it whether the model is out of included quota, over `pi.events`: `router:rpc:admit` `{ requestId, model: "provider/id", refresh?: boolean, portable?: boolean }`, replied on `router:rpc:admit:reply:<requestId>` as `{ success, data: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted model for tiers; `waitMs` is the router's relative wait budget in milliseconds; `wait: false` is the router's exhaustion policy saying fail now, absent means wait).
 
 - Admitted, or no router answers within 100ms: a fresh dispatch starts as usual (admission fails open: silence, a router error or a garbage reply admit fresh dispatches, live-wait fires and spent-wait revalidations alike; restart revalidation of an enabled saved park instead respects a future saved target and waits up to 25s for a `refresh: true` reply, subject to the limits below)
 - Refused, background, reset known with positive wait, `wait` not `false`, scheduling on: the dispatch is parked as a one-shot scheduled job a minute after the reset, persisted like any schedule. Its live timer counts the router's relative `waitMs` (falling back to `resetAt - now` for older routers, plus the minute) against elapsed time, using the clock's `monotonicNow()` when it has one, so a wall-clock rollback while the session stays open cannot extend the wait. Editing, or disabling and re-enabling, a live park carries the wait it has left; a new schedule is the owner's new target. When it fires it asks again and re-parks at the new reset while still blocked; if the refusal can no longer park (`wait: false`, no reset, or a reset already past) the job is not started and ends with `lastStatus: "error"` and an error event. Only an explicit admission, or no router answering, starts it
@@ -971,9 +971,10 @@ Only the model-facing `<result>` grows; the rendered notification box keeps its 
 The full checkout enables `modelResolution.routerTiers` for personal automatic routing.
 The router shares physical candidates and their thinking levels through `router:tiers`.
 Each refresh replaces the previous choices in memory. Restricted children can use those
-models without loading extensions. They check quota again at dispatch, and an explicit
-thinking parameter takes precedence. Providers registered by a parent extension stay in
-the parent. Explicit trusted `modelTiers` always win. Project files cannot enable this.
+models without loading extensions. At dispatch, `portable: true` asks the parent router
+to balance the tier again using current quota and only providers the child can load.
+The selected model supplies the thinking level unless the caller specifies one.
+Providers registered by a parent extension stay in the parent. Explicit trusted `modelTiers` always win. Project files cannot enable this.
 
 Use `model: "@cheap"` in an agent, `agentModels`, `Agent({ model: "@cheap" })`, RPC or workflow `agent()` options. Explicit tool models still win. Tiers are independent of `enabledModels`, fuzzy matching, model versions and provider naming conventions.
 

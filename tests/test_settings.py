@@ -223,7 +223,7 @@ def test_owned_packages_cannot_be_reintroduced(agent: Path, source: str) -> None
 
 
 def test_bad_private_input_does_not_replace_files_or_print_values(
-    agent: Path, capsys: pytest.CaptureFixture[str]
+    agent: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     assert configure(agent) == 0
     (agent / "models.json").write_text('{"SENTINEL"')
@@ -231,9 +231,8 @@ def test_bad_private_input_does_not_replace_files_or_print_values(
     before = {p: p.read_bytes() for p in agent.iterdir()}
     assert configure(agent) == 1
     assert before == {p: p.read_bytes() for p in agent.iterdir()}
-    log = capsys.readouterr()
-    assert log.err
-    assert "SENTINEL" not in log.err + log.out
+    assert "invalid input or installation" in caplog.text
+    assert "SENTINEL" not in caplog.text
 
 
 def test_module_without_local_policy(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -565,6 +564,7 @@ def test_personal_install_routes_automatically_without_choosing_physical_models(
     sub = get(agent / "subagents.json")
     assert sub["modelTiers"] == {"routed-default": ["router/default"], "routed-deep": ["router/deep"]}
     assert sub["modelResolution"]["routerTiers"]
+    assert get(agent / "pi-session-kit.json")["titles"] == {"enabled": True, "model": "router/cheap"}
     assert sub["agentModels"]["Explore"] == "@cheap"
     assert sub["agentModels"]["code-reviewer"] == "@review"
     assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
@@ -572,11 +572,24 @@ def test_personal_install_routes_automatically_without_choosing_physical_models(
     assert get(agent / "settings.json") == cfg
 
 
+@pytest.fixture
+def retired(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stand in for the retired files without shipping their model inventory."""
+    scope = [*(f"router/{name}" for name in MANAGED), "anthropic/first", "openai-codex/second"]
+    monkeypatch.setattr(
+        settings, "RETIRED_PROFILES", {name: settings.fingerprint(value) for name, value in MANAGED.items()}
+    )
+    monkeypatch.setattr(settings, "RETIRED_SCOPE", settings.fingerprint(sorted(scope)))
+    return scope
+
+
 @pytest.mark.parametrize("customized", [False, True])
-def test_retire_five_pinned_chains_and_only_their_generated_scope(agent: Path, customized: bool) -> None:
+def test_retire_five_pinned_chains_and_only_their_generated_scope(
+    agent: Path, customized: bool, retired: list[str]
+) -> None:
     scope = ["router/default", "example/one"]
     if not customized:
-        scope = [*(f"router/{name}" for name in MANAGED), "anthropic/first", "openai-codex/second"]
+        scope = retired
     put(
         agent / "settings.json",
         {"defaultProvider": "router", "defaultModel": "default", "enabledModels": scope},
@@ -587,6 +600,37 @@ def test_retire_five_pinned_chains_and_only_their_generated_scope(agent: Path, c
     cfg = get(agent / "settings.json")
     assert "piHarness" not in cfg
     assert cfg.get("enabledModels") == (scope if customized else None)
+
+
+def test_personal_title_choice_respects_overrides_and_profile_switches(agent: Path) -> None:
+    put(agent / "settings.json", {"piHarness": {"sessionKit": {"titles": {"model": "example/title"}}}})
+    title = agent / "pi-session-kit.json"
+    assert configure(agent) == 0
+    assert get(title)["titles"]["model"] == "example/title"
+    work = agent / "enterprise.local.json"
+    put(work, {"version": 1, "settings": {"defaultProvider": "work"}})
+    assert configure(agent) == 0
+    assert "model" not in get(title)["titles"]
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(title)["titles"]["model"] == "example/title"
+    put(agent / "settings.json", {"piHarness": {"router": False}})
+    assert configure(agent) == 0
+    assert "model" not in get(title)["titles"]
+
+
+def test_custom_model_and_extra_profile_survive_retirement(agent: Path, retired: list[str]) -> None:
+    changed = MANAGED["review"] | {"chain": [{"model": "anthropic/other"}, {"model": "openai-codex/second"}]}
+    extra = {"review": changed, "local": PROFILES["cheap"]}
+    put(agent / "settings.json", {"enabledModels": retired})
+    put(agent / "subscription-router.json", {"profiles": MANAGED | extra, "providers": {}})
+    assert configure(agent) == 0
+    native = {"auto": True, "profiles": extra, "providers": {}}
+    assert get(agent / "subscription-router.json") == native
+    cfg = get(agent / "settings.json")
+    assert cfg["piHarness"]["router"] == native
+    assert "enabledModels" not in cfg
+    assert get(agent / "subagents.json")["modelTiers"]["review"][0] == "anthropic/other"
 
 
 def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None:
@@ -694,6 +738,7 @@ def test_removing_router_keeps_an_explicit_physical_startup_model(agent: Path) -
 
 
 @pytest.mark.parametrize("start_at_work", [False, True])
+@pytest.mark.usefixtures("retired")
 def test_migration_keeps_routes_with_a_physical_startup_and_a_personal_shortcut(
     agent: Path, start_at_work: bool
 ) -> None:
@@ -800,6 +845,40 @@ def test_migration_obeys_existing_router_filters(agent: Path, filters: dict, act
     cfg = get(agent / "settings.json")
     assert ("~/current/packages/subscription-router" in cfg["packages"]) == active
     assert ("defaultProvider" in cfg) == active
+
+
+def test_provider_alone_cannot_identify_a_prior_work_profile(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    pref = {
+        "defaultProvider": "shared",
+        "defaultModel": "personal",
+        "sessionDir": "~/personal",
+        "enabledModels": ["router/default", "shared/personal"],
+        "piHarness": {"router": {"auto": True}},
+    }
+    put(agent / "settings.json", pref)
+    put(work, {"version": 1, "settings": {"defaultProvider": "shared"}})
+    assert configure(agent) == 0
+    assert "sessionDir" not in get(agent / "settings.json")
+    work.unlink()
+    assert configure(agent) == 0
+    assert pref.items() <= get(agent / "settings.json").items()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"deferredTools": {"activeSkills": "one"}},
+        {"deferredTools": {"alwaysActive": [42]}},
+        {"webSearch": {"searchRouting": {"providers": []}}},
+        {"webSearch": {"searchRouting": {"providers": ["duckduckgo", "DuckDuckGo"]}}},
+        {"webSearch": {"searchRouting": {"fallbackOn": []}}},
+    ],
+)
+def test_invalid_lists_are_rejected_before_replacing_settings(agent: Path, options: dict) -> None:
+    put(agent / "settings.json", {"piHarness": options})
+    assert configure(agent) == 1
+    assert list(agent.iterdir()) == [agent / "settings.json"]
 
 
 def test_first_work_switch_does_not_confuse_two_models_from_one_provider(agent: Path) -> None:

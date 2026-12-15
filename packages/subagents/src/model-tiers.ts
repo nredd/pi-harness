@@ -6,7 +6,7 @@ import type { QuotaBlock } from "./quota-admission.ts";
 /** One registered router profile OR an ordered exact physical chain, never both. */
 export type TierBinding =
 	| { kind: "routed"; tier: string; profile: string }
-	| { kind: "static"; tier: string; members: string[]; thinking?: Record<string, ThinkingLevel> };
+	| { kind: "static"; tier: string; members: string[]; automatic?: { thinking: Record<string, ThinkingLevel> } };
 
 /** Why an earlier static member could not be selected. */
 interface TierSkip {
@@ -102,7 +102,12 @@ export function setRouterTiers(data: unknown): void {
 	if (!policy.routerTiers || !data || typeof data !== "object") return;
 	automatic.clear();
 	for (const [tier, entries] of Object.entries(data)) {
-		if (!Array.isArray(entries)) continue;
+		if (!Array.isArray(entries) || !isTierName(tier)) continue;
+		if (entries.length === 0) {
+			// A known automatic tier can have no candidates until the user signs in.
+			automatic.set(tier, { kind: "static", tier, members: [] });
+			continue;
+		}
 		const binding = parseTierBinding(
 			tier,
 			entries.map((entry) => entry?.model),
@@ -112,13 +117,13 @@ export function setRouterTiers(data: unknown): void {
 		for (const { model, thinking: level } of entries) {
 			if (level === "medium" || level === "xhigh") thinking[model] = level;
 		}
-		automatic.set(tier, { ...binding, thinking });
+		automatic.set(tier, { ...binding, automatic: { thinking } });
 	}
 }
 
 /** A quota skip can change which model supplies the thinking level. */
 export function tierThinking(binding: TierBinding | undefined, model: Pick<Model<Api>, "provider" | "id">) {
-	return binding?.kind === "static" ? binding.thinking?.[`${model.provider}/${model.id}`] : undefined;
+	return binding?.kind === "static" ? binding.automatic?.thinking[`${model.provider}/${model.id}`] : undefined;
 }
 
 /** Configured tier keys, sorted, for prompt guidance. Never the members: those are profile config. */
@@ -152,7 +157,7 @@ export async function resolveTier(
 	tier: string,
 	deps: {
 		registry: ModelRegistry;
-		admit: (ref: string) => Promise<TierAdmission>;
+		admit: (ref: string, portable?: boolean) => Promise<TierAdmission>;
 		binding?: TierBinding;
 	},
 ): Promise<TierOutcome> {
@@ -164,6 +169,16 @@ export async function resolveTier(
 		const admission = await deps.admit(binding.profile);
 		if (admission.block) return { kind: "exhausted", tier, block: admission.block, skipped: [] };
 		return { kind: "routed", tier, model, profile: binding.profile, admitted: admission.resolvedModel };
+	}
+	if (binding.automatic) {
+		// The preview may predate the last quota refresh. Admit the whole portable tier once.
+		const { block, resolvedModel: member, quotaSignal } = await deps.admit(`router/${tier}`, true);
+		if (block) return { kind: "exhausted", tier, block, skipped: [] };
+		if (quotaSignal) {
+			const model = member && binding.members.includes(member) && exactTierModel(member, deps.registry);
+			if (!model) return { kind: "unavailable", tier, tried: binding.members };
+			return { kind: "static", tier, model, member, skipped: [], quotaSignal };
+		}
 	}
 	const skipped: TierSkip[] = [];
 	const blocks: QuotaBlock[] = [];

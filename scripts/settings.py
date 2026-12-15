@@ -1,12 +1,19 @@
-"""Apply the checkout preset to an explicit Pi agent directory, offline."""
+"""Apply packages/preset/settings/defaults.json to an explicit Pi agent directory offline.
+
+References:
+    https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md
+    https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md
+    https://github.com/nredd/pi-harness/issues/1763
+"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import logging
 import os
 import subprocess
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,9 +21,27 @@ from tempfile import TemporaryDirectory
 from scripts import doctor, installer
 from scripts.doctor import Finding, document, require
 
+LOGGER = logging.getLogger(__name__)
 PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
 PINS = ("alwaysActive", "neverDefer", "activeSkills")
+
+
+# One-time matches for previously generated profiles and scope. Only exact matches are
+# retired. A single edited model, policy, or thinking level stays a personal override.
+RETIRED_PROFILES = {
+    "cheap": "d19875c3ac98d2c8ee4b2235abf4a28af24718b3c49441f59d0bee43a96bcdcf",
+    "default": "66d6d8542b506b3447b05829f1f3388ee8b0bcf6eba1027c6fc6419ba1adb98d",
+    "deep": "d98d20381df0aac3fecab8ede858f012a3c53470c3895fbc1da81f724a67f692",
+    "frontier": "003298a340b361da809ba7cb0f7d4eb204c1ca1eee8d9296b4cedceeaa57ac09",
+    "review": "3a14edaef583b31fa37f074b405bc124be900dabad99d5f68ccf61d7df8bafe4",
+}
+RETIRED_SCOPE = "cdd2c6948a763a8354289537490db27f69a472e25dbc3ed8ab24e0f27ea4c858"
+
+
+def fingerprint(value: object) -> str:
+    """Identify retired JSON by content, independent of whitespace and key order."""
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def merge(base: dict, extra: dict) -> dict:
@@ -31,6 +56,7 @@ def merge(base: dict, extra: dict) -> dict:
 
 
 def existing(path: Path) -> dict:
+    """Read an optional local configuration without following links."""
     require(not path.is_symlink(), "refusing a linked configuration file")
     return document(path) if path.exists() else {}
 
@@ -52,8 +78,17 @@ def providers(current: dict, additions: dict) -> dict:
     return current
 
 
+def names(items: list) -> bool:
+    """A pin or search preference must be a list of nonempty names."""
+    return isinstance(items, list) and all(isinstance(name, str) and name.strip() for name in items)
+
+
 def native(section: str, current: dict, previous: dict, state: dict, options: dict) -> dict:
     """Undo only the previous profile's overrides. Keep pins added in a native dialog."""
+    overrides = options.get(section, {})
+    if section == "deferredTools":
+        for source in (current, overrides, previous.get(section, {})):
+            require(all(names(source.get(key, [])) for key in PINS), "invalid deferred tool pins")
     for key, original in previous.get(section, {}).items():
         if key in PINS:
             current[key] = [item for item in current.get(key, []) if item not in original]
@@ -61,7 +96,6 @@ def native(section: str, current: dict, previous: dict, state: dict, options: di
             current.pop(key, None)
         else:
             current[key] = original
-    overrides = options.get(section, {})
     if overrides:
         keys = set(overrides)
         # Web Access reads the newer searchProvider first. Treat both spellings as one choice.
@@ -119,7 +153,7 @@ def staged_extras(extras: list, root: str, agent: Path) -> list:
     return result
 
 
-def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict) -> None:
+def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict, session: dict) -> None:
     """Read each chain once. Only children loading the router can use virtual tiers."""
     tiers = {
         name: [step["model"] for step in profile["chain"]]
@@ -130,6 +164,9 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict)
         available.update(doctor.AUTO_TIERS)
         defaults["modelResolution"]["routerTiers"] = True
     require(available, "router requires a profile")
+    title = defaults.pop("titleTier")
+    if title in available:
+        session["titles"]["model"] = "router/" + title
     fallback = "default" if "default" in available else next(iter(tiers))
     enabled = settings.get("enabledModels", ["router/" + fallback])
     selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
@@ -142,7 +179,7 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict)
     for name in defaults.pop("routedTiers"):
         if name in available:
             alias = "routed-" + name
-            require(alias not in available, f"{alias} is reserved for routed children")
+            require(alias not in available, f"'{alias}' is reserved for routed children")
             tiers[alias] = ["router/" + name]
     roles = {
         role: tier
@@ -164,12 +201,13 @@ def read_web(path: Path, defaults: dict) -> dict:
 
 
 def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
+    """Preserve user routing and enforce local provider limits before activation."""
     web = merge(merge(current, defaults), overrides)
     if "searchRouting" in current and "searchRouting" not in overrides:
         web["searchRouting"] = current["searchRouting"]
     allowed = web.get("webSearch", {}).get("allowedProviders")
     if allowed is not None:
-        require(isinstance(allowed, list) and allowed, "invalid search provider allowlist")
+        require(names(allowed) and allowed, "invalid search provider allowlist")
         if "searchRouting" not in overrides and web["searchRouting"] == defaults["searchRouting"]:
             web.pop("searchRouting")
         for selected in (
@@ -181,7 +219,33 @@ def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
                 continue
             providers = [selected] if isinstance(selected, str) else selected
             require(set(providers) <= set(allowed), "search uses a disabled provider")
+    if "searchRouting" in web:
+        route = web["searchRouting"]
+        for key in ("providers", "fallbackOn"):
+            require(names(route[key]) and route[key], f"invalid `searchRouting.{key}`")
+        require(
+            len({p.strip().lower() for p in route["providers"]}) == len(route["providers"]),
+            "duplicate search provider",
+        )
     return web
+
+
+def migrate_router(native_router: dict, settings: dict) -> dict:
+    """Retire the generated tiers, retaining custom routes and provider declarations."""
+    profiles = native_router.get("profiles", {})
+    if "auto" in native_router or not RETIRED_PROFILES.keys() <= profiles.keys():
+        return native_router
+    kept = {key: value for key, value in profiles.items() if RETIRED_PROFILES.get(key) != fingerprint(value)}
+    if len(kept) == len(profiles):
+        return native_router
+    if fingerprint(sorted(settings.get("enabledModels", []))) == RETIRED_SCOPE:
+        del settings["enabledModels"]
+    native_router["auto"] = True
+    if kept:
+        native_router["profiles"] = kept
+    else:
+        del native_router["profiles"]
+    return native_router
 
 
 def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
@@ -197,30 +261,7 @@ def migrate_preferences(agent: Path, settings: dict, packages: list) -> None:
     ):
         if key in plan:
             settings.setdefault("piHarness", {}).setdefault("planMode", {}).setdefault(key, plan[key])
-    native_router = existing(agent / "subscription-router.json")
-    profiles = native_router.get("profiles", {})
-    if (
-        set(native_router) == {"profiles"}
-        and set(profiles) == set(doctor.AUTO_TIERS)
-        and all(
-            profile
-            == {
-                "name": f"Router {name}",
-                "strategy": "ordered" if name == "cheap" else "balanced",
-                "exhaustionPolicy": "wait",
-                "chain": profile["chain"],
-            }
-            and [step["model"].split("/")[0] for step in profile["chain"] if set(step) == {"model"}]
-            == ["anthropic", "openai-codex"]
-            and len(profile["chain"]) == 2
-            for name, profile in profiles.items()
-        )
-    ):
-        generated = {f"router/{name}" for name in profiles}
-        generated.update(step["model"] for profile in profiles.values() for step in profile["chain"])
-        if set(settings.get("enabledModels", [])) == generated:
-            del settings["enabledModels"]
-        native_router = {}
+    native_router = migrate_router(existing(agent / "subscription-router.json"), settings)
     if "router" in settings.get("piHarness", {}):
         return
     for item in packages:
@@ -258,11 +299,15 @@ def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: di
     # Checkout package paths predate this writer. Only its private state proves a prior apply.
     first = not (agent / STATE).exists(follow_symlinks=False)
     if first:
-        selection = {
-            key: policy[key] for key in ("defaultProvider", "defaultModel", "enabledModels") if key in policy
-        }
-        if enterprise and selection and all(choices.get(k) == v for k, v in selection.items()):
-            choices = {}  # A pre-provisioned work profile has no personal preferences to restore.
+        keys = {"defaultProvider", "defaultModel", "enabledModels"}
+        selection = {key: value for key, value in policy.items() if key in keys}
+        current = {key: value for key, value in choices.items() if key in keys}
+        if enterprise and selection and selection == current:
+            # Only discard fields provisioned by the active manifest. A provider alone
+            # cannot identify a prior work profile with a different model or scope.
+            choices = {
+                key: value for key, value in choices.items() if key not in policy or value != policy[key]
+            }
         else:
             migrate_preferences(agent, choices, live.get("packages", []))
     seed = first or previous.get("firstPersonal")
@@ -277,7 +322,16 @@ def preferences(agent: Path, enterprise: Path | None, policy: dict, previous: di
 
 
 def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, list, list]:
-    """Build a complete profile without reading any project files or executing provider fields."""
+    """Build one profile without reading project settings or executing provider fields.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+        access (dict): Device-specific Plan grants.
+        enterprise (Path | None): Active work manifest, absent for personal installs.
+
+    Returns:
+        tuple[dict, list, list]: File contents, checkout package specs and local extras.
+    """
     require(access.keys() <= {"safeSubcommands", "trustedDirectories"}, "expected only Plan access rules")
     defaults = document(PRESET)
     manifest = enterprise or agent / "personal.local.json"
@@ -302,7 +356,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
         if "profiles" not in router:
             router = automatic | router
         files["subscription-router.json"] = router
-        apply_routing(personal, router, subagents, settings)
+        apply_routing(personal, router, subagents, settings, defaults["sessionKit"])
     files["subagents.json"] = merge(subagents, options.get("subagents", {}))
     files["deferred-tools.json"] = deferred(
         native("deferredTools", existing(agent / "deferred-tools.json"), previous, state, options),
@@ -327,7 +381,17 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
 
 
 def configure(agent: Path, access: dict, link: str) -> None:
-    """Check the candidate before changing any file. Replace changed files on the same volume."""
+    """Validate the candidate before replacing files on the same volume.
+
+    Parameters:
+        agent (Path): Destination of the active profile.
+        access (dict): Device-specific Plan grants.
+        link (str): Stable path Pi will use to load the checkout.
+
+    Raises:
+        Finding: The requested profile conflicts with the installation or changed during validation.
+        OSError: A file operation failed. Restore prior files after a failed replacement.
+    """
     require(not agent.is_symlink(), "refusing a linked agent directory")
     manifest = agent / "enterprise.local.json"
     enterprise = manifest if manifest.exists(follow_symlinks=False) else None
@@ -346,7 +410,7 @@ def configure(agent: Path, access: dict, link: str) -> None:
             stage, overlay=enterprise, strict="subscription-router.json" in files, env={}
         )
         for check in checks:
-            require(check.status != "fail", f"{check.name} failed")
+            require(check.status != "fail", f"Check '{check.name}' failed")
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
@@ -381,6 +445,7 @@ def replace_files(agent: Path, stage: Path, files: dict) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Apply an explicit checkout configuration without printing private input values."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-dir", required=True, type=Path)
     parser.add_argument("--plan-access", type=Path, help="optional trusted directories and safe subcommands")
@@ -391,7 +456,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.agent_dir.expanduser(), document(args.plan_access) if args.plan_access else {}, args.link
         )
     except Finding as error:
-        print(f"Pi configuration: {error}", file=sys.stderr)
+        LOGGER.error(f"Pi configuration: {error}")
         return 1
     except (
         OSError,
@@ -402,7 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         RuntimeError,
         subprocess.CalledProcessError,
     ):
-        print("Pi configuration: invalid input or installation", file=sys.stderr)
+        LOGGER.error("Pi configuration: invalid input or installation")
         return 1
     return 0
 

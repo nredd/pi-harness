@@ -1037,6 +1037,9 @@ it("registers automatic names before startup and uses current physical families 
 	expect(ui.notify.mock.calls.at(-1)?.[0]).toContain("google/gemini-5-neon");
 	expect(await deep.route(request, ctx as never)).toMatchObject({ model: models[0] });
 	models.length = 0;
+	ui.notify.mockClear();
+	await h.handlers.get("session_start")?.({}, ctx);
+	expect(ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/login"), "info");
 	await expect(deep.route(request, ctx as never)).rejects.toThrow("no available");
 	expect(h.fetch).not.toHaveBeenCalled();
 });
@@ -1072,6 +1075,11 @@ it("sends restricted children the same fresh choice, omitting providers only reg
 	});
 	expect((await h.admit({ model: "router/default" })).data).toMatchObject({
 		resolvedModel: "openai-codex/gpt-7-terra",
+	});
+	expect((await h.admit({ model: "router/deep" })).data).toMatchObject({ resolvedModel: "antigravity/gemini-4-neon" });
+	expect((await h.admit({ model: "router/deep", portable: true })).data).toEqual({ ok: true });
+	expect((await h.admit({ model: "router/cheap", portable: true })).data).toMatchObject({
+		resolvedModel: "openai-codex/gpt-7-luna",
 	});
 	h.tracker.deny("openai-codex");
 	h.tracker.deny("anthropic");

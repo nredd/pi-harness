@@ -3478,9 +3478,10 @@ Terse command-style prompts produce shallow, generic work.
 	let registeredAgentTool = withUsageReporting(agentTool);
 	let shownDescription = agentTool.description;
 	let shownTypeDescription = buildSubagentTypeDescription();
+	let shownModelDescription = modelParamDescription();
 	pi.registerTool(registeredAgentTool);
 	/**
-	 * Re-register `Agent` with a description and `subagent_type` text rebuilt from
+	 * Re-register `Agent` with a description, `model` and `subagent_type` text rebuilt from
 	 * the current registry. Wraps the unwrapped `agentTool` again, never the
 	 * previous wrapper, so usage is reported once. A no-op when nothing the model
 	 * sees changed. `registeredAgentTool` is what the mention path reads, so it
@@ -3489,12 +3490,20 @@ Terse command-style prompts produce shallow, generic work.
 	function refreshAgentTool(): void {
 		const description = buildAgentToolDescription();
 		const typeDescription = buildSubagentTypeDescription();
-		if (description === shownDescription && typeDescription === shownTypeDescription) return;
+		const modelDescription = modelParamDescription();
+		if (
+			description === shownDescription &&
+			typeDescription === shownTypeDescription &&
+			modelDescription === shownModelDescription
+		)
+			return;
+		shownModelDescription = modelDescription;
 		shownDescription = description;
 		shownTypeDescription = typeDescription;
 		const properties = {
 			...agentTool.parameters.properties,
 			subagent_type: Type.String({ description: typeDescription }),
+			model: Type.Optional(Type.String({ description: modelDescription })),
 		};
 		registeredAgentTool = withUsageReporting({
 			...agentTool,

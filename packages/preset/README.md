@@ -1,7 +1,7 @@
 # @nredd/pi-preset
 
 Published to npm as `@nredd/pi-preset`. The package supplies the generic agent and workflow definitions below.
-Consumers select which resources to enable. Dotfiles owns personal configuration.
+Consumers select which resources to enable. Personal preferences live in `~/.pi/agent/settings.json`.
 Releases use the monorepo [publication workflow](../../docs/releases.md).
 
 The full checkout reads `settings/defaults.json` through [`make harness-config`](../../README.md#applying-the-preset). Installing the package on its own leaves Pi settings unchanged.
@@ -74,6 +74,7 @@ manager. Keep machine-local agents, skills, third-party skill installs and `AGEN
 
 The full checkout maps roles to tiers. Personal installs enable the
 [router's automatic tiers](../subscription-router/README.md#automatic-tiers).
+Session Kit uses `router/cheap` for personal session titles when that tier exists.
 The active enterprise manifest controls work model selection.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
 -> definition `model:` -> parent. Thus even a wildcard binding outranks a definition's model.

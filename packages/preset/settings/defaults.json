@@ -55,6 +55,7 @@
 	},
 	"personal": {
 		"router": { "auto": true },
+		"titleTier": "cheap",
 		"routedTiers": ["default", "deep"],
 		"modelResolution": { "onUnmapped": "error", "onUnavailable": "error" },
 		"agentModels": {

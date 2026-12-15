@@ -71,16 +71,21 @@ limits concurrency. Reapply the preset after editing overrides and restart Pi.
   Set `piHarness.router` to `false` to disable routing. Removing that preference restores
   automatic routing. Explicit `profiles` replace the automatic set unless `auto` is true,
   in which case they override individual tiers.
-- The first migration retires the five former managed profiles and their generated
-  model list. Other route configurations move into `piHarness.router`. An explicit
-  `enabledModels` list remains yours. Put virtual routes first when starting on one.
+- On the first install over the old five profiles, only exact matches to generated
+  profiles and their model list are retired. Edited or additional routes move into
+  `piHarness.router`. A customized `enabledModels` list stays in place.
+  If `defaultProvider` is `router`, include the exact startup route in that list and
+  place all `router/` entries before physical models.
+- Session titles use `router/cheap` when available. Set `piHarness.sessionKit.titles.model`
+  to choose a different model.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
   Global personal choices take precedence on reapply. Project settings are ignored.
 - The writer preserves dialog pins and writes native extension files. It updates `models.json`
   only for a provider overlay. Pi owns its model store, authentication and sessions.
-  A private `.pi-harness-state.json` records that migration ran. It holds personal preferences during work and restores Web Access and deferred tool choices
-  when overrides end. The writer manages this file. Keep edits in `settings.json`.
+  A private `.pi-harness-state.json` records that migration ran. It holds personal
+  preferences during work and restores Web Access and deferred tool choices when
+  overrides end. Keep edits in `settings.json`.
 
 The writer checks the staged configuration and the candidate executable before replacing
 changed files. CI also runs `make check-integration` from the completed installation to verify
@@ -131,7 +136,7 @@ make check
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
-| `make check-scripts` | Python unit tests for the four commands in `scripts/` |
+| `make check-scripts` | Python unit tests for the commands in `scripts/` |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |

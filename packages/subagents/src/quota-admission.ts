@@ -3,7 +3,7 @@
  *
  * Quota tracking lives in a separate extension (nredd/pi-subscription-router),
  * reached over `pi.events` with the same envelope as `cross-extension-rpc.ts`:
- * emit `router:rpc:admit` `{ requestId, model, refresh? }`, reply on
+ * emit `router:rpc:admit` `{ requestId, model, refresh?, portable? }`, reply on
  * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted physical model; `waitMs` carries the relative wait budget).
  *
  * Admission fails open. No router installed, a slow router, a malformed reply
@@ -83,6 +83,8 @@ export interface AdmissionOptions {
 	signal?: AbortSignal;
 	/** Ask the router to warm its usage cache first; waits up to `ADMIT_REFRESH_TIMEOUT_MS`. */
 	refresh?: boolean;
+	/** Restrict an automatic tier to providers a child can load without extensions. */
+	portable?: boolean;
 }
 
 /**
@@ -101,7 +103,7 @@ export async function checkAdmission(
 export function admissionOutcome(
 	events: AdmissionEvents,
 	model: string,
-	{ clock = realClock, signal, refresh = false }: AdmissionOptions = {},
+	{ clock = realClock, signal, refresh = false, portable = false }: AdmissionOptions = {},
 ): Promise<TierAdmission> {
 	if (signal?.aborted) return Promise.reject(new DOMException("Admission cancelled", "AbortError"));
 	const effectiveTimeout = refresh ? ADMIT_REFRESH_TIMEOUT_MS : ADMIT_TIMEOUT_MS;
@@ -149,7 +151,7 @@ export function admissionOutcome(
 		});
 		const timer = clock.setTimeout(() => finish({ quotaSignal: false }), effectiveTimeout);
 		signal?.addEventListener("abort", abort, { once: true });
-		events.emit(ADMIT_CHANNEL, refresh ? { requestId, model, refresh: true } : { requestId, model });
+		events.emit(ADMIT_CHANNEL, { requestId, model, ...(refresh && { refresh }), ...(portable && { portable }) });
 	});
 }
 

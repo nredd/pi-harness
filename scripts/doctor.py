@@ -109,6 +109,7 @@ def settings_keys(settings: dict, schema: Path) -> int:
 
 
 def profile(path: Path) -> dict:
+    """Read the shared manifest format for personal and enterprise installations."""
     data = document(path, private=True)
     require(data.get("version") == 1 and data["version"] is not True, "invalid enterprise version")
     for key in ("settings", "models", "subagents"):

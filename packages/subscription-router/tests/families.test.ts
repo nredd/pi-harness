@@ -107,3 +107,21 @@ it("refreshes the same virtual profile on login, model upgrade and logout", () =
 	resolveFamilies(profiles, catalog([]));
 	expect(deep?.chain).toEqual([]);
 });
+
+it("compares version numbers before trailing snapshot dates and prefers a current alias", () => {
+	const ids = [
+		"anthropic/claude-opus",
+		"anthropic/claude-opus-4-20250514",
+		"anthropic/claude-opus-4-6",
+		"anthropic/claude-opus-4-6-20260201",
+		"anthropic/claude-3-5-sonnet-20241022",
+		"anthropic/claude-sonnet-4",
+	];
+	expect(resolved(["anthropic/claude-opus-4-20250514", "anthropic/claude-opus-4-20250721"]).deep).toEqual([
+		"anthropic/claude-opus-4-20250721",
+	]);
+	for (const models of [ids, [...ids].reverse()]) {
+		expect(resolved(models).deep).toEqual(["anthropic/claude-opus-4-6"]);
+		expect(resolved(models).default).toEqual(["anthropic/claude-sonnet-4"]);
+	}
+});

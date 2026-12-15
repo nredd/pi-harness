@@ -282,6 +282,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const explicit = config.ok ? config.profiles : [];
 		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
 		const profiles = [...explicit, ...automatic];
+		const portable = new Map<string, Profile>();
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies({ modelRegistry }: RegistryContext): void {
@@ -296,8 +297,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							!modelRegistry.getRegisteredProviderConfig(provider) &&
 							!modelRegistry.getRegisteredNativeProvider(provider),
 					);
-					// Reuse the router's cached policy for a fresh child. The child still checks
-					// each physical candidate at admission if the preferred model is blocked.
+					// Keep provider order for admission. A preview can go stale before dispatch.
+					portable.set(profile.id, { ...profile, chain: [...chain] });
 					if (chain.length > 1) {
 						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }));
 						if (pick.ok) chain.unshift(...chain.splice(chain.indexOf(pick.entry), 1));
@@ -350,6 +351,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
 			if (!config.ok) ctx.ui.notify(`subscription-router: ignoring config. ${config.error}`, "error");
+			if (automatic.length && !profiles.some((profile) => profile.chain.length)) {
+				ctx.ui.notify("No available models match the router tiers. Use /login, then check /router status.", "info");
+			}
 			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));
 			void state.view?.schedule();
 		});
@@ -534,13 +538,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
 			if (ctx) refreshFamilies(ctx);
-			const denied = router.admitDenial(ref, profileById);
+			const pool = params.portable === true ? portable : profileById;
+			const denied = router.admitDenial(ref, pool);
 			if (denied) return denied;
 			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
-				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
+				await Promise.all(admitProviders(ref, pool, declarations).map((provider) => usage.get(ctx, provider)));
 			}
-			const admission = router.admit(ref, profileById, routeEnv(ctx));
+			const admission = router.admit(ref, pool, routeEnv(ctx));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});

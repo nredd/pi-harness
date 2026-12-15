@@ -12,6 +12,7 @@ import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
 import { setAgentModels } from "../../src/model-resolver.ts";
+import { admitModelSelection, selectModel } from "../../src/model-selection.ts";
 import { setModelTiers, type TierDisclosure } from "../../src/model-tiers.ts";
 import { hasFallback } from "../../src/ui/fallback-flag.ts";
 
@@ -94,6 +95,49 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 				| undefined;
 		};
 	}
+
+	it("admits the first restricted child against current quota even when the preview was cold", async () => {
+		stack = await GoalStack.create();
+		configure([], {
+			modelTiers: {},
+			modelResolution: { routerTiers: true, onUnmapped: "error", onUnavailable: "error" },
+		});
+		stack.registerPhysical([
+			{ provider: "anthropic", id: "claude-haiku-99" },
+			{ provider: "openai-codex", id: "gpt-99-luna" },
+		]);
+		const automatic = createSubscriptionRouter({
+			config: { ok: true, profiles: [], auto: true },
+			usage: stack.usage,
+			tracker: stack.tracker,
+			now: () => stack.clock.now(),
+		});
+		let events!: ExtensionAPI["events"];
+		const h = await stack.start([
+			automatic,
+			await stack.subagents(),
+			(pi) => {
+				events = pi.events;
+			},
+		]);
+		const registry = new ModelRegistry(h.session.modelRuntime);
+		const selection = selectModel({
+			agentType: "Explore",
+			paramModel: "@cheap",
+			parentModel: undefined,
+			registry,
+			cwd: stack.home.root,
+		});
+		if (typeof selection === "string") throw Error(selection);
+		expect(selection.model?.provider).toBe("anthropic");
+		stack.usage.set("anthropic", 30);
+		stack.usage.set("openai-codex", 90);
+		const closing = stack.usage.snapshots.get("openai-codex")!.windows[0]!;
+		closing.durationMs = 7 * 24 * 60 * 60 * 1000;
+		expect(await admitModelSelection(selection, registry, events)).toBeUndefined();
+		expect(selection.tier).toMatchObject({ kind: "static", member: "openai-codex/gpt-99-luna" });
+		expect(selection.model?.provider).toBe("openai-codex");
+	});
 
 	it.each(["routed", "static"] as const)(
 		"built-in Explore resolves @cheap visibly under explicit error policies: %s",

@@ -28,6 +28,7 @@ const rules: Record<string, Record<string, Rule>> = {
 	review: { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
 };
 
+/** Fill only missing tier names and give each the reset-aware quota policy. */
 export function automaticProfiles(explicit: readonly Profile[]): Profile[] {
 	return Object.keys(rules)
 		.filter((id) => !explicit.some((p) => p.id === id))
@@ -41,6 +42,20 @@ export function automaticProfiles(explicit: readonly Profile[]): Profile[] {
 }
 
 const releases = new Intl.Collator("en", { numeric: true });
+
+/** Compare versions on either side of the family. A snapshot date never counts as a minor release. */
+function compareReleases(a: string, b: string): number {
+	const version = (id: string) =>
+		id
+			.replace(/-\d{8}$/, "")
+			.match(/\d+/g)
+			?.join(".") ?? "";
+	const left = version(a);
+	const right = version(b);
+	return (
+		releases.compare(left, right) || Number(/-\d{8}$/.test(b)) - Number(/-\d{8}$/.test(a)) || releases.compare(a, b)
+	);
+}
 
 /** Keep the virtual profile identity stable across sign-in and registry changes. */
 export function resolveFamilies(
@@ -61,7 +76,7 @@ export function resolveFamilies(
 				// A specialist variant is not the general family. Keep only numeric version suffixes.
 				const suffix = model.id.slice(model.id.toLowerCase().lastIndexOf(rule.family) + rule.family.length);
 				if (!/^(?:[.-]\d+)*$/.test(suffix)) continue;
-				if (!newest || releases.compare(model.id, newest) > 0) newest = model.id;
+				if (!newest || compareReleases(model.id, newest) > 0) newest = model.id;
 			}
 			if (newest) profile.chain.push({ provider, id: newest, ...(rule.thinking && { thinking: rule.thinking }) });
 		}
