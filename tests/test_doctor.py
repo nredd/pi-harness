@@ -446,6 +446,51 @@ def test_disabled_agents_do_not_constrain_routed_models(home: Path) -> None:
     assert checks(home)["model-tiers"] == "pass"
 
 
+@pytest.mark.parametrize(("name", "status"), [("plan", "fail"), ("Plan", "pass")])
+def test_only_exact_names_replace_default_definitions(home: Path, name: str, status: str) -> None:
+    agents = home / "agents"
+    agents.mkdir()
+    (agents / f"{name}.md").write_text("---\nextensions: true\n---\n")
+    write(
+        home / "subagents.json",
+        {"agentModels": {"Plan": "@work"}, "modelTiers": {"work": ["router/work"]}},
+    )
+    assert checks(home, strict=True)["model-tiers"] == status
+
+
+@pytest.mark.parametrize(
+    ("options", "status"),
+    [
+        ({}, "fail"),
+        ({"agentModels": {"*": "test/physical"}}, "pass"),
+        ({"modelAliases": {"claude-haiku-4-5": ["test/physical"]}}, "warn"),
+        ({"modelAliases": {"claude-haiku-4-5": ["router/work"]}}, "fail"),
+        ({"disableDefaultAgents": True}, "pass"),
+        ({"modelResolution": {"onUnmapped": "inherit"}}, "pass"),
+    ],
+)
+def test_implicit_explore_tier_resolution(home: Path, options: dict, status: str) -> None:
+    config = {"modelResolution": {"onUnmapped": "error"}, "modelTiers": {"default": ["router/work"]}}
+    write(home / "subagents.json", config | options)
+    assert checks(home, strict=True)["model-tiers"] == status
+
+
+@pytest.mark.parametrize(
+    ("targets", "status"),
+    [(["router/work"], "fail"), (["test/physical"], "warn"), ([], "fail")],
+)
+def test_agent_model_aliases_resolve_before_router_check(home: Path, targets: list[str], status: str) -> None:
+    write(
+        home / "subagents.json",
+        {
+            "modelAliases": {" Fast ": targets},
+            "agentModels": {"Plan": "fast"},
+            "modelTiers": {"work": ["router/work"]},
+        },
+    )
+    assert checks(home, strict=True)["model-tiers"] == status
+
+
 @pytest.mark.parametrize("suffix", ["", "/src/index.ts"])
 def test_explicit_router_source_in_agent(home: Path, suffix: str) -> None:
     agents = home / "agents"

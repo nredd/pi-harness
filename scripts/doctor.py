@@ -225,9 +225,7 @@ def agent_definitions(agent: Path, preset: str | None, config: dict) -> dict[str
     """Read the same default, preset and global agent scopes in increasing priority."""
     agents: dict[str, dict] = {}
     if not config.get("disableDefaultAgents"):
-        # The built-in Explore falls back to its parent when cheap is unmapped.
-        cheap = "@cheap" if "cheap" in config.get("modelTiers", {}) else ""
-        agents = {"explore": {"extensions": False, "model": cheap}, "plan": {"extensions": False}}
+        agents = {"Explore": {"extensions": False, "model": "@cheap"}, "Plan": {"extensions": False}}
     roots = []
     gate = config.get("packageAgents", True)
     if preset:
@@ -239,7 +237,7 @@ def agent_definitions(agent: Path, preset: str | None, config: dict) -> dict[str
             text = read(path).removeprefix("\ufeff").replace("\r\n", "\n")
             header = text[4:].split("\n---", 1)[0] if text.startswith("---\n") else ""
             data = yaml.safe_load(header) or {}
-            agents[(data.get("name") or path.stem).strip().lower()] = data
+            agents[(data.get("name") or "").strip() or path.stem] = data
     return agents
 
 
@@ -267,19 +265,31 @@ def loads_router(definition: dict) -> bool:
 
 
 def check_agent_models(
-    agent: Path, enabled: set[str], overrides: dict, bindings: dict, definitions: dict[str, dict]
+    agent: Path, enabled: set[str], config: dict, aliases: dict, definitions: dict[str, dict]
 ) -> None:
-    models = {name.strip().lower(): model.strip() for name, model in overrides.items()}
+    bindings = config.get("modelTiers", {})
+    models = {name.strip().lower(): model.strip() for name, model in config.get("agentModels", {}).items()}
     require(all(models) and all(models.values()), "invalid agent model override")
-    for name in models.keys() | definitions.keys():
+    # Definitions shadow by exact name. Overrides are case-insensitive and may also target future agents.
+    unmatched = models.keys() - {name.lower() for name in definitions}
+    for name in unmatched | definitions.keys():
         definition = definitions.get(name, {})
         if definition.get("enabled") is False:
             continue
-        model = models.get(name) or models.get("*") or definition.get("model", "").strip()
+        override = models.get(name.lower()) or models.get("*")
+        model = override or definition.get("model", "").strip()
+        if name == "Explore" and not override and model == "@cheap" and "cheap" not in bindings:
+            # Only Explore's definition can use this compatibility binding before inheriting the parent.
+            if "claude-haiku-4-5" in aliases:
+                model = "claude-haiku-4-5"
+            elif config.get("modelResolution", {}).get("onUnmapped") != "error":
+                continue
         if model.startswith("@"):
             require("subagents" in enabled, "tiers require the subagents extension")
             require(model[1:] in bindings, "unmapped agent model tier")
             model = bindings[model[1:]][0]
+        elif model.lower() in aliases:
+            model = aliases[model.lower()][0]
         elif model.startswith("router/"):
             require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
         if model.startswith("router/"):
@@ -293,20 +303,26 @@ def tiers(agent: Path, enabled: set[str], preset: str | None, overlay: dict) -> 
     models = config.get("agentModels", {})
     bindings = config.get("modelTiers", {})
     require(isinstance(models, dict) and isinstance(bindings, dict), "invalid model tier configuration")
-    static = False
-    for key, targets in bindings.items():
+    aliases = {}
+    for name, members in config.get("modelAliases", {}).items():
+        key = name.strip().lower()
         require(
-            ID.fullmatch(key)
-            and isinstance(targets, list)
-            and targets
-            and all(MODEL.fullmatch(v) for v in targets),
+            key and "/" not in key and key not in aliases and isinstance(members, list),
+            "invalid model alias",
+        )
+        aliases[key] = [member.strip() for member in members]
+    require(all(ID.fullmatch(key) for key in bindings), "invalid tier name")
+    static = False
+    for targets in (*bindings.values(), *aliases.values()):
+        require(
+            isinstance(targets, list) and targets and all(MODEL.fullmatch(v) for v in targets),
             "invalid tier binding",
         )
         if any(v.startswith("router/") for v in targets):
             require(len(targets) == 1 and targets[0][7:] in profiles(agent, enabled), "invalid routed tier")
         else:
             static = True
-    check_agent_models(agent, enabled, models, bindings, agent_definitions(agent, preset, config))
+    check_agent_models(agent, enabled, config, aliases, agent_definitions(agent, preset, config))
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
 
 
