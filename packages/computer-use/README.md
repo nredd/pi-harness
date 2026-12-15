@@ -1393,6 +1393,8 @@ For the source-level isolated X11 live suite, install Xvfb, xfwm4, the AT-SPI2 r
 
 The fixture starts its own Xvfb, requires its displayfd to confirm the selected display, refuses the inherited display and clears the inherited Wayland display. Before and after each input batch it checks that Xvfb is alive and owns the X11 listener. A failed post-check marks the batch uncertain and stops further input. These checks are not server authentication: a server can die or be replaced mid-batch, and the post-check cannot undo input already sent. The fixture waits for the window manager, an AT-SPI bus round trip and Xfconf activation before launching windows. This source-executor suite does not prove stock Pi, packed-package loading or WSLg behavior.
 
+`npm run test:stock-pi-smoke` installs stock `@earendil-works/pi-coding-agent@1.9.0` and the packed package into a disposable prefix, builds the helper there, then runs a credential-free synthetic provider against a private Xvfb and the GTK fixture `tests/fixtures/synthetic-app.py` (Xvfb only; not WSLg, not Windows). It additionally needs Python 3 with ctypes and the GTK3 runtime; without them it exits 77, NOT RUN, never a pass. Cases: discovery and a 400x240 visual capture, labels `Synthetic entry` and `Apply`, typing with `read_text` readback, a click on `Apply` showing `Applied: <text>`, the listener guard around each input batch, fixture SIGTERM and no surviving processes. It reports whether delivery was semantic (`ax`) or physical.
+
 ## macOS release signing
 
 The harness root `.github/workflows/publish.yml` owns releases of `@nredd/pi-computer-use`.

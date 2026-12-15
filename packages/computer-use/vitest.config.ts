@@ -11,6 +11,7 @@ const ZERO_UNCOVERED_FILES = [
 	"scripts/make-signing-cert.mjs",
 	"scripts/rust-coverage.mjs",
 	"scripts/setup-helper.mjs",
+	"scripts/stock-pi-smoke.mjs",
 	"src/actions.ts",
 	"src/bridge.ts",
 	"src/cdp.ts",

@@ -534,7 +534,7 @@
     },
     "computer-use-vitest": {
       "root": "packages/computer-use",
-      "owned": ["src/**/*.ts", "src/**/*.mjs", "scripts/build-native.mjs", "scripts/make-signing-cert.mjs", "scripts/setup-helper.mjs", "scripts/rust-coverage.mjs", "scripts/swift-coverage.mjs"],
+      "owned": ["src/**/*.ts", "src/**/*.mjs", "scripts/build-native.mjs", "scripts/make-signing-cert.mjs", "scripts/setup-helper.mjs", "scripts/rust-coverage.mjs", "scripts/stock-pi-smoke.mjs", "scripts/swift-coverage.mjs"],
       "exclusions": [{"path": "src/platform/types.ts", "kind": "type-only", "reason": "Only TypeScript declarations; emits no executable JavaScript."}],
       "status": "measured",
       "goal": "excluded",
