@@ -113,7 +113,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     assert {"git_status", "ssh_exec", "monitor_start", "local_pin"} <= set(pins["alwaysActive"]) & set(
         pins["neverDefer"]
     )
-    assert doctor.memory(agent, {"memory", "deferred-context-engine"}) == 5
+    assert doctor.memory(agent, {"memory", "deferred-context-engine"}, env={}) == 5
     plan = get(agent / "pi-plan-mode.json")
     assert plan["trustedDirectories"] == ["~/project"]
     assert "Agent" in plan["defaultPlanTools"]
@@ -300,7 +300,7 @@ def test_personal_choices_follow_the_profile_and_survive_a_checkout_change(agent
     assert configure(agent) == 0
     assert choices.items() <= get(agent / "settings.json").items()
     assert get(agent / "subagents.json")["maxConcurrent"] == 7
-    assert not (agent / ".personal-settings.json").exists()
+    assert not (agent / ".pi-harness-state.json").exists()
 
 
 def test_enterprise_only_machine_never_seeds_personal_from_enterprise(agent: Path) -> None:
@@ -433,9 +433,72 @@ def test_dont_remove_local_tool_denials_to_satisfy_memory_pins(
     put(agent / "deferred-tools.json", current)
 
     def inspect(stage: Path, **_: object) -> list:
-        doctor.memory(stage, {"memory", "deferred-context-engine"})
+        doctor.memory(stage, {"memory", "deferred-context-engine"}, env={})
         return []
 
     monkeypatch.setattr(doctor, "run_doctor", inspect)
     assert configure(agent) == 1
     assert get(agent / "deferred-tools.json") == current
+
+
+def test_profile_switch_restores_identical_choices_and_never_reuses_personal_options(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    web = agent / "web-search.json"
+    tools = agent / "deferred-tools.json"
+    cfg = agent / "settings.json"
+    options = {
+        "webSearch": {"provider": "brave", "fetchRouting": {"allowRemoteHostedProviders": True}},
+        "deferredTools": {"activeSkills": ["personal", "shared"]},
+    }
+    choices = {
+        "defaultProvider": "router",
+        "defaultModel": "deep",
+        "enabledModels": ["router/deep"],
+        "theme": "dark",
+        "sessionDir": "~/sessions",
+        "piHarness": options,
+    }
+    put(cfg, choices)
+    put(web, {"fetchRouting": {"allowRemoteHostedProviders": False}, "native": "unchanged"})
+    put(tools, {"activeSkills": ["shared"]})
+    assert configure(agent) == 0
+    assert get(cfg)["sessionDir"] == "~/sessions"
+    assert get(web)["fetchRouting"]["allowRemoteHostedProviders"]
+    pins = get(tools)
+    pins["activeSkills"].append("dialog")
+    put(tools, pins)
+    put(
+        work, {"version": 1, "settings": {"theme": "dark", "defaultProvider": "work", "defaultModel": "deep"}}
+    )
+    assert configure(agent) == 0
+    assert "sessionDir" not in get(cfg)
+    assert "provider" not in get(web)
+    assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
+    assert get(web)["native"] == "unchanged"
+    assert "personal" not in get(tools)["activeSkills"]
+    assert {"shared", "dialog"} <= set(get(tools)["activeSkills"])
+    work.unlink()
+    assert configure(agent) == 0
+    assert choices.items() <= get(cfg).items()
+    assert "personal" in get(tools)["activeSkills"]
+    assert get(web)["provider"] == "brave"
+    assert get(web)["fetchRouting"]["allowRemoteHostedProviders"]
+    edited = get(cfg)
+    edited.pop("piHarness")
+    put(cfg, edited)
+    assert configure(agent) == 0
+    assert "provider" not in get(web)
+    assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
+    assert "personal" not in get(tools)["activeSkills"]
+    assert not (agent / ".pi-harness-state.json").exists()
+
+
+@pytest.mark.parametrize("key", ["provider", "searchProvider"])
+@pytest.mark.parametrize("selection", ["duckduckgo", ["brave", "duckduckgo"]])
+def test_disallowed_provider_is_rejected_before_web_access_loads(
+    agent: Path, key: str, selection: object
+) -> None:
+    put(agent / "web-search.json", {key: selection})
+    put(agent / "settings.json", {"piHarness": {"webSearch": {"webSearch": {"allowedProviders": ["brave"]}}}})
+    assert configure(agent) == 1
+    assert get(agent / "web-search.json") == {key: selection}

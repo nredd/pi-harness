@@ -15,7 +15,8 @@ from scripts import doctor, installer
 from scripts.doctor import Finding, document, require
 
 PRESET = Path("packages/preset/settings/defaults.json")
-PARKED = ".personal-settings.json"
+STATE = ".pi-harness-state.json"
+PINS = ("alwaysActive", "neverDefer", "activeSkills")
 
 
 def merge(base: dict, extra: dict) -> dict:
@@ -51,10 +52,30 @@ def providers(current: dict, additions: dict) -> dict:
     return current
 
 
+def native(path: Path, previous: dict, state: dict, overrides: dict) -> dict:
+    """Undo only the previous profile's overrides. Keep pins added in a native dialog."""
+    current = existing(path)
+    for key, original in previous.get(path.name, {}).items():
+        if key in PINS:
+            current[key] = [item for item in current.get(key, []) if item not in original]
+        elif original is None:
+            current.pop(key, None)
+        else:
+            current[key] = original
+    if overrides:
+        state[path.name] = {
+            key: [item for item in value if item not in current.get(key, [])]
+            if key in PINS
+            else current.get(key)
+            for key, value in overrides.items()
+        }
+    return current
+
+
 def deferred(current: dict, defaults: dict, options: dict) -> dict:
     """Keep dialog pins and explicit denials. The doctor reports conflicting memory rules."""
     result = merge(current, merge(defaults, options))
-    for key in ("alwaysActive", "neverDefer", "activeSkills"):
+    for key in PINS:
         values = [*current.get(key, []), *defaults[key], *options.get(key, [])]
         if key == "neverDefer":
             values.extend(defaults["alwaysActive"])
@@ -110,18 +131,23 @@ def web_search(current: dict, defaults: dict, overrides: dict) -> dict:
     """Retire the old managed pin without dropping a user's provider or local credentials."""
     legacy = {key: value for key, value in defaults.items() if key != "searchRouting"}
     legacy.update(provider="duckduckgo", fetchRouting={"allowRemoteHostedProviders": True})
-    if all(current.get(key) == value for key, value in legacy.items()):
+    if "searchRouting" not in current and all(current.get(key) == value for key, value in legacy.items()):
         del current["provider"], current["fetchRouting"]
     web = merge(merge(current, defaults), overrides)
     allowed = web.get("webSearch", {}).get("allowedProviders")
     if allowed is not None:
+        require(isinstance(allowed, list) and allowed, "invalid search provider allowlist")
         if "searchRouting" not in overrides:
             web.pop("searchRouting")
-        else:
-            require(
-                set(web["searchRouting"]["providers"]) <= set(allowed),
-                "search route uses a disabled provider",
-            )
+        for selected in (
+            web.get("provider", "auto"),
+            web.get("searchProvider", "auto"),
+            web.get("searchRouting", {}).get("providers", []),
+        ):
+            if selected in ("auto", "all"):
+                continue
+            providers = [selected] if isinstance(selected, str) else selected
+            require(set(providers) <= set(allowed), "search uses a disabled provider")
     return web
 
 
@@ -139,22 +165,33 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
     files: dict = {}
     # Only the active profile belongs in settings.json. Keep personal preferences private
     # during a switch and restore them once, even if the checkout or package list changes.
-    parked = agent / PARKED
-    already_parked = parked.exists(follow_symlinks=False)
-    saved = existing(parked) if already_parked else live
-    keys = (*defaults["settings"], "enabledModels", "defaultProvider", "defaultModel", "piHarness")
-    choices = {key: saved[key] for key in keys if key in saved}
+    previous = existing(agent / STATE)
+    state: dict = {}
     policy = overlay.get("settings", {})
+    saved = previous.get("personal", live)
+    excluded = {
+        "packages",
+        "lastChangelogVersion",
+        "extensionChangelogVersions",
+        "fullscreen",
+        "enableInstallTelemetry",
+    }
+    choices = {key: value for key, value in saved.items() if key not in excluded}
     if enterprise:
-        # A machine may already have been provisioned before its first checkout install.
-        if not already_parked:
-            choices = {key: value for key, value in choices.items() if policy.get(key) != value}
-        files[PARKED] = choices
+        # A pre-provisioned legacy work installation has no personal selection to park.
+        sources = (p["source"] if isinstance(p, dict) else p for p in live.get("packages", []))
+        legacy_work = (
+            "personal" not in previous
+            and choices.get("defaultProvider") == policy.get("defaultProvider")
+            and any(p.startswith(doctor.RETIRED) for p in sources)
+        )
+        state["personal"] = {} if legacy_work else choices
     else:
         settings = merge(settings, choices)
     settings = merge(settings, policy)
     extras = settings.pop("packages", [])
-    options = merge(local, settings.get("piHarness", {}))
+    preferences = settings.get("piHarness", {})
+    options = merge(local, preferences)
     subagents = defaults["subagents"]
     if not enterprise and "router" in options:
         files["subscription-router.json"] = options["router"]
@@ -163,16 +200,22 @@ def render(agent: Path, local: dict, enterprise: Path | None) -> tuple[dict, lis
         specs = [spec for spec in specs if spec != "subscription-router"]
     files["subagents.json"] = merge(subagents, options.get("subagents", {}))
     files["deferred-tools.json"] = deferred(
-        existing(agent / "deferred-tools.json"), defaults["deferredTools"], options.get("deferredTools", {})
+        native(agent / "deferred-tools.json", previous, state, preferences.get("deferredTools", {})),
+        defaults["deferredTools"],
+        options.get("deferredTools", {}),
     )
     files["web-search.json"] = web_search(
-        existing(agent / "web-search.json"), defaults["webSearch"], options.get("webSearch", {})
+        native(agent / "web-search.json", previous, state, preferences.get("webSearch", {})),
+        defaults["webSearch"],
+        options.get("webSearch", {}),
     )
     for key, filename in (("planMode", "pi-plan-mode.json"), ("sessionKit", "pi-session-kit.json")):
         files[filename] = merge(defaults[key], options.get(key, {}))
     additions = overlay.get("models", {}).get("providers", {})
     if additions:
         files["models.json"] = providers(existing(agent / "models.json"), additions)
+    if state:
+        files[STATE] = state
     files["settings.json"] = settings
     return files, specs, extras
 
@@ -217,8 +260,8 @@ def replace_files(agent: Path, stage: Path, files: dict) -> None:
                 os.link(path, original / name)
             (stage / name).replace(path)
             changed.append(name)
-        if PARKED not in files:
-            (agent / PARKED).unlink(missing_ok=True)
+        if STATE not in files:
+            (agent / STATE).unlink(missing_ok=True)
     except OSError:
         for name in changed:
             if (original / name).exists():
