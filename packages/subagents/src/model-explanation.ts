@@ -1,6 +1,6 @@
 /** Read-only, allowlisted projections of the real dispatch selector. Never admit or route. */
 import { isVirtualModel } from "./model-resolver.ts";
-import { hasModelConfigurationError, modelInputBinding, modelInputs, safeRef, selectModel } from "./model-selection.ts";
+import { modelInputBinding, modelInputs, registeredModelSelection, safeRef, selectModel } from "./model-selection.ts";
 import { getModelResolution } from "./model-tiers.ts";
 
 /** A configuration preview is neither quota admission nor evidence that a model answered. */
@@ -56,13 +56,20 @@ export function explainModel(request: Parameters<typeof selectModel>[0]): ModelE
 }
 
 /** Registration-only validation after trusted discovery. No live credential or quota availability checks. */
-export function modelConfigurationWarnings(requests: Parameters<typeof selectModel>[0][]): string[] {
+export function modelConfigurationWarnings(
+	requests: (Parameters<typeof registeredModelSelection>[0] & { extensionsDisabled?: boolean })[],
+): string[] {
 	return requests.flatMap((request) => {
-		const winner = modelInputs(request.agentType, request.definitionModel)[0]!;
-		return hasModelConfigurationError(request)
-			? [
-					`Model configuration for ${safeRef(request.agentType)}: ${winner.source}: ${safeRef(winner.requested)} (error; no dispatch). Registration-only check; credentials and quota were not checked.`,
-				]
-			: [];
+		const selected = registeredModelSelection(request);
+		const label = `Model configuration for ${safeRef(request.agentType)}`;
+		if (typeof selected === "string") {
+			const winner = modelInputs(request.agentType, request.definitionModel)[0]!;
+			return [
+				`${label}: ${winner.source}: ${safeRef(winner.requested)} (error; no dispatch). Registration-only check; credentials and quota were not checked.`,
+			];
+		}
+		if (request.extensionsDisabled && isVirtualModel(selected.model))
+			return [`${label}: virtual model requires a child extension. Select a physical model or enable its extension.`];
+		return [];
 	});
 }

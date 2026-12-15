@@ -1476,6 +1476,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 								homeDir: options.homeDir,
 								agentType,
 								definitionModel: cfg?.model,
+								extensionsDisabled: cfg?.isolated || cfg?.extensions === false,
 								parentModel: ctx.model,
 								registry: ctx.modelRegistry,
 								cwd: ctx.cwd,

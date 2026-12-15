@@ -257,6 +257,17 @@ describe("agent file operations from /agents", () => {
 });
 
 describe("menu edges", () => {
+	it("warns when a child with extensions disabled would inherit a virtual model", async () => {
+		writeFileSync(path(), original.replace("tools: read", "tools: read\nisolated: true"));
+		const model = { provider: "router", id: "work", api: "pi-virtual" };
+		notify.mockClear();
+		await startSession(boot.lifecycle, true, { ...context, model });
+		const warnings = notify.mock.calls.filter(([, level]) => level === "warning").map(([message]) => message);
+		for (const name of ["Plan", "Explore", "auditor"])
+			expect(warnings).toContainEqual(expect.stringContaining(`Model configuration for ${name}: virtual model`));
+		expect(warnings.join("\n")).not.toContain("general-purpose");
+	});
+
 	it("checks structural policy only after canonical project trust, and never fails startup", async () => {
 		writeFileSync(path(), original.replace("tools: read", "tools: read\nmodel: '@absent'"));
 		setModelTiers({}, { onUnmapped: "error", onUnavailable: "error" });

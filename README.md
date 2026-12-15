@@ -46,7 +46,7 @@ from the completed installation to verify all extensions in offline sessions on 
 ### Checking an installation
 
 Run `make harness-doctor` in the selected checkout. The read-only doctor uses uv and the root
-Python project. On first use uv installs the JSON Schema validator and a YAML reader for agent definitions.
+Python project. On first use uv installs the JSON Schema validator.
 The doctor reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example, dotfiles
 can inspect an explicit profile and consume the result as JSON.
 
@@ -59,10 +59,11 @@ A failed check exits 1. Strict mode requires settings keys, selected checkout ex
 when subagents is enabled, model tiers verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 selected package paths and filters, enterprise manifest, router startup order, tier references
-and deferred memory tools. Named bindings override wildcards, followed by the agent default
-and then the parent's startup model. A child needs the router for any routed model it
-inherits, including Explore's fallback when `@cheap` is unmapped. Static model availability requires an actual dispatch, so it receives
-a warning. The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
+and deferred memory tools. The `model-tiers` count covers explicit bindings from `subagents.json`
+that survived any overlay. Static model availability requires an actual dispatch, so it receives
+a warning. The subagents extension resolves agent definitions and inherited models at runtime.
+A child using a virtual route must load the extension that registers it.
+The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
 override the installed settings schema and optional private manifest.
 
 ## Development

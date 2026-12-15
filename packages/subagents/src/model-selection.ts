@@ -229,8 +229,8 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 	return selection;
 }
 
-/** Registration-only configuration errors, deliberately excluding live availability and scope evaluation. */
-export function hasModelConfigurationError(request: Omit<ModelSelectionRequest, "paramModel">): boolean {
+/** Resolve against registered metadata alone, without live availability or scope evaluation. */
+export function registeredModelSelection(request: Omit<ModelSelectionRequest, "paramModel">) {
 	const registered = request.registry.getAll?.() ?? [];
 	const getRegistered = () => registered;
 	const registry = {
@@ -238,7 +238,7 @@ export function hasModelConfigurationError(request: Omit<ModelSelectionRequest, 
 		getAll: getRegistered,
 		getAvailable: getRegistered,
 	};
-	return typeof prepareModelSelection({ ...request, paramModel: undefined, registry }) === "string";
+	return prepareModelSelection({ ...request, paramModel: undefined, registry });
 }
 
 /** Label an admitted physical model before any response, without replacing the virtual selection. */

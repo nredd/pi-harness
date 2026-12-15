@@ -992,7 +992,7 @@ Set a physical default and opt into a routed tier for children that load the rou
 }
 ```
 
-The built-in Explore and Plan agents and the preset code-reviewer disable extensions. The preset specialists that allow only dev-tools or web-access also need physical bindings. Without an override, Explore uses `@cheap`, so check that binding after proposing routed tiers. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
+The built-in Explore and Plan agents and the preset code-reviewer disable extensions. Startup warns if an isolated or extension-free child would select a virtual model, including one inherited from its parent. At dispatch the child must register that model itself. The preset specialists that allow only dev-tools or web-access also need physical bindings. Without an override, Explore uses `@cheap`, so check that binding after proposing routed tiers. The router owns headroom ranking and admission. Exhaustion never tries `router/default` or another tier: it follows the existing quota parking/error rules. Missing router profiles are `unavailable`, not fuzzy guesses.
 
 GPT-only setup, with no Anthropic dependency or router required:
 

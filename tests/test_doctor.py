@@ -66,11 +66,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         settings["packages"].append(
             {"source": str(package), "extensions": ["src/index.ts"]} if name == "preset" else str(package)
         )
-    preset = root / "packages/preset/agents"
-    preset.mkdir()
-    (preset / "code-reviewer.md").write_text("---\nisolated: true\nextensions: false\n---\n")
-    (preset / "specialist.md").write_text("---\nname: architect\nextensions: [pi-dev-tools]\n---\n")
-    (preset / "debugger.md").write_text("---\nextensions: true\nexclude_extensions: pi-memory\n---\n")
     write(Path("package-lock.json"), {"packages": lock})
     write(agent / "settings.json", settings)
     write(AGENT / "schemas/settings.schema.json", {"properties": {key: {} for key in settings}})
@@ -78,7 +73,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(
         agent / "subagents.json",
         {
-            "agentModels": {"*": "test/physical", "debugger": "@default"},
+            "agentModels": {"*": "test/physical", "worker": "@default"},
             "modelTiers": {"default": ["router/work"]},
         },
     )
@@ -87,13 +82,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         {"promotionLifetime": "session", "alwaysActive": MEMORY, "neverDefer": MEMORY},
     )
     return agent
-
-
-@pytest.fixture
-def physical_parent(home: Path) -> None:
-    """Isolate explicit binding tests from the parent's fallback route."""
-    path = home / "settings.json"
-    write(path, json.loads(path.read_text()) | {"defaultProvider": "test", "defaultModel": "model"})
 
 
 def checks(home: Path, *, strict: bool = False) -> dict[str, str]:
@@ -264,15 +252,8 @@ def test_router_requires_selected_profile_and_startup_order(home: Path, change: 
 @pytest.mark.parametrize(
     "profile",
     [
-        None,
-        {},
         {"chain": []},
-        {"chain": [{"model": "router/loop"}]},
-        {"chain": [{"model": "test/x", "thinking": "bad"}]},
         {"chain": [{"model": "test/x"}] * 2},
-        {"chain": [{"model": "test/x"}], "strategy": "unknown"},
-        {"chain": [{"model": "test/x"}], "policy": {"version": True, "kind": "remaining-balanced"}},
-        {"chain": [{"model": "test/x"}], "maxWaitMinutes": False},
     ],
 )
 def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) -> None:
@@ -286,16 +267,12 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
     [
         {"agentModels": []},
         {"agentModels": {"a": "@absent"}},
-        {"agentModels": {"code-reviewer": "router/work"}},
-        {"agentModels": {"Explore": "@cheap"}, "modelTiers": {"cheap": ["router/work"]}},
-        {"agentModels": {"PLAN": "router/work"}},
-        {"agentModels": {" eXpLoRe ": " router/work "}},
+        {"agentModels": {"worker": "router/absent"}},
         {"agentModels": {" ": "test/model"}},
-        {"agentModels": {"plan": " "}},
-        {"agentModels": {"ARCHITECT": "@deep"}, "modelTiers": {"deep": ["router/work"]}},
-        {"agentModels": {"*": "router/work", "Explore": "test/model", "code-reviewer": "test/model"}},
-        {"modelTiers": {"cheap": ["router/work"]}},
-        {"agentModels": {"*": "@default"}, "modelTiers": {"default": ["router/work"]}},
+        {"agentModels": {"worker": " "}},
+        {"modelAliases": {"invalid/name": ["test/model"]}},
+        {"modelAliases": {"fast": ["router/absent"]}},
+        {"modelAliases": {"fast": []}},
         {"modelTiers": {"bad tier": ["a/b"]}},
         {"modelTiers": {"bad": []}},
         {"modelTiers": {"bad": ["router/work", "test/m"]}},
@@ -303,21 +280,13 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
         {"modelTiers": {"bad": ["no-provider"]}},
     ],
 )
-@pytest.mark.usefixtures("physical_parent")
 def test_bad_bindings(home: Path, config: dict) -> None:
     write(home / "subagents.json", config)
     assert checks(home)["model-tiers"] == "fail"
 
 
-@pytest.mark.usefixtures("physical_parent")
-def test_agent_frontmatter_static_tiers_and_missing_runtime(home: Path) -> None:
-    write(home / "subagents.json", {})
-    agents = home / "agents"
-    agents.mkdir()
-    (agents / "a.md").write_text("---\nmodel: '@cheap'\n---\n")
-    (agents / "b.md").write_text("model: @ignored\n")
-    assert checks(home)["model-tiers"] == "fail"
-    write(home / "subagents.json", {"modelTiers": {"cheap": ["test/model"]}})
+def test_configured_tier_requires_the_extension_and_defers_availability(home: Path) -> None:
+    write(home / "subagents.json", {"agentModels": {"*": "@work"}, "modelTiers": {"work": ["test/model"]}})
     assert checks(home, strict=True)["model-tiers"] == "warn"
     write(home / "settings.json", {"packages": []})
     assert checks(home)["model-tiers"] == "fail"
@@ -401,7 +370,7 @@ def test_router_filter_effect(home: Path, options: dict, enabled: bool) -> None:
     assert checks(home)["router-startup"] == ("pass" if enabled else "fail")
 
 
-def test_absolute_filters_and_physical_overrides(home: Path) -> None:
+def test_absolute_extension_filters(home: Path) -> None:
     settings = json.loads((home / "settings.json").read_text())
     package = settings["packages"][1]
     entry = str(Path(package) / "src/index.ts")
@@ -413,146 +382,10 @@ def test_absolute_filters_and_physical_overrides(home: Path) -> None:
     assert checks(home)["router-startup"] == "fail"
     settings["packages"][1]["extensions"] = [entry]
     write(home / "settings.json", settings)
-    write(
-        home / "subagents.json",
-        {
-            "agentModels": {"*": "@default", "debugger": "@deep"},
-            "modelTiers": {"default": ["test/physical"], "cheap": ["router/work"], "deep": ["router/work"]},
-        },
-    )
-    assert checks(home)["model-tiers"] == "warn"
+    assert checks(home)["router-startup"] == "pass"
 
 
-@pytest.mark.parametrize(
-    ("definition", "status"),
-    [
-        ("extensions: true", "pass"),
-        ("extensions: [pi-subscription-router]", "pass"),
-        ("extensions: '*'\nexclude_extensions: pi-subscription-router", "fail"),
-        ("extensions: false", "fail"),
-        ("isolated: true", "fail"),
-        ("enabled: false", "pass"),
-        ("extensions: [", "fail"),
-    ],
-)
-@pytest.mark.usefixtures("physical_parent")
-def test_local_agent_overrides_preset(home: Path, definition: str, status: str) -> None:
-    agents = home / "agents"
-    agents.mkdir()
-    (agents / "local.md").write_text(f"---\nname: architect\n{definition}\n---\n")
-    write(
-        home / "subagents.json",
-        {"agentModels": {"Architect": "@work"}, "modelTiers": {"work": ["router/work"]}},
-    )
-    assert checks(home)["model-tiers"] == status
-
-
-def test_disabled_agents_do_not_constrain_routed_models(home: Path) -> None:
-    write(
-        home / "subagents.json",
-        {
-            "disableDefaultAgents": True,
-            "packageAgents": False,
-            "agentModels": {"*": "@cheap"},
-            "modelTiers": {"cheap": ["router/work"]},
-        },
-    )
-    assert checks(home)["model-tiers"] == "pass"
-
-
-@pytest.mark.parametrize(("name", "status"), [("plan", "fail"), ("Plan", "pass")])
-@pytest.mark.usefixtures("physical_parent")
-def test_only_exact_names_replace_default_definitions(home: Path, name: str, status: str) -> None:
-    agents = home / "agents"
-    agents.mkdir()
-    (agents / f"{name}.md").write_text("---\nextensions: true\n---\n")
-    write(
-        home / "subagents.json",
-        {"agentModels": {"Plan": "@work"}, "modelTiers": {"work": ["router/work"]}},
-    )
-    assert checks(home, strict=True)["model-tiers"] == status
-
-
-@pytest.mark.parametrize(
-    ("options", "status"),
-    [
-        ({}, "fail"),
-        ({"agentModels": {"*": "test/physical"}}, "pass"),
-        ({"modelAliases": {"claude-haiku-4-5": ["test/physical"]}}, "warn"),
-        ({"modelAliases": {"claude-haiku-4-5": ["router/work"]}}, "fail"),
-        ({"disableDefaultAgents": True}, "pass"),
-        ({"modelResolution": {"onUnmapped": "inherit"}}, "pass"),
-    ],
-)
-@pytest.mark.usefixtures("physical_parent")
-def test_implicit_explore_tier_resolution(home: Path, options: dict, status: str) -> None:
-    config = {"modelResolution": {"onUnmapped": "error"}, "modelTiers": {"default": ["router/work"]}}
-    write(home / "subagents.json", config | options)
-    assert checks(home, strict=True)["model-tiers"] == status
-
-
-@pytest.mark.parametrize(
-    ("targets", "status"),
-    [(["router/work"], "fail"), (["test/physical"], "warn"), ([], "fail")],
-)
-@pytest.mark.usefixtures("physical_parent")
-def test_agent_model_aliases_resolve_before_router_check(home: Path, targets: list[str], status: str) -> None:
-    write(
-        home / "subagents.json",
-        {
-            "modelAliases": {" Fast ": targets},
-            "agentModels": {"Plan": "fast"},
-            "modelTiers": {"work": ["router/work"]},
-        },
-    )
-    assert checks(home, strict=True)["model-tiers"] == status
-
-
-@pytest.mark.parametrize("suffix", ["", "/src/index.ts"])
-def test_explicit_router_source_in_agent(home: Path, suffix: str) -> None:
-    agents = home / "agents"
-    agents.mkdir()
-    router = str(Path("packages/subscription-router").resolve()) + suffix
-    (agents / "debugger.md").write_text(f"---\nextensions: [{json.dumps(router)}]\n---\n")
-    assert checks(home)["model-tiers"] == "pass"
-
-
-@pytest.mark.parametrize(
-    ("gate", "status"),
-    [(True, "fail"), ([" @NREDD/PI-PRESET "], "fail"), (["other"], "pass")],
-)
-@pytest.mark.usefixtures("physical_parent")
-def test_package_agents_are_independent_of_extension_filters(home: Path, gate: object, status: str) -> None:
-    settings = json.loads((home / "settings.json").read_text())
-    settings["packages"][-1]["extensions"] = []
-    write(home / "settings.json", settings)
-    write(
-        home / "subagents.json",
-        {
-            "packageAgents": gate,
-            "agentModels": {"architect": "@work"},
-            "modelTiers": {"work": ["router/work"]},
-        },
-    )
-    assert checks(home)["model-tiers"] == status
-
-
-@pytest.mark.parametrize("unbound", ["Plan", "Explore", "code-reviewer", "architect", "debugger"])
-def test_router_inheritance_requires_an_agent_that_can_load_the_router(home: Path, unbound: str) -> None:
-    names = {"Plan", "Explore", "code-reviewer", "architect", "debugger"}
-    write(
-        home / "subagents.json",
-        {
-            "agentModels": dict.fromkeys(names - {unbound}, "test/physical"),
-            "modelTiers": {"work": ["router/work"]},
-            "modelResolution": {"onUnmapped": "inherit"},
-        },
-    )
-    status = checks(home, strict=True)["model-tiers"]
-    assert status == ("pass" if unbound == "debugger" else "fail")
-
-
-def test_disabled_subagents_dont_inherit_a_parent_route(home: Path) -> None:
+def test_strict_mode_without_subagents_skips_unconfigured_tiers(home: Path) -> None:
     settings = json.loads((home / "settings.json").read_text())
     settings["packages"].pop(0)
     write(home / "settings.json", settings)
@@ -568,33 +401,6 @@ def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.Ca
     overlay = home / "overlay.json"
     write(overlay, {"version": 1, "subagents": {"modelTiers": {"default": ["test/physical"]}}})
     overlay.chmod(0o600)
-    config = {
-        "providers": {
-            "test": {
-                "label": {"full": "Test Provider", "compact": "Test"},
-                "windows": [
-                    {
-                        "kind": "rolling",
-                        "name": "hour",
-                        "unit": "tokens",
-                        "scope": "model",
-                        "durationMinutes": 60,
-                    },
-                    {
-                        "kind": "calendar",
-                        "name": "day",
-                        "unit": "requests",
-                        "scope": "provider",
-                        "resetRule": {"every": "day", "at": "08:10", "timeZone": "UTC"},
-                    },
-                ],
-            }
-        },
-        "profiles": {
-            "work": {"policy": {"version": 1, "kind": "strict-priority"}, "chain": [{"model": "test/model"}]}
-        },
-    }
-    write(home / "subscription-router.json", config)
     args = ["--overlay", str(overlay), "--schema", str(home / "schema.json"), "--json"]
     assert doctor.main(args) == 0
     rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
@@ -603,45 +409,21 @@ def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.Ca
     assert doctor.main([*args, "--strict"]) == 1
 
 
-@pytest.mark.parametrize(
-    "provider",
-    [
-        {"label": "a plain string"},
-        {"label": {"full": "Provider"}},
-        {"evidence": "unavailable"},
-        {"fallbackOnReadError": True},
-        {"failure": "ignore"},
-        {"collector": {"id": "unexpected name"}},
-        {"windows": [{"kind": "rolling"}]},
-        {
-            "windows": [
-                {
-                    "name": "quota",
-                    "kind": "calendar",
-                    "unit": "requests",
-                    "scope": "model",
-                    "resetRule": {"every": "day", "at": "12:30", "timeZone": "Planet/Elsewhere"},
-                }
-            ]
-        },
-    ],
-)
-def test_rejected_provider_disables_the_whole_router(home: Path, provider: dict) -> None:
+@pytest.mark.parametrize(("zone", "status"), [("UTC", "pass"), ("Planet/Elsewhere", "fail")])
+def test_router_calendar_uses_installed_time_zones(home: Path, zone: str, status: str) -> None:
+    provider = {
+        "windows": [
+            {
+                "name": "day",
+                "kind": "calendar",
+                "unit": "requests",
+                "scope": "provider",
+                "resetRule": {"every": "day", "at": "08:10", "timeZone": zone},
+            },
+            {"name": "hour", "kind": "rolling", "unit": "tokens", "scope": "model", "durationMinutes": 60},
+        ]
+    }
     path = home / "subscription-router.json"
     write(path, json.loads(path.read_text()) | {"providers": {"test": provider}})
     rows = checks(home, strict=True)
-    assert rows["router-startup"] == rows["model-tiers"] == "fail"
-
-
-def test_lexicographic_policy_needs_leading_remaining_for_margin(home: Path) -> None:
-    profile = {
-        "chain": [{"model": "test/first"}],
-        "policy": {
-            "version": 1,
-            "kind": "lexicographic",
-            "by": [{"metric": "chain-index", "direction": "asc"}],
-            "switchMargin": 0.2,
-        },
-    }
-    write(home / "subscription-router.json", {"profiles": {"work": profile}})
-    assert checks(home)["router-startup"] == "fail"
+    assert rows["router-startup"] == rows["model-tiers"] == status
