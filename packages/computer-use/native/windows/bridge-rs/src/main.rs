@@ -348,7 +348,7 @@ fn handle_request(request: &Request) -> Response {
     }
 
     let result = match request.cmd.as_str() {
-        "diagnostics" => diagnostics(),
+        "diagnostics" => Ok(diagnostics()),
         "listRoots" | "listWindows" => handle_list_roots(&request.args),
         "look" | "screenshot" => handle_look(&request.args),
         "focusWindow" => handle_focus_window(&request.args),
@@ -369,16 +369,8 @@ fn handle_request(request: &Request) -> Response {
     }
 }
 
-fn diagnostics() -> Result<Value, ProtocolError> {
-    #[cfg(windows)]
-    let session = Some(windows_bridge::desktop::session_diagnostics()?);
-    #[cfg(not(windows))]
-    let session: Option<windows_bridge::desktop::SessionDiagnostics> = None;
-    Ok(diagnostics_with_session(session))
-}
-
-fn diagnostics_with_session(session: Option<windows_bridge::desktop::SessionDiagnostics>) -> Value {
-    let mut value = json!({
+fn diagnostics() -> Value {
+    json!({
         "protocolVersion": PROTOCOL_VERSION,
         "architectureVersion": 1,
         "capabilities": ["fail-closed-live-target-v1"],
@@ -388,18 +380,7 @@ fn diagnostics_with_session(session: Option<windows_bridge::desktop::SessionDiag
         "arch": std::env::consts::ARCH,
         "accessibility": true,
         "screenRecording": true
-    });
-    if let Some(session) = session {
-        value["capabilities"] = json!([
-            "fail-closed-live-target-v1",
-            "read-only-session-diagnostics-v1"
-        ]);
-        value["session_id"] = json!(session.session_id);
-        value["window_station"] = json!(session.window_station);
-        value["input_desktop"] = json!(session.input_desktop);
-        value["integrity_level"] = json!(session.integrity_level);
-    }
-    value
+    })
 }
 
 fn handle_list_roots(args: &Value) -> Result<Value, ProtocolError> {
@@ -2247,32 +2228,10 @@ mod tests {
 
     #[test]
     fn diagnostics_bind_guarded_helper_capability_to_protocol_6() {
-        let value = diagnostics_with_session(Some(windows_bridge::desktop::SessionDiagnostics {
-            session_id: 42,
-            window_station: "WinSta0".to_owned(),
-            input_desktop: "Default".to_owned(),
-            integrity_level: 8192,
-        }));
+        let value = diagnostics();
         assert_eq!(value["protocolVersion"], 6);
         assert_eq!(value["architectureVersion"], 1);
-        assert_eq!(
-            value["capabilities"],
-            json!([
-                "fail-closed-live-target-v1",
-                "read-only-session-diagnostics-v1"
-            ])
-        );
-        assert_eq!(value["pid"], std::process::id());
-        assert_eq!(value["session_id"], 42);
-        assert_eq!(value["window_station"], "WinSta0");
-        assert_eq!(value["input_desktop"], "Default");
-        assert_eq!(value["integrity_level"], 8192);
-        let unavailable = diagnostics_with_session(None);
-        assert_eq!(
-            unavailable["capabilities"],
-            json!(["fail-closed-live-target-v1"])
-        );
-        assert!(unavailable.get("session_id").is_none());
+        assert_eq!(value["capabilities"], json!(["fail-closed-live-target-v1"]));
     }
 
     #[test]

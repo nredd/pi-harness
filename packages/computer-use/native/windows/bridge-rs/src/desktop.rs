@@ -7,34 +7,6 @@
 use crate::guard::Bounds;
 use crate::{ErrorCode, ProtocolError};
 
-/// Read-only identity of the helper's Windows session and input desktop.
-#[derive(Debug, serde::Serialize)]
-pub struct SessionDiagnostics {
-    /// Windows session ID of the helper process.
-    pub session_id: u32,
-    /// Name of the helper process's window station.
-    pub window_station: String,
-    /// Name of the current input desktop.
-    pub input_desktop: String,
-    /// Mandatory integrity-level RID of the helper process token.
-    pub integrity_level: u32,
-}
-
-/// Query session identity without changing any desktop, token, or privileges.
-pub fn session_diagnostics() -> Result<SessionDiagnostics, ProtocolError> {
-    #[cfg(windows)]
-    {
-        native::session_diagnostics()
-    }
-    #[cfg(not(windows))]
-    {
-        Err(ProtocolError::new(
-            "Session diagnostics require Windows",
-            ErrorCode::UnsupportedPlatform,
-        ))
-    }
-}
-
 /// Validate a live HWND, its process, interactive desktop and permission boundary.
 /// Returns current physical bounds. A failed query is always a refusal.
 pub fn validated_bounds(hwnd: isize, expected_pid: Option<u64>) -> Result<Bounds, ProtocolError> {
@@ -104,7 +76,7 @@ impl Drop for PhysicalLease {
 
 #[cfg(windows)]
 mod native {
-    use super::{Bounds, ErrorCode, PhysicalLease, ProtocolError, SessionDiagnostics};
+    use super::{Bounds, ErrorCode, PhysicalLease, ProtocolError};
     use windows::core::w;
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HWND, RECT, WAIT_ABANDONED, WAIT_OBJECT_0,
@@ -177,26 +149,6 @@ mod native {
             return Err(refused());
         }
         Ok(*GetSidSubAuthority(label.Label.Sid, u32::from(count - 1)))
-    }
-
-    pub fn session_diagnostics() -> Result<SessionDiagnostics, ProtocolError> {
-        // SAFETY: all handles are queried read-only; the input desktop is closed on every path.
-        unsafe {
-            let mut session_id = 0;
-            ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id).map_err(|_| refused())?;
-            let station = GetProcessWindowStation().map_err(|_| refused())?;
-            let station_name = object_name(HANDLE(station.0))?;
-            let desktop = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
-                .map_err(|_| refused())?;
-            let desktop_name = object_name(HANDLE(desktop.0));
-            let _ = CloseDesktop(desktop);
-            Ok(SessionDiagnostics {
-                session_id,
-                window_station: String::from_utf16(&station_name).map_err(|_| refused())?,
-                input_desktop: String::from_utf16(&desktop_name?).map_err(|_| refused())?,
-                integrity_level: integrity(GetCurrentProcess())?,
-            })
-        }
     }
 
     pub fn validated_bounds(

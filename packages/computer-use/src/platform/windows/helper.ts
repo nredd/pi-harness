@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
@@ -11,19 +11,6 @@ const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
-
-/** Capability identifying read-only native session diagnostics. */
-export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
-
-/** Session identity returned by a helper advertising the diagnostics capability. */
-export interface WindowsSessionDiagnostics {
-	pid: number;
-	session_id: number;
-	window_station: string;
-	input_desktop: string;
-	integrity_level: number;
-	capabilities: string[];
-}
 
 export const WINDOWS_HELPER_PROTOCOL_VERSION = 6;
 export const WINDOWS_HELPER_PATH =
