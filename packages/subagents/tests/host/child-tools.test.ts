@@ -100,4 +100,6 @@ it.each([false, true])(
 			await home.cleanup();
 		}
 	},
+	// A cold child loads four real packages and runs six turns on both engines.
+	15_000,
 );
