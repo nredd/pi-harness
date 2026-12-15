@@ -10,13 +10,26 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 
 test("all checkout extensions coexist in one stock Pi session", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("pi-registration-", onTestFinished);
 	const cwd = join(root, "work");
 	const agentDir = join(root, "agent");
 	for (const dir of [cwd, agentDir]) mkdirSync(dir);
+	// Memory resolves its directory on import and probes qmd on session_start.
+	// A temporary HOME alone doesn't protect an explicit store or a system qmd.
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	vi.stubEnv("PATH", cwd);
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	vi.stubEnv("PI_CONFIG_DIR", agentDir);
+	vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", join(agentDir, "deferred-tools.json"));
+	vi.stubEnv("PI_MEMORY_DIR", join(root, "memory"));
+	vi.stubEnv("PI_MEMORY_EXIT_SUMMARY", "0");
+	vi.stubEnv("PI_WEB_ACCESS_CACHE_ROOT", join(root, "web-cache"));
+	vi.stubEnv("PI_ALLOW_BROWSER_COOKIES", "0");
 	const expected = readdirSync("packages", { withFileTypes: true })
 		.filter((entry) => entry.isDirectory())
 		.flatMap(({ name }) => {
@@ -60,7 +73,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		const owner = owners[index];
 		assert(owner);
 		const tool = witness[owner];
-		if (tool) assert(extension.tools.has(tool), owners[index] + " missing " + tool);
+		if (tool) assert(extension.tools.has(tool), `${owner} missing ${tool}`);
 		else assert(extension.handlers.has("session_start"), "Missing preset startup handler");
 	});
 	const modelRuntime = await ModelRuntime.create({
