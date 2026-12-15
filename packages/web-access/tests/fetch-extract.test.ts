@@ -517,6 +517,13 @@ const CATALOG = [
 		"my_package",
 		{ includes: "my\\_package" },
 	],
+	[
+		"A8 repeated ligatures keep the raw offset of each occurrence",
+		`${"ﬃ ".repeat(150)}ﬃ  —  ﬃ end`,
+		"text",
+		"ffi - ffi end",
+		{ includes: "ﬃ — ﬃ end" },
+	],
 	["A9 299 is not inside 1 299", "Total: 1 299\nPrice 299", "number", 299, { line: "Price 299" }],
 	["A10 299 is not inside 1'299", "Total: 1'299", "number", 299, {}],
 	[

@@ -139,6 +139,19 @@ function closingParens(line: string): Map<number, number> {
 	return close;
 }
 
+/** Fold each distinct character with its combining marks once per line. */
+function fold(chars: string): string {
+	// Keep extreme expansions (U+FDFA becomes 18 characters) as written on both sides.
+	const normalized = chars.normalize("NFKC");
+	let text = "";
+	for (const char of normalized.length > 4 * chars.length ? chars : normalized) {
+		if (/[*_`[\]]/.test(char)) continue;
+		const plain = /[‘’‚‛′]/.test(char) ? "'" : /[“”„‟″]/.test(char) ? '"' : /[‐-―]/.test(char) ? "-" : char;
+		text += /\s/.test(plain) ? " " : plain.toLowerCase();
+	}
+	return text;
+}
+
 /**
  * One pass over the text: NFKC, lowercase, markdown backslash escapes removed (Turndown writes `my\_package`,
  * `\[beta\]`), curly quotes and dashes made plain, `* _ \` [ ]` dropped, whitespace collapsed. With `visible`, a
@@ -147,27 +160,22 @@ function closingParens(line: string): Map<number, number> {
  */
 function comparable(raw: string, visible: boolean): Comparable {
 	const close = visible ? closingParens(raw) : undefined;
+	const spellings = new Map<string, string>();
 	let text = "";
 	const map: number[] = [];
 	let space = false;
 	const emit = (chars: string, at: number) => {
-		// A character whose NFKC form is much longer (U+FDFA is 18 characters) stays as it is, on both sides.
-		const folded = chars.normalize("NFKC");
-		for (const char of folded.length > 4 * chars.length ? chars : folded) {
-			const plain = /[‘’‚‛′]/.test(char) ? "'" : /[“”„‟″]/.test(char) ? '"' : /[‐-―]/.test(char) ? "-" : char;
-			if (/[*_`[\]]/.test(plain)) continue;
-			if (/\s/.test(plain)) {
-				if (text && !space) {
-					text += " ";
-					map.push(at);
-					space = true;
-				}
-				continue;
-			}
-			const lower = plain.toLowerCase();
-			text += lower;
-			space = false;
-			for (let unit = 0; unit < lower.length; unit++) map.push(at);
+		let folded = spellings.get(chars);
+		if (folded === undefined) {
+			folded = fold(chars);
+			spellings.set(chars, folded);
+		}
+		for (let unit = 0; unit < folded.length; unit++) {
+			const char = folded[unit];
+			if (char === " " && (!text || space)) continue;
+			space = char === " ";
+			text += char;
+			map.push(at);
 		}
 	};
 	for (let i = 0; i < raw.length; ) {
@@ -205,8 +213,8 @@ function indexLines(page: string): PageLines {
 	const lines = page.split("\n");
 	// Without "](" there is no link target to skip, so both forms are the same.
 	const forms = lines.map((line) => {
-		const visible = comparable(line, true);
-		return [visible, line.includes("](") ? comparable(line, false) : visible];
+		const full = comparable(line, false);
+		return [line.includes("](") ? comparable(line, true) : full, full];
 	});
 	// Both forms of every line joined, for a value that wraps onto the next line.
 	const whole = [0, 1].map((form) =>
