@@ -16,7 +16,6 @@ import {
 	loadOwned,
 	startStack,
 } from "../../../subagents/tests/host/support.ts";
-import extensionInventory from "./fixtures/extension_inventory.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let restore: () => void;
@@ -33,12 +32,11 @@ beforeAll(async () => {
 	});
 	jsonFile(join(home.root, "agent/deferred-tools.json"), {
 		promotionLifetime: "session",
-		alwaysActive: ["search_tools", "memory_write", "memory_read", "scratchpad", "harness_extension_inventory"],
+		alwaysActive: ["search_tools", "memory_write", "memory_read", "scratchpad"],
 	});
 	h = await startStack({
 		cwd: home.root,
 		factories: [
-			extensionInventory,
 			createSessionKit({
 				config: configFor("monitor"),
 				agentDir: join(home.root, "agent"),
@@ -81,9 +79,7 @@ async function request(): Promise<{ tools: string[]; prompt: string }> {
 }
 
 it("memory writes refresh context while deferred kit tools promote and execute", async () => {
-	const [inventory] = await runTools(h, [{ name: "harness_extension_inventory", args: {} }]);
-	expect(inventory.isError, inventory.text).toBe(false);
-	expect(JSON.parse(inventory.text).tools).toEqual(
+	expect(h.session.getAllTools().map((tool) => tool.name)).toEqual(
 		expect.arrayContaining(["monitor_start", "memory_write", "search_tools"]),
 	);
 	const before = await request();
