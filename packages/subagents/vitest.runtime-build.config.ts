@@ -9,11 +9,6 @@ const config = definePackageConfig(["scripts/build-runtime.mjs"], {
 		maxWorkers: 1,
 		include: ["tests/runtime-scripts.test.ts"],
 		testTimeout: 15_000,
-		coverage: {
-			thresholds: {
-				"scripts/build-runtime.mjs": { lines: 100, functions: 100, branches: 100, statements: 100 },
-			},
-		},
 	},
 });
 
