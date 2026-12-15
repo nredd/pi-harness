@@ -107,7 +107,7 @@ check-integration:
 		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
 
 check-scripts:
-	$(PYTHON) -m pytest tests --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json
+	$(PYTHON) -m pytest tests --ignore=tests/test_private_probe_addresses.py --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json
 
 check-coverage:
 	@for name in $(PACKAGES); do ln -sfn ../packages/$$name/coverage artifacts/reports-$$name-$(HOST)-local; done

@@ -83,11 +83,11 @@ make check
 
 | Root command | What runs |
 | --- | --- |
-| `make prek` | All applicable hooks on all tracked files |
+| `make prek` | All applicable hooks on all tracked files, including the private address and home path check |
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, start all extensions together in pinned stock Pi, compare shared event names and check workspace coverage configurations |
-| `make check-scripts` | Python unit tests for the four commands in `scripts/` and the tracked-text privacy guard |
+| `make check-scripts` | Python unit tests for the four commands in `scripts/` |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |

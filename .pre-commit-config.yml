@@ -9,6 +9,12 @@ repos:
         entry: make check-contracts
         always_run: true
         pass_filenames: false
+      - id: private-details
+        name: Check tracked files for private addresses and home paths
+        language: system
+        entry: uv run --no-sync python -m pytest -q tests/test_private_probe_addresses.py
+        always_run: true
+        pass_filenames: false
       - id: biome
         name: Biome lint and format
         language: system

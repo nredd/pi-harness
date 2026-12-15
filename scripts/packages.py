@@ -8,6 +8,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -112,7 +113,18 @@ def check_package(package: Path, files: Iterable[Path] | None = None) -> None:
         text = path.read_bytes()
         if text.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe")):
             raise ValueError(f"{path}: tracked executable")
-        check_edges(package, path, text.decode(errors="replace"))
+        source = text.decode(errors="replace")
+        if path.suffix == ".py":
+            for node in ast.walk(ast.parse(source, filename=str(path))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    modules = [node.module]
+                else:
+                    continue
+                if any(name.partition(".")[0] in {"scripts", "tests"} for name in modules):
+                    raise ValueError(f"{path}:{node.lineno}: root dependency via absolute Python import")
+        check_edges(package, path, source)
 
 
 def merge_fragments(log: Path, section: str, bullets: dict[str, tuple[int, str]]) -> str:

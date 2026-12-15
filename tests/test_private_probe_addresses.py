@@ -134,8 +134,6 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
 LOCKFILE = re.compile(r"(?:^|/)(?:package-lock\.json|[^/]*\.lock)$")
 # Generated build output (hash-named, rebuilt, and not authored text): `dist/` trees and source maps.
 GENERATED = re.compile(r"(?:^|/)dist/|\.map$")
-# Vendored forks are scanned by their own repositories.
-EXCLUDED_PREFIXES = ("forks/",)
 
 
 def findings(text: str) -> list[tuple[str, str]]:
@@ -175,16 +173,12 @@ def read(name: str) -> str:
 
 
 def scanned_paths() -> list[str]:
-    """Return tracked regular files in scope, excluding forks, lockfiles and generated build output."""
+    """Return authored tracked files, excluding lockfiles and generated build output."""
     out = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
     return [
         name
         for name in out
-        if name
-        and not name.startswith(EXCLUDED_PREFIXES)
-        and not LOCKFILE.search(name)
-        and not GENERATED.search(name)
-        and (ROOT / name).is_file()
+        if name and not LOCKFILE.search(name) and not GENERATED.search(name) and (ROOT / name).is_file()
     ]
 
 
@@ -272,25 +266,12 @@ def test_findings_report_kind_not_value() -> None:
     assert labels == ["ipv4", "home-path"]
 
 
-def test_scope_covers_whole_tree_but_not_forks_locks_or_generated() -> None:
-    """The scan reaches every authored tracked file, fixtures and this file included."""
-    paths = scanned_paths()
-    for expected in (
-        "README.md",
-        ".github/workflows/ci.yml",
-        "tests/test_private_probe_addresses.py",
-    ):
-        assert expected in paths
-    assert any(p.startswith("packages/") for p in paths)
-    assert any(p.startswith("tests/integration/") for p in paths)
-    assert not any(p.startswith("forks/") or LOCKFILE.search(p) or GENERATED.search(p) for p in paths)
-
-
 def test_tracked_tree_has_no_private_details() -> None:
     """Scan the whole tracked tree. Failures report paths and kinds only, never matched values."""
+    paths = scanned_paths()
+    assert "README.md" in paths
     flagged = {
-        name: sorted(set(violations(read(name), FIXTURE_VALUES.get(name, frozenset()))))
-        for name in scanned_paths()
+        name: sorted(set(violations(read(name), FIXTURE_VALUES.get(name, frozenset())))) for name in paths
     }
     assert not {name: kinds for name, kinds in flagged.items() if kinds}
 

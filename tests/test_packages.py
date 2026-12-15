@@ -54,6 +54,9 @@ def test_root_call(tmp_path: Path, target: str) -> None:
         ("scripts/build.mjs", 'await readFile(join("..", "..", "scripts", "installer.py"))'),
         ("scripts/build.mjs", 'spawnSync("python", ["../../scripts/doctor.py"])'),
         ("scripts/build.py", 'Path("../../tests/data.json").read_text()'),
+        ("tests/check.py", "from scripts import doctor"),
+        ("scripts/pack.py", "import json, scripts.coverage as coverage"),
+        ("scripts/pack.py", "from tests.test_packages import sample"),
     ],
 )
 def test_indirect_call(tmp_path: Path, file: str, source: str) -> None:
@@ -84,6 +87,7 @@ def test_local_scripts_comments_and_test_lib(tmp_path: Path) -> None:
     (package / "package.json").write_text('{"scripts":{"build":"node scripts/build-runtime.mjs"}}')
     (package / "test.ts").write_text('// no ../../tests/tool.ts\nimport "@nredd/pi-test-lib/clock"')
     (package / "Makefile").write_text("include ../../Makefile")
+    (package / "local.py").write_text("from .scripts import build\nfrom . import tests\nimport json")
     nested = package / "src/nested/loader.ts"
     nested.parent.mkdir(parents=True)
     nested.write_text('import "../../tests/fixture.ts"\nreadFileSync("./scripts/build-runtime.mjs")')
