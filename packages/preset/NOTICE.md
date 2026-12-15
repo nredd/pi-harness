@@ -95,7 +95,7 @@ Source: [mattpocock/skills](https://github.com/mattpocock/skills), MIT, "Copyrig
     workflow, keeping the primary-source and cited-file rules
 - Derived: `skills/code-review/` descends from `skills/engineering/code-review` at
   `5b15a47f2d7150f545fbcacbfe381787fc0230dc` (two-axis Standards/Spec review and the smell baseline).
-  Rewritten here for isolated `code-reviewer` agents, portable evidence bundles and the shipping contract
+  Rewritten here for read-only `code-reviewer` agents and the shipping contract
 - Selective pulls: standards discovery from `3da8c01116264675eeefbd6e9d59c734de9095cc` into `skills/code-review/SKILL.md`, and mock drift guidance from `5bcbabacf49c8158152a05ce361e0b5b846dd888` into `skills/tdd/SKILL.md`; existing local contracts remain.
 - `improve-codebase-architecture` (same upstream) is not vendored. Its candidate-card idea is ported
   as plain text into `agents/architect.md`; the upstream HTML report is deliberately not carried

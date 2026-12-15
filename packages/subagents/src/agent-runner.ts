@@ -82,7 +82,6 @@ import {
 	validateStaticChildTools,
 } from "./required-tools.ts";
 import { assertHomeHonored, createHomePackageManager } from "./resource-loader.ts";
-import { type ReviewContext, reviewContextLine } from "./review-context.ts";
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
@@ -724,8 +723,6 @@ export interface RunOptions {
 	 * session and read per call; the manager sets `policy` per run.
 	 */
 	planGate?: PlanGate;
-	/** Root review evidence context for this session's system prompt (#1593); undefined says it is unavailable. */
-	reviewContext?: ReviewContext;
 	/**
 	 * This agent's own background children (#1490). After every prompt the run waits on
 	 * it and prompts each wake, so it settles only once none is outstanding.
@@ -1218,7 +1215,6 @@ async function runClaimedAgent(
 	if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
-	extras.reviewContext = reviewContextLine(options.reviewContext);
 
 	// Resolved here, not by each caller: mention and RPC spawns pass no `isolated`,
 	// and the agent file's value must hold on every path.

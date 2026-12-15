@@ -1163,7 +1163,7 @@ describe("child-safe nested Agent tools", () => {
 			const traced = await execute(agent, { subagent_type: "scout", description: "traced", prompt: "Do work" });
 			const outputFile = records.get("child-1").outputFile;
 			expect(outputFile).toContain(join("root-session", "tasks", "child-1.output"));
-			// A blocking call hands back the path for `evidence.mjs reconcile` (#1593), ahead of the child's text.
+			// A blocking call hands back the child transcript path ahead of the child's text.
 			expect(traced.content[0].text).toBe(`Output file: ${outputFile}\n\ndone`);
 			expect(traced.details).toEqual({ outputFile });
 

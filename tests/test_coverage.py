@@ -221,7 +221,7 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         )
     for name, signal, source in [
         ("todo", "primary", "src/index.ts"),
-        ("preset", "primary", "skills/code-review/scripts/evidence.mjs"),
+        ("preset", "primary", "src/index.ts"),
         ("computer-use", "primary", "scripts/build-native.mjs"),
         ("computer-use", "async", "tests/fixtures/check-async.mjs"),
     ]:

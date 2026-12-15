@@ -207,7 +207,7 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (discovers documented standards and bundles them for review, with `scripts/evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
   of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -243,7 +243,7 @@ themes.
 
 Declared in `package.json` under `piPreset.externalResources`, enforced by tests:
 
-- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
+- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `code-reviewer`, `critic`,
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `orchestrator`, `principal-investigator` and `researcher`
 
@@ -288,7 +288,7 @@ pins what a real child is offered.
 | `critic` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | `py_test`, `cargo_test` | no |
 | `researcher` | `read`, `grep`, `find` | none | all eight | yes | no | no |
 | `orchestrator` | `read`, `grep`, `find`, `ls` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | no | no |
-| `code-reviewer` | `read` | none | none | no (planned: #1687) | no | no |
+| `code-reviewer` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
 | `Explore`, `Plan` (built-in) | `read`, `grep`, `find`, `ls` | none | none | no (planned: #1687) | no | no |
 
 The eight `gh_*` tools are `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`,
@@ -308,8 +308,8 @@ Scope choices (owner may reverse):
 
 - `researcher` has no git reads: it studies external sources, not the local checkout
 - `Explore` and `Plan` stay without `gh_*`: they run with extensions off by design
-- `code-reviewer` stays bundle-only: it is isolated with only `read`, so live GitHub data cannot escape the pinned evidence binding
-- `critic` has `gh_*` for issue, PR, checks and run context, and the pinned evidence bundle remains the source for the diff under review. That rule is prompt-only: `gh_pr_diff` is withheld as a nudge, but `gh_api` (e.g. `repos/O/R/pulls/N/files`, `compare/...`) and `gh_pr_view {files: true}` can still return a live diff, and no path blocking exists
+- `code-reviewer` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, and no edit/write tools
+- `critic` has `gh_*` for issue, PR, checks and run context alongside read-only Git tools (`git_status`, `git_log`, `git_diff`, `git_show`). `gh_pr_diff` is withheld as a nudge, though `gh_api` and `gh_pr_view` are read-only too
 
 Threat notes:
 
@@ -340,47 +340,29 @@ parses one, so `model: "@review:high"` fails. A best-effort prose scan also fail
 provider-qualified refs, model ids and family names. The guard lives in `packages/test-lib/src/model-guard.ts`;
 pi-subagents' default-agent test shares it.
 
-`code-review` bundles (a single format, v4) scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. Source labels matching `Object.prototype` properties are reserved.
-
-`code-review` pins the original PR merge-base and the full reviewed HEAD, and discards both axis
-reports if HEAD changes. Whole mode binds both prompts to the original base through the reviewed HEAD.
-Corrective mode binds both prompts’ diff and commit list to the prior reviewed HEAD through the
-intermediate HEAD, matching the bundle, and carries the original base separately. Corrective rounds
-are supplemental only; admission still needs a whole round on the final HEAD. Top-level parents
+`code-review` pins the original PR merge-base and the full reviewed HEAD; advancing `HEAD` does not automatically discard prior accepted `whole` reports when the prior reviewed `HEAD` remains an ancestor and follow-ups are minimal or mechanical (carry forward with the delta noted, or pair with a `corrective` delta over `<prior-head>..<new-head>` for admission). Whole mode binds both prompts to the original base through the reviewed HEAD. Corrective mode binds both prompts' diff and commit list to the prior reviewed HEAD through the new HEAD, and carries the original base separately. Substantive changes or rewritten non-ancestor history require a fresh `whole` round. Top-level parents
 launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
-Delegated workers can do the same when the runtime supports it (#1490). Each completion wakes only
-the immediate parent and delivers its native `Output file:` handle when available. Delegated
-sessions inherit the native root task directory and ID in `Review context:` even when their own
-transcript is disabled (#1593). Plan mode is foreground-only.
-An outstanding attempt waits for its wake; a finished attempt without a reconcilable handle goes
-back to the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
+Delegated workers can do the same when the runtime supports it (#1490). Plan mode is foreground-only.
+Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
-without parent permission, and returns only final exact-HEAD reconciled receipts. The parent handles
+without parent permission, and returns final exact-HEAD receipts. The parent handles
 safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
 both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
-the parent critic and the parent design critic for design-level work. `scripts/evidence.mjs` checks anchor
-path shape, ownership and permissions, not the provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`.
-The parent binds the root at admission by re-verifying from its own native context; shell-capable
-workers already run with the user’s privileges.
+the parent critic and the parent design critic for design-level work.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
 only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.
 After confirmed merge of a PR, the parent verifies the PR worktree matches the merged head, is clean and unheld, and removes that worktree without `--force` before deleting the merged local branch (keeping any dirty, active, or unmerged worktree for the owner).
 
 The preset is the single source for the shipping skills, contract and agents; the former dotfiles
-copies are retired and their policy-only rules live here (#1560). Review evidence includes pinned
-surrounding source and explicit evidence for binary or submodule changes; truncated results are not
-evidence. The review-state table in `code-review` step 5 is the single source of truth for review
-status. `ship-issue` prints each slot’s exact status on its own line, distinguishing a running
-review from a missing handle or rejected report. Paired retries schedule both axes but invalidate
-only valid receipts. A critic failure with a verified axes bundle and unchanged HEAD retries only
-the affected critic. `PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
+copies are retired and their policy-only rules live here (#1560). `code-review` step 4 defines the
+required review slots (`WORKER-CORRECTION` vs `PARENT-ADMISSION`) and lightweight substance checks.
+`PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
 design critic for design-level work. `WORKER-CORRECTION` requires both axes and the worker critic
-when the worker can spawn one. A worker critic never fills a parent slot. Corrective rounds can
-authorize fixes but never admit. `packages/preset/tests/resources.test.ts` checks that reachable
-slot states match exactly one table row, and tests required-slot gating.
+when the worker can spawn one. A worker critic never fills a parent slot. Corrective deltas can
+authorize fixes and compose with a prior accepted `whole` round on ancestor history to satisfy admission when follow-ups are minimal or mechanical; substantive changes or rewritten history require a fresh `whole` round.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics
-independently of axis status, and reconciles them before adjudication; critic reuse requires
+independently of axis status, and verifies them before adjudication; critic reuse requires
 matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 

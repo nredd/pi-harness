@@ -170,9 +170,9 @@ function textResult(text: string, isError = false) {
 }
 
 /**
- * An inline nested result led by the child's transcript path, which a caller hands to
- * `evidence.mjs reconcile` (#1593). `transcriptOff` says why a spawn has no path; a
- * child with neither (no root session to file under) gets no line.
+ * An inline nested result led by the child's transcript path (#1593). `transcriptOff`
+ * says why a spawn has no path; a child with neither (no root session to file under)
+ * gets no line.
  */
 function transcriptResult(text: string, isError: boolean, outputFile: string | undefined, transcriptOff = false) {
 	if (outputFile) {
@@ -432,7 +432,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			// The whole branch shares the root session's transcript directory; read it
 			// off the owning parent rather than this child session's own id.
 			const parent = context.manager.getRecord(context.parentAgentId);
-			const rootSessionId = parent?.reviewContext?.rootSessionId ?? parent?.rootSessionId;
+			const rootSessionId = parent?.rootSessionId;
 			const childDepth = context.depth + 1;
 			const options: NestedSpawnOptions = {
 				homeDir: context.homeDir,
@@ -494,9 +494,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				if (!rec) return;
 				rec.transcriptOff = transcriptOff;
 				if (transcriptSessionId === undefined) return;
-				rec.outputFile = parent?.reviewContext
-					? join(parent.reviewContext.anchor, `${id}.output`)
-					: createOutputFilePath(context.configCwd, id, transcriptSessionId);
+				rec.outputFile = createOutputFilePath(context.configCwd, id, transcriptSessionId);
 				rec.outputFile = writeInitialEntry(rec.outputFile, id, params.prompt, ctx.cwd);
 			};
 			options.onSessionCreated = (session) => {
