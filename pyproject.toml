@@ -32,6 +32,7 @@ ignore = ["PLR0913", "PLR2004"]
 error-on-warning = true
 
 [tool.coverage.run]
+data_file = "artifacts/.coverage"
 branch = true
 relative_files = true
 patch = ["subprocess"]

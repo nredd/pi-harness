@@ -384,7 +384,7 @@ passes the same raw checks as the candidate's (including conversion attributes a
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
 (`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.ruff_cache`,
-`.pytest_cache`, `.ty_cache`, `artifacts`, `uv.lock`, `coverage.md`, `.coverage`
+`.pytest_cache`, `.ty_cache`, `artifacts`, `uv.lock`, `.coverage`
 and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
 are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
 directory or anything else (e.g. `.env`)

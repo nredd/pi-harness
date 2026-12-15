@@ -22,7 +22,7 @@ Eleven Pi extensions and two libraries share one npm workspace checkout. Develop
 
 ## Development
 
-Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use Node from `.node-version`, npm from `packageManager`, Bun from `.bun-version` and uv from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.
+Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use the Node and Bun versions from `engines` and npm from `packageManager` in [package.json](package.json). Use the uv version from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.
 
 Install Git, Make, tar, ripgrep, fd, prek, actionlint, ShellCheck, Rust with rustfmt and Clippy, and cargo-nextest. The macOS desktop helper uses the Swift and macOS SDK tools from Xcode. Linux x64 coverage also needs llvm-tools-preview and cargo-llvm-cov. The Linux desktop scenario runs in CI with Xvfb, D-Bus, AT-SPI and XFCE. It never drives a developer's desktop as part of `make check`.
 

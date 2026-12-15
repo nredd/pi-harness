@@ -3215,8 +3215,8 @@ def test_regenerable_ignored_paths_are_allowed(wt: Worktrees) -> None:
 
 
 def test_regenerable_ignored_file_by_exact_path_is_allowed(wt: Worktrees) -> None:
-    ignore(wt, "/coverage.md")
-    (wt.path / "coverage.md").write_text("{}\n")
+    ignore(wt, "/uv.lock")
+    (wt.path / "uv.lock").write_text("{}\n")
     passes(wt)
 
 
@@ -3292,7 +3292,7 @@ def test_ignore_rules_cannot_hide_a_path_from_the_allowlist(wt: Worktrees) -> No
         (b".venv/", True),
         (b"artifacts/", True),
         (b"x/artifacts/", False),
-        (b"coverage.md", True),
+        (b"coverage.md", False),
         (b"uv.lock", True),
         (b"a/uv.lock", False),
         (b"a/coverage.md", False),

@@ -200,7 +200,8 @@ def main() -> None:
         )
     finally:
         summary = "\n".join(lines) + "\n"
-        Path("coverage.md").write_text(summary)
+        Path("artifacts").mkdir(exist_ok=True)
+        Path("artifacts/coverage.md").write_text(summary)
         LOGGER.info(summary)
 
 

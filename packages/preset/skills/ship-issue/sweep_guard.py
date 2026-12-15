@@ -77,7 +77,7 @@ REGENERABLE_DIRS = frozenset(
         b".ty_cache",
     )
 )
-REGENERABLE_PATHS = frozenset((b"artifacts", b"uv.lock", b"coverage.md"))
+REGENERABLE_PATHS = frozenset((b"artifacts", b"uv.lock"))
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
 SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")

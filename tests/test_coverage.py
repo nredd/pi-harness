@@ -178,7 +178,7 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.usefixtures("matrix")
 def test_accept_complete_reports_and_write_summary() -> None:
     runpy.run_path(str(gate.__file__), run_name="__main__")
-    summary = Path("coverage.md").read_text()
+    summary = Path("artifacts/coverage.md").read_text()
     assert "100%" in summary
     assert "Rust · 3 missed" in summary
     assert "Swift · 1 missed" in summary
@@ -191,7 +191,7 @@ def test_reject_missing_or_stale_producer(matrix: Path, rename: str | None) -> N
     path.rename(matrix / (f"reports-preset-macos-arm64-{rename}" if rename else "gone"))
     with pytest.raises(ValueError, match="producers"):
         gate.main()
-    assert "Failed" in Path("coverage.md").read_text()
+    assert "Failed" in Path("artifacts/coverage.md").read_text()
 
 
 def test_one_producer_cannot_cover_another(matrix: Path) -> None:

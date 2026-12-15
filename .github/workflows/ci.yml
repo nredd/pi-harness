@@ -36,7 +36,7 @@ jobs:
       - &node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: .node-version
+          node-version-file: package.json
           cache: npm
       - &uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
@@ -96,7 +96,7 @@ jobs:
       - *uv
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version-file: .bun-version
+          bun-version-file: package.json
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: cargo-nextest,ripgrep@14.1.1,fd-find@10.5.0
@@ -201,12 +201,12 @@ jobs:
       - name: Require complete evidence for each package, engine and host
         run: uv run --no-sync python -m scripts.coverage linux-x64 ${{ github.event_name != 'pull_request' && 'linux-arm64 macos-arm64' || '' }}
       - if: ${{ !cancelled() }}
-        run: cat coverage.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat artifacts/coverage.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         with:
           name: summary-${{ env.REPORT_ID }}
-          path: coverage.md
+          path: artifacts/coverage.md
           if-no-files-found: error
 
   comment:

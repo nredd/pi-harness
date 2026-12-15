@@ -103,5 +103,5 @@ fold-changelog:
 	$(PYTHON) -m scripts.packages fold "$(PACKAGE)"
 
 clean:
-	rm -rf artifacts coverage.md .coverage packages/*/coverage packages/*/dist
+	rm -rf artifacts packages/*/coverage packages/*/dist
 endif
