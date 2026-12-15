@@ -157,6 +157,10 @@ def test_stock_cli(home: Path, kind: str) -> None:
 
 
 def test_settings_require_a_schema_and_known_keys(home: Path) -> None:
+    write(home / "settings.json", {"piHarness": {"subagents": {}}})
+    assert checks(home)["settings-keys"] == "pass"
+    write(home / "settings.json", {"piHarness": False})
+    assert checks(home)["settings-keys"] == "fail"
     write(home / "settings.json", {"unknown": True})
     assert checks(home)["settings-keys"] == "fail"
     write(AGENT / "schemas/settings.schema.json", {})

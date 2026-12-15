@@ -39,10 +39,39 @@ builds the packages, checks each extension entry and runs the pinned Pi CLI
 in a disposable home. It needs Git, uv, Node, npm and the host build tools. It refuses existing
 paths and moves the completed directory into place only after all checks pass.
 
-Point the launcher at `node_modules/.bin/pi` and use the selected `packages/<name>` paths in Pi
-settings. Dotfiles owns activation, updates, extension selection, filters and personal settings.
-Keep the previous install available until the new one is active. CI runs `make check-integration`
-from the completed installation to verify all extensions in offline sessions on Node and Bun.
+### Applying the preset
+
+Building a checkout leaves the user's settings alone. From the installed checkout, run the
+offline settings writer with an explicit destination before switching the launcher.
+
+```sh
+make -s -C "$candidate" harness-config AGENT_DIR="$agent" LOCAL="$machine_config" LINK="$current"
+```
+
+[One preset](packages/preset/settings/defaults.json) supplies stock settings, package filters,
+agent roles and the defaults for Plan, deferred tools, Session Kit and Web Access.
+`LINK` is the stable checkout path that dotfiles will select. Omit it to use the installed
+directory directly. Dotfiles owns updates, the launcher, the link and machine-specific policy.
+Keep the previous install available for open sessions.
+
+`LOCAL` is optional JSON. Use `settings` for stock preferences, `planMode` for trusted
+directories and command rules, and `router.profiles` for local provider chains.
+No routes are enabled without a router configuration. An active private `enterprise.local.json`
+takes precedence over personal settings and leaves model selection to the enterprise manifest.
+
+On a personal install, edit `enabledModels` in the global `settings.json`. A fresh install
+derives it from the configured routes and their unique candidates. Keep the virtual routes
+before physical candidates when starting on a router model. The optional global `piHarness`
+object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and `webSearch`
+overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}` limits concurrency.
+Run `harness-config` again after editing those overrides and restart Pi. The writer ignores
+project settings, preserves dialog pins and uses the native extension file names.
+It updates `models.json` only for a provisioned provider overlay. Pi owns its model store,
+authentication and sessions.
+
+The writer checks the staged configuration and the candidate executable before replacing
+changed files. CI also runs `make check-integration` from the completed installation to verify
+all extensions in offline sessions on Node and Bun.
 
 ### Checking an installation
 
@@ -134,6 +163,6 @@ before we change the repository pin. Dotfiles always installs the committed lock
 
 ## Distribution
 
-[Publish](.github/workflows/publish.yml) verifies and publishes one npm package per tag. See [publication and changelogs](docs/releases.md). Personal installation belongs to dotfiles, which selects the latest harness checkout and the enabled extensions. No release manifest or promotion step participates in development or npm publishing.
+[Publish](.github/workflows/publish.yml) verifies and publishes one npm package per tag. See [publication and changelogs](docs/releases.md). Dotfiles selects the latest harness checkout and applies its preset. No release manifest or promotion step participates in development or npm publishing.
 
 Keep product documentation with the relevant package. This README, the coverage and release references, and [issue tracker guidance](docs/agents/issue-tracker.md) cover repository-wide procedures. Put the reasons for a change in its commit and PR.

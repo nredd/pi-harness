@@ -26,6 +26,7 @@ ROUTER_SCHEMA = (
     / "packages/subscription-router/schemas/subscription-router.schema.json"
 )
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
+RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 LIMIT = 1024 * 1024
@@ -98,17 +99,21 @@ def stock() -> int:
 
 def settings_keys(settings: dict, schema: Path) -> int:
     keys = document(schema)["properties"]
-    require(isinstance(keys, dict) and keys and settings.keys() <= keys.keys(), "unknown Pi settings keys")
+    require(
+        isinstance(keys, dict) and keys and settings.keys() - {"piHarness"} <= keys.keys(),
+        "unknown Pi settings keys",
+    )
+    require(isinstance(settings.get("piHarness", {}), dict), "invalid harness settings")
     return len(settings)
 
 
-def enterprise(path: Path) -> dict:
+def profile(path: Path) -> dict:
     data = document(path, private=True)
     require(data.get("version") == 1 and data["version"] is not True, "invalid enterprise version")
     for key in ("settings", "models", "subagents"):
         require(isinstance(data.get(key, {}), dict), "invalid enterprise section")
     require(isinstance(data.get("models", {}).get("providers", {}), dict), "invalid provider map")
-    return data.get("subagents", {})
+    return data
 
 
 def enabled_by_filters(package: Path, entries: set[str], source: dict) -> bool:
@@ -154,9 +159,7 @@ def selected(agent: Path, settings: dict) -> set[str]:
         source = entry["source"]
         require(isinstance(source, str) and source, "invalid package source")
         require(
-            not source.startswith(
-                ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
-            ),
+            not source.startswith(RETIRED),
             "replace retired package sources with checkout directories",
         )
         if source.startswith(("npm:", "git:", "https://", "ssh:")):
@@ -325,7 +328,7 @@ def run_doctor(
         manifest = overlay or agent / "enterprise.local.json"
         if not overlay and not manifest.exists(follow_symlinks=False):
             return 0
-        overrides.update(enterprise(manifest))
+        overrides.update(profile(manifest).get("subagents", {}))
         return 1
 
     check("stock-pi", stock)
