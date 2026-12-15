@@ -1,12 +1,12 @@
 // Session cleanup and failure diagnostics for the stock-Pi smoke. Scope of the "no survivors" claim: the
-// children the session spawned and any process whose command line names the helper path. It does NOT cover the
+// children the session spawned and any process executing the helper binary. It does NOT cover the
 // AT-SPI `dbus-daemon` and `at-spi2-registryd` that the bus launcher starts, nor processes they spawn; the
 // enclosing `dbus-run-session` reaps those.
 import fs from "node:fs/promises";
 
 /** What the cleanup case may honestly claim. */
 export const CLEANUP_SCOPE =
-	"no surviving spawned children and helper-path processes; AT-SPI dbus-daemon and registryd are out of scope";
+	"no surviving spawned children and helper-binary processes; AT-SPI dbus-daemon and registryd are out of scope";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const alive = (pid) =>
@@ -33,7 +33,7 @@ async function exitedWithin(child, ms) {
 }
 
 /**
- * List processes (other than this one) whose command line contains the helper path.
+ * List processes (other than this one) executing the helper binary (`argv[0]` equals the path).
  * @param {string | undefined} helper Helper binary path.
  * @returns {Promise<number[]>} Matching pids.
  * @throws {never} Unreadable entries are skipped.
@@ -43,8 +43,9 @@ async function helperPids(helper) {
 	const pids = [];
 	for (const entry of await fs.readdir("/proc")) {
 		if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+		// Match argv[0] exactly: only a process executing the helper binary, never one that merely names its path.
 		const cmdline = await fs.readFile(`/proc/${entry}/cmdline`, "utf8").catch(() => "");
-		if (cmdline.includes(helper)) pids.push(Number(entry));
+		if (cmdline.split("\0", 1)[0] === helper) pids.push(Number(entry));
 	}
 	return pids;
 }

@@ -107,6 +107,22 @@ test("refuses dead or foreign Xvfb listeners and latches failed batches", async 
 		assertDisplayServer(child, ":90", ":90", ":0", { ...io, readlink: async () => Promise.reject(gone) }),
 		X11FixtureSafetyError,
 	);
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readlink: async () => Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+		}),
+		X11FixtureSafetyError,
+	);
+	// Two listeners where only one is Xvfb's: every listener must be owned.
+	const mixed = `${socket}\n0000: 00000002 00000000 00010000 0001 01 77 @/tmp/.X11-unix/X90`;
+	await assert.rejects(
+		assertDisplayServer(child, ":90", ":90", ":0", {
+			...io,
+			readFile: async (file) => (file === "/proc/net/unix" ? mixed : "123 (Xvfb) S 1"),
+		}),
+		X11FixtureSafetyError,
+	);
 	let checks = 0;
 	let inputs = 0;
 	const success = createInputGuard(async () => {

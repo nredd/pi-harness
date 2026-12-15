@@ -64,14 +64,21 @@ test("a failed before-batch check blocks and latches", async () => {
 
 /** Spawn a node child with the given body, resolving once it reports readiness on stdout. */
 async function spawnNode(body: string, ...args: string[]): Promise<ChildProcess> {
-	const child = spawn(process.execPath, ["-e", `console.log("ready"); ${body}`, ...args], {
+	return await spawnWith(process.execPath, body, args);
+}
+
+/** Spawn `command` (as `argv[0]`) running the given node body. */
+async function spawnWith(command: string, body: string, args: string[]): Promise<ChildProcess> {
+	const child = spawn(command, ["-e", `console.log("ready"); ${body}`, ...args], {
 		stdio: ["ignore", "pipe", "ignore"],
 	});
 	await new Promise((resolve) => child.stdout?.once("data", resolve));
 	return child;
 }
 
-test("cleanup terminates cooperative children without SIGKILL and verifies", async () => {
+const linux = test.skipIf(process.platform !== "linux");
+
+linux("cleanup terminates cooperative children without SIGKILL and verifies", async () => {
 	const child = await spawnNode("setInterval(() => {}, 1000)");
 	const outcome = await reapOwned([child], undefined, 2000);
 	assert.deepEqual(outcome, { survivors: [], killed: [] });
@@ -79,7 +86,7 @@ test("cleanup terminates cooperative children without SIGKILL and verifies", asy
 	assert.deepEqual(await reapOwned([child], undefined, 100), { survivors: [], killed: [] });
 });
 
-test("cleanup SIGKILLs a child that ignores SIGTERM after the grace period", async () => {
+linux("cleanup SIGKILLs a child that ignores SIGTERM after the grace period", async () => {
 	const child = await spawnNode("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)");
 	const outcome = await reapOwned([child], undefined, 300);
 	assert.deepEqual(outcome.killed, [child.pid]);
@@ -87,17 +94,26 @@ test("cleanup SIGKILLs a child that ignores SIGTERM after the grace period", asy
 	assert.equal(child.signalCode, "SIGKILL");
 });
 
-test("cleanup also kills unowned processes naming the helper path", async () => {
-	const marker = `/pi-cu-test-helper-${process.pid}-${Date.now()}`;
-	const stray = await spawnNode("setInterval(() => {}, 1000)", marker);
-	const outcome = await reapOwned([], marker, 300);
-	assert.deepEqual(outcome.killed, [stray.pid]);
-	assert.deepEqual(outcome.survivors, []);
-	await new Promise((resolve) => (stray.signalCode ? resolve(undefined) : stray.once("exit", resolve)));
-	assert.equal(stray.signalCode, "SIGKILL");
+linux("cleanup kills an unowned process executing the helper, not one that merely names its path", async () => {
+	const dir = makeTestTempDir("pi-cu-smoke-helper-", onTestFinished);
+	const helper = path.join(dir, "linux-bridge");
+	await fs.symlink(process.execPath, helper);
+	const executing = await spawnWith(helper, "setInterval(() => {}, 1000)", []);
+	const naming = await spawnNode("setInterval(() => {}, 1000)", helper);
+	try {
+		const outcome = await reapOwned([], helper, 300);
+		assert.deepEqual(outcome.killed, [executing.pid]);
+		assert.deepEqual(outcome.survivors, []);
+		await new Promise((resolve) => (executing.signalCode ? resolve(undefined) : executing.once("exit", resolve)));
+		assert.equal(executing.signalCode, "SIGKILL");
+		assert.equal(naming.signalCode, null);
+	} finally {
+		naming.kill("SIGKILL");
+		executing.kill("SIGKILL");
+	}
 });
 
-test("cleanup reports a survivor that cannot be reaped", async () => {
+linux("cleanup reports a survivor that cannot be reaped", async () => {
 	// A stand-in whose kill is ignored and whose pid stays alive: this process itself, never signalled.
 	const stuck = { pid: process.pid, exitCode: null, signalCode: null, kill: () => true, once: () => {} };
 	const outcome = await reapOwned([stuck as unknown as ChildProcess], undefined, 50);
@@ -105,11 +121,11 @@ test("cleanup reports a survivor that cannot be reaped", async () => {
 });
 
 test("the cleanup claim names what it does not cover", () => {
-	assert.match(CLEANUP_SCOPE, /spawned children and helper-path processes/);
+	assert.match(CLEANUP_SCOPE, /spawned children and helper-binary processes/);
 	assert.match(CLEANUP_SCOPE, /AT-SPI dbus-daemon and registryd are out of scope/);
 });
 
-test("the diagnostic dump reports display, children, listeners and the log tail", async () => {
+linux("the diagnostic dump reports display, children, listeners and the log tail", async () => {
 	const dir = makeTestTempDir("pi-cu-smoke-dump-", onTestFinished);
 	const logPath = path.join(dir, "log.jsonl");
 	await fs.writeFile(logPath, `${["a", "b", "c"].map((tool) => JSON.stringify({ tool })).join("\n")}\n`);

@@ -43,8 +43,6 @@ function nextPhysicalCall(results) {
 		case 2:
 			return call("inspect_ui", { stateId: stateOf(last), ref: refFor(text, "Synthetic entry") });
 		case 3:
-			return call("inspect_ui", { stateId: stateOf(results[1]), ref: refFor(textOf(results[1]), "Apply") });
-		case 4:
 			return call("act_ui", {
 				stateId: stateOf(results[1]),
 				actions: [
@@ -52,14 +50,17 @@ function nextPhysicalCall(results) {
 					{ action: "typeText", text: TEXT },
 				],
 			});
-		case 5:
+		case 4:
 			return call("observe_ui", { root: rootOf(results), mode: "visual" });
-		case 6:
+		case 5:
 			return call("read_text", { ref: refFor(text, "Synthetic entry"), stateId: stateOf(last) });
+		case 6:
+			// Ground the Apply click in the very capture the click is issued against.
+			return call("inspect_ui", { stateId: stateOf(results[4]), ref: refFor(textOf(results[4]), "Apply") });
 		case 7:
 			return call("act_ui", {
-				stateId: stateOf(results[5]),
-				actions: [{ action: "click", ...center(results[3]) }],
+				stateId: stateOf(results[4]),
+				actions: [{ action: "click", ...center(results[6]) }],
 			});
 		default: {
 			const applied = /label "Applied: /.test(last.details?.renderedOutline ?? "");

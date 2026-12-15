@@ -40,13 +40,6 @@ test.skipIf(process.platform !== "linux")("reports missing ctypes or GTK as NOT 
 
 const OWNED = "PI_CU_FIXTURE_OWNED_DISPLAY";
 
-test.skipIf(process.platform !== "linux")("fails rather than skips when the owned display is unreachable", () => {
-	const result = runFixture([fixture], { DISPLAY: ":99", [OWNED]: ":99" });
-	assert.equal(result.status, 1);
-	assert.match(result.stderr, /GTK could not connect to the supplied display/);
-	assert.doesNotMatch(result.stderr, /NOT RUN/);
-});
-
 test.skipIf(process.platform !== "linux")("refuses any display that is not the declared owned display", () => {
 	for (const overrides of [
 		{ DISPLAY: ":0" },
@@ -85,6 +78,9 @@ test.skipIf(process.platform !== "linux")("forces X11 in the environment GTK is 
 		WAYLAND_DISPLAY: "wayland-0",
 	});
 	assert.equal(result.status, 1, result.stderr);
+	// A failed connection is a failure, never a NOT RUN skip.
+	assert.match(result.stderr, /GTK could not connect to the supplied display/);
+	assert.doesNotMatch(result.stderr, /NOT RUN/);
 	const recorded = /AT_INIT (.*)/.exec(result.stderr)?.[1];
 	assert(recorded, `gtk_init_check was never reached: ${result.stderr}`);
 	assert.deepEqual(JSON.parse(recorded), { GDK_BACKEND: "x11", WAYLAND_DISPLAY: null, DISPLAY: ":99" });

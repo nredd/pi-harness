@@ -107,14 +107,14 @@ try {
 	}
 	// The fixture refuses any display other than the one it is told is owned, before touching GTK.
 	const foreign = await promisify(execFile)("/usr/bin/python3", [path.join(here, "synthetic-app.py")], {
-		env: { ...env, DISPLAY: inherited || ":0", PI_CU_FIXTURE_OWNED_DISPLAY: display },
+		env: { ...env, DISPLAY: "inert-refusal-probe:0", PI_CU_FIXTURE_OWNED_DISPLAY: display },
 	}).then(
 		() => ({ code: 0 }),
 		(error) => ({ code: error.code, stderr: error.stderr }),
 	);
 	assert.equal(foreign.code, 1, "fixture must refuse a display that is not the owned one");
 	assert.match(foreign.stderr, /refusing a display that is not the owned display/);
-	pass("fixture refuses a foreign display", `DISPLAY '${inherited || ":0"}' refused before GTK`);
+	pass("fixture refuses a foreign display", "a display other than the owned one refused before GTK");
 	fixture = start("/usr/bin/python3", [path.join(here, "synthetic-app.py")], {
 		env: { ...env, PI_CU_FIXTURE_OWNED_DISPLAY: display },
 	});
@@ -176,7 +176,7 @@ try {
 			},
 		);
 		run.stdout.on("data", (chunk) => (piOut += chunk));
-		const code = await within(exited(run), 240_000);
+		const code = await within(exited(run), 100_000);
 		if (code !== 0) {
 			run.kill("SIGKILL");
 			throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
@@ -206,6 +206,8 @@ try {
 	const [typed, clicked] = named("act_ui");
 	assert(typed && clicked, "both input batches must run");
 	for (const act of [typed, clicked]) assert.equal(act.details?.execution?.outcome, "worked", act.text);
+	const semanticSteps = [typed, clicked].flatMap((act) => act.details.execution.steps);
+	for (const step of semanticSteps) assert.equal(step.delivery, "ax", `step was not semantic: ${JSON.stringify(step)}`);
 	assert.match(named("read_text")[0].text, new RegExp(TEXT));
 	pass("typing readback", `read_text returned '${TEXT}'`);
 
@@ -217,10 +219,7 @@ try {
 	assert(!records.some((record) => record.guard === "refused" || (record.guardAfter && record.guardAfter !== true)));
 	pass("listener guard", "before and after each of 2 input batches");
 
-	const deliveries = [typed, clicked].flatMap((act) => act.details.execution.steps.map((step) => step.delivery));
-	console.log(
-		`DELIVERY: ${deliveries.every((mode) => mode === "ax") ? "semantic (AT-SPI ax)" : "physical"} [${deliveries}]`,
-	);
+	console.log(`DELIVERY: semantic (AT-SPI ax) [${semanticSteps.map((step) => step.delivery)}]`);
 
 	fixture.kill("SIGTERM");
 	assert.equal(await within(fixtureExit, 10_000), 0, "fixture did not exit cleanly on SIGTERM");
