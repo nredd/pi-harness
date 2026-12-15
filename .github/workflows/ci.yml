@@ -164,8 +164,10 @@ jobs:
     steps:
       - *checkout
       - *node
+      - *uv
       - *npm
-      - run: make harness-install
+      - run: make harness-install PREFIX="$RUNNER_TEMP/harness"
+      - run: make -C "$RUNNER_TEMP/harness" check-integration
 
   scripts:
     name: Scripts

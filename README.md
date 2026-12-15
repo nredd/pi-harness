@@ -22,22 +22,26 @@ Eleven Pi extensions and two libraries share one npm workspace checkout. Develop
 
 ## Installing a checkout with dotfiles
 
-Dotfiles selects a revision of main and prepares a fresh checkout in its own installation directory.
-Run the following there before activating it.
+Dotfiles fetches and checks out main once per update. From that checkout, install its committed
+HEAD to a new directory. Dotfiles can use the Git SHA as the directory name and skip an already
+active revision.
 
 ```sh
-make -C "$candidate" harness-install
+candidate="$installs/$(git rev-parse HEAD)"
+make -s harness-install PREFIX="$candidate" INSTALL_ARGS=--json
 ```
 
-The checkout **is** the installation. It contains the stock CLI at `node_modules/.bin/pi` and loadable
-extensions at `packages/<name>`. The target installs the locked npm workspace, builds the packages,
-runs the CLI in a temporary home and starts one offline session with all checkout extensions.
-It needs Node, npm and the host build tools. It does not install Git hooks or require Python or Bun.
+The same CLI is available as `uv run --no-sync python -m scripts.installer --prefix "$candidate"`.
+It prints the installation path, or with `--json`, the `revision`, `root`, `cli` and `packages` paths.
+Build logs go to stderr. The installer extracts the committed source beside the destination, installs
+the locked workspace, builds the packages, checks each extension entry and runs the pinned Pi CLI
+in a disposable home. It needs Git, uv, Node, npm and the host build tools. It refuses existing
+paths and moves the completed directory into place only after all checks pass.
 
-Only activate a successful candidate. Keep the previous checkout available if installation fails.
-Point the dotfiles launcher at the selected CLI and use the selected package directories in Pi settings.
-Dotfiles owns activation, updates, extension selection, filters and personal settings.
-Use a fresh directory for each update because `npm ci` replaces the checkout's `node_modules`.
+Point the launcher at `node_modules/.bin/pi` and use the selected `packages/<name>` paths in Pi
+settings. Dotfiles owns activation, updates, extension selection, filters and personal settings.
+Keep the previous install available until the new one is active. CI runs `make check-integration`
+from the completed installation to verify all extensions in one offline session.
 
 ### Checking an installation
 
@@ -71,7 +75,7 @@ make check-integration
 make check
 ```
 
-`make install` runs `harness-install`, syncs Python and registers [the prek configuration](.pre-commit-config.yml). Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
+`make install` installs and builds the working tree, syncs Python and registers [the prek configuration](.pre-commit-config.yml). Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
 
 | Root command | What runs |
 | --- | --- |
@@ -79,7 +83,7 @@ make check
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | Load all declared checkout extensions into stock Pi, start a session, check registered tools, shut down and compare shared event names |
-| `make check-scripts` | Tests for all three Python commands and the tracked-text privacy guard |
+| `make check-scripts` | Python unit tests for the four commands in `scripts/` and the tracked-text privacy guard |
 | `make check-coverage` | Check all local reports from the preceding package and script runs |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |

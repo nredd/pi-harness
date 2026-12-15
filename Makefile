@@ -46,7 +46,7 @@ PACKS := $(ROOT)/artifacts/archives
 
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
-		'make harness-install   Install and smoke-test Pi in this checkout' \
+		'make harness-install PREFIX=<new-directory>   Build HEAD for dotfiles' \
 		'make harness-doctor    Inspect the installed checkout and Pi settings' \
 		'make check             Run every local verification' \
 		'make prek              Run all hooks against all files' \
@@ -57,18 +57,15 @@ help:
 		'make check-coverage    Validate the collected reports' \
 		'make fold-changelog PACKAGE=<directory>'
 
-# Dotfiles activates this checkout only after the CLI and the entire extension set work.
 harness-install:
-	npm ci --include=dev --ignore-scripts --no-audit --no-fund
-	npm run build
-	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	HOME="$$tmp" PI_CODING_AGENT_DIR="$$tmp/agent" PI_OFFLINE=1 node_modules/.bin/pi --version
-	$(MAKE) check-integration
+	@$(PYTHON) -m scripts.installer $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
 
 harness-doctor:
 	@uv run --no-dev python -m scripts.doctor $(DOCTOR_ARGS)
 
-install: harness-install
+install:
+	npm ci --include=dev --ignore-scripts --no-audit --no-fund
+	npm run build
 	uv sync
 	prek install -c .pre-commit-config.yml
 
