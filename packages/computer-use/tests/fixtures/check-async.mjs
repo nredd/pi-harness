@@ -183,16 +183,17 @@ export async function stopCheckChild(child, closed, label, group = false) {
  * Execute a no-shell check command with a contextual deadline and capped group cleanup.
  * @param {string} command Executable, never a shell command string.
  * @param {string[]} args Executable arguments.
- * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number, inheritGroup?: boolean}} options Explicit operation budget and capture options.
+ * @param {{label: string, timeoutMs: number, cwd?: string, env?: NodeJS.ProcessEnv, maxBuffer?: number, inheritGroup?: boolean, signal?: AbortSignal}} options Explicit operation budget, cancellation and capture options.
  * @returns {Promise<{stdout: string, stderr: string}>} UTF-8 output after successful close.
  * @throws {Error} On spawn/nonzero-exit/deadline failure; includes operation context and child PID.
  */
 export async function runCheckCommand(
 	command,
 	args,
-	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES, inheritGroup = false },
+	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES, inheritGroup = false, signal },
 ) {
 	let child;
+	let onAbort;
 	let didClose = false;
 	let markClosed;
 	const closed = new Promise(
@@ -208,6 +209,11 @@ export async function runCheckCommand(
 	const result = new Promise(
 		/** @returns {void} Spawns and observes the owned command. @throws {Error} Invalid spawn arguments reject this promise. */
 		(resolve, reject) => {
+			// Reject here so the same bounded cleanup owns the whole group on cancellation.
+			// Passing the signal directly to spawn would stop only the group leader.
+			onAbort = () => reject(signal.reason);
+			signal?.throwIfAborted();
+			signal?.addEventListener("abort", onAbort);
 			child = spawn(command, args, {
 				cwd,
 				env,
@@ -272,6 +278,8 @@ export async function runCheckCommand(
 		failure.pid = child?.pid;
 		if (cleanupFailure) failure.cleanupFailure = cleanupFailure;
 		throw failure;
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
 	}
 }
 

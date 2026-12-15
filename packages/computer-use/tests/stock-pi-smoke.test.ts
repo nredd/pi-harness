@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runStockPiSmoke } from "../scripts/stock-pi-smoke.mjs";
+import { runCheckCommand } from "./fixtures/check-async.mjs";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 afterEach(() => Object.defineProperty(process, "platform", platform));
@@ -100,6 +102,37 @@ test("allocates the disposable prefix under the temp directory and removes it", 
 	assert.equal(await runStockPiSmoke(real), 0);
 	const prefix = calls[1].args[calls[1].args.indexOf("--prefix") + 1];
 	assert.match(path.basename(prefix), /^pi-cu-stock-smoke-/);
+	await assert.rejects(fs.access(prefix), { code: "ENOENT" });
+});
+
+test.each(["SIGINT", "SIGTERM"])("%s stops a detached session before removing its prefix", async (signal) => {
+	const signals = new EventEmitter();
+	const { deps, logs } = fakes();
+	const { makePrefix: _injected, ...real } = deps;
+	let prefix: string;
+	let stopped = false;
+	const run = async (command, args, options) => {
+		if (options.label !== "stock-Pi smoke session") return deps.run(command, args, options);
+		prefix = options.env.PI_CU_SMOKE_PREFIX;
+		const script = `
+			const fs = require("node:fs");
+			process.on("SIGTERM", () => { fs.writeFileSync("stopped", "yes"); process.exit(0); });
+			fs.writeFileSync("ready", String(process.pid));
+			setInterval(() => {}, 1000);
+		`;
+		const session = runCheckCommand(process.execPath, ["-e", script], { ...options, cwd: prefix, timeoutMs: 5000 });
+		try {
+			await vi.waitFor(() => fs.access(path.join(prefix, "ready")), { timeout: 3000 });
+			signals.emit(signal, signal);
+			return await session;
+		} finally {
+			stopped = (await fs.readFile(path.join(prefix, "stopped"), "utf8")) === "yes";
+		}
+	};
+	assert.equal(await runStockPiSmoke({ ...real, signals, run }), 1);
+	assert.match(logs[0], new RegExp(`interrupted by ${signal}`));
+	assert(stopped);
+	assert.deepEqual(signals.eventNames(), []);
 	await assert.rejects(fs.access(prefix), { code: "ENOENT" });
 });
 

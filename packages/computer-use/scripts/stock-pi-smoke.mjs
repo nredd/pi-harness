@@ -38,6 +38,7 @@ export async function runStockPiSmoke(deps = {}) {
 	const {
 		platform = process.platform,
 		env = process.env,
+		signals = process,
 		run = runCheckCommand,
 		access = fs.access,
 		makePrefix = () => makeOwnedTempDir("pi-cu-stock-smoke-"),
@@ -53,18 +54,22 @@ export async function runStockPiSmoke(deps = {}) {
 		}
 	}
 	try {
-		await run("python", ["-c", GTK_PROBE], { label: "GTK probe", timeoutMs: 15_000 });
+		await run("python", ["-c", GTK_PROBE], { label: "GTK probe", timeoutMs: 15_000, inheritGroup: true });
 	} catch {
 		return notRun(log, "ctypes or the GTK3 runtime is unavailable");
 	}
 	const { dir: prefix, remove } = makePrefix();
+	const controller = new AbortController();
+	const interrupt = (signal) => controller.abort(new Error(`interrupted by ${signal}`));
+	signals.on("SIGINT", interrupt);
+	signals.on("SIGTERM", interrupt);
 	let code = 0;
 	try {
 		const home = path.join(prefix, "home");
 		const helper = path.join(prefix, "helper", "linux-bridge");
 		const npmEnv = { ...env, npm_config_audit: "false", npm_config_fund: "false" };
 		const step = (label, command, args, opts = {}) =>
-			run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, ...opts });
+			run(command, args, { label, timeoutMs: 15 * 60_000, env: npmEnv, signal: controller.signal, ...opts });
 		await step("install stock Pi", "npm", [
 			"install",
 			"--prefix",
@@ -135,6 +140,8 @@ export async function runStockPiSmoke(deps = {}) {
 			code = 1;
 		}
 	} finally {
+		signals.off("SIGINT", interrupt);
+		signals.off("SIGTERM", interrupt);
 		remove();
 	}
 	return code;

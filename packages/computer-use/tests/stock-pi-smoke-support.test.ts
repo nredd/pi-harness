@@ -69,7 +69,7 @@ async function spawnNode(body: string, ...args: string[]): Promise<ChildProcess>
 
 /** Spawn `command` (as `argv[0]`) running the given node body. */
 async function spawnWith(command: string, body: string, args: string[]): Promise<ChildProcess> {
-	const child = spawn(command, ["-e", `console.log("ready"); ${body}`, ...args], {
+	const child = spawn(command, ["-e", `${body}; console.log("ready")`, ...args], {
 		stdio: ["ignore", "pipe", "ignore"],
 	});
 	await new Promise((resolve) => child.stdout?.once("data", resolve));

@@ -210,6 +210,30 @@ test("an inherited group command stays in the caller's cancellation group", asyn
 	assert.equal(spawn.mock.calls[0][2].detached, false);
 });
 
+test("cancellation reaps the detached group before returning and blocks the next spawn", async () => {
+	const controller = new AbortController();
+	const fixture = child();
+	const kill = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+		if (signal === 0) throw gone();
+		fixture.signalCode = signal;
+		fixture.emit("close", null, signal);
+		return true;
+	});
+	const pending = command(fixture, { signal: controller.signal });
+	const reason = new Error("interrupted");
+	controller.abort(reason);
+	await vi.advanceTimersByTimeAsync(101);
+	assert.equal((await pending).error.cause, reason);
+	assert.deepEqual(kill.mock.calls, [
+		[-424242, "SIGTERM"],
+		[-424242, 0],
+	]);
+	const next = command(child(), { signal: controller.signal });
+	await vi.advanceTimersByTimeAsync(101);
+	assert.equal((await next).error.cause, reason);
+	assert.equal(spawn.mock.calls.length, 1);
+});
+
 test.each(["stdout", "stderr"])("%s overflow is byte-counted and retains the bounded prefix", async (stream) => {
 	Object.defineProperty(process, "platform", { value: "win32" });
 	const fixture = child();
