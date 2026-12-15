@@ -362,12 +362,15 @@ def test_enterprise_cannot_add_router_by_its_candidate_path(agent: Path) -> None
     assert not (agent / "settings.json").exists()
 
 
-def test_provider_with_duplicate_ids_is_not_silently_replaced(agent: Path) -> None:
-    private = {"providers": {"work": {"models": [{"id": "a"}, {"id": "a", "name": "second"}]}}}
-    put(agent / "models.json", private)
-    put(agent / "enterprise.local.json", {"version": 1, "models": {"providers": {"work": {"models": []}}}})
+@pytest.mark.parametrize("incoming", [True, False])
+def test_provider_with_duplicate_ids_is_not_silently_replaced(agent: Path, incoming: bool) -> None:
+    duplicate = {"providers": {"work": {"models": [{"id": "a"}, {"id": "a", "name": "second"}]}}}
+    empty = {"providers": {"work": {"models": []}}}
+    put(agent / "models.json", empty if incoming else duplicate)
+    put(agent / "enterprise.local.json", {"version": 1, "models": duplicate if incoming else empty})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
     assert configure(agent) == 1
-    assert get(agent / "models.json") == private
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
 
 
 def test_remote_page_extraction_is_opt_in(agent: Path) -> None:
@@ -1111,3 +1114,103 @@ def test_search_matches_normalized_provider_names_without_rewriting_choices(agen
     native = get(agent / "web-search.json")
     assert native["searchProvider"] == ["BRAVE"]
     assert native["searchRouting"]["providers"] == [" brave "]
+
+
+def test_provider_declarations_without_routes_enable_automatic_tiers(agent: Path) -> None:
+    router = {"profiles": {}, "providers": {"example": {"label": {"full": "Example", "compact": "Ex"}}}}
+    put(agent / "subscription-router.json", router)
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "subscription-router.json") == router | {"auto": True}
+        assert get(agent / "settings.json")["defaultModel"] == "default"
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"piHarness": {"router": {"profiles": {}, "auto": False}}},
+        {"piHarness": {"router": {"profiles": []}}},
+        {"enabledModels": ""},
+        {"enabledModels": None},
+    ],
+)
+def test_invalid_preferences_cannot_silently_enable_routing(agent: Path, cfg: dict) -> None:
+    put(agent / "settings.json", cfg)
+    assert configure(agent) == 1
+    assert list(agent.iterdir()) == [agent / "settings.json"]
+
+
+@pytest.mark.parametrize("scope", [[], ["router/default"], ["router/deep", "router/cheap"]])
+def test_reenable_routing_with_no_physical_scope(agent: Path, scope: list[str]) -> None:
+    path = agent / "settings.json"
+    put(path, {"enabledModels": scope, "piHarness": {"router": False}})
+    assert configure(agent) == 0
+    cfg = get(path)
+    assert ("enabledModels" in cfg) is (not scope)
+    del cfg["piHarness"]
+    put(path, cfg)
+    for _ in range(2):
+        assert configure(agent) == 0
+        cfg = get(path)
+        assert cfg["defaultProvider"] == "router"
+        assert cfg["defaultModel"] == "default"
+        assert cfg.get("enabledModels") == (None if scope else [])
+
+
+def test_custom_web_preferences_import_once_without_private_provider_data(agent: Path) -> None:
+    web = agent / "web-search.json"
+    put(web, {"shortcuts": {"activity": "alt+x"}, "workflow": "none", "braveApiKey": "fixture"})
+    put(agent / "settings.json", {"piHarness": {"webSearch": {"workflow": "auto-summary"}}})
+    work = agent / "enterprise.local.json"
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "settings.json")["piHarness"]["webSearch"] == {
+            "shortcuts": {"activity": "alt+x"},
+            "workflow": "auto-summary",
+        }
+        assert get(web)["shortcuts"]["activity"] == "alt+x"
+        assert get(web)["braveApiKey"] == "fixture"
+    put(work, {"version": 1})
+    assert configure(agent) == 0
+    assert get(web)["shortcuts"]["activity"] == "alt+w"
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(web)["shortcuts"]["activity"] == "alt+x"
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_profile_switch_during_validation_aborts_before_activation(
+    agent: Path, exists: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = agent / "enterprise.local.json"
+    if exists:
+        put(work, {"version": 1})
+    monkeypatch.setattr(
+        installer, "verify", lambda *_: work.unlink() if exists else put(work, {"version": 1})
+    )
+    assert configure(agent) == 1
+    assert not (agent / "settings.json").exists()
+    assert not (agent / settings.STATE).exists()
+
+
+@pytest.mark.usefixtures("retired")
+@pytest.mark.parametrize(
+    ("legacy", "override"),
+    [
+        (True, {"providerOrder": ["example"]}),
+        (False, {"providerOrder": ["example"]}),
+        (False, {"auto": True}),
+    ],
+)
+def test_partial_routing_preferences_preserve_edited_profiles_and_declarations(
+    agent: Path, legacy: bool, override: dict
+) -> None:
+    provider = {"example": {"label": {"full": "Example", "compact": "Ex"}}}
+    profiles = (MANAGED if legacy else {}) | {"review": PROFILES["review"]}
+    put(agent / "subscription-router.json", {"profiles": profiles, "providers": provider})
+    put(agent / "settings.json", {"piHarness": {"router": override}})
+    expected = override | {"auto": True, "profiles": {"review": PROFILES["review"]}, "providers": provider}
+    for _ in range(2):
+        assert configure(agent) == 0
+        assert get(agent / "subscription-router.json") == expected
+        assert get(agent / "settings.json")["piHarness"]["router"] == expected

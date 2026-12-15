@@ -83,6 +83,10 @@ def providers(current: dict, additions: dict, prior: dict, state: dict) -> dict:
         if "models" in entry:
             models = {model["id"]: model for model in previous.get("models", [])}
             require(len(models) == len(previous.get("models", [])), "duplicate local model ID")
+            require(
+                len({model["id"] for model in entry["models"]}) == len(entry["models"]),
+                "duplicate overlay model ID",
+            )
             for model in entry["models"]:
                 key = model["id"]
                 models[key] = merge(models.get(key, {}), model)
@@ -186,7 +190,7 @@ def apply_routing(defaults: dict, router: dict, subagents: dict, settings: dict,
     if title in available:
         session["titles"]["model"] = "router/" + title
     fallback = "default" if "default" in available else next(iter(explicit))
-    enabled = settings.get("enabledModels", ["router/" + fallback])
+    enabled = settings.get("enabledModels") or ["router/" + fallback]
     selected = next((m[7:] for m in enabled if m.startswith("router/") and m[7:] in available), None)
     if (
         selected
@@ -296,8 +300,12 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
             "agentModels": personal["agentModels"] | {"debugger": "@deep"},
             "modelResolution": personal["modelResolution"],
         }
+    web = existing(agent / "web-search.json")
+    # Provider data and custom routes stay in their native file.
+    choices = {key: web[key] for key in defaults["webSearch"] if key in web and key != "searchRouting"}
     for key, current, generated in (
         ("subagents", sub, base),
+        ("webSearch", choices, defaults["webSearch"]),
         ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
     ):
         if extra := custom_values(current, generated):
@@ -319,7 +327,13 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
 def migrate_routes(agent: Path, settings: dict, packages: list) -> None:
     """Retire the old pinned routes while keeping personal choices across profile switches."""
     native_router = migrate_router(existing(agent / "subscription-router.json"), settings)
-    if "router" in settings.get("piHarness", {}):
+    options = settings.get("piHarness", {})
+    if "router" in options:
+        override = options["router"]
+        if native_router and isinstance(override, dict) and "profiles" not in override:
+            options["router"] = merge(native_router, override)
+            if "providerOrder" in override:
+                options["router"].setdefault("auto", True)
         return
     for item in packages:
         entry = item if isinstance(item, dict) else {"source": item}
@@ -340,10 +354,10 @@ def disable_router(settings: dict) -> None:
     if settings.get("defaultProvider") == "router":
         del settings["defaultProvider"]
         settings.pop("defaultModel", None)
-    if "enabledModels" in settings:
-        settings["enabledModels"] = [
-            name for name in settings["enabledModels"] if not name.startswith("router/")
-        ]
+    if settings.get("enabledModels"):
+        physical = [name for name in settings.pop("enabledModels") if not name.startswith("router/")]
+        if physical:
+            settings["enabledModels"] = physical
 
 
 def preferences(
@@ -407,6 +421,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     settings = merge(
         defaults["settings"], preferences(agent, enterprise, policy, previous, state, defaults=defaults)
     )
+    require(names(settings.get("enabledModels", [])), "invalid enabledModels list")
     options = settings.get("piHarness", {})
     subagents = defaults["subagents"]
     router = options.get("router", {})
@@ -417,7 +432,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     else:
         personal = defaults["personal"]
         automatic = personal.pop("router")
-        if "profiles" not in router:
+        if router.get("profiles", {}) == {}:
             router = automatic | router
         files["subscription-router.json"] = router
         apply_routing(personal, router, subagents, settings, defaults["sessionKit"])
@@ -462,8 +477,8 @@ def configure(agent: Path, access: dict, link: str) -> None:
     """
     require(not agent.is_symlink(), "refusing a linked agent directory")
     manifest = agent / "enterprise.local.json"
-    enterprise = manifest if manifest.exists(follow_symlinks=False) else None
     before = {path: path.lstat().st_mtime_ns for path in agent.glob("*.json")}
+    enterprise = manifest if manifest in before else None
     files, specs, extras = render(agent, access, enterprise)
     agent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=agent) as directory:
@@ -482,7 +497,7 @@ def configure(agent: Path, access: dict, link: str) -> None:
         installer.verify(Path.cwd(), stage)
         cfg["packages"] = packages(specs, link, extras)
         (stage / "settings.json").write_text(json.dumps(cfg, indent=2) + "\n")
-        for name in files:
+        for name in (*files, "enterprise.local.json", "personal.local.json"):
             path = agent / name
             now = path.lstat().st_mtime_ns if path.exists(follow_symlinks=False) else None
             require(before.get(path) == now, "settings changed during validation, retry")

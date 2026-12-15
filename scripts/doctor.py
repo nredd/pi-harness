@@ -220,8 +220,8 @@ def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     model = settings["defaultModel"]
     require(model in profiles(agent, enabled), "unknown default router profile")
     startup = "router/" + model
-    models = settings.get("enabledModels", [startup])
-    require(isinstance(models, list) and startup in models, "router default must be enabled")
+    models = settings.get("enabledModels", [])
+    require(isinstance(models, list) and (not models or startup in models), "router default must be enabled")
     flags = [m.startswith("router/") for m in models]
     require(flags == sorted(flags, reverse=True), "router models must precede physical models")
     return 1

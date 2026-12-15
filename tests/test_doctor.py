@@ -455,11 +455,14 @@ def test_router_with_physical_startup_still_validates_chains(home: Path) -> None
     assert checks(home, strict=True)["router-startup"] == "fail"
 
 
-def test_automatic_tiers_are_validated_offline_without_asserting_model_availability(home: Path) -> None:
+@pytest.mark.parametrize("scope", [{}, {"enabledModels": []}])
+def test_automatic_tiers_are_validated_offline_without_asserting_model_availability(
+    home: Path, scope: dict
+) -> None:
     path = home / "settings.json"
     cfg = json.loads(path.read_text())
     cfg.pop("enabledModels")
-    write(path, cfg | {"defaultModel": "default"})
+    write(path, cfg | scope | {"defaultModel": "default"})
     write(home / "subscription-router.json", {"auto": True})
     sub = {
         "modelResolution": {"routerTiers": True},

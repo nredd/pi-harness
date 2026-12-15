@@ -69,15 +69,15 @@ limits concurrency. Reapply the preset after editing overrides and restart Pi.
   IDs or `enabledModels` list need updating as versions change.
 - Optionally set `piHarness.router.providerOrder` to an ordered list of providers to use.
   Set `piHarness.router` to `false` to disable routing. Removing that preference restores
-  automatic routing. Explicit `profiles` replace the automatic set unless `auto` is true,
-  in which case they override individual tiers.
+  automatic routing. A nonempty `profiles` map replaces the automatic set unless
+  `auto` is true, in which case it overrides individual tiers.
 - On the first install over the old five profiles, only exact matches to generated
   profiles and their model list are retired. Edited or additional routes move into
   `piHarness.router`. A customized `enabledModels` list stays in place.
-  If `defaultProvider` is `router`, include the exact startup route in that list and
-  place all `router/` entries before physical models.
-- First personal setup imports edited subagent and Session Kit settings once. Global
-  preferences win. Personal titles use `router/cheap` when available. Work titles
+  An empty list leaves all models available. For a nonempty scope with `defaultProvider`
+  set to `router`, include the startup route and list all `router/` entries first.
+- First personal setup imports edited subagent, Web Access and Session Kit settings
+  once. Global preferences win. Personal titles use `router/cheap` when available. Work titles
   stay off unless the manifest sets `piHarness.sessionKit.titles.model`.
 - An active private `enterprise.local.json` supplies work settings and providers. Without it,
   `personal.local.json` can provision local providers, package extras and initial preferences.
