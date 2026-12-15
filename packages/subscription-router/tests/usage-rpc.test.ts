@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ConfigResult, loadConfig, type Profile } from "../src/config.ts";
 import { PROVIDER_DENIED, ProviderDenialLatch } from "../src/exhaustion.ts";
 import subscriptionRouter from "../src/index.ts";
-import { ResetView } from "../src/reset-view.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 
 vi.mock("../src/config.ts", async (original) => ({
@@ -163,8 +162,6 @@ describe("router usage RPC", () => {
 			wait: false,
 		});
 		expect(await h.tool({ provider: "openai-codex", refresh: true }, ctx)).toContain(PROVIDER_DENIED);
-		await h.status(ctx, "resets codex");
-		expect(notify).toHaveBeenCalledWith(PROVIDER_DENIED, "error");
 		expect(
 			(await h.rpc({ refresh: true })).data.snapshots.every((snapshot) => snapshot.provider !== "openai-codex"),
 		).toBe(true);
@@ -186,114 +183,6 @@ describe("router usage RPC", () => {
 		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("stale");
 		h.setWall(T0 - MINUTE);
 		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
-	});
-
-	it("opens reset schedules cached-only, closes/cancels without reads, and bounds explicit refresh", async () => {
-		const h = await harness(false);
-		const notify = vi.fn();
-		const screens: string[] = [];
-		const choices = [false, true, false, false, false];
-		let cancelRefresh = false;
-		const custom = vi.fn(async (factory: Parameters<ExtensionCommandContext["ui"]["custom"]>[0]) => {
-			let finish: (value: unknown) => void = () => {};
-			const result = new Promise((resolve) => {
-				finish = resolve;
-			});
-			const component = await factory(
-				{ terminal: { rows: 40 }, requestRender: vi.fn() } as never,
-				{ fg: (_color: string, text: string) => text } as never,
-				{} as never,
-				finish,
-			);
-			try {
-				component.render(120);
-				if (component instanceof ResetView) {
-					screens.push(component.render(120).join("\n"));
-					component.handleInput(choices.shift() ? "r" : "q");
-				} else if (cancelRefresh) component.handleInput?.("\u001b");
-				return await result;
-			} finally {
-				if ("dispose" in component) component.dispose?.();
-			}
-		});
-		const ctx = {
-			mode: "tui",
-			scopedModels: [{ model: { provider: "anthropic" } }],
-			ui: { notify, custom },
-		} as unknown as ExtensionCommandContext;
-		await h.status(ctx, "resets invalid");
-		expect(notify).toHaveBeenLastCalledWith("subscription-router: expected resets [refresh|codex]", "error");
-		await h.status(ctx, "resets");
-		expect(h.fetch).not.toHaveBeenCalled();
-		expect(custom).toHaveBeenCalledTimes(1);
-		await h.status(ctx, "resets");
-		expect(h.fetch).toHaveBeenCalledTimes(1);
-		await h.status(ctx, "resets refresh");
-		expect(h.fetch).toHaveBeenCalledTimes(1);
-		expect(custom).toHaveBeenCalledTimes(6);
-		expect(screens.at(-1)).toContain("once per minute");
-		expect(screens.at(-1)).toContain("24% used");
-		h.advance(MINUTE);
-		cancelRefresh = true;
-		await h.status(ctx, "resets refresh");
-		expect(screens.at(-1)).toContain("cancelled");
-		expect(screens.at(-1)).toContain("24% used");
-		expect(h.pi.appendEntry).not.toHaveBeenCalled();
-	});
-
-	it("coalesces schedule refresh with a shared read without clearing confirmed blocks", async () => {
-		const h = await harness(false);
-		const ctx = {
-			mode: "json",
-			scopedModels: [{ model: { provider: "anthropic" } }],
-		} as unknown as ExtensionCommandContext;
-		let release: () => void = () => {};
-		let started: () => void = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const ready = new Promise<void>((resolve) => {
-			started = resolve;
-		});
-		h.fetch.mockImplementationOnce(async () => {
-			started();
-			await held;
-			return new Response(JSON.stringify({ five_hour: { utilization: 10 } }));
-		});
-		const warm = h.usage.get(ctx, "anthropic");
-		await ready;
-		const command = h.status(ctx, "resets refresh");
-		release();
-		await Promise.all([warm, command]);
-		expect(h.fetch).toHaveBeenCalledTimes(1);
-		expect(h.pi.sendMessage).toHaveBeenCalledWith(
-			expect.objectContaining({ content: expect.stringContaining("10% used") }),
-			{ triggerTurn: false },
-		);
-	});
-
-	it("reports non-TUI schedules without a model turn and keeps windows on caller cancellation", async () => {
-		vi.useFakeTimers({ now: T0 });
-		const h = await harness(false);
-		const controller = new AbortController();
-		const ctx = {
-			mode: "print",
-			scopedModels: [{ model: { provider: "anthropic" } }],
-			signal: controller.signal,
-			ui: { notify: vi.fn() },
-		} as unknown as ExtensionCommandContext;
-		await h.usage.get(ctx, "anthropic");
-		controller.abort();
-		await h.status(ctx, "resets refresh");
-		expect(h.fetch).toHaveBeenCalledTimes(1);
-		expect(h.pi.sendMessage).toHaveBeenLastCalledWith(
-			{ customType: "router:resets", display: true, content: expect.stringContaining("cancelled") },
-			{ triggerTurn: false },
-		);
-		const message = vi.mocked(h.pi.sendMessage).mock.calls.at(-1)?.[0];
-		expect(message?.content).toContain("24% used");
-		expect(message?.content).toContain("stale");
-		expect(h.pi.appendEntry).not.toHaveBeenCalled();
 	});
 
 	it("explain validates flags/profile and is a cached, sanitized, nonpersisting forecast", async () => {
@@ -1000,4 +889,142 @@ describe("router usage RPC", () => {
 			openWorldHint: true,
 		});
 	});
+});
+
+it("registers automatic names before startup and uses current physical families for routing, status and admission", async () => {
+	const h = await harness(false, [], { ok: true, auto: true, profiles: [] });
+	const routes = vi.mocked(h.pi.registerVirtualModel).mock.calls.map(([route]) => route);
+	expect(routes.map((r) => r.id)).toEqual(["cheap", "default", "deep", "frontier", "review"]);
+	const deep = routes.find((route) => route.id === "deep");
+	if (!deep) throw new Error("missing deep route");
+	const tiers = vi.fn();
+	h.events.on("router:tiers", tiers);
+	const models = [{ provider: "google", id: "gemini-4-neon", api: "fixture" }];
+	const ui = { notify: vi.fn() };
+	const modelRegistry = {
+		getAvailable: () => models,
+		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+		hasConfiguredAuth: () => true,
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
+	};
+	const ctx = { modelRegistry, ui, scopedModels: [] } as unknown as ExtensionCommandContext;
+	await h.handlers.get("session_start")?.({}, ctx);
+	expect(tiers).toHaveBeenLastCalledWith(
+		expect.objectContaining({
+			deep: [{ model: "google/gemini-4-neon", thinking: "xhigh" }],
+			default: [{ model: "google/gemini-4-neon", thinking: "medium" }],
+		}),
+	);
+	const request = { reason: "user", thinkingLevel: "off", messages: [] } as never;
+	expect(await deep.route(request, ctx as never)).toMatchObject({ model: models[0], thinkingLevel: "xhigh" });
+	expect(await h.admit({ model: "router/deep" })).toMatchObject({
+		data: { ok: true, resolvedModel: "google/gemini-4-neon" },
+	});
+	models[0] = { provider: "google", id: "gemini-5-neon", api: "fixture" };
+	await h.status(ctx);
+	expect(ui.notify.mock.calls.at(-1)?.[0]).toContain("google/gemini-5-neon");
+	expect(await deep.route(request, ctx as never)).toMatchObject({ model: models[0] });
+	models.length = 0;
+	ui.notify.mockClear();
+	await h.handlers.get("session_start")?.({}, ctx);
+	expect(ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/login"), "info");
+	await expect(deep.route(request, ctx as never)).rejects.toThrow("no available");
+	expect(h.fetch).not.toHaveBeenCalled();
+});
+
+it("sends restricted children the same fresh choice, omitting providers only registered by extensions", async () => {
+	vi.useFakeTimers({ now: T0 });
+	const h = await harness(false, [], { ok: true, auto: true, profiles: [] });
+	const tiers = vi.fn();
+	h.events.on("router:tiers", tiers);
+	const models = [
+		{ provider: "anthropic", id: "claude-sonnet-6" },
+		{ provider: "openai-codex", id: "gpt-7-terra" },
+		{ provider: "anthropic", id: "claude-haiku-6" },
+		{ provider: "openai-codex", id: "gpt-7-luna" },
+		{ provider: "antigravity", id: "gemini-4-neon" },
+		{ provider: "google", id: "gemini-4-neon" },
+	];
+	const modelRegistry = {
+		getAvailable: () => models,
+		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+		hasConfiguredAuth: () => true,
+		getRegisteredProviderConfig: (id: string) => id === "antigravity",
+		getRegisteredNativeProvider: (id: string) => id === "google",
+	};
+	const ctx = { modelRegistry, ui: { notify: vi.fn() }, scopedModels: [] } as unknown as ExtensionCommandContext;
+	await h.usage.get(ctx, "anthropic");
+	await h.usage.get(ctx, "openai-codex");
+	await h.handlers.get("session_start")?.({}, ctx);
+	expect(tiers.mock.calls.at(-1)?.[0]).toMatchObject({
+		cheap: [{ model: "openai-codex/gpt-7-luna" }, { model: "anthropic/claude-haiku-6" }],
+		default: [{ model: "openai-codex/gpt-7-terra" }, { model: "anthropic/claude-sonnet-6" }],
+		deep: [],
+	});
+	expect((await h.admit({ model: "router/default" })).data).toMatchObject({
+		resolvedModel: "openai-codex/gpt-7-terra",
+	});
+	expect((await h.admit({ model: "router/deep" })).data).toMatchObject({ resolvedModel: "antigravity/gemini-4-neon" });
+	expect((await h.admit({ model: "router/deep", portable: true })).data).toEqual({ ok: true });
+	expect((await h.admit({ model: "router/cheap", portable: true })).data).toMatchObject({
+		resolvedModel: "openai-codex/gpt-7-luna",
+	});
+	h.tracker.deny("openai-codex");
+	h.tracker.deny("anthropic");
+	expect((await h.admit({ model: "router/cheap" })).data).toMatchObject({ ok: false });
+});
+
+it("spends expiring weekly quota on cheap work, then balances again after reset", async () => {
+	vi.useFakeTimers({ now: T0 });
+	const h = await harness(false, [], { ok: true, auto: true, profiles: [] });
+	const models = [
+		{ provider: "anthropic", id: "claude-haiku-5" },
+		{ provider: "openai-codex", id: "gpt-7-luna" },
+	];
+	const ctx = {
+		scopedModels: [],
+		ui: { notify: vi.fn() },
+		modelRegistry: {
+			getAvailable: () => models,
+			find: (provider: string) => models.find((m) => m.provider === provider),
+			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+		},
+	} as unknown as ExtensionCommandContext;
+	const week = 7 * 24 * 60 * MINUTE;
+	const reset = T0 + week / 2;
+	h.fetch.mockImplementation(async (url) => {
+		const renewed = Date.now() >= reset;
+		return Response.json(
+			url.includes("anthropic")
+				? { seven_day: { utilization: 30, resets_at: T0 + week } }
+				: {
+						rate_limit: {
+							secondary_window: {
+								used_percent: renewed ? 0 : 90,
+								reset_at: renewed ? reset + week : reset,
+								limit_window_seconds: 604800,
+							},
+						},
+					},
+		);
+	});
+	const route = vi.mocked(h.pi.registerVirtualModel).mock.calls.find(([r]) => r.id === "cheap")?.[0];
+	if (!route) throw Error("missing cheap route");
+	await h.handlers.get("session_start")?.({}, ctx);
+	const pick = async (ms: number) => {
+		h.advance(ms);
+		vi.setSystemTime(Date.now() + ms);
+		await h.usage.get(ctx, "anthropic");
+		await h.usage.get(ctx, "openai-codex");
+		return (await route.route({ reason: "user", thinkingLevel: "off", messages: [] } as never, ctx as never)).model
+			.provider;
+	};
+	const hour = 60 * MINUTE;
+	expect(await pick(0)).toBe("anthropic"); // 70% left over a week beats 10% over half a week.
+	expect(await pick(week / 2 - hour)).toBe("openai-codex"); // Only one hour left to use 10%.
+	expect((await h.admit({ model: "router/cheap" })).data).toMatchObject({ resolvedModel: "openai-codex/gpt-7-luna" });
+	expect(await pick(hour)).toBe("anthropic"); // 70% over half a week beats 100% over a week.
 });

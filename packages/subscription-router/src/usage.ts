@@ -165,15 +165,8 @@ export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
 	return budget ? snapshot.status === "available" && budget(now) > now : wallFresh(snapshot, now);
 }
 
-/** Projects a known collector reset into the current wall clock for confirmed blocks. */
-export const COLLECTOR_RESET = Symbol.for("pi-subscription-router.collector-reset");
-/**
- * Decision-side symbol: the `READING_FRESHNESS` budget of the snapshot a no-reset block came from, so the
- * block can be rechecked at commit, independent of the backoff it would start.
- */
 /** Whether a model must not be dispatched on included quota right now, and why. */
 export interface UsageDecision {
-	[COLLECTOR_RESET]?: ResetDeadline;
 	block: boolean;
 	message?: string;
 	window?: string;
@@ -497,9 +490,9 @@ export class UsageService {
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
-			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt };
+			return { window, resetAt: deadline?.(now) ?? window.resetAt };
 		});
-		for (const { window, deadline, resetAt } of projected) {
+		for (const { window, resetAt } of projected) {
 			if (
 				!(window.usedPercent >= 100) ||
 				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
@@ -515,7 +508,6 @@ export class UsageService {
 				families: window.families,
 				message: `${refKey(model)}: ${window.name} is exhausted and resets ${reset}.`,
 			};
-			if (deadline) Object.defineProperty(decision, COLLECTOR_RESET, { value: deadline });
 			return decision;
 		}
 		return { block: false };

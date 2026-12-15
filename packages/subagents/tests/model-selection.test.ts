@@ -8,7 +8,7 @@ import { explainModel, modelConfigurationWarnings } from "../src/model-explanati
 import { setAgentModels, setModelAliases, setModelScopeProvider } from "../src/model-resolver.ts";
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
 import { admitModelSelection, describeSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
-import { setModelTiers } from "../src/model-tiers.ts";
+import { setModelTiers, setRouterTiers } from "../src/model-tiers.ts";
 import { loadSettings } from "../src/settings.ts";
 
 let dir: string;
@@ -315,6 +315,19 @@ describe("effective model explanation", () => {
 			expect.stringContaining("error; no dispatch"),
 		]);
 		expect(getAvailable).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes a signed-out automatic tier from a configuration typo at startup", () => {
+		setModelTiers(undefined, { routerTiers: true, onUnavailable: "error", onUnmapped: "error" });
+		setRouterTiers({ cheap: [] });
+		const request = { agentType: "Scout", definitionModel: "@cheap", parentModel: undefined, registry, cwd: dir };
+		expect(modelConfigurationWarnings([request])).toEqual([]);
+		expect(selectModel(request)).toBe("Model tier @cheap is unavailable.");
+		expect(modelConfigurationWarnings([{ ...request, definitionModel: "@typo" }])).toEqual([
+			expect.stringContaining("@typo"),
+		]);
+		setRouterTiers({ cheap: [{ model: ref("typed") }] });
+		expect(selectModel(request)).toMatchObject({ model: { id: "typed" } });
 	});
 
 	it("does not poison live scope availability with the registration-only snapshot", () => {

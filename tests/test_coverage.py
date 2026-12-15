@@ -235,13 +235,8 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                     path / engine / "coverage-summary.json",
                     {"total": sample(), str(folder / source): sample()},
                 )
-            if name in {"preset", "computer-use"} and signal == "primary":
-                python = (
-                    "skills/ship-issue/sweep_guard.py"
-                    if name == "preset"
-                    else "tests/fixtures/synthetic-app.py"
-                )
-                write(path / "python.json", python_sample(str(folder / python)))
+            if name == "computer-use" and signal == "primary":
+                write(path / "python.json", python_sample(str(folder / "tests/fixtures/synthetic-app.py")))
     rust = Path("packages/computer-use/native/linux/bridge-rs/src/main.rs")
     write(rust, {})
     (rust.parent / "lib.rs").write_text("//! Bridge\npub mod main;\npub use main::Foo;\n")
@@ -294,7 +289,7 @@ def test_integration_requires_both_engines(matrix: Path) -> None:
         gate.main()
 
 
-@pytest.mark.parametrize("package", ["computer-use", "preset"])
+@pytest.mark.parametrize("package", ["computer-use"])
 def test_every_host_requires_its_own_package_python_report(matrix: Path, package: str) -> None:
     (matrix / f"reports-{package}-linux-arm64-12-2-sha/python.json").unlink()
     with pytest.raises(FileNotFoundError, match=f"{package}-linux-arm64.*python.json"):

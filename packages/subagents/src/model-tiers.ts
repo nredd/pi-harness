@@ -1,12 +1,21 @@
 /** Exact, provider-neutral model tiers. Router profiles retain ownership of failover. */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "./model-resolver.ts";
 import type { QuotaBlock } from "./quota-admission.ts";
+
+/**
+ * Advertised thinking levels, ordered to mirror pi-ai's EXTENDED_THINKING_LEVELS
+ * (`off` + every `ThinkingLevel`). Single source for the Agent tool description,
+ * the generated-agent template, and the `/agents` wizard so these lists can't
+ * drift behind pi again (#147). Availability of any level still depends on the
+ * host pi version and the selected model — pi clamps unsupported levels down.
+ */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** One registered router profile OR an ordered exact physical chain, never both. */
 export type TierBinding =
 	| { kind: "routed"; tier: string; profile: string }
-	| { kind: "static"; tier: string; members: string[] };
+	| { kind: "static"; tier: string; members: string[]; routerThinking?: Record<string, ModelThinkingLevel> };
 
 /** Why an earlier static member could not be selected. */
 interface TierSkip {
@@ -46,6 +55,8 @@ export function tierDisclosure(outcome: TierDisclosure): TierDisclosure {
 
 /** Trusted policy for configuration failures; quota exhaustion is handled separately. */
 export interface ModelResolution {
+	/** Accept the router's current physical choices for children that run without extensions. */
+	routerTiers?: boolean;
 	onUnmapped?: "error" | "inherit";
 	onUnavailable?: "error" | "inherit";
 }
@@ -67,6 +78,7 @@ export function isTierName(tier: string): boolean {
 
 let bindings: Record<string, string[]> = {};
 let policy: ModelResolution = {};
+const published = new Map<string, TierBinding>();
 
 /** Reject the entire binding, never silently shorten a malformed chain. */
 export function parseTierBinding(tier: string, members: unknown): TierBinding | undefined {
@@ -91,11 +103,41 @@ export function setModelTiers(
 ): void {
 	bindings = Object.fromEntries(Object.entries(tiers ?? {}).map(([key, refs]) => [key, [...refs]]));
 	policy = { ...resolution };
+	published.clear();
+}
+
+/** Replace the session's available physical tiers, including on logout. Global bindings win. */
+export function setRouterTiers(data: unknown): void {
+	if (!policy.routerTiers || !data || typeof data !== "object") return;
+	published.clear();
+	for (const [tier, entries] of Object.entries(data)) {
+		if (!Array.isArray(entries) || !isTierName(tier)) continue;
+		if (entries.length === 0) {
+			// A known tier can have no candidates until the user signs in.
+			published.set(tier, { kind: "static", tier, members: [] });
+			continue;
+		}
+		const binding = parseTierBinding(
+			tier,
+			entries.map((entry) => entry?.model),
+		);
+		if (binding?.kind !== "static") continue;
+		const thinking: Record<string, ModelThinkingLevel> = {};
+		for (const { model, thinking: level } of entries) {
+			if (THINKING_LEVELS.includes(level)) thinking[model] = level;
+		}
+		published.set(tier, { ...binding, routerThinking: thinking });
+	}
+}
+
+/** A quota skip can change which model supplies the thinking level. */
+export function tierThinking(binding: TierBinding | undefined, model: Pick<Model<Api>, "provider" | "id">) {
+	return binding?.kind === "static" ? binding.routerThinking?.[`${model.provider}/${model.id}`] : undefined;
 }
 
 /** Configured tier keys, sorted, for prompt guidance. Never the members: those are profile config. */
 export function configuredTierNames(): string[] {
-	return Object.keys(bindings).sort();
+	return [...new Set([...Object.keys(bindings), ...published.keys()])].sort();
 }
 
 /** Return a snapshot; missing policies mean inherit with disclosure. */
@@ -105,7 +147,7 @@ export function getModelResolution(): ModelResolution {
 
 /** A missing or malformed name is unmapped, including bare @ and mixed case. */
 export function tierBinding(tier: string): TierBinding | undefined {
-	return parseTierBinding(tier, bindings[tier]);
+	return parseTierBinding(tier, bindings[tier]) ?? published.get(tier);
 }
 
 /** Exact lookup independent of enabledModels, version ranking and provider retry. */
@@ -124,7 +166,7 @@ export async function resolveTier(
 	tier: string,
 	deps: {
 		registry: ModelRegistry;
-		admit: (ref: string) => Promise<TierAdmission>;
+		admit: (ref: string, portable?: boolean) => Promise<TierAdmission>;
 		binding?: TierBinding;
 	},
 ): Promise<TierOutcome> {
@@ -136,6 +178,16 @@ export async function resolveTier(
 		const admission = await deps.admit(binding.profile);
 		if (admission.block) return { kind: "exhausted", tier, block: admission.block, skipped: [] };
 		return { kind: "routed", tier, model, profile: binding.profile, admitted: admission.resolvedModel };
+	}
+	if (binding.routerThinking) {
+		// The preview may predate the last quota refresh. Admit the whole portable tier once.
+		const { block, resolvedModel: member, quotaSignal } = await deps.admit(`router/${tier}`, true);
+		if (block) return { kind: "exhausted", tier, block, skipped: [] };
+		if (quotaSignal) {
+			const model = member && binding.members.includes(member) && exactTierModel(member, deps.registry);
+			if (!model) return { kind: "unavailable", tier, tried: binding.members };
+			return { kind: "static", tier, model, member, skipped: [], quotaSignal };
+		}
 	}
 	const skipped: TierSkip[] = [];
 	const blocks: QuotaBlock[] = [];

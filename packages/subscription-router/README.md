@@ -1,8 +1,8 @@
 # pi-subscription-router
 
-`router/<profile>` virtual models route requests across configured subscription models using cached
+`router/<profile>` virtual models route requests across API and subscription models using cached
 quota, confirmed exhaustion and explicit per-profile policy. Start with [installation and configuration](#standalone-use),
-then [reset/recovery commands](#reset-schedules-and-free-codex-resets) or [routing policies](#routing-policies-v1).
+then [routing policies](#routing-policies-v1).
 
 The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
 See the [monorepo development commands](../../README.md).
@@ -25,8 +25,6 @@ Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests fol
 - `shared-runtime.test.ts` needs retry routing to carry the requesting session and its durable
   model changes, even if only a sibling session loaded the router extension.
 
-The portable reset scenario exercises real session reload and command rebinding. The RPC UI
-double used by the Codex-reset scenario does not mount a terminal.
 
 The footer integration still uses the preset's `FooterFixture` and fork-only
 `@earendil-works/pi-coding-agent/testing/interactive`. That host needs the core testing harness,
@@ -243,7 +241,7 @@ because any tool rewrite would violate the byte pins.
 
 The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
-`router/<profile>` virtual models for pi (>= 0.99) that route across included subscription quota.
+Pi (>= 0.99) presents each profile as a `router/<profile>` virtual model.
 Each profile has a chain of physical models and an optional routing strategy. Ordered routing
 (default) picks the first eligible model. Balanced routing spends fresh cached quota according
 to remaining capacity and reset timing, without adding network reads or changing quota blocks.
@@ -256,6 +254,47 @@ pi install npm:@nredd/pi-subscription-router
 
 Config lives in `<agentDir>/subscription-router.json` (`~/.pi/agent/` by default). No file means
 no virtual models. An invalid file is rejected whole and reported on session start.
+
+### Automatic tiers
+
+The personal checkout preset writes [`{"auto":true}`](examples/subscription-router.json).
+Standalone installs can opt in with the same file. Pi's available models determine the
+candidates at runtime. Sign in with `/login` and inspect them with `/router status`.
+The router keeps one newest numbered release per matching provider and family, skips
+specialist suffixes, and never borrows a different tier to fill a gap.
+
+| Tier | Anthropic | OpenAI | Gemini | xAI |
+| --- | --- | --- | --- | --- |
+| `cheap` | Haiku | Luna | Hydrogen | |
+| `default` | Sonnet | Terra | Neon, medium | Grok |
+| `deep` | Opus | Sol | Neon, xhigh | |
+| `frontier` | Fable | Astra | Carbon | |
+| `review` | Sonnet | Sol | Neon, xhigh | |
+
+All five use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
+quota first, then providers with measurable quota, then those without readings. Each
+model's tightest applicable window controls its score. For example, 10% left with only
+an hour until a weekly reset can beat 70% with several days left. New prompts keep the
+current measured choice unless a challenger scores more than 20% higher. Continuations
+keep an eligible current model. See `/router explain cheap` for a fresh forecast.
+
+Provider order breaks fresh ties. The default order is `anthropic`, `openai-codex`,
+`openai`, `xai`, `antigravity`, `google-ai-ultra`, `google-subscription`, `google`.
+API keys and subscriptions are eligible regardless of price. **API usage can cost money.**
+To restrict the automatic choices to specific providers and set their tie order,
+edit `~/.pi/agent/settings.json` on a full checkout and reapply the preset.
+
+```json
+{ "piHarness": { "router": { "providerOrder": ["openai-codex", "anthropic"] } } }
+```
+
+For standalone use, put `providerOrder` beside `auto: true` in `subscription-router.json`.
+An explicit profile with the same name replaces an automatic tier. With `auto` omitted,
+only explicit profiles register. On a full checkout, restricted subagents ask the parent
+router to apply the same profile to models they can load without extensions. Explicit
+global subagent tier bindings take precedence.
+
+### Explicit profiles
 
 ```json
 {
@@ -273,10 +312,6 @@ no virtual models. An invalid file is rejected whole and reported on session sta
 
 Before configuring a chain, review the [provider expectations](#chain-entry-provider-expectations)
 for API-key-backed and consumer-subscription-backed entries.
-
-The shipped [cheap profile](examples/subscription-router.json) is opt-in: merge its `profiles.cheap` into this file to register `router/cheap`. It uses `strategy: "ordered"`, Haiku 5.5 then GPT 6 Luna, and `exhaustionPolicy: "wait"`. This keeps dispatch inside the inexpensive model class and prefers the first healthy entry, rather than letting headroom reorder the chain. It never borrows `default`, `deep` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Models and pricing are explicit configuration, not a live price catalog. Nothing is installed or registered just by importing the router.
-
-The shipped [frontier profile](examples/subscription-router.json) is opt-in the same way: merge `profiles.frontier` to register `router/frontier` for the hardest design and architecture work, which skills and agents reach as `@frontier`, never by model id. It uses `strategy: "balanced"`, Fable 5.1 and GPT 6 Astra, `exhaustionPolicy: "wait"`, no `maxWaitMinutes` and no `thinking` pin. The two are peers, so headroom picks rather than chain order. It never borrows `deep`, `default` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Fable is not free headroom: it spends the provider-wide Anthropic `five_hour` / `seven_day` windows that `default` and `deep` share, and is also capped by its own Fable-scoped weekly window (`seven_day_fable`, below).
 
 - `strategy` (`"ordered"` default, or `"balanced"`) selects chain-order routing or reset-aware balancing. Opt in per profile, e.g. `"strategy": "balanced"`; arbitrary chain lengths and providers work, unknown collectors remain usable fallbacks
 - `exhaustionPolicy` (`"wait"` default, or `"fail"`) says what a dispatcher that can wait (pi-subagents background jobs) does when every quota-eligible entry is exhausted: park until the earliest reset, or fail now. `maxWaitMinutes` (default unlimited) caps how far ahead a reset may be waited for, and a reset that is unknown always fails. Foreground requests cannot wait and fail either way
@@ -441,8 +476,7 @@ rather than a temporary error or permission refusal for a request or model, it l
 and surfaces a fixed diagnostic instead of the response body. JSON denial bodies must be complete and valid;
 malformed or truncated JSON never latches a denial. Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
-blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
-sessions also recheck it before handing off credentials. Other providers stay eligible.
+blocked, and reads recheck the latch before publishing or returning superseded evidence. Other providers stay eligible.
 
 Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
 `<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
@@ -553,166 +587,6 @@ models served through Antigravity keep their own `3p-*` windows. The footer disp
 (`Gem`) with the `5h` and `7d` windows. The payload is an undocumented internal endpoint verified
 against a live account, not a published contract; a shape change reads as an unsupported shape.
 
-## Reset schedules and free Codex resets
-
-`/router resets` opens cached schedules without a network read. Each provider shows last checked
-local date/time, IANA timezone, UTC offset and UTC instant. Windows retain last-known usage,
-provider/family applicability, reported versus assumed duration and scheduled reset with relative
-time. Expired snapshots stay visibly stale. A passed reset says **needs verification**, never
-fabricated replenishment. Missing schedules, unavailable credentials and request failures stay
-unknown/unavailable/error, not zero usage. Snapshot freshness does not verify an elapsed reset.
-
-In the native Pi screen, `j`/`k`, arrows and Page Up/Down scroll wrapped text; `q`/Escape closes.
-`r` explicitly refreshes usage, with Escape cancelling that caller's wait. Shared reads may still
-complete into the cache. `/router resets refresh` also works in non-TUI modes, which emit a
-non-triggering transcript message rather than opening a custom screen. Refresh uses the existing
-per-provider once/minute manual allowance, shared in-flight reads, 10s credential/10s HTTP deadlines
-and failure backoff. Closing the cached screen does not consume the refresh allowance.
-
-Scheduled replenishment is not a banked grant, paid instant reset, extra usage billing, or the
-local block-clear command. `/router resets codex` explicitly lists banked FREE reset offers through
-the documented first-party app-server. It requires **Codex 0.167.2** on `PATH`; other versions,
-missing methods, unsupported external auth and invalid response shapes fail explicitly, with no
-guessed command, private HTTP fallback or terminal scraping. The version probe expects exactly
-`codex-cli 0.167.2`, matching the pinned `codex-cli` crate's Clap version surface. No client is
-installed/upgraded here.
-The default cached schedule screen still performs no grant read. Unknown balance/detail fields are
-not verified zero, ineligibility or unlimited expiry. Usage credit balances are not reset grants.
-
-Offer reads coalesce and are limited to once/minute/Pi principal-workspace context within the shared router process;
-failures back off for that minute and retain visibly stale prior offers. The returned count is
-authoritative even when details are capped. Opaque grant/account IDs and arbitrary provider
-strings are not rendered; the view shows reported status and grant/expiry times. Per-grant window
-applicability and history remain explicitly unreported when the API supplies none. Missing/expired
-expiry, unknown reset type/status, zero/unknown balance and unverified main-quota eligibility do
-not enable a fresh consume. The provider is the final eligibility authority.
-
-With UI support, select a FREE grant, then separately confirm the current Pi account/workspace,
-main quota, one-grant consumption and expiry. The adapter revalidates identity, grant terms and
-live eligibility after confirmation. Print/JSON output lists offers without exposing redemption;
-RPC supports the same explicit selection/confirmation dialogs, never a model-callable consume tool.
-There are no paid purchase, extra-usage enablement or automatic-redemption paths. Embedded usage
-adapters must support targeted `invalidate`; otherwise redemption is explicitly disabled while
-read-only listing remains usable. Restart Pi after package updates to replace old process-global
-usage/controller instances.
-
-Account binding uses Pi's existing Codex OAuth credential owner, including refresh. A dedicated
-`codex app-server --listen stdio://` process receives the documented experimental
-`chatgptAuthTokens` login after initialization opts into `experimentalApi`. Its home, Codex home
-and working directory are a private empty temporary directory, so neither a separate CLI login
-nor project Codex configuration is inherited. Tokens travel only over private stdio, not argv,
-logs, transcript messages or the journal. The JWT subject and workspace must remain identical
-through token rotation; optional user metadata is not substituted for a missing subject. Changes
-abort the operation. This is not independent JWT signature
-verification or an executable-attestation claim: Pi owns credentials, the provider verifies them,
-and the user-installed first-party client is trusted. Credential waits are bounded to 10s, RPCs
-to 25s, and client version checks to 3s. Stderr is discarded. Cleanup escalates to SIGKILL after
-1s and bounds exit confirmation to 3s; unconfirmed exit retains private temporary state.
-
-A versioned append-only ledger under `<agentDir>/router-codex-resets/<workspace-digest>/` stores
-only identity/workspace digests, the logical attempt UUID, opaque selected grant ID, creation/expiry
-times and known outcome.
-Directories/files are `0700`/`0600`; insecure, symlinked, oversized or corrupt state fails closed.
-The [schema](schemas/codex-reset-journal.schema.json) matches runtime validation. Fully written
-records are fsynced and exclusively published before dispatch. Concurrent fresh attempts compete
-for the same workspace sequence, so only one wins; in-process active attempts are also shared
-across reloads. Switching principals in the same workspace cannot bypass unresolved work, and
-reconciliation refuses a different principal until the original account context is restored.
-These local records are private operational state, not public debugging artifacts. Known successful
-receipts suppress repeat use of a grant even if the provider's offer response has not caught up;
-the provider's reported count is displayed, never locally decremented or fabricated.
-
-Publication itself establishes the unresolved barrier, even if this process later fails identity
-validation, is cancelled before its own dispatch, encounters an error/missing method or crashes.
-Another process may already be reconciling that published claim. A process-local observation cannot
-prove global non-dispatch. `noCredit` and `nothingToReset` remain distinct reported refusals, but
-also retain the barrier: neither fences another same-key request that may still be in flight.
-The command reports that refusal separately from the UNKNOWN global outcome and requires
-**Reconcile SAME**, never claiming that no grant was consumed.
-Timeout, lost completion or reload likewise leaves that original attempt unresolved, blocking new grants. Inspection never replays it. A separate **Reconcile SAME** action
-requires another explicit confirmation, reads current offers/account state, and uses the original
-grant and provider idempotency key. It may consume that original FREE grant if the first request
-never completed; it cannot select another grant or UUID. Concurrent idempotent successes are
-equivalent. Only `reset`/`alreadyRedeemed` may publish a terminal receipt. There is no time-based
-expiry, stale-lock reclamation or automatic replay. This intentionally favors a retained barrier
-over silently spending another grant. If reconciliation keeps refusing or the client lacks the
-method, use the official UI; Pi does not invent a safe release from those observations.
-Legacy `notDispatched`/refusal receipts are treated as unresolved, not trusted as safe release.
-A following legacy attempt makes that journal inconsistent and fails closed; an immutable legacy
-receipt is never overwritten to manufacture certainty. Use the official UI for that quarantined state.
-Unknown or conflicting outcomes remain blocked rather than being guessed successful or retried
-automatically. Do not delete the ledger to bypass unresolved work.
-
-Confirmed success invalidates only Codex usage evidence and pre-reset read ownership, then reads
-banked offers and authoritative quota separately, even if saving the known outcome receipt fails.
-The unresolved attempt remains retained, but a local persistence failure cannot keep pre-reset
-quota evidence authoritative. A failed/cancelled refresh does not erase a
-confirmed redemption, justify another grant, invent new allowance or zero counters. Only fresh,
-exact window/provider/family evidence can reconcile a corresponding confirmed block; unrelated
-blocks stay untouched. Late pre-reset reads cannot re-confirm old exhaustion after invalidation.
-The command emits no wake/resume event: parked work retains ordinary re-admission and goals/loops
-still require explicit resume.
-
-Official handoff: in Codex CLI, `/usage` -> **Redeem reset**. If absent, use desktop
-**Settings > Usage & billing** or web **Usage settings**. Verify account/workspace, covered
-allowances and expiry there before confirming a FREE banked reset. **Buy an instant reset** is a
-separate paid flow, excluded here. If completion is uncertain, inspect Usage/history before trying
-again; do not spend another grant to test success. Then refresh schedules in Pi. This remains the
-handoff for unavailable clients/capabilities and unreported grant terms. `/router reset` remains a
-LOCAL block-clear command, not server quota or grant consumption.
-
-### Provider contract evidence and staged design
-
-Research checked 2026-11-12, without authenticated requests, terminal scraping or provider mutations.
-Executable adapter proofs use synthetic clients, not an authenticated installed Codex:
-
-- The official [reset guide](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex)
-  documents discretionary free banked grants, grant-specific expiry, covered main allowances,
-  eligibility, the CLI handoff and 30-day banked history. Product UI alone is not API evidence.
-- OpenAI Codex release `rust-v0.167.2`, published 2026-11-11, resolves through annotated tag
-  `08a3b12b3298577534a28b62ed976acf8de66eda` to commit
-  `ce21072c90d32c40af7a55b60b2fb35c84a43a6a`. Its first-party protocol
-  [source](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/app-server-protocol/src/protocol/common.rs)
-  declares `account/rateLimits/read` and `account/rateLimitResetCredit/consume` without an
-  experimental method annotation. The version-pinned
-  [processor](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/app-server/src/request_processors/account_processor/rate_limit_resets.rs)
-  requires Codex-backed authentication, a nonempty idempotency key and an optional nonempty grant ID.
-  The pinned [CLI](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/cli/src/main.rs)
-  uses Clap's version surface from its
-  [crate](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/cli/Cargo.toml), `codex-cli`.
-- Crucially, the public [app-server docs](https://developers.openai.com/codex/app-server/),
-  sections **Rate limits (ChatGPT)** and **Earned rate-limit resets (ChatGPT)**, independently
-  document this JSON-RPC contract. This is a supported first-party client surface, not permission
-  to automate its private backend. `rateLimitResetCredits: null` means unknown; `credits: null`
-  means count-only; a fetched empty array is distinct. `availableCount` is authoritative because
-  details can be capped. Detail rows report ID, reset type, status, grant/expiry times and optional
-  title/description, not necessarily full history or quota applicability.
-- The documented consume call uses one UUID per logical attempt, reused only for that attempt.
-  `reset` and `alreadyRedeemed` are success; `nothingToReset` and `noCredit` are distinct refusals.
-  Refresh `account/rateLimits/read` afterward; never derive new windows from the consume response.
-- No standalone noninteractive `codex reset` command was verified. No direct provider HTTP
-  listing/redemption contract was established. Anthropic
-  [extra usage](https://support.claude.com/en/articles/12429409-extra-usage-for-paid-claude-plans)
-  is paid consumption, not a free reset. Paid weekly resets are a
-  [separate product](https://help.openai.com/en/articles/20001507-paid-weekly-work-and-codex-rate-limit-resets).
-
-Stage 1 is the router-owned cached schedule interpreter/native view. Stage 2 adds the isolated,
-account-bound first-party adapter, actual offer listing and explicitly confirmed FREE consumption
-above, without SessionKit or a universal redemption framework. `tests/scenarios/codex-resets.test.ts`
-executes the real Pi command and adapter against a real credential-free faux app-server process:
-a backend-completed/lost-response attempt survives reload, reconciles with the original key, and
-records exactly one spend. Unit/boundary tests cover zero/expired/ineligible/unknown grants,
-version/capability/auth mismatches, private-state validation, cancellation, concurrent claims,
-pre-reset read races, uncertain outcomes and success followed by refresh/receipt failure.
-`tests/codex-cross-process.test.ts` uses two actual isolated controller processes, IPC barriers and
-shared real journal files. It pauses the publisher after claim publication, dispatches reconciliation
-from the other process, then exercises identity/cancel/error/missing-method/refusal/crash outcomes
-and response loss. Fresh grants remain blocked until explicit original-key success; reload never
-replays a consume. These tests run under both Node and Bun, without provider network traffic.
-No authenticated LIVE redemption or paid call is part of development tests; live provider behavior
-and runtime client installation are NOT RUN by these synthetic proofs. Paid purchase, extra-usage
-enablement and automatic redemption remain excluded.
-
 Development:
 
 ```sh
@@ -722,9 +596,6 @@ make -C packages/subscription-router check
 make check
 ```
 
-Journal permission tests explicitly set and verify insecure fixture modes after creation, so a restrictive
-`0077` umask does not turn the rejection case into valid private state. Production directory checks still
-reject group/other access and symlinks without repairing existing state.
 
 Run `make prek` at the root for the shared static checks.
 
@@ -737,7 +608,7 @@ output), a Git-blob-pinned merge-base oracle with 4,096 seeded differential case
 exhaustive properties, offline normalized replay, strict failback, raw-remaining
 family caps, confirmed recovery and shared-runtime isolation.
 
-`createSubscriptionRouter({ config, usage, tracker?, now?, codexResets? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
+`createSubscriptionRouter({ config, usage, tracker?, now? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
 
 `tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 

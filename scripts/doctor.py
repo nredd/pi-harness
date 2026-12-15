@@ -11,7 +11,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +25,9 @@ ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
     / "packages/subscription-router/schemas/subscription-router.schema.json"
 )
+AUTO_TIERS = ("default", "cheap", "deep", "frontier", "review")
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
+RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 LIMIT = 1024 * 1024
@@ -98,17 +100,22 @@ def stock() -> int:
 
 def settings_keys(settings: dict, schema: Path) -> int:
     keys = document(schema)["properties"]
-    require(isinstance(keys, dict) and keys and settings.keys() <= keys.keys(), "unknown Pi settings keys")
+    require(
+        isinstance(keys, dict) and keys and settings.keys() - {"piHarness"} <= keys.keys(),
+        "unknown Pi settings keys",
+    )
+    require(isinstance(settings.get("piHarness", {}), dict), "invalid harness settings")
     return len(settings)
 
 
-def enterprise(path: Path) -> dict:
+def profile(path: Path) -> dict:
+    """Read the shared manifest format for personal and enterprise installations."""
     data = document(path, private=True)
     require(data.get("version") == 1 and data["version"] is not True, "invalid enterprise version")
     for key in ("settings", "models", "subagents"):
         require(isinstance(data.get(key, {}), dict), "invalid enterprise section")
     require(isinstance(data.get("models", {}).get("providers", {}), dict), "invalid provider map")
-    return data.get("subagents", {})
+    return data
 
 
 def enabled_by_filters(package: Path, entries: set[str], source: dict) -> bool:
@@ -154,9 +161,7 @@ def selected(agent: Path, settings: dict) -> set[str]:
         source = entry["source"]
         require(isinstance(source, str) and source, "invalid package source")
         require(
-            not source.startswith(
-                ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
-            ),
+            not source.startswith(RETIRED),
             "replace retired package sources with checkout directories",
         )
         if source.startswith(("npm:", "git:", "https://", "ssh:")):
@@ -201,22 +206,29 @@ def profiles(agent: Path, enabled: set[str]) -> set[str]:
         for window in provider.get("windows", []):
             if window["kind"] == "calendar":
                 ZoneInfo(window["resetRule"]["timeZone"])
-    for profile in config["profiles"].values():
+    for profile in config.get("profiles", {}).values():
         models = [step["model"] for step in profile["chain"]]
         require(len(set(models)) == len(models), "duplicate model in router chain")
-    return set(config["profiles"])
+    return set(config.get("profiles", {})) | (set(AUTO_TIERS) if config.get("auto") else set())
+
+
+def router_first(models: list[str]) -> bool:
+    """Check whether every virtual model precedes the physical models in a startup scope."""
+    flags = [model.startswith("router/") for model in models]
+    return flags == sorted(flags, reverse=True)
 
 
 def router(agent: Path, settings: dict, enabled: set[str]) -> int:
     if settings.get("defaultProvider") != "router":
+        if "subscription-router" in enabled:
+            profiles(agent, enabled)
         return 0
     model = settings["defaultModel"]
     require(model in profiles(agent, enabled), "unknown default router profile")
     startup = "router/" + model
-    models = settings.get("enabledModels", [startup])
-    require(isinstance(models, list) and startup in models, "router default must be enabled")
-    flags = [m.startswith("router/") for m in models]
-    require(flags == sorted(flags, reverse=True), "router models must precede physical models")
+    models = settings.get("enabledModels", [])
+    require(isinstance(models, list) and (not models or startup in models), "router default must be enabled")
+    require(router_first(models), "router models must precede physical models")
     return 1
 
 
@@ -237,6 +249,9 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
         )
         aliases[key] = [member.strip() for member in members]
     require(all(ID.fullmatch(key) for key in bindings), "invalid tier name")
+    bridge = config.get("modelResolution", {}).get("routerTiers", False)
+    require(isinstance(bridge, bool), "routerTiers must be a boolean")
+    dynamic = profiles(agent, enabled) if bridge else set()
     static = False
     for targets in (*bindings.values(), *aliases.values()):
         require(
@@ -252,17 +267,20 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
         require(name.strip() and model, "invalid agent model override")
         if model.startswith("@"):
             require("subagents" in enabled, "tiers require the subagents extension")
-            require(model[1:] in bindings, "unmapped agent model tier")
+            require(model[1:] in bindings or model[1:] in dynamic, "unmapped agent model tier")
         elif model.startswith("router/"):
             require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
-    return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
+    verified = sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items())
+    if base.get("modelResolution", {}).get("routerTiers") is True:
+        verified += len(dynamic - bindings.keys())
+    return verified, static
 
 
-def memory(agent: Path, enabled: set[str]) -> int:
+def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) -> int:
     if not {"memory", "deferred-context-engine"} <= enabled:
         return 0
-    override = os.getenv("PI_DEFERRED_TOOLS_CONFIG") or os.getenv("OMP_DEFERRED_TOOLS_CONFIG")
-    root = os.getenv("PI_CONFIG_DIR") or os.getenv("OMP_CONFIG_DIR")
+    override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
+    root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
         nested = Path(root) / "agent"
         agent = nested if (nested / "deferred-tools.json").exists(follow_symlinks=False) else Path(root)
@@ -288,7 +306,12 @@ def memory(agent: Path, enabled: set[str]) -> int:
 
 
 def run_doctor(
-    agent: Path, *, schema: Path | None = None, overlay: Path | None = None, strict: bool = False
+    agent: Path,
+    *,
+    schema: Path | None = None,
+    overlay: Path | None = None,
+    strict: bool = False,
+    env: Mapping[str, str] = os.environ,
 ) -> list[Check]:
     """Keep independent checks visible when one input is missing or malformed."""
     rows: list[Check] = []
@@ -325,7 +348,7 @@ def run_doctor(
         manifest = overlay or agent / "enterprise.local.json"
         if not overlay and not manifest.exists(follow_symlinks=False):
             return 0
-        overrides.update(enterprise(manifest))
+        overrides.update(profile(manifest).get("subagents", {}))
         return 1
 
     check("stock-pi", stock)
@@ -338,7 +361,7 @@ def run_doctor(
         lambda: tiers(agent, enabled, overrides),
         required=strict and "subagents" in enabled,
     )
-    check("memory-pins", lambda: memory(agent, enabled))
+    check("memory-pins", lambda: memory(agent, enabled, env))
     return rows
 
 

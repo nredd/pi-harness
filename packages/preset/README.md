@@ -1,10 +1,10 @@
 # @nredd/pi-preset
 
 Published to npm as `@nredd/pi-preset`. The package supplies the generic agent and workflow definitions below.
-Consumers select which resources to enable. Dotfiles owns personal configuration.
+Consumers select which resources to enable. Personal preferences live in `~/.pi/agent/settings.json`.
 Releases use the monorepo [publication workflow](../../docs/releases.md).
 
-Use your configuration manager to select resources. The package provides no installer or profile resolver.
+The full checkout reads `settings/defaults.json` through [`make harness-config`](../../README.md#applying-the-preset). Installing the package on its own leaves Pi settings unchanged.
 
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
@@ -72,11 +72,14 @@ A project agent file (`.pi/agents/<name>.md`) shadows the packaged agent the sam
 Select the replacement package before removing duplicate definitions through your configuration
 manager. Keep machine-local agents, skills, third-party skill installs and `AGENTS.md` local.
 
-Keep `agentModels` and `modelTiers` in each user's own `subagents.json`, not this package.
+The full checkout maps roles to tiers. Personal installs enable the
+[router's automatic tiers](../subscription-router/README.md#automatic-tiers).
+Session Kit uses `router/cheap` for personal session titles when that tier exists.
+The active enterprise manifest controls work model selection.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
 -> definition `model:` -> parent. Thus even a wildcard binding outranks a definition's model.
 The built-in `Explore` already requests `@cheap`; no duplicate Explore definition is needed.
-Bind that tier locally, and keep any intentional `agentModels["Explore"]` binding locally too.
+The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot override it.
 
 ## Footer behavior and configuration
 
@@ -183,7 +186,7 @@ Bind that tier locally, and keep any intentional `agentModels["Explore"]` bindin
 There is no footer config file, command, or custom settings key. It reads model metadata,
 OAuth state, context usage, branch/session entries and footer data from Pi; home abbreviation
 uses `HOME`, then `USERPROFILE`, then the OS home; SDK callers can instead inject `homeDir` through
-`createExpandedFooter`. It does not read `settings/personal-defaults.json`,
+`createExpandedFooter`. It does not read `settings/defaults.json`,
 router configuration files, `cacheWarming`, or the persisted compaction setting.
 
 ## Development layout
@@ -204,19 +207,24 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree sweep, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
   of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
   The quota row stays hidden unless a `router:rpc:usage` responder (the subscription router) answers
 - `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below
-- `settings/personal-defaults.json`: reference data only. Pi does not read it from a package. A
-  public-safe subset of the author's defaults: no `packages` pins, editor, shell, proxy, endpoint,
-  path, or auth settings, and no router models
+- [`settings/defaults.json`](settings/defaults.json) supplies the full checkout defaults.
+  The checkout loads agents, skills, prompts, themes and the footer directly from the preset.
+  Personal role assignments reference tiers only. Restricted children use the physical
+  candidates the router selects from Pi's current catalog. Only `general-purpose` and
+  `debugger` load the router in the child.
+  Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
+  selection wins. The preset keeps raw results and disables the browser and curator.
+  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
 
 Not included: global instructions (`AGENTS.md`), LAN, hardware, account, or credential details,
-private manifests, `keybindings.json` (empty), and the machine skills `chezmoi-sync` and
+private manifests, keybindings, and the machine skills `chezmoi-sync` and
 the home-automation skills. Those stay in dotfiles.
 
 ## Licenses
@@ -252,8 +260,7 @@ scoped selector.
 Grant changes in `0.5.0`: `architect` gains the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
 is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` (was
-`all`). Passive waits and merged-worktree sweeps stay with the continuing parent; workers never sweep
-worktrees or prune worktree metadata. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
+`all`). Passive waits and post-merge worktree cleanup stay with the continuing parent; workers never remove worktrees or branches. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
 Use `architect` for architecture reviews and web research. It preloads `codebase-design`
 and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It treats
@@ -315,14 +322,14 @@ local copies (e.g. `packageAgents: false`) gets these grants only after it updat
 
 ## Models and roles
 
-Agents carry no `model:`; skills name tiers only. Bind tiers in your own `subagents.json`
-(`agentModels`, `modelTiers`), never here. A quota-parked tier waits; it never falls back to another tier.
+Agents carry no `model:` and skills name tiers only. For a full checkout, override
+`agentModels` and `modelTiers` under `piHarness.subagents` in `~/.pi/agent/settings.json`.
+Standalone installations use `subagents.json`. A quota-parked tier waits for its own reset.
 
 `principal-investigator` (a multi-round judge of findings, not diffs) is unpinned too; route it with
 `agentModels["principal-investigator"] = "@deep"` next to `code-reviewer` -> `@review`, and pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply: a parked tier waits, never substitutes. The binding itself is
-profile config, not preset content.
+dispatch. The same tier rules apply to its binding.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a
@@ -345,138 +352,7 @@ the parent critic and the parent design critic for design-level work.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
 only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.
-Before creating an issue worktree and after merge, the parent follows the
-[guarded sweep](skills/get-it-merged/SKILL.md#guarded-merged-worktree-sweep). The preset ships
-[`sweep_guard.py`](skills/ship-issue/sweep_guard.py) beside `ship-issue`. It needs Python 3.8+,
-Git 2.36+, `gh` and `lsof`. The guard keeps without reading the candidate if the Git version
-is too old or cannot be parsed. This rollout is keep-only: the shipped CLI never emits `eligible` and
-never authorizes removing a worktree or scratch; verified task-artifact hygiene is separate. Supply known
-ownership and retained directory holds with `--hold`; `lsof` only sees processes visible to the
-caller. The guard requires one hour of quiet on the checkout and Git activity markers. Exit `0`
-means a scan produced verdicts; unreadable inventory or no matching worktree exits `1`.
-Every check after the remote proof runs and
-each check's first keep reason is reported, in check order; `lsof` runs once per scan, not per worktree. A verdict may
-also carry a `notes` list of non-blocking facts. `refs/stash` is repo-wide and removing a worktree
-cannot lose it, so a stash keeps only when its reflog subject names the candidate's branch
-(`On <branch>:` or `WIP on <branch>:`); the repo-wide stash count is always a note. A gitlink
-no longer keeps on sight, and no submodule status runs. An uninitialized gitlink (an empty directory
-with no retained store) needs nothing. An initialized submodule must keep its store below the
-candidate's admin `modules` directory with no alternates or nested submodule, have `HEAD` equal to the
-recorded commit, no local branch or detached `HEAD` commit outside its remotes (tags excluded, since a
-fork's upstream tags are not on its remote branches), a `HEAD` reflog naming no commit outside every
-ref, no unfinished operation, no ref beyond branches and tags (a stash included), no linked
-worktree, no `info/grafts` or `shallow` file, a store that is its own common directory (not a linked
-worktree of another gitdir), and a worktree that
-passes the same raw checks as the candidate's (including conversion attributes and configuration).
-A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
-or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
-(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.ruff_cache`,
-`.pytest_cache`, `.ty_cache`, `artifacts`, `uv.lock`, `.coverage`
-and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
-are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
-directory or anything else (e.g. `.env`)
-keeps. Untracked paths that no ignore rule covers always keep. Nested `.git` files or directories, incomplete
-walks, malformed inventory or HEAD logs (including non-UTF-8 branch names or log records and
-inventory or log IDs of the wrong width for the repository), unreachable old or new HEAD log IDs, and conversion
-attributes (including `text=auto`), conversion configuration or mismatched index/worktree line
-endings also mean keep. The `git ls-files --eol` probe classifies raw bytes without running
-filters. Effective
-`core.filemode=false` means keep because Git status can hide executable-bit changes.
-Staged changes (an index that differs from `HEAD`, including staged deletions, intent-to-add,
-unmerged and gitlink entries, and entries hidden by `skip-worktree` or `assume-unchanged`) mean
-keep, as does a `HEAD` the comparison cannot read; the cached `git diff-index` compares object IDs
-and reads no worktree files. This is defense in depth for a future `eligible` path; today it only
-names the keep reason.
-The guard hashes tracked entries in process as raw Git blobs (file
-bytes, or a symlink's target string, with no filters or stat cache) and compares each with its
-index object ID and mode, stopping at the first entry that keeps. A same-size edit with a restored
-mtime under `core.trustctime=false` therefore keeps. Parent directories are opened without
-following symlinks and the leaf is read relative to them. A symlinked parent, unmerged or
-unexpected index entries, and missing entries or entries that are neither regular files nor
-symlinks also keep, as does a parent or file whose replacement or rewrite during the hash the
-guard's rechecks detect, or a content scan that exceeds `MAX_TREE_ENTRIES` (`100_000` entries),
-`MAX_CONTENT_BYTES` (512 MiB of tracked file and symlink-target bytes), or the 30-second scan
-deadline (`incomplete tracked content scan`). The deadline starts after the Git index inventory and
-is checked between operations, so it cannot interrupt a blocked filesystem call. The rechecks are not atomic: a same-content
-replacement between the path stat and the open can pass. A tracked symlink compares by its target
-string only and passes when that matches.
-Limits:
-- Use a trusted `python3 -I -S` so `PYTHON*` startup settings and site initialization do not load.
-  Children inherit only absolute `PATH` entries, `HOME`, `LANG`, `LC_ALL` and `TMPDIR`; `gh` also
-  receives `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR`, `HTTPS_PROXY`, `HTTP_PROXY` and
-  `NO_PROXY`. Its local config and proxy settings can still affect routing and authentication.
-  The guard does not sandbox the interpreter, the binaries or their trusted environment.
-- Git cannot enumerate independent clones, alternate stores or unmounted checkouts, so the CLI
-  cannot prove a closed borrower scope. Every verdict carries `cannot establish a complete external
-  borrower scope` first, even when the candidate has no other hold, and that never changes. An
-  optional, repeatable `--scan-root <dir>` (absent by default) only ADDS keep reasons: the guard
-  walks the root once without following symlinks and keeps when a repository there links into the
-  candidate or the common store. A clean walk proves nothing and unlocks nothing; the CLI stays
-  keep-only and `eligible` stays unreachable until a sound closure mechanism lands (#1536, with
-  #1221 and #1223). Report only the guard's evidence; delete nothing.
-- What the walk detects: `objects/info/alternates` entries (relative paths resolve against the
-  object directory; quoted entries keep), `gitdir:` files, `commondir` files (trailing whitespace
-  including a carriage return is stripped, as Git does) and `core.worktree` as Git evaluates it for
-  the scanned repository (config includes and `includeIf` followed). A detected borrower takes
-  precedence over a Git config read error; otherwise the error keeps. Targets are compared by device
-  and inode of the target and its ancestors, so a differently cased or symlinked spelling of the
-  target matches. Registered checkouts, including the main one, are walked too (an untracked clone
-  nested inside one is a borrower candidate); only each one's own `.git` pointer, the repository's
-  own submodule stores below the common `modules/` and the common directory are skipped. A root
-  inside the common directory keeps. Below a recognized gitdir only `modules` and `worktrees` are
-  descended; a directory merely named `objects` elsewhere is walked. Pointer files must be regular
-  files (a FIFO or device keeps without being opened). The repository and the candidate must both
-  lie inside a declared root, or the verdict keeps with `outside the declared scan root`. Scan-root
-  reasons are appended after the other keep reasons of every candidate that reaches the post-remote
-  checks (not main, locked, detached, unlinked or held by a global prune check); the other reasons
-  are reported exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
-  `unusable scan root: ...` to every worktree's verdict; it does not fail the run.
-  Symlinked Git metadata names, an unreadable directory, an unparseable pointer, a missing or
-  non-directory root, and a walk over `MAX_TREE_ENTRIES` or the 30-second deadline
-  (`incomplete scan root scan`) also keep.
-- Known uncovered classes (the walk can miss these, so a clean walk means nothing):
-  - Anything outside the declared roots (e.g. a `--shared` clone elsewhere) or created after the walk
-  - Alternates chains that pass through an object directory that is not a repository
-  - Case-insensitive spellings of metadata names (`.GIT`, `OBJECTS`, `Alternates`)
-  - Submodule stores that borrow the common objects
-  - Repositories nested under a recognized gitdir's subtree other than `modules` and `worktrees`
-- The guard does not probe upstream transports. With no PR, it reports
-  `no PR; live upstream not checked; <local evidence>`. The local evidence is
-  `local graph: fetched <ref> contains HEAD`, `local graph: HEAD has commits outside fetched <ref>`,
-  or `local upstream unavailable: <why>` when no fetched `refs/remotes/` upstream can be read.
-  Only local config, refs and the local commit walk are read, so no transport, `core.sshCommand`,
-  credential helper or askpass runs. This is local graph evidence: the fetched ref can be stale or
-  locally rewritten, a shallow boundary can hide ancestry and a graft can make containment look
-  true. It is a reason, never removal authority.
-- The guard omits `git status`. Attributes
-  or driver configuration could change after an attribute scan and cause `git status` to run a
-  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, run:
-
-  ```sh
-  python3 -I -S <trusted-skill-dir>/sweep_guard.py <repo-path> <owner/repo> \
-    --worktree <registered-worktree-path> --handback-head <full-commit-id>
-  ```
-
-  Handback mode requires the same Git 2.36+ and hardened local reads, but does not use `gh`,
-  `lsof`, PR state, holds or activity. Use the exact registered path, not a symlink alias. The
-  JSON receipt reports `staged`, `untracked` (including ignored paths) and `tracked` independently:
-  `null` means that check passed. Tracked bytes and modes are compared directly with the handed-back
-  commit tree, so a stale staged entry does not hide a tracked match and still makes the overall
-  receipt `incomplete`. Symlinked `.git` metadata and worktree admin backlinks that point elsewhere
-  are refused. Gitlinks and failed raw comparisons are not verified. Exit `0` means all
-  checks passed; exit `1` means `incomplete`. This is not a lock, a cleanup receipt or deletion
-  authority. Inspect named paths separately, including ignored and out-of-tree artifacts.
-- The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,
-  but does not close, the race window. Any future deletion must separately exclude writers through
-  removal.
-- Non-goals here: a case-only rename can pass the raw comparison when the indexed spelling still
-  resolves to the renamed file (e.g. on a case-insensitive filesystem), and so can an intent-to-add
-  entry whose file is still empty; the index-vs-`HEAD` check in #1369 covers intent-to-add. The
-  CLI keeps `eligible` unreachable until #1221, #1223 and a sound closure mechanism (#1536) land;
-  the scan root proves nothing.
-- The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
-  A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
-  older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.
+After confirmed merge of a PR, the parent verifies the PR worktree matches the merged head, is clean and unheld, and removes that worktree without `--force` before deleting the merged local branch (keeping any dirty, active, or unmerged worktree for the owner).
 
 The preset is the single source for the shipping skills, contract and agents; the former dotfiles
 copies are retired and their policy-only rules live here (#1560). `code-review` step 4 defines the

@@ -1,9 +1,72 @@
 /** Conditional fairness properties and constructive exclusions, against actual Router dispatch. */
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { automaticProfiles, resolveFamilies } from "../src/families.ts";
 import { STALE_GRACE_MS } from "../src/selection.ts";
 import { FairnessSimulation } from "./fixtures/fairness-simulator.ts";
 
 describe("normalized quota fairness (not request equality)", () => {
+	it.each(["cheap", "default", "deep", "frontier", "review"])(
+		"drains expiring weekly quota on new prompts and rebalances after reset for @%s",
+		async (tier) => {
+			const profile = automaticProfiles([]).find((entry) => entry.id === tier);
+			if (!profile) throw new Error(`Missing automatic tier ${tier}`);
+			const catalog = [
+				...["luna", "terra", "sol", "astra"].flatMap((family) =>
+					["openai", "openai-codex"].map((provider) => ({ provider, id: `gpt-17-${family}`, api: "test" })),
+				),
+				...["haiku", "sonnet", "opus", "fable"].map((family) => ({
+					provider: "anthropic",
+					id: `claude-${family}-12-5`,
+					api: "test",
+				})),
+			] as Model<Api>[];
+			resolveFamilies([profile], { getAvailable: () => catalog });
+			expect(profile.strategy).toBe("balanced");
+			expect(profile.chain.map((entry) => entry.provider)).toEqual(["anthropic", "openai-codex", "openai"]);
+
+			const sim = new FairnessSimulation([100, 100, 100]);
+			Object.assign(sim.profile, profile);
+			sim.usage.snapshots.clear();
+			const hour = 3_600_000;
+			const week = 168 * hour;
+			const start = sim.clock.now();
+			const observe = (anthropicRemaining: number, codexRemaining: number, codexReset: number) => {
+				for (const [provider, remaining, resetAt] of [
+					["anthropic", anthropicRemaining, start + 96 * hour],
+					["openai-codex", codexRemaining, codexReset],
+				] as const) {
+					sim.usage.set(provider, 100 - remaining);
+					const window = sim.usage.peek(provider)?.windows[0];
+					if (!window) throw new Error(`Missing weekly quota for ${provider}`);
+					window.resetAt = resetAt;
+					window.durationMs = week;
+				}
+			};
+			const reset = start + 24 * hour;
+			observe(70, 10, reset);
+			await sim.step({ fresh: false });
+			sim.clock.advance(23 * hour);
+			observe(70, 10, reset);
+			await sim.step({ fresh: false, reason: "continuation" });
+			await sim.step({ fresh: false });
+			sim.clock.advance(hour);
+			observe(70, 100, reset + week);
+			await sim.step({ fresh: false });
+			observe(0, 0, reset + week);
+			await sim.step({ fresh: false });
+
+			expect(sim.dispatches.map((index) => profile.chain[index]?.provider)).toEqual([
+				"anthropic",
+				"anthropic",
+				"openai-codex",
+				"anthropic",
+				"openai",
+			]);
+			expect(sim.usage.reads).toEqual([]);
+		},
+	);
+
 	it("splits symmetric fresh independent prompts equally, up to one debit", async () => {
 		const sim = new FairnessSimulation([128, 128, 128]);
 		for (let n = 1; n <= 192; n++) {

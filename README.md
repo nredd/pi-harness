@@ -39,10 +39,63 @@ builds the packages, checks each extension entry and runs the pinned Pi CLI
 in a disposable home. It needs Git, uv, Node, npm and the host build tools. It refuses existing
 paths and moves the completed directory into place only after all checks pass.
 
-Point the launcher at `node_modules/.bin/pi` and use the selected `packages/<name>` paths in Pi
-settings. Dotfiles owns activation, updates, extension selection, filters and personal settings.
-Keep the previous install available until the new one is active. CI runs `make check-integration`
-from the completed installation to verify all extensions in offline sessions on Node and Bun.
+### Applying the preset
+
+Building a checkout leaves the user's settings alone. From the installed checkout, run the
+offline settings writer with an explicit destination before switching the launcher.
+
+```sh
+make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
+```
+
+[One preset](packages/preset/settings/defaults.json) supplies stock settings, package filters,
+agent roles and the defaults for Plan, deferred tools, Session Kit and Web Access.
+`LINK` is the stable checkout path that dotfiles will select. Omit it to use the installed
+directory directly. Keep the previous install available for open sessions.
+The optional `PLAN_ACCESS` file accepts only `trustedDirectories` and `safeSubcommands`
+for Plan mode. Dotfiles selects the checkout and supplies these machine-specific grants.
+
+Edit preferences in `~/.pi/agent/settings.json`. A fresh personal install starts on
+`router/default`. Use `/login` to make your providers available. API keys and subscriptions
+both qualify, so eligible models may incur API charges.
+Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The optional global
+`piHarness` object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and
+`webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
+limits concurrency. Reapply the preset after editing overrides and restart Pi.
+
+- The [router](packages/subscription-router/README.md#automatic-tiers) builds five tiers
+  from the current catalog and balances each by remaining quota and time to reset. The
+  generated `subscription-router.json` contains only `{"auto":true}` by default. No model
+  IDs or `enabledModels` list need updating as versions change.
+- Optionally set `piHarness.router.providerOrder` to an ordered list of providers to use.
+  Set `piHarness.router` to `false` to disable routing. Removing that preference restores
+  automatic routing. A nonempty `profiles` map replaces the automatic set unless
+  `auto` is true, in which case it overrides individual tiers.
+- On the first install over the old five profiles, only exact matches to generated
+  profiles and their model list are retired. Edited or additional routes move into
+  `piHarness.router`. A customized `enabledModels` list stays in place.
+  An empty list leaves all models available. For a nonempty scope with `defaultProvider`
+  set to `router`, include the startup route and list all `router/` entries first.
+- First personal setup imports edited Plan, subagent, Web Access and Session Kit settings
+  once. Global preferences win. Personal titles use `router/cheap` when available. Work titles
+  stay off unless the manifest sets `piHarness.sessionKit.titles.model`.
+- An active private `enterprise.local.json` supplies work settings and providers. Without it,
+  `personal.local.json` can provision local providers, package extras and initial preferences.
+  Each apply replaces the `packages` list in `settings.json`. Before the first apply, put any
+  independent extras in the active manifest's `settings.packages` and maintain them there.
+  The writer ignores project settings. At runtime projects can tune ordinary options
+  such as `maxConcurrent`. Model bindings and `maxActiveSubagents` stay global.
+- The writer preserves dialog pins and writes native extension files. Its private
+  `.pi-harness-state.json` holds personal preferences during work and restores Web
+  Access and deferred tool choices when overrides end. Keep edits in `settings.json`.
+- Provider overlays update `models.json`. The writer remembers the original fields it
+  replaces from the first apply onward. It leaves pre-existing local providers intact.
+  Resolve any edits to overlaid fields before switching profiles. Pi owns authentication
+  and sessions.
+
+The writer checks the staged configuration and the candidate executable before replacing
+changed files. CI also runs `make check-integration` from the completed installation to verify
+all extensions in offline sessions on Node and Bun.
 
 ### Checking an installation
 
@@ -52,16 +105,18 @@ The doctor reads `PI_CODING_AGENT_DIR` or defaults to `~/.pi/agent`. For example
 can inspect an explicit profile and consume the result as JSON.
 
 ```sh
-PI_CODING_AGENT_DIR="$agent" make -s -C "$candidate" harness-doctor DOCTOR_ARGS="--json --strict"
+PI_CODING_AGENT_DIR="$agent" make -s -C "$candidate" harness-doctor DOCTOR_ARGS="--json"
 ```
 
 The result contains `ok` and a list of `checks` with a name, status, reason and verified count.
-A failed check exits 1. Strict mode requires settings keys, selected checkout extensions and,
-when subagents is enabled, model tiers verified from `subagents.json`. Check names and fixed
+A failed check exits 1. Add `--strict` only for installations with model tiers. It requires
+settings keys, selected checkout extensions and, when subagents is enabled, model tiers
+verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 selected package paths and filters, enterprise manifest, router startup order, tier references
-and deferred memory tools. The `model-tiers` count covers explicit bindings from `subagents.json`
-that survived any overlay. Static model availability requires an actual dispatch, so it receives
+and deferred memory tools. The `model-tiers` count covers global bindings that survived
+any overlay and router tier declarations they enable. It counts each name once.
+Static model availability requires an actual dispatch, so it receives
 a warning. The subagents extension resolves agent definitions and inherited models at runtime.
 A child using a virtual route must load the extension that registers it.
 The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
@@ -88,7 +143,7 @@ make check
 | `make check-contracts` | Validate workspace paths, dependencies and fragments. Pack clean copies and inspect the actual tarballs. |
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
-| `make check-scripts` | Python unit tests for the four commands in `scripts/` |
+| `make check-scripts` | Python unit tests for the commands in `scripts/` |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
@@ -134,6 +189,6 @@ before we change the repository pin. Dotfiles always installs the committed lock
 
 ## Distribution
 
-[Publish](.github/workflows/publish.yml) verifies and publishes one npm package per tag. See [publication and changelogs](docs/releases.md). Personal installation belongs to dotfiles, which selects the latest harness checkout and the enabled extensions. No release manifest or promotion step participates in development or npm publishing.
+[Publish](.github/workflows/publish.yml) verifies and publishes one npm package per tag. See [publication and changelogs](docs/releases.md). Dotfiles selects the latest harness checkout and applies its preset. No release manifest or promotion step participates in development or npm publishing.
 
 Keep product documentation with the relevant package. This README, the coverage and release references, and [issue tracker guidance](docs/agents/issue-tracker.md) cover repository-wide procedures. Put the reasons for a change in its commit and PR.

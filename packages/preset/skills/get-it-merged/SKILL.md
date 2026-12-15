@@ -62,15 +62,11 @@ A delegated worker owns its corrective loop, including adjudication, fixes, gate
 - On `MERGED`: record the merge commit, follow the `Tracker owner` rule in `/skill:shipping-contract`, apply the "Before stopping" cleanup below, then return to step 3 for the next unblocked PR. A PR that depended on it is now unblocked; update it only if there is a real conflict (disable auto-merge before any HEAD change; run a fresh `whole` review for nontrivial conflicts or carry forward / run a `corrective` delta for trivial ones)
 - On failure: diagnose the real cause. Fix through a delegated worker or inline, select the next round per the contract's `Parent` rule, and continue. Advancing `HEAD` still requires exact-HEAD CI; review admission needs every required review slot accepted in a `whole` round on the final HEAD or via an ancestor prior accepted `whole` round plus minimal/mechanical follow-up (noted or `corrective` delta), with a fresh `whole` round required for substantive changes or rewritten history. Rerun only per the repository's flake policy
 - Keep a heartbeat monitor linked to tracked todos (`todo: [<id>, ...]`) only for monitorable waits. Remove owner-decision and other no-wake lanes from heartbeat polling; never invent a wake source. Without native monitors, keep CI waits pending with a named owner and exact resume action (step 1); do not poll in the foreground
-- Before stopping, apply the "Guarded merged-worktree sweep" below and `Workspace hygiene` in `/skill:shipping-contract` (the parent verifies reported paths and has the owning worker clean up remaining verified task-created content). List created, removed and retained paths with why
+- Before stopping, apply `Worktree cleanup` and `Workspace hygiene` in `/skill:shipping-contract` (the parent verifies reported paths and has the owning worker clean up remaining verified task-created content). List created, removed and retained paths with why
 - Stop when every requested PR is merged; otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked, with blocker, owner, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; otherwise report `continuation: none armed`. Ordinary docs, test, or conflict work is not a blocker
 - If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor
 
 Handle release and deployment separately. Follow the repository's publication workflow for the selected revision.
-
-### Guarded merged-worktree sweep
-
-Parent only. Follow the `Worktree sweep` rule in `/skill:shipping-contract` for the guard beside ship-issue (`<ship-issue-skill-dir>/sweep_guard.py`). A `keep` verdict never authorizes deletion; this rollout is keep-only and removes no worktrees or branches.
 
 ## 5. Report
 

@@ -28,10 +28,10 @@ it.each(exampleFiles)("accepts shipped example %s in both validators", (name) =>
 });
 
 it.each([
-	["subscription-router.json", 2],
+	["subscription-router.json", 0],
 	["policies.json", 3],
 	["providers.json", 0],
-] as const)("keeps %s profile membership at %i", (name, count) => {
+] as const)("ships %s with %i explicit profiles", (name, count) => {
 	const document = JSON.parse(readFileSync(new URL(name, examples), "utf8"));
 	expect(parseConfig(document)).toHaveLength(count);
 });
@@ -248,4 +248,23 @@ it("describes legacy optional defaults and rejects outer mutual exclusion", () =
 				profiles: { test: { ...extra, policy: { version: 1, kind: "strict-priority" }, chain: [{ model: "p/a" }] } },
 			}),
 		).toBe(false);
+});
+
+it.each([
+	[{ auto: true }, true],
+	[{ auto: true, providerOrder: ["anthropic", "openai-codex"] }, true],
+	[{ auto: true, profiles: { deep: { chain: [{ model: "mine/one" }] } } }, true],
+	[{ auto: false, profiles: {} }, true],
+	[{ auto: "yes" }, false],
+	[{ auto: false }, false],
+	[{ auto: true, profiles: null }, false],
+	[{ auto: true, providerOrder: [] }, false],
+	[{ auto: true, providerOrder: ["a", "a"] }, false],
+	[{ auto: true, providerOrder: ["a/b"] }, false],
+	[{ auto: true, providerOrder: "openai" }, false],
+	[{ profiles: {}, providerOrder: ["anthropic"] }, false],
+] as const)("checks automatic routing options in schema and parser for %j", (input, valid) => {
+	expect(Check(schema, input)).toBe(valid);
+	if (valid) expect(parseConfigDocument(input)).toMatchObject({ profiles: expect.any(Array) });
+	else expect(() => parseConfigDocument(input)).toThrow();
 });

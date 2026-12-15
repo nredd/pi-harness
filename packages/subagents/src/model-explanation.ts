@@ -64,6 +64,9 @@ export function modelConfigurationWarnings(
 		const label = `Model configuration for ${safeRef(request.agentType)}`;
 		if (typeof selected === "string") {
 			const winner = modelInputs(request.agentType, request.definitionModel)[0]!;
+			const binding = modelInputBinding(winner, request.agentType);
+			// The router reports missing sign-in once. This is not a configuration error per role.
+			if (binding?.kind === "static" && binding.members.length === 0) return [];
 			return [
 				`${label}: ${winner.source}: ${safeRef(winner.requested)} (error; no dispatch). Registration-only check; credentials and quota were not checked.`,
 			];

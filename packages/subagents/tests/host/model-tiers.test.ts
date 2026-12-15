@@ -6,12 +6,14 @@ import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earend
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { type ChainEntry, parseConfig } from "../../../subscription-router/src/config.ts";
+import type { ChainEntry } from "../../../subscription-router/src/config.ts";
+import { automaticProfiles } from "../../../subscription-router/src/families.ts";
 import { createSubscriptionRouter, type SubscriptionRouterOptions } from "../../../subscription-router/src/index.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import { explainModel } from "../../src/model-explanation.ts";
 import { setAgentModels } from "../../src/model-resolver.ts";
-import { setModelTiers, type TierDisclosure } from "../../src/model-tiers.ts";
+import { admitModelSelection, selectModel } from "../../src/model-selection.ts";
+import { setModelTiers, type TierDisclosure, tierThinking } from "../../src/model-tiers.ts";
 import { hasFallback } from "../../src/ui/fallback-flag.ts";
 
 const CHAIN: [ChainEntry, ChainEntry] = [
@@ -51,48 +53,16 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		);
 	}
 
-	/** What each shipped example profile must parse to before the test substitutes faux members. */
-	const SHIPPED = {
-		cheap: {
-			strategy: "ordered",
-			chain: [
-				{ provider: "anthropic", id: "claude-haiku-5-5" },
-				{ provider: "openai-codex", id: "gpt-6-luna" },
-			],
-		},
-		frontier: {
-			strategy: "balanced",
-			chain: [
-				{ provider: "anthropic", id: "claude-fable-5-1" },
-				{ provider: "openai-codex", id: "gpt-6-astra" },
-			],
-		},
-	} as const;
-
-	/**
-	 * Build the real router extension from a shipped example profile, selected by id.
-	 *
-	 * @param policy - Exhaustion policy to substitute into the profile for this scenario.
-	 * @param id - Shipped profile to route; its real chain is swapped for the faux `CHAIN`.
-	 * @returns An extension factory backed by this stack's real router dependencies.
-	 */
-	function router(policy: "wait" | "fail" = "wait", id: keyof typeof SHIPPED = "cheap"): ExtensionFactory {
-		const shipped = parseConfig(
-			JSON.parse(
-				readFileSync(
-					new URL("../../../subscription-router/examples/subscription-router.json", import.meta.url),
-					"utf8",
-				),
-			),
-		).find((profile) => profile.id === id);
-		if (!shipped) throw new Error(`Missing shipped ${id} profile`);
-		expect(shipped).toMatchObject({ id, exhaustion: { policy: "wait" }, ...SHIPPED[id] });
+	/** Exercise the real tier policy with the two local fixture providers. */
+	function router(policy: "wait" | "fail" = "wait", id: "cheap" | "frontier" = "cheap"): ExtensionFactory {
+		const profile = automaticProfiles([]).find((entry) => entry.id === id);
+		if (!profile) throw new Error(`Missing automatic ${id} profile`);
 		const options: SubscriptionRouterOptions = {
 			config: {
 				ok: true,
 				profiles: [
 					{
-						...shipped,
+						...profile,
 						chain: CHAIN,
 						exhaustion: { policy },
 					},
@@ -125,6 +95,57 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 				| undefined;
 		};
 	}
+
+	it.each(["automatic", "explicit"])(
+		"admits a restricted child against current quota after a cold %s preview",
+		async (kind) => {
+			stack = await GoalStack.create();
+			configure([], {
+				modelTiers: {},
+				modelResolution: { routerTiers: true, onUnmapped: "error", onUnavailable: "error" },
+			});
+			const chain: ChainEntry[] = [
+				{ provider: "anthropic", id: "claude-haiku-99" },
+				{ provider: "openai-codex", id: "gpt-99-luna", thinking: "high" },
+			];
+			stack.registerPhysical(chain);
+			const extension = createSubscriptionRouter({
+				config:
+					kind === "automatic"
+						? { ok: true, profiles: [], auto: true }
+						: { ok: true, profiles: [{ id: "cheap", name: "Custom", strategy: "balanced", chain }] },
+				usage: stack.usage,
+				tracker: stack.tracker,
+				now: () => stack.clock.now(),
+			});
+			let events!: ExtensionAPI["events"];
+			const h = await stack.start([
+				extension,
+				await stack.subagents(),
+				(pi) => {
+					events = pi.events;
+				},
+			]);
+			const registry = new ModelRegistry(h.session.modelRuntime);
+			const selection = selectModel({
+				agentType: "Explore",
+				paramModel: "@cheap",
+				parentModel: undefined,
+				registry,
+				cwd: stack.home.root,
+			});
+			if (typeof selection === "string") throw Error(selection);
+			expect(selection.model?.provider).toBe("anthropic");
+			stack.usage.set("anthropic", 30);
+			stack.usage.set("openai-codex", 90);
+			const closing = stack.usage.snapshots.get("openai-codex")!.windows[0]!;
+			closing.durationMs = 7 * 24 * 60 * 60 * 1000;
+			expect(await admitModelSelection(selection, registry, events)).toBeUndefined();
+			expect(selection.tier).toMatchObject({ kind: "static", member: "openai-codex/gpt-99-luna" });
+			expect(selection.model?.provider).toBe("openai-codex");
+			expect(tierThinking(selection.tierBinding, selection.model!)).toBe(kind === "explicit" ? "high" : undefined);
+		},
+	);
 
 	it.each(["routed", "static"] as const)(
 		"built-in Explore resolves @cheap visibly under explicit error policies: %s",

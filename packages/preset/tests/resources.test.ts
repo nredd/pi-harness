@@ -53,12 +53,6 @@ const AGENT_KEYS = new Set([
 const SHORT_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const SELECTOR = /^ext:([a-z0-9][a-z0-9-]*)(?:\/[a-z0-9_]+)?$/;
 
-interface Settings extends Json {
-	enabledModels: string[];
-	defaultProvider: string;
-	defaultModel: string;
-}
-
 const csv = (value: unknown): string[] =>
 	String(value)
 		.split(",")
@@ -294,8 +288,8 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 		"agents/code-reviewer.md": ["No praise, no summary, no restating the diff"],
 		"skills/shipping-contract/SKILL.md": [
 			"Tools no longer available: monitor_start",
-			"Never run `git worktree remove` or `git branch -D` by hand",
-			"--handback-head <full-commit-id>",
+			"never remove a PR's worktree before the PR is confirmed `MERGED`",
+			"never `--force`",
 		],
 		"skills/get-it-merged/SKILL.md": [
 			"slot table in `code-review` step 4",
@@ -309,7 +303,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
 			"Leave the worktree clean at that pushed HEAD before entering step 7",
-			"Never run `git worktree remove` or `git branch -D` by hand",
+			"Do NOT remove a PR's worktree before the PR lands",
 		],
 		"agents/architect.md": [
 			"no edit, write, shell or agent tools",
@@ -407,7 +401,7 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the ten owned skills ship with valid SKILL.md files and the sweep guard", () => {
+test("the ten owned skills ship with valid SKILL.md files", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
@@ -420,7 +414,6 @@ test("the ten owned skills ship with valid SKILL.md files and the sweep guard", 
 			"get-it-merged/SKILL.md",
 			"research/SKILL.md",
 			"ship-issue/SKILL.md",
-			"ship-issue/sweep_guard.py",
 			"shipping-contract/SKILL.md",
 			"tdd/SKILL.md",
 			"tdd/mocking.md",
@@ -1257,58 +1250,44 @@ test("license texts are the pinned upstream copies and the root license is not c
 	for (const rel of ["README.md"]) assert.ok(readText(rel).includes("does **not** cover the"), rel);
 });
 
-test("settings defaults are a public-safe subset of keys Pi knows", () => {
-	const settings = readJson<Settings>("settings/personal-defaults.json");
+test("checkout defaults leave providers, models, credentials and machine policy to the user", () => {
+	const defaults = readJson<Record<string, Json>>("settings/defaults.json");
+	const { settings, subagents, personal, planMode } = defaults;
+	assert.ok(settings && subagents && personal && planMode);
 	const schema = piSchema("settings");
-	assert.ok(
-		Schema.Compile(schema).Check(settings),
-		JSON.stringify([...Schema.Compile(schema).Errors(settings)].slice(0, 2)),
-	);
-	const ALLOWED = [
-		"$schema",
-		"defaultProvider",
-		"defaultModel",
-		"defaultThinkingLevel",
-		"theme",
-		"tuiMode",
-		"fullscreenExitOutput",
-		"hideThinkingBlock",
-		"outputPad",
-		"quietStartup",
-		"compaction",
-		"terminal",
-		"warnings",
-		"enabledModels",
-	];
-	assert.deepEqual(Object.keys(settings).sort(), [...ALLOWED].sort());
-	for (const key of ALLOWED.filter((k) => k !== "$schema"))
-		assert.ok(key in (schema.properties as Json), `Pi knows '${key}'`);
-	for (const forbidden of [
-		"packages",
-		"externalEditor",
-		"shellPath",
-		"httpProxy",
-		"npmCommand",
-		"sessionDir",
-		"extensions",
-		"skills",
-		"themes",
-		"prompts",
-		"trackingId",
-		"deviceId",
-	]) {
-		assert.ok(!(forbidden in settings), forbidden);
-	}
-	assert.ok(!("enableInstallTelemetry" in settings), "stock Pi 1.9.0 removed install telemetry");
+	assert.ok(Schema.Compile(schema).Check(settings));
+	for (const key of Object.keys(settings)) assert.ok(key in (schema.properties as Json), key);
 	assert.equal(settings.theme, "belafonte-day/tokyonight-storm");
-	for (const model of settings.enabledModels) {
-		assert.match(model, /^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/);
-		assert.ok(!model.startsWith("router/"), "router models belong to the personal router profile");
+	assert.ok(!("defaultProvider" in settings));
+	assert.ok(!("defaultModel" in settings));
+	assert.ok(!("enabledModels" in settings));
+	assert.ok(!("modelTiers" in subagents));
+	assert.ok(!("agentModels" in subagents));
+	assert.deepEqual(personal.router, { auto: true });
+	assert.equal(personal.titleTier, "cheap");
+	const packages = defaults.packages;
+	assert.ok(Array.isArray(packages));
+	assert.ok(packages.includes("subscription-router"));
+	assert.ok(packages.indexOf("subscription-router") < packages.indexOf("subagents"));
+	assert.deepEqual(subagents.packageAgents, ["pi-preset"]);
+	assert.ok(!("trustedDirectories" in planMode));
+	assert.ok(!("safeSubcommands" in planMode));
+	assert.doesNotMatch(
+		JSON.stringify(defaults),
+		/enabledModels|apiKey|httpProxy|externalEditor|shellPath|trackingId|deviceId|https?:|\b(?:claude-|gpt-)/i,
+	);
+	const roles = personal.agentModels as Record<string, string>;
+	for (const [role, tier] of Object.entries(roles)) {
+		assert.ok(["*", "Explore", ...AGENTS].includes(role), role);
+		assert.match(tier, TIER_REF);
 	}
-	assert.ok(settings.enabledModels.includes(`${settings.defaultProvider}/${settings.defaultModel}`));
-	assert.deepEqual(JSON.stringify(settings).match(/https?:\/\/[^"]+/g), [
-		"https://pi.dev/schemas/settings.schema.json",
-	]);
+	assert.equal(roles["*"], "@default");
+	assert.equal(roles.Explore, "@cheap");
+	assert.equal(roles["code-reviewer"], "@review");
+	for (const agent of AGENTS) {
+		const routed = (roles[agent] ?? roles["*"]).startsWith("@routed-");
+		assert.equal(routed, ["debugger", "general-purpose"].includes(agent), agent);
+	}
 });
 
 test("footer code imports only node built-ins, declared peers, and its own siblings", () => {
@@ -1383,21 +1362,16 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
 	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
 	const contract = readText("skills/shipping-contract/SKILL.md");
-	for (const policy of [ship, merge]) assert.ok(policy.includes("`Worktree sweep` rule in `/skill:shipping-contract`"));
-	for (const policy of [contract, readme]) {
-		assert.ok(policy.includes("--worktree <registered-worktree-path> --handback-head <full-commit-id>"));
-		assert.ok(policy.includes("Inspect named paths separately, including ignored and out-of-tree artifacts"));
-		assert.ok(!policy.includes("diff-index --cached --name-only -z HEAD --"));
-		assert.ok(policy.includes("has the owning worker remove remaining verified task-created content"));
-		assert.ok(policy.includes("a worker removes only its own artifacts), then rechecks"));
-	}
-	const guardClauses = (policy: string) =>
-		policy.includes("A `keep` verdict never authorizes deletion") &&
-		policy.includes("not remove worktrees or branches through the guard");
-	assert.ok(guardClauses(contract));
-	assert.ok(merge.includes("A `keep` verdict never authorizes deletion"));
-	assert.ok(!guardClauses(mutate(contract, "A `keep` verdict never authorizes deletion", "")));
-	assert.ok(!guardClauses(mutate(contract, "not remove worktrees or branches through the guard", "")));
+	for (const policy of [ship, merge]) assert.ok(policy.includes("`Worktree cleanup`"));
+	assert.ok(readme.includes("has the owning worker remove remaining verified task-created content"));
+	assert.ok(readme.includes("a worker removes only its own artifacts), then rechecks"));
+	const cleanupClauses = (policy: string) =>
+		policy.includes("never remove a PR's worktree before the PR is confirmed `MERGED`") &&
+		policy.includes("never `--force`") &&
+		policy.includes("keep both the worktree and branch");
+	assert.ok(cleanupClauses(contract));
+	assert.ok(!cleanupClauses(mutate(contract, "never `--force`", "")));
+	assert.ok(!cleanupClauses(mutate(contract, "keep both the worktree and branch", "")));
 });
 
 test("single-issue parents retain terminal ownership", () => {
@@ -1449,7 +1423,8 @@ const missingReviewPolicy = ({ review, ship, merge, contract }: ShippingSkills):
 			review.includes(
 				"Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor",
 			) &&
-			review.includes("Restart a fresh `whole` round") && review.includes("only for substantive changes"),
+			review.includes("Restart a fresh `whole` round") &&
+			review.includes("only for substantive changes"),
 		"relaxed HEAD-advance rule in shipping-contract":
 			contract.includes(
 				"Advancing `HEAD` does not automatically invalidate a prior accepted `whole` round when the prior reviewed `HEAD` remains an ancestor",

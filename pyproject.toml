@@ -18,7 +18,7 @@ package = false
 required-version = "==0.13.15"
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "packages/computer-use/tests", "packages/preset/tests"]
+testpaths = ["tests", "packages/computer-use/tests"]
 addopts = "--import-mode=importlib --strict-markers"
 
 [tool.ruff]
