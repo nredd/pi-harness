@@ -1,6 +1,6 @@
 // ab.mjs must benchmark the base ref at the SAME package-relative path as the
 // working tree (#1378): in the monorepo the package is a subdirectory, so the
-// base tree has to be exported whole and entered at the package prefix, without
+// base tree has to be entered at the package prefix, without
 // registering a worktree in the shared repository.
 
 import { execFileSync } from "node:child_process";
@@ -21,6 +21,10 @@ function makeRepo(nested: boolean) {
 	git(root, "init", "-q");
 	const pkg = nested ? join(root, "packages", "demo") : root;
 	mkdirSync(join(pkg, "tests"), { recursive: true });
+	if (nested) {
+		mkdirSync(join(root, "tests"));
+		writeFileSync(join(root, "tests", "repo.txt"), "unavailable");
+	}
 	writeFileSync(join(root, "root.txt"), "root-file");
 	writeFileSync(join(pkg, "tests", "a.txt"), "package-file");
 	git(root, "add", "-A");
@@ -50,6 +54,7 @@ describe("ab-tree layout", () => {
 		const baseDir = exportTree(layout, git(root, "rev-parse", "HEAD"), dest);
 		expect(baseDir).toBe(join(dest, "packages", "demo"));
 		expect(readFileSync(join(baseDir, "tests", "a.txt"), "utf-8")).toBe("package-file");
+		expect(existsSync(join(dest, "tests", "repo.txt"))).toBe(false);
 		expect(readFileSync(join(dest, "root.txt"), "utf-8")).toBe("root-file");
 		expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
 	});

@@ -32,7 +32,7 @@ These exercise real TERM-resistant descendant processes, leader exit with closed
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, and no sibling plugin is required. Its only runtime dependency in current source is the exact published `@nredd/pi-resource-sampler@0.3.0` library (no Pi imports), which npm installs from the registry for `/mon`. `make check-package-contracts` installs the tarball alone and runs it in exact stock Pi 1.9.0. Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+Pi provides the host modules and typebox. The package declares its exact published `@nredd/pi-resource-sampler` dependency. The consumer check installs this tarball alone and loads its declared entry with stock Pi.
 
 Persisted goal state follows the active session branch; restored goals remain paused.
 
@@ -1497,10 +1497,9 @@ keep these installation files out of synced snapshots but do not routinely delet
 From the repository root:
 
 ```sh
-make install-owned
+make install
 npm run check --workspace @nredd/pi-session-kit
 make check
-make check-package-contracts
 ```
 
 The workspace check runs Biome, strict TypeScript and the full Vitest suite on Node and pinned Bun.
@@ -1511,7 +1510,7 @@ monitor wakes/cursors/caps/timeouts, diffs, stats and resource views without ope
 Cross-extension Plan/subagent/todo behavior remains in the root integration tier.
 
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
-`tests/fixtures/terminal.ts` imports the stock terminal fixture (`tests/lib/src/interactive.ts` in the repository).
+`tests/fixtures/terminal.ts` imports the stock terminal fixture (`packages/test-lib/src/interactive.ts` in the repository).
 The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
 Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
 and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
@@ -1522,7 +1521,7 @@ The historical 38-case headless scope on Node and Bun covered these files: `test
 `tests/monitor/extension-boundaries.test.ts`, and `tests/scenarios/{goal,goal-restore,loop,monitor,
 child-identity,isolation,rules,command-callbacks}.test.ts`. These cover goal continuation,
 evidence/restore, loop scheduling/isolation, monitor lifecycle/failure/cleanup, child rename/reload,
-command completions and rules. Pass those ten files to `node ../../scripts/run-vitest.ts node
+command completions and rules. Pass those ten files to `node ../test-lib/src/run-vitest.ts node
 --coverage.enabled=false` (replace the engine argument `node` with `bun` for Bun).
 The graph controls follow shared helpers and reject non-stock testing exports in both fixtures.
 The terminal fixture targets stock Pi 1.9 `InteractiveMode` with an injected xterm terminal.
@@ -1535,7 +1534,7 @@ Static graph checks do not replace the full suite or establish runtime parity.
 Native process tests require macOS or Linux. From `packages/session-kit`:
 
 ```sh
-node ../../scripts/run-vitest.ts node tests/diff/git.test.ts tests/monitor/pidfiles.test.ts tests/monitor/manager.test.ts tests/monitor/matcher.test.ts
+node ../test-lib/src/run-vitest.ts node tests/diff/git.test.ts tests/monitor/pidfiles.test.ts tests/monitor/manager.test.ts tests/monitor/matcher.test.ts
 ```
 
 They exercise TERM-resistant descendants, leader exit/closed pipes, concurrent/interrupted cleaners,
@@ -1590,8 +1589,8 @@ Test-only (no coverage threshold changed):
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=session-kit` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

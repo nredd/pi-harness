@@ -8,7 +8,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it, onTestFinished } from "vitest";
 
 const fixture = new URL("./fixtures/scenario-session.ts", import.meta.url).href;
-const faux = new URL("../../../tests/lib/src/faux.ts", import.meta.url).href;
+const faux = "@nredd/pi-test-lib/faux";
 
 /** Record the native runtime's evaluated graph, and refuse the two fork-only boundaries. */
 const guard = `
@@ -24,7 +24,7 @@ if (globalThis.Bun) {
  Bun.plugin({name: "headless-graph", setup(build) {
   build.onResolve({filter: /.*/}, args => { check(args.path); });
   // Observe only the relevant ESM boundary, leaving third-party CommonJS loading native.
-  build.onLoad({filter: /scenario-session\\.ts$|tests\\/lib\\/src\\/harness\\.ts$|pi-coding-agent\\/dist\\/.*\\.js$/}, args => {
+  build.onLoad({filter: /scenario-session\\.ts$|packages\\/test-lib\\/dist\\/harness\\.js$|pi-coding-agent\\/dist\\/.*\\.js$/}, args => {
    check(args.path);
    const extension = args.path.split(".").at(-1);
    return {contents: readFileSync(args.path, "utf8"), loader: ["ts", "tsx", "jsx"].includes(extension) ? extension : "js"};
@@ -104,7 +104,9 @@ console.log(JSON.stringify({...receipt, cleaned: !existsSync(root)}));
 	});
 	expect(result.imports).toEqual(expect.arrayContaining([expect.stringContaining("/fixtures/scenario-session.ts")]));
 	expect(result.imports).toEqual(
-		expect.arrayContaining([expect.stringMatching(/@nredd\/pi-test-lib\/harness|\/tests\/lib\/src\/harness.ts/)]),
+		expect.arrayContaining([
+			expect.stringMatching(/@nredd\/pi-test-lib\/harness|\/packages\/test-lib\/dist\/harness.js/),
+		]),
 	);
 	expect(result.imports).toEqual(expect.arrayContaining([expect.stringMatching(/@earendil-works\/pi-coding-agent/)]));
 });

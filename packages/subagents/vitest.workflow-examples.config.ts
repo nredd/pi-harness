@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("workflow-examples", {
+const config = definePackageConfig(["examples/**/*.js"], {
 	provider: "istanbul",
 	reportsDirectory: "coverage/workflow-examples",
 	test: {

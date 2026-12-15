@@ -47,7 +47,7 @@ function testGraph(entryPoints: string[], options: { lazyTerminal?: boolean; inj
 				name: "public-sdk-only",
 				setup(builder) {
 					if (options.injectFork)
-						builder.onLoad({ filter: /tests[\\/]lib[\\/]src[\\/]interactive\.ts$/ }, ({ path }) => ({
+						builder.onLoad({ filter: /packages[\\/]test-lib[\\/]dist[\\/]interactive\.js$/ }, ({ path }) => ({
 							loader: "ts",
 							resolveDir: dirname(path),
 							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
@@ -75,12 +75,12 @@ it("headless stale-ctx and restart tests reach the shared public-SDK harness wit
 		// Each entry's own harness import is walked into the owned harness, not left external.
 		const imports = metafile.inputs[entry.slice(2)]?.imports.map((edge) => edge.path) ?? [];
 		expect(
-			imports.filter((path) => path.endsWith("tests/lib/src/harness.ts")),
+			imports.filter((path) => path.endsWith("test-lib/dist/harness.js")),
 			entry,
 		).toHaveLength(1);
 	}
 	expect(inputs).toContain("fixtures/scenario-session.ts");
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
 	expect(inputs.some((path) => path.endsWith("scenario-terminal.ts"))).toBe(false);
 });
 
@@ -98,6 +98,6 @@ it("terminal fixtures reach the shared harness without fork testing exports", as
 			.flatMap((input) => input.imports.map((edge) => edge.path))
 			.filter((path) => path.startsWith("@earendil-works/") && path.includes("/testing")),
 	).toEqual([]);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/interactive.ts"))).toBe(true);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/interactive.js"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
 });

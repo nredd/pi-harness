@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { afterEach, describe, test } from "vitest";
-import { cdpError, startFakeCdp, websocketFrame, parseFrames } from "./fixtures/fake-cdp.mjs";
+import { cdpError, parseFrames, startFakeCdp, websocketFrame } from "./fixtures/fake-cdp.mjs";
 
 const fakes = [];
 const sockets = [];

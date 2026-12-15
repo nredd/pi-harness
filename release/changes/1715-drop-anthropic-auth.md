@@ -1,1 +1,0 @@
-- Remove the Anthropic request-shaping extension from the personal stack while retaining stock OAuth login.

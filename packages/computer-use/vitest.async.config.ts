@@ -1,7 +1,7 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
 // Verification tooling is measured independently of the runtime's 35-file slice.
-const config = definePackageConfig("computer-use-async", {
+const config = definePackageConfig(["tests/fixtures/check-async.mjs"], {
 	provider: "istanbul",
 	reportsDirectory: "coverage/async",
 	test: {
@@ -9,9 +9,6 @@ const config = definePackageConfig("computer-use-async", {
 		pool: "forks",
 		maxWorkers: 1,
 		testTimeout: 20_000,
-		coverage: {
-			thresholds: { "tests/fixtures/check-async.mjs": { lines: 100, functions: 100, branches: 100, statements: 100 } },
-		},
 	},
 });
 

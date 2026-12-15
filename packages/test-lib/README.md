@@ -1,0 +1,24 @@
+# @nredd/pi-test-lib
+
+Shared development helpers for stock Pi extensions. This private workspace builds ES modules and declarations for a future npm release. The published interface is the explicit export map in [package.json](package.json).
+
+```ts
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { expect, test } from "vitest";
+
+test("advances deterministically", ({ onTestFinished }) => {
+  const clock = new FakeClock();
+  const start = clock.now();
+  const directory = makeTestTempDir("fixture-", onTestFinished);
+  clock.advance(10);
+  expect(clock.now()).toBe(start + 10);
+  expect(directory).toBeTruthy();
+});
+```
+
+Use `deferred` for synchronization, `git` for disposable repositories, and `sandbox`, `isolated-home` and `run-tree` for isolated process tests. The `pi`, `harness`, `resources` and `interactive` helpers create recording contexts, real SDK sessions and terminal fixtures. The `faux` primitives construct tool calls and observe events. Keep product models, response sequences and expected requests in the consuming package's own tests.
+
+The Vitest launcher, worker setup, config factory, runtime builder, conformance corpus and repository policy utilities stay internal. They never import the products under test.
+
+Run `npm run build` in this package after changing public sources. Run `make check` here for the Node and Bun suites. The `contract` target installs the supplied archive in a temporary project, imports every public subpath and compiles an example against the emitted declarations.

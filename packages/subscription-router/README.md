@@ -17,11 +17,8 @@ recording Pi doubles come from `@nredd/pi-test-lib`. The byte-pinned legacy orac
 formatting, linting and assists there. Snapshot provenance and oracle rules are below;
 `tests/policy-compatibility.test.ts` and `tests/policy-differential.test.ts` keep warning headers.
 
-Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router
-suite through its shared helpers and reject the real fork-only `tests/inprocess/footer-router.test.ts`
-graph. The Node/Bun scope for the pinned fork and stock Pi `1.5.2` was the router suite minus these four
-`tests/scenarios/` files, which still run in the full fork suite. Its 494-case count predates cut R1 (see
-"Cancellation ownership") and has not been recounted:
+Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router suite and the package-local
+`tests/footer-router.test.ts` through the public SDK. Both run on Node and Bun. Historical stock-port decisions follow.
 
 - `core-settle-cancellation.test.ts` was deleted (see "Approved test-only cut T1" below).
 - `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
@@ -185,28 +182,9 @@ contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.si
 router's use of that hook, and `tests/scenarios/recovery.test.ts` and `tests/usage-rpc.test.ts:806` pin that no handler is registered. No
 production behavior changes; this is separate from the production cuts R1-R6. No coverage threshold was lowered.
 
-Test-coverage consequences of R1 (terminal failover is gone, so its assertions became inertness assertions or moved to the retry route):
-- Deleted: `src/recovery.ts`, `tests/recovery.test.ts`, and the third receipt of `tests/policy-compatibility-edges.test.ts` (the
-  `SettleRecovery` receipts), all kept at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`. The other two receipts stay live and the
-  original snapshot is archived at that commit; the current snapshot differs after approved cuts (see "Legacy routing receipts").
-- Terminal cases now assert inertness (original error retained; no read, mark, edit, notice or second dispatch; a fresh request dispatches
-  again): `scenarios/{recovery,failover-bounds,inferred-evidence,policies,ownership}.test.ts`, `usage-rpc.test.ts`, and, in the root stack suite,
-  `tests/inprocess/quota-goal.test.ts` (terminal rows).
-- Moved to a retryable 429 so the retry route keeps the coverage (same dispatch, mutation, identity and concurrency assertions):
-  `scenarios/destination-context.test.ts`, `scenarios/concurrent-confirmation.test.ts` and `concurrent-deadline.test.ts` (an unconfirmed
-  confirmation now retries the same model once more, so those assertions count one extra `a` dispatch),
-  `tests/inprocess/{router-failover,router-ownership,model-tiers}.test.ts` and its fixture `fixtures/router-ownership.ts`. Their agent
-  directories now set a zero-delay retry, and ownership compares context edits before and after instead of expecting a settle edit.
-- The packed-router contract (`scripts/package_contracts.py`, `scripts/tests/test_stock_scenarios.py`): its `recovery` mode now asserts a
-  terminal error stays on the first provider (one attempt, final `stopReason` `error`, the full original synthetic quota error carried, exactly the two prewarm usage reads recorded by the fixture, no `context_edit` event, and a different error, an extra read or an edit rejected; marks and notices have no packed observable); the packed run no longer exercises failover, and stock's
-  exit status for that failed run is unmeasured (it accepts 0 or 1).
-- The retry route's own read, mark, cancellation and replay-refusal assertions are unchanged, including the retry row of
-  `scenarios/recovery.test.ts`, the retry rows of the C9 selection-change table and `ownership.test.ts`; `scenarios/inferred-evidence.test.ts` gains
-  a retry-path analog of the C9 cancellation case that the terminal version used to carry.
-- Unverified assumptions in the new assertions (all unexecuted): the packed terminal `errorMessage` is checked by containing the full original text
-  because stock's wrapping of a provider error frame is unmeasured; the two prewarm reads being the only reads assumes the fixture's prewarm
-  runs once per provider; the "no `context_edit` event" check is vacuous if stock's JSON mode does not emit `entry_appended` events.
-All of these are unexecuted.
+The terminal cases in `tests/scenarios/` and `../session-kit/tests/host/quota-goal.test.ts` require the original error to stand without a second dispatch.
+Retryable 429 cases exercise dispatch, ownership and cancellation in this package. The package contract checks the shipped extension against stock Pi.
+Scripted responses stay with the relevant tests.
 
 ### Legacy routing receipts
 
@@ -265,7 +243,7 @@ because any tool rewrite would violate the byte pins.
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. `make check-package-contracts` installs the tarball alone and runs it in exact stock Pi 1.9.0. Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
 `router/<profile>` virtual models for pi (>= 0.99) that route across included subscription quota.
 Each profile has a chain of physical models and an optional routing strategy. Ordered routing
@@ -741,8 +719,8 @@ Development:
 
 ```sh
 # From the monorepo root:
-make install-owned
-npm run check --workspace @nredd/pi-subscription-router  # Biome, types, full Node and Bun suites
+make install
+make -C packages/subscription-router check
 make check
 ```
 
@@ -750,7 +728,7 @@ Journal permission tests explicitly set and verify insecure fixture modes after 
 `0077` umask does not turn the rejection case into valid private state. Production directory checks still
 reject group/other access and symlinks without repairing existing state.
 
-The `lint` and `format` commands run Biome on the package directory using the shared root configuration.
+Run `make prek` at the root for the shared static checks.
 
 `tests/scenarios/` covers requesterless retry refusal (cuts R2-R6), terminal-error inertness (cut R1), partial-stream refusal, cancellation,
 bounded retries, direct `subscription_usage` execution, all six balanced cases
@@ -763,7 +741,7 @@ family caps, confirmed recovery and shared-runtime isolation.
 
 `createSubscriptionRouter({ config, usage, tracker?, now?, codexResets? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
 
-`tests/inprocess/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
+`tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 
 ## Routing policies v1
 
@@ -1085,8 +1063,8 @@ subscription opt-in and reporting are not implemented by this documentation (see
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=subscription-router` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

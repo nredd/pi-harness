@@ -24,7 +24,7 @@ async function fixtureGraph(name: string, options: { injectFork?: boolean } = {}
 				name: "public-sdk-only",
 				setup(builder) {
 					if (options.injectFork)
-						builder.onLoad({ filter: /tests[\\/]lib[\\/]src[\\/]interactive\.ts$/ }, ({ path }) => ({
+						builder.onLoad({ filter: /packages[\\/]test-lib[\\/]dist[\\/]interactive\.js$/ }, ({ path }) => ({
 							loader: "ts",
 							resolveDir: dirname(path),
 							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
@@ -44,8 +44,8 @@ async function fixtureGraph(name: string, options: { injectFork?: boolean } = {}
 it("headless fixtures traverse real shared helpers without importing fork testing exports", async () => {
 	const graph = await fixtureGraph("session");
 	const inputs = Object.keys(graph.metafile.inputs);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/faux.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/faux.js"))).toBe(true);
 	expect(inputs.some((path) => path.endsWith("fixtures/terminal.ts"))).toBe(false);
 });
 
@@ -63,6 +63,6 @@ it("terminal fixtures reach the shared harness without fork testing exports", as
 			.flatMap((input) => input.imports.map((edge) => edge.path))
 			.filter((path) => path.startsWith("@earendil-works/") && path.includes("/testing")),
 	).toEqual([]);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/interactive.ts"))).toBe(true);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/interactive.js"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
 });

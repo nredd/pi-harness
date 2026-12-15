@@ -27,7 +27,7 @@ function testGraph(entryPoints: string[], options: { injectFork?: boolean } = {}
 				name: "public-sdk-only",
 				setup(builder) {
 					if (options.injectFork)
-						builder.onLoad({ filter: /tests[\\/]lib[\\/]src[\\/]interactive\.ts$/ }, ({ path }) => ({
+						builder.onLoad({ filter: /packages[\\/]test-lib[\\/]dist[\\/]interactive\.js$/ }, ({ path }) => ({
 							loader: "ts",
 							resolveDir: dirname(path),
 							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
@@ -46,17 +46,17 @@ it("router tests reach the real public SDK harness without fork testing exports"
 	const { metafile } = await testGraph(globSync("**/*.test.ts", { cwd: testDir }).map((path) => `./${path}`));
 	const inputs = Object.keys(metafile.inputs);
 	expect(inputs).toContain("fixtures/router.ts");
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
-	expect(inputs.some((path) => path.endsWith("tests/lib/src/resources.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/harness.js"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("test-lib/dist/resources.js"))).toBe(true);
 });
 
 it("the real router footer test reaches the stock interactive host without fork testing exports", async () => {
-	const { metafile } = await testGraph(["../../../tests/inprocess/footer-router.test.ts"]);
-	expect(Object.keys(metafile.inputs).some((path) => path.endsWith("tests/lib/src/interactive.ts"))).toBe(true);
+	const { metafile } = await testGraph(["./footer-router.test.ts"]);
+	expect(Object.keys(metafile.inputs).some((path) => path.endsWith("test-lib/dist/interactive.js"))).toBe(true);
 });
 
 it("rejects an injected fork interactive host in the real router footer test graph", async () => {
-	await expect(testGraph(["../../../tests/inprocess/footer-router.test.ts"], { injectFork: true })).rejects.toThrow(
+	await expect(testGraph(["./footer-router.test.ts"], { injectFork: true })).rejects.toThrow(
 		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
 	);
 });

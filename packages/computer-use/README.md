@@ -167,7 +167,7 @@ non-invokable click through the actual sibling helper executable's NDJSON `look`
 It prints the actual observed DPI.
 It does not exercise owner apps, credentials, browser debug servers, PowerShell runtime control or WSL
 interop. Session 0 or failed `OpenInputDesktop` returns `NATIVE_FIXTURE_FAILED` (exit `1`)
-and fails the CI job; an interactive desktop is required, never an environment-conditioned skip.
+and requires an interactive desktop.
 Non-Windows execution of the GUI example also fails. The kernel-abandonment binary has a Windows-only
 body and is run only by the Windows desktop test; its empty non-Windows entry point exists solely
 for `cargo build --all-targets`, not as passing test evidence. Unexpected API failures and fixture
@@ -176,13 +176,7 @@ build failure is `FAILED`. Mixed-DPI
 and negative-monitor execution remain explicit `NOT RUN` unless an authorized multi-monitor target
 runs those cases; portable negative-coordinate tests do not substitute for that execution.
 
-The `windows-helper` job in `.github/workflows/native-helper.yml` links an actual MSVC x64 executable and runs these native
-checks on disposable Windows infrastructure. Its `windows-helper-native-<SHA>` artifact contains
-`windows-bridge.exe`, `SHA256SUMS`, source/target metadata, compiler log and explicit fixture status/log after a successful build. Failed builds preserve available logs and record `NOT_BUILT`/`NOT_REACHED`, never a usable delivery claim.
-If `uv`/Python bootstrap does not succeed, the job attempts to upload only `build.txt` with
-`staging=BOOTSTRAP_FAILED`. Download the exact reviewed commit's artifact, verify `SHA256SUMS` independently and inspect the native log before manually
-placing the executable at the owner-controlled path described by #981. This is build delivery, NOT
-publication, release acceptance or activation. The unchanged macOS `build` job is separate; its passing result is not Windows link/run proof. The main CI workflow separately accounts for headless Windows x64 Rust coverage, with line/function caps and no branch or statement claim. See the [coverage reference](../../docs/coverage.md#inventory-and-exclusions) for the accounting and its limits.
+Windows helper verification is deferred. CI currently exercises Linux and macOS.
 
 Local Rust tests and Windows-target type checks are NOT Windows link/run proof. The full #673 matrix
 still needs an authorized interactive Windows/WSL2 owner: rich-app labels, non-invokable control input,
@@ -324,7 +318,6 @@ Limits of the instance tag:
   - Raw delivery: the final occlusion hit test (`ElementFromPoint` plus RuntimeId ancestry) is not
     rechecked against a replacement arriving during it, and raw input can follow: ref click, press,
     wheel and drag, type, keypress and raw set text, and point click, scroll and drag
-- The hosted native-helper workflow's bootstrap-failure receipt still says `protocol=5` (#1284)
 
 Known blocked desktop roots fail before helper readiness for live operations, including
 `search_ui` OCR and `expand_ui` scoped looks. When `observe_ui` explicitly selects the saved
@@ -342,12 +335,10 @@ The cross-OS conformance suite and Linux keyboard-at-coordinate refusal are sepa
 
 The upstream website is retired. Its prose is preserved below; source-bound website generators no longer run.
 The entry is `src/index.ts`. `test/` stays until #871 converts and moves the tests together.
-The `local` and `personal` (published `0.8.0`) packages both declare and ship `./src/index.ts`, and both
-integration stacks install computer-use without loading it. Startup timing baselines retain their historical `extensions/computer-use.ts` paths.
+The package declares `./src/index.ts`. Integration loads it in a real stock session without driving a desktop.
 Build local native helpers with `make bridge`; `build` produces the macOS payload on macOS and is a no-op elsewhere.
 The published tarball still includes macOS helpers, built rather than committed.
-Upstream sync retirement belongs to #895, independently of this layout change. Historical upstream
-prose below is retained verbatim, not a claim that the retired website or sync commands remain supported.
+The upstream guides below are historical. Use the repository commands above for this workspace.
 
 ## Changelog fragments
 
@@ -795,24 +786,6 @@ Use the smallest check that proves the change:
 - Behavior changes: run `cubench` against the registered extension tools.
 
 The in-repo legacy benchmark harness was removed because it targeted old direct action tools. Use `cubench` for behavioral validation.
-
-## Commit messages
-
-Use a capitalized imperative subject, at most 72 characters, with no trailing period and no conventional-commit prefix (`feat:`, `fix(scope):`). The root `make check-commits` target enforces this independently of package checks.
-
-Examples:
-
-```text
-Add label association to scene output
-Document strict AX env vars
-Simplify the public tool surface
-```
-
-Check a range locally with:
-
-```bash
-make -C ../.. check-commits COMMIT_RANGE=<base>..<head>
-```
 
 ## Pull requests
 
@@ -1266,7 +1239,7 @@ scripts/build-native.mjs         macOS helper build script
 scripts/setup-helper.mjs         macOS helper install script
 test/*.test.mjs                  Vitest suites not yet moved to tests/ (#871), e.g. invariants
 tests/*.test.ts                  Vitest suites, incrementally typechecked (#1374)
-scripts/check-*.mjs              Repository gates (docs, package assets, commits, sync ledger)
+scripts/                         Native builds, setup, signing and coverage
 scripts/pi-cubench-agent.mjs     Cubench gateway adapter using registered Pi tools
 ```
 
@@ -1394,17 +1367,9 @@ The harness creates its own D-Bus and Xvfb session and waits for the window mana
 
 ## macOS release signing
 
-The harness root `.github/workflows/publish.yml` owns releases of `@nredd/pi-computer-use`.
-Committed per-architecture macOS helpers are built locally; setup retains local signing with the
-existing keychain identity. This sync does not switch to an upstream-signed universal bundle,
-release, promote or activate anything. See the package [README](https://github.com/nredd/pi-harness/blob/main/packages/computer-use/README.md#upstream)
-and the harness [release procedure](https://github.com/nredd/pi-harness/blob/main/docs/releases.md).
-
-The nested `.github/workflows/publish-npm.yml` is dormant upstream reference source, not the
-harness release path. Upstream's standalone workflow builds and signs a universal helper on
-`macos-14` with a `14.0` minimum system version; its optional `NOTARIZE` path submits and staples
-the app. Those upstream certificate/notarization secrets and artifact claims do not describe our
-retained local-signing path ([upstream workflow](https://github.com/injaneity/pi-computer-use/blob/main/.github/workflows/publish-npm.yml#L39)).
+Build both macOS architectures with `make bridge-all`. The macOS consumer checks the CPU type of each packed helper.
+The [publication workflow](../../docs/releases.md) blocks this package until the deferred desktop coverage work is resolved.
+For local signing use the existing keychain identity. Changing the identity can require renewed permissions.
 
 
 <!-- Preserved from docs/content/docs/how-to-guides/index.mdx -->
@@ -1474,7 +1439,7 @@ Readiness and wrapper completion have bounded waits with explicit failures, rath
 
 The cold source build, cargo tests and alternate-target check each get 15 minutes because they compile dependencies in cold scratch caches and may share a loaded CI runner. Packing needs only two minutes: `npm pack --ignore-scripts` archives local files without compiler or network work. The complete live D-Bus session gets a five-minute overall budget covering desktop startup, assertions and inner teardown, then capped group TERM/KILL cleanup. Stream closure is not group quiescence: the shared cleanup helper independently probes the owned group until `ESRCH`, with separate five-second stream-close and group-probe caps after TERM and KILL. Once a leader has already exited, its former numeric PGID no longer proves ownership: cleanup is probe-only, never TERM/KILL, even if a probe sees a potentially recycled group. This applies to successful live sessions, completed failed commands and completed integration fixtures; regressions assert that success sends only signal `0` and that inherited pipes/handles are released when probe-only cleanup times out. Polling every 20ms avoids busy-spinning while promptly observing exit within the caps. One-second recurring fixture intervals only keep the leader and descendant alive until explicit cleanup; they are neither readiness delays nor finite lifetime backstops. Helper test cases use named, JSDoc-documented callbacks so formatting cannot attach their return/error contracts to the preceding test-name argument. The redirected-descendant failure fallback also refuses group signals after its leader exits. Native and build-script fixture cleanup retains only its direct setup/wrapper child: while it is live, that wrapper reaps its owned group; after either a failed or completed wrapper exits, cleanup releases handles without signalling its historical PID or PGID. Regressions assert both completed and failed fixtures send no later signal. Its redirected-descendant regression starts a TERM-responsive leader and a TERM-ignoring descendant with redirected stdio; leader closure must not skip group KILL. Readiness failures at *any* leader, compiler, descendant or wrapper marker retain captured output, as do native setup completion timeouts.
 
-The synchronization audit covers `scripts/*.mjs`, `test/*.test.mjs` and `tests/integration/probes/`:
+The synchronization audit covers package scripts and tests.
 - Keep the named `DISPOSE_NO_RESTART_WINDOW_MS` and `FOREGROUND_BLOCKED_WINDOW_MS` negative-observation windows: they watch start/setup counters and completion/delivery markers after observable probe/fallback readiness, not elapsed time as a proxy for readiness.
 - Use cooperative microtask yields for mock concurrent workloads and await their completion; do not inject fixed signing/installation latency. Register the CDP close listener before triggering shutdown, then await shutdown and close together so a close-deadline rejection is handled even while shutdown is pending. Live Linux checks poll accessible roots instead of sleeping before discovery or Terminal launch.
 - Trigger integration lifecycle TERM escalation from the fixture's post-handler `ready` line, not a startup timer. Normal-exit leaders retain an IPC channel until their descendant acknowledges an installed lifetime timer; only then do they disconnect, unreference the child and exit. Remaining timers bound observable file/process/socket polls, fixture lifetime, requests or teardown. The slow diagnostics reply is deliberate fault injection, not a readiness guarantee.
@@ -1515,7 +1480,7 @@ trap 'exit 130' INT TERM
 for i in 1 2 3 4; do yes >/dev/null & loads+=("$!"); done
 failed=0
 for ((i=1;i<=200;i++)); do
-  if (cd "$repo/packages/computer-use" && node ../../scripts/run-vitest.ts node test/linux-build-scripts.test.mjs --coverage.enabled=false) >"$out/$i.log" 2>&1; then result=pass; else result=FAIL; failed=$((failed+1)); fi
+  if (cd "$repo/packages/computer-use" && node ../test-lib/src/run-vitest.ts node test/linux-build-scripts.test.mjs --coverage.enabled=false) >"$out/$i.log" 2>&1; then result=pass; else result=FAIL; failed=$((failed+1)); fi
   printf '%s %s failures=%s\n' "$i" "$result" "$failed" >>"$out/progress"
 done
 [[ "$(git -C "$repo" rev-parse HEAD)" == "$expected" ]]
@@ -1551,21 +1516,8 @@ Mutation controls change **only a disposable copy** of `scripts/setup-helper.mjs
 
 Prepare a runnable disposable copy, apply one mutation from the table, then run its check directly:
 
-```bash
-root="$PWD"
-repo="$root/packages/computer-use"
-# Mirror the monorepo so the copied Vitest config finds its shared home guard and `coverage/policy.json`.
-top=$(mktemp -d /tmp/pr165-mutant.XXXXXX)
-work="$top/packages/computer-use"
-mkdir -p "$work/scripts" "$work/test"
-cp "$repo/scripts/"{check-async,setup-helper,build-native}.mjs "$work/scripts/"
-cp "$repo/test/linux-build-scripts.test.mjs" "$work/test/"
-cp "$repo/vitest.config.ts" "$work/"
-for name in src native docs package.json; do ln -s "$repo/$name" "$work/$name"; done
-for name in node_modules integration coverage; do ln -s "$root/$name" "$top/$name"; done
-# Apply ONE table mutation to "$work/scripts/setup-helper.mjs", never the real module.
-(cd "$work" && node "$root/scripts/run-vitest.ts" node test/linux-build-scripts.test.mjs --coverage.enabled=false)  # Must fail with the table's assertion.
-```
+Use a disposable checkout, run `make install`, apply one mutation, then run
+`make -C packages/computer-use check`. The corresponding assertion must fail.
 
 The shared cleanup contract above addresses [#167](https://github.com/nredd/pi-harness/issues/167), [#168](https://github.com/nredd/pi-harness/issues/168) and [#180](https://github.com/nredd/pi-harness/issues/180). Production setup owns its continuously observed compiler group; check fixtures own only their live direct wrapper, not historical IDs read from marker files. Effective-UID-only setuid is not sufficient to reproduce POSIX permission loss: the receiving real/saved UID must also stop matching the sender.
 

@@ -52,8 +52,7 @@ export function enterpriseLocalPath(homeDir?: string): string {
 }
 
 /**
- * Read and validate the machine-local manifest with the rules of `pi_release.enterprise_local`
- * (documented in the README). A refusal warns with a fixed reason only: never manifest text, an
+ * Read and validate the machine-local manifest as documented in the README. A refusal warns with a fixed reason only: never manifest text, an
  * errno message or an excerpt, because providers can include command-backed credentials.
  */
 export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalManifest | undefined {
@@ -68,7 +67,7 @@ export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalMa
 }
 
 /**
- * Open without following a symlink, matching `pi_release.enterprise_local`. Where `O_NOFOLLOW` is
+ * Open without following a symlink. Where `O_NOFOLLOW` is
  * unavailable (Windows) the guarantee is not silently dropped: a symlink is refused by an explicit
  * `lstat` first. `noFollow` is an explicit argument (not a default, which `undefined` would trigger) so that fallback is testable on any platform.
  */

@@ -986,12 +986,12 @@ Source provenance: `juicesharp/rpiv-mono` release `54df50eea935fc9753edc300d5f23
 `tests/fixtures/upstream/{session,theme}.ts` come from upstream `packages/test-utils/`.
 The local barrel exports the used helpers; Pi API/context doubles use `@nredd/pi-test-lib/pi`.
 The Vitest configuration aliases unpublished `@juicesharp/rpiv-test-utils` to that barrel.
-Root `scripts/package_contracts.py` owns tarball membership and production-source completeness.
+The root package checker compares public declarations with the actual tarball.
 
 From the repository root:
 
 ```sh
-make install-owned
+make install
 npm run check --workspace @nredd/pi-todo
 make check
 ```
@@ -1002,7 +1002,7 @@ packages pinned in `package-lock.json`. Interactive cases run stock `Interactive
 headless xterm with the faux provider, not a launched `pi` process. From `packages/todo`, target tests with:
 
 ```sh
-node ../../scripts/run-vitest.ts node tests/home-injection.test.ts tests/todo-parallel-guidance.test.ts
+node ../test-lib/src/run-vitest.ts node tests/home-injection.test.ts tests/todo-parallel-guidance.test.ts
 ```
 
 Fixtures inject disposable homes into config, tool, extension and overlay callers without mutating
@@ -1014,15 +1014,14 @@ and config cleanup; the JSON loader stays upstream's `loadJsonConfig`.
 `tests/todo-prompt-composition.test.ts` uses `@nredd/pi-test-lib/harness` with the real
 `DefaultResourceLoader`, active `todo` tool and composed system prompt. Its headless scope covers a real
 `list` and missing-task refusal through the session. Select that exact file with
-`node ../../scripts/run-vitest.ts node tests/todo-prompt-composition.test.ts` (replace `node` with
+`node ../test-lib/src/run-vitest.ts node tests/todo-prompt-composition.test.ts` (replace `node` with
 `bun` for the second engine).
 
 `tests/todo-settled-row.test.ts` drives the registered call and result renderers with synthetic rows,
 and `tests/todo-settled-terminal.test.ts` mounts the same snapshot-less update/delete rows in stock
 `InteractiveMode` via `@nredd/pi-test-lib/interactive` and checks the painted xterm viewport. A subject
 change must invalidate the cached row and refresh its text. Valid historical snapshots stay fixed.
-Neither test proves packed extension discovery. Run `make check-todo-package-contract` from the
-repository root for the local packed stock Pi check; hosted candidate verification is separate.
+Run `make check-packages` from the repository root to exercise installed extension discovery.
 
 ## Package layout
 
@@ -1032,8 +1031,8 @@ Runtime code and locales live under `src/`; tests mirror it under `tests/`, with
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=todo` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

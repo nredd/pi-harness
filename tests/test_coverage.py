@@ -1,0 +1,232 @@
+"""Acceptance checks with hand-counted reports, independent of the producers."""
+
+from __future__ import annotations
+
+import json
+import runpy
+from pathlib import Path
+
+import pytest
+
+from scripts import coverage as gate
+
+
+def sample() -> dict:
+    return {
+        "lines": {"total": 2, "covered": 2},
+        "statements": {"total": 3, "covered": 3},
+        "functions": {"total": 1, "covered": 1},
+        "branches": {"total": 2, "covered": 2},
+    }
+
+
+def write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def test_missing_source(tmp_path: Path) -> None:
+    report = tmp_path / "coverage-summary.json"
+    write(report, {"total": sample(), "/ws/packages/a/src/x.ts": sample()})
+    with pytest.raises(ValueError, match="missing"):
+        gate.vitest(report, {"packages/a/src/x.ts", "packages/a/src/y.ts"})
+
+
+@pytest.mark.parametrize("metric", ["lines", "statements", "branches", "functions"])
+def test_zero_misses(tmp_path: Path, metric: str) -> None:
+    report = tmp_path / "coverage-summary.json"
+    counts = sample()
+    counts[metric]["covered"] -= 1
+    write(report, {"total": counts, "/ws/packages/a/src/x.ts": counts})
+    with pytest.raises(ValueError, match=metric):
+        gate.vitest(report, {"packages/a/src/x.ts"})
+
+
+@pytest.mark.parametrize("bad", [True, 1.0, -1, None, "1"])
+def test_invalid_counter(bad: object) -> None:
+    with pytest.raises(ValueError, match="covered"):
+        gate.counter("fixture", bad, bad)
+
+
+def test_no_double_count_or_inconsistent_total(tmp_path: Path) -> None:
+    report = tmp_path / "summary.json"
+    data = {"total": sample(), "/ws/packages/a/x.ts": sample(), "/other/packages/a/x.ts": sample()}
+    write(report, data)
+    with pytest.raises(ValueError, match="Duplicate"):
+        gate.vitest(report, {"packages/a/x.ts"})
+    del data["/other/packages/a/x.ts"]
+    data["total"]["lines"] = {"covered": 0, "total": 0}
+    write(report, data)
+    with pytest.raises(ValueError, match="Inconsistent"):
+        gate.vitest(report, {"packages/a/x.ts"})
+    data["/ws/packages/a/x.ts"] = data["total"]
+    write(report, data)
+    with pytest.raises(ValueError, match="Empty"):
+        gate.vitest(report, {"packages/a/x.ts"})
+
+
+def python_sample(source: str) -> dict:
+    return {
+        "meta": {"branch_coverage": True},
+        "files": {
+            source: {
+                "summary": {
+                    "num_statements": 3,
+                    "covered_lines": 3,
+                    "num_branches": 2,
+                    "covered_branches": 2,
+                    "excluded_lines": 0,
+                }
+            }
+        },
+    }
+
+
+def test_python_requires_branch_data_and_unexcluded_code(tmp_path: Path) -> None:
+    report = tmp_path / "scripts.json"
+    data = python_sample("scripts/x.py")
+    data["meta"]["branch_coverage"] = False
+    write(report, data)
+    with pytest.raises(ValueError, match="branch coverage"):
+        gate.python_report(report, {"scripts/x.py"})
+    data["meta"]["branch_coverage"] = True
+    row = data["files"]["scripts/x.py"]["summary"]
+    row["excluded_lines"] = 1
+    write(report, data)
+    with pytest.raises(ValueError, match="excluded"):
+        gate.python_report(report, {"scripts/x.py"})
+    row.update(excluded_lines=0, covered_branches=1)
+    write(report, data)
+    with pytest.raises(ValueError, match="covered 1 of 2"):
+        gate.python_report(report, {"scripts/x.py"})
+
+
+def test_ownership() -> None:
+    plan = gate.inventory(Path("packages/plan-mode"))
+    children = gate.inventory(Path("packages/subagents"))
+    builder = "packages/test-lib/src/runtime-builder.mjs"
+    assert builder in plan["runtime-build-tooling"]
+    assert builder not in gate.inventory(Path("packages/test-lib"))["primary"]
+    assert children["workflow-examples"] == children["workflow-examples-bun"] != set()
+    assert "packages/subagents/scripts/build-runtime.mjs" in children["runtime-build-tooling"]
+    assert "packages/subagents/tests/host/support.ts" in children["primary"]
+    assert "packages/subagents/src/launch/request.ts" not in children["bun"]
+
+
+HOSTS = ["linux-x64", "linux-arm64", "macos-arm64"]
+
+
+@pytest.fixture
+def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPORT_ID", "12-2-sha")
+    monkeypatch.setattr("sys.argv", ["coverage", *HOSTS])
+    artifacts = tmp_path / "artifacts"
+    write(Path("scripts/coverage.py"), {})
+    write(artifacts / "reports-scripts-12-2-sha/scripts.json", python_sample("scripts/coverage.py"))
+    for name, signal, source in [
+        ("preset", "primary", "skills/code-review/scripts/evidence.mjs"),
+        ("computer-use", "primary", "scripts/build-native.mjs"),
+        ("computer-use", "async", "tests/fixtures/check-async.mjs"),
+    ]:
+        folder = Path("packages") / name
+        write(folder / "package.json", {})
+        write(folder / source, {})
+        for host in HOSTS:
+            path = artifacts / f"reports-{name}-{host}-12-2-sha"
+            for engine in ["primary", "bun"] if signal == "primary" else [signal]:
+                write(
+                    path / engine / "coverage-summary.json",
+                    {"total": sample(), str(folder / source): sample()},
+                )
+            if name == "preset":
+                write(path / "sweep.json", python_sample("packages/preset/skills/ship-issue/sweep_guard.py"))
+    rust = Path("packages/computer-use/native/linux/bridge-rs/src/main.rs")
+    write(rust, {})
+    (rust.parent / "lib.rs").write_text("//! Bridge\npub mod main;\npub use main::Foo;\n")
+    write(
+        artifacts / "reports-computer-use-linux-x64-12-2-sha/native-linux/coverage.json",
+        {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/runner/" + str(rust),
+                            "summary": {"lines": {"count": 5, "covered": 2}},
+                        },
+                        {
+                            "filename": "/dependency/tokio/lib.rs",
+                            "summary": {"lines": {"count": 15, "covered": 1}},
+                        },
+                    ]
+                }
+            ]
+        },
+    )
+    write(Path("packages/computer-use/native/macos/bridge.swift"), {})
+    write(
+        artifacts / "reports-computer-use-macos-arm64-12-2-sha/swift/summary.json",
+        {
+            "files": [
+                {"source": "native/macos/bridge.swift", "lines": {"total": 4, "covered": 3, "uncovered": 1}}
+            ]
+        },
+    )
+    return artifacts
+
+
+@pytest.mark.usefixtures("matrix")
+def test_accept_complete_reports_and_write_summary() -> None:
+    runpy.run_path(str(gate.__file__), run_name="__main__")
+    summary = Path("coverage.md").read_text()
+    assert "100%" in summary
+    assert "Rust · 3 missed" in summary
+    assert "Swift · 1 missed" in summary
+    assert summary.count("| preset |") == len(HOSTS)
+
+
+@pytest.mark.parametrize("rename", ["12-1-sha", "12-2-stale", None])
+def test_reject_missing_or_stale_producer(matrix: Path, rename: str | None) -> None:
+    path = matrix / "reports-preset-macos-arm64-12-2-sha"
+    path.rename(matrix / (f"reports-preset-macos-arm64-{rename}" if rename else "gone"))
+    with pytest.raises(ValueError, match="producers"):
+        gate.main()
+    assert "Failed" in Path("coverage.md").read_text()
+
+
+def test_one_producer_cannot_cover_another(matrix: Path) -> None:
+    path = matrix / "reports-preset-linux-arm64-12-2-sha"
+    (path / "bun/coverage-summary.json").unlink()
+    with pytest.raises(ValueError, match="bun"):
+        gate.main()
+
+
+@pytest.mark.usefixtures("matrix")
+def test_no_empty_matrix() -> None:
+    with pytest.raises(ValueError, match="hosts"):
+        gate.account([], "12-2-sha")
+    with pytest.raises(ValueError, match="hosts"):
+        gate.account(["linux-x64", "linux-x64"], "12-2-sha")
+
+
+def test_native_no_executable_exemption(matrix: Path) -> None:
+    lib = Path("packages/computer-use/native/linux/bridge-rs/src/lib.rs")
+    lib.write_text("pub fn work() { run() }")
+    with pytest.raises(ValueError, match=r"lib\.rs"):
+        gate.native(matrix / "reports-computer-use-linux-x64-12-2-sha", "linux-x64")
+
+
+def test_native_rejects_duplicates_and_impossible_counts(matrix: Path) -> None:
+    folder = matrix / "reports-computer-use-linux-x64-12-2-sha"
+    path = folder / "native-linux/coverage.json"
+    report = json.loads(path.read_text())
+    rows = report["data"][0]["files"]
+    rows.append(rows[0])
+    write(path, report)
+    with pytest.raises(ValueError, match="Duplicate"):
+        gate.native(folder, "linux-x64")
+    rows.pop()
+    rows[0]["summary"]["lines"]["covered"] = 9
+    write(path, report)
+    with pytest.raises(ValueError, match="Invalid"):
+        gate.native(folder, "linux-x64")

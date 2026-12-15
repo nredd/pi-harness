@@ -16,7 +16,7 @@ Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported t
 - `before_agent_start` reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`), so per-turn search works for custom-message runs too
 - Exit summaries authenticate with `modelRegistry.getApiKeyAndHeaders` and forward the provider headers; the old `getApiKey` / `getApiKeyForProvider` feature detection is gone
 - Tests run under vitest on node and bun at 100% statements, branches, functions and lines. The upstream unit tests are kept; the upstream workflow files they assert on live in `tests/fixtures/upstream-workflows/`, and the live-model scripts (`tests/fixtures/e2e.ts`, `tests/fixtures/eval-recall.ts`) are typechecked but not run, since they need a real `pi` and credentials
-- Packed contract: `make check-memory-package-contract`
+- Run `make -C packages/memory check` for the package tests and `make check-packages` for external consumers.
 
 [![npm version](https://img.shields.io/npm/v/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
 [![npm downloads](https://img.shields.io/npm/dm/pi-memory?color=cb3837&logo=npm)](https://www.npmjs.com/package/pi-memory)
@@ -230,64 +230,14 @@ Run the `memory_status` tool first — it reports most of these at a glance.
 | qmd works in the shell but not from pi on Windows | Broken `.cmd`/`.ps1` shims | The extension bypasses them by invoking qmd's JS entry with `node`; make sure the npm global `node_modules` dir is on `PATH` |
 | Memory isn't being injected after a write | The snapshot is taken once per session and deliberately not re-rendered | The write is visible in tool-call history; use `memory_read` / `memory_search` for the current state, or set `PI_MEMORY_SNAPSHOT=refresh` (costs a full prompt reprocess per write) |
 
-## Running tests
-
-```bash
-# Unit tests (no LLM, no qmd — fast, deterministic). Requires Bun.
-npm test
-
-# End-to-end tests (requires pi + API key, optionally qmd)
-npm run test:e2e
-
-# Recall effectiveness eval (requires pi + API key + qmd)
-npm run test:eval
-
-# Pin provider/model for cheaper eval runs
-PI_E2E_PROVIDER=openai PI_E2E_MODEL=gpt-4o-mini npm run test:eval
-
-# Multiple runs for statistical robustness
-EVAL_RUNS=3 npm run test:eval
-```
-
-All tests back up and restore existing memory files.
-
-### Test levels
-
-| Level | Command | Requirements | What it tests |
-|-------|---------|-------------|---------------|
-| Unit | `npm test` (`test/unit.test.ts`) | Bun | Context builder, truncation, handoff, scratchpad parsing, qmd plumbing |
-| E2E | `npm run test:e2e` (`test/e2e.ts`) | pi + API key | Tool registration, write/recall, scratchpad lifecycle, search |
-| Eval | `npm run test:eval` (`test/eval-recall.ts`) | pi + API key + qmd | Recall accuracy with vs without selective injection |
-
 ## Development
 
-This is a single-file extension (`index.ts`). No build step required — pi loads TypeScript directly.
+The extension entry is `src/index.ts`. Run `make install` at the repository root, then `make -C packages/memory check`.
+The suite exercises the stock session in temporary homes on Node and Bun. Use `make check-integration` to test coexistence with other extensions.
 
-```bash
-# Test with pi directly
-pi -p -e ./index.ts "remember: I prefer dark mode"
+## Publishing
 
-# Verify memory was written
-cat ~/.pi/agent/memory/MEMORY.md
-```
-
-## Publishing (maintainers)
-
-Releases are tag-driven. Pushing a `v*` tag runs the publish workflow, which
-lints, builds, runs the unit tests, verifies the tag matches `package.json`,
-and then publishes to npm.
-
-```bash
-# Bump version + create the matching git tag (updates package.json)
-npm version patch   # or minor / major
-
-# Push the commit and tag — this triggers .github/workflows/publish-npm.yml
-git push --follow-tags
-
-# Verify the published install
-pi install npm:pi-memory
-```
-
+Follow the monorepo [release procedure](../../docs/releases.md) for `@nredd/pi-memory`.
 ## Changelog
 
 See [CHANGELOG.md](./CHANGELOG.md).

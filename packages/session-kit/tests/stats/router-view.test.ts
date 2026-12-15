@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { readRouterQuota } from "../../src/stats/router-quota.ts";
 
 const NOW = 1_800_000_000_000;
-const fixture = new URL("../fixtures/router-view.json", import.meta.url);
+const fixture = new URL("../../../subscription-router/tests/fixtures/router-view.json", import.meta.url);
 
 async function place(root: string): Promise<string> {
 	const dir = join(root, "router-state", "v1");
@@ -15,8 +15,7 @@ async function place(root: string): Promise<string> {
 	return path;
 }
 
-// The router package checks each fixture view against its writer output, and
-// scripts/tests/test_router_view_fixture.py keeps both copies identical.
+// Both suites exercise the same writer fixture.
 it("reads fresh and stale gauges, a meter, and a pool from the router writer fixture", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("kit-router-view-", onTestFinished);
 	await place(root);

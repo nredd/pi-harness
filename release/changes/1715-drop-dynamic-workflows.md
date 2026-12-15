@@ -1,1 +1,0 @@
-- Remove `@nredd/pi-dynamic-workflows` and its personal stack pin; the fork is kept on `nredd/stock-fork-dynamic-workflows-1715` for a separate PR.

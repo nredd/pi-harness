@@ -6,8 +6,8 @@
  *   node tests/fixtures/ab.mjs HEAD~1 --rounds 5 --filter viewer
  *
  * Run it from `packages/subagents`: the working tree is `process.cwd()`. The
- * base ref is exported with `git archive` (whole repo, so root scripts and
- * configs exist) and benchmarked at the same package-relative path.
+ * base ref is exported without repository tooling and benchmarked at the same
+ * package-relative path.
  *
  * This is the question `vitest bench --compare` cannot answer. `--compare` only
  * annotates a run with a stored baseline and never fails; more importantly the
@@ -76,7 +76,17 @@ const LAYOUT = resolveLayout(REPO);
 
 /** Run the benchmarks in `cwd`, returning task name → median ms per sample. */
 function runBench(cwd, filter, jsonPath) {
-	const args = ["vitest", "bench", "--run", ...(filter ? [filter] : []), "--reporter=json", `--outputFile=${jsonPath}`];
+	// Use one runner configuration even when the baseline revision predates the shared test library.
+	const args = [
+		"vitest",
+		"bench",
+		"--config",
+		join(REPO, "vitest.config.ts"),
+		"--run",
+		...(filter ? [filter] : []),
+		"--reporter=json",
+		`--outputFile=${jsonPath}`,
+	];
 	try {
 		execFileSync("npx", args, { cwd, stdio: "ignore" });
 	} catch {

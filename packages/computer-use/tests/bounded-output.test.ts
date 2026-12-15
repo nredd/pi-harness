@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import { test } from "vitest";
+import {
+	controlLine,
+	type OutlineNode,
+	renderInteractiveControls,
+	searchOutlineRanked,
+	serializeOutlineSearchMatch,
+} from "../src/outline.ts";
 import {
 	applyOutputEnvelope,
 	boundToolError,
@@ -6,14 +14,6 @@ import {
 	MODEL_TEXT_MAX_BYTES,
 	readStoredOutput,
 } from "../src/output.ts";
-import {
-	controlLine,
-	renderInteractiveControls,
-	searchOutlineRanked,
-	serializeOutlineSearchMatch,
-	type OutlineNode,
-} from "../src/outline.ts";
-import { test } from "vitest";
 
 test("bounded output, ranked search and compact controls", async () => {
 	clearStoredOutputs();
@@ -92,7 +92,12 @@ test("bounded output, ranked search and compact controls", async () => {
 		"successful wait_for details must be session-serializable",
 	);
 
-	const passive = (ref: string, role: string, fields: Partial<OutlineNode> = {}): OutlineNode => ({ ...node(ref, "", role), actions: [], canPress: false, ...fields });
+	const passive = (ref: string, role: string, fields: Partial<OutlineNode> = {}): OutlineNode => ({
+		...node(ref, "", role),
+		actions: [],
+		canPress: false,
+		...fields,
+	});
 	const tree = (parent: OutlineNode, children: OutlineNode[]): OutlineNode => {
 		parent.children = children;
 		for (const child of children) child.parent = parent;

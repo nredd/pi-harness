@@ -71,16 +71,13 @@ REGENERABLE_DIRS = frozenset(
         b"__pycache__",
         b"dist",
         b"coverage",
-        b".native-lint",
         b"prebuilt",
         b".ruff_cache",
         b".pytest_cache",
         b".ty_cache",
     )
 )
-REGENERABLE_PATHS = frozenset(
-    (b"tests/integration/artifacts", b"coverage/summary.json")
-)
+REGENERABLE_PATHS = frozenset((b"artifacts", b"uv.lock", b"coverage.md"))
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
 SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")
@@ -125,17 +122,11 @@ OPERATIONS = (
     "REVERT_HEAD",
     "BISECT_LOG",
 )
-SOURCE = re.compile(
-    r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]([^/]+)/([^/]+?)(?:\.git)?/?$"
-)
-GIT_VERSION = re.compile(
-    rb"git version ([0-9]{1,3})\.([0-9]{1,3})\.[0-9]+(?: \([^\r\n]+\))?\n?"
-)
+SOURCE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
+GIT_VERSION = re.compile(rb"git version ([0-9]{1,3})\.([0-9]{1,3})\.[0-9]+(?: \([^\r\n]+\))?\n?")
 EOL_HEADER = re.compile(rb"i/([^ ]*) +w/([^ ]*) +attr/[^\t]*")
 OID = re.compile(rb"(?:[a-f0-9]{40}|[a-f0-9]{64})")
-REFLOG = re.compile(
-    rb"([a-f0-9]+) ([a-f0-9]+) [^\n\0<>]+ <[^\n\0<>]*> [0-9]+ [+-][0-9]{4}(?:\t[^\n\0]*)?"
-)
+REFLOG = re.compile(rb"([a-f0-9]+) ([a-f0-9]+) [^\n\0<>]+ <[^\n\0<>]*> [0-9]+ [+-][0-9]{4}(?:\t[^\n\0]*)?")
 REPO_ENV = {
     "GIT_DIR",
     "GIT_COMMON_DIR",
@@ -249,15 +240,12 @@ def out(
         raise KeepError(f"`{label}` timed out") from exc
     if done.stderr or done.returncode not in (0, missing) or (silent and done.stdout):
         raise KeepError(
-            f"`{label}` failed ({done.returncode}): {done.stderr!r}"
-            + (f" {done.stdout!r}" if silent else "")
+            f"`{label}` failed ({done.returncode}): {done.stderr!r}" + (f" {done.stdout!r}" if silent else "")
         )
     return done.stdout
 
 
-def git(
-    path: Path, *args: str, data: bytes = b"", missing: int = 0, silent: bool = False
-) -> bytes:
+def git(path: Path, *args: str, data: bytes = b"", missing: int = 0, silent: bool = False) -> bytes:
     """Run local Git reads without optional writes or configured helpers.
 
     The fixed builtins read refs, config, worktree inventory, the raw index and the
@@ -362,9 +350,7 @@ def inventory(repo: Path) -> list[tuple[Path, list[bytes]]]:
     """
     # Git reports the storage format from extensions.objectFormat, defaulting to SHA-1.
     _, oid_width = object_format(repo)
-    return parse_inventory(
-        git(repo, "worktree", "list", "--porcelain", "-z"), oid_width
-    )
+    return parse_inventory(git(repo, "worktree", "list", "--porcelain", "-z"), oid_width)
 
 
 def object_format(path: Path) -> tuple[str, int]:
@@ -399,11 +385,7 @@ def parse_inventory(data: bytes, oid_width: int) -> list[tuple[Path, list[bytes]
     for record in data[:-2].split(b"\0\0"):
         location, *fields = record.split(b"\0")
         path = Path(os.fsdecode(location[9:]))
-        if (
-            not location.startswith(b"worktree ")
-            or not path.is_absolute()
-            or path in seen
-        ):
+        if not location.startswith(b"worktree ") or not path.is_absolute() or path in seen:
             raise KeepError("invalid worktree inventory path")
         validate_fields(fields, oid_width)
         seen.add(path)
@@ -428,10 +410,7 @@ def validate_fields(fields: list[bytes], oid_width: int) -> None:
         or not core[0].startswith(b"HEAD ")
         or not OID.fullmatch(core[0][5:])
         or len(core[0][5:]) != oid_width
-        or not (
-            core[1] == b"detached"
-            or (core[1].startswith(b"branch refs/heads/") and len(core[1]) > 18)
-        )
+        or not (core[1] == b"detached" or (core[1].startswith(b"branch refs/heads/") and len(core[1]) > 18))
     ):
         raise KeepError("invalid worktree inventory identity")
     if any(byte in core[-1] for byte in (b"\n", b"\r", b"\0")):
@@ -445,9 +424,7 @@ def validate_fields(fields: list[bytes], oid_width: int) -> None:
         raise KeepError("unknown or duplicate worktree inventory field")
 
 
-def check_admin(
-    repo: Path, common: Path, records: list[tuple[Path, list[bytes]]]
-) -> None:
+def check_admin(repo: Path, common: Path, records: list[tuple[Path, list[bytes]]]) -> None:
     """Keep globally when pruning could orphan an admin dir or Git reports prune output.
 
     Parameters:
@@ -460,9 +437,7 @@ def check_admin(
         KeepError: The evidence is unsafe or incomplete.
     """
     for path, fields in records:
-        if any(
-            field == b"prunable" or field.startswith(b"prunable ") for field in fields
-        ):
+        if any(field == b"prunable" or field.startswith(b"prunable ") for field in fields):
             raise KeepError(f"Git reports {str(path)!r} prunable")
     root = common / "worktrees"
     if present(root):
@@ -474,8 +449,7 @@ def check_admin(
             target = dotgit.read_bytes().rstrip(b"\n")
             if (
                 not target.startswith(b"gitdir: ")
-                or (dotgit.parent / os.fsdecode(target[8:])).resolve()
-                != admin.resolve()
+                or (dotgit.parent / os.fsdecode(target[8:])).resolve() != admin.resolve()
             ):
                 raise KeepError(f"admin dir {str(admin)!r} has no matching `.git` file")
     git(repo, "worktree", "prune", "--dry-run", "--verbose", silent=True)
@@ -523,19 +497,13 @@ def snapshot(lsof: Path) -> list[Path]:
         KeepError: `lsof` fails or reports no working directory at all.
     """
     cwd_fields = out(lsof, "lsof cwd", "-d", "cwd", "-F0n").split(b"\0")
-    cwd_paths = [
-        field[1:]
-        for item in cwd_fields
-        if (field := item.lstrip(b"\n")).startswith(b"n/")
-    ]
+    cwd_paths = [field[1:] for item in cwd_fields if (field := item.lstrip(b"\n")).startswith(b"n/")]
     if not cwd_paths:
         raise KeepError("no process cwd evidence")
     return [Path(os.fsdecode(cwd)).resolve() for cwd in cwd_paths]
 
 
-def check_activity(
-    path: Path, admin: Path, holds: set[Path], now: float, processes: Processes
-) -> None:
+def check_activity(path: Path, admin: Path, holds: set[Path], now: float, processes: Processes) -> None:
     """Hold known owned work, active process cwd paths and recently touched worktrees.
 
     Parameters:
@@ -619,9 +587,7 @@ def check_tree(path: Path, skip: frozenset[Path]) -> None:
     # Omit status: attributes or driver configuration can change after any preflight.
     loose, ignored = untracked(path)
     regenerable = [entry for entry in ignored if regenerable_entry(entry)]
-    skip = skip.union(
-        path / os.fsdecode(entry[:-1]) for entry in regenerable if entry[-1:] == b"/"
-    )
+    skip = skip.union(path / os.fsdecode(entry[:-1]) for entry in regenerable if entry[-1:] == b"/")
     check_nested(path, skip)
     blocked = [entry for entry in ignored if entry not in regenerable]
     if loose or blocked:
@@ -641,9 +607,7 @@ def check_tree(path: Path, skip: frozenset[Path]) -> None:
         if config(path, key, "--type=bool") == "true":
             raise KeepError(f"`{key}` is enabled")
     if config(path, "core.filemode", "--type=bool") == "false":
-        raise KeepError(
-            "`core.filemode` is disabled; executable-bit changes may be hidden"
-        )
+        raise KeepError("`core.filemode` is disabled; executable-bit changes may be hidden")
     check_content(path)
 
 
@@ -668,7 +632,7 @@ def untracked(path: Path) -> tuple[list[bytes], list[bytes]]:
     ordered = sorted(entry for entry in git(path, *listing, "-z").split(b"\0") if entry)
     ignored = [
         entry
-        for entry, after in zip(ordered, [*ordered[1:], b""])
+        for entry, after in zip(ordered, [*ordered[1:], b""], strict=False)
         if not (entry[-1:] == b"/" and after.startswith(entry))
     ]
     return [entry for entry in loose.split(b"\0") if entry], ignored
@@ -693,10 +657,7 @@ def regenerable_entry(entry: bytes) -> bool:
     if entry[-1:] == b"/":
         name = entry[:-1]
         return name in REGENERABLE_PATHS or name.rpartition(b"/")[2] in REGENERABLE_DIRS
-    return (
-        entry in REGENERABLE_PATHS
-        or REGENERABLE_FILES.fullmatch(entry.rpartition(b"/")[2]) is not None
-    )
+    return entry in REGENERABLE_PATHS or REGENERABLE_FILES.fullmatch(entry.rpartition(b"/")[2]) is not None
 
 
 def check_submodules(path: Path, admin: Path) -> frozenset[Path]:
@@ -720,9 +681,7 @@ def check_submodules(path: Path, admin: Path) -> frozenset[Path]:
         if present(sub / ".git"):
             stores.add(check_submodule(sub, oid, admin))
             roots.add(sub)
-        elif present(sub) and (
-            sub.is_symlink() or not sub.is_dir() or any(sub.iterdir())
-        ):
+        elif present(sub) and (sub.is_symlink() or not sub.is_dir() or any(sub.iterdir())):
             raise KeepError(f"gitlink path holds files but no repository: {str(sub)!r}")
     modules = admin / "modules"
     if present(modules):
@@ -812,9 +771,7 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     # `HEAD` too: a detached commit recorded as the gitlink may exist only here.
     ahead = git(sub, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes")
     if ahead != b"0\n":
-        raise KeepError(
-            f"submodule has local commits outside its remotes: {str(sub)!r}"
-        )
+        raise KeepError(f"submodule has local commits outside its remotes: {str(sub)!r}")
     # Tags stay out of the count above (a fork's upstream tags are not on its remote
     # branches), but any other namespace, a stash included, lives only in this store.
     refs = git(sub, "for-each-ref", "--format=%(refname)").split(b"\n")
@@ -869,13 +826,9 @@ def check_content(path: Path, head: str | None = None) -> None:
         match = pattern.fullmatch(record)
         if match is None or len(match[2]) != width:
             raise KeepError(f"unsupported {source} entry: {record!r}")
-        mode, oid, remaining = blob(
-            path, match[3], algorithm, remaining=remaining, deadline=deadline
-        )
+        mode, oid, remaining = blob(path, match[3], algorithm, remaining=remaining, deadline=deadline)
         if (mode, oid) != (match[1], match[2].decode()):
-            raise KeepError(
-                f"tracked content or mode differs from {source}: {match[3]!r}"
-            )
+            raise KeepError(f"tracked content or mode differs from {source}: {match[3]!r}")
         # The last entry has no next iteration; its EOF read or final revalidation
         # may have crossed the deadline after the last in-blob clock check.
         if time.monotonic() > deadline:
@@ -954,16 +907,10 @@ def blob(
                 stack.callback(os.close, descriptor)
                 walked.append((part, parent_fd, descriptor))
         except OSError as exc:
-            raise KeepError(
-                f"cannot open tracked parent without following links: {name!r}: {exc}"
-            ) from exc
-        result = leaf_blob(
-            walked[-1][2], leaf, algorithm, remaining=remaining, deadline=deadline
-        )
+            raise KeepError(f"cannot open tracked parent without following links: {name!r}: {exc}") from exc
+        result = leaf_blob(walked[-1][2], leaf, algorithm, remaining=remaining, deadline=deadline)
         for part, parent, descriptor in reversed(walked):
-            current = os.stat(
-                part, dir_fd=None if parent < 0 else parent, follow_symlinks=False
-            )
+            current = os.stat(part, dir_fd=None if parent < 0 else parent, follow_symlinks=False)
             if identity(current) != identity(os.fstat(descriptor)):
                 raise KeepError(f"tracked parent changed during hash: {name!r}")
         return result
@@ -1006,9 +953,7 @@ def leaf_blob(
     if mode == b"unsupported":
         return mode, "", remaining
     # Never block on a FIFO or follow a symlink swapped in after the stat.
-    descriptor = os.open(
-        leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-    )
+    descriptor = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     try:
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode):
@@ -1025,11 +970,7 @@ def leaf_blob(
         after = os.fstat(descriptor)
         result = digest.hexdigest()
         current = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
-        if (
-            size != before.st_size
-            or stamp(before) != stamp(after)
-            or stamp(before) != stamp(current)
-        ):
+        if size != before.st_size or stamp(before) != stamp(after) or stamp(before) != stamp(current):
             raise KeepError(f"tracked entry changed during hash: {leaf!r}")
         return entry_mode(before), result, remaining - size
     finally:
@@ -1171,11 +1112,7 @@ def check_borrowed(
         KeepError: The evidence is unsafe or incomplete.
     """
     roots = [common, common / "worktrees", *borrower_gitdirs]
-    others = [
-        other
-        for other, fields in records
-        if b"bare" not in fields and other.resolve() != path
-    ]
+    others = [other for other, fields in records if b"bare" not in fields and other.resolve() != path]
     seen = set()
     while others:
         other = others.pop().resolve(strict=True)
@@ -1184,15 +1121,13 @@ def check_borrowed(
         if other in seen:
             continue
         seen.add(other)
-        other_admin = Path(
-            os.fsdecode(git(other, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))
-        ).resolve(strict=True)
+        other_admin = Path(os.fsdecode(git(other, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))).resolve(
+            strict=True
+        )
         if inside(other_admin, admin) or inside(other_admin, path):
             raise KeepError(f"another checkout uses gitdir {str(other_admin)!r}")
         roots.append(other_admin)
-        others.extend(
-            submodule for submodule in gitlinks(other) if present(submodule / ".git")
-        )
+        others.extend(submodule for submodule in gitlinks(other) if present(submodule / ".git"))
 
     check_stores(path, admin, roots)
 
@@ -1322,12 +1257,10 @@ def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
                 dirs[:] = [name for name in dirs if name in {"objects", "modules"}]
             if any((current / name).is_symlink() for name in dirs):
                 raise symlinked(current)
-            if {"objects", "HEAD", "config"}.issubset(
-                set(dirs) | set(names)
-            ) and inside(current.resolve(), admin):
-                target = config(
-                    path, "core.worktree", "--file", str(current / "config")
-                )
+            if {"objects", "HEAD", "config"}.issubset(set(dirs) | set(names)) and inside(
+                current.resolve(), admin
+            ):
+                target = config(path, "core.worktree", "--file", str(current / "config"))
                 if target and not inside((current / target).resolve(), path):
                     raise KeepError(f"another checkout uses gitdir {str(current)!r}")
             location = current / "alternates"
@@ -1338,9 +1271,7 @@ def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
             ):
                 for target_path in alternates(location):
                     if inside(target_path, admin) or inside(target_path, path):
-                        raise KeepError(
-                            f"{LINK_RULES[ALTERNATES][1]} {str(location)!r}"
-                        )
+                        raise KeepError(f"{LINK_RULES[ALTERNATES][1]} {str(location)!r}")
 
 
 class Link(NamedTuple):
@@ -1419,9 +1350,7 @@ def lineage(path: Path) -> set[tuple[int, int]]:
     return found
 
 
-def scan_links(
-    roots: list[Path], registered: set[tuple[int, int]], store: Path, cwd: Path
-) -> list[Link]:
+def scan_links(roots: list[Path], registered: set[tuple[int, int]], store: Path, cwd: Path) -> list[Link]:
     """Collect every Git link into another repository inside the declared scan roots.
 
     Walks without following symlinks. Registered checkouts are walked like any
@@ -1461,21 +1390,14 @@ def scan_links(
             dirs[:] = [name for name in dirs if identity_of(current / name) != stored]
             gitdir = "HEAD" in names and "objects" in dirs
             watched = METADATA_NAMES | (GITDIR_CHILDREN if gitdir else frozenset())
-            if any(
-                (current / name).is_symlink()
-                for name in watched.intersection(dirs + names)
-            ):
+            if any((current / name).is_symlink() for name in watched.intersection(dirs + names)):
                 raise symlinked(current)
             if ".git" in names and identity_of(current) not in registered:
                 where = current / ".git"
-                links.append(
-                    Link(GITDIR, where, pointer(where, b"gitdir: ", "gitdir file"))
-                )
+                links.append(Link(GITDIR, where, pointer(where, b"gitdir: ", "gitdir file")))
             if "commondir" in names:
                 where = current / "commondir"
-                links.append(
-                    Link(COMMONDIR, where, pointer(where, b"", "commondir file"))
-                )
+                links.append(Link(COMMONDIR, where, pointer(where, b"", "commondir file")))
             if gitdir:
                 dirs[:] = [name for name in dirs if name in GITDIR_CHILDREN]
                 links.extend(gitdir_links(current, cwd))
@@ -1500,9 +1422,7 @@ def gitdir_links(gitdir: Path, cwd: Path) -> list[Link]:
         raise symlinked(gitdir / "objects")
     location = info / "alternates"
     if present(location):
-        links.extend(
-            Link(ALTERNATES, location, target) for target in alternates(location)
-        )
+        links.extend(Link(ALTERNATES, location, target) for target in alternates(location))
     try:
         value = declared_worktree(cwd, gitdir)
     except SCAN_ERRORS as exc:
@@ -1669,13 +1589,9 @@ def check_conversion(path: Path) -> None:
     Raises:
         KeepError: A filter or conversion setting applies, or Git cannot be read.
     """
-    attrs = git(
-        path, "check-attr", "-z", "--stdin", "-a", data=git(path, "ls-files", "-z")
-    )
+    attrs = git(path, "check-attr", "-z", "--stdin", "-a", data=git(path, "ls-files", "-z"))
     check_attributes(attrs)
-    if git(
-        path, "config", "--null", "--get", "core.autocrlf", missing=1
-    ).lower() not in (b"", b"false\0"):
+    if git(path, "config", "--null", "--get", "core.autocrlf", missing=1).lower() not in (b"", b"false\0"):
         raise KeepError("conversion config: core.autocrlf")
     for key in ("core.eol", "core.safecrlf"):
         if git(path, "config", "--null", "--get", key, missing=1):
@@ -1729,7 +1645,7 @@ def check_attributes(attrs: bytes) -> None:
     fields = attrs.split(b"\0")
     if fields[-1] or (len(fields) - 1) % 3:
         raise KeepError("malformed attribute scan")
-    filters = zip(fields[0:-1:3], fields[1::3], fields[2::3])
+    filters = zip(fields[0:-1:3], fields[1::3], fields[2::3], strict=True)
     filtered = [(name, value) for name, attr, value in filters if attr == b"filter"]
     if filtered:
         raise KeepError(f"filter attributes on tracked paths: {filtered!r}")
@@ -1759,11 +1675,7 @@ def check_upstream(path: Path, branch: str) -> str:
         merge = config(path, f"branch.{branch}.merge")
         if not remote or remote == "." or not merge.startswith("refs/heads/"):
             raise KeepError("no configured remote upstream")
-        upstream = (
-            git(path, "rev-parse", "--symbolic-full-name", "@{upstream}")
-            .decode()
-            .rstrip("\n")
-        )
+        upstream = git(path, "rev-parse", "--symbolic-full-name", "@{upstream}").decode().rstrip("\n")
     except UnicodeDecodeError as exc:
         raise KeepError("non-UTF-8 upstream config or ref") from exc
     if not upstream.startswith("refs/remotes/"):
@@ -1817,9 +1729,7 @@ def check_remote(path: Path, branch: str, base: str, gh: Path) -> str:
         try:
             fetched = check_upstream(path, branch)
         except KeepError as exc:
-            raise KeepError(
-                f"no PR; live upstream not checked; local upstream unavailable: {exc}"
-            ) from exc
+            raise KeepError(f"no PR; live upstream not checked; local upstream unavailable: {exc}") from exc
         raise KeepError(f"no PR; live upstream not checked; {fetched}")
     merged = [pr["number"] for pr in prs if pr["state"] == "MERGED"]
     if len(merged) != 1:
@@ -1847,17 +1757,9 @@ def check_remote(path: Path, branch: str, base: str, gh: Path) -> str:
         or config(path, f"branch.{branch}.remote")
         or "origin"
     )
-    url = (
-        git(path, "remote", "get-url", "--push", "--all", "--", remote)
-        .decode()
-        .rstrip("\n")
-    )
+    url = git(path, "remote", "get-url", "--push", "--all", "--", remote).decode().rstrip("\n")
     source = SOURCE.fullmatch(url) if "\n" not in url else None
-    host = (
-        base.partition("/")[0]
-        if base.count("/") == 2
-        else os.environ.get("GH_HOST", "github.com")
-    )
+    host = base.partition("/")[0] if base.count("/") == 2 else os.environ.get("GH_HOST", "github.com")
     head = git(path, "rev-parse", "--verify", "HEAD").strip()
     actual = (
         info["state"],
@@ -1897,9 +1799,7 @@ def declared_roots(roots: list[Path]) -> list[Path]:
     return resolved
 
 
-def collect_links(
-    scope: Scope, repo: Path, records: list[tuple[Path, list[bytes]]], common: Path
-) -> None:
+def collect_links(scope: Scope, repo: Path, records: list[tuple[Path, list[bytes]]], common: Path) -> None:
     """Walk the declared roots once, so every candidate shares one outcome.
 
     Parameters:
@@ -1999,9 +1899,7 @@ def assess(
     if not branch_ref.startswith(b"refs/heads/"):
         raise KeepError("detached HEAD")
     branch = branch_ref[len(b"refs/heads/") :].decode("utf-8")
-    admin = Path(
-        os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))
-    ).resolve(strict=True)
+    admin = Path(os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))).resolve(strict=True)
     if admin.parent != common / "worktrees":
         raise KeepError("not a linked worktree of this repository")
     head = git(path, "rev-parse", "--verify", "HEAD")
@@ -2017,14 +1915,10 @@ def assess(
         Raises:
             KeepError: The inventory or `HEAD` differs from the one assessed.
         """
-        if inventory(opts.repo) != records or head != git(
-            path, "rev-parse", "--verify", "HEAD"
-        ):
+        if inventory(opts.repo) != records or head != git(path, "rev-parse", "--verify", "HEAD"):
             raise KeepError("worktree inventory or HEAD changed during remote proof")
 
-    reason = attempt(
-        failures, lambda: check_remote(path, branch, opts.base_repo, opts.gh)
-    )
+    reason = attempt(failures, lambda: check_remote(path, branch, opts.base_repo, opts.gh))
     attempt(failures, unchanged)
     attempt(failures, lambda: check_admin(opts.repo, common, records))
     borrowers = opts.borrower_gitdirs or ()
@@ -2144,8 +2038,7 @@ def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
     if not OID.fullmatch(os.fsencode(head)):
         raise KeepError("handback requires a full lowercase commit object ID")
     if path.absolute() != path.resolve(strict=True) or not any(
-        registered == path.absolute() and fields[0] != b"bare"
-        for registered, fields in inventory(repo)
+        registered == path.absolute() and fields[0] != b"bare" for registered, fields in inventory(repo)
     ):
         raise KeepError("no matching exact registered worktree")
     path = path.absolute()
@@ -2240,9 +2133,7 @@ def parse_args() -> argparse.Namespace:
         "base_repo",
         help="owner/repo or host/owner/repo for GitHub (unused in handback mode)",
     )
-    parser.add_argument(
-        "--worktree", type=Path, help="evaluate only this exact registered path"
-    )
+    parser.add_argument("--worktree", type=Path, help="evaluate only this exact registered path")
     parser.add_argument(
         "--hold",
         type=Path,
@@ -2284,9 +2175,7 @@ def configure_git(override: str | None) -> None:
     if overrides:
         raise KeepError(f"unexpected Git repository overrides: {', '.join(overrides)}")
     executable = binary(GIT_LOCATIONS if override is None else (override,), "git")
-    version = GIT_VERSION.fullmatch(
-        out(executable, "git --version", "--version", tool="git")
-    )
+    version = GIT_VERSION.fullmatch(out(executable, "git --version", "--version", tool="git"))
     if version is None or (int(version[1]), int(version[2])) < (2, 36):
         raise KeepError("git too old to neutralize fsmonitor safely")
     GIT_BINARY.set(executable)
@@ -2317,27 +2206,20 @@ def main(
     try:
         configure_git(git_binary)
         if opts.handback_head is not None:
-            return report_handback(
-                opts, check_handback(opts.repo, opts.worktree, opts.handback_head)
-            )
+            return report_handback(opts, check_handback(opts.repo, opts.worktree, opts.handback_head))
         opts.gh = binary(
-            tuple(str(path / "gh") for path in BIN_DIRS)
-            if gh_binary is None
-            else (gh_binary,),
+            tuple(str(path / "gh") for path in BIN_DIRS) if gh_binary is None else (gh_binary,),
             "gh",
         )
         opts.processes = Processes(
             binary(
-                tuple(str(path / "lsof") for path in BIN_DIRS)
-                if lsof_binary is None
-                else (lsof_binary,),
+                tuple(str(path / "lsof") for path in BIN_DIRS) if lsof_binary is None else (lsof_binary,),
                 "lsof",
             )
         )
         records = inventory(opts.repo)
         common = (
-            opts.repo
-            / os.fsdecode(git(opts.repo, "rev-parse", "--git-common-dir").rstrip(b"\n"))
+            opts.repo / os.fsdecode(git(opts.repo, "rev-parse", "--git-common-dir").rstrip(b"\n"))
         ).resolve(strict=True)
         opts.hold = {path.resolve() for path in opts.hold}
         selected = opts.worktree.resolve() if opts.worktree is not None else None
@@ -2368,9 +2250,7 @@ def main(
             matched = True
             if index == 0 or b"bare" in fields:
                 raise KeepError("main or bare checkout")
-            if any(
-                field == b"locked" or field.startswith(b"locked ") for field in fields
-            ):
+            if any(field == b"locked" or field.startswith(b"locked ") for field in fields):
                 raise KeepError("locked")
             if global_hold is not None:
                 raise KeepError(global_hold)
@@ -2386,9 +2266,7 @@ def main(
         except SCAN_ERRORS as exc:
             keep(path, exc, scope, scope_known=scope_known, notes=tuple(notes))
         else:
-            verdict(
-                path, "eligible", reason, scope_known=scope_known, notes=tuple(notes)
-            )
+            verdict(path, "eligible", reason, scope_known=scope_known, notes=tuple(notes))
     if not matched:
         verdict(
             opts.worktree or opts.repo,

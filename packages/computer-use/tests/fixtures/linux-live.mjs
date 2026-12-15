@@ -22,7 +22,7 @@ const child = spawn(
 	[
 		"--",
 		process.execPath,
-		path.join(packageDir, "..", "..", "scripts", "run-vitest.ts"),
+		path.join(packageDir, "..", "test-lib", "src", "run-vitest.ts"),
 		"node",
 		"test/linux-live.test.mjs",
 		"--coverage.enabled=false",

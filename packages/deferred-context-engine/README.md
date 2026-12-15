@@ -315,9 +315,8 @@ The stock Pi 1.9.0 API already provides `exposure`, `prepareLoadout`, `context_w
 
 ## Verification
 
-`make check-deferred-context-package-contract` packs the tarball, installs it alone into exact stock Pi `1.9.0` and
-drives real calls through the faux provider: deferral up front, an always-active pin, `search_tools` discovery and
-promotion, the `blockedTools` deny list, and invalid parameters as the failure path.
+The package's tests drive deferral, pins and tool discovery with scripted responses.
+`make check-packages` installs each real tarball in a temporary project and verifies that stock Pi loads the declared extension.
 
 ## No-claim boundaries
 

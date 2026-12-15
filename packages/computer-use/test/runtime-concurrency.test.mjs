@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { test } from "vitest";
 import { canRetryInForeground, outcomeAfterCheck, outcomeAfterObservedValues, prepareAction } from "../src/actions.ts";
 import { nodeByRef, parseLookResponse } from "../src/outline.ts";
 import { ResourceScheduler, StaleResourceStateError, StateStore } from "../src/runtime.ts";
 import { changesBetween, stabilizeRefs } from "../src/view.ts";
-import { test } from "vitest";
 
 test("runtime concurrency and isolation", async () => {
 	// Mock work yields cooperatively; no fixed delay is used to infer scheduler readiness.

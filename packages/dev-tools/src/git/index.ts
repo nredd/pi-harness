@@ -251,12 +251,12 @@ export function registerGitTools(pi: ExtensionAPI): void {
 		label: "git commit",
 		description:
 			"Stage the named paths, commit exactly those paths (a merge requires approval of every changed index path) with a subject plus optional why and `Changes:` bullets (Claude attribution appended), then push the current branch. Never skips hooks or signing. Hook failures are relayed; a hook that modified files means re-stage and call again. A push failure leaves the commit in place and says so.",
-		promptSnippet: "Commit named files in house style and push (never `bash git commit`)",
+		promptSnippet: "Commit named files and push (never `bash git commit`)",
 		annotations: MUTATING,
 		parameters: Type.Object({
 			cwd: Cwd,
 			subject: Type.String({
-				description: "Capitalized imperative, <= 72 chars, no trailing period, no `feat:` prefix.",
+				description: "A nonempty, single-line commit subject.",
 			}),
 			why: Type.Optional(
 				Type.String({ description: "Prose paragraph before the bullets, only when the subject cannot carry it." }),
@@ -304,12 +304,7 @@ export function registerGitTools(pi: ExtensionAPI): void {
 			if (subjectProblem) return fail("validate", `subject rejected: ${subjectProblem}`);
 			const pathProblem = assertExplicitPaths(params.paths);
 			if (pathProblem) return fail("validate", pathProblem);
-			let message: string;
-			try {
-				message = buildCommitMessage({ subject: params.subject, why: params.why, changes: params.changes });
-			} catch (e) {
-				return fail("validate", (e as Error).message);
-			}
+			const message = buildCommitMessage(params);
 
 			let merge: Awaited<ReturnType<typeof prepareMerge>>;
 			try {

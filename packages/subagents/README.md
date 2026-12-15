@@ -99,8 +99,7 @@ A fired job keeps a lease-renewal interval on the injected clock until its run
 settles, so `clock.pending` counts it: drain the run's promise chain (e.g.
 `setImmediate`) before asserting `pending === 0`.
 
-`npm test` launches Vitest through the shared
-`scripts/run-vitest.ts` launcher. It gives the child a temporary `HOME`, `USERPROFILE`,
+`npm test` launches Vitest through `../test-lib/src/run-vitest.ts`. It gives the child a temporary `HOME`, `USERPROFILE`,
 `XDG_CONFIG_HOME`, `PI_CODING_AGENT_DIR` and `PI_SUBAGENTS_CONFIG_DIR` before imports,
 then removes that home on exit. Operator `agentModels`/model-tier policy must not affect
 fixture dispatch; runtime tier defaults and operator files remain unchanged. The command-level
@@ -110,8 +109,8 @@ retains its operator environment. The explicit live smoke command
 `PI_E2E_LIVE=1 npm run test:e2e` needs the operator's configured Pi login; it is not a
 hermetic verification gate. Without that opt-in, `test:e2e` runs the scripted faux suite.
 
-`npm run check` runs Biome, TypeScript, the full Vitest suite and `test:bun`, the same full suite on Bun 1.4.4 through
-`scripts/run-vitest.ts bun` (no native `bun test` subset). The four session scenario
+`npm run check` runs the package's Node and Bun suites through `../test-lib/src/run-vitest.ts`.
+The four session scenario
 files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tests/scenarios/worktree-isolation-e2e.test.ts`) run under
 both engines. They target stock Pi 1.9 via the shared test workspace’s `createHarness`
 and `createInteractiveHarness`/`@xterm/headless`, real child sessions and git, one injected extension
@@ -1098,7 +1097,7 @@ Alias candidates are resolved in order against authenticated models. Agent recor
 
 ### `enterprise.local.json` format
 
-The one definition of the manifest; `release/pi_release/enterprise_local.py` (`load` / `validate`) is the reference validator, and `pi-subagents`, `pi-session-kit` (title aliases) and the validator agree on every case in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps each case to its mode bits and verdict). A manifest is accepted only when all hold:
+The subagents and session-kit readers share the cases in `packages/test-lib/tests/fixtures/enterprise-local/`. Their respective tests check model aliases and titles.
 
 - It is a regular file at `<agentDir>/enterprise.local.json`: a symlink (even to a valid file) is refused (opened with `O_NOFOLLOW`; where that flag is unavailable, an explicit `lstat` refuses it first), and absence is not an error
 - Its mode has no group or other bits (`0600`; `0644`, `0640` and `0604` are refused)
@@ -1515,7 +1514,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ## Architecture
 
-`pi.extensions` loads the generated `dist/index.ts` bundle. Edit `src/`, never `dist/`; `npm run build`, `npm run check` and root `make install-owned` build it. The map below groups the runtime boundaries; contributor commands are [here](#package-layout-and-development).
+Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it.
 
 ```
 examples/
@@ -2506,9 +2505,9 @@ Formatting and linting use the root `biome.json`. Four scoped rules retain the f
 
 `npm run typecheck` includes all TypeScript tests and fixtures with unchecked indexed access and erasable syntax enforced. The JavaScript build entry opts into TypeScript checking too. Indexed fixture lookups make their existing setup/bounds assumptions explicit; malformed-input probes retain their original runtime inputs. The recording hook map deliberately erases SDK event signatures because it stores every hook and wiring probes pass only the fields that hook reads. Real-host suites retain the complete SDK boundary.
 
-`npm run bench` runs Vitest benchmarks once through the shared temp sandbox without replacing the operator home. For interactive watch mode, run `node ../../scripts/run-vitest.ts node --keep-home bench --watch` from this package directory and press `q` to quit cleanly. Appending `-- --watch` to the npm script does not override its `--run`. Vitest 5 moved `bench` from a top-level export to the test context, so a fixture adapter preserves the named cases and sampling options through that native API. Vitest's dedicated benchmark project selects only `tests/*.bench.ts`, not the ordinary test suite. The A/B comparison command is `node tests/fixtures/ab.mjs <ref>`, run from this package directory; it has no npm script because the layout standard allows only `bench` for benchmarks. It exports the base ref with `git archive` and benchmarks it at the same package-relative path, reading medians from Vitest's JSON reporter. Workspace siblings resolve to the working tree on both sides, so a comparison is invalid when the change under test is in a sibling package.
+`npm run bench` runs Vitest benchmarks once through the shared temp sandbox without replacing the operator home. For interactive watch mode, run `node ../test-lib/src/run-vitest.ts node --keep-home bench --watch` from this package directory and press `q` to quit cleanly. Appending `-- --watch` to the npm script does not override its `--run`. Vitest 5 moved `bench` from a top-level export to the test context, so a fixture adapter preserves the named cases and sampling options through that native API. Vitest's dedicated benchmark project selects only `tests/*.bench.ts`, not the ordinary test suite. The A/B comparison command is `node tests/fixtures/ab.mjs <ref>`, run from this package directory; it has no npm script because the layout standard allows only `bench` for benchmarks. It exports the base ref with `git archive` and benchmarks it at the same package-relative path, reading medians from Vitest's JSON reporter. Workspace siblings resolve to the working tree on both sides, so a comparison is invalid when the change under test is in a sibling package.
 
-`prepublishOnly` is removed because publishing is owned by the monorepo release workflow, not a package-local shortcut: `scripts/release_descriptors.py` runs this workspace's `check`, and `scripts/npm_release.py` packs once and exercises those bytes through stock Pi before `.github/workflows/publish.yml` publishes the verified tarball. `prepack` still builds local tarballs. Use the release workflow, not direct `npm publish`, for publication.
+The [publication workflow](../../docs/releases.md) publishes the tested package archive. The local `prepack` runs the build.
 
 ### Changelog fragments
 
@@ -2521,11 +2520,9 @@ references and attribution stay in the bullet. One file per issue/category; upda
 when the same issue has more to say. Nested paths, extra files, symlinks and duplicate bullets
 are refused. Issue numbers are checked syntactically, not against GitHub's live API.
 
-From the repository root, `make check-changelog-fragments` validates without writing and runs
-under `make check-scripts` / `make check`. `make fold-changelog` explicitly inserts fragments
-into `[Unreleased]`, then removes only consumed files. It does not choose a version, create a
-release heading, publish, tag or run automatically during publication. Review and commit the
-fold separately before a release. See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
+From the repository root, `make check-contracts` validates without writing.
+`make fold-changelog PACKAGE=subagents` inserts validated fragments into Unreleased and removes the consumed files.
+Review the result and prepare the release heading before [publication](../../docs/releases.md#changelog-fragments).
 
 The initial migration moves 49 exact historical bullets. Eighteen bullets remain in
 `[Unreleased]`: the repeated issue/category groups `330.fixed` (five), `436.fixed` (two),
@@ -2546,7 +2543,7 @@ compatibility change is agreed. Keep prose short and factual; report measured ev
 From the repository root:
 
 ```sh
-make install-owned
+make install
 npm run check --workspace @nredd/pi-subagents
 make check
 ```
@@ -2554,7 +2551,7 @@ make check
 For iteration from `packages/subagents`:
 
 ```sh
-node ../../scripts/run-vitest.ts node tests/tool-description-mode.test.ts
+node ../test-lib/src/run-vitest.ts node tests/tool-description-mode.test.ts
 npm run test:e2e
 npm run bench
 ```
@@ -2565,7 +2562,7 @@ The full workspace check builds the runtime and runs Biome, strict TypeScript an
 suite on Node and Bun. `test:e2e` defaults to scripted faux providers;
 `PI_E2E_LIVE=1 npm run test:e2e` uses the operator's login (optional `PI_PROVIDER` /
 `PI_MODEL`), not an isolated gate. Benchmarks are opt-in and separate from ordinary performance
-tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the [stock Pi 1.9 terminal fixture](../../tests/lib/src/interactive.ts). The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing, detached-session reload and injected-home discovery are not stock contracts. Stock tests do not manufacture `ctx.session` or resource-loader `homeDir`.
+tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the [stock Pi 1.9 terminal fixture](../../packages/test-lib/src/interactive.ts). The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing, detached-session reload and injected-home discovery are not stock contracts. Stock tests do not manufacture `ctx.session` or resource-loader `homeDir`.
 
 `tests/{restart-lifecycle-diagnosis,stale-ctx-captured,stale-ctx-recovery}.test.ts` import
 `createHarness` and the faux builders from `@nredd/pi-test-lib/harness`, not the fork's `/testing`
@@ -2594,10 +2591,7 @@ Update this README for user behavior, defaults, events, RPC fields and workflow 
 not unstable line numbers. Never alter another worktree or use destructive Git commands to pass a gate.
 The root contribution, commit and release policies replace the retired standalone conventions.
 
-Publish through the signed-tag monorepo [release workflow](../../docs/releases.md), not direct
-`npm publish` or the removed `prepublishOnly`. `prepack` builds local tarballs;
-`npm pack --dry-run` inspects membership. Root packed-package contracts verify the shipped bytes.
-The upstream lightweight-auditor example is superseded by the [custom-agent example](#custom-agents).
+Use the [monorepo release workflow](../../docs/releases.md). The package contract loads the inspected archive in a temporary project.
 
 ## Security Policy
 

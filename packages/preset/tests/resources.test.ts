@@ -5,10 +5,10 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
-import { modelLeaks, modelValues, TIER_REF } from "@nredd/pi-test-lib/model-guard";
-import { RETIRED_WORKER_RULE, retiredWorkerRules } from "@nredd/pi-test-lib/review-policy";
 import Schema from "typebox/schema";
 import { test } from "vitest";
+import { modelLeaks, modelValues, TIER_REF } from "../../test-lib/src/model-guard.ts";
+import { RETIRED_WORKER_RULE, retiredWorkerRules } from "../../test-lib/src/review-policy.ts";
 import { frontmatterOf, type Json, manifest, pkgRoot, readJson, readText, walk } from "./fixtures/package.ts";
 
 const AGENTS = [

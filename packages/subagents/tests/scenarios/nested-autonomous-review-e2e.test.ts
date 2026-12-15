@@ -4,9 +4,9 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "nod
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Context, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
-import { RETIRED_WORKER_RULE, retiredWorkerRules } from "@nredd/pi-test-lib/review-policy";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { RETIRED_WORKER_RULE, retiredWorkerRules } from "../../../test-lib/src/review-policy.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import { BACKGROUND_WAKE_HEADER } from "../../src/background-wake.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";

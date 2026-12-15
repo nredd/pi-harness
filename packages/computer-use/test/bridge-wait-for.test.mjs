@@ -1,8 +1,8 @@
 // wait_for through the public executor: native helper waits and CDP browser polling.
 import assert from "node:assert/strict";
 import { test, vi } from "vitest";
-import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { browserSnapshot, observeBrowser } from "./support/fake-browser.mjs";
+import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal()),

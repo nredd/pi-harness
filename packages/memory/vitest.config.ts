@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("memory", {
+const config = definePackageConfig(["src/**/*.ts"], {
 	provider: "istanbul",
 	test: { include: ["tests/**/*.test.ts"], setupFiles: ["./tests/fixtures/setup.ts"] },
 });

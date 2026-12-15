@@ -7,7 +7,15 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!**/dist", "!**/node_modules", "!**/coverage", "!forks", "!package-lock.json"]
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/coverage",
+      "!forks",
+      "!package-lock.json",
+      "!packages/subagents/examples/workflows"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -29,7 +37,8 @@
         "useConsistentArrayType": "error",
         "useConst": "error",
         "useShorthandFunctionType": "error",
-        "useSingleVarDeclarator": "error"
+        "useSingleVarDeclarator": "error",
+        "useImportType": "error"
       },
       "suspicious": {
         "noExtraNonNullAssertion": "error"
@@ -59,7 +68,9 @@
       ],
       "linter": {
         "rules": {
-          "style": { "noNonNullAssertion": "off" },
+          "style": {
+            "noNonNullAssertion": "off"
+          },
           "suspicious": {
             "noExplicitAny": "off",
             "noControlCharactersInRegex": "off",
@@ -72,7 +83,10 @@
       "includes": ["packages/deferred-context-engine/tests/**/*.ts"],
       "linter": {
         "rules": {
-          "suspicious": { "noExplicitAny": "off", "noImplicitAnyLet": "off" }
+          "suspicious": {
+            "noExplicitAny": "off",
+            "noImplicitAnyLet": "off"
+          }
         }
       }
     },
@@ -80,9 +94,15 @@
       "includes": ["packages/web-access/src/**/*.ts", "packages/web-access/tests/**/*.ts"],
       "linter": {
         "rules": {
-          "complexity": { "noBannedTypes": "off" },
-          "correctness": { "noUnsafeFinally": "off" },
-          "style": { "noNonNullAssertion": "off" },
+          "complexity": {
+            "noBannedTypes": "off"
+          },
+          "correctness": {
+            "noUnsafeFinally": "off"
+          },
+          "style": {
+            "noNonNullAssertion": "off"
+          },
           "suspicious": {
             "noExplicitAny": "off",
             "noControlCharactersInRegex": "off",
@@ -95,19 +115,15 @@
     },
     {
       "includes": ["packages/subscription-router/tests/fixtures/legacy-oracle/**"],
-      "formatter": { "enabled": false },
-      "linter": { "enabled": false },
-      "assist": { "enabled": false }
-    },
-    {
-      "includes": [
-        "tests/lib/tests/fixtures/enterprise-local/not_json.json",
-        "tests/lib/tests/fixtures/enterprise-local/not_json_near_secret.json",
-        "tests/lib/tests/fixtures/enterprise-local/nan_value.json"
-      ],
-      "formatter": { "enabled": false },
-      "linter": { "enabled": false },
-      "assist": { "enabled": false }
+      "formatter": {
+        "enabled": false
+      },
+      "linter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      }
     },
     {
       "includes": ["**/package.json", "**/tsconfig*.json", "biome.json", "!**/fixtures/**"],
@@ -116,6 +132,76 @@
           "indentStyle": "space",
           "indentWidth": 2
         }
+      }
+    },
+    {
+      "includes": ["**/test/**", "**/tests/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*", "**/*.bench.*"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "node:fs": {
+                    "importNames": ["mkdtemp", "mkdtempSync"],
+                    "message": "Use the test-lib temp-dir helper."
+                  },
+                  "fs": {
+                    "importNames": ["mkdtemp", "mkdtempSync"],
+                    "message": "Use the test-lib temp-dir helper."
+                  },
+                  "node:fs/promises": {
+                    "importNames": ["mkdtemp"],
+                    "message": "Use the test-lib temp-dir helper."
+                  },
+                  "fs/promises": {
+                    "importNames": ["mkdtemp"],
+                    "message": "Use the test-lib temp-dir helper."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/*/src/**",
+        "packages/*/scripts/**",
+        "packages/*/*.{js,mjs,ts,mts,cjs,cts}",
+        "!packages/*/*.config.*",
+        "!packages/*/*.test.*"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUndeclaredDependencies": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/test-lib/tests/fixtures/enterprise-local/not_json.json",
+        "packages/test-lib/tests/fixtures/enterprise-local/not_json_near_secret.json",
+        "packages/test-lib/tests/fixtures/enterprise-local/nan_value.json"
+      ],
+      "formatter": {
+        "enabled": false
+      },
+      "linter": {
+        "enabled": false
+      },
+      "assist": {
+        "enabled": false
+      }
+    },
+    {
+      "includes": ["tests/integration/baselines/**"],
+      "formatter": {
+        "enabled": false
       }
     }
   ]

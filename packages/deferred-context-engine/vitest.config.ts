@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("deferred-context-engine", {
+const config = definePackageConfig(["src/**/*.ts", "!src/types.ts"], {
 	provider: "istanbul",
 	test: {
 		include: ["tests/**/*.test.ts"],

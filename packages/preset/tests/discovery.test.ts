@@ -230,7 +230,7 @@ test("packed package resources load through Pi after an isolated npm install", (
 		);
 		assert.ok(loader.getSkills().skills.every((entry) => entry.filePath.startsWith(`${installed}/`)));
 		setPackageAgentsGate(["pi-preset"]);
-		const agents = loadCustomAgents(box.cwd, true, { homeDir: box.home });
+		const agents = loadCustomAgents(box.cwd, { homeDir: box.home });
 		assert.equal(agents.size, 9);
 		assert.ok([...agents.values()].every((agent) => agent.source === "package"));
 		assert.deepEqual(packageAgentDirs(box.cwd, { homeDir: box.home }), [join(installed, "agents")]);
@@ -310,7 +310,7 @@ test("package agents load with the shared skills, independently of Pi's source f
 			box.settingsManager.setPackages([entry]);
 			setPackageAgentsGate(["pi-preset"]);
 			assert.deepEqual(packageAgentDirs(box.cwd, { homeDir: box.home }), [join(pkgRoot, "agents")]);
-			const agents = loadCustomAgents(box.cwd, true, { homeDir: box.home });
+			const agents = loadCustomAgents(box.cwd, { homeDir: box.home });
 			assert.deepEqual([...agents.keys()].sort(), [
 				"architect",
 				"code-reviewer",
@@ -331,7 +331,7 @@ test("package agents load with the shared skills, independently of Pi's source f
 				SKILLS,
 			);
 			setPackageAgentsGate(false);
-			assert.equal(loadCustomAgents(box.cwd, true, { homeDir: box.home }).size, 0);
+			assert.equal(loadCustomAgents(box.cwd, { homeDir: box.home }).size, 0);
 			assert.deepEqual(
 				(await load(box))
 					.getSkills()
@@ -353,7 +353,7 @@ test("a global agent copy shadows the packaged agent until it is retired, then o
 		writeFileSync(copy, "---\nname: critic\ndescription: Local copy.\n---\nLocal.\n");
 		type Origin = [name: string, source: string | undefined, path: string | undefined];
 		const sources = (): Origin[] =>
-			[...loadCustomAgents(box.cwd, true, { homeDir: box.home }).entries()]
+			[...loadCustomAgents(box.cwd, { homeDir: box.home }).entries()]
 				.map(([name, agent]): Origin => [name, agent.source, agent.sourcePath])
 				.sort(([a], [b]) => a.localeCompare(b));
 		const overlap = sources();
@@ -381,7 +381,7 @@ test("a trusted project agent copy also shadows the packaged agent, an untrusted
 		mkdirSync(join(box.cwd, ".pi/agents"), { recursive: true });
 		writeFileSync(copy, "---\nname: critic\ndescription: Project copy.\n---\nProject.\n");
 		const origin = (projectTrusted: boolean) => {
-			const critic = loadCustomAgents(box.cwd, true, { homeDir: box.home, projectTrusted }).get("critic");
+			const critic = loadCustomAgents(box.cwd, { homeDir: box.home, projectTrusted }).get("critic");
 			return [critic?.source, critic?.sourcePath];
 		};
 		assert.deepEqual(origin(true), ["project", copy]);

@@ -1,0 +1,2 @@
+PACKAGE := memory
+include ../../Makefile

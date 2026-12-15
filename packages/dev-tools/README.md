@@ -1,13 +1,10 @@
 # pi-dev-tools
 
-Published to npm as `@nredd/pi-dev-tools` (public). From `0.5.1`, each version is cut by the monorepo `Publish` workflow from a signed `@nredd/pi-dev-tools@<version>` tag, with npm provenance and a GitHub release carrying the tarball, checksums and manifest (`docs/releases.md`); earlier versions were published manually without provenance. `0.6.0` moved `resource_snapshot` onto the published `@nredd/pi-resource-sampler`; current source pins `0.3.0` (breaking `structuredContent`, see [Resource awareness](#resource-awareness)). `0.5.1` adds `createDevTools(options)` (injectable `ssh`, `py`, `cargo` tool options; the default export is unchanged) and fixes process output that dropped a short line sharing a chunk with an oversized one.
-Use the [monorepo development commands](https://github.com/nredd/pi-harness/blob/main/README.md). References below to standalone repositories,
-chezmoi pins, and installed-runtime harness gates describe the legacy deployment, not verification
-of this package.
+Published to npm as `@nredd/pi-dev-tools` through the [monorepo workflow](../../docs/releases.md).
 
 ## Standalone use
 
-No sibling plugin needs installing: Pi supplies the host modules (`@earendil-works/pi-*`, `typebox`) as `*` peers, and npm resolves the declared `@nredd/pi-resource-sampler` runtime dependency from the registry. `make check-dev-tools-package-contract` installs the packed tarball and its declared dependency into stock Pi; optional integrations (subagents, Plan mode) are absent in that setup and the exercised behavior does not need them. See [Development](#development) for local verification.
+Pi supplies the host modules and typebox. npm installs the declared `@nredd/pi-resource-sampler` dependency. The package contract checks the archive in an isolated project.
 
 Typed pi tools for the workflows agents otherwise drive through raw Bash: git, GitHub reads, ssh, Python
 (uv, ruff, ty, pytest) and Rust (cargo). Each tool spawns the real binary with an argv array,
@@ -106,8 +103,7 @@ name a state (`not a git repository`, `unknown revision`, `path not tracked`, `n
   the commit, a `post-commit` one only prints the error.
   A rename needs both the old and the new path; a deletion (unstaged
   or already staged) is named like any other path. Nothing to commit is its own state
-- The subject must be a capitalized imperative, <= 72 chars, no trailing period, no
-  conventional-commit prefix, no em or en dash. An `area:` prefix is fine
+- Supply one nonempty subject line without surrounding whitespace. Choose its length, case and punctuation.
 - Message is `subject`, optional `why`, `Changes:` bullets, then
   `Co-Authored-By: Claude <noreply@anthropic.com>`, passed on stdin with `-F -`
 - Never `--no-verify`, `--amend` or `--no-gpg-sign`. Hook output is relayed on failure, and
@@ -412,18 +408,15 @@ All nine are deferred (found via `search_tools`).
 
 External tool implementations are not part of this package's coverage denominator.
 
-```
-# From the monorepo root:
-make install-owned
-make check-ts WORKSPACES="tests/lib packages/dev-tools"  # biome, tsc, coverage on Node and Bun
+```sh
+make install
+make -C packages/dev-tools check
+make prek
 ```
 
 The session fixtures use the canonical `@nredd/pi-test-lib/harness` and its resource loader,
 built from the public Pi root SDK and `pi-ai`/`compat`, not a `/testing` export.
-They exercise a real session using the stock Pi and typebox versions pinned in [package.json](package.json). A local `make check-ts WORKSPACES=@nredd/pi-dev-tools` run passed 710 tests with 100% coverage on both Node and Bun; `make check-dev-tools-package-contract` also passed locally.
-
-Before a tag, run the monorepo gates and the matching stack checks described in
-[the root README](../../README.md#frozen-release-verification).
+They exercise sessions using the stock Pi and typebox versions pinned in [package.json](package.json). Run the [repository checks](../../README.md#development) before release.
 
 ## Layout
 
@@ -438,8 +431,8 @@ Before a tag, run the monorepo gates and the matching stack checks described in
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=dev-tools` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The #932 migration preserves 1 historical bullet: 1 exact bullet moves to a fragment

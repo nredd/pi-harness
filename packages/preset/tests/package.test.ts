@@ -31,7 +31,7 @@ test("metadata: public, versioned, correctly attributed", () => {
 		directory: "packages/preset",
 	});
 	assert.ok(pkg.keywords.includes("pi-package"));
-	assert.deepEqual(Object.keys(pkg.scripts).sort(), ["check", "format", "lint", "test", "test:bun", "typecheck"]);
+	assert.deepEqual(Object.keys(pkg.scripts).sort(), ["check", "test", "test:bun", "typecheck"]);
 	for (const hook of ["preinstall", "install", "postinstall", "prepare", "prepublishOnly", "prepack"]) {
 		assert.ok(!(hook in pkg.scripts), `lifecycle script '${hook}'`);
 	}

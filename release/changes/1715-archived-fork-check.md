@@ -1,1 +1,0 @@
-- Remove the archived fork check script digest test and its retired fixture.

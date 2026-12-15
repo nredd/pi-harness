@@ -1,0 +1,2 @@
+PACKAGE := todo
+include ../../Makefile

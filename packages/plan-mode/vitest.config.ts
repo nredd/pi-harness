@@ -1,6 +1,6 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("plan-mode", {
+const config = definePackageConfig(["src/**/*.ts", "!src/index.ts", "!src/interactive-ui.ts"], {
 	provider: "istanbul",
 	test: {
 		maxWorkers: 2,

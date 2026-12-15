@@ -19,7 +19,7 @@ export function resolveLayout(cwd) {
 }
 
 /**
- * Export the whole tree of `sha` into `dest` with `git archive`, so no worktree
+ * Export package inputs from `sha` into `dest` with `git archive`, so no worktree
  * is registered in the shared repository and cleanup is a plain directory
  * removal. Returns the exported package directory (`dest/<prefix>`).
  */
@@ -28,7 +28,11 @@ export function exportTree(layout, sha, dest) {
 	const scratch = makeOwnedTempDir("pi-ab-archive-");
 	try {
 		const archive = join(scratch.dir, "tree.tar");
-		execFileSync("git", ["archive", "--format=tar", "-o", archive, sha], { cwd: layout.root });
+		execFileSync(
+			"git",
+			["archive", "--format=tar", "-o", archive, sha, "--", ".", ":(exclude,top)scripts", ":(exclude,top)tests"],
+			{ cwd: layout.root },
+		);
 		execFileSync("tar", ["-x", "-C", dest, "-f", archive]);
 	} finally {
 		scratch.remove();

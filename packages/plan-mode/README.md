@@ -66,11 +66,11 @@ pi -e npm:@nredd/pi-plan-mode
 Build and try this package locally from the repository root:
 
 ```bash
-make install-owned
+make install
 pi -e ./packages/plan-mode
 ```
 
-The package declares `dist/index.ts`, which is gitignored build output: run `make install-owned` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
+The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
 Install only from sources you trust because Pi extensions run with Pi's permissions.
 
 ## 🚀 Quick start
@@ -460,14 +460,14 @@ pi-plan-mode/
 │   ├── child-policy.ts                # State query and the Plan policy for subagent children
 │   └── plan-mode.ts                   # Planning policy and implementation handoff
 ├── dist/                              # Generated Jiti runtime (gitignored; `npm run build`)
-├── scripts/build-runtime.mjs          # Thin options for the shared root `scripts/runtime-builder.mjs`
+├── scripts/build-runtime.mjs          # Thin options for the shared `packages/test-lib/src/runtime-builder.mjs`
 └── tests/                             # Behavior and lifecycle coverage
     └── fixtures/                      # Package-specific helpers, doubles, and data
 ```
 
 The generated runtime is built from `src/index.ts` and does not import back into `src`.
 
-`tests/{confirmation,decline,policy,transcript}-session.test.ts` ports the seven retired process scenarios through the real core session and interactive harnesses. File-backed restore, canonical RPC select choices, all seven allowed/eleven blocked shell rows, and raw terminal clicks/Escape run without Pi binaries, owner configuration, polling, or sleeps. Only the Bash executor is inert; the production factory and admission hook run unchanged. `npm run check` includes these scenarios on Bun (verified with 1.3.14); `npm test` runs the full Vitest suite. Non-interactive session tests use the public-SDK `@nredd/pi-test-lib/harness`; the transcript scenario (plain collapsed rows, then a `Ctrl+O` expansion check) uses the shared stock terminal host `@nredd/pi-test-lib/interactive`. Both target stock Pi 1.9.0 and import no fork-only testing export. Peer dependencies are unchanged. On 2026-12-13, `VITEST_MAX_WORKERS=3 make check-ts WORKSPACES=@nredd/pi-plan-mode` passed: Node and Bun each ran 81 files and 931 tests with 100% statements (4070/4070), branches (3465/3465), functions (809/809), and lines (3476/3476); the additional Node suite passed 19 tests with 100% coverage. `make check-plan-mode-package-contract` also passed.
+`tests/{confirmation,decline,policy,transcript}-session.test.ts` exercises planning, approval and handoff through real core sessions. The child-session cases live in `tests/host/`.
 
 `tests/transcript-session.test.ts` mounts stock `InteractiveMode` through `@nredd/pi-test-lib/interactive` (an injected `@xterm/headless` terminal). That host activates no tools by default, so the scenario names `plan_mode_question` and `plan_mode_complete` in `allowedToolNames`; without them neither Plan tool registers and the questionnaire cannot mount. It asserts the plain collapsed question, answer and plan rows, then that `Ctrl+O` expands the full questionnaire and plan. It no longer imports `@earendil-works/pi-coding-agent/testing/interactive` or `@earendil-works/pi-tui/testing`, which stock Pi 1.9.0 does not export.
 
@@ -855,8 +855,8 @@ Escape or `Stay in Plan mode` on a ready plan, or a message sent while a plan aw
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=plan-mode` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The #932 migration preserves 16 historical bullets: 0 exact bullets move to fragments

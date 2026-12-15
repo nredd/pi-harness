@@ -1,7 +1,7 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
 // No home guard: this producer never read one.
-const config = definePackageConfig("subagents-runtime-tooling", {
+const config = definePackageConfig(["scripts/build-runtime.mjs"], {
 	provider: "istanbul",
 	reportsDirectory: "coverage/runtime-build-tooling",
 	homeGuard: false,

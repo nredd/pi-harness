@@ -1,60 +1,24 @@
 # Development
 
-Gate with `make check` after `make install-owned`; layout and targets are in `README.md`.
-Do not claim a prerequisite, platform, gate, or live check passed without recorded execution evidence.
+Use `make install` for setup and `make check` before review. Record what actually ran and where.
+Use the package Makefiles for targeted tests. See [development](README.md#development).
 
-- Documentation lives in the root and package `README.md` files, updated in the same PR as the
-  behavior. Do not add plan, coverage, closure or investigation Markdown; the commit body carries the why.
-  `docs/` holds only the references listed in `README.md`.
-- Keep owned TypeScript in npm workspaces and Python environments under uv.
-- Pi is stock (no fork, no Gitlinks): root `overrides` pin the exact version, reviewed under `release/upstream/`.
-- Preserve retained integration baselines, source attribution, and invalid-run annotations.
-- Run format checks, lint, type checks, tests, and relevant real-input/failure-path checks before review.
-- Do not regenerate baselines or relax thresholds to make a failing gate pass.
-- Keep credentials out of public PR code and test harnesses, with one exception: installer
-  CI provisions a temporary `gh` login using a read-only job token (`contents: read`, `attestations: read`)
-  for main pushes/dispatches and same-repo PRs; fork PRs and non-main dispatches stay anonymous.
-  Hosted runner IPs share GitHub's anonymous 60 requests/hour limit. A PATH-prepended gh shim selects it;
-  `make`/pytest receive only its nonsecret directory path (`INSTALLER_GH_CONFIG_DIR`), not a token.
-  The shim alone sets `GH_CONFIG_DIR`; `uvx`, Git and package builds receive neither variable nor token.
-  TRUST assumption: same-repo branches are owner-reviewed code, not fork-sandboxed. Their authors can
-  edit the PR workflow to request write permissions or reference secrets; the read-only permissions
-  constrain the submitted workflow only, not arbitrary same-repo PR code.
-  KNOWN RESIDUAL: same-UID package code inherits the gh shim through PATH (including uvx, installer,
-  pi/npm scripts and Git subprocesses that preserve PATH). It can invoke gh or read the shim's config
-  path and plaintext hosts.yml. Environment scrubbing is NOT credential-capability isolation. This
-  remains within the same-repo TRUST assumption and the submitted workflow's read-only token scope.
-- Never publish account-level incidents in this public repo, in issues, PRs, comments, commits, docs, logs or artifacts: enforcement, suspension, ban or policy-violation findings, appeal or support correspondence, plan purchases, or usage volumes and timelines tied to an account, even with credentials and identifiers removed. Describe the design risk and the fix generically (for example, a collector must not call a private endpoint), never the incident. Keep incident analysis and incident-bearing originals private and unlinked. Sanitized reports and gate evidence may be included in public review receipts. Briefs to agents that may file issues must restate this publication ban.
+- Do not add plans, coverage write-ups or investigations to the repository. Keep product guidance in the relevant README and the reasons for a change in its commit and PR.
+- Keep all workspaces in `packages/`. No package may depend directly or indirectly on the repository's `scripts/` or `tests/`. The shared Make recipes in package mode must obey the same rule.
+- Use the root Python project for every Python tool. Keep static checks in `.pre-commit-config.yml`, package and archive validation in `scripts/packages.py`, and coverage acceptance in `scripts/coverage.py`.
+- Keep Pi SDK versions exact in the root overrides and lock. Preserve historical integration baselines, source attribution and invalid-run annotations. Do not regenerate baselines or weaken thresholds to make a gate pass.
+- Run relevant real-input and failure-path checks. Keep credentials out of public code and all tests.
+- Never publish account-level incidents in this public repo, in issues, PRs, comments, commits, docs, logs or artifacts: enforcement, suspension, ban or policy-violation findings, appeal or support correspondence, plan purchases, or usage volumes and timelines tied to an account, even with credentials and identifiers removed. Describe the design risk and the fix generically (for example, a collector must not call a private endpoint), never the incident. Keep incident analysis and incident-bearing originals private and unlinked. Keep public review evidence sanitized. Briefs to agents that may file issues must restate this publication ban.
 - Do not alter the live Pi install, bump pins or run `chezmoi` from this repository.
 
-# Merge and release policy
+# Merge and release
 
-PRs need their own exact final-HEAD green checks and independent reviews, not another run solely
-because `main` advanced. Resolve actual conflicts and re-review every HEAD change. Preserve the
-four app-bound Ubuntu checks and non-strict ruleset policy; never re-enable strictness, disable
-protection or bypass checks. Before publishing, promoting or deploying, require the exact frozen
-combined candidate's full executed CI and artifact evidence, not ordinary main runs or old PR
-checks. Follow "Frozen release verification" in `README.md`; unrelated later main advances do not stale that
-candidate, but changed selected inputs do.
+Use the native GitHub ruleset and the [required checks](README.md#required-checks) on the exact PR head. Preserve non-strict protection and never bypass checks. A main advance alone does not invalidate an otherwise current PR. Resolve real conflicts, then rerun checks and reviews after every head change.
 
-# macOS CI
-
-- PR CI has four required Ubuntu names: `owned`, `contracts` and both `stack` cells. It has no macOS placeholders or WSL2 jobs. See `macOS PR skip` in the CI job summary.
-- Full macOS CI runs on `main` pushes and `workflow_dispatch`, including frozen release verification.
-- To test a PR head before merge, run `make check` on macOS. Dispatch `CI` for the full matrix on `main` or an eligible frozen release candidate, not an arbitrary PR ref.
-- Each owned fan-in waits for its own OS shards; only the Ubuntu fan-in also checks the native Windows producer.
-- Fix macOS failures on `main` forward. No auto-revert; do not block other PRs on red macOS `main`.
+Normal PRs run on Linux x64. The full package matrix runs on main, manual dispatch and publication. Use the [release workflow](docs/releases.md) for an explicitly authorized npm release. Do not merge or tag unreviewed code.
 
 # Mandatory PR review
 
-Every PR needs separate read-only Standards and Spec `code-reviewer` subagents, including
-documentation, fork, dotfiles, and promotion PRs. Spawn them without a model override: the owner's
-`agentModels` routes `code-reviewer` through `router/review`. Record the model each transcript ran.
+Every PR requires two distinct read-only `code-reviewer` subagents, Standards and Spec, without a model override. Record each actual model. Review the exact base-to-head diff against the linked issue and scoped requirements. A critic review cannot replace either axis.
 
-Review the exact base-to-HEAD diff against the linked issue and scoped requirements. Record the
-HEAD SHA, reviewer identities/models, both reports, gate evidence, and finding dispositions in the PR.
-Fix blocking findings and re-review. Document the rationale for unimplemented judgement findings.
-Every HEAD change invalidates previous review evidence. Do not merge, tag, or promote unreviewed code.
-Reviews are not a CI gate: the receipt is a PR comment, and branch protection requires only the CI
-jobs listed in `README.md` under "Required checks". A receipt committed by PR code is not a review. Additional critic
-reviews do not replace either required axis.
+Record the head SHA, reviewers, reports, gate evidence and finding dispositions on the PR. Fix blocking findings and repeat both reviews for the new head. Explain decisions on judgement findings. Reviews are independent of the GitHub Actions checks.

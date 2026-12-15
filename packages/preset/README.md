@@ -1,15 +1,8 @@
 # @nredd/pi-preset
 
-Published to npm as `@nredd/pi-preset` (public). This package is the canonical source of the
-generic agent and workflow skill definitions below. Deployments select resources explicitly;
-it is not an automatic machine-configuration installer. The personal stack still selects preset
-`skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
-The contract derives from the author's private shipping contract, with the original-base clause replaced by a
-`code-review` step 1 pointer and the retry reference pointing at the step 5 review-state table. The shipping skills
-also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
-`Closes`/`Refs`.
-Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
-manual-publication receipt is `release/manifests/2026-10-18-npm-publication.json`.
+Published to npm as `@nredd/pi-preset`. The package supplies the generic agent and workflow definitions below.
+Consumers select which resources to enable. Dotfiles owns personal configuration.
+Releases use the monorepo [publication workflow](../../docs/releases.md).
 
 The full managed preset is still not a supported release: no installer, no profile resolver, no activation path exists yet.
 
@@ -208,9 +201,8 @@ Interactive footer scenarios are wired to the shared stock `InteractiveMode` hos
 `@nredd/pi-test-lib/interactive` (sandboxed agent directory, xterm cells, `/new` opt-in);
 `tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
 The local package gate checks the port, footer scenarios and headless cases against stock Pi `1.9.0`
-under Node and Bun. Run `npm run check` for lint, types, tests and the packed-file contract. `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes under `[Unreleased]` and
-[changelog fragments](#changelog-fragments);
-earlier history remains in the root `docs/releases.md`. Pi resource directories and license texts keep their names.
+under Node and Bun. Run `make -C packages/preset check` from the root for the package suites.
+`CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes in [changelog fragments](#changelog-fragments).
 
 ## Contents
 
@@ -282,7 +274,7 @@ Installing this package does not activate anything else or change a deployment's
 ## Agent tool matrix
 
 Source of truth: each `agents/<name>.md` frontmatter and `packages/subagents/src/default-agents.ts`
-(`Explore`, `Plan`). `tests/resources.test.ts` pins the frontmatter and `tests/inprocess/specialists.test.ts`
+(`Explore`, `Plan`). `tests/resources.test.ts` pins the frontmatter and `tests/host/specialists.test.ts`
 pins what a real child is offered.
 
 | Agent | Built-ins | `git_*` reads | `gh_*` | `pi-web-access` | Tests | Writes or shell |
@@ -344,7 +336,7 @@ and call arguments, flow lists and maps, `--model` flags and pi's `/model` comma
 `subagentModel`, `model_id`, `agentModels`, ...), comments in data fences included. Only pi's
 `--model`/`--models` flags may add a thinking suffix (`--models @review:high`); pi-subagents never
 parses one, so `model: "@review:high"` fails. A best-effort prose scan also fails on
-provider-qualified refs, model ids and family names. The guard lives in `tests/lib/src/model-guard.ts` (`@nredd/pi-test-lib/model-guard`);
+provider-qualified refs, model ids and family names. The guard lives in `packages/test-lib/src/model-guard.ts`;
 pi-subagents' default-agent test shares it.
 
 `code-review` bundles (a single format, v4) scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. Source labels matching `Object.prototype` properties are reserved.
@@ -397,8 +389,8 @@ worktree of another gitdir), and a worktree that
 passes the same raw checks as the candidate's (including conversion attributes and configuration).
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
-(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.native-lint`, `.ruff_cache`,
-`.pytest_cache`, `.ty_cache`, `tests/integration/artifacts`, `coverage/summary.json`, `.coverage`
+(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.ruff_cache`,
+`.pytest_cache`, `.ty_cache`, `artifacts`, `uv.lock`, `coverage.md`, `.coverage`
 and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
 are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
 directory or anything else (e.g. `.env`)
@@ -561,15 +553,9 @@ packed-file allowlist/licenses and real Pi resource discovery in a temporary hom
 Node and Bun run the tests without live model calls or operator auth. Quota assertions use the
 current reset-time/OpenAI-window contract above, not the retired helper's display strings.
 
-Packed-tarball evidence (`make check-package-contracts`): the packed preset is audited and installed alone.
-The native preset package gate separately loads its installed skill/extension resources through Pi
-from the tarball path. Child behavior of the `code-reviewer` agent (tools exactly
-the read-only allowlist, denied tools refused, global/project overrides, untrusted project agents
-ignored) is exercised against real children from these sources by
-`tests/inprocess/{reviewer,specialists}.test.ts`.
-
-Pending, not claimed: profile resolution, model roles, activation, the full assembled-stack check,
-Bun compiled-artifact behavior, any other Pi version, `pi install npm:@nredd/pi-preset` through a live Pi, and npm provenance attestation.
+The package contract installs the inspected archive and checks that Pi loads the extension, code-review skill,
+orchestrator prompt and theme. The reviewer and specialist suites under `tests/host/` exercise child tools,
+denied operations and agent discovery using actual sessions.
 
 ## Development
 
@@ -594,8 +580,8 @@ directory (restored afterwards) and pass the agent dir explicitly.
 
 Add `changes/<issue>.<category>.md` instead of editing the shared Unreleased block.
 Use the [one-line fragment grammar](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments), including
-its matching issue link. From the repository root, `make check-changelog-fragments` validates
-all enrolled packages; `make fold-changelog` explicitly folds them without releasing.
+its matching issue link. From the repository root, `make check-contracts` validates
+all packages and `make fold-changelog PACKAGE=preset` folds this package only.
 See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The npm package ships `CHANGELOG.md`, not `changes/`. A release cut from `main` without

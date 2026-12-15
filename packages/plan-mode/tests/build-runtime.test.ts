@@ -269,7 +269,7 @@ const minimalBanner = "// minimal runtime builder fixture";
 /** A builder with only the required options, so every optional policy takes its default. */
 async function loadMinimalBuilder(entries?: Record<string, string>, root = packageRoot): Promise<RuntimeBuilder> {
 	const { createRuntimeBuilder } = (await import(
-		pathToFileURL(join(packageRoot, "..", "..", "scripts", "runtime-builder.mjs")).href
+		pathToFileURL(join(packageRoot, "..", "test-lib", "src", "runtime-builder.mjs")).href
 	)) as {
 		createRuntimeBuilder(options: {
 			packageRoot: string;

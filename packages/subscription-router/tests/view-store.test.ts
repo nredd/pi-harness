@@ -5,11 +5,11 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, vi } from "vitest";
+import { readRouterQuota } from "../../session-kit/src/stats/router-quota.ts";
 import { registerCollector } from "../src/collectors.ts";
 import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_VIEW_BYTES } from "../src/view-store.ts";
-import { readRouterQuota } from "./fixtures/view-reader.ts";
 
 // Keep the synthetic Gemini reading independent of when a built-in collector ships.
 vi.mock("../src/builtin-collectors.ts", async (original) => {
@@ -192,7 +192,9 @@ it("caps the total view and still admits later small rows", async ({ onTestFinis
 	const labels = (await readRouterQuota(root, NOW)).map(({ label }) => label);
 	expect(labels).toContain("faux weekly");
 	expect(labels.some((label) => label.startsWith("provider-giant"))).toBe(false);
-	const shown = new Set(labels.map((label) => label.split(" ")[0]).filter((name) => name?.startsWith("provider-")));
+	const views: { provider: string }[] = JSON.parse(raw);
+	const shown = new Set(views.map(({ provider }) => provider).filter((provider) => providers.includes(provider)));
+	expect(shown.size).toBeGreaterThan(0);
 	expect(shown.size).toBeLessThan(providers.length);
 });
 
@@ -241,7 +243,9 @@ it("preserves the last reading across a cold empty launch and clears it when the
 	expect((await liveUsage.get(ctx, model.provider)).status).toBe("available");
 	await live.flush();
 	const prior = await readRouterQuota(root, NOW);
-	expect(prior).toEqual([{ label: "faux weekly", head: { kind: "gauge", percent: 40 } }]);
+	expect(prior).toEqual([
+		{ label: "faux weekly", head: { kind: "gauge", percent: 40 }, basis: "reported", expired: false, old: false },
+	]);
 
 	const coldUsage = makeUsage();
 	const cold = bindViewStore(root, coldUsage);
@@ -292,7 +296,7 @@ it("falls back to the provider ID when collector display metadata is broken with
 	}
 	await store.flush();
 
-	expect(await readRouterQuota(root, NOW)).toEqual([
+	expect((await readRouterQuota(root, NOW)).map(({ label, head }) => ({ label, head }))).toEqual([
 		{ label: "throwing-display weekly", head: { kind: "gauge", percent: 10 } },
 		{ label: "blank-display weekly", head: { kind: "gauge", percent: 20 } },
 		{ label: "non-string-display weekly", head: { kind: "gauge", percent: 30 } },

@@ -40,11 +40,10 @@
   "scripts": {
     "build": "esbuild src/mcp-cli.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/mcp-cli.js --external:@modelcontextprotocol/sdk --external:@mozilla/readability --external:defuddle --external:linkedom --external:p-limit --external:promise.try --external:turndown --external:undici --external:unpdf --external:@earendil-works/*",
     "prepack": "npm run build",
-    "test": "node ../../scripts/run-vitest.ts node --coverage",
-    "lint": "biome check --error-on-warnings .",
+    "test": "node ../test-lib/src/run-vitest.ts node --coverage",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/fixtures/tsconfig.json",
-    "check": "uv run --locked --project ../../tests/integration python ../../scripts/package_contracts.py --packed-files-only --package web-access && npm run lint && npm run build && npm run typecheck && npm test && npm run test:bun",
-    "test:bun": "node ../../scripts/run-vitest.ts bun"
+    "check": "npm run build && npm test && npm run test:bun",
+    "test:bun": "node ../test-lib/src/run-vitest.ts bun"
   },
   "files": [
     "src",

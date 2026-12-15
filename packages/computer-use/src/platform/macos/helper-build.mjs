@@ -5,11 +5,7 @@ import path from "node:path";
 /** Shape of a build identity: package version, `+`, SHA-256 of the production Swift sources. */
 export const MACOS_HELPER_BUILD_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\+[0-9a-f]{64}$/;
 
-/**
- * The production Swift compiler inputs, relative to the package root: `build:native` compiles exactly these and
- * `scripts/package_contracts.py` parses this declaration from the packed module to require each one packed, so
- * keep it a plain literal list plus `.map`. Any other Swift file in a checkout is neither compiled nor hashed.
- */
+/** Only these production Swift files participate in both compilation and helper identity. */
 export const macosHelperSourcePaths = [
 	"activity_glow.swift",
 	"agent_cursor.swift",

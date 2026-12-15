@@ -1,7 +1,7 @@
-import { definePackageConfig } from "../../scripts/vitest-package.ts";
+import { definePackageConfig } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig("subscription-router", {
-	provider: "v8",
+const config = definePackageConfig(["src/**/*.ts", "!src/view.ts"], {
+	provider: "istanbul",
 	test: { maxWorkers: 2 },
 });
 

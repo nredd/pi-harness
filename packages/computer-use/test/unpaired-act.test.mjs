@@ -1,7 +1,7 @@
 // act_ui on an unpaired root (no windowId) must succeed with a semantic successor, never root_not_capturable.
 import assert from "node:assert/strict";
-import { deferred, within } from "../tests/fixtures/check-async.mjs";
 import { test } from "vitest";
+import { deferred, within } from "../tests/fixtures/check-async.mjs";
 
 test("unpaired act roots and physical transaction lease", async () => {
 	const { currentPlatformBackend } = await import("../src/platform/index.ts");

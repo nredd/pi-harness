@@ -1,1 +1,0 @@
-- Drop the `candidate/test_core_compaction.py` scenario, its `compaction-children.test.ts` probe and Vitest config, with their policy entries: owner-approved test-only cut, nothing selected it since `forks.yml` was removed (#1715).

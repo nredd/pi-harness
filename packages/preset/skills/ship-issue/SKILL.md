@@ -104,10 +104,7 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 
 ## 6. Commit and push
 
-- Subject: capitalized imperative, no trailing period, no conventional-commit prefix (no
-  `feat:` / `fix:` / `chore:`)
-- Body only when the subject cannot carry it. Then `Changes:` plus `-` bullets, one concrete
-  change each, phrased "Verb the `thing`"
+- Describe the change in the subject. Use the body to explain tradeoffs when useful.
 - Keep the plain-text `Co-Authored-By: Claude ...` attribution trailer, no emoji. Attribution is a
   footer, not a writing style -- the body above it reads like the user
 - `git push -u origin <branch>`
@@ -177,7 +174,7 @@ Which role are you? A PARENT driver is the agent the user asked directly; a DELE
 spawned by a parent for this issue. Never hand off to yourself.
 
 - Before changing the PR HEAD, disable any armed auto-merge with `gh pr merge --disable-auto <N>` and verify it is off. Each HEAD change invalidates merge receipts; select the next round per the contract's `Parent` rule
-- Do not require a rebase merely because the base advanced. Update only for a functional dependency or actual conflict; release/deploy work separately requires the frozen combined gate
+- Do not require a rebase merely because the base advanced. Update only for a functional dependency or actual conflict; release and deployment require verification of the selected revision
 - Never delegate passive watching or waiting to a watcher agent
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion

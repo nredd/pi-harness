@@ -15,7 +15,7 @@ import {
 	disconnectCdp,
 	listCdpPageContexts,
 } from "../src/cdp.ts";
-import { CLOSE, DISCONNECT, MALFORMED, NO_REPLY, cdpError, startFakeCdp } from "./fixtures/fake-cdp.mjs";
+import { CLOSE, cdpError, DISCONNECT, MALFORMED, NO_REPLY, startFakeCdp } from "./fixtures/fake-cdp.mjs";
 
 const realSetTimeout = globalThis.setTimeout;
 const fakes = [];

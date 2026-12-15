@@ -1,0 +1,72 @@
+default_install_hook_types: [pre-commit]
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: packages
+        name: Package boundaries, layouts, contracts and changelog checks
+        language: system
+        entry: make check-contracts
+        always_run: true
+        pass_filenames: false
+      - id: biome
+        name: Biome lint and format
+        language: system
+        entry: node_modules/.bin/biome check --no-errors-on-unmatched
+        files: '\.([cm]?[jt]sx?|jsonc?)$'
+        exclude: '(^|/)package-lock\.json$'
+      - id: typescript
+        name: TypeScript workspaces
+        language: system
+        entry: npm run typecheck --workspaces
+        files: '\.([cm]?[jt]sx?|json)$'
+        pass_filenames: false
+      - id: root-types
+        name: TypeScript integration tests
+        language: system
+        entry: node_modules/.bin/tsc --noEmit -p tests/tsconfig.json
+        files: '\.([cm]?[jt]sx?|json)$'
+        pass_filenames: false
+      - id: host-types
+        name: TypeScript host compatibility cases
+        language: system
+        entry: node_modules/.bin/tsc --noEmit -p tests/tsconfig.host.json
+        files: '\.([cm]?[jt]sx?|json)$'
+        pass_filenames: false
+      - id: ruff
+        name: Ruff lint
+        language: system
+        entry: uv run --no-sync ruff check
+        types: [python]
+      - id: ruff-format
+        name: Ruff format
+        language: system
+        entry: uv run --no-sync ruff format --check
+        types: [python]
+      - id: ty
+        name: Python types
+        language: system
+        entry: uv run --no-sync ty check
+        files: '(\.pyi?$|^pyproject\.toml$)'
+        pass_filenames: false
+      - id: rustfmt
+        name: Rust formatting
+        language: system
+        entry: rustfmt --check --edition 2021 --config skip_children=true
+        files: '\.rs$'
+      - id: clippy
+        name: Linux bridge Clippy
+        language: system
+        entry: cargo clippy --locked --manifest-path packages/computer-use/native/linux/bridge-rs/Cargo.toml --all-targets -- -D warnings
+        files: '^packages/computer-use/native/linux/bridge-rs/.*(\.rs|Cargo\.(toml|lock))$'
+        pass_filenames: false
+      - id: shellcheck
+        name: ShellCheck
+        language: system
+        entry: shellcheck
+        types: [shell]
+      - id: actionlint
+        name: Actions syntax and inline shell
+        language: system
+        entry: actionlint
+        files: '^\.github/workflows/.*\.ya?ml$'

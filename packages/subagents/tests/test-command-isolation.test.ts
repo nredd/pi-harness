@@ -10,16 +10,6 @@ import { expect, it, onTestFinished } from "vitest";
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 const CHILD_TIMEOUT_MS = 60_000;
 
-it("live smoke and benchmarks sandbox temp without replacing the operator home", () => {
-	const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
-	expect(manifest.scripts["test:e2e"]).toBe(
-		"node ../../scripts/run-vitest.ts node --keep-home scenarios --reporter=verbose",
-	);
-	expect(manifest.scripts.bench).toBe("node ../../scripts/run-vitest.ts node --keep-home bench --run");
-	expect(manifest.scripts).not.toHaveProperty("bench:ab");
-	expect(manifest).not.toHaveProperty("type");
-});
-
 it(
 	"npm test cannot inherit operator model tiers through HOME or explicit config roots",
 	async () => {

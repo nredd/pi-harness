@@ -1,1 +1,0 @@
-- Build the dev bundle from exact stock Pi npm packages instead of the fork source; `core_sha` now carries the stock version and `host_verify` drops the Gitlink input and core clone: owner approved, the fork is gone (#1715).

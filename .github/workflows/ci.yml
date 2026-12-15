@@ -1,947 +1,242 @@
-# Owned-code gates and packed-artifact contracts. Policy is documented inline below.
 name: CI
 
 on:
   pull_request:
-  workflow_dispatch:
   push:
     branches: [main]
-
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1}', github.run_id, github.run_attempt) || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      publish-package:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-# Policy: Flake admission
-# Flake policy
-#
-# Flake policy:
-#
-# - A new correctness failure blocks
-# - A documented, isolated flake may get ONE fresh rerun of the whole failed job, only when nothing else
-#   failed. The rerun must pass. Both attempts stay in the run's attempt history; name the flake in the PR
-# - Known timing-sensitive suites: session-kit `monitor` and `diff` reaping, dev-tools kill escalation,
-#   core `chord`/`durable` 5 s timeouts. They were green alone and flaky on a loaded laptop
-# - Historical dev-tools child-sample race (#499): sampler `0.2.0` could drop the whole baseline on a
-#   mid-`/proc` PID exit. Source consumers now pin `0.3.0` (since `0.2.1`, which removes that iterator mechanism).
-#   A new missing-metadata failure is a correctness blocker, not permission to retry
-# - Subagents' genuine manager-reload fixture also includes synchronous TypeScript preparation and child
-#   imports inside its 5 s test deadline. PR #138's macOS failure reported that deadline at 5597 ms
-#   ([here](https://github.com/nredd/pi-harness/actions/runs/40369078357/job/121734701111)). Controlled
-#   compiler/import delays reproduce the same timeout on the unchanged `origin/main` source while the
-#   child passes every budget assertion and exits successfully. Vitest checks elapsed time even after
-#   a synchronous test returns. Compile each source once and write its output to two physical ESM trees;
-#   the test pins that operation count and retains distinct managers, shared waiters and final zero usage.
-#   Neither the 5 s test deadline nor the 10 s child watchdog changes. This does not authorize a rerun
-# - Never rerun until green, never relabel NOT RUN as a pass
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REPORT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.event.pull_request.head.sha || github.sha }}
+  VITEST_MAX_WORKERS: '2'
 
 jobs:
-  # Policy: CI planning and bypasses
-  # PRs expand only Ubuntu cells. Docs-only PRs retain NOT RUN receipts for the four required names.
-  # A missing plan or invalid squash subject fails those checks. The personal stack runs setup only
-  # on PRs without stack inputs. Main pushes and full dispatches run both OSes; only the frozen
-  # dispatch qualifies for release evidence.
-  # Only macOS execution jobs share a per-cell concurrency group across main pushes. GitHub keeps
-  # only one pending job per group and replaces older pending jobs; that is intentional here.
-  # Group by cell, not runner. Dispatches
-  # get a run/attempt key at both levels in this workflow. Report-only macOS jobs get private job
-  # groups so they cannot displace executing cells. Ubuntu jobs have no job-level concurrency.
+  prek:
+    name: prek
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - &uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version-file: pyproject.toml
+          enable-cache: false
+      - &install
+        name: Install the workspace
+        run: |
+          npm install --global "$(node -p 'require("./package.json").packageManager')"
+          npm ci --ignore-scripts
+          uv sync
+      - &build
+        name: Build workspace dependencies
+        run: npm run build
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: prek@0.6.1,shellcheck
+      - run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          make prek
 
-  classify:
-    name: classify changed paths
+  package:
+    name: ${{ matrix.package }} (${{ matrix.host.id }})
+    runs-on: ${{ matrix.host.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - computer-use
+          - deferred-context-engine
+          - dev-tools
+          - memory
+          - plan-mode
+          - preset
+          - resource-sampler
+          - session-kit
+          - subagents
+          - subscription-router
+          - test-lib
+          - todo
+          - web-access
+        host: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && '[{"id":"linux-x64","runner":"ubuntu-24.04"}]'
+            || '[{"id":"linux-x64","runner":"ubuntu-24.04"},{"id":"linux-arm64","runner":"ubuntu-24.04-arm"},{"id":"macos-arm64","runner":"xcode-27"}]') }}
+    env:
+      PACKAGE: ${{ matrix.package }}
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - *checkout
+      - name: Isolate packages from repository tooling
+        run: mv scripts tests "$RUNNER_TEMP/"
+      - *node
+      - *uv
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-nextest,ripgrep@14.1.1,fd-find@10.5.0
+      - *install
+      - name: Build libraries and extension entries
+        run: |
+          npm run build -w packages/resource-sampler -w packages/test-lib
+          npm run build -w packages/plan-mode -w packages/session-kit -w packages/subagents -w packages/web-access
+          if [[ $PACKAGE == computer-use ]]; then npm run build -w packages/computer-use; fi
+      - name: Prepare Linux bridge, coverage and desktop dependencies
+        if: matrix.package == 'computer-use' && matrix.host.id == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xfwm4 xfce4-appfinder xfce4-terminal at-spi2-core dbus-x11 libgtk-3-bin x11-utils libglib2.0-bin
+          rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview --target aarch64-unknown-linux-gnu
+          cargo +1.97.1 install cargo-llvm-cov --version 0.9.1 --locked
+          {
+            echo "RUSTUP_TOOLCHAIN=1.97.1"
+            echo "PI_CU_LINUX_ARM64_CHECK=1"
+            echo "PI_CU_UPSTREAM_SYNC=1"
+          } >> "$GITHUB_ENV"
+      - name: Run package tests
+        run: make -C "packages/$PACKAGE" check
+      - name: Exercise the Linux helper on X11
+        if: matrix.package == 'computer-use' && matrix.host.id == 'linux-x64'
+        working-directory: packages/computer-use
+        run: |
+          npm run build:linux
+          node scripts/setup-helper.mjs --platform linux
+          cargo test --locked --lib --no-run --manifest-path native/linux/bridge-rs/Cargo.toml
+          npm run test:linux-live
+      - name: Inspect and install the same tarball
+        run: |
+          mkdir archives
+          npm pack --silent -w "packages/$PACKAGE" --pack-destination archives
+          PYTHONPATH="$RUNNER_TEMP" uv run --no-sync python -m scripts.packages archive archives --package "$PACKAGE"
+          make -C "packages/$PACKAGE" contract TARBALL="$(echo "$PWD"/archives/*.tgz)"
+      - name: Retain the tested publication payload
+        if: inputs.publish-package == matrix.package && matrix.host.id == 'linux-x64'
+        run: cd archives && shasum -a 512 ./*.tgz > SHA512SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.publish-package == matrix.package && matrix.host.id == 'linux-x64'
+        with:
+          name: publish-${{ env.REPORT_ID }}
+          path: archives/
+          if-no-files-found: error
+      - name: Upload raw coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports-${{ matrix.package }}-${{ matrix.host.id }}-${{ env.REPORT_ID }}
+          if-no-files-found: error
+          path: |
+            packages/${{ matrix.package }}/coverage/*/coverage-summary.json
+            packages/${{ matrix.package }}/coverage/*/lcov.info
+            packages/${{ matrix.package }}/coverage/sweep.json
+            packages/${{ matrix.package }}/coverage/native-linux/coverage.json
+            packages/${{ matrix.package }}/coverage/swift/summary.json
+
+  integration:
+    name: Integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node
+      - *uv
+      - *install
+      - *build
+      - run: make check-integration
+
+  scripts:
+    name: Scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - run: uv sync
+      - run: make check-scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-scripts-${{ env.REPORT_ID }}
+          path: artifacts/reports-scripts-local/scripts.json
+          if-no-files-found: error
+
+  coverage:
+    name: Coverage
+    needs: [package, scripts]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - run: uv sync
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: reports-*-${{ env.REPORT_ID }}
+          path: artifacts
+      - name: Require complete evidence for each package, engine and host
+        run: uv run --no-sync python -m scripts.coverage linux-x64 ${{ github.event_name != 'pull_request' && 'linux-arm64 macos-arm64' || '' }}
+      - if: ${{ !cancelled() }}
+        run: cat coverage.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        with:
+          name: summary-${{ env.REPORT_ID }}
+          path: coverage.md
+          if-no-files-found: error
+
+  comment:
+    name: Coverage comment
+    needs: coverage
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    outputs:
-      docs_only: ${{ steps.classify.outputs.docs_only }}
-      stack_inputs: ${{ steps.classify.outputs.stack_inputs }}
-      plan: ${{ steps.classify.outputs.plan }}
-      changed_files: ${{ steps.classify.outputs.changed_files }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Always validate the event's complete commit range, even for docs-only or single-workspace PRs.
-      - name: Validate commit subjects
-        run: make check-commits
-      - id: classify
-        name: Classify changed paths
-        # `plan` is every cell's decision (run, scenarios, gates, NOT RUN reason); the jobs below only read it.
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          EVENT: ${{ github.event_name }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 scripts/ci_classify.py plan
-      - name: Report classification
-        env:
-          DOCS_ONLY: ${{ steps.classify.outputs.docs_only }}
-          STACK_INPUTS: ${{ steps.classify.outputs.stack_inputs }}
-          CHANGED_FILES: ${{ steps.classify.outputs.changed_files }}
-        run: python3 scripts/ci_classify.py report
-
-  # The shard matrix comes from the plan. The fan-in matrix selects OSes by event.
-  # Policy: Owned shard gates and verification engines
-  # The native Ubuntu computer-use shard also installs Rust `1.97.1`/matching LLVM tools and
-  # cargo-llvm-cov `0.9.1`, with at most two Cargo jobs, then collects the Linux crate headlessly.
-  # `coverage/native-linux/coverage.json` is the required raw LLVM accounting entry; unique run
-  # subdirectories retain LCOV, per-file text, raw JSON, metadata and logs, with setup timings in
-  # `setup.log`. Build products are not uploaded. The fan-in consumes these artifacts through the
-  # report-only `computer-use-linux-native/primary` signal. Removing its selected-host report fails
-  # accounting, even though uncovered counts are advisory. No native branch/statement producer or
-  # Ubuntu-only signal. The ordinary packed-source/diagnostics contract is unchanged.
-  #
-  # `check-scripts` also runs `scripts/package_layout.py` (#861), which checks every package under `packages/`, plus the script, Biome, binary and shell rules of the shared packages, against the layout standard in #860 and prints one `<package>: <path>: <rule>` line per violation. The test layout is plural `tests/` everywhere: per package `tests/*.test.ts` (and `tests/*.bench.ts`) plus `tests/fixtures/` for every non-test file, with no `support/`, `helpers/` or per-package `lib/`; root shared code goes in `tests/lib/` and data in `tests/fixtures/`. `SHARED_PACKAGES` (`tests/inprocess`, `tests/lib`) gets the script-name, Biome, tracked-binary and shell-script rules; a configured shared path with no tracked files is a hard error (exit 2), so a move cannot leave its tree unchecked. Today's deviations, including each package's `test/` directory, are one line each in `scripts/package_layout.json` (sorted, one entry per line, so rebases conflict only where two PRs touch the same line). The list can only shrink: an entry whose violation is gone fails as stale, and an entry the merge base of `HEAD` and `origin/main` (or `BASE`; an empty `BASE` also means `origin/main`) does not carry fails, so a new violation cannot be waived by listing it. A tracked path that is new since the merge base and sits under a waived banned entry (e.g. a file added to `test/` or `lib/`) fails as `added-under-banned-entry`, so the waiver covers the directory, not what is added to it (a pure rename inside the same entry is exempt, including staged index renames). Repeated occurrences of an allowlisted import specifier may not grow beyond the merge-base count. Content rules (`import-escape`, `test-extension`, `test-name`, `shell-script`, `tracked-binary`) keep running below a banned entry, so those lines stay in the allowlist as debt. No committed binaries: files under `prebuilt/` and any tracked file with an ELF, Mach-O or PE magic number are `tracked-binary`; standalone `.sh`, `.ps1`, `.bash` and `.cmd` files outside `tests/fixtures/` are `shell-script` (use a Makefile target); `test:upstream-sync` and `test:sync-reverts` are denied script names. Script commands and code also reject textual retired sync markers under renamed entry points. `pretest` is a standard script name (it builds the gitignored `dist/` a test loads), and a relative import of exactly `scripts/runtime-builder.mjs`, `scripts/run-vitest.ts` or `scripts/vitest-package.ts` (the `SHARED_TOOLCHAIN` set; a later PR extends it) is not an `import-escape`, any other root path is. A package PR deletes its own entries. The python shard is never path-gated, and a diff that adds or deletes a package's `README.md` or `CHANGELOG.md` is not docs-only, so the gate runs for every change it reads.
-  #
-  #
-  #
-  #
-  #
-  # Shards (from the per-package timings in #350, run `41749405074`):
-  #
-  # | Cell | Shards | Why |
-  # | --- | --- | --- |
-  # | `owned (ubuntu-24.04)` | `subagents`; `computer-use`; `ts` (every other workspace); `python` (`check-scripts`, `check-integration`) | The issue's four units: about 196s, 157s, 254s and 271s of gate time, against 883s in one job |
-  # | `owned (macos-14)` | `subagents`; `computer-use`; `ts` (every other workspace); `scripts` (`check-scripts`); `python` (`check-integration`) | Run 44008954118 spent 19m01s in scripts, then passed both full 2831-case release/harness coverage runs (228s/181s), but hit the unchanged 30m limit during probes. Separate scripts/import-audit from integration/probes/providers; keep every gate, both independent coverage passes and the two-worker cap. No new timing estimate is treated as measured pool capacity. |
-  #
-  # Computer-use's macOS Swift invariants explicitly prepare SDK-only imports in their private per-run
-  # module cache before checking repository sources (#551). Cold preparation is visible and bounded:
-  # 240s compilation, 10s per identity probe and a 300s setup-hook cap, with bounded child-group cleanup.
-  # Failure fails the suite; it never authorizes source validation. `INV-8` retains its 90s test deadline,
-  # `INV-17` its 50s deadline. Compiler-file/SDK-settings identity, real invalid/corrected Swift and
-  # concurrent caller controls verify reuse of SDK modules, not reuse of source verdicts. No persistent
-  # cross-run cache, shared gate lock or retry is introduced; #506's private caches and unwritable
-  # retired-name controls remain. Details: [develop and validate](../../packages/computer-use/docs/content/docs/how-to-guides/develop-and-validate.mdx).
-  #
-  #
-  # `tests/inprocess/`, the private `A-stack` workspace, runs in `check-ts` on Vitest and Bun:
-  #
-  # - `make install-owned` first runs `make verify-root-overrides` (see [releases](../../docs/releases.md)); `owned`, `contracts`, `stack` (a dedicated step before `npm ci`, plus the core fetch) and `publish.yml` verify pass the read-only job token as `GH_TOKEN` to those steps only, for non-legacy core tags. Hosted Linux and macOS runners ship a `gh` with `attestation`. A transient release-asset download failure (HTTP 502/503/504/429, connection reset, socket timeout) is retried up to 8 attempts with logged backoff (5s, 10s, 20s, then 30s, at most 155s per request); a 404/401/403, other status or checksum/size/redirect refusal fails the job on the first attempt. A `gh attestation verify` that fails with exactly `public good verifier is not available (initialization may have failed)` (the Sigstore public-good trust-root fetch) is retried up to 3 attempts with logged backoff; every other provenance failure, including other Sigstore init errors, fails the job on the first attempt. The `npm ci` that follows reads the root `.npmrc` (`fetch-retries=7`, the same 155s window) for the same CDN 5xx, and on native cells installs the core tarballs from the restored npm cache when it is warm (see [releases](../../docs/releases.md)).
-  # - `make install-owned` ends its npm step with `make build` (`npm run build --workspaces --if-present`): `packages/*/dist/` is gitignored, and the `local` stack, `tests/inprocess` and `pi -e packages/plan-mode` load it from the checkout. `check-scripts`, the candidate-core scenario's workflow build, the inprocess `pretest` and the `local` stack runner build first, so a stale `dist/` is never loaded. The `stack` job runs `npm run build` after its own `npm ci`. Package-contract packing builds first too (`package_contracts.pack`).
-  # - `owned` runs `make install-owned`, which installs stock Pi 1.9.0 from the root lockfile. The extensions load from
-  #   `packages/{subagents,plan-mode,todo}`; no package-local `npm ci`, no package-local host copies
-  # - `support.ts`: `startStack({ cwd?, factories, settings?, sessionManager?, useModelRuntimeStream?, withConfiguredAuth?, mode?, ui? })` creates and
-  #   binds core's real harness. `loadFork(name)` imports the imported package's declared entry from `packages/<dir>`; `loadOwned(name)`
-  #   imports the owned plugin's `src/index.ts`. Direct `createXxx()` factories work too
-  # - Before importing a package workspace, resolve `pi-coding-agent`, `pi-tui`, `pi-ai`, `typebox` from both directories
-  #   and compare real paths. A mismatch or unresolvable entry fails with the package's `node_modules/`
-  #   deletion path. Node uses import conditions on `createRequire().resolve`; Bun uses
-  #   `import.meta.resolve` with an explicit parent. No aliases or copied extension code
-  # - Root workspace dependencies supply `croner` `10.0.1`, `nanoid` `5.1.16`, `pi-tui-kit` `0.65.5`
-  #   from the imported packages' historical lockfiles. Root also anchors `nanoid` `5.1.16`: otherwise npm hoists PostCSS's
-  #   `3.x` and leaves the imported subagents package's `5.x` unreachable inside the stack workspace. The `rpiv-todo`
-  #   source lockfile was retired; the stack workspace pins `rpiv-config` and optional peer
-  #   `rpiv-i18n` to the imported package's `2.13.9` provenance, with the same integrity as that historical lockfile
-  # - The test launcher isolates `HOME` at process spawn on both engines. `isolateStackHome()` keeps
-  #   that home fixed (Bun caches `os.homedir()`), isolating `PI_CODING_AGENT_DIR` and XDG config
-  #   independently per fixture before loading entries.
-  #   `plan-todos.test.ts` drives the real Plan/todo pair, canonical RPC chooser selections, core
-  #   compaction with scripted summaries, file-backed dispose/reopen and legacy mode entries.
-  #   `/todos` heading counts share the evidenced-batch test; no second process
-  # - `goal-support.ts` shares one injected clock across the real kit, router and subagents factories,
-  #   with credential-free usage snapshots and explicitly configured faux auth. Goal/Plan/todo,
-  #   loop/Plan, child accounting, scheduled/busy/idle notices and quota park/refuse/resume tests
-  #   run on the same host. The child runner loads the real kit itself.
-  #
-  # - `stats-plan.test.ts` checks the explicit `viewer last import` label and cycles through
-  #   Overview, Models and Machines while Plan mode remains enabled; the Machines view retains
-  #   viewer-import and local-scan evidence across terminal resizes.
-  # - `memory-deferred-kit.test.ts` loads real npm memory/context-engine factories with session-kit:
-  #   memory write/read and system-message refresh coexist with hidden monitor registration,
-  #   session-lifetime search promotion and successful controlled monitor execution. qmd is a
-  #   failing fixture shim; no network is allowed. The D `test_extension_coverage.py` canaries
-  #   separately prove installed registry/commands, memory persistence/path rejection, workflow
-  #   list/missing-run behavior, a clean refused-loopback raw web fetch error and computer-use's
-  #   installed-but-not-loaded headless exclusion. No version pins are copied into scenarios.
-  #   The shared third-party loader
-  #   resets pi-memory's own path/snapshot/qmd caches before a new fixture: Bun caches npm modules
-  #   across test files, so import-time state must not retain a deleted prior private home.
-  #
-  # The unit gates must not read the machine: the first CI run found three `tests/integration/tests` that only
-  # passed on the owner's laptop (`pi` on `PATH`, the chezmoi source tree). They are gone or isolated.
-  #
-  # Verification engines: Vitest stays the owned TypeScript runner, with Node primary (the shipped
-  # runtime) and Bun the standalone target. Full Vitest runs on both engines for
-  # `subscription-router`, `preset`, `resource-sampler`, `todo`, `plan-mode`, `dev-tools`, `subagents` and
-  # `tests/inprocess`.
-  # `test:bun` launches `bun --bun vitest run` through `scripts/run-vitest.ts` in a disposable
-  # spawn-time home (the keys come from `isolatedHomeEnv` in `tests/lib/src/isolated-home.ts`, which nested runners such as
-  # session-kit's worker-death test reuse as `@nredd/pi-test-lib/isolated-home`); `make check-ts` and the native `owned` cells' TypeScript shards run it.
-  # The launcher also sets `JITI_FS_CACHE=false`, and pins `CARGO_HOME`/`RUSTUP_HOME` to the account's
-  # (`toolchainHomeEnv`, explicit values win): rustup's proxies otherwise look under the disposable home,
-  # so dev-tools' real cargo suite silently skipped on Bun on the hosted runners. The `test:bun` script that starts with native
-  # `bun test` (session-kit) sets it for that half through an inline
-  # prefix, not the launcher, as do the direct `vitest` scripts. Each
-  # invocation prints engine/OS/package duration and exit status and appends it to the CI step summary.
-  # The launcher's `bun` engine also appends the Bun signal's Istanbul coverage arguments.
-  # The shared guard checks `os.homedir() === HOME` at setup, before each test and after each test,
-  # failing with the offending file and an instruction to inject home directories. These are
-  # boundary checks, not interception of transient mutations between boundaries.
-  #
-  # Phase 2 #171 resolves the todo/subagents guard deferral from
-  # [spec PR #170](https://github.com/nredd/pi-harness/pull/170), tracking
-  # [#160](https://github.com/nredd/pi-harness/issues/160). Both Vitest configs now install the
-  # shared guard and fixtures inject their homes instead of mutating `HOME`. Todo runs its full
-  # 390-test suite on Bun. Since [#320](https://github.com/nredd/pi-harness/issues/320) subagents runs its full suite on Bun too;
-  # session-kit keeps its native subset, see [#320](https://github.com/nredd/pi-harness/issues/320).
-  # Both full Node suites are guarded.
-  # No guard-related skip list or informational-only guard is used.
-  # Python stays on pytest/uv/ruff/ty; dotfiles stays on dependency-free `node --test` as the
-  # bootstrap exception. Istanbul consolidation is phase 3, not part of this producer change.
-  #
-  # The session-kit `/mon` mapping test injects a deadline-truncated sampler snapshot instead of assuming
-  # that a bounded host scan always includes the test process. Real-sampler cancellation tests continue to
-  # exercise the published sampler; the host-dependent polling smoke is not in the coverage-gated suite.
-  #
-  # The dev-tools real-host `resource_snapshot` smoke requires process metadata and includes the producer's
-  # unavailable reason in its failure, including child discovery after recovery is exhausted. Diagnostics retain
-  # all scan coverage, durations, terminal reason and the child's exit/signal status. Separate controls exercise
-  # registry sampler `0.3.0` through the tool schema with an injected names-only Linux enumeration failure and a
-  # genuinely exhausted scan budget. Live-child helper-seam controls force healthy/lost/healthy/lost scans and
-  # a final deadline after an earlier loss, without weakening healthy-host assertions or the four-scan bound. The
-  # final deadline is real on Linux and modelled on Darwin, where the sampler starts the scan window after its
-  # separate memory read.
-  # The injected Linux path on macOS is not a native Linux run.
-  #
-  # `resource_snapshot` also resamples, at most twice more, when either scan of the window reports
-  # `process-collection-unavailable` (#557), sliding the window to the latest pair of scans. Failures that
-  # outlast the two resamples still report the producer's reason (or leave a lost baseline's entries `warming`). Both source consumers now pin published sampler `0.3.0` (since `0.2.1`), whose names-only `/proc` enumeration removes
-  # newer incident's final unavailable collection is established, not its underlying syscall failure.
-  #
-  # `Install reviewer read dependencies` installs prebuilt `ripgrep` and `fd-find` release binaries with `taiki-e/install-action` on both Ubuntu and macOS, so an apt mirror outage (2026-11-11: every Linux owned shard timed out in apt) cannot block the Linux matrix.
-
-  owned-shards-ubuntu:
-    if: ${{ fromJSON(needs.classify.outputs.plan || '{}')['owned (ubuntu-24.04)'].run }}
-    name: &owned-shard-name owned shard (${{ matrix.os }}, ${{ matrix.shard }})
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.classify.outputs.plan)['owned (ubuntu-24.04)'].shards }}
-    runs-on: ubuntu-24.04
-    defaults: &owned-shard-defaults
-      run:
-        shell: bash -e {0}
-    timeout-minutes: &owned-shard-timeout 30
-    steps: &owned-shard-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-tools
-        id: tools
-        with:
-          owned: 'true'
-      # Real reviewer reads need system binaries, not Pi's live latest-release download fallback.
-      # Prebuilt release binaries from GitHub on both OSes: an Ubuntu apt mirror outage must not
-      # block the Linux matrix. fd-find 10.4.2+ ships binstall metadata matching its release assets;
-      # fail rather than compile from source.
-      - name: Install reviewer read dependencies
-        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
-        env:
-          BINSTALL_DISABLE_STRATEGIES: compile
-        with:
-          tool: ripgrep@14.1.1,fd-find@10.5.0
-      - name: Verify reviewer read dependencies
-        run: |
-          rg --version
-          if command -v fd >/dev/null; then fd --version; else fdfind --version; fi
-      # Verifies the root core overrides before `npm ci`; the read-only token is for `gh attestation verify`.
-      - name: Install
-        id: install
+          name: summary-${{ env.REPORT_ID }}
+      - name: Update the current PR summary
         env:
           GH_TOKEN: ${{ github.token }}
-        run: make install-owned
-      # computer-use's Linux helper checks (cargo tests, packed-source build, diagnostics) run inside its `check-ts` on
-      # Ubuntu and print NOT RUN on macOS. ARM64 is compile-only (`cargo check`, no linker): never a runtime claim.
-      - name: Add the aarch64 Linux compile target
-        if: matrix.guest == 'linux' && contains(matrix.workspaces, 'packages/computer-use')
+          PR: ${{ github.event.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          rustup target add aarch64-unknown-linux-gnu
-          echo "PI_CU_LINUX_ARM64_CHECK=1" >>"$GITHUB_ENV"
-      # One step per gate the shard lists, so a failing gate never hides another gate's evidence. `check-ts` runs
-      # only the shard's workspaces, each package's own `npm run check` in npm workspace order.
-      - name: Owned gate check-ts (biome, tsc, Vitest on Node and Bun, computer-use checks)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && contains(matrix.gates, 'check-ts') }}
-        env:
-          # computer-use's `check` also diffs its tree against the pinned upstream commit (#720). Linux only: one
-          # shallow fetch, and the check compares source trees, so one OS is enough.
-          PI_CU_UPSTREAM_SYNC: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
-        run: make check-ts WORKSPACES="${{ matrix.workspaces }}"
-      - name: Install pinned native Ubuntu coverage tools
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.os == 'ubuntu-24.04' && contains(matrix.workspaces, 'packages/computer-use') }}
-        timeout-minutes: 8
-        env:
-          CARGO_BUILD_JOBS: '2'
-          RUSTUP_TOOLCHAIN: '1.97.1'
-        run: |
-          mkdir -p packages/computer-use/coverage/native-linux
-          {
-            time rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview
-            time cargo +1.97.1 install cargo-llvm-cov --version 0.9.1 --locked --root "$RUNNER_TEMP/cu-cov-tools"
-            rustup run 1.97.1 rustc --version --verbose
-          } 2>&1 | tee packages/computer-use/coverage/native-linux/setup.log
-          dirname "$(rustup which --toolchain 1.97.1 cargo)" >> "$GITHUB_PATH"
-          echo "$RUNNER_TEMP/cu-cov-tools/bin" >> "$GITHUB_PATH"
-      - name: Collect native Ubuntu Rust coverage (headless, report-only)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.os == 'ubuntu-24.04' && contains(matrix.workspaces, 'packages/computer-use') }}
-        timeout-minutes: 8
-        env:
-          CARGO_BUILD_JOBS: '2'
-          RUSTUP_TOOLCHAIN: '1.97.1'
-        run: npm run coverage:rust --workspace @nredd/pi-computer-use -- --crate linux --output coverage/native-linux
-      - name: Owned gate check-scripts (ruff, ty, pytest scripts, import audit)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && contains(matrix.gates, 'check-scripts') }}
-        run: make check-scripts
-      - name: Owned gate check-integration (ruff, ty, pytest integration units, probes, providers)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && contains(matrix.gates, 'check-integration') }}
-        run: make check-integration
-      # `macos-native-pure` compiles real shipped Swift sources once during the package gate.
-      # Retain raw region/profile evidence separately; fan-in still consumes its validated LCOV.
-      - name: Preserve real-source Swift coverage
-        if: always() && matrix.guest == 'macos' && contains(matrix.workspaces, 'packages/computer-use')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: computer-use-swift-${{ matrix.os }}
-          path: packages/computer-use/coverage/swift/
-          if-no-files-found: error
-      # The macOS scripts shard owns scripts/python + import-audit reports; python owns release/harness,
-      # probes/providers. Dynamic artifact names and downloads include both without a second list.
-      # Bind the receipt to the shard checkout, not the PR head or the artifact upload time.
-      - name: Record shard coverage provenance
-        if: always() && steps.tools.outcome == 'success'
-        continue-on-error: true
-        env:
-          COVERAGE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          COVERAGE_CELL: coverage-${{ matrix.os }}-${{ matrix.shard }}
-          COVERAGE_SHARD: ${{ matrix.shard }}
-        run: |
-          python3 scripts/coverage_provenance.py --cell "$COVERAGE_CELL" \
-            --output "coverage/provenance-$COVERAGE_SHARD.json"
-      # A shard can retain its receipt without measurements. The fan-in still fails if a report
-      # expected by policy is missing.
-      - name: Preserve this shard's coverage reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-${{ matrix.os }}-${{ matrix.shard }}
-          path: |
-            coverage/provenance-${{ matrix.shard }}.json
-            packages/*/coverage/**/lcov.info
-            packages/computer-use/coverage/native-linux/coverage.json
-            packages/computer-use/coverage/native-linux/setup.log
-            packages/computer-use/coverage/native-linux/*/coverage.json
-            packages/computer-use/coverage/native-linux/*/metadata.json
-            packages/computer-use/coverage/native-linux/*/summary.txt
-            packages/computer-use/coverage/native-linux/*/*.log
-            packages/*/coverage/**/coverage-summary.json
-            tests/inprocess/coverage/**/lcov.info
-            tests/inprocess/coverage/**/coverage-summary.json
-            tests/lib/coverage/**/lcov.info
-            tests/lib/coverage/**/coverage-summary.json
-            tests/integration/probes/coverage/**/lcov.info
-            tests/integration/probes/coverage/**/coverage-summary.json
-            tests/integration/providers/coverage/**/lcov.info
-            tests/integration/providers/coverage/**/coverage-summary.json
-            tests/integration/coverage/**/lcov.info
-            release/coverage/**/lcov.info
-            scripts/coverage/**/lcov.info
-            scripts/coverage/**/coverage-summary.json
-          if-no-files-found: ignore
-
-  owned-shards-macos:
-    if: ${{ github.event_name != 'pull_request' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run }}
-    name: *owned-shard-name
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.classify.outputs.plan)['owned (macos-14)'].shards }}
-    concurrency:
-      group: ${{ github.workflow }}-owned-shards-macos-${{ matrix.os }}-${{ matrix.shard }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run || false }}
-    runs-on: xcode-27
-    defaults: *owned-shard-defaults
-    timeout-minutes: *owned-shard-timeout
-    steps: *owned-shard-steps
-
-  # Policy: Native Windows Rust evidence
-  # `computer-use Rust (windows-x64)` separately uses hosted `windows-2025`, pinned Rust/LLVM and
-  # cargo-llvm-cov versions above, and two build jobs. It checks a native x64 MSVC compiler, formatting,
-  # all-target compilation, Clippy, docs, real crate tests and raw LLVM JSON/LCOV, then runs the opt-in
-  # Windows build/install routing tests with disposable destinations. Before npm installation it verifies
-  # core overrides with the pinned Python and a temporary PEM exported from pinned Node's built-in
-  # public Mozilla roots via the verifier's supported `SSL_CERT_FILE` input (Windows Python has no
-  # compiled-in OpenSSL CA path). It does not depend on Git's installation layout or copy private
-  # machine roots. Root export errors fail closed; system trust is not modified and TLS checks stay enabled.
-  # The shared child-process boundary also preserves `SYSTEMROOT`, required by native Windows DNS:
-  # an isolated real-verifier comparison failed without it and verified the original signer/ref policy
-  # with only that OS-runtime key restored ([receipt](https://github.com/nredd/pi-harness/actions/runs/43362875064)).
-  # No token, profile/cache state or tool-injection variables are admitted by that correction.
-  # It uploads source-bound metadata and raw reports as `computer-use-rust-windows-x64-<attempt>`.
-  # The Ubuntu fan-in requires this job to succeed when computer-use is selected; on a partial rerun
-  # it uses the artifact ID from the successful producer, even when that job was carried over.
-  # The Ubuntu fan-in checks the independent Windows x64 line/function caps from these artifacts.
-  # This is not live desktop evidence; absent branches/statements stay unmeasured.
-
-  computer-use-windows:
-    name: computer-use Rust (windows-x64)
-    needs: classify
-    # `toJSON` distinguishes booleans from null and strings. Invalid decisions on a running cell
-    # deliberately fail job-level expression evaluation rather than skipping the producer.
-    if: >-
-      ${{ needs.classify.result == 'success'
-      && fromJSON(needs.classify.outputs.plan || '{}')['owned (ubuntu-24.04)'].run
-      && fromJSON(
-        toJSON(fromJSON(needs.classify.outputs.plan)['owned (ubuntu-24.04)'].windows_native_required) == 'true' && 'true'
-        || toJSON(fromJSON(needs.classify.outputs.plan)['owned (ubuntu-24.04)'].windows_native_required) == 'false' && 'false'
-        || 'invalid windows_native_required') }}
-    runs-on: windows-2025
-    timeout-minutes: 25
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      CARGO_BUILD_JOBS: '2'
-      RUSTUP_TOOLCHAIN: '1.97.1'
-      PI_CU_WINDOWS_SCRIPTS: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-tools
-      - name: Verify root core overrides before installing dependencies
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $env:PYTHONPATH = 'release'
-          # The verifier intentionally uses only explicit OpenSSL CA defaults. Windows Python has none.
-          # Export pinned Node's built-in public Mozilla roots, not private machine roots or a guessed Git layout.
-          # This is a temporary CA input, not a system trust-store change or TLS bypass.
-          $env:SSL_CERT_FILE = Join-Path $env:RUNNER_TEMP 'cu-public-node-ca.pem'
-          node -e 'require("node:fs").writeFileSync(process.argv[1], require("node:tls").rootCertificates.join("\n") + "\n")' "$env:SSL_CERT_FILE"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-project --python (Get-Content .python-version) python -m pi_release.release --verify-root-overrides --root .
-      - name: Install pinned native compiler and LLVM tools
-        run: |
-          New-Item -ItemType Directory -Force packages/computer-use/coverage/native-windows | Out-Null
-          rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview,rustfmt,clippy
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +1.97.1 install cargo-llvm-cov --version 0.9.1 --locked --root "$env:RUNNER_TEMP/cu-cov-tools"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "$env:RUNNER_TEMP/cu-cov-tools/bin" >> $env:GITHUB_PATH
-          rustup run 1.97.1 rustc --version --verbose | Tee-Object packages/computer-use/coverage/native-windows/compiler.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Select-String -Quiet 'host: x86_64-pc-windows-msvc' packages/computer-use/coverage/native-windows/compiler.log)) { throw 'Native Windows x64 compiler required' }
-      - name: Format, compile, lint and document the Windows crate
-        run: |
-          $manifest = 'packages/computer-use/native/windows/bridge-rs/Cargo.toml'
-          cargo fmt --manifest-path $manifest -- --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo check --locked --all-targets --manifest-path $manifest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --all-targets --manifest-path $manifest -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:RUSTDOCFLAGS = '-D warnings'
-          cargo doc --locked --no-deps --manifest-path $manifest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --doc --manifest-path $manifest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Native Windows tests and LLVM reports (no desktop interaction)
-        run: node packages/computer-use/scripts/rust-coverage.mjs --crate windows --output packages/computer-use/coverage/native-windows
-      - name: Install isolated script-test dependencies
-        run: npm ci --ignore-scripts
-      - name: Windows build and install routing into disposable paths
-        working-directory: packages/computer-use
-        run: node ../../scripts/run-vitest.ts node test/windows-build-scripts.test.mjs test/rust-coverage.test.mjs --coverage.enabled=false
-      - name: Preserve Windows source-bound native reports
-        id: upload
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: computer-use-rust-windows-x64-${{ github.run_attempt }}
-          path: |
-            packages/computer-use/coverage/native-windows/compiler.log
-            packages/computer-use/coverage/native-windows/coverage.json
-            packages/computer-use/coverage/native-windows/*/lcov.info
-            packages/computer-use/coverage/native-windows/*/coverage.json
-            packages/computer-use/coverage/native-windows/*/summary.txt
-            packages/computer-use/coverage/native-windows/*/metadata.json
-            packages/computer-use/coverage/native-windows/*/*.log
-          if-no-files-found: error
-
-  # Policy: Fan-in and independent coverage accounting
-  # Both fan-ins require the active shard matrix to succeed. Artifacts stay partitioned by OS;
-  # each fan-in downloads and accounts only its own reports. PRs have only the Ubuntu fan-in.
-  #
-  # Phase 0 coverage runs inside the existing primary and declared Bun test invocations, never a
-  # second CI test pass. Each Vitest config reads its owned source from `coverage/policy.json`, uses text + LCOV and
-  # `reportOnFailure`; `subagents` retains Istanbul because V8 reload merging is incorrect. The
-  # `check-probes` and `check-import-audit` helper gates run Vitest with V8 coverage too, since #347
-  # (c8 + `node --test` before), and `check-providers` since #378 (native cells run it inside `check-integration`). Each `owned` fan-in's `always()` step consumes its shards' independent
-  # reports with `scripts/coverage_accounting.py`, selects `darwin` / `linux` integer uncovered-line/function
-  # floors with `COVERAGE_OS` (`--os`, the plan's `coverage_os`; the default is `sys.platform`), compares **every OS's enforced floors** with the PR base's `coverage/policy.json`,
-  # and fails closed on missing/invalid input or a missing OS floor. Hosted artifacts, not a local Mac,
-  # establish per-runner floors.
-  # No counters are combined across runners. Native Windows has its separate raw LLVM producer;
-  # scenarios remain separate acceptance evidence, not owned-source coverage. To regenerate a review-only policy diff from an
-  # artifact, run `uv run --locked --project tests/integration python scripts/coverage_accounting.py --measure
-  # --os linux --reports-root /tmp/cov-linux --summary /tmp/measured-linux.json` (use `darwin` and its
-  # artifact for macOS). The full download/replay and independent-two-run comparison procedure is
-  # [here](../../docs/coverage.md#refresh-floors-from-hosted-artifacts); this command never edits or commits policy. Uncovered
-  # branches are capped per signal like lines/functions ([here](../../docs/coverage.md#branch-caps)). Final hosted run
-  # `40857829296` established zero primary misses for all eight packages on macOS and all except
-  # resource-sampler on Linux, whose 47 lines / 8 functions in native `darwin.ts` paths went to 0/0
-  # with #375's fake-host FFI tests; no package has a per-OS allowance. Session-kit now has zero primary misses on both
-  # OSes after the deterministic formatter test removes the incidental comparator hit (#163).
-  # The earlier 110/32 transitional floor is historical only. Another `always()` step retains LCOV and the per-package/per-file JSON summary
-  # on either outcome. Bun signals for `dev-tools`, `plan-mode`, `preset`, `subscription-router` and
-  # `todo` are enforced at 0/0 on both OSes (#320), `resource-sampler` since #375 and `inprocess` since #376, and `subagents` at 0/0/0 since #320 (measured on darwin; linux awaits hosted CI, see [here](../../docs/coverage.md)). The rest (session-kit) explicitly uses `enforcement: "report-only"` with
-  # mandatory reasons linked to #160. Report-only signals retain fail-closed LCOV parsing, expected-file checks,
-  # per-OS references, inventory ratcheting, and text+LCOV reporter checks. Counts and signed deltas
-  # from references are logged and included under JSON `signals`; budget excess alone cannot fail
-  # these advisory signals. Primary budgets stay enforced and define the 100% goal. Never merge
-  # Bun counters into primary coverage.
-  #
-  # The owner's roughly 1-7% small-subset description is not a measured source-coverage percentage:
-  # historical hosted run `40455349710` had plan-mode 8/539 Bun/primary tests (1.5%), subagents 22/3078
-  # (0.7%) and todo 2/387 (0.5%); preset and in-process ran their full test sets. plan-mode and todo
-  # now run their full suites under Bun too (#320). The precise limitation is
-  # incomplete verified source scope. A strict Bun budget blocked main #153's primary-tested additions
-  # (subagents Bun 7728/512 -> 7763/515, primary unchanged at 500/68 on both OSes).
-  #
-  # A package flips to `enforced` only after its full suite runs under Bun on both OSes AND Bun's
-  # inventory covers every owned executable source file, including never-imported files, as specified
-  # by #160. Accounting rejects enforced partial Bun inventories. Any later enforced-to-report-only
-  # flip requires a new reasoned `enforcement_changes` entry relative to base; standing reasons or
-  # historical approvals cannot silently waive enforcement. Initial policy introduction is allowed.
-  # Enforced-to-enforced floors ratchet per OS; advisory references do not become hidden budgets.
-  # `computer-use` has separate native signals for Swift, Linux Rust and Windows x64 Rust.
-  # Its JS/TS runtime uses the enforced `computer-use-vitest` ratchet (#347, #645): per-OS uncovered
-  # lines, functions and branches may not grow. `dev-tools` uses #195's primary Istanbul decision with
-  # all 23 executable modules and zero uncovered lines/functions on both hosted OSes after #155.
-  # Its Bun signal runs the same full Vitest suite on Bun and is enforced at 0/0 since #320. Python `scripts/` and `tests/integration/harness/` are measured by `PY_GATE`. The Vitest
-  # producer configurations are measured by `import-audit` (#380, see `docs/coverage.md`).
-  # The repository-wide TS/Python/JavaScript audit and the base-tree/current-tree inventory ratchet
-  # prevent silent source omission; reasoned reclassifications are required for membership losses.
-  # Verification-only scripts have exact per-file `verification_helpers` reasons; shipped runtime
-  # scripts remain owned production source, never blanket helper exclusions. The policy's eventual
-  # global-zero flip refuses pending packages.
-  # No job or required-check name changes. Definition, exclusions, receipts and ratcheting:
-  # [here](../../docs/coverage.md).
-
-  owned-ubuntu:
-    if: ${{ !cancelled() }}
-    name: &owned-name owned (${{ matrix.os }})
-    needs: [classify, owned-shards-ubuntu, computer-use-windows]
-    strategy:
-      matrix:
-        os: [ubuntu-24.04]
-    env:
-      SHARDS_RESULT: ${{ needs.owned-shards-ubuntu.result }}
-      # Preserve the JSON type so strings like "false" cannot pass the fan-in's validation.
-      WINDOWS_REQUIRED: ${{ toJSON(fromJSON(needs.classify.outputs.plan || '{}')['owned (ubuntu-24.04)'].windows_native_required) }}
-      WINDOWS_RESULT: ${{ needs.computer-use-windows.result }}
-      WINDOWS_ARTIFACT_ID: ${{ needs.computer-use-windows.outputs.artifact-id }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: &owned-timeout 15
-    steps: &owned-steps
-      # The plan step lives in a local action, so a sparse checkout of `.github/actions` comes first. The full
-      # checkout below runs only when the plan says the cell runs.
-      - name: Check out the local actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/actions
-            scripts
-          persist-credentials: false
-      - id: plan
-        name: Report execution plan
-        uses: ./.github/actions/report-plan
-        with:
-          cell: ${{ format('owned ({0})', matrix.os) }}
-          plan: ${{ needs.classify.outputs.plan }}
-          classify_result: ${{ needs.classify.result }}
-          changed_files: ${{ needs.classify.outputs.changed_files }}
-      # `needs.<job>.result` folds every shard of the matrix into one value, and is `skipped` when the shard job
-      # never ran. A running cell needs `success`: a failed, cancelled or skipped shard fails the required check.
-      - name: Require every planned shard to succeed
-        if: steps.plan.outputs.run == 'true'
-        env:
-          CELL: ${{ format('owned ({0})', matrix.os) }}
-        run: python3 scripts/ci_require_shards.py
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' }}
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-tools
-        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' }}
-        with:
-          # No `npm ci` here, so it must not save an empty npm cache.
-          npm-cache: 'false'
-      - name: Download the shards' coverage reports
-        id: download-coverage
-        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: coverage-${{ matrix.os }}-*
-          path: ${{ runner.temp }}/shard-coverage
-      # Each artifact lands in its own directory; a report path two shards both produced would let one copy
-      # silently replace the other, so that fails instead.
-      - name: Merge the shards' coverage reports
-        id: merge-coverage
-        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' }}
-        run: python3 scripts/ci_merge_shard_coverage.py
-      # The accounting reads reports, the policy and Git, and runs no test, so the macOS cell's reports are
-      # accounted here with `--os darwin` (the `--reports-root` replay docs/coverage.md describes).
-      - name: Coverage accounting (existing reports, including test failures)
-        if: always() && steps.plan.outputs.run == 'true'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
-          # The plan selects the coverage platform, host class and skipped gates.
-          COVERAGE_OS: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].coverage_os }}
-          COVERAGE_HOST: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].guest }}
-          COVERAGE_SKIPPED_GATES: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].skipped_gates }}
-        run: make check-coverage BASE="$BASE" COVERAGE_OS="$COVERAGE_OS" COVERAGE_HOST="$COVERAGE_HOST" COVERAGE_SKIPPED_GATES="$COVERAGE_SKIPPED_GATES"
-      - name: Download Windows x64 coverage
-        if: >-
-          ${{ !cancelled() && steps.plan.outputs.run == 'true'
-          && env.WINDOWS_REQUIRED == 'true' && env.WINDOWS_RESULT == 'success' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          # An empty input would download all artifacts; an invalid ID fails closed.
-          artifact-ids: ${{ env.WINDOWS_ARTIFACT_ID || 'missing' }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/windows-coverage
-      - name: Account for Windows x64 coverage separately
-        if: >-
-          ${{ !cancelled() && steps.plan.outputs.run == 'true'
-          && env.WINDOWS_REQUIRED == 'true' && env.WINDOWS_RESULT == 'success' }}
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
-        run: |
-          reports="$RUNNER_TEMP/windows-coverage"
-          destination="$reports/packages/computer-use/coverage/native-windows"
-          mkdir -p "$destination"
-          set -- "$reports"/windows-*
-          if [ "$#" -ne 1 ]; then
-            echo '::error::Expected exactly one Windows coverage producer directory'
-            exit 1
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ $(gh api "$repo/pulls/$PR" --jq .head.sha) == "$HEAD" ]] || exit 0
+          endpoint="$repo/issues/$PR/comments"
+          id=$(gh api --paginate "$endpoint" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- pi-coverage -->"))) | .id')
+          method=POST
+          if [[ -n $id ]]; then
+            endpoint="$repo/issues/comments/$id"
+            method=PATCH
           fi
-          cp "$1"/{lcov.info,coverage.json,metadata.json} "$destination/"
-          uv run --locked --project tests/integration python scripts/coverage_accounting.py \
-            --os win32 --base "$BASE" --reports-root "$reports" --summary coverage/windows-x64-summary.json
-      # Keep accounting and artifact retention independent from presentation provenance. An older or
-      # partial rerun's shard can still be retained for diagnosis, but may not be presented as current.
-      - name: Record fan-in coverage provenance
-        if: always() && steps.plan.outputs.run == 'true'
-        continue-on-error: true
-        env:
-          COVERAGE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          COVERAGE_CELL: coverage-${{ matrix.os }}
-          DOWNLOAD_OUTCOME: ${{ steps.download-coverage.outcome }}
-          MERGE_OUTCOME: ${{ steps.merge-coverage.outcome }}
-        run: |
-          rm -f coverage/provenance.json
-          if [ "$DOWNLOAD_OUTCOME" = success ] && [ "$MERGE_OUTCOME" = success ] && [ -f coverage/summary.json ]; then
-            python3 scripts/coverage_provenance.py --cell "$COVERAGE_CELL" \
-              --shards "$RUNNER_TEMP/shard-coverage" --summary coverage/summary.json --output coverage/provenance.json
-          fi
-      - name: Preserve independent coverage reports and summary
-        if: always() && steps.plan.outputs.run == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-${{ matrix.os }}
-          path: |
-            packages/*/coverage/**/lcov.info
-            packages/computer-use/coverage/native-linux/coverage.json
-            packages/computer-use/coverage/native-linux/setup.log
-            packages/computer-use/coverage/native-linux/*/coverage.json
-            packages/computer-use/coverage/native-linux/*/metadata.json
-            packages/computer-use/coverage/native-linux/*/summary.txt
-            packages/computer-use/coverage/native-linux/*/*.log
-            packages/*/coverage/**/coverage-summary.json
-            tests/inprocess/coverage/**/lcov.info
-            tests/inprocess/coverage/**/coverage-summary.json
-            tests/lib/coverage/**/lcov.info
-            tests/lib/coverage/**/coverage-summary.json
-            tests/integration/probes/coverage/**/lcov.info
-            tests/integration/probes/coverage/**/coverage-summary.json
-            tests/integration/providers/coverage/**/lcov.info
-            tests/integration/providers/coverage/**/coverage-summary.json
-            tests/integration/coverage/**/lcov.info
-            release/coverage/**/lcov.info
-            scripts/coverage/**/lcov.info
-            scripts/coverage/**/coverage-summary.json
-            coverage/summary.json
-            coverage/windows-x64-summary.json
-            coverage/provenance.json
-          if-no-files-found: error
-      - name: Packages without a Bun run (not run)
-        if: steps.plan.outputs.run == 'true'
-        run: |
-          # shellcheck disable=SC2016 # the single-quoted program is JavaScript, its ${} is a JS template
-          for manifest in packages/*/package.json; do
-            node -e 'const m = require(process.argv[1]); if (!m.scripts["test:bun"]) console.log(`::notice title=bun test not run::${m.name} has no declared Bun suite yet`)' "./$manifest"
-          done
-
-  owned-macos:
-    # Report neither a failure nor NOT RUN for cancelled push shards. A failed plan or dispatch
-    # still goes through the shared fail-closed reporter.
-    if: >-
-      ${{ github.event_name != 'pull_request' && !cancelled()
-      && !(github.event_name == 'push' && needs.classify.result == 'success' && needs.owned-shards-macos.result == 'cancelled') }}
-    name: *owned-name
-    needs: [classify, owned-shards-macos]
-    strategy:
-      matrix:
-        os: [macos-14]
-    env:
-      SHARDS_RESULT: ${{ needs.owned-shards-macos.result }}
-      WINDOWS_REQUIRED: 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: *owned-timeout
-    steps: *owned-steps
-
-  # Policy: Packed contracts and independent sampler evidence
-  # `scripts/package_contracts.py` owns packed-file validation, including the `--packed-files-only`
-  # and `--package <workspace-directory>` paths. Package gates use this same checker, not separate
-  # package-specific asset or manifest checks; the full contract gate also installs and exercises tarballs.
-  # The resource sampler's package gate runs real host sampling and bounded helper cleanup in each
-  # `owned` OS cell. `check-package-contracts` also builds/audits/installs its exact ESM tarball and
-  # runs an isolated Node consumer in each `contracts` OS cell. This library has no Pi entrypoint;
-  # Darwin process CPU is native interval CPU on Node >=26.1 and Bun, authenticated with libproc
-  # start identity rather than `ps` whole-second precision. Older Node remains explicitly unavailable.
-  # No consumer migration, publication, extra CI job or runner is added.
-
-  contracts:
-    if: ${{ !cancelled() }}
-    name: &contracts-name contracts (${{ matrix.os }})
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04]
-    # A cell the plan does not run (NOT RUN, or blocked, or no plan at all) reports from a cheap Ubuntu job and holds
-    # no macOS or Windows slot.
-    runs-on: &contracts-runner ${{ needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
-    defaults: &contracts-defaults
-      run:
-        shell: bash -e {0}
-    timeout-minutes: &contracts-timeout 30
-    steps: &contracts-steps
-      # The plan step lives in a local action, so a sparse checkout of `.github/actions` comes first. The full
-      # checkout below runs only when the plan says the cell runs.
-      - name: Check out the local actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/actions
-            scripts
-          persist-credentials: false
-      - id: plan
-        name: Report execution plan
-        uses: ./.github/actions/report-plan
-        with:
-          cell: ${{ format('contracts ({0})', matrix.os) }}
-          plan: ${{ needs.classify.outputs.plan }}
-          classify_result: ${{ needs.classify.result }}
-          changed_files: ${{ needs.classify.outputs.changed_files }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.plan.outputs.run == 'true'
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-tools
-        id: tools
-        if: steps.plan.outputs.run == 'true'
-      # Verifies the root core overrides before `npm ci`; the read-only token is for `gh attestation verify`.
-      - name: Install
-        if: steps.plan.outputs.run == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: make install-owned
-      - name: Packed plugins alone on exact stock Pi, plus packed preset audit
-        if: steps.plan.outputs.run == 'true'
-        run: make check-package-contracts REPORT="$RUNNER_TEMP/package-contracts.json"
-      - name: Packed pi-plan-mode with its registry dependency on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-plan-mode-package-contract REPORT="$RUNNER_TEMP/plan-mode-package-contracts.json"
-      - name: Packed pi-computer-use on exact stock Pi (native desktop not run)
-        if: steps.plan.outputs.run == 'true'
-        run: make check-computer-use-package-contract REPORT="$RUNNER_TEMP/computer-use-package-contracts.json"
-      - name: Packed pi-subagents with its registry dependencies on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-subagents-package-contract REPORT="$RUNNER_TEMP/subagents-package-contracts.json"
-      - name: Packed pi-todo with its registry dependencies on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-todo-package-contract REPORT="$RUNNER_TEMP/todo-package-contracts.json"
-      - name: Packed pi-dev-tools on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-dev-tools-package-contract REPORT="$RUNNER_TEMP/dev-tools-package-contracts.json"
-      - name: Packed pi-memory on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-memory-package-contract REPORT="$RUNNER_TEMP/memory-package-contracts.json"
-      - name: Packed pi-deferred-context-engine on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-deferred-context-package-contract REPORT="$RUNNER_TEMP/deferred-context-package-contracts.json"
-      - name: Packed pi-web-access on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-web-access-package-contract REPORT="$RUNNER_TEMP/web-access-package-contracts.json"
-      - name: Packed pi-session-kit on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-session-kit-package-contract REPORT="$RUNNER_TEMP/session-kit-package-contracts.json"
-      - name: Packed pi-subscription-router on exact stock Pi
-        if: steps.plan.outputs.run == 'true'
-        run: make check-subscription-router-package-contract REPORT="$RUNNER_TEMP/subscription-router-package-contracts.json"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.plan.outputs.run == 'true'
-        with:
-          name: contract-reports-${{ matrix.os }}
-          path: ${{ runner.temp }}/*contracts*.json
-          if-no-files-found: ignore
-
-  contracts-macos:
-    if: ${{ github.event_name != 'pull_request' && !cancelled() }}
-    name: *contracts-name
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-14]
-    concurrency:
-      group: ${{ github.workflow }}-contracts-macos-${{ matrix.os }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run || false }}
-    runs-on: *contracts-runner
-    defaults: *contracts-defaults
-    timeout-minutes: *contracts-timeout
-    steps: *contracts-steps
-
-  # Policy: Stack acceptance
-  # The `stack` job's `Report coverage exclusions` summary writes only `GITHUB_STEP_SUMMARY` text.
-  # The workflow contract executes that step's actual body with the test runner's `/bin/bash` in
-  # an isolated directory, checks production output-failure propagation, and checks scoped exclusions
-  # separately from shell selection.
-  #
-  # Fork removal cuts and verification limits are recorded in docs/releases.md.
-  #
-  # The `stack` job explicitly selects `tests/integration/scenarios/test_*.py`, marked `stack`, under
-  # xdist `--dist loadfile`.
-  # No unported non-boundary Python scenarios remain. Package-native suites and `tests/inprocess/`
-  # own the ported assertions.
-  # The thirteen historical `DOTFILES` rows were consumer checks, not distribution checks. See
-  # [here](../../tests/integration/README.md) for inputs, package sets and deliberate headless exclusions.
-  #
-  # Tap and profile pin bumps require green CI on the candidate stack, not local `pi-harness-e2e make verify`.
-  # A correctness failure blocks promotion; the existing one-fresh-whole-job-rerun policy applies unchanged.
-  # `stack` runs the exact stock Pi 1.9.0 Node bundle installed by `npm ci` (`node_modules/.bin/pi`).
-  # There is no standalone (Bun-compiled) build or acceptance in CI.
-
-  stack:
-    if: ${{ !cancelled() }}
-    name: &stack-name stack (${{ matrix.os }}, ${{ matrix.stack }})
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, stack: personal}
-          - {os: ubuntu-24.04, stack: local}
-    runs-on: &stack-runner ${{ needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
-    defaults: &stack-defaults
-      run:
-        shell: bash -e {0}
-    timeout-minutes: &stack-timeout 40
-    steps: &stack-steps
-      # The plan step lives in a local action, so a sparse checkout of `.github/actions` comes first. The full
-      # checkout below runs only when the plan says the cell runs.
-      - name: Check out the local actions
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: |
-            .github/actions
-            scripts
-          persist-credentials: false
-      - id: plan
-        name: Report execution plan
-        uses: ./.github/actions/report-plan
-        with:
-          cell: ${{ format('stack ({0}, {1})', matrix.os, matrix.stack) }}
-          plan: ${{ needs.classify.outputs.plan }}
-          classify_result: ${{ needs.classify.result }}
-          changed_files: ${{ needs.classify.outputs.changed_files }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.plan.outputs.run == 'true'
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-tools
-        id: tools
-        if: steps.plan.outputs.run == 'true'
-      - name: Verify root core overrides before install
-        if: steps.plan.outputs.run == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
-      - name: Install workspace and harness dependencies
-        id: workspace
-        if: steps.plan.outputs.run == 'true'
-        run: |
-          npm ci --ignore-scripts
-          # `dist/` is gitignored; the `local` stack and inprocess tests load it from the checkout.
-          npm run build
-          cd tests/integration && uv sync --locked --python "$(tr -d '\n' < ../../.python-version)"
-      - name: Report stock Pi binary identity
-        if: steps.plan.outputs.run == 'true'
-        run: |
-          echo "PI_BIN=$GITHUB_WORKSPACE/node_modules/.bin/pi" >>"$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/version-home" "$RUNNER_TEMP/version-agent"
-          HOME="$RUNNER_TEMP/version-home" PI_CODING_AGENT_DIR="$RUNNER_TEMP/version-agent" "$GITHUB_WORKSPACE/node_modules/.bin/pi" --version
-      - name: Replay source-selected installer runtime locks without lifecycle scripts
-        if: steps.plan.outputs.scenarios == 'true' && matrix.stack == 'personal'
-        working-directory: tests/integration
-        run: uv run --locked python -m pi_release.runtime_lock --stack ../../release/stacks/personal.json --replay ../../release/stacks/runtime-locks.json
-      - name: Assembled D and E boundaries (explicit stack, no machine config)
-        if: steps.plan.outputs.scenarios == 'true'
-        working-directory: tests/integration
-        run: |
-          uv run --locked pytest scenarios/test_*.py \
-            --stack "../../release/stacks/${{ matrix.stack }}.json" -m stack -n 2 --dist loadfile \
-            --log-cli-level=INFO --junitxml="artifacts/stack-${{ matrix.stack }}.xml"
-      - name: Report installed package identities and stack digests
-        if: always() && steps.plan.outputs.run == 'true'
-        working-directory: tests/integration
-        run: |
-          uv run --locked python -c 'from pathlib import Path; [print(p.read_text()) for p in sorted(Path("artifacts").glob("stack-*.json"))]'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.plan.outputs.run == 'true'
-        with:
-          name: stack-${{ matrix.os }}-${{ matrix.stack }}
-          path: tests/integration/artifacts/
-          if-no-files-found: ignore
-      - name: Report coverage exclusions
-        if: ${{ always() && steps.plan.outputs.scenarios == 'true' }}
-        shell: bash -e {0}
-        run: |
-          echo "Stock Pi 1.9.0 Node bundle only; Bun standalone, linux-arm64, packed contracts under standalone, bench, live credentials and desktop helpers: NOT RUN." >>"$GITHUB_STEP_SUMMARY"
-
-  stack-macos:
-    if: ${{ github.event_name != 'pull_request' && !cancelled() }}
-    name: *stack-name
-    needs: classify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-14, stack: local}
-    concurrency:
-      group: ${{ github.workflow }}-stack-macos-${{ matrix.os }}-${{ matrix.stack }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run || false }}
-    runs-on: *stack-runner
-    defaults: *stack-defaults
-    timeout-minutes: *stack-timeout
-    steps: *stack-steps
+          printf '<!-- pi-coverage -->\n' > body
+          cat coverage.md >> body
+          printf '\n[CI for %s](%s/%s/actions/runs/%s)\n' "$HEAD" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> body
+          gh api --silent -X "$method" "$endpoint" -F body=@body
