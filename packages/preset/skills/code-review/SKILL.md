@@ -29,7 +29,7 @@ Select the mode and pin its review base before dispatching reviewers. Use the fu
 - `whole`: `<review-base>` equals `<reviewed-base>`. Use `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the merge-base) and `git log <reviewed-base>..<reviewed-head> --oneline`.
 - `corrective`: `<review-base>` is the prior reviewed HEAD. Verify `<reviewed-base>` is an ancestor of `<review-base>` and `<review-base>` is an ancestor of `<reviewed-head>`. Use `git diff <review-base>..<reviewed-head>` and `git log <review-base>..<reviewed-head> --oneline`. Keep `<reviewed-base>` as the separate original base, not the start of the corrective range.
 
-Before going further, confirm the selected refs resolve, all changes are committed, and the selected diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again; if it differs from `<reviewed-head>`, discard reports and restart from this step with the preserved `<reviewed-base>`. A corrective-delta review is supplemental only and never replaces either required whole-PR axis.
+Before going further, confirm the selected refs resolve, all changes are committed, and the selected diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again. Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor of current `HEAD`: inspect `<reviewed-head>..<current-head>`. For minimal or mechanical follow-ups (e.g., applying agreed review tweaks, lint/format/type fixes, test/doc polish, changelog edits, or trivial conflict resolution that does not alter reviewed behavior or design), retain prior accepted `whole` reports -- either carrying them forward with the follow-up delta noted, or pairing them with a `corrective` delta review over `<prior-head>..<current-head>` that composes with the prior accepted `whole` round for merge admission. Restart a fresh `whole` round from this step with the preserved `<reviewed-base>` only for substantive changes (altered behavior, public API/design changes, security/safety invariant changes, nontrivial merge conflict resolution across reviewed logic, or rewritten history where `<reviewed-head>` is no longer an ancestor).
 
 ### 2. Identify the spec source
 
@@ -66,7 +66,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Spawn both sub-agents in parallel
 
-A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490). End the turn to wait without polling, and consume both wakes before returning; outstanding children are cancelled when the parent run settles or stops. Use blocking calls when required by the runtime, including Plan mode. The configured `agentModels` route selects the reviewer model.
+A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490). Wait until parallel tool calls and subagents complete: end the turn to wait without polling, and consume both wakes before returning; outstanding children are cancelled when the parent run settles or stops. Use blocking calls when required by the runtime, including Plan mode. The configured `agentModels` route selects the reviewer model.
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 
@@ -77,10 +77,10 @@ Both axis prompts include the repository path, the selected mode, the full `Orig
 
 Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
 
-Verify each returned report on substance before accepting:
-- `HEAD` has not moved since dispatch (`git rev-parse HEAD === <reviewed-head>`).
+Verify each returned report on substance before accepting. Never accept a self-reported review:
+- `HEAD` matches `<reviewed-head>`, or `<reviewed-head>` remains an ancestor of current `HEAD` with only a minimal/mechanical follow-up in `<reviewed-head>..<current-head>` (carried forward with the delta noted, or covered by a `corrective` delta); never accept a report from rewritten non-ancestor history or across an unreviewed substantive change.
 - The report states the matching `Axis`, `Mode`, full `Original base`, `Review base`, and `Reviewed HEAD` (40 or 64 lowercase hex characters; never abbreviated).
-- `Checked:` is non-empty and covers the changed files / rules, and `Findings:` lists structured findings or `None.` without unreported gaps.
+- `Checked:` is non-empty and covers the changed files / rules, and `Findings:` lists structured findings or `None.` without unreported gaps. Do not abort or guess on a gap; report any unreadable file or diff explicitly.
 - If one slot fails, is incomplete, or targets the wrong SHA/range, retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot.
 
 **Review roles & required slots:**
@@ -93,7 +93,7 @@ Verify each returned report on substance before accepting:
 | Parent design critic | critic | never | design-level work |
 | Worker critic | critic | worker can spawn critic | never |
 
-In `PARENT-ADMISSION`, for design-level work the parent runs the second critic via `@frontier` in `Parent design critic`. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes (a `corrective` round can authorize fixes only). Admission requires every required slot accepted in a `whole` `PARENT-ADMISSION` round from the original base to the final `HEAD`.
+In `PARENT-ADMISSION`, for design-level work the parent runs the second critic via `@frontier` in `Parent design critic`. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
 
 ### 5. Aggregate
 

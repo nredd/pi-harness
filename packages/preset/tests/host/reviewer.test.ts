@@ -42,11 +42,12 @@ it("reviewer exposes read-only file and git tools without edit, write, or shell"
 	const answer = await ask(h, "code-reviewer", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
 	expect(answer.slice(6).trim().split(",").sort()).toEqual([
-		"ext:pi-dev-tools/git_diff",
-		"ext:pi-dev-tools/git_log",
-		"ext:pi-dev-tools/git_show",
-		"ext:pi-dev-tools/git_status",
+		"SubagentWorkflow",
 		"find",
+		"git_diff",
+		"git_log",
+		"git_show",
+		"git_status",
 		"grep",
 		"read",
 	]);
@@ -90,4 +91,6 @@ it("reviewer rejects every explicit mutation", async () => {
 		expect(answer).toMatch(unavailable(name));
 		expect(readFileSync(path, "utf8"), name).toBe(original);
 	}
+	const workflowAnswer = await ask(h, "code-reviewer", [toolCall("SubagentWorkflow", { script: "print(1)" }), report]);
+	expect(workflowAnswer).toContain("Workflows are not available inside a subagent");
 });

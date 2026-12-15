@@ -281,7 +281,6 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 	const pins: Record<string, string[]> = {
 		"skills/code-review/SKILL.md": [
 			"Wait until parallel tool calls and subagents complete",
-			"No praise, no summary, no restating the diff",
 			"Always invoke the Spec sub-agent.",
 			"Never accept a self-reported review",
 			"uses background calls when the runtime supports them (#1490)",
@@ -292,6 +291,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"**Review roles & required slots:**",
 			"do not discard or invalidate another healthy slot.",
 		],
+		"agents/code-reviewer.md": ["No praise, no summary, no restating the diff"],
 		"skills/shipping-contract/SKILL.md": [
 			"Tools no longer available: monitor_start",
 			"Never run `git worktree remove` or `git branch -D` by hand",
@@ -454,7 +454,7 @@ test("the shipping contract is discoverable and every caller names it", () => {
 		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
 	}
 	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
-	assert.ok(body.includes("`/skill:code-review` step 5's review-state table"));
+	assert.ok(body.includes("`/skill:code-review` step 4"));
 	assert.ok(body.includes("Workers link their PR and report blockers"));
 	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
 	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
@@ -872,7 +872,9 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 	const step4 = subsection(review, REVIEW_STEP);
 	const lines = step4.split("\n");
 	assert.deepEqual(tableBody(lines, "| Slot |"), REVIEW_SLOTS);
-	assert.ok(step4.includes("retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot."));
+	assert.ok(
+		step4.includes("retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot."),
+	);
 	assert.ok(step4.includes("A worker critic never fills a parent admission slot."));
 	assert.ok(!review.includes("evidence.mjs"));
 });
@@ -880,8 +882,8 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 for (const status of STATUS_LITERALS) {
 	test(`review status ${status} is reported verbatim by ship-issue step 8; negative control`, () => {
 		const body = section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR");
-		assert.ok((body.match(ANY_STATUS) ?? []).includes(status), status);
-		assert.ok(!(mutate(body, status, "`DONE`").match(ANY_STATUS) ?? []).includes(status));
+		assert.ok((body.match(ANY_STATUS) ?? ([] as string[])).includes(status), status);
+		assert.ok(!(mutate(body, status, "`DONE`").match(ANY_STATUS) ?? ([] as string[])).includes(status));
 	});
 }
 
@@ -972,8 +974,12 @@ test("a worker critic never masks a parent critic slot; negative controls", () =
 test("worker patch and parent admission require different complete slot sets", () => {
 	const step4 = subsection(readText("skills/code-review/SKILL.md"), REVIEW_STEP);
 	const slots = tableBody(step4.split("\n"), "| Slot |");
-	assert.ok(step4.includes("Admission requires every required slot accepted in a `whole` `PARENT-ADMISSION` round from the original base to the final `HEAD`"));
-	assert.ok(step4.includes("In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes (a `corrective` round can authorize fixes only)."));
+	assert.ok(
+		step4.includes(
+			"Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups",
+		),
+	);
+	assert.ok(step4.includes("In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes."));
 	const passes = (column: number, ready: string[], design = false, canSpawn = true) =>
 		slots.every((slot) => !slotRequired(slot[column] ?? "", design, canSpawn) || ready.includes(slot[0] ?? ""));
 	const axes = ["Standards", "Spec"];
@@ -1408,12 +1414,13 @@ test("single-issue parents retain terminal ownership", () => {
 	assert.ok(!retainsOwner(ship.replace(/^- Parent completion:[^\n]*\n/m, "")));
 });
 
-type ShippingSkills = { review: string; ship: string; merge: string };
+type ShippingSkills = { review: string; ship: string; merge: string; contract: string };
 
 const shippingSkills = (): ShippingSkills => ({
 	review: readText("skills/code-review/SKILL.md"),
 	ship: readText("skills/ship-issue/SKILL.md"),
 	merge: readText("skills/get-it-merged/SKILL.md"),
+	contract: readText("skills/shipping-contract/SKILL.md"),
 });
 
 /** Auto-merge appears only in the handoff, after the review round, never in an earlier step. */
@@ -1428,7 +1435,7 @@ const MODEL_CARVE_OUT =
 	/\bmodel\b[^.\n]*\b(?:unless|except)\b[^.\n]*\buser\b|\b(?:unless|except)\b[^.\n]*\buser\b[^.\n]*\bmodel\b/i;
 
 /** Names of the #269 review, train and release clauses the shipping skills no longer carry. */
-const missingReviewPolicy = ({ review, ship, merge }: ShippingSkills): string[] =>
+const missingReviewPolicy = ({ review, ship, merge, contract }: ShippingSkills): string[] =>
 	missing({
 		"reviewers spawn without a model override": review.includes("and no `model` override."),
 		"no user-named model carve-out": ![review, ship, merge].some((text) => MODEL_CARVE_OUT.test(text)),
@@ -1437,11 +1444,24 @@ const missingReviewPolicy = ({ review, ship, merge }: ShippingSkills): string[] 
 		),
 		"merge-base preserved across HEAD changes":
 			review.includes("record its full SHA as `<reviewed-base>`, and preserve it across every later HEAD change") &&
-			review.includes("restart from this step with the preserved `<reviewed-base>`"),
-		"corrective delta supplemental in code-review": review.includes(
-			"A corrective-delta review is supplemental only and never replaces either required whole-PR axis",
-		),
-		"corrective delta supplemental in get-it-merged": merge.includes("corrective-delta reviews are supplemental only"),
+			review.includes("from this step with the preserved `<reviewed-base>`"),
+		"relaxed HEAD-advance rule in code-review":
+			review.includes(
+				"Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor",
+			) &&
+			review.includes("Restart a fresh `whole` round") && review.includes("only for substantive changes"),
+		"relaxed HEAD-advance rule in shipping-contract":
+			contract.includes(
+				"Advancing `HEAD` does not automatically invalidate a prior accepted `whole` round when the prior reviewed `HEAD` remains an ancestor",
+			) &&
+			!contract.includes("Every HEAD change invalidates merge receipts") &&
+			contract.includes("Exact-HEAD CI must still pass on the final `HEAD` before merge."),
+		"relaxed HEAD-advance rule in get-it-merged":
+			merge.includes(
+				"Advancing `HEAD` does not automatically invalidate prior accepted `whole` receipts when the prior reviewed `HEAD` remains an ancestor",
+			) &&
+			merge.includes("substantive changes or rewritten non-ancestor history require a fresh `whole` round") &&
+			merge.includes("Exact-HEAD CI must still pass on the final `HEAD` before merge."),
 		"delegated worker keeps auto-merge off": ship.includes(
 			"Delegated worker: keep auto-merge off, do not merge or arm it",
 		),
@@ -1504,15 +1524,27 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 		],
 		[
 			"review",
-			"A corrective-delta review is supplemental only",
-			"A corrective-delta review replaces the axes",
-			["corrective delta supplemental in code-review"],
+			"Advancing `HEAD` does not automatically invalidate or discard reports when the prior `<reviewed-head>` remains an ancestor",
+			"Any HEAD advance discards prior reports",
+			["relaxed HEAD-advance rule in code-review"],
+		],
+		[
+			"contract",
+			"Advancing `HEAD` does not automatically invalidate a prior accepted `whole` round when the prior reviewed `HEAD` remains an ancestor",
+			"Every HEAD change invalidates merge receipts",
+			["relaxed HEAD-advance rule in shipping-contract"],
+		],
+		[
+			"contract",
+			"Exact-HEAD CI must still pass on the final `HEAD` before merge.",
+			"Skip CI on minimal follow-ups.",
+			["relaxed HEAD-advance rule in shipping-contract"],
 		],
 		[
 			"merge",
-			"corrective-delta reviews are supplemental only",
-			"corrective-delta reviews replace both axes",
-			["corrective delta supplemental in get-it-merged"],
+			"substantive changes or rewritten non-ancestor history require a fresh `whole` round",
+			"no changes require a fresh whole round",
+			["relaxed HEAD-advance rule in get-it-merged"],
 		],
 		[
 			"ship",
@@ -1574,7 +1606,7 @@ const missingCallerClauses = (ship: string, review: string): string[] =>
 	missing({
 		"critic gated on allowed subagents": ship.includes("only when your actual allowed-subagent list permits it"),
 		"restricted worker uses table status":
-			ship.includes("parent critic slots stay `NOT REQUIRED`") &&
+			ship.includes("parent critic slots stay marked not required") &&
 			ship.includes("hand back the step 8 review-status lines"),
 		"parent critic before merge": /The parent must run its independent\s+final-HEAD critic BEFORE merge admission/.test(
 			ship,
@@ -1615,7 +1647,7 @@ test("shipping policies pin autonomous fixes and final-only handback", () => {
 		assert.match(policy, /Safety escalation/);
 	}
 	for (const policy of policies.slice(0, 2)) {
-		assert.match(policy, /rerun Standards, Spec and critic on the new exact HEAD/);
+		assert.match(policy, /rerun Standards, Spec and critic in a (?:fresh )?`whole` round on the new exact HEAD/);
 		assert.match(policy, /immutable original base/);
 		assert.match(policy, /exclude superseded receipts/);
 	}
@@ -1629,7 +1661,7 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 		missingCallerClauses(mutate(ship, "only when your actual allowed-subagent list permits it", "always"), review),
 		["critic gated on allowed subagents"],
 	);
-	assert.deepEqual(missingCallerClauses(mutate(ship, "stay `NOT REQUIRED`", "are done"), review), [
+	assert.deepEqual(missingCallerClauses(mutate(ship, "stay marked not required", "are done"), review), [
 		"restricted worker uses table status",
 	]);
 	assert.deepEqual(

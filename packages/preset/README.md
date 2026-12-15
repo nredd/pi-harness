@@ -333,11 +333,7 @@ parses one, so `model: "@review:high"` fails. A best-effort prose scan also fail
 provider-qualified refs, model ids and family names. The guard lives in `packages/test-lib/src/model-guard.ts`;
 pi-subagents' default-agent test shares it.
 
-`code-review` pins the original PR merge-base and the full reviewed HEAD, and discards axis
-reports if HEAD changes. Whole mode binds both prompts to the original base through the reviewed HEAD.
-Corrective mode binds both prompts' diff and commit list to the prior reviewed HEAD through the
-intermediate HEAD, and carries the original base separately. Corrective rounds
-are supplemental only; admission still needs a whole round on the final HEAD. Top-level parents
+`code-review` pins the original PR merge-base and the full reviewed HEAD; advancing `HEAD` does not automatically discard prior accepted `whole` reports when the prior reviewed `HEAD` remains an ancestor and follow-ups are minimal or mechanical (carry forward with the delta noted, or pair with a `corrective` delta over `<prior-head>..<new-head>` for admission). Whole mode binds both prompts to the original base through the reviewed HEAD. Corrective mode binds both prompts' diff and commit list to the prior reviewed HEAD through the new HEAD, and carries the original base separately. Substantive changes or rewritten non-ancestor history require a fresh `whole` round. Top-level parents
 launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
 Delegated workers can do the same when the runtime supports it (#1490). Plan mode is foreground-only.
 Verified absence of a spec still invokes the Spec reviewer,
@@ -487,8 +483,8 @@ copies are retired and their policy-only rules live here (#1560). `code-review` 
 required review slots (`WORKER-CORRECTION` vs `PARENT-ADMISSION`) and lightweight substance checks.
 `PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
 design critic for design-level work. `WORKER-CORRECTION` requires both axes and the worker critic
-when the worker can spawn one. A worker critic never fills a parent slot. Corrective rounds can
-authorize fixes but never admit.
+when the worker can spawn one. A worker critic never fills a parent slot. Corrective deltas can
+authorize fixes and compose with a prior accepted `whole` round on ancestor history to satisfy admission when follow-ups are minimal or mechanical; substantive changes or rewritten history require a fresh `whole` round.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics
 independently of axis status, and verifies them before adjudication; critic reuse requires
 matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The

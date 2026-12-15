@@ -28,8 +28,8 @@ import {
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 	"code-reviewer": {
-		required: ["read"],
-		forbidden: [...GIT_READS, ...GH_CONTEXT, GH_DIFF, "grep", "find", ...MUTATIONS, ...WEB],
+		required: [...READS, ...GIT_READS],
+		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
 	},
 	architect: { required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: MUTATIONS },
 	critic: {
