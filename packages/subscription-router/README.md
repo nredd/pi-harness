@@ -377,13 +377,22 @@ Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-f
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes an unmeasured incumbent; if all are unmeasured, the incumbent stays. Fresh unlimited promotes measured and remains sticky
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
-Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when
+Eligibility never hits the network. An entry is skipped when a provider denial latches it, when
 cached usage already shows its window exhausted, or when it has no credentials. Stale or failed
 usage fails open, except stale data whose known reset is still ahead. Each fresh read anchors
 accepted reset timestamps to monotonic time. Cached reads (including after failed refreshes)
-and confirmed blocks advertise the remaining wait in the current wall clock without rewriting
-the provider timestamp. A wall-clock step forward can shorten that wait; stepping back cannot
-extend or revive it.
+advertise the remaining wait in the current wall clock without rewriting
+the provider timestamp. A forward wall-clock step can shorten that wait while the elapsed-time
+difference remains within 200 ms plus 0.1% of elapsed time; stepping back cannot extend or revive it.
+
+Each reset observation returns its projection and verification together from one monotonic sample.
+An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
+time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
+unverified reset is not evidence of refill. Cached eligibility ignores that reset and `get` stops
+reusing the reading, while `peek` retains its independent freshness status so unrelated fresh
+no-reset windows still block. The `router:rpc:admit` RPC starts a new read for a diverged cached
+reset even without `refresh`, rechecking the window before deciding
+([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 
 Limits:
 
@@ -395,9 +404,13 @@ Limits:
   a read from before the failure can be credited. A rollback within the slack can misorder likewise
   ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
-  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
-  also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
-  are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
+  freshness can outlast its nominal real-time duration. `performance.now()` and `process.hrtime()`
+  are not verified suspend-inclusive on macOS. Known resets detect divergence across suspend or
+  wall jumps (above); a suspend shorter than the drift allowance (0.1% of elapsed time) goes
+  unnoticed and can block that long past real expiry. A wall rollback followed by an equal unobserved
+  suspend also cancels in the net comparison, making both clock readings identical to a shorter
+  ordinary interval. A 30-minute reset can therefore remain blocked after 35 real minutes; no
+  suspend-inclusive elapsed clock or resume event is verified here.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (a failed provider read admits), so it keeps waiting for

@@ -989,6 +989,34 @@ describe("router usage RPC", () => {
 		);
 	});
 
+	it("revalidates a diverged cached reset before admission without refresh", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		let resetAt = T0 + 10 * MINUTE;
+		h.fetch.mockImplementation(
+			async () =>
+				new Response(JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(resetAt).toISOString() } })),
+		);
+		await h.usage.get({} as never, "anthropic");
+		h.fetch.mockClear();
+		const refused = { ok: false, resetAt, waitMs: 10 * MINUTE, wait: true };
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toEqual(refused);
+		expect(h.fetch).not.toHaveBeenCalled();
+		// Suspend: wall time moved five minutes the monotonic clock missed.
+		h.setWall(T0 + 5 * MINUTE);
+		vi.setSystemTime(T0 + 5 * MINUTE);
+		resetAt = T0 + 20 * MINUTE;
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toEqual({
+			ok: false,
+			resetAt,
+			waitMs: 15 * MINUTE,
+			wait: true,
+		});
+		expect(h.fetch).toHaveBeenCalledOnce();
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false, resetAt });
+		expect(h.fetch).toHaveBeenCalledOnce();
+	});
+
 	it("registers subscription_usage with readOnlyHint annotations", async () => {
 		const h = await harness(false, []);
 		const tools = vi.mocked(h.pi.registerTool).mock.calls.map(([tool]) => tool);

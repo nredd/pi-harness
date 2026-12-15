@@ -420,31 +420,42 @@ describe("antigravity balanced routing", () => {
 		expect(router.admit("router/balanced", profiles, env)).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
 	});
 
-	it.each(["cached", "stale"] as const)("does not revive a %s reset after rollback", async (source) => {
-		let wall = T0;
-		let elapsed = 0;
-		let fail = false;
-		const usage = new UsageService({
-			fetch: async () => (fail ? new Response(null, { status: 503 }) : Response.json(summary(0, 0.9))),
-			now: () => wall,
-			monotonicNow: () => elapsed,
-			getAccessToken: async () => CREDENTIAL,
-		});
-		const router = new Router(usage, new ProviderDenialLatch(), () => wall);
-		const env: RouteEnv = { resolve: model };
-		const admit = () => router.admit(refKey(GEMINI), new Map(), env);
-		await usage.get(ctx, GEMINI.provider);
-		if (source === "stale") {
-			fail = true;
-			expect((await usage.get(ctx, GEMINI.provider, { force: true })).status).toBe("stale");
-		}
-		expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
-		wall = T0 - HOUR;
-		elapsed = HOUR / 2;
-		expect(admit()).toEqual({ ok: false, resetAt: T0 + HOUR / 2, wait: true });
-		elapsed = 2 * HOUR;
-		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
-	});
+	it.each(["cached", "stale"] as const)(
+		"treats a %s reset as unverified after a paused clock, then revalidates it",
+		async (source) => {
+			let wall = T0;
+			let elapsed = 0;
+			let fail = false;
+			let reads = 0;
+			const transport = {
+				fetch: async () => {
+					reads++;
+					return fail ? new Response(null, { status: 503 }) : Response.json(summary(0, 0.9));
+				},
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => CREDENTIAL,
+			};
+			const usage = new UsageService(transport);
+			const router = new Router(usage, new ProviderDenialLatch(), () => wall);
+			const env: RouteEnv = { resolve: model };
+			const admit = () => router.admit(refKey(GEMINI), new Map(), env);
+			await usage.get(ctx, GEMINI.provider);
+			if (source === "stale") {
+				fail = true;
+				expect((await usage.get(ctx, GEMINI.provider, { force: true })).status).toBe("stale");
+			}
+			expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
+			wall = T0 - HOUR;
+			elapsed = HOUR / 2;
+			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+			expect(usage.needsRevalidation(GEMINI.provider)).toBe(true);
+			fail = false;
+			await usage.get(ctx, GEMINI.provider);
+			expect(reads).toBe(source === "stale" ? 3 : 2);
+			expect(usage.needsRevalidation(GEMINI.provider)).toBe(false);
+		},
+	);
 
 	it("does not revive overlapping cached resets after rollback", async () => {
 		let wall = T0;

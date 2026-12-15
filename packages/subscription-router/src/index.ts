@@ -65,7 +65,9 @@ const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
 export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
+	Partial<
+		Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard" | "needsRevalidation">
+	>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -490,15 +492,21 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
 		// session_start there is no context to read usage through, so everything is admitted.
+		// A cached reset whose clocks diverged is revalidated by a read even without `refresh`.
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
 			const denied = router.admitDenial(ref, profileById);
 			if (denied) return denied;
 			if (!ctx) return { ok: true };
-			if (params.refresh === true) {
-				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
-			}
+			const reads = admitProviders(ref, profileById, declarations).filter(
+				(provider) => params.refresh === true || usage.needsRevalidation?.(provider) === true,
+			);
+			await Promise.all(
+				reads.map((provider) =>
+					usage.get(ctx, provider, { revalidate: usage.needsRevalidation?.(provider) === true }),
+				),
+			);
 			const admission = router.admit(ref, profileById, routeEnv(ctx));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
