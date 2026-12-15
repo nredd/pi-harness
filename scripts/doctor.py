@@ -265,7 +265,13 @@ def loads_router(definition: dict) -> bool:
 
 
 def check_agent_models(
-    agent: Path, enabled: set[str], config: dict, aliases: dict, definitions: dict[str, dict]
+    agent: Path,
+    enabled: set[str],
+    config: dict,
+    aliases: dict,
+    definitions: dict[str, dict],
+    *,
+    routed_parent: bool,
 ) -> None:
     bindings = config.get("modelTiers", {})
     models = {name.strip().lower(): model.strip() for name, model in config.get("agentModels", {}).items()}
@@ -283,7 +289,7 @@ def check_agent_models(
             if "claude-haiku-4-5" in aliases:
                 model = "claude-haiku-4-5"
             elif config.get("modelResolution", {}).get("onUnmapped") != "error":
-                continue
+                model = ""
         if model.startswith("@"):
             require("subagents" in enabled, "tiers require the subagents extension")
             require(model[1:] in bindings, "unmapped agent model tier")
@@ -292,11 +298,13 @@ def check_agent_models(
             model = aliases[model.lower()][0]
         elif model.startswith("router/"):
             require(model[7:] in profiles(agent, enabled), "unknown agent router profile")
-        if model.startswith("router/"):
+        if model.startswith("router/") or (not model and routed_parent):
             require(loads_router(definition), "agent cannot load the router, select a physical model")
 
 
-def tiers(agent: Path, enabled: set[str], preset: str | None, overlay: dict) -> tuple[int, bool]:
+def tiers(
+    agent: Path, enabled: set[str], preset: str | None, overlay: dict, routed_parent: bool
+) -> tuple[int, bool]:
     file = agent / "subagents.json"
     base = document(file) if file.exists(follow_symlinks=False) else {}
     config = base | overlay
@@ -322,7 +330,9 @@ def tiers(agent: Path, enabled: set[str], preset: str | None, overlay: dict) -> 
             require(len(targets) == 1 and targets[0][7:] in profiles(agent, enabled), "invalid routed tier")
         else:
             static = True
-    check_agent_models(agent, enabled, config, aliases, agent_definitions(agent, preset, config))
+    check_agent_models(
+        agent, enabled, config, aliases, agent_definitions(agent, preset, config), routed_parent=routed_parent
+    )
     return sum(base.get("modelTiers", {}).get(k) == v for k, v in bindings.items()), static
 
 
@@ -405,7 +415,13 @@ def run_doctor(
     check("router-startup", lambda: router(agent, settings, enabled))
     check(
         "model-tiers",
-        lambda: tiers(agent, enabled, preset, overrides),
+        lambda: tiers(
+            agent,
+            enabled,
+            preset,
+            overrides,
+            routed_parent="subagents" in enabled and settings.get("defaultProvider") == "router",
+        ),
         required=strict and "subagents" in enabled,
     )
     check("memory-pins", lambda: memory(agent, enabled))

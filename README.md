@@ -59,8 +59,9 @@ A failed check exits 1. Strict mode requires settings keys, selected checkout ex
 when subagents is enabled, model tiers verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 selected package paths and filters, enterprise manifest, router startup order, tier references
-and deferred memory tools. Named bindings override wildcards, then the agent default applies.
-A routed model requires a child that can load the router. Static model availability requires an actual dispatch, so it receives
+and deferred memory tools. Named bindings override wildcards, followed by the agent default
+and then the parent's startup model. A child needs the router for any routed model it
+inherits, including Explore's fallback when `@cheap` is unmapped. Static model availability requires an actual dispatch, so it receives
 a warning. The doctor never invokes providers or credential resolvers. `--schema` and `--overlay`
 override the installed settings schema and optional private manifest.
 

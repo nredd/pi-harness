@@ -77,13 +77,23 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(agent / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}]}}})
     write(
         agent / "subagents.json",
-        {"agentModels": {"debugger": "@default"}, "modelTiers": {"default": ["router/work"]}},
+        {
+            "agentModels": {"*": "test/physical", "debugger": "@default"},
+            "modelTiers": {"default": ["router/work"]},
+        },
     )
     write(
         agent / "deferred-tools.json",
         {"promotionLifetime": "session", "alwaysActive": MEMORY, "neverDefer": MEMORY},
     )
     return agent
+
+
+@pytest.fixture
+def physical_parent(home: Path) -> None:
+    """Isolate explicit binding tests from the parent's fallback route."""
+    path = home / "settings.json"
+    write(path, json.loads(path.read_text()) | {"defaultProvider": "test", "defaultModel": "model"})
 
 
 def checks(home: Path, *, strict: bool = False) -> dict[str, str]:
@@ -293,12 +303,15 @@ def test_invalid_router_targets_fail_both_checks(home: Path, profile: object) ->
         {"modelTiers": {"bad": ["no-provider"]}},
     ],
 )
+@pytest.mark.usefixtures("physical_parent")
 def test_bad_bindings(home: Path, config: dict) -> None:
     write(home / "subagents.json", config)
     assert checks(home)["model-tiers"] == "fail"
 
 
+@pytest.mark.usefixtures("physical_parent")
 def test_agent_frontmatter_static_tiers_and_missing_runtime(home: Path) -> None:
+    write(home / "subagents.json", {})
     agents = home / "agents"
     agents.mkdir()
     (agents / "a.md").write_text("---\nmodel: '@cheap'\n---\n")
@@ -422,6 +435,7 @@ def test_absolute_filters_and_physical_overrides(home: Path) -> None:
         ("extensions: [", "fail"),
     ],
 )
+@pytest.mark.usefixtures("physical_parent")
 def test_local_agent_overrides_preset(home: Path, definition: str, status: str) -> None:
     agents = home / "agents"
     agents.mkdir()
@@ -447,6 +461,7 @@ def test_disabled_agents_do_not_constrain_routed_models(home: Path) -> None:
 
 
 @pytest.mark.parametrize(("name", "status"), [("plan", "fail"), ("Plan", "pass")])
+@pytest.mark.usefixtures("physical_parent")
 def test_only_exact_names_replace_default_definitions(home: Path, name: str, status: str) -> None:
     agents = home / "agents"
     agents.mkdir()
@@ -469,6 +484,7 @@ def test_only_exact_names_replace_default_definitions(home: Path, name: str, sta
         ({"modelResolution": {"onUnmapped": "inherit"}}, "pass"),
     ],
 )
+@pytest.mark.usefixtures("physical_parent")
 def test_implicit_explore_tier_resolution(home: Path, options: dict, status: str) -> None:
     config = {"modelResolution": {"onUnmapped": "error"}, "modelTiers": {"default": ["router/work"]}}
     write(home / "subagents.json", config | options)
@@ -479,6 +495,7 @@ def test_implicit_explore_tier_resolution(home: Path, options: dict, status: str
     ("targets", "status"),
     [(["router/work"], "fail"), (["test/physical"], "warn"), ([], "fail")],
 )
+@pytest.mark.usefixtures("physical_parent")
 def test_agent_model_aliases_resolve_before_router_check(home: Path, targets: list[str], status: str) -> None:
     write(
         home / "subagents.json",
@@ -504,6 +521,7 @@ def test_explicit_router_source_in_agent(home: Path, suffix: str) -> None:
     ("gate", "status"),
     [(True, "fail"), ([" @NREDD/PI-PRESET "], "fail"), (["other"], "pass")],
 )
+@pytest.mark.usefixtures("physical_parent")
 def test_package_agents_are_independent_of_extension_filters(home: Path, gate: object, status: str) -> None:
     settings = json.loads((home / "settings.json").read_text())
     settings["packages"][-1]["extensions"] = []
@@ -517,6 +535,29 @@ def test_package_agents_are_independent_of_extension_filters(home: Path, gate: o
         },
     )
     assert checks(home)["model-tiers"] == status
+
+
+@pytest.mark.parametrize("unbound", ["Plan", "Explore", "code-reviewer", "architect", "debugger"])
+def test_router_inheritance_requires_an_agent_that_can_load_the_router(home: Path, unbound: str) -> None:
+    names = {"Plan", "Explore", "code-reviewer", "architect", "debugger"}
+    write(
+        home / "subagents.json",
+        {
+            "agentModels": dict.fromkeys(names - {unbound}, "test/physical"),
+            "modelTiers": {"work": ["router/work"]},
+            "modelResolution": {"onUnmapped": "inherit"},
+        },
+    )
+    status = checks(home, strict=True)["model-tiers"]
+    assert status == ("pass" if unbound == "debugger" else "fail")
+
+
+def test_disabled_subagents_dont_inherit_a_parent_route(home: Path) -> None:
+    settings = json.loads((home / "settings.json").read_text())
+    settings["packages"].pop(0)
+    write(home / "settings.json", settings)
+    (home / "subagents.json").unlink()
+    assert checks(home, strict=True)["model-tiers"] == "skip"
 
 
 def test_explicit_schema_overlay_and_router_policy(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
