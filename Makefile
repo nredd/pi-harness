@@ -2,6 +2,7 @@
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PYTHON := uv run --no-sync python
 HOST = $(shell node -p '(process.platform==="darwin"?"macos":"linux")+"-"+process.arch')
+unexport HOST
 .NOTPARALLEL:
 
 ifneq ($(CURDIR),$(ROOT))
