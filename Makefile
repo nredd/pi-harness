@@ -42,10 +42,11 @@ else # root
 .DEFAULT_GOAL := help
 PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
 PACKS := $(ROOT)/artifacts/archives
-.PHONY: help install build check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
+.PHONY: help install harness-install check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
 
 help:
-	@printf '%s\n' 'make install           Install, build and register prek' \
+	@printf '%s\n' 'make install           Install developer tools and register prek' \
+		'make harness-install   Install and smoke-test Pi in this checkout' \
 		'make check             Run every local verification' \
 		'make prek              Run all hooks against all files' \
 		'make check-contracts   Check package boundaries, changelogs and tarballs' \
@@ -55,9 +56,15 @@ help:
 		'make check-coverage    Validate the collected reports' \
 		'make fold-changelog PACKAGE=<directory>'
 
-install:
-	npm ci --ignore-scripts
+# Dotfiles activates this checkout only after the CLI and the entire extension set work.
+harness-install:
+	npm ci --include=dev --ignore-scripts --no-audit --no-fund
 	npm run build
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	HOME="$$tmp" PI_CODING_AGENT_DIR="$$tmp/agent" PI_OFFLINE=1 node_modules/.bin/pi --version
+	$(MAKE) check-integration
+
+install: harness-install
 	uv sync
 	prek install -c .pre-commit-config.yml
 

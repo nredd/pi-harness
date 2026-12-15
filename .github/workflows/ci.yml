@@ -43,14 +43,14 @@ jobs:
         with:
           version-file: pyproject.toml
           enable-cache: false
+      - &npm
+        run: npm install --global "$(node -p 'require("./package.json").packageManager')"
       - &install
         name: Install the workspace
         run: |
-          npm install --global "$(node -p 'require("./package.json").packageManager')"
           npm ci --ignore-scripts
           uv sync
-      - &build
-        name: Build workspace dependencies
+      - name: Build the workspace
         run: npm run build
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
@@ -100,6 +100,7 @@ jobs:
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: cargo-nextest,ripgrep@14.1.1,fd-find@10.5.0
+      - *npm
       - *install
       - name: Build libraries and extension entries
         run: |
@@ -163,10 +164,8 @@ jobs:
     steps:
       - *checkout
       - *node
-      - *uv
-      - *install
-      - *build
-      - run: make check-integration
+      - *npm
+      - run: make harness-install
 
   scripts:
     name: Scripts

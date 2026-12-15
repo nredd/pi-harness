@@ -20,6 +20,25 @@ Eleven Pi extensions and two libraries share one npm workspace checkout. Develop
 | [todo](packages/todo) | Task tracking |
 | [web-access](packages/web-access) | Web search and retrieval |
 
+## Installing a checkout with dotfiles
+
+Dotfiles selects a revision of main and prepares a fresh checkout in its own installation directory.
+Run the following there before activating it.
+
+```sh
+make -C "$candidate" harness-install
+```
+
+The checkout **is** the installation. It contains the stock CLI at `node_modules/.bin/pi` and loadable
+extensions at `packages/<name>`. The target installs the locked npm workspace, builds the packages,
+runs the CLI in a temporary home and starts one offline session with all checkout extensions.
+It needs Node, npm and the host build tools. It does not install Git hooks or require Python or Bun.
+
+Only activate a successful candidate. Keep the previous checkout available if installation fails.
+Point the dotfiles launcher at the selected CLI and use the selected package directories in Pi settings.
+Dotfiles owns activation, updates, extension selection, filters and personal settings.
+Use a fresh directory for each update because `npm ci` replaces the checkout's `node_modules`.
+
 ## Development
 
 Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64 WSL2. Use the Node and Bun versions from `engines` and npm from `packageManager` in [package.json](package.json). Use the uv version from `[tool.uv]` in [pyproject.toml](pyproject.toml). uv selects Python and installs the pinned test, lint and type tools. The local uv lock is generated and ignored.
@@ -33,7 +52,7 @@ make check-integration
 make check
 ```
 
-`make install` installs the locked npm graph with lifecycle scripts disabled, builds local outputs, syncs Python and registers [the prek configuration](.pre-commit-config.yml). Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
+`make install` runs `harness-install`, syncs Python and registers [the prek configuration](.pre-commit-config.yml). Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
 
 | Root command | What runs |
 | --- | --- |

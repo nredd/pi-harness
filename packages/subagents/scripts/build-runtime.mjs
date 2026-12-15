@@ -3,7 +3,6 @@
 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-// Repository-only build tool (not packed); the shared builder lives in the root `scripts/`.
 import { createRuntimeBuilder } from "../../test-lib/src/runtime-builder.mjs";
 
 /**
