@@ -701,6 +701,8 @@ def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None
         "review-coherence",
         "architect",
         "critic",
+        "orchestrator",
+        "principal-investigator",
         "researcher",
         "verifier",
     ):

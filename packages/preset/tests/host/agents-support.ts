@@ -102,6 +102,7 @@ export async function agentStack(
 		rememberAgents: false,
 		outputTranscript: false,
 		maxSubagentDepth: 2,
+		fallbackSubagent: "none",
 		...options.subagents,
 	});
 	try {
