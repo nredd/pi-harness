@@ -228,11 +228,11 @@ The token field is annotated with two optional signals inside parens:
 
 ### The `Agent` tool row
 
-pi 1.0 folds every collapsed tool row to `<first line of the call> · <first line of the result>` and draws the `▸`/`▾` marker itself, so the `Agent` row's call and result each put what matters on their first line and draw no marker:
+Stock Pi renders the call and result separately. The `Agent` renderer shares state between them to display a compact, clickable row:
 
 ```
-Plan  design the cache · ⠹ thinking · 2m41s · 12s · 3.2k token      collapsed, running
-Plan  design the cache · ✓ done · 41s · 33.8k token                 collapsed, finished
+▸ Interacted with Plan @planner  design the cache · ⠹ thinking · 12s
+▸ Interacted with Plan @planner  design the cache · ✓ done · 41s
 ```
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.

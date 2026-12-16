@@ -151,8 +151,8 @@ test("sandbox redirects every env var that can move Pi's reads, and restores the
 	);
 });
 
-test("host is the declared stock Pi 1.9.0 release", () => {
-	assert.equal(VERSION, "1.9.0");
+test("host is the declared stock Pi 1.10.0 release", () => {
+	assert.equal(VERSION, "1.10.0");
 	assert.equal(manifest().devDependencies["@earendil-works/pi-coding-agent"], VERSION);
 });
 

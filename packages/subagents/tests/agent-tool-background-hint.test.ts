@@ -1,7 +1,9 @@
+import { initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.ts";
 
-function agentTool() {
+function agentTool(name = "Agent") {
 	const tools = new Map<string, any>();
 	const pi = {
 		registerMessageRenderer: vi.fn(),
@@ -16,7 +18,7 @@ function agentTool() {
 		sendMessage: vi.fn(),
 	} as any;
 	subagentsExtension(pi);
-	return tools.get("Agent");
+	return tools.get(name);
 }
 
 const theme = {
@@ -51,7 +53,163 @@ function renderRunning(details: Record<string, unknown>): string {
 		.join("\n");
 }
 
+describe("Agent interaction rendering", () => {
+	it("shows a result's status and preserves the expanded report", () => {
+		initTheme("dark", false);
+		const component = new ToolExecutionComponent(
+			"get_subagent_result",
+			"get-row",
+			{ agent_id: "reviewer" },
+			{},
+			agentTool("get_subagent_result"),
+			{ requestRender: () => {} } as never,
+			process.cwd(),
+		);
+		component.setArgsComplete();
+		component.updateResult(
+			{
+				isError: false,
+				content: [{ type: "text", text: "Agent: reviewer\nType: Reviewer | Status: completed\nFull report" }],
+				details: {},
+			},
+			false,
+		);
+		const collapsed = component.render(120).map(stripTerminalSequences).join("\n");
+		expect(collapsed).toContain("Status: completed");
+		expect(collapsed).not.toContain("Full report");
+		component.setExpanded(true);
+		expect(component.render(120).map(stripTerminalSequences).join("\n")).toContain("Full report");
+	});
+	it.each(["get_subagent_result", "steer_subagent", "stop_subagent"])(
+		"keeps %s errors visible and output expandable",
+		(name) => {
+			initTheme("dark", false);
+			const component = new ToolExecutionComponent(
+				name,
+				`row-${name}`,
+				{ agent_id: "reviewer", message: "Please continue" },
+				{},
+				agentTool(name),
+				{ requestRender: () => {} } as never,
+				process.cwd(),
+			);
+			component.setArgsComplete();
+			component.updateResult(
+				{
+					isError: true,
+					content: [{ type: "text", text: "Agent is unavailable\nDetailed failure" }],
+					details: {},
+				},
+				false,
+			);
+			const collapsed = component.render(120).map(stripTerminalSequences).join("\n");
+			expect(collapsed).toContain("Interacted with reviewer");
+			expect(collapsed).toContain("error: Agent is unavailable");
+			component.setExpanded(true);
+			expect(component.render(120).map(stripTerminalSequences).join("\n")).toContain("Detailed failure");
+		},
+	);
+	it("handles invalid references, @handles, empty results, and stateless renders for interaction tools", () => {
+		const getTool = agentTool("get_subagent_result");
+		const invalid = getTool.renderCall({ agent_id: "bad\nref" }, theme, { isPartial: false, isError: false });
+		expect(invalid.render(120).join("\n")).toContain("(invalid agent reference)");
+
+		const atRef = getTool.renderCall({ agent_id: "@reviewer" }, theme, {
+			isPartial: false,
+			isError: false,
+			state: {},
+		});
+		expect(atRef.render(120).join("\n")).toContain("Interacted with @reviewer");
+
+		const sharedState: Record<string, unknown> = {};
+		const emptyRes = getTool.renderResult(
+			{ content: [{ type: "text", text: "   \n  " }], details: {} },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ isError: false, state: sharedState },
+		);
+		expect(emptyRes.render(120).join("\n")).toBe("");
+		expect(sharedState.summary).toBe("");
+
+		const statelessRes = getTool.renderResult(
+			{ content: [{ type: "text", text: "Full text" }], details: {} },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ isError: false },
+		);
+		expect(statelessRes.render(120).join("\n").trim()).toBe("Full text");
+	});
+});
+
 describe("Agent tool — ctrl+b hint on a running foreground call", () => {
+	it("renders a single live summary row through stock Pi and retains expanded output", () => {
+		initTheme("dark", false);
+		const component = new ToolExecutionComponent(
+			"Agent",
+			"row",
+			{ subagent_type: "general-purpose", description: "Review change", name: "reviewer" },
+			{},
+			agentTool(),
+			{ requestRender: () => {} } as never,
+			process.cwd(),
+		);
+		component.setArgsComplete();
+		component.updateResult(
+			{
+				isError: false,
+				content: [{ type: "text", text: "the full report" }],
+				details: {
+					displayName: "Agent",
+					description: "Review change",
+					subagentType: "general-purpose",
+					toolUses: 0,
+					tokens: "",
+					status: "completed",
+					spinnerFrame: 0,
+					durationMs: 2000,
+				},
+			},
+			false,
+		);
+		const collapsed = component.render(120).map(stripTerminalSequences).join("\n");
+		expect(collapsed).toContain("Interacted with");
+		expect(collapsed).toContain("@reviewer");
+		expect(collapsed).toContain("done");
+		expect(collapsed).not.toContain("the full report");
+		component.setExpanded(true);
+		expect(component.render(120).map(stripTerminalSequences).join("\n")).toContain("the full report");
+	});
+	it("normalizes @resume handles, rejects invalid references, and clears shared summary on error", () => {
+		const tool = agentTool();
+		const sharedState: Record<string, unknown> = {};
+		const atResume = tool.renderCall({ subagent_type: "general-purpose", resume: "@reviewer" }, theme, {
+			isPartial: false,
+			isError: false,
+			state: sharedState,
+		});
+		expect(atResume.render(120).join("\n")).toContain("Interacted with Agent @reviewer");
+
+		const plainResume = tool.renderCall({ subagent_type: "general-purpose", resume: "agent-1" }, theme, {
+			isPartial: false,
+			isError: false,
+		});
+		expect(plainResume.render(120).join("\n")).toContain("Interacted with Agent agent-1");
+
+		const invalidRef = tool.renderCall({ subagent_type: "general-purpose", resume: "bad ref!" }, theme, {
+			isPartial: false,
+			isError: false,
+		});
+		expect(invalidRef.render(120).join("\n")).toContain("(invalid agent reference)");
+
+		const errRes = tool.renderResult(
+			{ content: [{ type: "text", text: "boom" }], details: {} },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ isError: true, state: sharedState },
+		);
+		expect(errRes.render(120).join("\n").trim()).toBe("boom");
+		expect(sharedState.agentRowDetails).toBeUndefined();
+	});
 	it("appears on the hinted row once its call has run for 2s, as in Claude Code", () => {
 		expect(renderRunning({ backgroundHint: true, durationMs: 2000 })).toContain(HINT);
 	});

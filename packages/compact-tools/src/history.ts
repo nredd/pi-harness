@@ -1,0 +1,207 @@
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { buildDetachPlan } from "./detach.ts";
+import { isGroupKind } from "./policy.ts";
+
+export interface HistoricalMemberSeed {
+	id: string;
+	toolName: string;
+	args: unknown;
+	startedAt: number;
+}
+
+export interface HistoricalGroupSeed {
+	members: HistoricalMemberSeed[];
+	startedAt: number;
+	endedAt: number;
+}
+
+export interface HistoricalPlan {
+	/** Every tool call id visible in the history, including standalone calls. */
+	toolCallIds: Set<string>;
+	/** Only runs of at least two groupable calls; standalone calls are omitted. */
+	groups: HistoricalGroupSeed[];
+}
+
+interface PlannedGroup extends HistoricalGroupSeed {
+	lastTimestamp: number;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function recordOf(value: unknown): UnknownRecord | undefined {
+	return value && typeof value === "object" ? (value as UnknownRecord) : undefined;
+}
+
+function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
+	const record = recordOf(part);
+	return Boolean(
+		record && record.type === "toolCall" && typeof record.id === "string" && typeof record.name === "string",
+	);
+}
+
+function hasImage(content: unknown): boolean {
+	if (!Array.isArray(content)) return false;
+	return content.some((part) => recordOf(part)?.type === "image");
+}
+
+function timestampOf(value: unknown, fallback: number): number {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string") {
+		const parsed = Date.parse(value);
+		if (Number.isFinite(parsed)) return parsed;
+	}
+	return fallback;
+}
+
+function noteTimestamp(group: PlannedGroup | undefined, timestamp: number): void {
+	if (group && timestamp > group.lastTimestamp) group.lastTimestamp = timestamp;
+}
+
+/** Close the current run, keeping its duration non-negative. */
+function endRun(group: PlannedGroup | undefined): undefined {
+	if (group) group.lastTimestamp = Math.max(group.lastTimestamp, group.startedAt);
+	return undefined;
+}
+
+/**
+ * A visual boundary for grouping. This mirrors the live event rules and also
+ * covers the summary/custom message roles that Pi renders while rebuilding chat.
+ */
+export function messageBreaksGroup(message: unknown): boolean {
+	const record = recordOf(message);
+	if (!record) return false;
+	const role = record.role;
+	if (role === "user" || role === "custom" || role === "bashExecution") return true;
+	if (role === "compactionSummary" || role === "branchSummary") return true;
+	if (role !== "assistant") return false;
+
+	const content = record.content;
+	if (typeof content === "string") return content.trim().length > 0;
+	if (!Array.isArray(content)) return false;
+	return content.some((part) => {
+		const block = recordOf(part);
+		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
+	});
+}
+
+/**
+ * Rebuild grouping from the compacted history Pi actually renders. The caller
+ * must pass sessionManager.buildContextEntries(), not the raw branch.
+ */
+export function planHistoricalGroups(entries: readonly SessionEntry[]): HistoricalPlan {
+	const toolCallIds = new Set<string>();
+	const groupsByKey = new Map<number, PlannedGroup>();
+	const groupByToolCallId = new Map<string, PlannedGroup>();
+	const fallbackNow = Date.now();
+	let current: PlannedGroup | undefined;
+	let nextGroupKey = 1;
+
+	for (const entry of entries) {
+		const timestamp = timestampOf(entry.timestamp, fallbackNow);
+
+		// These entry types render as an intervening summary, custom entry, or
+		// cache-warming notice between tool rows.
+		if (
+			entry.type === "custom_message" ||
+			entry.type === "custom" ||
+			(entry.type === "usage" && entry.kind === "cache_warm") ||
+			entry.type === "compaction" ||
+			entry.type === "branch_summary"
+		) {
+			current = endRun(current);
+		}
+		if (entry.type !== "message") continue;
+
+		const message = entry.message;
+		const record = recordOf(message);
+		if (!record) continue;
+
+		if (messageBreaksGroup(message)) current = endRun(current);
+
+		if (record.role === "assistant") {
+			const content = record.content;
+			if (!Array.isArray(content)) continue;
+			for (const part of content) {
+				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
+				toolCallIds.add(part.id);
+
+				if (!isGroupKind(part.name)) {
+					current = endRun(current);
+					continue;
+				}
+
+				if (!current) {
+					current = {
+						members: [],
+						startedAt: timestamp,
+						endedAt: timestamp,
+						lastTimestamp: timestamp,
+					};
+					groupsByKey.set(nextGroupKey++, current);
+				}
+
+				current.members.push({
+					id: part.id,
+					toolName: part.name,
+					args: part.arguments ?? {},
+					startedAt: timestamp,
+				});
+				groupByToolCallId.set(part.id, current);
+				noteTimestamp(current, timestamp);
+			}
+			continue;
+		}
+
+		if (record.role !== "toolResult") continue;
+		const toolCallId = record.toolCallId;
+		if (typeof toolCallId !== "string") continue;
+
+		const group = groupByToolCallId.get(toolCallId);
+		if (!group) continue;
+		if (!hasImage(record.content)) {
+			noteTimestamp(group, timestamp);
+			continue;
+		}
+
+		// Pi appends images outside the renderer. Keep a valid prefix grouped,
+		// detach the image member itself, and let later members form a fresh run.
+		for (const detach of group.members.flatMap((member, index) =>
+			member.id === toolCallId ? [buildDetachPlan(group.members, index, member)] : [],
+		)) {
+			groupByToolCallId.delete(detach.image.id);
+			group.members = [...detach.prefix];
+			if (!detach.keepPrefix) {
+				for (const member of group.members) groupByToolCallId.delete(member.id);
+				group.members = [];
+			}
+
+			let later: PlannedGroup | undefined;
+			if (detach.keepRest) {
+				later = {
+					members: [...detach.rest],
+					startedAt: detach.rest.slice(0, 1).reduce((_, member) => member.startedAt, group.startedAt),
+					endedAt: timestamp,
+					lastTimestamp: Math.max(timestamp, group.lastTimestamp),
+				};
+				groupsByKey.set(nextGroupKey++, later);
+				for (const member of detach.rest) groupByToolCallId.set(member.id, later);
+			} else {
+				for (const member of detach.rest) groupByToolCallId.delete(member.id);
+			}
+
+			if (current === group) current = later;
+		}
+	}
+
+	const groups: HistoricalGroupSeed[] = [];
+	for (const group of groupsByKey.values()) {
+		if (group.members.length < 2) continue;
+		groups.push({
+			members: group.members,
+			startedAt: group.startedAt,
+			endedAt: Math.max(group.startedAt, group.lastTimestamp),
+		});
+	}
+
+	return { toolCallIds, groups };
+}

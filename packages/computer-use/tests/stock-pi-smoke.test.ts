@@ -167,7 +167,7 @@ test("fails and still removes the prefix when a step, the version or the session
 	assert.match(bare.logs[0], /FAILED: install stock Pi failed\n$/);
 	const mismatch = fakes({ version: "1.9.1" });
 	assert.equal(await runStockPiSmoke(mismatch.deps), 1);
-	assert.match(mismatch.logs[0], /stock Pi is '1\.9\.1', expected '1\.9\.0'/);
+	assert.equal(mismatch.logs[0], `stock-Pi smoke FAILED: stock Pi is '1.9.1', expected '${PI_VERSION}'\n`);
 	assert.equal(mismatch.removed.length, 1);
 });
 

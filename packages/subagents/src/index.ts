@@ -221,7 +221,14 @@ import type {
 	WidgetMode,
 } from "./types.ts";
 import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.ts";
-import { AgentCallView, AgentResultView, type AgentRowLive, keepRowTicking, keepTicking } from "./ui/agent-row.ts";
+import {
+	AgentCallView,
+	AgentResultView,
+	type AgentRowLive,
+	agentRowSummary,
+	keepRowTicking,
+	keepTicking,
+} from "./ui/agent-row.ts";
 import {
 	type AgentActivity,
 	type AgentDetails,
@@ -381,6 +388,8 @@ function buildDetails(
 		status: string;
 		error?: string;
 		id?: string;
+		alias?: string;
+		handle?: string;
 		session?: any;
 		outputFile?: string;
 		lifetimeUsage: LifetimeUsage;
@@ -401,6 +410,7 @@ function buildDetails(
 		durationMs: recordElapsedMs(record, Date.now()),
 		status: record.status as AgentDetails["status"],
 		agentId: record.id,
+		agentHandle: record.alias ?? record.handle,
 		error: record.error,
 		outputFile: record.outputFile,
 		...overrides,
@@ -2519,6 +2529,7 @@ Terse command-style prompts produce shallow, generic work.
 		promptGuidelines: [
 			"Use Agent with specialized agents when the task matches an agent type's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing — if you delegate research to a subagent, do not also perform the same searches yourself.",
 			"For broad codebase exploration or research, spawn Agent with an appropriate subagent_type (e.g. Explore). Otherwise use direct tools (read, grep, find) when the target is already known.",
+			"Reuse an existing agent with steer_subagent or resume when its context fits the follow-up; start a new agent when independent work or review is needed.",
 			"When an agent runs in the background, you will be notified on completion — do not poll or sleep waiting for it. Continue with other work instead.",
 			"Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
 		],
@@ -2603,17 +2614,37 @@ Terse command-style prompts produce shallow, generic work.
 				restoreBackground: rowBackground,
 				bold: true,
 			});
-			// No ▸ here: core draws the disclosure marker on a settled tool row and
-			// folds the collapsed row to `<this line> · <first result line>`.
+			// Stock Pi renders the call and result separately. Both components share
+			// state, so the call can display the live result on the same line.
+			const state = context.state as { agentRowDetails?: AgentDetails } | undefined;
 			return new AgentCallView(
-				rowBackground + name + (desc ? `  ${theme.fg("muted", desc)}` : ""),
+				() => {
+					const record = state?.agentRowDetails?.agentId
+						? agentRowLive.getRecord(state.agentRowDetails.agentId)
+						: undefined;
+					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? args.name;
+					const rawIdentity = handle ?? args.resume;
+					const clean = rawIdentity ? rawIdentity.replace(/^@/, "") : "";
+					const identity = rawIdentity
+						? /^[a-zA-Z0-9_-]+$/.test(clean)
+							? ` ${handle || rawIdentity.startsWith("@") ? "@" : ""}${clean}`
+							: " (invalid agent reference)"
+						: "";
+					return `${rowBackground}${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
+				},
 				context.expanded ? args.prompt : undefined,
 				theme,
+				state
+					? () =>
+							state.agentRowDetails ? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now()) : ""
+					: undefined,
 			);
 		},
 
 		renderResult(result, { expanded }, theme, renderContext) {
 			const details = result.details as AgentDetails | undefined;
+			const state = renderContext.state as { agentRowDetails?: AgentDetails } | undefined;
+			if (state) state.agentRowDetails = renderContext.isError ? undefined : details;
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument
 			// validation) as `{ content: [reason], details: {} }` with isError set —
@@ -2626,7 +2657,7 @@ Terse command-style prompts produce shallow, generic work.
 			if (!AGENT_ROW_STATUSES.has(details.status)) return new Text(text, 0, 0);
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
-			return new AgentResultView(details, text, expanded, agentRowLive, theme, clock);
+			return new AgentResultView(details, text, expanded, agentRowLive, theme, clock, state !== undefined);
 		},
 
 		// ---- Execute ----

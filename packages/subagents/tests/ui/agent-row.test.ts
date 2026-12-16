@@ -111,6 +111,21 @@ describe("agentRowSummary", () => {
 });
 
 describe("AgentCallView", () => {
+	it("re-reads the shared identity and status on repaint", () => {
+		let name = "pending";
+		let status = "running";
+		const view = new AgentCallView(
+			() => `Interacted with ${name}`,
+			undefined,
+			theme,
+			() => status,
+		);
+		expect(view.render(80)).toEqual(["Interacted with pending · running"]);
+		name = "@reviewer";
+		status = "done";
+		view.invalidate();
+		expect(view.render(80)).toEqual(["Interacted with @reviewer · done"]);
+	});
 	it("is one line collapsed, with no disclosure marker of its own", () => {
 		const lines = new AgentCallView("Plan  plan the thing", undefined, theme).render(80);
 		expect(lines).toEqual(["Plan  plan the thing"]);

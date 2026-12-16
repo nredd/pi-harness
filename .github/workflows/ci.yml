@@ -68,6 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         package:
+          - compact-tools
           - computer-use
           - deferred-context-engine
           - dev-tools

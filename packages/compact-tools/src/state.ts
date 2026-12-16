@@ -1,0 +1,38 @@
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import type { Component } from "@earendil-works/pi-tui";
+import type { ToolRenderContext } from "./render/context.ts";
+
+export interface RowState {
+	hasResult: boolean;
+	isError: boolean;
+	/**
+	 * The last result the host handed over is still streaming. `hasResult` alone
+	 * means "a result arrived", not "the call finished": a streaming tool reports
+	 * partial results, and treating those as settled hides running state and
+	 * freezes a group's duration on the first chunk.
+	 */
+	isPartial?: boolean;
+	startedAt?: number;
+	result?: AgentToolResult<unknown>;
+	callBase?: Component;
+	resultBase?: Component;
+}
+
+/** The call reported its final result. */
+export function isSettled(state: RowState): boolean {
+	return state.hasResult && state.isPartial !== true;
+}
+
+const STATE_KEY = "__piCompactTools";
+
+type StateCarrier = Record<string, unknown>;
+
+export function rowState(context: ToolRenderContext): RowState {
+	const carrier = context.state as StateCarrier;
+	let state = carrier[STATE_KEY] as RowState | undefined;
+	if (!state) {
+		state = { hasResult: false, isError: false };
+		carrier[STATE_KEY] = state;
+	}
+	return state;
+}

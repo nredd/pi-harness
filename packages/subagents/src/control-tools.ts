@@ -5,7 +5,10 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionToolContext,
+	type Theme,
+	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable } from "./abortable.ts";
 import {
@@ -25,6 +28,7 @@ import { modelSelectionNote } from "./model-selection.ts";
 import { planSteerBlocked, planSteerRefusal } from "./plan-mode-children.ts";
 import { getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentRecord } from "./types.ts";
+import { AgentCallView } from "./ui/agent-row.ts";
 import { formatCost, formatDuration, getDisplayName } from "./ui/agent-widget.ts";
 import { getLifetimeCost, getSessionContextPercent } from "./usage.ts";
 import type { WorkflowTask } from "./workflow/task.ts";
@@ -91,6 +95,35 @@ export function createStopActions(
 	return { stoppableAgents, stopAgent, describeStoppable, stopAllRunning };
 }
 
+interface InteractionState {
+	summary?: string;
+}
+
+interface InteractionRenderContext {
+	state: unknown;
+	expanded: boolean;
+	isError: boolean;
+}
+
+function interactionResult(
+	result: AgentToolResult<unknown>,
+	options: ToolRenderResultOptions,
+	_theme: Theme,
+	context: InteractionRenderContext,
+): Text {
+	const text = result.content
+		.filter((part) => part.type === "text")
+		.map((part) => part.text)
+		.join("\n");
+	const state = context.state as InteractionState | undefined;
+	if (state) {
+		const lines = text.split("\n");
+		const summary = lines.find((line) => line.includes("Status:")) ?? lines.find((line) => line.trim()) ?? "";
+		state.summary = `${context.isError ? "error: " : ""}${summary}`;
+	}
+	return new Text(options.expanded || !state ? text : "", 0, 0);
+}
+
 // A queued result wait must observe completion before its held notification
 // can fire, so successful waits can still suppress that redundant nudge.
 const QUEUE_WAIT_POLL_MS = Math.floor(NOTIFICATION_HOLD_MS / 4);
@@ -134,6 +167,30 @@ export function registerControlTools(deps: ControlToolDeps): void {
 		stopActions: { stopAgent, describeStoppable },
 	} = deps;
 
+	function interactionCall(
+		args: { agent_id: string; message?: string },
+		theme: Theme,
+		context: InteractionRenderContext,
+	): AgentCallView {
+		const state = context.state as InteractionState | undefined;
+		const ref = resolveSessionRef(args.agent_id, "process");
+		const record = ref.state === "live" || ref.state === "queued" || ref.state === "retained" ? ref.record : undefined;
+		const raw = record?.alias ?? record?.handle ?? args.agent_id;
+		const clean = raw.replace(/^@/, "");
+		const valid = /^[a-zA-Z0-9_-]+$/.test(clean);
+		const identity = valid
+			? record?.alias || record?.handle || raw.startsWith("@")
+				? `@${clean}`
+				: clean
+			: "(invalid agent reference)";
+		return new AgentCallView(
+			`${context.expanded ? "▾" : "▸"} Interacted with ${identity}`,
+			context.expanded ? args.message : undefined,
+			theme,
+			state ? () => state.summary ?? "" : undefined,
+		);
+	}
+
 	// ---- get_subagent_result tool ----
 
 	registerToolReportingUsage(
@@ -146,6 +203,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			// Plan mode admits a trusted tool only on `readOnlyHint`. Reading a child's
 			// status or result edits nothing and starts no child, so it stays callable in Plan.
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -249,6 +308,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				"with its full history and the message as its next prompt, exactly like Agent's resume; you will be notified when it completes. " +
 				"A saved conversation can also reopen after a process restart. A live stopped record is not resumed. To end an agent's run, use stop_subagent: a steer is read only after its current tool call, and the agent may ignore it.",
 			promptSnippet: "Send a message to a background agent: steer it mid-run, or resume it once finished",
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -356,6 +417,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			// stay callable in Plan, where an orchestrator should still be able to
 			// stand a fan-out down.
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:

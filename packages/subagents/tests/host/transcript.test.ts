@@ -249,7 +249,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		/foreground child/,
 		/fetched child/,
 		/notified child/,
-		/get_subagent_result/,
+		/Interacted with/,
 	];
 	const missing = headers.filter((pattern) => !pattern.test(screen));
 	expect(missing, screen).toEqual([]);
@@ -355,9 +355,12 @@ it.each([
 	expect(host.viewport().join("\n")).toContain(FINAL);
 	host.resize(columns, 90);
 	await host.settle();
-	const assertRows = () => {
+	const assertRows = (narrow = false) => {
 		const task = rowOf(host, /todo .*History task/);
-		const agent = rowOf(host, /history child/);
+		const agent = rowOf(
+			host,
+			narrow ? /Interacted with Agent\s+@general/ : /Interacted with Agent\s+@general-purpose\s+history child/,
+		);
 		expect(task).toBeLessThan(agent);
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};
@@ -375,7 +378,7 @@ it.each([
 	for (const width of [40, columns]) {
 		host.resize(width, 90);
 		await host.settle();
-		assertRows();
+		assertRows(width === 40);
 		expect(host.viewport().join("\n")).toContain("historical child prompt");
 	}
 	host.input("\x0f");
@@ -388,7 +391,7 @@ it.each([
 	expect(h.session.getLastAssistantText()).toBe(FINAL);
 	host.resize(40, rows);
 	await host.settle();
-	assertRows();
+	assertRows(true);
 	expect(host.wrappedRows()).toEqual([]);
 	expect(child.state.callCount).toBe(1);
 	expect(
