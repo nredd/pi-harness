@@ -575,7 +575,7 @@ output), a Git-blob-pinned merge-base oracle with 4,096 seeded differential case
 exhaustive properties, offline normalized replay, strict failback, raw-remaining
 family caps, confirmed recovery and shared-runtime isolation.
 
-`createSubscriptionRouter({ config, usage, tracker?, now? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
+`createSubscriptionRouter({ config, usage, tracker?, cooldowns?, now? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
 
 `tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 
@@ -614,7 +614,7 @@ incumbent yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, measured, unknown; ties use stable chain order.
+pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
 The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
 reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
 from request reason or agent names.
@@ -679,8 +679,9 @@ s_model = min_w s_w
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
 timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above every measured score; absent, error, unavailable,
-inapplicable or long-expired data is fallback, below every measured score. Chain order breaks ties.
+unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
+which rank above every measured score; other absent, error, unavailable, inapplicable or
+long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 
 #### Stale grace
