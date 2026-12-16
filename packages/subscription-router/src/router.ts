@@ -192,15 +192,17 @@ export class Router {
 	}
 
 	/** Why `model` is blocked, or undefined when it is eligible. */
-	blockedBy(model: ModelRef): { reason: string; resetAt?: number } | undefined {
+	blockedBy(model: ModelRef, env?: RouteEnv): { reason: string; resetAt?: number } | undefined {
 		if (this.tracker.isDenied(model.provider)) return { reason: PROVIDER_DENIED };
-		const rejection = this.quotaFilters(model).find(({ result }) => result.outcome === "reject")?.result;
+		const cooldown = this.cooldowns?.blocking(model.provider, this.now());
+		const resolved = cooldown ? env?.resolve(model) : undefined;
+		const active = resolved && env?.isUnmeasuredSubscription?.(resolved) === true ? cooldown : undefined;
+		const rejection = this.quotaFilters(model, active).find(({ result }) => result.outcome === "reject")?.result;
 		return rejection?.outcome === "reject" ? { reason: rejection.reason, resetAt: rejection.recheckAt } : undefined;
 	}
 
 	/** Shared capture for admission, legacy affinity and policy selection, in historical dependency order. */
-	private quotaFilters(model: ModelRef): SafetyFilter[] {
-		const cooldown = this.cooldowns?.blocking(model.provider, this.now());
+	private quotaFilters(model: ModelRef, cooldown?: { resetAt?: number }): SafetyFilter[] {
 		const decision = this.usage.decisionFor(model);
 		return [
 			{
@@ -252,7 +254,7 @@ export class Router {
 			if (!picked.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
 			return { ok: false, resetAt: picked.resetAt, wait: canWait(profile.exhaustion, picked.resetAt, this.now()) };
 		}
-		const blocked = this.blockedBy({ provider, id });
+		const blocked = this.blockedBy({ provider, id }, env);
 		if (!blocked) return { ok: true, resolvedModel: ref };
 		return { ok: false, resetAt: blocked.resetAt, wait: canWait(undefined, blocked.resetAt, this.now()) };
 	}
@@ -290,14 +292,16 @@ export class Router {
 				continue;
 			}
 			// Preserve historical resolve -> tracker -> usage -> peek ordering and each dependency's clock.
-			filters.push(...this.quotaFilters(model));
+			const unmeasuredSub = env.isUnmeasuredSubscription?.(model) === true;
+			const cooldown = unmeasuredSub ? this.cooldowns?.blocking(model.provider, this.now()) : undefined;
+			filters.push(...this.quotaFilters(model, cooldown));
 			const rejection = filters.find(({ result }) => result.outcome === "reject")?.result;
 			if (rejection?.outcome === "reject")
 				blocked.push({ entry, reason: rejection.reason, resetAt: rejection.recheckAt, quota: true });
 			else {
 				const snapshot = profile.policy ? member.snapshot : this.usage.peek?.(model.provider);
 				member.snapshot = snapshot;
-				if (env.isUnmeasuredSubscription?.(model)) member.unmeasuredSubscription = true;
+				if (unmeasuredSub) member.unmeasuredSubscription = true;
 				candidates.push({
 					entry,
 					model,
@@ -417,7 +421,7 @@ export class Router {
 			previous
 		) {
 			const entry = profile.chain.find((item) => sameModel(item, previous.model));
-			if (entry && !this.blockedBy(previous.model)) {
+			if (entry && !this.blockedBy(previous.model, env)) {
 				const model = env.resolve(entry);
 				if (model) return this.toRoute(entry, model, request.thinkingLevel);
 			}

@@ -157,6 +157,8 @@ export type OnAgentCompact = (record: AgentRecord, info: CompactionInfo) => void
  * accounting above all.
  */
 export type OnAgentUsage = (record: AgentRecord, usage: LifetimeUsage) => void;
+/** Fired once per assistant message_end for every agent this manager owns. */
+export type OnAgentMessage = (record: AgentRecord, message: AssistantMessageInfo) => void;
 export type CompactionInfo = { reason: "manual" | "threshold" | "overflow"; tokensBefore: number };
 
 /**
@@ -719,12 +721,18 @@ export class AgentManager {
 	private onReaped?: OnAgentReaped;
 	private onCompact?: OnAgentCompact;
 	private onUsage?: OnAgentUsage;
+	private onMessage?: OnAgentMessage;
 	private onSteered?: OnAgentSteered;
 	private maxConcurrent: number;
 	private maxConcurrentForeground = DEFAULT_MAX_CONCURRENT_FOREGROUND;
 	/** Base repos worktrees were created from — so dispose() can prune them all,
 	 *  not just the parent repo (caller-supplied cwd can target other repos). */
 	private worktreeRepos = new Set<string>();
+
+	private messageObserver(record: AgentRecord): ((message: AssistantMessageInfo) => void) | undefined {
+		const onMessage = this.onMessage;
+		return onMessage ? (message) => onMessage(record, message) : undefined;
+	}
 
 	/**
 	 * Startup phases, keyed by agent id. `spawn()` still returns synchronously,
@@ -791,6 +799,7 @@ export class AgentManager {
 		onQueuedStop?: OnAgentQueuedStop,
 		onReaped?: OnAgentReaped,
 		onRunJournal?: (record: AgentRecord) => void,
+		onMessage?: OnAgentMessage,
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
@@ -803,6 +812,7 @@ export class AgentManager {
 		this.onReaped = guardObserver("reaped", onReaped);
 		this.onCompact = guardObserver("compaction", onCompact);
 		this.onUsage = guardObserver("usage", onUsage);
+		this.onMessage = guardObserver("message", onMessage);
 		this.onSteered = onSteered;
 		this.maxConcurrent = maxConcurrent;
 		// Sweep finished records past their retention window (see cleanup()).
@@ -1443,6 +1453,7 @@ export class AgentManager {
 			onTurnEnd: options.onTurnEnd,
 			onTextDelta: options.onTextDelta,
 			onModelCall: options.onModelCall,
+			onAssistantMessage: this.messageObserver(record),
 			onAssistantUsage: (usage, message) => {
 				relabelFromResponse(record, message);
 				addUsage(record.lifetimeUsage, usage);
@@ -1986,6 +1997,7 @@ export class AgentManager {
 					onTurnEnd: options?.onTurnEnd,
 					onTextDelta: options?.onTextDelta,
 					onModelCall: options?.onModelCall,
+					onAssistantMessage: this.messageObserver(record),
 					onToolActivity: (activity) => {
 						if (activity.type === "end") record.toolUses++;
 						options?.onToolActivity?.(activity);
@@ -2143,6 +2155,7 @@ export class AgentManager {
 			onTurnEnd: options.onTurnEnd,
 			onTextDelta: options.onTextDelta,
 			onModelCall: options.onModelCall,
+			onAssistantMessage: this.messageObserver(record),
 			onToolActivity: (activity) => {
 				if (activity.type === "end") record.toolUses++;
 				options.onToolActivity?.(activity);

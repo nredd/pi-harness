@@ -23,6 +23,29 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
  */
 export const STALE_GRACE_MS = 15 * 60_000;
 
+/** Whether `snapshot` leaves an unmeasured subscription with no collector data to score. */
+export function isUnmeasuredSubscriptionSnapshot(
+	unmeasuredSubscription: boolean | undefined,
+	snapshot: UsageSnapshot | undefined,
+): boolean {
+	return Boolean(unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable"));
+}
+
+/** Precedence rank shared by legacy balanced selection and v1 policies: unlimited > unmeasured-subscription > measured > fallback/unknown. */
+export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
+	switch (kind) {
+		case "unlimited":
+			return 3;
+		case "unmeasured-subscription":
+			return 2;
+		case "measured":
+			return 1;
+		case "fallback":
+		case "unknown":
+			return 0;
+	}
+}
+
 /**
  * Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`.
  * `fresh` is the caller's freshness observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only
@@ -35,7 +58,7 @@ export function scoreQuota(
 	fresh: boolean,
 	unmeasuredSubscription = false,
 ): QuotaScore {
-	if (unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable")) {
+	if (isUnmeasuredSubscriptionSnapshot(unmeasuredSubscription, snapshot)) {
 		return { kind: "unmeasured-subscription" };
 	}
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
@@ -69,22 +92,9 @@ export function scoreQuota(
 	return expired ? { ...limiting, stale: age } : limiting;
 }
 
-function scoreRank(score: QuotaScore): number {
-	switch (score.kind) {
-		case "unlimited":
-			return 3;
-		case "unmeasured-subscription":
-			return 2;
-		case "measured":
-			return 1;
-		case "fallback":
-			return 0;
-	}
-}
-
 /** Strict ordering: unlimited, unmeasured subscription, measured, fallback; equal values retain chain order. */
 function better(a: QuotaScore, b: QuotaScore): boolean {
-	const diff = scoreRank(a) - scoreRank(b);
+	const diff = quotaKindRank(a.kind) - quotaKindRank(b.kind);
 	if (diff !== 0) return diff > 0;
 	return a.kind === "measured" && b.kind === "measured" && a.score > b.score;
 }
@@ -118,7 +128,7 @@ export function selectCandidate(
 		}
 	}
 	const current = incumbent === undefined ? undefined : scores[incumbent];
-	if (current && incumbent !== undefined && scoreRank(current) === scoreRank(challenger)) {
+	if (current && incumbent !== undefined && quotaKindRank(current.kind) === quotaKindRank(challenger.kind)) {
 		if (current.kind !== "measured" || !beatsHysteresis(challenger as MeasuredScore, current)) return incumbent;
 	}
 	return best;

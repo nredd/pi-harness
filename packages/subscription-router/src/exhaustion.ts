@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
 
 export const PROVIDER_DENIED = "Provider service denied for this credential; explicit reset required.";
+/** Fallback elapsed cooldown when an allowance response has no usable reset. */
 export const DEFAULT_ALLOWANCE_COOLDOWN_MS = 15 * 60_000;
 
 type CooldownEntry = { deadline: ResetDeadline; hasReset: boolean };

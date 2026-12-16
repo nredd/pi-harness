@@ -274,14 +274,8 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
 | `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All eight use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
-quota first, then unmeasured subscriptions (active subscription OAuth providers with no
-quota collector, such as `google-ai-ultra`), then providers with measurable quota, then
-other unmeasured/API-key fallbacks. Each model's tightest applicable window controls its
-score. For example, 10% left with only an hour until a weekly reset can beat 70% with
-several days left. New prompts keep the current measured choice unless a challenger scores
-more than 20% higher. Continuations keep an eligible current model. See `/router explain
-cheap` for a fresh forecast.
+All eight use `balanced` and `exhaustionPolicy: "wait"`. See [balanced scoring](#routing-with-legacy-strategies)
+for selection and `/router explain cheap` for a fresh forecast.
 
 Provider order breaks fresh ties. The default order is `google-ai-ultra`, `anthropic`,
 `openai-codex`, `openai`, `xai`, `google-subscription`, `google`. API keys and
@@ -414,8 +408,8 @@ Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-f
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
 - Fresh unlimited ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector), then measured, then missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback. Stale unlimited is never unlimited
-- When an unmeasured provider hits a terminal monthly or daily allowance `429` (not a transient per-minute limit), the router records an in-process monotonic cooldown until the parsed `Resets in ...` duration (clamped to `[1m, 31d]`, else a 15-minute fallback) so subsequent turns and subagent admissions fail over to other eligible providers until reset, non-error completion, or `/router reset`
-- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes an unmeasured incumbent; if all are unmeasured, the incumbent stays. Fresh unlimited promotes measured and remains sticky
+- When an unmeasured provider hits a terminal monthly or daily allowance `429` (not a transient per-minute limit), the router records an in-process monotonic cooldown until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events so subsequent turns and subagent admissions fail over to other eligible providers until reset, non-error completion, or `/router reset`
+- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent, but not a preferred unmeasured subscription; tied kinds retain the incumbent. Fresh unlimited promotes measured and remains sticky
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
 Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when

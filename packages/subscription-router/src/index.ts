@@ -49,6 +49,7 @@ const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decision
 
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
+const EVENT_OUTCOME = "router:outcome";
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
 	"- Treat usage as decision support. Prefer cheaper models for bounded reconnaissance when capacity is low.";
@@ -378,22 +379,56 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			].join("\n");
 		});
 
-		pi.on("message_end", (event) => {
-			const { message } = event;
-			if (message.role !== "assistant" || message.stopReason === "aborted") return;
+		const observeOutcome = (
+			message: { provider: string; model: string; stopReason: string; errorMessage?: string },
+			ctx: RegistryContext,
+		): boolean | undefined => {
+			if (message.stopReason === "aborted") return undefined;
 			if (message.stopReason === "error") {
-				if (isProviderDenied(message.errorMessage)) {
-					const first = router.denyProvider(message.provider);
-					// Replace before core checks retryability: arbitrary response text may match its retry pattern.
-					return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
-				}
+				if (isProviderDenied(message.errorMessage)) return router.denyProvider(message.provider);
 				if (collectorFor(collectorIdFor(message.provider, declarations)) === undefined) {
-					const exhaustion = parseAllowanceExhaustion(message.errorMessage, now());
-					if (exhaustion) cooldowns.record(message.provider, now(), exhaustion.resetAt);
+					const observedAt = now();
+					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
+					if (exhaustion) {
+						const env = routeEnv(ctx, declarations);
+						const model = env.resolve({ provider: message.provider, id: message.model });
+						if (model && env.isUnmeasuredSubscription?.(model)) {
+							cooldowns.record(message.provider, observedAt, exhaustion.resetAt);
+						}
+					}
 				}
-				return;
+				return undefined;
 			}
-			cooldowns.clear(message.provider);
+			const env = routeEnv(ctx, declarations);
+			const model = env.resolve({ provider: message.provider, id: message.model });
+			if (model && env.isUnmeasuredSubscription?.(model)) cooldowns.clear(message.provider);
+			return undefined;
+		};
+
+		pi.on("message_end", (event, ctx) => {
+			const { message } = event;
+			if (message.role !== "assistant") return;
+			const deniedFirst = observeOutcome(message, ctx);
+			if (deniedFirst !== undefined) {
+				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
+				return { message: { ...message, errorMessage: deniedFirst ? PROVIDER_DENIED : "Provider request stopped." } };
+			}
+		});
+
+		pi.events.on(EVENT_OUTCOME, (raw) => {
+			if (!registry || !raw || typeof raw !== "object") return;
+			const event = raw as Record<string, unknown>;
+			if (typeof event.provider !== "string" || typeof event.model !== "string" || typeof event.stopReason !== "string")
+				return;
+			observeOutcome(
+				{
+					provider: event.provider,
+					model: event.model,
+					stopReason: event.stopReason,
+					errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
+				},
+				registry,
+			);
 		});
 
 		pi.on("session_shutdown", async () => {

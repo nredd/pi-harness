@@ -1,7 +1,14 @@
 /** Version 1's bounded, pure policy calculus. No I/O, clocks, randomness or observation mutation. */
 import type { Profile, Strategy } from "./config.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { type QuotaScore, STALE_GRACE_MS, scoreQuota, selectCandidate } from "./selection.ts";
+import {
+	isUnmeasuredSubscriptionSnapshot,
+	type QuotaScore,
+	quotaKindRank,
+	STALE_GRACE_MS,
+	scoreQuota,
+	selectCandidate,
+} from "./selection.ts";
 import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 export type WindowSelector = "binding" | { name: string };
@@ -178,7 +185,7 @@ function windows(member: PolicyMember, now: number) {
 /** Raw remaining, deliberately independent of reset duration or time left until expiry. */
 export function remainingMetric(member: PolicyMember, selector: WindowSelector, now: number): Metric {
 	const snapshot = member.snapshot;
-	if (member.unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable")) {
+	if (isUnmeasuredSubscriptionSnapshot(member.unmeasuredSubscription, snapshot)) {
 		return { kind: "unmeasured-subscription" };
 	}
 	if (!snapshot) return { kind: "unknown", reason: "usage missing" };
@@ -202,16 +209,7 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 
 /** Knowledge is ordered before numeric value; unmeasured subscriptions outrank measured ones, unknown stays fallback. */
 function rank(metric: Metric): number {
-	switch (metric.kind) {
-		case "unlimited":
-			return 3;
-		case "unmeasured-subscription":
-			return 2;
-		case "measured":
-			return 1;
-		case "unknown":
-			return 0;
-	}
+	return quotaKindRank(metric.kind);
 }
 
 /** Positive-margin prompt hysteresis; exact zero disables even incumbent tie retention. */

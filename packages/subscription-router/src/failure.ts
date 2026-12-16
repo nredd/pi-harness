@@ -15,8 +15,10 @@ const SERVICE_DENIAL =
 const TEMPORARY_DENIAL =
 	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|later|shortly|soon|expires?|(?:seconds?|minutes?|hours?|days?))\b/i;
 const ALLOWANCE_EXHAUSTION =
-	/\b(?:reached (?:your monthly|today's) [^\n]*?(?:allowance|limit)|monthly google ai ultra allowance reached|monthly (?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|day))\b/i;
+	/\b(?:reached (?:your monthly|today's) [^\n]*?(?:allowance|limit)|monthly google ai ultra allowance reached|(?:monthly|daily) (?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|day))\b/i;
 const PER_MINUTE_LIMIT = /\b(?:per minute|requests per minute|tokens per minute|rpm|tpm)\b/i;
+const MODEL_NOT_ON_PLAN =
+	/\bnot available on the .+? plan\b|\blimit:\s*0\s+(?:requests|tokens|usage|allowance) per (?:day|month)\b/i;
 const RESET_IN = /\bresets in (?:(\d+)d(?:\s+(\d+)h)?|(\d+)h(?:\s+(\d+)m)?|(\d+)m)\b/i;
 const MIN_RESET_MS = 60_000;
 const MAX_RESET_MS = 31 * 24 * 60 * 60_000;
@@ -101,7 +103,7 @@ export function parseAllowanceExhaustion(
 ): { resetAt?: number } | undefined {
 	const { http, status, complete, body } = inspectError(errorMessage);
 	if (http !== 429 || (typeof status === "number" && status !== 429) || !complete) return undefined;
-	if (!ALLOWANCE_EXHAUSTION.test(body) || PER_MINUTE_LIMIT.test(body)) return undefined;
+	if (!ALLOWANCE_EXHAUSTION.test(body) || PER_MINUTE_LIMIT.test(body) || MODEL_NOT_ON_PLAN.test(body)) return undefined;
 	const match = RESET_IN.exec(body);
 	if (!match) return {};
 	const [, days, dayHours, hours, hourMinutes, minutes] = match;
