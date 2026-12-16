@@ -48,7 +48,7 @@ it("aborts and drains a running reviewer and parent before disposing their sessi
 	let aborted = false;
 	h.setResponses([
 		toolCall("Agent", {
-			subagent_type: "code-reviewer",
+			subagent_type: "review-standards",
 			description: "hold reviewer",
 			prompt: "wait until teardown",
 			model: `${h.getModel().provider}/${h.getModel().id}`,

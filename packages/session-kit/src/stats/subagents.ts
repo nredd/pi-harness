@@ -7,8 +7,14 @@ import { type Call, type CallTuple, type FileStats, flatten, legacyKey, opaqueId
 import { nth } from "./nth.ts";
 
 /** Agent types the mandated review lanes use. Names are conventions, not recorded facts. */
-const AGENT_CRITIC = "critic";
 const AGENT_REVIEWER = "code-reviewer";
+const DIRECT_REVIEW_TRAFFIC = new Map<string, Traffic>([
+	["critic", "review-critic"],
+	[AGENT_REVIEWER, "review-unknown"],
+	["review-standards", "review-standards"],
+	["review-spec", "review-spec"],
+	["review-coherence", "review-coherence"],
+]);
 /** Review axis headers in the dispatch prompt: the only evidence of which lane a reviewer ran. */
 const AXIS_STANDARDS = /\baxis\s*:\s*standards\b/i;
 const AXIS_SPEC = /\baxis\s*:\s*spec\b/i;
@@ -31,6 +37,7 @@ export type Traffic =
 	| "review-standards"
 	| "review-spec"
 	| "review-critic"
+	| "review-coherence"
 	| "retry-repeat"
 	| "other"
 	| "review-unknown";
@@ -387,7 +394,7 @@ function attribute(scanned: Scan): Attributed {
 		const base: Attribution = {
 			agentType: label(type),
 			workflow: scanned.workflows.get(key) ?? "unknown",
-			traffic: type === AGENT_CRITIC ? "review-critic" : type === AGENT_REVIEWER ? "review-unknown" : "other",
+			traffic: (type ? DIRECT_REVIEW_TRAFFIC.get(type) : undefined) ?? "other",
 		};
 		const timeline: Timeline[] = [{ ...base, ms: 0 }];
 		for (const dispatch of dispatches.sort((a, b) => a.ms - b.ms)) {

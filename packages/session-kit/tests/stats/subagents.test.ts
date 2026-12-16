@@ -130,6 +130,21 @@ it.each(["original", "relocated", "symlinked"])(
 				customType: "subagents:record",
 				data: { id: "44444444", type: "critic", sessionFile: join(root, "d.jsonl") },
 			},
+			{
+				type: "custom",
+				customType: "subagents:record",
+				data: { id: "55555555", type: "review-standards", sessionFile: join(root, "e.jsonl") },
+			},
+			{
+				type: "custom",
+				customType: "subagents:record",
+				data: { id: "66666666", type: "review-spec", sessionFile: join(root, "f.jsonl") },
+			},
+			{
+				type: "custom",
+				customType: "subagents:record",
+				data: { id: "77777777", type: "review-coherence", sessionFile: join(root, "g.jsonl") },
+			},
 		]);
 		for (const [name, id] of [
 			["a", "11111111"],
@@ -138,6 +153,9 @@ it.each(["original", "relocated", "symlinked"])(
 		])
 			await file(`${name}.jsonl`, [header(name ?? "", parent), info(`code-reviewer#${id}`), call(name ?? "")]);
 		await file("d.jsonl", [header("d", parent), info("renamed"), call("critic")]);
+		await file("e.jsonl", [header("e", parent), info("review-standards#55555555"), call("e")]);
+		await file("f.jsonl", [header("f", parent), info("review-spec#66666666"), call("f")]);
+		await file("g.jsonl", [header("g", parent), info("review-coherence#77777777"), call("g")]);
 		// A /fork copies the dispatch and result entries under its own path; no child is missing.
 		await file("fork.jsonl", [
 			header("fork", parent),
@@ -161,11 +179,14 @@ it.each(["original", "relocated", "symlinked"])(
 		} finally {
 			await rm(alias, { force: true });
 		}
-		expect(report.groups.map((g) => [g.traffic, g.workflow, g.calls])).toEqual([
-			["review-spec", "audit", 1],
-			["retry-repeat", "unknown", 1],
-			["review-standards", "unknown", 1],
-			["review-critic", "unknown", 1],
+		expect(report.groups.map((g) => [g.agentType, g.traffic, g.workflow, g.calls])).toEqual([
+			["code-reviewer", "review-spec", "audit", 1],
+			["code-reviewer", "retry-repeat", "unknown", 1],
+			["code-reviewer", "review-standards", "unknown", 1],
+			["critic", "review-critic", "unknown", 1],
+			["review-coherence", "review-coherence", "unknown", 1],
+			["review-spec", "review-spec", "unknown", 1],
+			["review-standards", "review-standards", "unknown", 1],
 		]);
 		expect(report).toMatchObject({ complete: true, unmatchedSessions: 0, missingSessions: 0 });
 	},

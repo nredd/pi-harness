@@ -471,7 +471,7 @@ def test_automatic_tiers_are_validated_offline_without_asserting_model_availabil
     }
     write(home / "subagents.json", sub)
     assert "fail" not in checks(home, strict=True).values()
-    assert doctor.tiers(home, {"subagents", "subscription-router"}, {}) == (6, False)
+    assert doctor.tiers(home, {"subagents", "subscription-router"}, {}) == (9, False)
     write(home / "subagents.json", sub | {"agentModels": {"*": "@unknown"}})
     assert checks(home)["model-tiers"] == "fail"
     write(home / "subscription-router.json", {"auto": True, "providerOrder": ["google", "google"]})

@@ -26,6 +26,9 @@ const rules: Record<string, Record<string, Rule>> = {
 	deep: { claude: { family: "opus" }, gpt: { family: "sol" }, gemini: neon },
 	frontier: { claude: { family: "fable" }, gpt: { family: "astra" }, gemini: { family: "carbon" } },
 	review: { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
+	"review-standards": { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
+	"review-spec": { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
+	"review-coherence": { claude: { family: "opus" }, gpt: { family: "sol" }, gemini: neon },
 };
 
 /** Fill only missing tier names and give each the reset-aware quota policy. */

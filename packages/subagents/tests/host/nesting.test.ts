@@ -30,6 +30,6 @@ it("child enforces the background Agent allowlist", async () => {
 		report,
 	]);
 	expect(answer).toContain(
-		'Nested agent type "general-purpose" is not allowed for this parent. Allowed: code-reviewer, critic.',
+		'Nested agent type "general-purpose" is not allowed for this parent. Allowed: review-standards, review-spec, review-coherence, critic.',
 	);
 });

@@ -108,7 +108,7 @@ it("keeps append-mode guidance singular and omits it from a restricted replace-m
 	]);
 	expect(appendResult).toContain("APPEND GUIDANCE OBSERVED");
 
-	const replaceResult = await ask(h, "code-reviewer", [
+	const replaceResult = await ask(h, "review-standards", [
 		(ctx) => {
 			const prompt = JSON.stringify(ctx.messages.filter((m) => m.role === "system"));
 			expect(prompt).not.toContain("Before knowingly starting a large test or compile");

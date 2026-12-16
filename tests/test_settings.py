@@ -604,7 +604,9 @@ def test_personal_install_routes_automatically_without_choosing_physical_models(
     assert sub["modelResolution"]["routerTiers"]
     assert get(agent / "pi-session-kit.json")["titles"] == {"enabled": True, "model": "router/cheap"}
     assert sub["agentModels"]["Explore"] == "@cheap"
-    assert sub["agentModels"]["code-reviewer"] == "@review"
+    assert sub["agentModels"]["review-standards"] == "@review-standards"
+    assert sub["agentModels"]["review-spec"] == "@review-spec"
+    assert sub["agentModels"]["review-coherence"] == "@review-coherence"
     assert get(agent / "pi-plan-mode.json")["trustedDirectories"] == ["~/project"]
     assert configure(agent) == 0
     assert get(agent / "settings.json") == cfg
@@ -691,7 +693,19 @@ def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None
     assert get(agent / "settings.json")["piHarness"]["router"] == custom
     assert get(agent / "subscription-router.json") == custom
     sub = get(agent / "subagents.json")
-    for role in ("Explore", "Plan", "code-reviewer", "architect", "critic", "researcher", "verifier"):
+    for role in (
+        "Explore",
+        "Plan",
+        "review-standards",
+        "review-spec",
+        "review-coherence",
+        "architect",
+        "critic",
+        "orchestrator",
+        "principal-investigator",
+        "researcher",
+        "verifier",
+    ):
         tier = sub["agentModels"].get(role, sub["agentModels"]["*"])
         assert tier[1:] in PROFILES
         assert tier[1:] not in sub["modelTiers"]

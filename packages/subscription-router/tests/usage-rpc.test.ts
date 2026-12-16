@@ -894,7 +894,16 @@ describe("router usage RPC", () => {
 it("registers automatic names before startup and uses current physical families for routing, status and admission", async () => {
 	const h = await harness(false, [], { ok: true, auto: true, profiles: [] });
 	const routes = vi.mocked(h.pi.registerVirtualModel).mock.calls.map(([route]) => route);
-	expect(routes.map((r) => r.id)).toEqual(["cheap", "default", "deep", "frontier", "review"]);
+	expect(routes.map((r) => r.id)).toEqual([
+		"cheap",
+		"default",
+		"deep",
+		"frontier",
+		"review",
+		"review-standards",
+		"review-spec",
+		"review-coherence",
+	]);
 	const deep = routes.find((route) => route.id === "deep");
 	if (!deep) throw new Error("missing deep route");
 	const tiers = vi.fn();

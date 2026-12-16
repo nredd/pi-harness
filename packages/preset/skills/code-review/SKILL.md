@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel read-only `code-reviewer` sub-agents through the configured review route and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel read-only `review-standards` and `review-spec` sub-agents through their configured review routes (plus trigger-gated `review-coherence` for architectural coherence) and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
 ---
 
 Load `/skill:shipping-contract` for role ownership, review and admission rules.
@@ -10,9 +10,9 @@ Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel `code-reviewer` sub-agents** (read-only with `git_diff`, `git_show`, `git_log`, `git_status`, `read`, `grep`, `find`, and zero edit/write/shell access) so they don't pollute each other's context, then this skill aggregates their findings.
+Both axes run as **parallel `review-standards` and `review-spec` sub-agents** (read-only with `git_diff`, `git_show`, `git_log`, `git_status`, `read`, `grep`, `find`, and zero edit/write/shell access) so they don't pollute each other's context, then this skill aggregates their findings.
 
-Model ownership stays in the deployment's `subagents.json`: `agentModels["code-reviewer"]` must select a physical model or a tier with a physical chain. This skill supplies no model override or candidate list.
+Model ownership stays in the deployment's `subagents.json`: `agentModels["review-standards"]`, `agentModels["review-spec"]`, and `agentModels["review-coherence"]` must select physical models or tiers with physical chains (`@review-standards`, `@review-spec`, `@review-coherence`). This skill supplies no model override or candidate list.
 
 ## Process
 
@@ -44,35 +44,20 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
-On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
+On top of whatever the repo documents, `review-standards` already carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`) in `agents/review-standards.md`. Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
 - **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
 
-Each smell reads *what it is* → *how to fix*; match it against the diff:
-
-- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. → rename it; if no honest name comes, the design's murky.
-- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. → extract the shared shape, call it from both.
-- **Feature Envy**: a method that reaches into another object's data more than its own. → move the method onto the data it envies.
-- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). → bundle them into one type, pass that.
-- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. → give the concept its own small type.
-- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. → replace with polymorphism, or one map both sites share.
-- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. → gather what changes together into one module.
-- **Divergent Change**: one file or module is edited for several unrelated reasons. → split so each module changes for one reason.
-- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. → delete it; inline back until a real need shows.
-- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. → hide the walk behind one method on the first object.
-- **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
-- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
-
 ### 4. Spawn both sub-agents in parallel
 
-A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490). Wait until parallel tool calls and subagents complete: end the turn to wait without polling, and consume both wakes before returning; outstanding children are cancelled when the parent run settles or stops. Use blocking calls when required by the runtime, including Plan mode. The configured `agentModels` route selects the reviewer model.
+A top-level parent spawns two `Agent` calls in one message, `subagent_type: "review-standards"` and `subagent_type: "review-spec"`, both with `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490). Wait until parallel tool calls and subagents complete: end the turn to wait without polling, and consume both wakes before returning; outstanding children are cancelled when the parent run settles or stops. Use blocking calls when required by the runtime, including Plan mode. The configured `agentModels` route selects each reviewer model (`@review-standards`, `@review-spec`, and `@review-coherence`).
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 
 Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
-- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts found in step 3, **plus the smell baseline from step 3** pasted in full.
+- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts and any repo overrides found in step 3 (`review-standards` already carries the 12-item smell baseline).
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
 Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
@@ -93,7 +78,7 @@ Verify each returned report on substance before accepting. Never accept a self-r
 | Parent design critic | critic | never | design-level work |
 | Worker critic | critic | worker can spawn critic | never |
 
-In `PARENT-ADMISSION`, for design-level work the parent runs the second critic via `@frontier` in `Parent design critic`. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
+In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` via `@frontier` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. Workers with `review-coherence` in `allowed_subagents` can also run `Agent(subagent_type: "review-coherence")` (no `model` override, routing via `@review-coherence`) in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
 
 ### 5. Aggregate
 

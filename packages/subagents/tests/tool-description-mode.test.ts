@@ -376,7 +376,9 @@ describe("toolDescriptionMode", () => {
 					"researcher",
 					"architect",
 					"critic",
-					"code-reviewer",
+					"review-standards",
+					"review-spec",
+					"review-coherence",
 					"principal-investigator",
 					"general-purpose",
 					"debugger",
@@ -392,7 +394,15 @@ describe("toolDescriptionMode", () => {
 				}
 			});
 			const desc: string = tools.get("Agent").description;
-			for (const name of ["researcher", "architect", "critic", "code-reviewer", "principal-investigator"]) {
+			for (const name of [
+				"researcher",
+				"architect",
+				"critic",
+				"review-standards",
+				"review-spec",
+				"review-coherence",
+				"principal-investigator",
+			]) {
 				const line = desc.split("\n").find((line) => line.startsWith(`- ${name}:`));
 				expect(line).toContain("no shell/ssh: cannot run commands");
 				expect(line).toContain("no built-in shell: cannot run bash commands");

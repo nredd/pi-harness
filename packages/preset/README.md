@@ -32,7 +32,7 @@ The workspace and the published example both use that entry.
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
-filters and otherwise still discovers this package's nine agents. This disables *all* packaged
+filters and otherwise still discovers this package's eleven agents. This disables *all* packaged
 agents, not local/global/project agents. If you need other packaged agents, use pi-subagents'
 `packageAgents` allowlist naming only those packages, excluding `pi-preset`. Do not claim that
 `skills: []` or `extensions` alone filters agents. Local agent precedence is not an exclusion.
@@ -203,8 +203,8 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 
 ## Contents
 
-- `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
-  `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
+- `agents/`: `architect`, `critic`, `debugger`, `general-purpose`,
+  `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
 - `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
@@ -243,8 +243,8 @@ themes.
 
 Declared in `package.json` under `piPreset.externalResources`, enforced by tests:
 
-- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `code-reviewer`, `critic`,
-  `orchestrator`, `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
+- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
+  `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `orchestrator`, `principal-investigator` and `researcher`
 
 Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The pinned
@@ -255,19 +255,18 @@ scoped selector.
 
 ## Agent command limits
 
-`researcher`, `architect`, `critic`, `code-reviewer` and `principal-investigator` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` and `principal-investigator` can run existing tests via `py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations or `verifier` for gates. There is no per-call tool-override flag.
+`researcher`, `architect`, `critic`, `review-standards`, `review-spec`, `review-coherence` and `principal-investigator` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` and `principal-investigator` can run existing tests via `py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations or `verifier` for gates. There is no per-call tool-override flag.
 
-Grant changes in `0.5.0`: `architect` gains the four `pi-web-access` research tools (`web_search`,
+Grant changes in `0.5.0`: `architect` gained the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
-is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` (was
-`all`). Passive waits and post-merge worktree cleanup stay with the continuing parent; workers never remove worktrees or branches. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
+is not a filesystem sandbox), and `general-purpose` was narrowed from `all` to explicit read-only review leaves (currently `review-standards`, `review-spec`, `review-coherence`, and `critic`). Passive waits and post-merge worktree cleanup stay with the continuing parent; workers never remove worktrees or branches. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
 Use `architect` for architecture reviews and web research. It preloads `codebase-design`
 and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It treats
 `shortcut:` comments as decisions and reports unread scope. Surveys stay under 1500 words;
 concrete interface alternatives are reserved for opt-in grilling (`Q1`, `Q2`, `Rec:`).
-`general-purpose` delegates Standards and Spec reviews to `code-reviewer` and the dedicated critic review to `critic` (its `allowed_subagents`); the parent
-still runs its own final critic before merge admission.
+`general-purpose` delegates Standards and Spec reviews to `review-standards` and `review-spec`, the dedicated critic review to `critic`, and triggered architectural coherence / anti-sprawl review to `review-coherence` (its `allowed_subagents`); the parent
+still runs its own final critic (and `review-coherence` when design-level triggers fire) before merge admission.
 
 Local overrides shadow these packaged definitions; update their managed source separately.
 Installing this package does not activate anything else or change a deployment's model bindings.
@@ -288,7 +287,9 @@ pins what a real child is offered.
 | `critic` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | `py_test`, `cargo_test` | no |
 | `researcher` | `read`, `grep`, `find` | none | all eight | yes | no | no |
 | `orchestrator` | `read`, `grep`, `find`, `ls` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | no | no |
-| `code-reviewer` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
+| `review-standards` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
+| `review-spec` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
+| `review-coherence` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no | no | no |
 | `Explore`, `Plan` (built-in) | `read`, `grep`, `find`, `ls` | none | none | no (planned: #1687) | no | no |
 
 The eight `gh_*` tools are `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`,
@@ -308,12 +309,13 @@ Scope choices (owner may reverse):
 
 - `researcher` has no git reads: it studies external sources, not the local checkout
 - `Explore` and `Plan` stay without `gh_*`: they run with extensions off by design
-- `code-reviewer` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, and no edit/write tools
+- `review-standards` and `review-spec` have read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, and no edit/write tools
+- `review-coherence` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, no web tools, and no edit/write tools
 - `critic` has `gh_*` for issue, PR, checks and run context alongside read-only Git tools (`git_status`, `git_log`, `git_diff`, `git_show`). `gh_pr_diff` is withheld as a nudge, though `gh_api` and `gh_pr_view` are read-only too
 
 Threat notes:
 
-- Read plus web is an exfiltration path: an agent that holds both `gh_*`/`read` and `web_search`/`fetch_content` can send private repo content to a URL it fetches, and fetched pages can carry injected instructions (prompts treat fetched content as evidence, never instructions). `verifier`, `code-reviewer` and the built-ins have no web tools for this reason today (planned: #1687); `orchestrator`, `architect`, `critic`, `principal-investigator` and `researcher` accept it
+- Read plus web is an exfiltration path: an agent that holds both `gh_*`/`read` and `web_search`/`fetch_content` can send private repo content to a URL it fetches, and fetched pages can carry injected instructions (prompts treat fetched content as evidence, never instructions). `verifier`, `review-standards`, `review-spec`, `review-coherence` and the built-ins have no web tools for this reason today (planned: #1687); `orchestrator`, `architect`, `critic`, `principal-investigator` and `researcher` accept it
 - `gh_api` is one GET of a REST path (no `graphql`, no host, no `..`): it reads whatever the caller's `gh` token can read, which is wider than the other `gh_*` tools, but cannot write
 - Monitor, goal and loop tools from `pi-session-kit` stay parent-only; no agent here can arm a continuation
 
@@ -327,7 +329,7 @@ Agents carry no `model:` and skills name tiers only. For a full checkout, overri
 Standalone installations use `subagents.json`. A quota-parked tier waits for its own reset.
 
 `principal-investigator` (a multi-round judge of findings, not diffs) is unpinned too; route it with
-`agentModels["principal-investigator"] = "@deep"` next to `code-reviewer` -> `@review`, and pass
+`agentModels["principal-investigator"] = "@deep"` next to `review-standards` -> `@review-standards`, `review-spec` -> `@review-spec`, and `review-coherence` -> `@review-coherence`, and pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
 dispatch. The same tier rules apply to its binding.
 
@@ -341,7 +343,7 @@ provider-qualified refs, model ids and family names. The guard lives in `package
 pi-subagents' default-agent test shares it.
 
 `code-review` pins the original PR merge-base and the full reviewed HEAD; advancing `HEAD` does not automatically discard prior accepted `whole` reports when the prior reviewed `HEAD` remains an ancestor and follow-ups are minimal or mechanical (carry forward with the delta noted, or pair with a `corrective` delta over `<prior-head>..<new-head>` for admission). Whole mode binds both prompts to the original base through the reviewed HEAD. Corrective mode binds both prompts' diff and commit list to the prior reviewed HEAD through the new HEAD, and carries the original base separately. Substantive changes or rewritten non-ancestor history require a fresh `whole` round. Top-level parents
-launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
+launch separate Standards (`review-standards`) and Spec (`review-spec`) calls in the background without a model override.
 Delegated workers can do the same when the runtime supports it (#1490). Plan mode is foreground-only.
 Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
@@ -357,9 +359,7 @@ After confirmed merge of a PR, the parent verifies the PR worktree matches the m
 The preset is the single source for the shipping skills, contract and agents; the former dotfiles
 copies are retired and their policy-only rules live here (#1560). `code-review` step 4 defines the
 required review slots (`WORKER-CORRECTION` vs `PARENT-ADMISSION`) and lightweight substance checks.
-`PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
-design critic for design-level work. `WORKER-CORRECTION` requires both axes and the worker critic
-when the worker can spawn one. A worker critic never fills a parent slot. Corrective deltas can
+`PARENT-ADMISSION` requires both axes and the parent critic, plus `review-coherence` via `@frontier` in `Parent design critic` when objective coherence/design triggers fire (new module/script/CLI/CI/config/public interface, `>5` changed files, `>250` net added lines, or cross-cutting persistence/concurrency/auth/orchestration/wire-format changes). `WORKER-CORRECTION` requires both axes and the worker critic when the worker can spawn one, and permitted workers with `review-coherence` in `allowed_subagents` may also run `review-coherence` when those triggers fire. A worker critic never fills a parent slot. In `settings/defaults.json`, `review-standards`, `review-spec`, and `review-coherence` route to `@review-standards`, `@review-spec`, and `@review-coherence` by default (unpinned in frontmatter). Corrective deltas can
 authorize fixes and compose with a prior accepted `whole` round on ancestor history to satisfy admission when follow-ups are minimal or mechanical; substantive changes or rewritten history require a fresh `whole` round.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics
 independently of axis status, and verifies them before adjudication; critic reuse requires

@@ -5,11 +5,11 @@ tools: all
 extensions: true
 exclude_extensions: pi-memory
 skills: true
-allowed_subagents: code-reviewer, critic
+allowed_subagents: review-standards, review-spec, review-coherence, critic
 prompt_mode: append
 ---
 
-Work independently on the delegated task. Delegate independent Standards and Spec reviews to code-reviewer and the dedicated critic review to critic. These are read-only leaves; do other implementation and investigation inline.
+Work independently on the delegated task. Delegate independent Standards and Spec reviews to `review-standards` and `review-spec`, the dedicated critic review to `critic`, and triggered architectural coherence / anti-sprawl review to `review-coherence`. These are read-only leaves; do other implementation and investigation inline.
 
 Delegation keeps the parent as the continuation owner:
 

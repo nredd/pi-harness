@@ -242,11 +242,13 @@ diagnostics and `complete: false`. Workflow grouping requires persisted native `
 progress with record IDs, so most history shows workflow `unknown`. Missing types stay `unknown`;
 missing/deleted children add to `missingSessions`/`unmatchedSessions`, never invented usage.
 
-Review labels are INFERRED, not compliance evidence: `review-standards`/`review-spec` require
-`Axis:` prompt headers; `review-critic` uses the agent type. `retry-repeat` means a resume or
-same-parent/type/axis/last-full-SHA repeat, and can label a legitimate same-HEAD re-review.
-Other review history stays `review-unknown`. Unpersisted provider retries cannot be measured.
-Nothing here recommends weakening either review axis or the independent critic.
+Review labels are INFERRED, not compliance evidence: `review-standards`, `review-spec`,
+`review-coherence`, and `review-critic` (`critic`) use their agent type directly (and legacy
+`code-reviewer` transcripts infer `review-standards`/`review-spec` from `Axis:` prompt headers).
+`retry-repeat` means a resume or same-parent/type/axis/last-full-SHA repeat, and can label a
+legitimate same-HEAD re-review. Other `code-reviewer` history stays `review-unknown`. Unpersisted
+provider retries cannot be measured. Nothing here recommends weakening any review axis or the
+independent critic.
 
 Output is bounded to 200 groups and 20 diagnostics, with bounded terminal-safe labels and paths.
 `totals` includes omitted groups; `omittedGroups` reports truncation. Errors, bad lines, unmatched

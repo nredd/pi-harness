@@ -25,7 +25,16 @@ ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
     / "packages/subscription-router/schemas/subscription-router.schema.json"
 )
-AUTO_TIERS = ("default", "cheap", "deep", "frontier", "review")
+AUTO_TIERS = (
+    "default",
+    "cheap",
+    "deep",
+    "frontier",
+    "review",
+    "review-standards",
+    "review-spec",
+    "review-coherence",
+)
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")

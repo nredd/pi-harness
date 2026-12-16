@@ -74,11 +74,13 @@
           "name": "pi-dev-tools",
           "requiredBy": [
             "agents/architect.md",
-            "agents/code-reviewer.md",
             "agents/critic.md",
             "agents/orchestrator.md",
             "agents/principal-investigator.md",
             "agents/researcher.md",
+            "agents/review-coherence.md",
+            "agents/review-spec.md",
+            "agents/review-standards.md",
             "agents/verifier.md"
           ],
           "package": "@nredd/pi-dev-tools",
