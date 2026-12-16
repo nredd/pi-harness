@@ -14,6 +14,14 @@ const SERVICE_DENIAL =
 	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
 const TEMPORARY_DENIAL =
 	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|later|shortly|soon|expires?|(?:seconds?|minutes?|hours?|days?))\b/i;
+const ALLOWANCE_EXHAUSTION =
+	/\b(?:reached (?:your monthly|today's) [^\n]*?(?:allowance|limit)|monthly google ai ultra allowance reached|(?:monthly|daily) (?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|day))\b/i;
+const PER_MINUTE_LIMIT = /\b(?:per minute|requests per minute|tokens per minute|rpm|tpm)\b/i;
+const MODEL_NOT_ON_PLAN =
+	/\bnot available on the .+? plan\b|\blimit:\s*0\s+(?:requests|tokens|usage|allowance) per (?:day|month)\b/i;
+const RESET_IN = /\bresets in (?:(\d+)d(?:\s+(\d+)h)?|(\d+)h(?:\s+(\d+)m)?|(\d+)m)\b/i;
+const MIN_RESET_MS = 60_000;
+const MAX_RESET_MS = 31 * 24 * 60 * 60_000;
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -57,13 +65,11 @@ function rpcSignals(body: Record<string, unknown>) {
 	return { status: error.code, codes, prose: string(error.message), delays };
 }
 
-/** Whether `errorMessage` is an affirmative, non-temporary denial of service for the credential (HTTP 403). */
-export function isProviderDenied(errorMessage: string | undefined): boolean {
+function inspectError(errorMessage: string | undefined) {
 	const text = (errorMessage ?? "").trim();
 	const leading = LEADING_STATUS.exec(text) ?? PREFIXED_STATUS.exec(text);
 	const { status, codes, prose, delays } = rpcSignals(parseBody(text));
 	const http = leading ? Number(leading[1]) : status;
-	if (http !== 403 || (typeof status === "number" && status !== 403)) return false;
 	const rawBody = text
 		.slice(leading?.[0].length ?? 0)
 		.replace(/^\s*:\s*/, "")
@@ -71,6 +77,13 @@ export function isProviderDenied(errorMessage: string | undefined): boolean {
 	const jsonStart = rawBody.indexOf("{");
 	const complete = jsonStart < 0 || (jsonStart === 0 && parseJson(rawBody) !== undefined);
 	const body = jsonStart === 0 ? prose : rawBody;
+	return { http, status, codes, delays, complete, body };
+}
+
+/** Whether `errorMessage` is an affirmative, non-temporary denial of service for the credential (HTTP 403). */
+export function isProviderDenied(errorMessage: string | undefined): boolean {
+	const { http, status, codes, delays, complete, body } = inspectError(errorMessage);
+	if (http !== 403 || (typeof status === "number" && status !== 403)) return false;
 	return (
 		complete &&
 		SERVICE_DENIAL.test(body) &&
@@ -78,4 +91,23 @@ export function isProviderDenied(errorMessage: string | undefined): boolean {
 		delays.length === 0 &&
 		!codes.some((code) => code === "UNAVAILABLE" || code === "SAFETY" || code === "UNAUTHENTICATED")
 	);
+}
+
+/**
+ * Parse a terminal monthly/daily allowance 429 on an unmeasured provider (not a per-minute limit).
+ * Returns `{ resetAt }` when a valid `resets in ...` duration is present, `{}` without one, or `undefined`.
+ */
+export function parseAllowanceExhaustion(
+	errorMessage: string | undefined,
+	now: number,
+): { resetAt?: number } | undefined {
+	const { http, status, complete, body } = inspectError(errorMessage);
+	if (http !== 429 || (typeof status === "number" && status !== 429) || !complete) return undefined;
+	if (!ALLOWANCE_EXHAUSTION.test(body) || PER_MINUTE_LIMIT.test(body) || MODEL_NOT_ON_PLAN.test(body)) return undefined;
+	const match = RESET_IN.exec(body);
+	if (!match) return {};
+	const [, days, dayHours, hours, hourMinutes, minutes] = match;
+	const durationMs =
+		((Number(days ?? 0) * 24 + Number(dayHours ?? hours ?? 0)) * 60 + Number(hourMinutes ?? minutes ?? 0)) * 60_000;
+	return durationMs >= MIN_RESET_MS && durationMs <= MAX_RESET_MS ? { resetAt: now + durationMs } : {};
 }

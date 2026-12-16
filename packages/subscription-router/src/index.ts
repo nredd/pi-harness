@@ -25,8 +25,8 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
-import { PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
-import { isProviderDenied } from "./failure.ts";
+import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
+import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies } from "./families.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
@@ -49,6 +49,7 @@ const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decision
 
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
+const EVENT_OUTCOME = "router:outcome";
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
 	"- Treat usage as decision support. Prefer cheaper models for bounded reconnaissance when capacity is low.";
@@ -68,12 +69,14 @@ export interface SubscriptionRouterOptions {
 	config: ConfigResult;
 	usage: RouterUsage;
 	tracker?: ProviderDenialLatch;
+	cooldowns?: AllowanceCooldown;
 	now?: () => number;
 }
 
 interface Shared {
 	usage: RouterUsage;
 	tracker: ProviderDenialLatch;
+	cooldowns: AllowanceCooldown;
 	view?: ViewStore;
 }
 
@@ -107,23 +110,29 @@ function sessionDecisions(manager: object | undefined): SessionDecisions {
 }
 
 function shared(): Shared {
-	const host = globalThis as typeof globalThis & { [SHARED_KEY]?: Shared };
+	const host = globalThis as typeof globalThis & { [SHARED_KEY]?: Partial<Shared> };
 	if (!host[SHARED_KEY]) {
 		const usage = new UsageService();
 		const agentDir = getAgentDir();
 		const tracker = new ProviderDenialLatch(join(agentDir, "router-state", "provider-denials"));
-		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage) };
+		const cooldowns = new AllowanceCooldown();
+		host[SHARED_KEY] = { usage, tracker, cooldowns, view: bindViewStore(agentDir, usage) };
 	}
-	return host[SHARED_KEY];
+	host[SHARED_KEY].cooldowns ??= new AllowanceCooldown();
+	return host[SHARED_KEY] as Shared;
 }
 
 /** `RouteEnv` backed by the model registry. Retries never confirm evidence here (cuts R2-R4), so it has no `refresh`. */
-function routeEnv(ctx: RegistryContext): RouteEnv {
+function routeEnv(ctx: RegistryContext, declarations: Readonly<Record<string, ProviderConfig>>): RouteEnv {
 	return {
 		resolve: (entry: ChainEntry) => {
 			const model = ctx.modelRegistry.find(entry.provider, entry.id);
 			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
 		},
+		isUnmeasuredSubscription: (model) =>
+			collectorFor(collectorIdFor(model.provider, declarations)) === undefined &&
+			ctx.modelRegistry.isUsingOAuth?.(model) === true &&
+			ctx.modelRegistry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true,
 	};
 }
 
@@ -206,9 +215,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 	return async (pi: ExtensionAPI): Promise<void> => {
 		const now = options?.now ?? Date.now;
 		const state: Shared = options
-			? { usage: options.usage, tracker: options.tracker ?? new ProviderDenialLatch() }
+			? {
+					usage: options.usage,
+					tracker: options.tracker ?? new ProviderDenialLatch(),
+					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
+				}
 			: shared();
-		const { usage: cache, tracker } = state;
+		const { usage: cache, tracker, cooldowns } = state;
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
 		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch.
 		const usage: RouterUsage = {
@@ -265,7 +278,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		/** Cores with request-owned routing log to the requester, never to a possibly disposed registrant. */
 		const recordFor = (requester: Required<RequesterContext>, decision: RouteDecision): void =>
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
-		const router = new Router(usage, tracker, now, record);
+		const router = new Router(usage, tracker, now, record, cooldowns);
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
 		const explicit = config.ok ? config.profiles : [];
 		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
@@ -292,7 +305,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					// Keep provider order for admission. A preview can go stale before dispatch.
 					portable.set(profile.id, { ...profile, chain: [...chain] });
 					if (chain.length > 1) {
-						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }));
+						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }, declarations));
 						if (pick.ok) chain.unshift(...chain.splice(chain.indexOf(pick.entry), 1));
 					}
 					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
@@ -320,7 +333,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				route: async (request, ctx) => {
 					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
 					// retry never confirms, marks or switches: `Router.route` retains or refuses it before consulting the requester.
-					if (request.reason === "retry") return router.route(profile, request, routeEnv(registry ?? ctx));
+					if (request.reason === "retry")
+						return router.route(profile, request, routeEnv(registry ?? ctx, declarations));
 					// The registering session and its event bus may already be disposed.
 					refreshFamilies(registry ?? ctx);
 					if (!profile.chain.length)
@@ -328,7 +342,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							`router/${profile.id}: no available model matches this tier. Check /login and /router status.`,
 						);
 					const { session, appendEntry } = ctx as RequesterContext;
-					const env = routeEnv(registry ?? ctx);
+					const env = routeEnv(registry ?? ctx, declarations);
 					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
 					if (!session || !appendEntry || !("sessionManager" in session)) return router.route(profile, request, env);
 					const requester = { session, appendEntry };
@@ -365,15 +379,56 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			].join("\n");
 		});
 
-		pi.on("message_end", (event) => {
-			const { message } = event;
-			if (message.role !== "assistant" || message.stopReason === "aborted") return;
+		const observeOutcome = (
+			message: { provider: string; model: string; stopReason: string; errorMessage?: string },
+			ctx: RegistryContext,
+		): boolean | undefined => {
+			if (message.stopReason === "aborted") return undefined;
 			if (message.stopReason === "error") {
-				if (!isProviderDenied(message.errorMessage)) return;
-				const first = router.denyProvider(message.provider);
-				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
-				return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
+				if (isProviderDenied(message.errorMessage)) return router.denyProvider(message.provider);
+				if (collectorFor(collectorIdFor(message.provider, declarations)) === undefined) {
+					const observedAt = now();
+					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
+					if (exhaustion) {
+						const env = routeEnv(ctx, declarations);
+						const model = env.resolve({ provider: message.provider, id: message.model });
+						if (model && env.isUnmeasuredSubscription?.(model)) {
+							cooldowns.record(message.provider, observedAt, exhaustion.resetAt);
+						}
+					}
+				}
+				return undefined;
 			}
+			const env = routeEnv(ctx, declarations);
+			const model = env.resolve({ provider: message.provider, id: message.model });
+			if (model && env.isUnmeasuredSubscription?.(model)) cooldowns.clear(message.provider);
+			return undefined;
+		};
+
+		pi.on("message_end", (event, ctx) => {
+			const { message } = event;
+			if (message.role !== "assistant") return;
+			const deniedFirst = observeOutcome(message, ctx);
+			if (deniedFirst !== undefined) {
+				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
+				return { message: { ...message, errorMessage: deniedFirst ? PROVIDER_DENIED : "Provider request stopped." } };
+			}
+		});
+
+		pi.events.on(EVENT_OUTCOME, (raw) => {
+			if (!registry || !raw || typeof raw !== "object") return;
+			const event = raw as Record<string, unknown>;
+			if (typeof event.provider !== "string" || typeof event.model !== "string" || typeof event.stopReason !== "string")
+				return;
+			observeOutcome(
+				{
+					provider: event.provider,
+					model: event.model,
+					stopReason: event.stopReason,
+					errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
+				},
+				registry,
+			);
 		});
 
 		pi.on("session_shutdown", async () => {
@@ -423,7 +478,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
 						return;
 					}
-					const evaluation = router.explain(profile, routeEnv(ctx));
+					const evaluation = router.explain(profile, routeEnv(ctx, declarations));
 					const json = JSON.stringify(evaluation, null, 2);
 					ctx.ui.notify(
 						flags.length
@@ -435,6 +490,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action === "reset") {
 					tracker.clear();
+					cooldowns.clear();
 					ctx.ui.notify("subscription-router: cleared LOCAL provider denials; provider state unchanged", "info");
 					return;
 				}
@@ -450,7 +506,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 								const snapshot = usage.peek(provider);
 								return snapshot ? [snapshot] : [];
 							});
-				const env = routeEnv(ctx);
+				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				for (const profile of profiles) {
 					if (!profile.chain.length) {
@@ -489,7 +545,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (params.refresh === true) {
 				await Promise.all(admitProviders(ref, pool, declarations).map((provider) => usage.get(ctx, provider)));
 			}
-			const admission = router.admit(ref, pool, routeEnv(ctx));
+			const admission = router.admit(ref, pool, routeEnv(ctx, declarations));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});

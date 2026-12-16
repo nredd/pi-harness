@@ -1,6 +1,6 @@
 [
 	{
-		"provider": "antigravity",
+		"provider": "synthetic-gemini",
 		"display": { "full": "Gemini" },
 		"snapshot": {
 			"status": "available",

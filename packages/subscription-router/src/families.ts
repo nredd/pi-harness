@@ -4,12 +4,11 @@ import type { ChainEntry, Profile } from "./config.ts";
 import { modelMatchesFamily } from "./usage.ts";
 
 const vendors = new Map([
+	["google-ai-ultra", "gemini"],
 	["anthropic", "claude"],
 	["openai-codex", "gpt"],
 	["openai", "gpt"],
 	["xai", "grok"],
-	["antigravity", "gemini"],
-	["google-ai-ultra", "gemini"],
 	["google-subscription", "gemini"],
 	["google", "gemini"],
 ]);

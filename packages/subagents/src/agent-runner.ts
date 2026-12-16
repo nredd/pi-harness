@@ -601,6 +601,8 @@ export interface AssistantMessageInfo {
 	api?: string;
 	provider?: string;
 	model?: string;
+	stopReason?: string;
+	errorMessage?: string;
 	/** Effective level of that request, after core clamped it to the physical model. Absent on legacy messages. */
 	thinkingLevel?: ThinkingLevel;
 }
@@ -694,6 +696,8 @@ export interface RunOptions {
 	onModelFallback?: (fallback: ModelFallback) => void;
 	/** Called at the end of each agentic turn with the cumulative count. */
 	onTurnEnd?: (turnCount: number) => void;
+	/** Called once per assistant message_end, including errors without usage metrics. */
+	onAssistantMessage?: (message: AssistantMessageInfo) => void;
 	/**
 	 * Called once per assistant message_end with that message's usage delta.
 	 * Lets callers maintain a lifetime accumulator that survives compaction
@@ -1003,7 +1007,13 @@ export function staleCtxOutcome(
 /** The per-run callbacks a spawn and a resume share, plus the resolved turn limit. */
 type RunObserverOptions = Pick<
 	RunOptions,
-	"onTurnEnd" | "onTextDelta" | "onModelCall" | "onToolActivity" | "onAssistantUsage" | "onCompaction"
+	| "onTurnEnd"
+	| "onTextDelta"
+	| "onModelCall"
+	| "onToolActivity"
+	| "onAssistantMessage"
+	| "onAssistantUsage"
+	| "onCompaction"
 > & {
 	/** Already resolved: undefined = unlimited. */
 	maxTurns?: number;
@@ -1076,6 +1086,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 			options.onToolActivity?.({ type: "end", toolName: event.toolName });
 		}
 		if (event.type === "message_end" && event.message.role === "assistant") {
+			options.onAssistantMessage?.(event.message as AssistantMessageInfo);
 			const u = (event.message as any).usage;
 			if (u)
 				options.onAssistantUsage?.(
@@ -1882,6 +1893,7 @@ export async function resumeAgent(
 		| "onTextDelta"
 		| "onModelCall"
 		| "onToolActivity"
+		| "onAssistantMessage"
 		| "onAssistantUsage"
 		| "onCompaction"
 		| "signal"

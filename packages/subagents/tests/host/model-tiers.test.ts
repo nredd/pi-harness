@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import type { ChainEntry } from "../../../subscription-router/src/config.ts";
 import { automaticProfiles } from "../../../subscription-router/src/families.ts";
@@ -779,5 +779,83 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 		expect(result?.isError).toBe(false);
 		expect(result?.text).toContain("Note: model tier @frontier is unmapped; inheriting the parent model.");
 		expect(result?.text).toContain("PARENT INHERITED");
+	});
+
+	it("fails over after a restricted child allowance 429", async () => {
+		stack = await GoalStack.create();
+		configure([], {
+			modelTiers: {},
+			modelResolution: { routerTiers: true, onUnmapped: "error", onUnavailable: "error" },
+			agentModels: {},
+		});
+		const physical = stack.registerPhysical([
+			{ provider: "google-ai-ultra", id: "gemini-4-hydrogen" },
+			{ provider: "anthropic", id: "claude-haiku-99" },
+		]);
+		stack.usage.snapshots.delete("google-ai-ultra");
+		stack.usage.set("anthropic", 10);
+		const admissions: string[] = [];
+		const h = await stack.start(
+			[
+				await stack.subagents(),
+				createSubscriptionRouter({
+					config: { ok: true, profiles: [], auto: true },
+					usage: stack.usage,
+					tracker: stack.tracker,
+					now: () => stack.clock.now(),
+				}),
+				(api) => {
+					api.events.on("router:rpc:admit", (raw) => admissions.push((raw as { model: string }).model));
+				},
+			],
+			{ useModelRuntimeStream: true },
+		);
+		vi.spyOn(h.session.modelRuntime, "isUsingOAuth").mockImplementation(
+			(providerId) => providerId === "google-ai-ultra" || providerId === "anthropic",
+		);
+		vi.spyOn(h.session.modelRuntime, "getProvider").mockImplementation((id) =>
+			id === "google-ai-ultra" || id === "anthropic"
+				? ({ auth: { oauth: { isSubscription: true } } } as never)
+				: undefined,
+		);
+		vi.spyOn(h.session.modelRuntime, "getRegisteredProviderConfig").mockReturnValue(undefined);
+		vi.spyOn(h.session.modelRuntime, "getRegisteredNativeProvider").mockReturnValue(undefined);
+
+		physical[0]?.setResponses([
+			fauxAssistantMessage([], {
+				stopReason: "error",
+				errorMessage:
+					"429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect",
+			}),
+		]);
+		physical[1]?.setResponses([fauxAssistantMessage("ANTHROPIC FAILOVER ANSWER")]);
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "Explore",
+				description: "first ultra attempt",
+				prompt: "answer",
+				run_in_background: false,
+			}),
+			tool("Agent", {
+				subagent_type: "Explore",
+				description: "second failover attempt",
+				prompt: "answer",
+				run_in_background: false,
+			}),
+			fauxAssistantMessage("DRIVER DONE"),
+		]);
+
+		await h.session.prompt("dispatch twice");
+		const results = outcomes(h, "Agent");
+		expect(results).toHaveLength(2);
+		expect(results[0]?.isError).toBe(false);
+		expect(results[0]?.text).toContain("Model: @cheap -> google-ai-ultra/gemini-4-hydrogen");
+		expect(results[0]?.text).toContain("Agent failed:");
+		expect(results[0]?.text).toContain("monthly Google AI Ultra allowance");
+		expect(results[1]?.isError).toBe(false);
+		expect(results[1]?.text).toContain("Model: @cheap -> anthropic/claude-haiku-99");
+		expect(results[1]?.text).toContain("ANTHROPIC FAILOVER ANSWER");
+		expect(admissions).toEqual(["router/cheap", "router/cheap"]);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 1]);
 	});
 });

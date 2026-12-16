@@ -274,18 +274,14 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
 | `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All eight use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
-quota first, then providers with measurable quota, then those without readings. Each
-model's tightest applicable window controls its score. For example, 10% left with only
-an hour until a weekly reset can beat 70% with several days left. New prompts keep the
-current measured choice unless a challenger scores more than 20% higher. Continuations
-keep an eligible current model. See `/router explain cheap` for a fresh forecast.
+All eight use `balanced` and `exhaustionPolicy: "wait"`. See [balanced scoring](#routing-with-legacy-strategies)
+for selection and `/router explain cheap` for a fresh forecast.
 
-Provider order breaks fresh ties. The default order is `anthropic`, `openai-codex`,
-`openai`, `xai`, `antigravity`, `google-ai-ultra`, `google-subscription`, `google`.
-API keys and subscriptions are eligible regardless of price. **API usage can cost money.**
-To restrict the automatic choices to specific providers and set their tie order,
-edit `~/.pi/agent/settings.json` on a full checkout and reapply the preset.
+Provider order breaks fresh ties. The default order is `google-ai-ultra`, `anthropic`,
+`openai-codex`, `openai`, `xai`, `google-subscription`, `google`. API keys and
+subscriptions are eligible regardless of price. **API usage can cost money.** To restrict
+the automatic choices to specific providers and set their tie order, edit
+`~/.pi/agent/settings.json` on a full checkout and reapply the preset.
 
 ```json
 { "piHarness": { "router": { "providerOrder": ["openai-codex", "anthropic"] } } }
@@ -348,8 +344,9 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
-  client is shipped; the built-in `antigravity` collector reads the credential Pi's
-  `pi-antigravity` provider already holds (see [here](#antigravity-collector)).
+  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and stays
+  `unmeasured` because Google exposes no public quota API for its monthly third-party
+  allowance.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -379,8 +376,7 @@ issue is named:
   are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
   its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
   preserves the prior file). Broken or blank collector display metadata falls back to the provider
-  ID without skipping unrelated providers. Gemini appears when an `antigravity` collector supplies
-  usage.
+  ID without skipping unrelated providers.
 
   Limits:
   - Pi processes sharing an agent directory are last-writer-wins. A cold process preserves the
@@ -411,8 +407,9 @@ issue is named:
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
-- Fresh unlimited ranks above measured, then missing/failed/empty/non-applicable usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback. Stale unlimited is never unlimited
-- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes an unmeasured incumbent; if all are unmeasured, the incumbent stays. Fresh unlimited promotes measured and remains sticky
+- Fresh unlimited ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector), then measured, then missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback. Stale unlimited is never unlimited
+- When an unmeasured provider hits a terminal monthly or daily allowance `429` (not a transient per-minute limit), the router records an in-process monotonic cooldown until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events so subsequent turns and subagent admissions fail over to other eligible providers until reset, non-error completion, or `/router reset`
+- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent, but not a preferred unmeasured subscription; tied kinds retain the incumbent. Fresh unlimited promotes measured and remains sticky
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
 Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when
@@ -501,8 +498,8 @@ cannot classify a statusless error as a 403.
 ### Collector extensions
 
 Trusted extensions can call `registerCollector` from `src/collectors.ts` in the installed package.
-Register before or after the router extension loads. The built-in IDs `anthropic`,
-`openai-codex` and `antigravity` are reserved; registering any of them throws. A collector ID must be a primitive string
+Register before or after the router extension loads. The built-in IDs `anthropic` and
+`openai-codex` are reserved; registering either throws. A collector ID must be a primitive string
 Pi provider ID: non-blank, at most 256 characters, no whitespace or slashes. Other values throw and
 are never coerced, because Pi resolves a non-string credential argument as a model and reads its
 `provider`. For external IDs the last registration wins.
@@ -554,41 +551,8 @@ The router reads each declared own reading field once into plain records and den
 throwing getter is an adapter error. An external reset later than `MAX_EXTERNAL_RESET_MS` (31 days)
 after the read started is implausible and becomes unknown, so it blocks only while the reading is
 fresh instead of for its stated lifetime. The legacy Anthropic and Codex collectors do not bound
-resets; Antigravity bounds each window against its reported span (see below). Malformed readings return a sanitized error (or retain the previous reading as stale). Accepted readings have
+resets. Malformed readings return a sanitized error (or retain the previous reading as stale). Accepted readings have
 reported basis; extensions cannot set snapshot metadata.
-
-### Antigravity collector
-
-The built-in `antigravity` collector reads quota for Pi's `antigravity` provider (the
-`pi-antigravity` package). It ships no OAuth client: Pi hands it that provider's credential, the
-`{"token","projectId"}` JSON string `pi-antigravity` returns from `getApiKey`, and core owns login
-and refresh. Only a non-empty string `token` is read; `projectId` is unused. A credential that is
-not a JSON object with such a `token` reads as `unavailable` (no subscription usage window) on a
-cold cache, without a request and without echoing the credential; after an earlier good read the
-cached windows are kept as `stale`, like any other failed read. The read is one `POST https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`
-with body `{}`, a bearer token, the Antigravity CLI `User-Agent`, and `redirect: "error"` so HTTP
-redirects are refused rather than followed with the credential. The collector does not retry
-against `cloudcode-pa.googleapis.com`, so a failure or redirect on the daily host is an ordinary
-failed read with the usual backoff.
-
-Each usable `groups[].buckets[]` entry becomes a model-scoped window with a `reported` span from
-its `window` (`5h` or `weekly`; others are skipped). The first usable bucket for a window name
-wins; later ones with the same name are ignored. A payload with no usable bucket reads as an
-unsupported shape, while a malformed bucket beside usable ones is just skipped:
-
-- `gemini-*` buckets gate the `gemini` family as `5h` and `7d`, e.g. `antigravity/gemini-4-neon`
-- `3p-*` buckets gate the `claude` and `gpt` families as `3p-5h` and `3p-7d`
-- Other `bucketId` prefixes are skipped
-
-`usedPercent` is `(1 - remainingFraction) * 100` with the fraction clamped to 0..1; a bucket without
-a finite fraction is skipped. `resetTime` is absent while a bucket is untouched, so the reset stays
-unknown, as does one without a valid RFC 3339 timestamp and explicit UTC offset, or one later than
-the read start plus the bucket's reported span (`5h` or `7d`) and five minutes of clock-skew
-tolerance (the exhaustion percentage is kept, so a fresh reading still blocks without parking
-admission on an implausible deadline, and a stale one fails open). An exhausted Gemini 5h window blocks only `gemini` models of the provider; Claude and GPT
-models served through Antigravity keep their own `3p-*` windows. The footer display is `Gemini`
-(`Gem`) with the `5h` and `7d` windows. The payload is an undocumented internal endpoint verified
-against a live account, not a published contract; a shape change reads as an unsupported shape.
 
 Development:
 
@@ -611,7 +575,7 @@ output), a Git-blob-pinned merge-base oracle with 4,096 seeded differential case
 exhaustive properties, offline normalized replay, strict failback, raw-remaining
 family caps, confirmed recovery and shared-runtime isolation.
 
-`createSubscriptionRouter({ config, usage, tracker?, now? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
+`createSubscriptionRouter({ config, usage, tracker?, cooldowns?, now? })` embeds an isolated router with explicit dependencies; the default export still loads agent config and shares usage/blocks process-wide. Scenarios inject a credential-free cache and quota clock; core retries use `baseDelayMs: 0`.
 
 `tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 
@@ -650,7 +614,7 @@ incumbent yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, measured, unknown; ties use stable chain order.
+pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
 The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
 reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
 from request reason or agent names.
@@ -715,8 +679,9 @@ s_model = min_w s_w
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
 timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above every measured score; absent, error, unavailable,
-inapplicable or long-expired data is fallback, below every measured score. Chain order breaks ties.
+unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
+which rank above every measured score; other absent, error, unavailable, inapplicable or
+long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 
 #### Stale grace
@@ -925,7 +890,11 @@ concurrency allowance; a usage window or a rate limit is not a concurrency grant
   with plan-dependent limits; its [consumer terms](https://openai.com/policies/terms-of-use/)
   prohibit automatically extracting data or output and circumventing restrictions. A provider's
   support for its own client does not establish permission for a different integration. Verify
-  explicit authorization for the intended client and automation before using it.
+  explicit authorization for the intended client and automation before using it. For
+  `google-ai-ultra`, Pi natively integrates `/login google-ai-ultra` for eligible personal plans
+  ([Google guide](https://ai.dev/connect)) with a separate monthly allowance under Google's
+  [Unpaid Services terms](https://ai.google.dev/gemini-api/terms#unpaid-services) and no public
+  quota API (`unmeasured`).
 
 These links describe provider policies, not router enforcement or a promise of available
 concurrency. Terms and limits change; check the applicable regional and product terms. Per-profile
