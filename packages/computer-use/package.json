@@ -72,6 +72,7 @@
     "build:windows": "node scripts/build-native.mjs --platform windows",
     "build:linux": "node scripts/build-native.mjs --platform linux",
     "test:stock-pi-smoke": "uv run --no-sync node --input-type=module -e \"import { runStockPiSmoke } from './scripts/stock-pi-smoke.mjs'; process.exitCode = await runStockPiSmoke()\"",
+    "test:wslg-smoke": "uv run --no-sync node --input-type=module -e \"import { runWslgStockPiSmoke } from './scripts/wslg-stock-pi-smoke.mjs'; process.exitCode = await runWslgStockPiSmoke()\"",
     "test:linux-live": "PI_CU_LIVE=1 node tests/fixtures/linux-live.mjs",
     "build": "make bridge"
   },

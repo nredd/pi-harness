@@ -1361,11 +1361,19 @@ The fixture starts its own Xvfb, requires its displayfd to confirm the selected 
 
 `npm run test:stock-pi-smoke` installs stock Pi (the workspace pin, currently 1.9.0) and the packed package into a disposable prefix. It builds the helper there and runs a credential-free synthetic provider against a private Xvfb and the GTK fixture `tests/fixtures/synthetic-app.py`. Linux x64 CI supplies the inspected archive in `TARBALL`. The command packs locally when you leave that variable unset.
 
-Run `make install` at the repository root first. The smoke uses the workspace Python through uv. Missing ctypes or GTK3 exits 77 (NOT RUN). The fixture refuses any `DISPLAY` other than the private display passed in `PI_CU_FIXTURE_OWNED_DISPLAY` before GTK starts. The checks exercise only the owned Xvfb. No input was tested on WSLg or Windows.
+Run `make install` at the repository root first. The smoke uses the workspace Python through uv. Missing ctypes or GTK3 exits 77 (NOT RUN). The fixture refuses any `DISPLAY` other than the private display passed in `PI_CU_FIXTURE_OWNED_DISPLAY` before GTK starts. The isolated Xvfb checks exercise only the owned Xvfb; use `npm run test:wslg-smoke` for opt-in live WSLg verification.
 
 - Semantic (AT-SPI, `ax` delivery, `PI_COMPUTER_USE_HEADLESS=1`): discovery and a visual capture with nonzero dimensions, labels `Synthetic entry` and `Apply`, typing with `read_text` readback, a click on `Apply` showing `Applied: <text>`, and the listener guard around those two input batches.
 - Physical (XTEST, `hid` delivery, `PI_COMPUTER_USE_HEADLESS=0`, foreground policy, window manager xfwm4, a fresh fixture): a coordinate click into the entry, unscoped `typeText` and a coordinate click on `Apply`, with the guard before and after both batches. The entry value (`read_text`) and the status label (a separate observation) are checked independently of the action result, which XTEST may report as `unknown`. Every step must report `delivery: hid` and `mechanism: xtest`.
 - Safety: the fixture refuses a foreign display, the smoke's guard hooks latch after any failed check, and cleanup sends SIGTERM, then SIGKILL after a grace period, then verifies. "No survivors" covers the children the session spawned and processes executing the helper binary; the AT-SPI `dbus-daemon` and `at-spi2-registryd` started by the bus launcher, and the window manager's own helpers, are out of scope and not verified. A failed run prints the display, child states, X11 listeners and the tool log tail.
+
+For opt-in live WSLg verification against stock Pi, run inside the live graphical session (`DISPLAY=:0` and `DBUS_SESSION_BUS_ADDRESS`):
+
+```bash
+PI_CU_WSLG_LIVE=1 npm run test:wslg-smoke
+```
+
+It installs exact stock Pi and the packed package into a disposable prefix, builds `linux-bridge`, and exercises `tests/fixtures/wslg-synthetic-app.py` (which refuses unapproved launches or non-`:0` displays before touching GTK) across discovery/X11 pairing, visual capture, AT-SPI `ax` delivery, `blocked_apps` refusal (`app_blocked`), headless and `preserveFocus` refusals (`foreground_required`), physical `hid/xtest` delivery, and cleanup. Missing approval or WSLg prerequisites exits 77 (`NOT RUN`).
 
 ## macOS release signing
 
@@ -1427,9 +1435,11 @@ To upgrade a previously installed protocol-11 helper for the fail-closed `Parent
 
 The upstream [AT-SPI development guide](https://gnome.pages.gitlab.gnome.org/at-spi2-core/devel-docs/index.html) describes the accessibility stack. Containers, system services, `sudo`, and unrelated SSH sessions do not automatically inherit the graphical user's bus.
 
-## WSL2 limits
+## WSL2 limits and WSLg
 
-Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. WSLg delivery to Linux guest apps has not been qualified by the isolated Xvfb test; an Xvfb result is not WSLg evidence.
+Under WSL2, Pi runs in the Linux guest and the Linux backend sees the guest's AT-SPI bus and WSLg (`DISPLAY=:0`). Windows host windows (a WebView2 or Electron client, for example) never appear there without the opt-in Windows host bridge. An isolated Xvfb result is not WSLg evidence; use `PI_CU_WSLG_LIVE=1 npm run test:wslg-smoke` on a live WSLg session to exercise WSLg directly.
+
+Under WSLg, Weston's XWayland shell does not publish `_NET_CLIENT_LIST` or `_NET_CLIENT_LIST_STACKING`, so `linux-bridge` falls back to a bounded ICCCM `QueryTree` + `WM_STATE` traversal when both properties are empty. Linux GUI apps running on WSLg XWayland (`GDK_BACKEND=x11`, `DISPLAY=:0`) support X11 window pairing (`wmClass`, `windowId`), XComposite screenshots, AT-SPI `ax` actions, and guarded XTEST physical input; native Wayland apps (`GDK_BACKEND=wayland`, `WAYLAND_DISPLAY=wayland-0`) without `org.freedesktop.portal.Desktop` remain semantic AT-SPI-only (`screenshots: false`, `coordinateInput: false`). Keep `DISPLAY=:0` and `DBUS_SESSION_BUS_ADDRESS` set when running Pi from a non-WSLg shell (for example systemd or an SSH/daemon session).
 
 WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. Reaching host windows needs a Windows-host bridge, tracked in [nredd/pi-harness#668](https://github.com/nredd/pi-harness/issues/668); it is not implemented. Native Linux behavior and messages are unchanged.
 
