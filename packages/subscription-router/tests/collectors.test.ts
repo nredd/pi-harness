@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
@@ -60,8 +62,8 @@ it("shares the registry with an extension that does not import the router", asyn
 	expect(collectorFor(provider)).toEqual(fake);
 	expect(registry.collectorFor(provider)).toBe(collectorFor(provider));
 	expect(Object.isFrozen(collectorFor(provider))).toBe(true);
-	expect(COLLECTED_PROVIDERS).toEqual(["anthropic", "openai-codex", "antigravity", provider]);
-	expect(Object.keys(COLLECTED_PROVIDERS)).toEqual(["0", "1", "2", "3"]);
+	expect(COLLECTED_PROVIDERS).toEqual(["anthropic", "openai-codex", provider]);
+	expect(Object.keys(COLLECTED_PROVIDERS)).toEqual(["0", "1", "2"]);
 	expect(COLLECTED_PROVIDERS.map((id) => id)).toEqual(collectedProviders());
 	expect(Array.isArray(COLLECTED_PROVIDERS)).toBe(true);
 	expect(Reflect.set(COLLECTED_PROVIDERS, "0", provider)).toBe(false);
@@ -210,6 +212,46 @@ it("runs registered HTTP requests and blocks only the exhausted model bucket", a
 	expect(usage.peek(provider)).toBeUndefined();
 	expect(await usage.get(ctx, provider)).toMatchObject({ status: "unavailable" });
 	expect(getAccessToken).toHaveBeenCalledTimes(1);
+});
+
+it("refuses HTTP redirects without leaking credentials when a collector sets redirect: error", async () => {
+	const marker = "redirect-marker-synthetic";
+	const hits: string[] = [];
+	const server = createServer((req, res) => {
+		hits.push(req.url ?? "");
+		res.writeHead(307, { Location: `/target?leak=${marker}` });
+		res.end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const { port } = server.address() as AddressInfo;
+		const loopback = `http://127.0.0.1:${port}/quota`;
+		install({
+			provider,
+			kind: "http",
+			request: (token) => ({
+				url: loopback,
+				method: "POST",
+				redirect: "error",
+				headers: { Authorization: `Bearer ${token}` },
+				body: "{}",
+			}),
+			parse: () => reading,
+		});
+		const usage = new UsageService({
+			fetch,
+			now: () => T0,
+			getAccessToken: async () => "ya29.synthetic",
+		});
+		const snap = await usage.get(ctx, provider);
+		expect(snap).toMatchObject({ status: "error", message: "Usage request failed." });
+		expect(hits).toEqual(["/quota"]);
+		const serialized = JSON.stringify(snap);
+		expect(serialized).not.toContain("ya29.synthetic");
+		expect(serialized).not.toContain(marker);
+	} finally {
+		await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+	}
 });
 
 it("preserves adapter receiver state", async () => {

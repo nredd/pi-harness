@@ -11,12 +11,6 @@ import subscriptionRouter from "../src/index.ts";
 import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_VIEW_BYTES } from "../src/view-store.ts";
 
-// Keep the synthetic Gemini reading independent of when a built-in collector ships.
-vi.mock("../src/builtin-collectors.ts", async (original) => {
-	const { BUILTIN_COLLECTORS } = await original<typeof import("../src/builtin-collectors.ts")>();
-	return { BUILTIN_COLLECTORS: BUILTIN_COLLECTORS.filter(({ provider }) => provider !== "antigravity") };
-});
-
 const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const statePath = (root: string) => join(root, "router-state", "v1");
@@ -40,7 +34,7 @@ it("matches the fresh writer fixture without changing usage RPC", async ({ onTes
 	vi.spyOn(Date, "now").mockReturnValue(NOW);
 	const display = { full: "Gemini", compact: "Gem", extra: "omit-display-extra" };
 	const unregister = registerCollector({
-		provider: "antigravity",
+		provider: "synthetic-gemini",
 		kind: "custom",
 		display,
 		read: async () => ({ windows: [{ name: "5h", usedPercent: 35, resetAt: NOW + 60_000, scope: "provider" }] }),

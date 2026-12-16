@@ -29,6 +29,8 @@ export interface PolicyMember {
 	snapshot?: UsageSnapshot;
 	/** Freshness of `snapshot`, observed once by the caller (`isFreshReading`); no member is judged by wall expiry here. */
 	fresh: boolean;
+	/** Active subscription OAuth provider without a quota collector (`unlimited > unmeasured-subscription > measured > unknown`). */
+	unmeasuredSubscription?: boolean;
 }
 export interface PolicyContext {
 	reason: "user" | "direct" | "continuation" | "retry";
@@ -45,6 +47,7 @@ export interface CompiledPolicy {
 }
 export type Metric =
 	| { kind: "unlimited" }
+	| { kind: "unmeasured-subscription" }
 	| { kind: "measured"; value: number; limiters: string[] }
 	| { kind: "unknown"; reason: string };
 
@@ -175,6 +178,9 @@ function windows(member: PolicyMember, now: number) {
 /** Raw remaining, deliberately independent of reset duration or time left until expiry. */
 export function remainingMetric(member: PolicyMember, selector: WindowSelector, now: number): Metric {
 	const snapshot = member.snapshot;
+	if (member.unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable")) {
+		return { kind: "unmeasured-subscription" };
+	}
 	if (!snapshot) return { kind: "unknown", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale")
 		return { kind: "unknown", reason: `usage ${snapshot.status}` };
@@ -194,9 +200,18 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 	};
 }
 
-/** Knowledge is ordered before numeric value; unknown remains an eligible fallback. */
+/** Knowledge is ordered before numeric value; unmeasured subscriptions outrank measured ones, unknown stays fallback. */
 function rank(metric: Metric): number {
-	return metric.kind === "unlimited" ? 2 : metric.kind === "measured" ? 1 : 0;
+	switch (metric.kind) {
+		case "unlimited":
+			return 3;
+		case "unmeasured-subscription":
+			return 2;
+		case "measured":
+			return 1;
+		case "unknown":
+			return 0;
+	}
 }
 
 /** Positive-margin prompt hysteresis; exact zero disables even incumbent tie retention. */
@@ -219,7 +234,7 @@ export function evaluatePolicy(
 ) {
 	const rows = members.map((member) => {
 		const snapshot = member.snapshot;
-		const legacyScore = scoreQuota(member.ref, snapshot, now, member.fresh);
+		const legacyScore = scoreQuota(member.ref, snapshot, now, member.fresh, member.unmeasuredSubscription);
 		const metric = policy.by[0]?.metric === "remaining" ? remainingMetric(member, policy.by[0].window, now) : undefined;
 		return {
 			model: refKey(member.ref),
@@ -314,6 +329,6 @@ export type PolicyEvaluation = ReturnType<typeof evaluatePolicy>;
 /** Reuse the legacy display score shape without changing legacy serialized decisions. */
 export function metricScore(metric: Metric): QuotaScore {
 	if (metric.kind === "unknown") return { kind: "fallback", reason: metric.reason };
-	if (metric.kind === "unlimited") return metric;
+	if (metric.kind === "unlimited" || metric.kind === "unmeasured-subscription") return metric;
 	return { kind: "measured", score: metric.value, window: metric.limiters.join(",") };
 }

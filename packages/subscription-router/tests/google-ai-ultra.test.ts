@@ -1,0 +1,524 @@
+import { EventEmitter } from "node:events";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionCommandContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BUILTIN_COLLECTORS } from "../src/builtin-collectors.ts";
+import { collectedProviders, collectorFor } from "../src/collectors.ts";
+import { type Profile, parseConfigDocument } from "../src/config.ts";
+import { AllowanceCooldown, DEFAULT_ALLOWANCE_COOLDOWN_MS, ProviderDenialLatch } from "../src/exhaustion.ts";
+import { parseAllowanceExhaustion } from "../src/failure.ts";
+import { automaticProfiles, resolveFamilies } from "../src/families.ts";
+import { createSubscriptionRouter } from "../src/index.ts";
+import { refKey } from "../src/model-ref.ts";
+import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainingMetric } from "../src/policy.ts";
+import { type RouteEnv, Router } from "../src/router.ts";
+import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+
+const T0 = 1_800_000_000_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+const ULTRA_NEON = { provider: "google-ai-ultra", id: "gemini-4-neon" };
+const SONNET = { provider: "anthropic", id: "claude-sonnet-5-5" };
+const GOOGLE_API = { provider: "google", id: "gemini-4-neon" };
+
+const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
+	({ provider: entry.provider, id: entry.id, api: "test" }) as unknown as Model<Api>;
+
+const measured = (score: number): QuotaScore => ({ kind: "measured", score, window: "5h" });
+const fallback: QuotaScore = { kind: "fallback", reason: "usage missing" };
+const unmeasuredSub: QuotaScore = { kind: "unmeasured-subscription" };
+const unlimited: QuotaScore = { kind: "unlimited" };
+
+const ULTRA_MONTHLY_LIMIT =
+	"429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect";
+
+describe("google-ai-ultra collector removal and unmeasured status", () => {
+	it("ships only anthropic and openai-codex built-in collectors", () => {
+		expect(BUILTIN_COLLECTORS.map((collector) => collector.provider)).toEqual(["anthropic", "openai-codex"]);
+		expect(collectedProviders()).toEqual(["anthropic", "openai-codex"]);
+		expect(collectorFor("antigravity")).toBeUndefined();
+		expect(collectorFor("google-ai-ultra")).toBeUndefined();
+	});
+
+	it("reports google-ai-ultra as unmeasured without hitting the network", async () => {
+		const fetch = vi.fn();
+		const usage = new UsageService({ fetch, now: () => T0, getAccessToken: async () => "omit-token" });
+		expect(await usage.get({} as never, "google-ai-ultra")).toEqual({
+			provider: "google-ai-ultra",
+			status: "unavailable",
+			message: "No subscription usage collector exists for this provider.",
+			windows: [],
+			retrievedAt: T0,
+			expiresAt: T0,
+		});
+		expect(usage.peek("google-ai-ultra")).toBeUndefined();
+		expect(fetch).not.toHaveBeenCalled();
+	});
+});
+
+describe("google-ai-ultra automatic tiers and selection preference", () => {
+	it("resolves native google-ai-ultra models first and ignores antigravity", () => {
+		const config = parseConfigDocument({ auto: true });
+		const profiles = automaticProfiles(config.profiles);
+		const models = [
+			"antigravity/gemini-4-neon",
+			"google-ai-ultra/gemini-3.5-flash-lite",
+			"google-ai-ultra/gemini-4-hydrogen",
+			"google-ai-ultra/gemini-4-neon",
+			"google-ai-ultra/gemini-4-carbon",
+			"anthropic/claude-haiku-5-5",
+			"anthropic/claude-sonnet-5-5",
+			"anthropic/claude-opus-5-5",
+			"anthropic/claude-fable-5-2",
+		].map((ref) => {
+			const [provider, id] = ref.split("/");
+			return { provider, id, api: "test" };
+		});
+		resolveFamilies(profiles, { getAvailable: () => models } as never, config.providerOrder);
+		const byId = Object.fromEntries(profiles.map((p) => [p.id, p.chain.map((e) => refKey(e))]));
+		expect(byId.cheap).toEqual(["google-ai-ultra/gemini-4-hydrogen", "anthropic/claude-haiku-5-5"]);
+		expect(byId.default).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-sonnet-5-5"]);
+		expect(byId.deep).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-opus-5-5"]);
+		expect(byId.frontier).toEqual(["google-ai-ultra/gemini-4-carbon", "anthropic/claude-fable-5-2"]);
+		expect(byId.review).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-sonnet-5-5"]);
+	});
+
+	it("ranks unlimited > unmeasured subscription > measured > fallback without promoting paid API keys", () => {
+		expect(scoreQuota(ULTRA_NEON, undefined, T0, false, true)).toEqual(unmeasuredSub);
+		expect(
+			scoreQuota(
+				ULTRA_NEON,
+				{ provider: "google-ai-ultra", status: "unavailable", windows: [], retrievedAt: T0, expiresAt: T0 },
+				T0,
+				false,
+				true,
+			),
+		).toEqual(unmeasuredSub);
+		expect(scoreQuota(GOOGLE_API, undefined, T0, false, false)).toEqual(fallback);
+		expect(formatScore(unmeasuredSub)).toBe("unmeasured subscription (preferred)");
+
+		// Prefers unmeasured subscription over measured, even when measured came earlier in chain.
+		expect(selectCandidate([measured(0.95), unmeasuredSub, fallback], "balanced")).toBe(1);
+		// Fresh unlimited still beats unmeasured subscription.
+		expect(selectCandidate([unmeasuredSub, unlimited, measured(0.95)], "balanced")).toBe(1);
+		// Paid API keys (fallback) remain behind measured subscriptions.
+		expect(selectCandidate([fallback, measured(0.5)], "balanced")).toBe(1);
+		// Incumbent on unmeasured subscription stays sticky on tie, yields only to unlimited.
+		expect(selectCandidate([unmeasuredSub, unmeasuredSub], "balanced", 1)).toBe(1);
+		expect(selectCandidate([unlimited, unmeasuredSub], "balanced", 1)).toBe(0);
+	});
+
+	it("applies the same unmeasured-subscription ranking in policy v1", () => {
+		const ultraMember: PolicyMember = {
+			ref: ULTRA_NEON,
+			index: 0,
+			filters: [{ name: "registered-authenticated", result: { outcome: "pass" } }],
+			fresh: false,
+			unmeasuredSubscription: true,
+		};
+		const sonnetMember: PolicyMember = {
+			ref: SONNET,
+			index: 1,
+			filters: [{ name: "registered-authenticated", result: { outcome: "pass" } }],
+			snapshot: {
+				provider: "anthropic",
+				status: "available",
+				retrievedAt: T0,
+				expiresAt: T0 + 300_000,
+				windows: [{ name: "weekly", scope: "provider", usedPercent: 10, resetAt: T0 + HOUR, durationMs: HOUR }],
+			},
+			fresh: true,
+		};
+		const apiMember: PolicyMember = {
+			ref: GOOGLE_API,
+			index: 2,
+			filters: [{ name: "registered-authenticated", result: { outcome: "pass" } }],
+			fresh: false,
+			unmeasuredSubscription: false,
+		};
+		expect(remainingMetric(ultraMember, "binding", T0)).toEqual({ kind: "unmeasured-subscription" });
+		expect(
+			remainingMetric(
+				{
+					...ultraMember,
+					snapshot: {
+						provider: "google-ai-ultra",
+						status: "unavailable",
+						windows: [],
+						retrievedAt: T0,
+						expiresAt: T0,
+					},
+				},
+				"binding",
+				T0,
+			),
+		).toEqual({ kind: "unmeasured-subscription" });
+		expect(remainingMetric({ ...ultraMember, snapshot: sonnetMember.snapshot, fresh: true }, "binding", T0)).toEqual({
+			kind: "measured",
+			value: 0.9,
+			limiters: ["weekly"],
+		});
+		expect(metricScore({ kind: "unmeasured-subscription" })).toEqual({ kind: "unmeasured-subscription" });
+		expect(remainingMetric(apiMember, "binding", T0)).toEqual({ kind: "unknown", reason: "usage missing" });
+
+		const profile: Profile = {
+			id: "v1",
+			name: "v1",
+			policy: { version: 1, kind: "remaining-balanced", switchMargin: 0.2 },
+			chain: [SONNET, ULTRA_NEON, GOOGLE_API],
+		};
+		const ordered = [
+			{ ...sonnetMember, index: 0 },
+			{ ...ultraMember, index: 1 },
+			{ ...apiMember, index: 2 },
+		];
+		const evaluated = evaluatePolicy(compilePolicy(profile), ordered, T0, {
+			reason: "user",
+			previous: refKey(SONNET),
+		});
+		expect(evaluated.chosen).toBe(refKey(ULTRA_NEON));
+
+		// Incumbent unmeasured-subscription stays sticky on user prompt against another unmeasured-subscription.
+		const tied = [
+			{ ...ultraMember, index: 0 },
+			{ ...ultraMember, ref: { provider: "openai", id: "gpt-6" }, index: 1 },
+		];
+		const kept = evaluatePolicy(compilePolicy(profile), tied, T0, {
+			reason: "user",
+			previous: "openai/gpt-6",
+		});
+		expect(kept.chosen).toBe("openai/gpt-6");
+		expect(kept.override).toBe("hysteresis");
+	});
+});
+
+describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
+	it.each([
+		[ULTRA_MONTHLY_LIMIT, T0 + 12 * DAY + 4 * HOUR],
+		[
+			"429 Monthly Google AI Ultra allowance reached (resets in 5h 18m). Use a Gemini API key.",
+			T0 + 5 * HOUR + 18 * MINUTE,
+		],
+		[
+			"429 Monthly Google AI Ultra allowance reached (resets in 7m). Learn more: https://ai.dev/connect",
+			T0 + 7 * MINUTE,
+		],
+		["429 You've reached your monthly allowance. Resets in 2d.", T0 + 2 * DAY],
+		["429 You've reached today's allowance. Resets in 6h.", T0 + 6 * HOUR],
+		[
+			'Google Interactions API error (429): {"error":{"code":429,"message":"Monthly quota exceeded. Resets in 30m."}}',
+			T0 + 30 * MINUTE,
+		],
+		["429 Monthly Google AI Ultra allowance reached. Use a Gemini API key until then.", undefined],
+		["429 Monthly Google AI Ultra allowance reached (resets in 0m).", undefined],
+		["429 Monthly Google AI Ultra allowance reached (resets in 99d).", undefined],
+	])("classifies allowance exhaustion %j", (message, expectedResetAt) => {
+		const parsed = parseAllowanceExhaustion(message, T0);
+		expect(parsed).toEqual(expectedResetAt === undefined ? {} : { resetAt: expectedResetAt });
+	});
+
+	it.each([
+		undefined,
+		"",
+		"429 Too many requests per minute. Retry in 20s.",
+		"429 Rate limit exceeded: TPM limit reached.",
+		"429 rate limit exceeded (limit: 100 requests per minute) Resets in 5m",
+		"503 Service unavailable; reached your monthly allowance.",
+		'429: {"error":{"code":500,"message":"Monthly quota exceeded."}}',
+		'429: {"error":{"message":"Monthly quota exceeded."',
+		"403 You've reached your monthly allowance.",
+	])("ignores non-allowance or malformed error %j", (message) => {
+		expect(parseAllowanceExhaustion(message, T0)).toBeUndefined();
+	});
+
+	it("anchors known resets and default cooldowns monotonically against wall rollbacks", () => {
+		let wall = T0;
+		let monotonic = 0;
+		const cooldown = new AllowanceCooldown(() => monotonic);
+
+		cooldown.record("google-ai-ultra", wall, wall + 2 * HOUR);
+		expect(cooldown.blocking("google-ai-ultra", wall)).toEqual({ resetAt: T0 + 2 * HOUR });
+		wall -= HOUR;
+		monotonic += 30 * MINUTE;
+		expect(cooldown.blocking("google-ai-ultra", wall)).toEqual({ resetAt: T0 + 30 * MINUTE });
+		monotonic += 2 * HOUR;
+		expect(cooldown.blocking("google-ai-ultra", wall)).toBeUndefined();
+
+		// Default 15m elapsed cooldown when reset is absent.
+		wall = T0;
+		monotonic = 100;
+		cooldown.record("google-ai-ultra", wall);
+		expect(cooldown.blocking("google-ai-ultra", wall)).toEqual({});
+		wall -= HOUR;
+		monotonic += DEFAULT_ALLOWANCE_COOLDOWN_MS - 1;
+		expect(cooldown.blocking("google-ai-ultra", wall)).toEqual({});
+		monotonic += 1;
+		expect(cooldown.blocking("google-ai-ultra", wall)).toBeUndefined();
+
+		cooldown.record("google-ai-ultra", T0, T0 + HOUR);
+		cooldown.record("other", T0, T0 + HOUR);
+		cooldown.clear("google-ai-ultra");
+		expect(cooldown.blocking("google-ai-ultra", T0)).toBeUndefined();
+		expect(cooldown.blocking("other", T0)).toEqual({ resetAt: T0 + HOUR });
+		cooldown.clear();
+		expect(cooldown.blocking("other", T0)).toBeUndefined();
+
+		// Default monotonic clock exercises the default constructor path.
+		const defaultClockCooldown = new AllowanceCooldown();
+		defaultClockCooldown.record("google-ai-ultra", Date.now());
+		expect(defaultClockCooldown.blocking("google-ai-ultra", Date.now())).toEqual({});
+	});
+});
+
+describe("router integration with google-ai-ultra", () => {
+	let cleanupHarness: (() => void) | undefined;
+	afterEach(() => {
+		cleanupHarness?.();
+		cleanupHarness = undefined;
+	});
+
+	it("prefers google-ai-ultra in balanced and v1 explain, fails over on cooldown, and routes paid API keys after measured", async () => {
+		let now = T0;
+		let monotonic = 0;
+		const cooldowns = new AllowanceCooldown(() => monotonic);
+		const snapshots = new Map<string, UsageSnapshot>([
+			[
+				"anthropic",
+				{
+					provider: "anthropic",
+					status: "available",
+					retrievedAt: now,
+					expiresAt: now + 300_000,
+					windows: [{ name: "seven_day", scope: "provider", usedPercent: 10, resetAt: now + HOUR, durationMs: HOUR }],
+				},
+			],
+		]);
+		const router = new Router(
+			{
+				decisionFor: () => ({ block: false }),
+				peek: (provider) => snapshots.get(provider),
+			},
+			new ProviderDenialLatch(),
+			() => now,
+			undefined,
+			cooldowns,
+		);
+		const profile: Profile = {
+			id: "default",
+			name: "Router default",
+			strategy: "balanced",
+			chain: [SONNET, ULTRA_NEON, GOOGLE_API],
+		};
+		const env: RouteEnv = {
+			resolve: modelOf,
+			isUnmeasuredSubscription: (model) => model.provider === "google-ai-ultra",
+		};
+		const request: ModelRouteRequest = {
+			model: { provider: "router", id: "default", api: "pi-virtual" } as Model<Api>,
+			thinkingLevel: "medium",
+			reason: "user",
+			messages: [],
+		};
+
+		// Prefers unmeasured google-ai-ultra over measured anthropic (even though anthropic is earlier in chain).
+		expect((await router.route(profile, request, env)).model.provider).toBe("google-ai-ultra");
+		expect(router.explain(profile, env).chosen).toBe(refKey(ULTRA_NEON));
+
+		// On allowance cooldown, skips google-ai-ultra and routes to measured anthropic (ahead of paid google API key).
+		cooldowns.record("google-ai-ultra", now, now + 2 * HOUR);
+		expect((await router.route(profile, request, env)).model.provider).toBe("anthropic");
+		expect(router.admit("google-ai-ultra/gemini-4-neon", new Map(), env)).toEqual({
+			ok: false,
+			resetAt: now + 2 * HOUR,
+			wait: true,
+		});
+
+		// Without anthropic available, paid API key still outranks nothing else; when anthropic is available, it beats paid API key.
+		const apiVsMeasured: Profile = { id: "m", name: "m", strategy: "balanced", chain: [GOOGLE_API, SONNET] };
+		expect((await router.route(apiVsMeasured, request, env)).model.provider).toBe("anthropic");
+
+		// After cooldown expires, google-ai-ultra becomes primary again.
+		now += 2 * HOUR;
+		monotonic += 2 * HOUR;
+		expect((await router.route(profile, request, env)).model.provider).toBe("google-ai-ultra");
+	});
+
+	it("wires google-ai-ultra into real Pi session, tiers, allowance cooldown failover, and /router reset", async () => {
+		const now = T0;
+		const monotonic = 0;
+		const cooldowns = new AllowanceCooldown(() => monotonic);
+		const tracker = new ProviderDenialLatch();
+		const ultra = registerFauxProvider({ provider: "google-ai-ultra", models: [{ id: "gemini-4-neon" }] });
+		const anthropic = registerFauxProvider({ provider: "anthropic", models: [{ id: "claude-sonnet-5-5" }] });
+		const usage = new UsageService({
+			now: () => now,
+			getAccessToken: async () => "synthetic",
+			fetch: async () =>
+				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + HOUR).toISOString() } }),
+		});
+		const tiers = vi.fn();
+		const harness = await createHarness({
+			useModelRuntimeStream: true,
+			settings: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.events.on("router:tiers", tiers);
+				},
+				createSubscriptionRouter({
+					config: { ok: true, auto: true, profiles: [] },
+					usage,
+					tracker,
+					cooldowns,
+					now: () => now,
+				}),
+			],
+		});
+		cleanupHarness = () => {
+			harness.cleanup();
+			ultra.unregister();
+			anthropic.unregister();
+		};
+		for (const reg of [ultra, anthropic]) {
+			const model = reg.getModel();
+			harness.session.modelRuntime.registerProvider(model.provider, {
+				baseUrl: model.baseUrl,
+				apiKey: "faux",
+				api: reg.api,
+				models: reg.models,
+			});
+		}
+		// Simulate native Pi OAuth subscription provider metadata for google-ai-ultra.
+		vi.spyOn(harness.session.modelRuntime, "isUsingOAuth").mockImplementation(
+			(providerId) => providerId === "google-ai-ultra" || providerId === "anthropic",
+		);
+		vi.spyOn(harness.session.modelRuntime, "getProvider").mockImplementation((id) =>
+			id === "google-ai-ultra" || id === "anthropic"
+				? ({ auth: { oauth: { isSubscription: true } } } as never)
+				: undefined,
+		);
+		vi.spyOn(harness.session.modelRuntime, "getRegisteredProviderConfig").mockReturnValue(undefined);
+		await harness.session.bindExtensions({ mode: "rpc" });
+		await usage.get({} as never, "anthropic");
+
+		const routerDefault = harness.session.modelRuntime.getModel("router", "default");
+		if (!routerDefault) throw new Error("Missing router/default");
+		await harness.session.setModel(routerDefault);
+
+		// Warm tiers & initial turn: google-ai-ultra is preferred over measured anthropic.
+		ultra.setResponses([
+			fauxAssistantMessage("ok from ultra"),
+			fauxAssistantMessage([], { stopReason: "error", errorMessage: ULTRA_MONTHLY_LIMIT }),
+		]);
+		anthropic.setResponses([fauxAssistantMessage("failover to anthropic"), fauxAssistantMessage("still anthropic")]);
+
+		await harness.session.prompt("first turn");
+		expect(ultra.state.callCount).toBe(1);
+		expect(anthropic.state.callCount).toBe(0);
+		expect(tiers.mock.calls.at(-1)?.[0]).toMatchObject({
+			default: [
+				{ model: "google-ai-ultra/gemini-4-neon", thinking: "medium" },
+				{ model: "anthropic/claude-sonnet-5-5" },
+			],
+		});
+
+		// Second turn hits monthly allowance 429 on google-ai-ultra -> cools down; third turn fails over to anthropic.
+		await harness.session.prompt("second turn hits allowance");
+		expect(cooldowns.blocking("google-ai-ultra", now)).toEqual({ resetAt: now + 12 * DAY + 4 * HOUR });
+
+		await harness.session.prompt("third turn fails over");
+		expect(anthropic.state.callCount).toBe(1);
+		expect(ultra.state.callCount).toBe(2);
+
+		// `/router reset` clears the allowance cooldown alongside provider denials.
+		const notifications: string[] = [];
+		const { pi, handlers, commands } = createRecordingPi({
+			overrides: { registerVirtualModel: vi.fn() },
+		});
+		const emitter = new EventEmitter();
+		await createSubscriptionRouter({
+			config: { ok: true, auto: true, profiles: [] },
+			usage,
+			tracker,
+			cooldowns,
+			now: () => now,
+		})({
+			...pi,
+			events: {
+				on: (name, fn) => {
+					emitter.on(name, fn);
+					return () => void emitter.off(name, fn);
+				},
+				emit: (name, data) => void emitter.emit(name, data),
+			},
+		});
+		const commandCtx = {
+			modelRegistry: {
+				getAvailable: () => [],
+				find: () => undefined,
+				hasConfiguredAuth: () => false,
+				isUsingOAuth: (m: Model<Api>) => harness.session.modelRuntime.isUsingOAuth(m.provider),
+				getProvider: (id: string) => harness.session.modelRuntime.getProvider(id),
+			},
+			scopedModels: [],
+			ui: { notify: (text: string) => void notifications.push(text) },
+		} as unknown as ExtensionCommandContext;
+		await commands.get("router")?.handler("reset", commandCtx);
+		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
+		expect(notifications).toEqual(["subscription-router: cleared LOCAL provider denials; provider state unchanged"]);
+
+		// Collected providers and transient 429s do not record allowance cooldowns; non-error completions clear them.
+		await handlers.get("message_end")?.[0]?.(
+			{
+				type: "message_end",
+				message: {
+					...fauxAssistantMessage([], { stopReason: "error", errorMessage: ULTRA_MONTHLY_LIMIT }),
+					provider: "anthropic",
+				},
+			},
+			commandCtx,
+		);
+		expect(cooldowns.blocking("anthropic", now)).toBeUndefined();
+		await handlers.get("message_end")?.[0]?.(
+			{
+				type: "message_end",
+				message: {
+					...fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 Too many requests per minute." }),
+					provider: "google-ai-ultra",
+				},
+			},
+			commandCtx,
+		);
+		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
+		cooldowns.record("google-ai-ultra", now, now + HOUR);
+		await handlers.get("message_end")?.[0]?.(
+			{
+				type: "message_end",
+				message: { ...fauxAssistantMessage("ok"), provider: "google-ai-ultra" },
+			},
+			commandCtx,
+		);
+		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
+
+		// Terminal 403 still latches google-ai-ultra across profiles.
+		const denied = await handlers.get("message_end")?.[0]?.(
+			{
+				type: "message_end",
+				message: {
+					...fauxAssistantMessage([], {
+						stopReason: "error",
+						errorMessage: "403: Service is disabled for this credential.",
+					}),
+					provider: "google-ai-ultra",
+				},
+			},
+			commandCtx,
+		);
+		expect(denied).toMatchObject({ message: { errorMessage: expect.stringContaining("explicit reset required") } });
+		expect(tracker.isDenied("google-ai-ultra")).toBe(true);
+	});
+});

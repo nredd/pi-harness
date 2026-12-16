@@ -23,9 +23,9 @@ const refs = [
 	"openai-codex/gpt-6.1-terra",
 	"openai-codex/gpt-6.2-sol",
 	"openai-codex/gpt-6.2-astra",
-	"antigravity/gemini-4-hydrogen",
-	"antigravity/gemini-4-neon",
-	"antigravity/gemini-4-carbon",
+	"google-ai-ultra/gemini-4-hydrogen",
+	"google-ai-ultra/gemini-4-neon",
+	"google-ai-ultra/gemini-4-carbon",
 ];
 
 function resolved(models: string[], options: Record<string, unknown> = {}) {
@@ -42,14 +42,22 @@ function resolved(models: string[], options: Record<string, unknown> = {}) {
 
 it("derives eight version-independent subscription tiers in provider order", () => {
 	expect(resolved([...refs].reverse())).toEqual({
-		cheap: ["anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna", "antigravity/gemini-4-hydrogen"],
-		default: ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.1-terra", "antigravity/gemini-4-neon:medium"],
-		deep: ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
-		frontier: ["anthropic/claude-fable-5-2", "openai-codex/gpt-6.2-astra", "antigravity/gemini-4-carbon"],
-		review: ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
-		"review-standards": ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
-		"review-spec": ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
-		"review-coherence": ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
+		cheap: ["google-ai-ultra/gemini-4-hydrogen", "anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna"],
+		default: ["google-ai-ultra/gemini-4-neon:medium", "anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.1-terra"],
+		deep: ["google-ai-ultra/gemini-4-neon:xhigh", "anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol"],
+		frontier: ["google-ai-ultra/gemini-4-carbon", "anthropic/claude-fable-5-2", "openai-codex/gpt-6.2-astra"],
+		review: ["google-ai-ultra/gemini-4-neon:xhigh", "anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol"],
+		"review-standards": [
+			"google-ai-ultra/gemini-4-neon:xhigh",
+			"anthropic/claude-sonnet-5-5",
+			"openai-codex/gpt-6.2-sol",
+		],
+		"review-spec": ["google-ai-ultra/gemini-4-neon:xhigh", "anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol"],
+		"review-coherence": [
+			"google-ai-ultra/gemini-4-neon:xhigh",
+			"anthropic/claude-opus-5-5",
+			"openai-codex/gpt-6.2-sol",
+		],
 	});
 	const profiles = automaticProfiles([]);
 	expect(profiles.every((p) => p.strategy === "balanced")).toBe(true);
@@ -70,7 +78,7 @@ it("takes one newest release per family, excludes unrelated variants and never f
 	];
 	for (const input of [models, [...models].reverse()]) {
 		const actual = resolved(input);
-		expect(actual.deep).toEqual(["openai-codex/gpt-6.11-sol", "google-ai-ultra/gemini-5-neon:xhigh"]);
+		expect(actual.deep).toEqual(["google-ai-ultra/gemini-5-neon:xhigh", "openai-codex/gpt-6.11-sol"]);
 		expect(actual.cheap).toEqual([]);
 	}
 });
@@ -87,12 +95,12 @@ it("honors explicit chains and provider precedence without mutating user config"
 });
 
 it("routes subscriptions and API models in the same chain without reading billing or credentials", () => {
-	const models = ["openai/gpt-8-luna", "google/gemini-4-neon", "xai/grok-4.7", ...refs];
+	const models = ["openai/gpt-8-luna", "google/gemini-4-neon", "xai/grok-4.7", "antigravity/gemini-4-neon", ...refs];
 	expect(resolved(models).default).toEqual([
+		"google-ai-ultra/gemini-4-neon:medium",
 		"anthropic/claude-sonnet-5-5",
 		"openai-codex/gpt-6.1-terra",
 		"xai/grok-4.7",
-		"antigravity/gemini-4-neon:medium",
 		"google/gemini-4-neon:medium",
 	]);
 	const scoped = resolved(models, { providerOrder: ["xai", "openai", "google"] });

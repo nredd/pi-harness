@@ -6,6 +6,7 @@ import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 /** A score is diagnostic only: it never blocks quota or refreshes usage. */
 export type QuotaScore =
 	| { kind: "unlimited" }
+	| { kind: "unmeasured-subscription" }
 	| { kind: "measured"; score: number; window: string; roundoff?: number; stale?: number }
 	| { kind: "fallback"; reason: string };
 
@@ -32,7 +33,11 @@ export function scoreQuota(
 	snapshot: UsageSnapshot | undefined,
 	now: number,
 	fresh: boolean,
+	unmeasuredSubscription = false,
 ): QuotaScore {
+	if (unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable")) {
+		return { kind: "unmeasured-subscription" };
+	}
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale") {
 		return { kind: "fallback", reason: `usage ${snapshot.status}` };
@@ -64,11 +69,24 @@ export function scoreQuota(
 	return expired ? { ...limiting, stale: age } : limiting;
 }
 
-/** Strict ordering: unlimited, measured, fallback; equal values retain chain order. */
+function scoreRank(score: QuotaScore): number {
+	switch (score.kind) {
+		case "unlimited":
+			return 3;
+		case "unmeasured-subscription":
+			return 2;
+		case "measured":
+			return 1;
+		case "fallback":
+			return 0;
+	}
+}
+
+/** Strict ordering: unlimited, unmeasured subscription, measured, fallback; equal values retain chain order. */
 function better(a: QuotaScore, b: QuotaScore): boolean {
-	if (a.kind === "unlimited") return b.kind !== "unlimited";
-	if (b.kind === "unlimited" || a.kind === "fallback") return false;
-	return b.kind === "fallback" || a.score > b.score;
+	const diff = scoreRank(a) - scoreRank(b);
+	if (diff !== 0) return diff > 0;
+	return a.kind === "measured" && b.kind === "measured" && a.score > b.score;
 }
 
 /** Keep a mathematical 20% tie sticky despite quota-percentage floating-point roundoff. */
@@ -100,11 +118,8 @@ export function selectCandidate(
 		}
 	}
 	const current = incumbent === undefined ? undefined : scores[incumbent];
-	if (current && incumbent !== undefined) {
-		if (current.kind === "unlimited") return incumbent;
-		if (current.kind === "fallback" && challenger.kind === "fallback") return incumbent;
-		if (current.kind === "measured" && challenger.kind === "measured" && !beatsHysteresis(challenger, current))
-			return incumbent;
+	if (current && incumbent !== undefined && scoreRank(current) === scoreRank(challenger)) {
+		if (current.kind !== "measured" || !beatsHysteresis(challenger as MeasuredScore, current)) return incumbent;
 	}
 	return best;
 }
@@ -113,6 +128,7 @@ export function selectCandidate(
 export function formatScore(score: QuotaScore): string {
 	if (score.kind === "fallback") return `fallback: ${score.reason}`;
 	if (score.kind === "unlimited") return "unlimited";
+	if (score.kind === "unmeasured-subscription") return "unmeasured subscription (preferred)";
 	const stale = score.stale === undefined ? "" : `, stale ${Math.floor(score.stale / 60_000)}m`;
 	return `score ${score.score.toFixed(3)}, limiting ${score.window}${stale}`;
 }

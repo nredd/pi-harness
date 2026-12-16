@@ -11,7 +11,7 @@ import type { ChainEntry, Profile } from "../src/config.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { formatDecision, type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
-import { type QuotaScore, selectCandidate } from "../src/selection.ts";
+import { selectCandidate } from "../src/selection.ts";
 import { type UsageDecision, UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { ExhaustionTracker as LegacyTracker } from "./fixtures/legacy-oracle/exhaustion.ts";
 import {
@@ -19,7 +19,10 @@ import {
 	Router as LegacyRouter,
 	formatDecision as legacyFormatDecision,
 } from "./fixtures/legacy-oracle/router.ts";
-import { selectCandidate as legacySelectCandidate } from "./fixtures/legacy-oracle/selection.ts";
+import {
+	type QuotaScore as LegacyQuotaScore,
+	selectCandidate as legacySelectCandidate,
+} from "./fixtures/legacy-oracle/selection.ts";
 import { UsageService as LegacyUsage } from "./fixtures/legacy-oracle/usage.ts";
 
 const BASE = "1e93038cffd4d2ca92ffd7bc8edeeebce389890d";
@@ -331,8 +334,8 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 		);
 		expect(h.currentCalls, label).toEqual(h.oracleCalls);
 		expect(state, label).toEqual(before);
-		const scores: QuotaScore[] = Array.from({ length: random.integer(8) }, () =>
-			random.choose<QuotaScore>([
+		const scores: LegacyQuotaScore[] = Array.from({ length: random.integer(8) }, () =>
+			random.choose<LegacyQuotaScore>([
 				{ kind: "unlimited" },
 				{ kind: "fallback", reason: "synthetic unknown" },
 				{

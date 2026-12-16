@@ -1153,6 +1153,64 @@ describe("UsageService payload shapes", () => {
 			message: "Usage request was cancelled.",
 		});
 	});
+
+	it.each(["cached", "stale"] as const)("does not revive a %s reset after rollback", async (source) => {
+		const HOUR = 60 * MINUTE;
+		let wall = T0;
+		let elapsed = 0;
+		let fail = false;
+		const resetAt = new Date(T0 + 2 * HOUR).toISOString();
+		const service = new UsageService({
+			fetch: async () =>
+				fail
+					? new Response(null, { status: 503 })
+					: Response.json({ five_hour: { utilization: 100, resets_at: resetAt } }),
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "token",
+		});
+		const router = new Router(service, new ProviderDenialLatch(), () => wall);
+		const env: RouteEnv = { resolve: (entry) => ({ ...entry, api: "test" }) as never };
+		const admit = () => router.admit(`${SONNET.provider}/${SONNET.id}`, new Map(), env);
+		await service.get(ctx, SONNET.provider);
+		if (source === "stale") {
+			fail = true;
+			expect((await service.get(ctx, SONNET.provider, { force: true })).status).toBe("stale");
+		}
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
+		wall = T0 - HOUR;
+		elapsed = HOUR / 2;
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + HOUR / 2, wait: true });
+		elapsed = 2 * HOUR;
+		expect(admit()).toEqual({ ok: true, resolvedModel: `${SONNET.provider}/${SONNET.id}` });
+	});
+
+	it("does not revive overlapping cached resets after rollback", async () => {
+		const HOUR = 60 * MINUTE;
+		let wall = T0;
+		let elapsed = 0;
+		const service = new UsageService({
+			fetch: async () =>
+				Response.json({
+					five_hour: { utilization: 100, resets_at: new Date(T0 + 4 * HOUR).toISOString() },
+					seven_day_sonnet: { utilization: 100, resets_at: new Date(T0 + 2 * HOUR).toISOString() },
+				}),
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "synthetic",
+		});
+		const router = new Router(service, new ProviderDenialLatch(), () => wall);
+		const admit = () =>
+			router.admit(`${SONNET.provider}/${SONNET.id}`, new Map(), {
+				resolve: (entry) => ({ ...entry, api: "test" }) as never,
+			});
+		await service.get(ctx, SONNET.provider);
+		wall = T0 + 3 * HOUR;
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + 4 * HOUR, wait: true });
+		wall = T0;
+		elapsed = HOUR;
+		expect(admit()).toEqual({ ok: true, resolvedModel: `${SONNET.provider}/${SONNET.id}` });
+	});
 });
 
 describe("UsageService.format", () => {
