@@ -38,20 +38,23 @@ afterAll(async () => {
 	}
 });
 
-it("reviewer exposes read-only file and git tools without edit, write, or shell", async () => {
-	const answer = await ask(h, "code-reviewer", [listTools]);
-	expect(answer.startsWith("TOOLS "), answer).toBe(true);
-	expect(answer.slice(6).trim().split(",").sort()).toEqual([
-		"SubagentWorkflow",
-		"find",
-		"git_diff",
-		"git_log",
-		"git_show",
-		"git_status",
-		"grep",
-		"read",
-	]);
-});
+it.each(["review-standards", "review-spec", "review-coherence"])(
+	"reviewer %s exposes read-only file and git tools without edit, write, or shell",
+	async (type) => {
+		const answer = await ask(h, type, [listTools]);
+		expect(answer.startsWith("TOOLS "), answer).toBe(true);
+		expect(answer.slice(6).trim().split(",").sort()).toEqual([
+			"SubagentWorkflow",
+			"find",
+			"git_diff",
+			"git_log",
+			"git_show",
+			"git_status",
+			"grep",
+			"read",
+		]);
+	},
+);
 
 it("reviewer executes read-only file and git inspection tools", async () => {
 	// The checkout has a real bare remote.
@@ -66,7 +69,7 @@ it("reviewer executes read-only file and git inspection tools", async () => {
 		{ name: "find", args: { pattern: "a.txt", path: repo }, expectText: "a.txt" },
 	];
 	for (const entry of calls) {
-		const answer = await ask(h, "code-reviewer", [toolCall(entry.name, entry.args), report]);
+		const answer = await ask(h, "review-standards", [toolCall(entry.name, entry.args), report]);
 		expect(answer.startsWith("REPORT\n"), entry.name).toBe(true);
 		expect(answer, entry.name).not.toMatch(unavailable());
 		if (entry.expectText) expect(answer, entry.name).toContain(entry.expectText);
@@ -87,10 +90,12 @@ it("reviewer rejects every explicit mutation", async () => {
 		{ name: "git_worktree_prune", args: { dry_run: false } },
 	];
 	for (const { name, args } of calls) {
-		const answer = await ask(h, "code-reviewer", [toolCall(name, args), report]);
+		const answer = await ask(h, "review-standards", [toolCall(name, args), report]);
 		expect(answer).toMatch(unavailable(name));
 		expect(readFileSync(path, "utf8"), name).toBe(original);
 	}
-	const workflowAnswer = await ask(h, "code-reviewer", [toolCall("SubagentWorkflow", { script: "print(1)" }), report]);
-	expect(workflowAnswer).toContain("Workflows are not available inside a subagent");
+	for (const type of ["review-standards", "review-spec", "review-coherence"]) {
+		const workflowAnswer = await ask(h, type, [toolCall("SubagentWorkflow", { script: "print(1)" }), report]);
+		expect(workflowAnswer, type).toContain("Workflows are not available inside a subagent");
+	}
 });

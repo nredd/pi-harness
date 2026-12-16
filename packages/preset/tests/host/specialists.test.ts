@@ -27,7 +27,15 @@ import {
 } from "./agents-support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
-	"code-reviewer": {
+	"review-standards": {
+		required: [...READS, ...GIT_READS],
+		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
+	},
+	"review-spec": {
+		required: [...READS, ...GIT_READS],
+		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
+	},
+	"review-coherence": {
 		required: [...READS, ...GIT_READS],
 		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
 	},
@@ -95,17 +103,24 @@ it.each(Object.keys(SURFACES))("specialists expose their declared surfaces: %s",
 	for (const tool of surface.forbidden) expect(offered, `${type} offered ${tool}`).not.toContain(tool);
 });
 
-it.each(["architect", "critic", "orchestrator", "principal-investigator", "researcher", "verifier"])(
-	"read-only specialists reject explicit writes: %s",
-	async (type) => {
-		const path = join(home.root, "protected.txt");
-		const original = "MUST NOT CHANGE\n";
-		writeFileSync(path, original);
-		const answer = await ask(h, type, [toolCall("write", { path, content: "CORRUPTED\n" }), report]);
-		expect(answer).toMatch(unavailable("write"));
-		expect(readFileSync(path, "utf8")).toBe(original);
-	},
-);
+it.each([
+	"architect",
+	"critic",
+	"orchestrator",
+	"principal-investigator",
+	"researcher",
+	"review-coherence",
+	"review-spec",
+	"review-standards",
+	"verifier",
+])("read-only specialists reject explicit writes: %s", async (type) => {
+	const path = join(home.root, "protected.txt");
+	const original = "MUST NOT CHANGE\n";
+	writeFileSync(path, original);
+	const answer = await ask(h, type, [toolCall("write", { path, content: "CORRUPTED\n" }), report]);
+	expect(answer).toMatch(unavailable("write"));
+	expect(readFileSync(path, "utf8")).toBe(original);
+});
 
 it("orchestrator child keeps its shipping-contract skill (not isolated)", async () => {
 	const probe: Step = (ctx) =>

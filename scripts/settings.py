@@ -316,13 +316,13 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     """Import personal overrides once. Explicit global choices take precedence."""
     sub = existing(agent / "subagents.json")
     base = defaults["subagents"]
-    virtual = {tier: [f"router/{tier}"] for tier in doctor.AUTO_TIERS}
+    virtual = {tier: [f"router/{tier}"] for tier in RETIRED_PROFILES}
     if sub.pop("strictAgentFiles", False) or sub.get("modelTiers") == virtual:
         # The retired generator bound restricted roles to virtual models.
         personal = defaults["personal"]
         base = base | {
             "modelTiers": virtual,
-            "agentModels": personal["agentModels"] | {"debugger": "@deep"},
+            "agentModels": personal["agentModels"] | {"code-reviewer": "@review", "debugger": "@deep"},
             "modelResolution": personal["modelResolution"],
         }
     # Only import preset-owned settings. Dialog pins and provider data stay native.

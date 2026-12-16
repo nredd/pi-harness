@@ -270,8 +270,11 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `deep` | Opus | Sol | Neon, xhigh | |
 | `frontier` | Fable | Astra | Carbon | |
 | `review` | Sonnet | Sol | Neon, xhigh | |
+| `review-standards` | Sonnet | Sol | Neon, xhigh | |
+| `review-spec` | Sonnet | Sol | Neon, xhigh | |
+| `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All five use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
+All eight use `balanced` and `exhaustionPolicy: "wait"`. A fresh choice ranks unlimited
 quota first, then providers with measurable quota, then those without readings. Each
 model's tightest applicable window controls its score. For example, 10% left with only
 an hour until a weekly reset can beat 70% with several days left. New prompts keep the

@@ -61,11 +61,13 @@
 		"agentModels": {
 			"*": "@default",
 			"architect": "@deep",
-			"code-reviewer": "@review",
 			"critic": "@deep",
 			"debugger": "@routed-deep",
 			"general-purpose": "@routed-default",
 			"Explore": "@cheap",
+			"review-coherence": "@review-coherence",
+			"review-spec": "@review-spec",
+			"review-standards": "@review-standards",
 			"verifier": "@cheap"
 		}
 	},

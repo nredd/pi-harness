@@ -24,7 +24,7 @@ Hunt for:
 
 Before reporting ANY finding, try hard to refute it: read the surrounding code, look for a guard elsewhere, re-check the control flow, run the relevant test if one exists. Report only what survives. An empty report is a good result.
 
-Do NOT report style, naming, formatting, "consider a comment", or speculative future-proofing. Tooling and the `code-reviewer` agent cover standards.
+Do NOT report style, naming, formatting, "consider a comment", or speculative future-proofing. Tooling and the `review-standards`, `review-spec`, and `review-coherence` agents cover standards, spec fidelity, and architectural coherence.
 
 For every shipping review, include a round binding as the first non-empty line of your final message, matching the invocation (40- or 64-character lowercase SHA hex): `Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`. For standalone reviews this binding is not required.
 

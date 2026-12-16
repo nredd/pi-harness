@@ -40,13 +40,16 @@ function resolved(models: string[], options: Record<string, unknown> = {}) {
 	);
 }
 
-it("derives five version-independent subscription tiers in provider order", () => {
+it("derives eight version-independent subscription tiers in provider order", () => {
 	expect(resolved([...refs].reverse())).toEqual({
 		cheap: ["anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna", "antigravity/gemini-4-hydrogen"],
 		default: ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.1-terra", "antigravity/gemini-4-neon:medium"],
 		deep: ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
 		frontier: ["anthropic/claude-fable-5-2", "openai-codex/gpt-6.2-astra", "antigravity/gemini-4-carbon"],
 		review: ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
+		"review-standards": ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
+		"review-spec": ["anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
+		"review-coherence": ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol", "antigravity/gemini-4-neon:xhigh"],
 	});
 	const profiles = automaticProfiles([]);
 	expect(profiles.every((p) => p.strategy === "balanced")).toBe(true);

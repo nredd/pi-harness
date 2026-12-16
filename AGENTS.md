@@ -19,6 +19,6 @@ Normal PRs run on Linux x64. The full package matrix runs on main, manual dispat
 
 # Mandatory PR review
 
-Every PR requires two distinct read-only `code-reviewer` subagents, Standards and Spec, without a model override. Record each actual model. Review the exact base-to-head diff against the linked issue and scoped requirements. A critic review cannot replace either axis.
+Every PR requires two distinct read-only axis subagents (`review-standards` and `review-spec`, plus trigger-gated `review-coherence` for design-level work), without a model override on the axis subagents. Record each actual model. Review the exact base-to-head diff against the linked issue and scoped requirements. A critic review cannot replace either axis.
 
 Record the head SHA, reviewers, reports, gate evidence and finding dispositions on the PR. Fix blocking findings and, for substantive changes or non-ancestor history, repeat both reviews for the new head (minimal or mechanical follow-ups on ancestor history may carry forward prior accepted whole reviews or pair with a corrective delta). Explain decisions on judgement findings. Reviews are independent of the GitHub Actions checks.

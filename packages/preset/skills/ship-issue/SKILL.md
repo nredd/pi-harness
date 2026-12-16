@@ -112,13 +112,11 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 
 Before dispatching the first review round, pin and record the original base against the intended target per the `Original base` rule in `/skill:code-review` step 1, and carry it into the PR receipts and handback. After the gate, use `/skill:code-review` for the separate Standards and Spec axes. Run one dedicated
 `critic` only when your actual allowed-subagent list permits it. A delegated worker restricted to
-`code-reviewer` opens the PR and returns the original axis reports; in `WORKER-CORRECTION`, parent critic slots stay marked not required unless separately dispatched for `PARENT-ADMISSION`. Classify every review slot using `/skill:code-review` step 4 and hand back the step 8 review-status lines. Keep permissions unchanged. The parent must run its independent
+`review-standards` and `review-spec` opens the PR and returns the original axis reports; in `WORKER-CORRECTION`, parent critic slots stay marked not required unless separately dispatched for `PARENT-ADMISSION`. Classify every review slot using `/skill:code-review` step 4 and hand back the step 8 review-status lines. Keep permissions unchanged. The parent must run its independent
 final-HEAD critic BEFORE merge admission, even if a permitted worker ran one.
 
 Whoever runs a critic spawns `Agent(subagent_type: "critic")` with no `model`; its `agentModels`
-tier picks the model. Only when the issue is design-level (new module or public interface,
-concurrency, persistence or wire format, auth), add a second
-`Agent(subagent_type: "critic", model: "@frontier")`; for the parent this fills the table's `Parent design critic` slot. Name tiers, never model ids. If either route
+tier picks the model. When objective coherence/design triggers fire (new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes), the parent adds `Agent(subagent_type: "review-coherence", model: "@frontier")` for the table's `Parent design critic` slot, and a permitted worker with `review-coherence` in its allowed-subagent list may also dispatch `Agent(subagent_type: "review-coherence")` (with no `model` override, routing via `@review-coherence`) in `WORKER-CORRECTION`. Name tiers, never model ids. If either route
 is quota-parked, wait; do not silently substitute a model or another tier.
 
 Follow `code-review` step 4 for background wakes or foreground-only dispatch under Plan, substance verification, and handback; bind mode, original base, review base and HEAD. When advancing from a prior accepted `whole` round on ancestor history, minimal/mechanical follow-ups carry prior accepted `whole` receipts forward (noting the delta) or run a `corrective` delta over `<prior-head>..<new-head>` that composes with the prior `whole` round for admission; substantive changes or rewritten non-ancestor history require a fresh `whole` round from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
