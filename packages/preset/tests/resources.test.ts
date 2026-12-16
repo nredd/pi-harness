@@ -310,7 +310,9 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 		],
 		"skills/ship-issue/SKILL.md": [
 			"Existing public fixture seams and low-risk reversible fixture choices are approved",
+			"Implement routine in-scope safety work directly",
 			"invariants and adversarial-cases note before safety implementation",
+			"only when safety boundaries or tradeoffs are genuinely ambiguous or disputed",
 			"Turn each critic scenario into a failing test",
 			"Mutation-check the tests",
 			"Self-review before dispatching reviewers",
@@ -768,7 +770,8 @@ test("orchestrator is a read-only coordinator with GitHub reads and its skill, w
 		"one tracker writer",
 		"serialize heavy gates",
 		"never merge past a blocker",
-		"escalate after two failed corrective batches",
+		"direct in-scope structural fixes at the parent tier",
+		"escalate to the owner only on scope/tradeoff blockers or non-convergence after a parent-directed structural fix",
 	]) {
 		assert.ok(agentBody.includes(phrase), `orchestrator fallback missing: ${phrase}`);
 	}
@@ -1861,4 +1864,36 @@ test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeS
 		walk("skills").filter((p) => /typescript/i.test(p)),
 		[],
 	);
+});
+
+test("two-tier Safety escalation keeps forward progress autonomous and gives parents structural authority", () => {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const merge = readText("skills/get-it-merged/SKILL.md");
+	const orchestrator = readText("agents/orchestrator.md");
+	for (const phrase of [
+		"Autonomous forward progress:",
+		"Worker -> parent trigger:",
+		"Parent triage & structural authority:",
+		"Parent -> owner trigger:",
+		"Owner escalation bar:",
+		"three total corrective rounds on the PR finish without a clean review",
+		"No cap authorizes merging past a blocker.",
+	]) {
+		assert.ok(contract.includes(phrase), `shipping-contract missing: ${phrase}`);
+	}
+	assert.ok(
+		!contract.includes(
+			"same safety invariant failed again after a fix or two corrective batches on any PR were unsuccessful",
+		),
+		"retired blanket owner-escalation rule must not return",
+	);
+	assert.ok(ship.includes("including in-scope structural hardening when reviews surface distinct new edge cases"));
+	assert.ok(ship.includes("escalate to the parent only when a worker escalation trigger fires"));
+	assert.ok(
+		merge.includes(
+			"directing an in-scope structural fix directly when `Safety escalation` triggers at the parent tier",
+		),
+	);
+	assert.ok(orchestrator.includes("direct in-scope structural fixes at the parent tier"));
 });
