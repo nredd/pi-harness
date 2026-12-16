@@ -53,13 +53,16 @@ const MODEL_ID_PATTERNS = [
 	/\b(?:opus|sonnet|haiku|fable|astra)[\d_.-]*\b/gi,
 ];
 
-/** Whether a key names a model: a `model` or `models` word in any snake, kebab, camel or flag spelling. */
-export const isModelKey = (key: string): boolean =>
-	key
+/** Whether a key names a model: a `model` or `models` word in any snake, kebab, camel or flag spelling (excluding Pi's boolean `disable-model-invocation` skill flag). */
+export const isModelKey = (key: string): boolean => {
+	const words = key
 		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
 		.toLowerCase()
 		.split(/[^a-z0-9]+/)
-		.some((word) => word === "model" || word === "models");
+		.filter(Boolean);
+	if (words.join("-") === "disable-model-invocation") return false;
+	return words.some((word) => word === "model" || word === "models");
+};
 
 /** YAML (or JSON) source parsed through Pi's own frontmatter reader; `undefined` when it does not parse. */
 function parseData(source: string): unknown {

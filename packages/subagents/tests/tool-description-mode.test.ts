@@ -373,6 +373,8 @@ describe("toolDescriptionMode", () => {
 			const tools = setup({ toolDescriptionMode: mode }, () => {
 				mkdirSync(join(hermeticAgentDir, "agents"));
 				for (const name of [
+					"Explore",
+					"Plan",
 					"researcher",
 					"architect",
 					"critic",
@@ -380,6 +382,7 @@ describe("toolDescriptionMode", () => {
 					"review-spec",
 					"review-coherence",
 					"principal-investigator",
+					"orchestrator",
 					"general-purpose",
 					"debugger",
 					"verifier",
@@ -395,23 +398,20 @@ describe("toolDescriptionMode", () => {
 			});
 			const desc: string = tools.get("Agent").description;
 			for (const name of [
+				"Explore",
+				"Plan",
 				"researcher",
 				"architect",
 				"critic",
 				"review-standards",
 				"review-spec",
 				"review-coherence",
-				"principal-investigator",
 			]) {
 				const line = desc.split("\n").find((line) => line.startsWith(`- ${name}:`));
 				expect(line).toContain("no shell/ssh: cannot run commands");
 				expect(line).toContain("no built-in shell: cannot run bash commands");
 			}
-			for (const name of ["Explore", "Plan"]) {
-				const line = desc.split("\n").find((line) => line.startsWith(`- ${name}:`));
-				expect(line).toContain("no built-in shell: cannot run bash commands");
-			}
-			for (const name of ["general-purpose", "debugger", "verifier"]) {
+			for (const name of ["general-purpose", "orchestrator", "debugger", "principal-investigator", "verifier"]) {
 				const line = desc.split("\n").find((line) => line.startsWith(`- ${name}:`));
 				expect(line).toBeDefined();
 				expect(line).not.toContain("no shell/ssh");

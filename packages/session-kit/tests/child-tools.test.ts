@@ -1,26 +1,28 @@
-/** Registry-level child isolation must survive scope resets and deferred promotion. */
+/** Registry-level child isolation keeps parent-only goal/watchdog tools hidden while allowing child monitors. */
 import { describe, expect, it } from "vitest";
 import { CHILD_ENTRY, isChildSession } from "../src/child.ts";
 import { register as registerGoal } from "../src/goal/index.ts";
 import { register as registerMonitor } from "../src/monitor/index.ts";
+import { register as registerWatchdog } from "../src/watchdog/index.ts";
 import { CONFIG, createGoalHost } from "./fixtures/goal-host.ts";
 import { TOOL_NAMES } from "./fixtures/monitor/helpers.ts";
 
-const NAMES = ["goal_update", ...TOOL_NAMES];
+const PARENT_ONLY = ["goal_update", "orchestrator_checkpoint"];
 
-describe("parent-only capabilities", () => {
-	it("withdraws declarations before child tool scoping and rejects calls", async () => {
+describe("parent-only capabilities and child monitors", () => {
+	it("withdraws parent-only declarations before child tool scoping while leaving monitor tools callable", async () => {
 		const fake = createGoalHost();
 		registerGoal(fake.pi, CONFIG);
+		registerWatchdog(fake.pi);
 		registerMonitor(fake.pi, CONFIG);
 		// Names are unavailable during factory loading; pi-subagents names before binding.
 		fake.state.sessionName = "general-purpose#deadbeef";
 		await fake.emit("session_start");
 		// Mirror child renarrow and an independent promoter ignoring the kit's active set.
-		fake.pi.setActiveTools(["read", ...NAMES]);
-		expect(fake.activeTools).toEqual(["read"]);
+		fake.pi.setActiveTools(["read", ...PARENT_ONLY, ...TOOL_NAMES]);
+		expect(fake.activeTools).toEqual(["read", ...TOOL_NAMES]);
 		fake.state.sessionName = "renamed child";
-		for (const name of NAMES) {
+		for (const name of PARENT_ONLY) {
 			expect(fake.tool(name).exposure, name).toBe("hidden");
 			const denied = await fake.emit("tool_call", { toolName: name });
 			expect(denied).toEqual({ block: true, reason: `${name} is not available in subagents` });
@@ -28,12 +30,18 @@ describe("parent-only capabilities", () => {
 				`${name} is not available in subagents`,
 			);
 		}
+		for (const name of TOOL_NAMES) {
+			expect(fake.tool(name).exposure, name).not.toBe("hidden");
+			expect(await fake.emit("tool_call", { toolName: name })).toBeUndefined();
+		}
 		expect(await fake.emit("tool_call", { toolName: "read" })).toBeUndefined();
+		await fake.emit("session_shutdown");
 	});
 
-	it("restores renamed child identity before goal/monitor rebuilds after reload", async () => {
+	it("restores renamed child identity before goal/watchdog/monitor rebuilds after reload", async () => {
 		const child = createGoalHost({ sessionName: "general-purpose#deadbeef" });
 		registerGoal(child.pi, CONFIG);
+		registerWatchdog(child.pi);
 		registerMonitor(child.pi, CONFIG);
 		await child.emit("session_start");
 		expect(child.entries.filter((entry) => entry.customType === CHILD_ENTRY)).toHaveLength(1);
@@ -41,15 +49,16 @@ describe("parent-only capabilities", () => {
 		await child.emit("session_shutdown");
 		const reloaded = createGoalHost({ sessionName: child.state.sessionName, entries: child.entries });
 		registerGoal(reloaded.pi, CONFIG);
+		registerWatchdog(reloaded.pi);
 		registerMonitor(reloaded.pi, CONFIG);
 		await reloaded.emit("session_start");
 		expect(isChildSession(reloaded.pi)).toBe(true);
 		expect(reloaded.commands.has("goal")).toBe(false);
 		await reloaded.commands.get("monitor")?.("list", reloaded.ctx);
-		expect(reloaded.notices.at(-1)?.message).toContain("not available");
-		reloaded.pi.setActiveTools(["read", ...NAMES]);
-		expect(reloaded.activeTools).toEqual(["read"]);
-		for (const name of NAMES) {
+		expect(reloaded.notices.at(-1)?.message).toBe("no monitors");
+		reloaded.pi.setActiveTools(["read", ...PARENT_ONLY, ...TOOL_NAMES]);
+		expect(reloaded.activeTools).toEqual(["read", ...TOOL_NAMES]);
+		for (const name of PARENT_ONLY) {
 			expect(reloaded.tool(name).exposure, name).toBe("hidden");
 			expect(await reloaded.emit("tool_call", { toolName: name })).toEqual({
 				block: true,
@@ -62,6 +71,7 @@ describe("parent-only capabilities", () => {
 		expect(reloaded.entries.filter((entry) => entry.customType === CHILD_ENTRY)).toHaveLength(1);
 		await reloaded.settle();
 		expect(reloaded.sent).toEqual([]);
+		await reloaded.emit("session_shutdown");
 	});
 
 	it("clears identity when the runtime binds a replacement parent session", async () => {

@@ -16,7 +16,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
+import { isChildSession, registerChildIdentity } from "../child.ts";
 import { COLLAPSE_KEY_OFF, defaultConfig, type KitConfig } from "../config.ts";
 import { type ManagerOptions, MonitorError, MonitorManager } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
@@ -36,6 +36,7 @@ export const MESSAGE_TYPE = "session-kit:monitor";
  */
 export const MONITOR_STARTED_EVENT = "session-kit:monitor:started";
 export const MONITOR_STOPPED_EVENT = "session-kit:monitor:stopped";
+export const MONITOR_STOP_ALL_EVENT = "session-kit:monitor:stop-all";
 
 /** The `pi.events` payload of both lifecycle events; optional keys are absent, not undefined. */
 export interface LifecyclePayload {
@@ -121,15 +122,16 @@ export function register(
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
 		await teardown();
-		if (isChildSession(pi)) return;
+		const child = isChildSession(pi);
 		const sessionId = ctx.sessionManager.getSessionId();
 		const root = monitorRoot ?? rootDir();
 		try {
 			ensureRoot(root);
 		} catch (error) {
-			ctx.ui.notify(`/monitor: cannot create ${root}: ${(error as Error).message}`, "warning");
+			if (!child) ctx.ui.notify(`/monitor: cannot create ${root}: ${(error as Error).message}`, "warning");
 			return;
 		}
+		let w: MonitorWidget | undefined;
 		const m: MonitorManager = new MonitorManager({
 			...runtime,
 			sessionId,
@@ -143,16 +145,19 @@ export function register(
 			},
 			// The manager calls this only while live, but the refresh itself may start teardown: then publish nothing.
 			onChange: () => {
-				w.refresh();
+				w?.refresh();
 				if (manager !== m) return;
 				announce(m.running());
 			},
 		});
 		announcedFor = sessionId;
-		const w = new MonitorWidget(() => m.list(), { maxLines: maxWidgetLines, collapseKey });
-		w.attach(ctx);
-		widget = w;
+		if (!child) {
+			w = new MonitorWidget(() => m.list(), { maxLines: maxWidgetLines, collapseKey });
+			w.attach(ctx);
+			widget = w;
+		}
 		manager = m;
+		if (child) return;
 		// Fire and forget: never delay startup on the sweep, and never let it throw into pi.
 		sweepOrphans(root, sessionDirName(sessionId, process.pid))
 			.then((result) => {
@@ -164,14 +169,25 @@ export function register(
 
 	pi.on("session_shutdown", teardown);
 
-	// A run that settles with monitors running has not finished its work: say what is armed to wake
-	// the parent, instead of leaving a quiet prompt. No manager (a child session) means no monitors.
+	// Subagent child settle teardown (#1727): stops all running monitors in `sessionId` directly
+	// through the manager (keeping completed output readable on `@handle` resume and bypassing
+	// tool-call gates during abort or turn-cap teardown).
+	pi.events.on(MONITOR_STOP_ALL_EVENT, (raw) => {
+		if (!manager || !raw || typeof raw !== "object") return;
+		const { sessionId, register: registerWork } = raw as { sessionId?: unknown; register?: unknown };
+		if (sessionId !== announcedFor || typeof registerWork !== "function") return;
+		(registerWork as (work: Promise<unknown>) => void)(manager.stopAll());
+	});
+
+	// A root run that settles with monitors running has not finished its work: say what is armed to wake
+	// the parent, instead of leaving a quiet prompt. Child runs drain their own monitors internally.
 	pi.on("agent_settled", (_event, ctx) => {
+		if (isChildSession(pi)) return;
 		const message = formatPendingMonitors(manager?.running() ?? []);
 		if (message) ctx.ui.notify(message, "info");
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_start",
 		label: "Monitor start",
 		description:
@@ -227,7 +243,7 @@ export function register(
 		},
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_read",
 		label: "Monitor read",
 		description:
@@ -257,7 +273,7 @@ export function register(
 		},
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_stop",
 		label: "Monitor stop",
 		description: "Stop a monitor by id or name: SIGTERM to its process group, SIGKILL after 2s.",

@@ -13,7 +13,9 @@ import { afterEach, expect, it } from "vitest";
 import { createSessionKit } from "../../src/index.ts";
 import { configFor, ScenarioFixture, sessionFile } from "../fixtures/session.ts";
 
-const NAMES = ["goal_update", "monitor_start", "monitor_read", "monitor_stop"];
+const PARENT_ONLY = ["goal_update", "orchestrator_checkpoint"];
+const MONITORS = ["monitor_start", "monitor_read", "monitor_stop"];
+const NAMES = [...PARENT_ONLY, ...MONITORS];
 interface Report {
 	name: string | undefined;
 	active: string[];
@@ -23,7 +25,7 @@ let fixture: ScenarioFixture | undefined;
 afterEach(() => fixture?.cleanup());
 
 for (const child of [true, false]) {
-	it(`rename and rebind preserve child restrictions only for children (${child ? "child" : "parent"})`, async () => {
+	it(`rename and rebind preserve parent-only restrictions while allowing child monitors (${child ? "child" : "parent"})`, async () => {
 		fixture = new ScenarioFixture();
 		const root = fixture.root;
 		let loads = 0;
@@ -47,7 +49,7 @@ for (const child of [true, false]) {
 				pi.appendEntry("harness:identity-start", {});
 			});
 			createSessionKit({
-				config: configFor("goal", "monitor"),
+				config: configFor("goal", "monitor", "watchdog"),
 				agentDir: join(root, "agent"),
 				monitorRoot: join(root, "monitors"),
 			})(pi);
@@ -66,10 +68,21 @@ for (const child of [true, false]) {
 						if (!definition) throw new Error(`Missing tool ${name}`);
 						let denied = false;
 						try {
-							await definition.execute("probe", { id: "missing", argv: [], name: "probe" }, undefined, undefined, ctx);
+							await definition.execute(
+								"probe",
+								{ id: "missing", argv: [], name: "probe", action: "status" },
+								undefined,
+								undefined,
+								ctx,
+							);
 						} catch (error) {
 							denied = String(error).includes("not available in subagents");
-							if (!denied && !(name === "goal_update" && String(error).includes("no active goal"))) throw error;
+							if (
+								!denied &&
+								!(name === "goal_update" && String(error).includes("no active goal")) &&
+								!(name === "orchestrator_checkpoint" && String(error).includes("No active orchestrator assignment"))
+							)
+								throw error;
 						}
 						report.tools.push({ name, hidden: definition.exposure === "hidden", denied });
 					}
@@ -109,11 +122,13 @@ for (const child of [true, false]) {
 		expect(reports).toHaveLength(2);
 		expect(reports[1]?.name).toBe("renamed session");
 		for (const report of reports) {
-			expect(report.tools).toHaveLength(4);
+			expect(report.tools).toHaveLength(5);
 			for (const probe of report.tools) {
-				expect(probe.hidden, probe.name).toBe(child);
-				expect(probe.denied, probe.name).toBe(child);
-				expect(report.active.includes(probe.name), probe.name).toBe(!child);
+				const parentOnly = PARENT_ONLY.includes(probe.name);
+				const shouldBlock = child && parentOnly;
+				expect(probe.hidden, probe.name).toBe(shouldBlock);
+				expect(probe.denied, probe.name).toBe(shouldBlock);
+				expect(report.active.includes(probe.name), probe.name).toBe(!shouldBlock);
 			}
 		}
 		const markers = harness.sessionManager

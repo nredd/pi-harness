@@ -167,22 +167,47 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		context = undefined;
 		disarm();
 	});
+	const hasOrchestratorEntry = (): boolean =>
+		pi
+			.getCommands()
+			.some(
+				(command) =>
+					(command.name === "orchestrator" && command.source === "prompt") ||
+					(command.name === "skill:orchestrator" && command.source === "skill"),
+			);
 	pi.on(
 		"input",
 		scheduled((input, ctx) => {
 			if (isChildSession(pi) || input.source === "extension") return;
 			context = ctx;
 			if (state) state = humanInput(state, eventId.input(++inputSeq));
+			const isPromptCmd = /^\/orchestrator(?:\s|$)/.test(input.text);
+			const isSkillCmd = /^\/skill:orchestrator(?:\s|$)/.test(input.text);
 			pendingInvocation =
-				(ctx.mode === "tui" || ctx.mode === "rpc") &&
-				/^\/orchestrator(?:\s|$)/.test(input.text) &&
-				pi.getCommands().some((command) => command.name === "orchestrator" && command.source === "prompt")
+				(ctx.mode === "tui" || ctx.mode === "rpc") && (isPromptCmd || isSkillCmd) && hasOrchestratorEntry()
 					? input.text
 					: undefined;
+			if (
+				isPromptCmd &&
+				pi.getCommands().some((command) => command.name === "skill:orchestrator" && command.source === "skill")
+			) {
+				const args = input.text.slice("/orchestrator".length).trimStart();
+				return {
+					action: "transform" as const,
+					text: args ? `/skill:orchestrator ${args}` : "/skill:orchestrator",
+				};
+			}
+			return undefined;
 		}),
 	);
 	const confirmInvocation = (text: string): void => {
-		if (!pendingInvocation || text === pendingInvocation || text.startsWith("/orchestrator")) return;
+		if (
+			!pendingInvocation ||
+			text === pendingInvocation ||
+			text.startsWith("/orchestrator") ||
+			text.startsWith("/skill:orchestrator")
+		)
+			return;
 		pendingInvocation = undefined;
 		state = startAssignment(randomUUID());
 	};

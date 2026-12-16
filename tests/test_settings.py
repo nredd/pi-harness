@@ -701,8 +701,6 @@ def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None
         "review-coherence",
         "architect",
         "critic",
-        "orchestrator",
-        "principal-investigator",
         "researcher",
         "verifier",
     ):
@@ -710,7 +708,12 @@ def test_five_personal_profiles_are_not_necessarily_managed(agent: Path) -> None
         assert tier[1:] in PROFILES
         assert tier[1:] not in sub["modelTiers"]
     assert sub["modelResolution"]["routerTiers"] is True
-    for role, route in (("general-purpose", "default"), ("debugger", "deep")):
+    for role, route in (
+        ("general-purpose", "default"),
+        ("debugger", "deep"),
+        ("orchestrator", "deep"),
+        ("principal-investigator", "deep"),
+    ):
         assert sub["modelTiers"][sub["agentModels"][role][1:]] == ["router/" + route]
 
 

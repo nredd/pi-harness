@@ -75,8 +75,6 @@
           "requiredBy": [
             "agents/architect.md",
             "agents/critic.md",
-            "agents/orchestrator.md",
-            "agents/principal-investigator.md",
             "agents/researcher.md",
             "agents/review-coherence.md",
             "agents/review-spec.md",
@@ -89,11 +87,14 @@
         {
           "name": "pi-web-access",
           "requiredBy": [
+            "agents/Explore.md",
+            "agents/Plan.md",
             "agents/architect.md",
             "agents/critic.md",
-            "agents/orchestrator.md",
-            "agents/principal-investigator.md",
-            "agents/researcher.md"
+            "agents/researcher.md",
+            "agents/review-spec.md",
+            "agents/review-standards.md",
+            "agents/verifier.md"
           ],
           "package": "pi-web-access",
           "selectorForm": "short-name"

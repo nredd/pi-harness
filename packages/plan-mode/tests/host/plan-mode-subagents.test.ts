@@ -317,6 +317,20 @@ describe("Plan web access", { timeout: 20_000 }, () => {
 			},
 		);
 	}
+
+	it("principal-investigator obeys Plan mode write and bash gating while keeping read/web tools", async () => {
+		const h = await startPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } });
+		await h.session.prompt("/plan start");
+		const reply = await ask(h, "principal-investigator", [
+			toolCall("write", { path: "blocked.txt", content: "nope" }),
+			toolCall("bash", { command: "echo nope" }),
+			STORED,
+			report,
+		]);
+		expect(reply).toContain("Plan mode blocks mutating tool 'write'");
+		expect(reply).toContain("Plan mode blocks");
+		expect(reply).toMatch(STORED_ERROR);
+	});
 });
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {

@@ -5,15 +5,22 @@ import { toolCall } from "@nredd/pi-test-lib/faux";
 import { makeGitFixture } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { isolateStackHome } from "../../../subagents/tests/host/support.ts";
+import {
+	isolateResearchPackages,
+	isolateStackHome,
+	loadExtension,
+	packageDir,
+} from "../../../subagents/tests/host/support.ts";
 import { agentStack, ask, closeAgentStack, listTools, report, unavailable } from "./agents-support.ts";
 
 let home: ReturnType<typeof isolateStackHome>;
+let restoreDependencies: (() => void) | undefined;
 let h: Harness;
 let fixture: ReturnType<typeof makeGitFixture>;
 let removeFixture: (() => void) | undefined;
 beforeAll(async () => {
 	home = isolateStackHome();
+	restoreDependencies = isolateResearchPackages(home.root);
 	fixture = makeGitFixture((cleanup) => {
 		removeFixture = cleanup;
 	});
@@ -21,7 +28,10 @@ beforeAll(async () => {
 beforeEach(async () => {
 	// Read tools must use provisioned rg/fd, never a live latest-release download.
 	vi.stubEnv("PI_OFFLINE", "1");
-	h = await agentStack(home.root);
+	h = await agentStack(home.root, {
+		factories: [await loadExtension("web-access")],
+		packages: [packageDir("web-access")],
+	});
 });
 afterEach(async () => {
 	try {
@@ -34,27 +44,47 @@ afterAll(async () => {
 	try {
 		removeFixture?.();
 	} finally {
+		restoreDependencies?.();
 		home.cleanup();
 	}
 });
 
-it.each(["review-standards", "review-spec", "review-coherence"])(
-	"reviewer %s exposes read-only file and git tools without edit, write, or shell",
+it.each(["review-standards", "review-spec"])(
+	"reviewer %s exposes read-only file, git, and web tools without edit, write, or shell",
 	async (type) => {
 		const answer = await ask(h, type, [listTools]);
 		expect(answer.startsWith("TOOLS "), answer).toBe(true);
 		expect(answer.slice(6).trim().split(",").sort()).toEqual([
 			"SubagentWorkflow",
+			"fetch_content",
 			"find",
+			"get_search_content",
 			"git_diff",
 			"git_log",
 			"git_show",
 			"git_status",
 			"grep",
 			"read",
+			"source_check",
+			"web_search",
 		]);
 	},
 );
+
+it("reviewer review-coherence exposes read-only file and git tools without web, edit, write, or shell", async () => {
+	const answer = await ask(h, "review-coherence", [listTools]);
+	expect(answer.startsWith("TOOLS "), answer).toBe(true);
+	expect(answer.slice(6).trim().split(",").sort()).toEqual([
+		"SubagentWorkflow",
+		"find",
+		"git_diff",
+		"git_log",
+		"git_show",
+		"git_status",
+		"grep",
+		"read",
+	]);
+});
 
 it("reviewer executes read-only file and git inspection tools", async () => {
 	// The checkout has a real bare remote.

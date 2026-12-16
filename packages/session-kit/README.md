@@ -90,8 +90,8 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Orchestrator watchdog
 
-A raw root `/orchestrator <scope>` arms a session-local watchdog, but only in `tui` or `rpc` mode and only
-when a prompt template named `orchestrator` exists. Print and JSON modes, child sessions and unknown commands
+A raw root `/orchestrator <scope>` (or `/skill:orchestrator <scope>`, to which `/orchestrator` transforms when the `orchestrator` skill is loaded) arms a session-local watchdog, but only in `tui` or `rpc` mode and only
+when a prompt template (`orchestrator`) or skill (`skill:orchestrator`) exists. Print and JSON modes, child sessions and unknown commands
 are never armed. At a completed yield it asks the root to reconcile when something material changed since
 the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
 material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
@@ -185,8 +185,10 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   matcher, batching or timeout also kills the child; its pidfile goes once its exit is processed.
   Disposal kills and waits for starts in flight, and a start that finishes after disposal began, or
   whose widget refresh began it, is never published. Concurrent disposal
-  calls, including calls from termination callbacks, share one cleanup promise. Child sessions get no
-  monitors. Files live at
+  calls, including calls from termination callbacks, share one cleanup promise. Child sessions get
+  headless per-session monitors (no widget, no startup orphan sweep across peer sessions, and no TUI
+  pending-monitor settle notice) when their subagent profile permits `monitor_*` tools; all owned
+  processes are reaped on child `session_shutdown`. Files live at
   `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own
   directory even when two managers share a session and process, so disposal leaves other managers
   alone. Startup sweeps validate dead-owner records before signalling, including records in legacy
@@ -396,13 +398,14 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
 
 `pi-subagents` exposes no public child-context marker. The kit recognises its generated
 `<type>#<8 hex>` session names; this is a compatibility heuristic, not a security boundary.
-Commands/continuations are guarded. At `session_start`, parent-only goal/monitor tools are
+Commands/continuations are guarded. At `session_start`, parent-only goal and watchdog checkpoint tools are
 re-registered with Pi's `hidden` exposure: child scoping and deferred promotion cannot reactivate
-their schemas or nested-call capabilities. Tool-call and execute guards also deny child calls,
+their schemas or nested-call capabilities (`monitor_start`, `monitor_read`, and `monitor_stop` are
+available in eligible child sessions, subject to the child's own tool scope and Plan mode). Tool-call and execute guards also deny parent-only child calls,
 even after a child renames itself and reloads. Initial child binding persists a
 `session-kit:child` entry with its session id; reload reads the active branch, not a generic
 parent-session link (fresh Plan sessions also have parents). Replacement sessions do not inherit
-cached identity or another session's marker. Goal/monitor factories register the shared identity
+cached identity or another session's marker. Goal, watchdog and monitor factories register the shared identity
 hook before their rebuild hooks, without querying an unbound runtime during factory loading.
 No private subagent marker is imported. Existing tool permissions are not widened.
 

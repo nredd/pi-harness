@@ -1,9 +1,16 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../src/config.ts";
-import { MESSAGE_TYPE, MONITOR_STARTED_EVENT, MONITOR_STOPPED_EVENT, register } from "../../src/monitor/index.ts";
+import {
+	MESSAGE_TYPE,
+	MONITOR_STARTED_EVENT,
+	MONITOR_STOP_ALL_EVENT,
+	MONITOR_STOPPED_EVENT,
+	register,
+} from "../../src/monitor/index.ts";
 import { psInfo, rootDir, writePidfile } from "../../src/monitor/pidfiles.ts";
 import {
 	alive,
@@ -56,6 +63,7 @@ function createMonitorHost(sessionName?: string) {
 		},
 		emitted,
 		entries,
+		bus: recording.bus,
 		active: () => recording.activeTools,
 	};
 }
@@ -299,13 +307,37 @@ describe("monitor extension", () => {
 		expect(f.emitted).toEqual([]);
 	});
 
-	it("reports nothing at settle in a child session", async () => {
+	it("runs headless monitors in child sessions without attaching a widget, notifying on settle, or sweeping peers", async () => {
 		const f = createMonitorHost("general-purpose#0123abcd");
 		register(f.pi, defaultConfig());
 		const ctx = fakeCtx();
 		await f.emit("session_start", ctx);
+		expect(f.active()).toEqual(["read", "monitor_start", "monitor_read", "monitor_stop"]);
+		const started = await f.tools
+			.get("monitor_start")
+			.execute("1", { argv: ["node", "-e", STAY], name: "w" }, undefined, undefined, ctx);
+		expect(started.isError).toBe(false);
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
 		await f.emit("agent_settled", ctx);
 		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		const pid = started.details.pid as number;
+		await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
+		await waitFor(() => !alive(pid));
+	});
+
+	it("silently disables child monitors without TUI warning when monitorRoot cannot be created", async () => {
+		const f = createMonitorHost("general-purpose#0123abcd");
+		const badRoot = join(tmp.dir, "not-a-dir");
+		writeFileSync(badRoot, "file");
+		register(f.pi, defaultConfig(), badRoot);
+		const ctx = fakeCtx();
+		await f.emit("session_start", ctx);
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		const res = await f.tools
+			.get("monitor_start")
+			.execute("1", { argv: ["node", "-e", STAY], name: "w" }, undefined, undefined, ctx);
+		expect(res.isError).toBe(true);
+		expect(res.content[0]?.text).toContain("monitors are not available");
 	});
 
 	it("kills every child on session_shutdown, whatever the reason", async () => {
@@ -321,19 +353,6 @@ describe("monitor extension", () => {
 			await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason });
 			await waitFor(() => !alive(pid));
 		}
-	});
-
-	it("is inert in child sessions: tools hidden, nothing spawned", async () => {
-		const f = createMonitorHost("general-purpose#0123abcd");
-		register(f.pi, defaultConfig());
-		const ctx = fakeCtx();
-		await f.emit("session_start", ctx);
-		expect(f.active()).toEqual(["read"]);
-		await expect(
-			f.tools.get("monitor_start").execute("1", { argv: ["node", "-e", STAY], name: "w" }, undefined, undefined, ctx),
-		).rejects.toThrow("monitor_start is not available in subagents");
-		await f.commands.get("monitor").handler("", ctx);
-		expect(ctx.ui.notify.mock.calls.at(-1)?.[1]).toBe("warning");
 	});
 
 	it("shows no widget outside the TUI", async () => {
@@ -448,5 +467,35 @@ describe("monitor extension with controlled children", () => {
 				'm2 "odd" exited (code ?) after 5s, 0 lines, pid 900001, wake: fixture',
 			].join("\n"),
 		);
+	});
+
+	it("stops all running monitors in the matching session on MONITOR_STOP_ALL_EVENT", async () => {
+		const f = createMonitorHost("general-purpose#11111111");
+		const clock = new FakeClock();
+		const children = new ControlledProcesses(clock);
+		register(f.pi, defaultConfig(), tmp.dir, { clock, spawnMonitor: children.spawn });
+		const deliver = (payload: unknown) => {
+			for (const handler of f.bus.subscribers.get(MONITOR_STOP_ALL_EVENT) ?? []) handler(payload);
+		};
+
+		// Before session_start (`!manager`) or malformed payloads: safe no-op.
+		deliver(null);
+		const ctx = fakeCtx("rpc", "child-A");
+		await f.emit("session_start", ctx);
+		const start = (params: Any) => f.tools.get("monitor_start").execute("c", params, undefined, undefined, ctx);
+		await start({ argv: ["fixture"], name: "mon-a" });
+		const proc = children.last;
+		expect(proc.alive).toBe(true);
+
+		deliver(null);
+		deliver({ sessionId: "other-session", register: vi.fn() });
+		deliver({ sessionId: "child-A", register: "not-a-fn" });
+		expect(proc.alive).toBe(true);
+
+		const pending: Promise<unknown>[] = [];
+		deliver({ sessionId: "child-A", register: (work: Promise<unknown>) => pending.push(work) });
+		expect(pending).toHaveLength(1);
+		await Promise.all(pending);
+		expect(proc.alive).toBe(false);
 	});
 });

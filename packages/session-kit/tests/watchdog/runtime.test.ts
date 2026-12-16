@@ -28,13 +28,14 @@ describe("watchdog runtime", () => {
 	async function start(
 		options: {
 			template?: boolean;
+			skill?: boolean;
 			sessionName?: string;
 			mode?: "rpc" | "tui" | "print";
 			useRealClock?: boolean;
 			extra?: (pi: ExtensionAPI) => void;
 		} = {},
 	): Promise<Harness> {
-		const { template = true, sessionName, mode = "rpc", useRealClock = false, extra } = options;
+		const { template = true, skill = false, sessionName, mode = "rpc", useRealClock = false, extra } = options;
 		clock = new FakeClock();
 		notify = notifyMock();
 		const root = makeTestTempDir("watchdog-runtime-", (fn) => {
@@ -43,12 +44,24 @@ describe("watchdog runtime", () => {
 		const agentDir = join(root, "agent");
 		mkdirSync(join(agentDir, "prompts"), { recursive: true });
 		if (template) writeFileSync(join(agentDir, "prompts", "orchestrator.md"), "Drive the queue: $ARGUMENTS\n");
+		const skillPaths: string[] = [];
+		if (skill) {
+			const skillDir = join(root, "skills", "orchestrator");
+			mkdirSync(skillDir, { recursive: true });
+			const skillFile = join(skillDir, "SKILL.md");
+			writeFileSync(
+				skillFile,
+				"---\nname: orchestrator\ndescription: Drive the fleet\ndisable-model-invocation: true\n---\nSkill fleet loop.\n",
+			);
+			skillPaths.push(skillFile);
+		}
 		const loader = new DefaultResourceLoader({
 			cwd: root,
 			agentDir,
 			settingsManager: SettingsManager.inMemory(),
 			noExtensions: true,
-			noSkills: true,
+			noSkills: !skill,
+			additionalSkillPaths: skillPaths,
 			noThemes: true,
 			noContextFiles: true,
 			extensionFactories: [
@@ -86,6 +99,40 @@ describe("watchdog runtime", () => {
 	}
 
 	afterEach(teardown);
+
+	it("arms on /skill:orchestrator and transforms /orchestrator to /skill:orchestrator when the skill is loaded", async () => {
+		const session = await start({ template: false, skill: true, useRealClock: true });
+		session.setResponses([fauxAssistantMessage("from transformed"), fauxAssistantMessage("from direct skill")]);
+		await session.session.prompt("/orchestrator ship #1773");
+		expect(spoken(session)).toEqual(["from transformed"]);
+		const firstUser = session.session.messages.find((m) => m.role === "user");
+		if (!firstUser) throw new Error("expected first user message");
+		expect(getMessageText(firstUser)).toContain('<skill name="orchestrator"');
+		expect(getMessageText(firstUser)).toContain("ship #1773");
+		await session.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+
+		// Zero-argument transform and direct `/skill:orchestrator` invocation also arm cleanly.
+		const zeroArg = await start({ template: false, skill: true, useRealClock: true });
+		zeroArg.setResponses([fauxAssistantMessage("zero arg")]);
+		await zeroArg.session.prompt("/orchestrator");
+		await zeroArg.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+
+		const directSkill = await start({ template: false, skill: true, useRealClock: true });
+		directSkill.setResponses([fauxAssistantMessage("direct")]);
+		await directSkill.session.prompt("/skill:orchestrator direct queue");
+		await directSkill.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+	});
+
+	it("does not arm when /skill:orchestrator fails to expand", async () => {
+		const session = await start({ template: true, skill: false });
+		session.setResponses([fauxAssistantMessage("unexpanded")]);
+		await session.session.prompt("/skill:orchestrator missing");
+		await session.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("no orchestrator assignment", "info");
+	});
 
 	it("arms only a real expanded template, including zero arguments", async () => {
 		const session = await start({ useRealClock: true });

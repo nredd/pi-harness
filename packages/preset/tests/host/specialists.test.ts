@@ -27,13 +27,21 @@ import {
 } from "./agents-support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
+	Explore: {
+		required: [...READS, "ls", ...WEB],
+		forbidden: [...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...MUTATIONS],
+	},
+	Plan: {
+		required: [...READS, "ls", ...WEB],
+		forbidden: [...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...MUTATIONS],
+	},
 	"review-standards": {
-		required: [...READS, ...GIT_READS],
-		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
+		required: [...READS, ...GIT_READS, ...WEB],
+		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS],
 	},
 	"review-spec": {
-		required: [...READS, ...GIT_READS],
-		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
+		required: [...READS, ...GIT_READS, ...WEB],
+		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS],
 	},
 	"review-coherence": {
 		required: [...READS, ...GIT_READS],
@@ -41,17 +49,45 @@ const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 	},
 	architect: { required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: MUTATIONS },
 	critic: {
-		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "py_test", "cargo_test"],
+		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "js_test", "py_test", "cargo_test"],
 		forbidden: [...MUTATIONS, GH_DIFF],
 	},
-	orchestrator: { required: [...READS, "ls", ...GIT_READS, ...GH_CONTEXT, ...WEB], forbidden: [...MUTATIONS, GH_DIFF] },
+	orchestrator: {
+		required: [
+			...READS,
+			"ls",
+			"edit",
+			"write",
+			"bash",
+			"Agent",
+			"git_commit",
+			...GIT_READS,
+			...GH_CONTEXT,
+			GH_DIFF,
+			...WEB,
+		],
+		forbidden: ["memory_write", "scratchpad"],
+	},
 	"principal-investigator": {
-		required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB, "py_test", "cargo_test"],
-		forbidden: MUTATIONS,
+		required: [
+			...READS,
+			"edit",
+			"write",
+			"bash",
+			"Agent",
+			...GIT_READS,
+			...GH_CONTEXT,
+			GH_DIFF,
+			...WEB,
+			"js_test",
+			"py_test",
+			"cargo_test",
+		],
+		forbidden: ["git_commit", "git_worktree_remove", "git_worktree_prune", "memory_write", "scratchpad"],
 	},
 	researcher: { required: [...READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: [...MUTATIONS, ...GIT_READS] },
 	verifier: {
-		required: [...READS, "bash", "git_status", "git_log", "git_diff"],
+		required: [...READS, "bash", "git_status", "git_log", "git_diff", ...WEB],
 		forbidden: MUTATIONS.filter((t) => t !== "bash"),
 	},
 	debugger: {
@@ -104,10 +140,10 @@ it.each(Object.keys(SURFACES))("specialists expose their declared surfaces: %s",
 });
 
 it.each([
+	"Explore",
+	"Plan",
 	"architect",
 	"critic",
-	"orchestrator",
-	"principal-investigator",
 	"researcher",
 	"review-coherence",
 	"review-spec",
@@ -122,18 +158,17 @@ it.each([
 	expect(readFileSync(path, "utf8")).toBe(original);
 });
 
-it("orchestrator child keeps its shipping-contract skill (not isolated)", async () => {
-	const probe: Step = (ctx) =>
-		fauxAssistantMessage(
-			JSON.stringify(ctx.messages).includes("# Preloaded Skill: shipping-contract") ? "SKILL present" : "SKILL absent",
-		);
-	expect(await ask(h, "orchestrator", [probe])).toBe("SKILL present");
+it("orchestrator child preloads both orchestrator and shipping-contract skills", async () => {
+	const probe: Step = (ctx) => {
+		const raw = JSON.stringify(ctx.messages);
+		const both =
+			raw.includes("# Preloaded Skill: orchestrator") && raw.includes("# Preloaded Skill: shipping-contract");
+		return fauxAssistantMessage(both ? "SKILLS present" : "SKILLS absent");
+	};
+	expect(await ask(h, "orchestrator", [probe])).toBe("SKILLS present");
 });
 
-it("debugger excludes commit despite always-active defaults", async () => {
-	const answer = await ask(h, "debugger", [
-		toolCall("git_commit", { subject: "Sneak", paths: ["x"], push: false }),
-		report,
-	]);
+it.each(["debugger", "principal-investigator"])("%s excludes commit despite always-active defaults", async (type) => {
+	const answer = await ask(h, type, [toolCall("git_commit", { subject: "Sneak", paths: ["x"], push: false }), report]);
 	expect(answer).toMatch(unavailable("git_commit"));
 });
