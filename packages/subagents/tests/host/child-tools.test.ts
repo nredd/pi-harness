@@ -5,13 +5,13 @@
  *   and finish their own per-session monitors, isolated from parent monitors and reaped on settle
  * - narrowed read-only children (`architect`) cannot execute `monitor_start`
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
 	agentStack,
 	ask,
@@ -24,6 +24,7 @@ import {
 } from "../../../preset/tests/host/agents-support.ts";
 import { createSessionKit } from "../../../session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtures/session.ts";
+import { resolveTrustedExecutable } from "../../src/child-monitors.ts";
 import childProbe from "./fixtures/child-probe.ts";
 import { OPTIONS } from "./fixtures/pi-session-kit/index.ts";
 import { isolateStackHome, loadExtension, packageDir } from "./support.ts";
@@ -75,13 +76,24 @@ it.each([false, true])(
 			expect(processes.calls).toHaveLength(1);
 
 			// Child 1 (`general-purpose`) probes parent-only tools (denied), cannot read parent's monitor,
-			// starts its own monitor, yields, gets woken on monitor exit, reads output, and hands back!
+			// is denied unapproved argv / match / wake / long timeout / wrong cwd with ZERO spawns,
+			// starts approved `make check`, yields, gets woken on exit, reads output, and hands back!
+			const resolvedMake = resolveTrustedExecutable("make");
+			if (!resolvedMake) throw new Error("make binary missing in trusted dirs");
 			const answer = await ask(h, "general-purpose", [
 				toolCall("session_kit_child_scope_probe", {}),
 				toolCall("goal_update", { status: "complete", evidence: "forbidden" }),
 				toolCall("orchestrator_checkpoint", { action: "status" }),
 				toolCall("monitor_read", { id: "parent-mon" }),
-				toolCall("monitor_start", { argv: ["/controlled/child-check"], name: "dev-check" }),
+				toolCall("monitor_stop", { id: "parent-mon" }),
+				toolCall("monitor_start", { argv: ["gh", "run", "watch", "1"], name: "ci-denied" }),
+				toolCall("monitor_start", { argv: ["sh", "-c", "echo pwn"], name: "sh-denied" }),
+				toolCall("monitor_start", { argv: ["./make", "check"], name: "rel-denied" }),
+				toolCall("monitor_start", { argv: ["make", "check", "EXTRA=1"], name: "args-denied" }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "wake-denied", wake: true }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "match-denied", match: "PASS" }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "timeout-denied", timeout_s: 7200 }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "dev-check" }),
 				() => {
 					const childProc = processes.last;
 					setTimeout(() => {
@@ -94,6 +106,7 @@ it.each([false, true])(
 			]);
 			expect(answer).toContain("LOCAL CHECK GREEN");
 			expect(processes.calls).toHaveLength(2);
+			expect(processes.calls[1]).toEqual({ argv: [resolvedMake, "check"], cwd: realpathSync(home.root) });
 			expect(parentProc.terminations).toEqual([]);
 
 			const snapshot = JSON.parse(readFileSync(join(home.root, "child-scope.json"), "utf8")) as {
@@ -126,16 +139,18 @@ it.each([false, true])(
 			const crossOwnerRead = calls.find((c) => c.name === "monitor_read");
 			expect(crossOwnerRead?.isError).toBe(true);
 			expect(JSON.stringify(crossOwnerRead?.result)).toContain("parent-mon");
+			const deniedStarts = calls.filter((c) => c.name === "monitor_start");
+			expect(deniedStarts.filter((c) => c.isError)).toHaveLength(7);
 
 			// Child 2 (`general-purpose`, retained in memory after settle) starts a monitor and hits its turn
 			// limit while the monitor is still running; `childMonitors.stopActive()` reaps the child's leftover
-			// monitor at settle without touching the parent's monitor.
+			// monitor at settle without touching the parent's monitor, and a late exit after settle sends no wake.
 			const cappedAnswer = await ask(
 				h,
 				"general-purpose",
 				[
 					toolCall("search_tools", { query: "background monitor", kind: "tool" }),
-					toolCall("monitor_start", { argv: ["/controlled/leftover"], name: "leftover-mon" }),
+					toolCall("monitor_start", { argv: ["make", "check"], name: "leftover-mon" }),
 					report,
 				],
 				{ max_turns: 2 },
@@ -146,13 +161,33 @@ it.each([false, true])(
 			expect(leftoverProc.alive).toBe(false);
 			expect(parentProc.terminations).toEqual([]);
 
+			// Child 3 starts `make check`, explicitly stops it with monitor_stop, and also tests timeout wake.
+			const timeoutAnswer = await ask(h, "general-purpose", [
+				toolCall("search_tools", { query: "background monitor", kind: "tool" }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "stop-me" }),
+				toolCall("monitor_stop", { id: "stop-me" }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "time-me", timeout_s: 5 }),
+				() => {
+					const proc = processes.last;
+					setTimeout(() => {
+						clock.advance(5_000);
+						proc.exit(null, "SIGTERM");
+					}, 10);
+					return fauxAssistantMessage("waiting for timeout...");
+				},
+				toolCall("monitor_read", { id: "time-me" }),
+				report,
+			]);
+			expect(timeoutAnswer).toContain("timeout (SIGTERM)");
+			expect(processes.calls).toHaveLength(5);
+
 			// Narrowed read-only child (`architect`) does not load session-kit and cannot spawn a monitor.
 			const archAnswer = await ask(h, "architect", [
-				toolCall("monitor_start", { argv: ["/bin/echo", "DENIED"], name: "nope" }),
+				toolCall("monitor_start", { argv: ["make", "check"], name: "nope" }),
 				report,
 			]);
 			expect(archAnswer).toMatch(unavailable("monitor_start"));
-			expect(processes.calls).toHaveLength(3);
+			expect(processes.calls).toHaveLength(5);
 		} finally {
 			await closeAgentStack(h);
 			delete (globalThis as Record<symbol, unknown>)[OPTIONS];
@@ -161,3 +196,76 @@ it.each([false, true])(
 	},
 	20_000,
 );
+
+describe("real child monitor process reaping", () => {
+	function isAlive(pid: number): boolean {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	it("reaps real `make check` leader and background grandchild on child settle without leaks", async () => {
+		const home = isolateStackHome();
+		const monitorRoot = join(home.root, "monitors");
+		const kitOptions = {
+			config: configFor("monitor"),
+			agentDir: join(home.root, "agent"),
+			monitorRoot,
+		};
+		const OPTIONS_KEY = Symbol.for("pi-stack-tests:kit-options");
+		(globalThis as Record<symbol, unknown>)[OPTIONS_KEY] = kitOptions;
+		const kit = createSessionKit(kitOptions);
+		const kitPackage = fileURLToPath(new URL("fixtures/pi-session-kit", import.meta.url));
+		const subagentsPackage = join(ROOT, "packages/subagents");
+		const pidFile = join(home.root, "grandchild.pid");
+		const pidTmp = `${pidFile}.tmp`;
+		writeFileSync(
+			join(home.root, "Makefile"),
+			`check:\n\t@sh -c 'sleep 30 & pid=$$!; echo "$$pid" > "${pidTmp}" && mv "${pidTmp}" "${pidFile}"; wait'\n`,
+		);
+		jsonFile(join(home.root, "agent/settings.json"), {
+			packages: [join(ROOT, "packages/preset"), subagentsPackage, kitPackage],
+		});
+		const h = await agentStack(home.root, {
+			factories: [kit],
+			packages: [subagentsPackage, kitPackage],
+		});
+		try {
+			const reply = await ask(
+				h,
+				"general-purpose",
+				[
+					toolCall("monitor_start", { argv: ["make", "check"], name: "real-make" }),
+					async () => {
+						const waitDeadline = Date.now() + 5_000;
+						while (!existsSync(pidFile) && Date.now() < waitDeadline) {
+							await new Promise((r) => setTimeout(r, 25));
+						}
+						return toolCall("monitor_read", { id: "real-make" });
+					},
+					report,
+				],
+				{ max_turns: 2 },
+			);
+			const pidMatch = /pid (\d+)/.exec(reply);
+			const leaderPid = Number(pidMatch?.[1]);
+			expect(Number.isInteger(leaderPid) && leaderPid > 0, reply).toBe(true);
+			expect(isAlive(leaderPid)).toBe(false);
+			expect(existsSync(pidFile)).toBe(true);
+			const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
+			expect(Number.isInteger(grandchildPid) && grandchildPid > 0).toBe(true);
+			const deadline = Date.now() + 2000;
+			while (isAlive(grandchildPid) && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			expect(isAlive(grandchildPid)).toBe(false);
+		} finally {
+			await closeAgentStack(h);
+			delete (globalThis as Record<symbol, unknown>)[OPTIONS_KEY];
+			home.cleanup();
+		}
+	}, 20_000);
+});

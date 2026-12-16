@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../src/config.ts";
 import {
 	MESSAGE_TYPE,
+	MONITOR_CHILD_GATE_EVENT,
+	MONITOR_CHILD_GATE_VERSION,
 	MONITOR_STARTED_EVENT,
 	MONITOR_STOP_ALL_EVENT,
 	MONITOR_STOPPED_EVENT,
@@ -307,22 +309,125 @@ describe("monitor extension", () => {
 		expect(f.emitted).toEqual([]);
 	});
 
-	it("runs headless monitors in child sessions without attaching a widget, notifying on settle, or sweeping peers", async () => {
+	it("runs headless monitors in child sessions only with fail-closed admission and live wake permission", async () => {
+		const clock = new FakeClock();
+		const children = new ControlledProcesses(clock);
 		const f = createMonitorHost("general-purpose#0123abcd");
-		register(f.pi, defaultConfig());
-		const ctx = fakeCtx();
+		vi.mocked(f.bus.emit).mockImplementation((channel: string, data: unknown) => {
+			f.emitted.push([channel, data]);
+			for (const handler of f.bus.subscribers.get(channel) ?? []) handler(data);
+		});
+		register(f.pi, defaultConfig(), tmp.dir, { clock, spawnMonitor: children.spawn });
+		const ctx = fakeCtx("rpc", "child-sess");
 		await f.emit("session_start", ctx);
 		expect(f.active()).toEqual(["read", "monitor_start", "monitor_read", "monitor_stop"]);
-		const started = await f.tools
+
+		// 0 replies -> unavailable, 0 spawns.
+		const ungranted = await f.tools
 			.get("monitor_start")
-			.execute("1", { argv: ["node", "-e", STAY], name: "w" }, undefined, undefined, ctx);
+			.execute("1", { argv: ["make", "check"], name: "w" }, undefined, undefined, ctx);
+		expect(ungranted).toMatchObject({ isError: true, content: [{ text: "child monitor admission is unavailable" }] });
+		expect(children.calls).toEqual([]);
+
+		// >1 replies -> ambiguous, 0 spawns.
+		const unsub1 = f.pi.events.on(MONITOR_CHILD_GATE_EVENT, (req: Any) =>
+			req.reply({ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["/usr/bin/make", "check"] }),
+		);
+		const unsub2 = f.pi.events.on(MONITOR_CHILD_GATE_EVENT, (req: Any) =>
+			req.reply({ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["/usr/bin/make", "check"] }),
+		);
+		const ambiguous = await f.tools
+			.get("monitor_start")
+			.execute("1", { argv: ["make", "check"], name: "w" }, undefined, undefined, ctx);
+		expect(ambiguous).toMatchObject({ isError: true, content: [{ text: "ambiguous child monitor admission" }] });
+		expect(children.calls).toEqual([]);
+		unsub1();
+		unsub2();
+		f.bus.subscribers.delete(MONITOR_CHILD_GATE_EVENT);
+
+		// Denied without reason -> default reason; denied with reason -> explicit reason; invalid resolvedArgv -> denied.
+		for (const replyPayload of [
+			{ version: 99, admitted: true, resolvedArgv: ["/usr/bin/make", "check"] },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: false },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: false, reason: "denied by policy" },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: true },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: [] },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["/usr/bin/make", 123] },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["/usr/bin/make", "ch\0eck"] },
+			{ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["make", "check"] },
+		]) {
+			f.bus.subscribers.delete(MONITOR_CHILD_GATE_EVENT);
+			f.pi.events.on(MONITOR_CHILD_GATE_EVENT, (req: Any) => req.reply(replyPayload));
+			const denied = await f.tools
+				.get("monitor_start")
+				.execute("1", { argv: ["make", "check"], name: "w" }, undefined, undefined, ctx);
+			expect(denied.isError).toBe(true);
+			expect(children.calls).toEqual([]);
+		}
+
+		// Admitted start snapshots params once, uses exact resolvedArgv, enforces exit-only, and wakes only when allowed.
+		f.bus.subscribers.delete(MONITOR_CHILD_GATE_EVENT);
+		let wakeAllowed = true;
+		let sendMalformedWake = false;
+		f.pi.events.on(MONITOR_CHILD_GATE_EVENT, (req: Any) => {
+			if (req.action === "start") {
+				req.reply({
+					version: MONITOR_CHILD_GATE_VERSION,
+					admitted: true,
+					resolvedArgv: ["/resolved/bin/make", "check"],
+				});
+			} else if (req.action === "wake") {
+				if (sendMalformedWake) req.reply({ version: 2, allowed: true });
+				else req.reply({ version: MONITOR_CHILD_GATE_VERSION, allowed: wakeAllowed });
+			}
+		});
+		let argvReads = 0;
+		const singleReadInput = { name: "w", match: "SHOULD_CLEAR", wake: true } as Record<string, unknown>;
+		Object.defineProperty(singleReadInput, "argv", {
+			enumerable: true,
+			get() {
+				argvReads += 1;
+				return argvReads === 1 ? ["make", "check"] : ["sh", "-c", "evil"];
+			},
+		});
+		const started = await f.tools.get("monitor_start").execute("1", singleReadInput, undefined, undefined, ctx);
 		expect(started.isError).toBe(false);
+		expect(argvReads).toBe(1);
+		expect(started.details).toMatchObject({ wake: false, match: undefined });
+		expect(children.calls).toEqual([{ argv: ["/resolved/bin/make", "check"], cwd: ctx.cwd }]);
 		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
 		await f.emit("agent_settled", ctx);
 		expect(ctx.ui.notify).not.toHaveBeenCalled();
-		const pid = started.details.pid as number;
-		await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
-		await waitFor(() => !alive(pid));
+		children.last.exit(0);
+		await waitFor(() => f.sendMessage.mock.calls.length === 1);
+
+		// Post-settle / denied wake (allowed: false, wrong version, or 0 replies) drops sendMessage.
+		wakeAllowed = false;
+		await f.tools.get("monitor_start").execute("2", { argv: ["make", "check"], name: "w2" }, undefined, undefined, ctx);
+		children.last.exit(0);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(f.sendMessage.mock.calls).toHaveLength(1);
+
+		sendMalformedWake = true;
+		await f.tools.get("monitor_start").execute("3", { argv: ["make", "check"], name: "w3" }, undefined, undefined, ctx);
+		children.last.exit(0);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(f.sendMessage.mock.calls).toHaveLength(1);
+
+		// 0 replies on wake drops sendMessage cleanly too.
+		sendMalformedWake = false;
+		wakeAllowed = true;
+		await f.tools
+			.get("monitor_start")
+			.execute("3b", { argv: ["make", "check"], name: "w3b" }, undefined, undefined, ctx);
+		const missingWakeProc = children.last;
+		f.bus.subscribers.delete(MONITOR_CHILD_GATE_EVENT);
+		missingWakeProc.exit(0);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(f.sendMessage.mock.calls).toHaveLength(1);
+
+		await f.tools.get("monitor_start").execute("4", { argv: ["make", "check"], name: "w4" }, undefined, undefined, ctx);
+		expect(children.calls).toHaveLength(4);
 	});
 
 	it("silently disables child monitors without TUI warning when monitorRoot cannot be created", async () => {
@@ -473,7 +578,16 @@ describe("monitor extension with controlled children", () => {
 		const f = createMonitorHost("general-purpose#11111111");
 		const clock = new FakeClock();
 		const children = new ControlledProcesses(clock);
+		vi.mocked(f.bus.emit).mockImplementation((channel: string, data: unknown) => {
+			f.emitted.push([channel, data]);
+			for (const handler of f.bus.subscribers.get(channel) ?? []) handler(data);
+		});
 		register(f.pi, defaultConfig(), tmp.dir, { clock, spawnMonitor: children.spawn });
+		f.pi.events.on(MONITOR_CHILD_GATE_EVENT, (req: Any) => {
+			if (req.action === "start") {
+				req.reply({ version: MONITOR_CHILD_GATE_VERSION, admitted: true, resolvedArgv: ["/usr/bin/make", "check"] });
+			}
+		});
 		const deliver = (payload: unknown) => {
 			for (const handler of f.bus.subscribers.get(MONITOR_STOP_ALL_EVENT) ?? []) handler(payload);
 		};
@@ -483,7 +597,7 @@ describe("monitor extension with controlled children", () => {
 		const ctx = fakeCtx("rpc", "child-A");
 		await f.emit("session_start", ctx);
 		const start = (params: Any) => f.tools.get("monitor_start").execute("c", params, undefined, undefined, ctx);
-		await start({ argv: ["fixture"], name: "mon-a" });
+		await start({ argv: ["make", "check"], name: "mon-a" });
 		const proc = children.last;
 		expect(proc.alive).toBe(true);
 

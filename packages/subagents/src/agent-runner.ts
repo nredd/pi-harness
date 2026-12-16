@@ -982,7 +982,12 @@ export async function drainBackgroundWakes(
 			const onParentAbort = () => wakeController.abort();
 			signal?.addEventListener("abort", onParentAbort, { once: true });
 			const unsubscribe = session.subscribe((event) => {
-				if (event.type === "agent_start" || event.type === "turn_end" || event.type === "agent_settled") {
+				if (
+					event.type === "agent_start" ||
+					event.type === "turn_start" ||
+					event.type === "turn_end" ||
+					event.type === "agent_settled"
+				) {
 					interruptedByMonitor = true;
 					wakeController.abort();
 				}
@@ -1819,6 +1824,8 @@ async function runClaimedAgent(
 		throw new Error(sessionToolRefusal);
 	}
 
+	// Child monitor admission (#1727): judged at the owned boundary (after identity/scope, before Plan).
+	childCallGate.monitorReason = (identity, input, cwd) => childMonitors.admitToolCall(identity.name, input, cwd);
 	// Plan mode (#437): judged at the owned boundary, and first by the early veto.
 	// Read per call, because the manager decides the gate per run (spawn, resume).
 	const planGate = options.planGate;
@@ -1861,6 +1868,10 @@ async function runClaimedAgent(
 	const startLen = session.messages.length;
 	let structuredRetried = false;
 
+	childMonitors.beginRun({
+		authorizedCwd: effectiveCwd,
+		isPlanning: () => Boolean(options.planGate?.policy),
+	});
 	try {
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
@@ -1884,6 +1895,7 @@ async function runClaimedAgent(
 			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 		}
 	} finally {
+		childMonitors.endRun();
 		await childMonitors.stopActive();
 		run.unsubscribe();
 		collector.unsubscribe();
@@ -1999,12 +2011,15 @@ async function resumeClaimedAgent(
 		maxTurns: resolveEffectiveMaxTurns(options.maxTurns, getAgentConfig(options.type)?.maxTurns),
 	});
 
+	const childMonitors = getChildMonitors(session);
+	childMonitors?.beginRun({ isPlanning: () => Boolean(options.planPolicy) });
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await promptChild(session, prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 	} finally {
-		await getChildMonitors(session)?.stopActive();
+		childMonitors?.endRun();
+		await childMonitors?.stopActive();
 		collector.unsubscribe();
 		run.unsubscribe();
 		cleanupAbort();

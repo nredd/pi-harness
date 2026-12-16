@@ -119,7 +119,7 @@ work warns on every settle. Parent-held work warns when nothing is armed; a veri
 completion wake makes it informational. Waiting-only reports are info and repeat only when grouping,
 owner, agent state, wake eligibility or blocker identity/status/owner changes, or after a new human prompt.
 
-A monitor arms *only* todos passed to `monitor_start({todo: id})` (or a list, up to 20), via
+A monitor arms *only* existing open (`pending` or `in_progress`) todos of the same live bound session passed to `monitor_start({todo: id})` (or a list, up to 20), via
 `session-kit:monitor:started` / `:stopped` payload
 `{sessionId, id, name, wake, match?, todos?}`. Unlinked monitors arm none. Linked held work reads
 `waiting on a monitor, which wakes the parent`; stopping/expiry returns unfinished work to held.

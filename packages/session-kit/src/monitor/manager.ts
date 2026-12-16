@@ -44,6 +44,7 @@ export interface ManagerOptions {
 export class MonitorError extends Error {}
 
 const SHUTTING_DOWN = "this session is shutting down";
+const START_STOPPED = "monitor start was stopped";
 
 /** A thrown value's message; custom spawners may reject with anything, even values that throw on conversion. */
 function messageOf(error: unknown): string {
@@ -58,7 +59,7 @@ function messageOf(error: unknown): string {
  * Read caller-owned input once into plain data. Getters, proxies and iterators run here, before the
  * disposal check, admission and reservation, so no caller code can run between those steps.
  */
-function snapshotParams(params: StartParams): StartParams {
+export function snapshotParams(params: StartParams): StartParams {
 	const { argv, name, match, wake, timeout_s, todo } = params;
 	return {
 		argv: Array.isArray(argv) ? Array.from(argv) : argv,
@@ -77,6 +78,7 @@ function snapshotParams(params: StartParams): StartParams {
 interface PendingStart {
 	name: string;
 	proc?: MonitorProcess;
+	aborted?: boolean;
 	done: Promise<void>;
 }
 
@@ -230,8 +232,8 @@ export class MonitorManager {
 		// Runs in the spawn's own synchronous turn: from here the exit backstop and disposal own the leader.
 		const record = (started: MonitorProcess): void => {
 			pending.proc = started;
-			if (this.disposed) {
-				// Reported after disposal snapshotted the pending starts: nobody else will kill it now.
+			if (this.disposed || pending.aborted) {
+				// Reported after disposal or stopAll snapshotted pending starts: nobody else will kill it now.
 				started.killNow();
 				return;
 			}
@@ -270,9 +272,10 @@ export class MonitorManager {
 			await this.abandon(id, proc);
 			throw new MonitorError("monitor spawner did not report the started process");
 		}
-		if (this.disposed) {
+		const stoppedAfterSpawn = this.stoppedError(pending);
+		if (stoppedAfterSpawn) {
 			await this.abandon(id, proc);
-			throw new MonitorError(SHUTTING_DOWN);
+			throw stoppedAfterSpawn;
 		}
 		if (recordFailed) {
 			await this.abandon(id, proc);
@@ -300,8 +303,9 @@ export class MonitorManager {
 				this.clock,
 			);
 			timeoutTimer = this.clock.setTimeout(() => this.finishRequested(monitor as Monitor, "timeout"), timeoutMs);
-			// Register nothing a disposal that began during setup has already snapshotted.
-			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
+			// Register nothing a disposal or stopAll that began during setup has already snapshotted.
+			const stoppedDuringSetup = this.stoppedError(pending);
+			if (stoppedDuringSetup) throw stoppedDuringSetup;
 		} catch (error) {
 			timeoutTimer?.cancel();
 			coalescer?.cancel();
@@ -346,6 +350,12 @@ export class MonitorManager {
 		return m;
 	}
 
+	private stoppedError(pending: PendingStart): MonitorError | undefined {
+		if (this.disposed) return new MonitorError(SHUTTING_DOWN);
+		if (pending.aborted) return new MonitorError(START_STOPPED);
+		return undefined;
+	}
+
 	/** Kill an unregistered leader and keep its recovery record until its exit is processed. */
 	private async abandon(id: string, proc: MonitorProcess): Promise<void> {
 		proc.killNow();
@@ -363,9 +373,14 @@ export class MonitorManager {
 	}
 
 	async stopAll(): Promise<MonitorInfo[]> {
+		const pending = [...this.starting.values()];
+		for (const p of pending) {
+			p.aborted = true;
+			p.proc?.killNow();
+		}
 		const running = [...this.monitors.values()].filter((m) => m.status === "running");
 		for (const m of running) this.finishRequested(m, "stop");
-		await Promise.all(running.map((m) => m.done));
+		await Promise.all([...running.map((m) => m.done), ...pending.map((p) => p.done)]);
 		return running.map(toInfo);
 	}
 
@@ -436,7 +451,7 @@ export class MonitorManager {
 
 	private emitBatch(m: Monitor, batch: CoalescedBatch<TaggedLine>): void {
 		// `Coalescer` never flushes an empty batch; a window can still close while disposing.
-		if (this.disposed) return;
+		if (this.disposed || m.stopReason === "stop") return;
 		const wake = m.wake || batch.droppedMatched || batch.items.some((l) => l.matched);
 		if (wake) this.deliver(m, batch, { final: false, wake });
 	}

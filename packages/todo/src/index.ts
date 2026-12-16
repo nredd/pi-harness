@@ -36,6 +36,7 @@ import {
 	getActiveRenderSession,
 	getRenderState,
 	getState,
+	getTodos,
 	replaceState,
 	setActiveRenderSession,
 	sid,
@@ -207,8 +208,20 @@ export default function (
 		clearElsewhere(sessionId);
 		pi.events.emit(SUBAGENT_ANNOUNCE_SURVIVORS_EVENT, {});
 	};
+	const liveSessions = new Set<string>();
 	// session-kit monitor lifecycle -> whether a wake is armed at a settle. Carries its own session id.
-	for (const channel of MONITOR_LIFECYCLE_EVENTS) pi.events.on(channel, (data) => applyMonitorEvent(channel, data));
+	for (const channel of MONITOR_LIFECYCLE_EVENTS) {
+		pi.events.on(channel, (data) =>
+			applyMonitorEvent(channel, data, (sessionId) => {
+				if (!liveSessions.has(sessionId)) return undefined;
+				return new Set(
+					getTodos(sessionId)
+						.filter((t) => t.status === "pending" || t.status === "in_progress")
+						.map((t) => t.id),
+				);
+			}),
+		);
+	}
 	const planHooks = registerPlanHooks(
 		pi,
 		async (sessionId) => {
@@ -302,6 +315,7 @@ export default function (
 			managerSessions.set(ctx.sessionManager, id);
 			// Every session replays into its OWN data slot (Phase 1 isolation).
 			replaceState(id, replayFromBranch(ctx));
+			liveSessions.add(id);
 			setForkLineage(id, forkAncestry(ctx.sessionManager));
 		} catch (e) {
 			// Parity with compact/tree/shutdown: session_start is the fresh-ctx event
@@ -370,6 +384,7 @@ export default function (
 		contextSessions.delete(ctx);
 		if (manager) managerSessions.delete(manager);
 		// The shutting-down session's own data slot is always evicted.
+		liveSessions.delete(s);
 		evictSession(s);
 		forgetAgents(s);
 		forgetMonitors(s);

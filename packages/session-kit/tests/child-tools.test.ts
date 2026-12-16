@@ -34,6 +34,12 @@ describe("parent-only capabilities and child monitors", () => {
 			expect(fake.tool(name).exposure, name).not.toBe("hidden");
 			expect(await fake.emit("tool_call", { toolName: name })).toBeUndefined();
 		}
+		// Without an active admission handler on the child bus, monitor_start fails closed.
+		await expect(
+			fake
+				.tool("monitor_start")
+				.execute("id", { argv: ["make", "check"], name: "ungranted" }, undefined, undefined, fake.ctx),
+		).resolves.toMatchObject({ isError: true, content: [{ text: "child monitor admission is unavailable" }] });
 		expect(await fake.emit("tool_call", { toolName: "read" })).toBeUndefined();
 		await fake.emit("session_shutdown");
 	});

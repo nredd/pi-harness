@@ -766,7 +766,7 @@ test("orchestrator is an autonomous fleet driver preloading single-sourced skill
 	]);
 	assert.equal(frontmatter.prompt_mode, "append");
 	assert.ok(!list(frontmatter.allowed_subagents).includes("orchestrator"));
-	assert.ok(agentBody.includes("monitor_start"));
+	assert.ok(agentBody.includes("Never spawn a nested `orchestrator` child, wait on GitHub CI, or merge a PR"));
 	const { frontmatter: skillFrontmatter, body: skillBody } = frontmatterOf("skills/orchestrator/SKILL.md");
 	assert.equal(skillFrontmatter["disable-model-invocation"], true);
 	const { body: promptBody } = frontmatterOf("prompts/orchestrator.md");

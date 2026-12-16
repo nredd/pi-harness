@@ -1,14 +1,23 @@
 /** Unit tests for child-monitors.ts and monitor-aware drainBackgroundWakes (#1727). */
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { drainBackgroundWakes } from "../src/agent-runner.ts";
 import {
 	attachChildMonitors,
+	CHILD_MONITOR_GATE_EVENT,
+	CHILD_MONITOR_GATE_VERSION,
+	CHILD_MONITOR_MAX_TIMEOUT_S,
 	CHILD_MONITOR_STARTED_EVENT,
 	CHILD_MONITOR_STOP_ALL_EVENT,
 	CHILD_MONITOR_STOPPED_EVENT,
+	canonicalPath,
 	createChildMonitorTracker,
+	evaluateChildMonitorStart,
 	getChildMonitors,
+	resolveTrustedExecutable,
 } from "../src/child-monitors.ts";
 
 function fakeBus() {
@@ -28,6 +37,10 @@ function fakeBus() {
 		},
 		emit,
 	};
+}
+
+function withTempDir(run: (dir: string) => void): void {
+	run(makeTestTempDir("child-mon-test-", onTestFinished));
 }
 
 function fakeSession(streaming = false) {
@@ -150,6 +163,322 @@ describe("createChildMonitorTracker", () => {
 		controller.abort();
 		await waitAbort;
 	});
+
+	it("resolves canonical paths and trusted executables across search directories", () => {
+		expect(canonicalPath(undefined)).toBeUndefined();
+		withTempDir((dir) => {
+			expect(canonicalPath(join(dir, "missing"))).toBeUndefined();
+			expect(canonicalPath(dir)).toBe(realpathSync(dir));
+
+			const dirA = join(dir, "a");
+			const dirB = join(dir, "b");
+			const dirC = join(dir, "c");
+			mkdirSync(dirA);
+			mkdirSync(dirB);
+			mkdirSync(dirC);
+			// dirA/make is a subdirectory (not a file); dirB/make is non-executable; dirC/make is executable.
+			mkdirSync(join(dirA, "make"));
+			const nonExec = join(dirB, "make");
+			writeFileSync(nonExec, "#!/bin/sh\n");
+			chmodSync(nonExec, 0o644);
+			const exec = join(dirC, "make");
+			writeFileSync(exec, "#!/bin/sh\n");
+			chmodSync(exec, 0o755);
+
+			expect(resolveTrustedExecutable("make", [join(dir, "missing"), dirA, dirB, dirC])).toBe(realpathSync(exec));
+			expect(resolveTrustedExecutable("make", [dirA, dirB])).toBeUndefined();
+			expect(resolveTrustedExecutable("make")?.endsWith("/make")).toBe(true);
+		});
+	});
+
+	it("enforces fail-closed child monitor admission for exact command, worktree, Plan, and finite exit-only bounds", () => {
+		withTempDir((dir) => {
+			const otherDir = makeTestTempDir("child-mon-other-", onTestFinished);
+			const fakeBin = join(dir, "make");
+			writeFileSync(fakeBin, "#!/bin/sh\n");
+			chmodSync(fakeBin, 0o755);
+			const resolved = realpathSync(fakeBin);
+			const resolveExecutable = () => resolved;
+			expect(
+				evaluateChildMonitorStart(
+					{ argv: ["make", "check"] },
+					{ liveRun: false, planning: false, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+				),
+			).toMatchObject({ ok: false, reason: expect.stringContaining("not active") });
+
+			expect(
+				evaluateChildMonitorStart(
+					{ argv: ["make", "check"] },
+					{ liveRun: true, planning: true, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+				),
+			).toMatchObject({ ok: false, reason: expect.stringContaining("Plan mode") });
+
+			for (const badInput of [null, "str", ["make", "check"]]) {
+				expect(
+					evaluateChildMonitorStart(badInput, {
+						liveRun: true,
+						planning: false,
+						authorizedCwd: dir,
+						callCwd: dir,
+						resolveExecutable,
+					}),
+				).toMatchObject({ ok: false, reason: expect.stringContaining("invalid parameters") });
+			}
+
+			for (const badExitOnly of [
+				{ argv: ["make", "check"], wake: true },
+				{ argv: ["make", "check"], wake: "yes" },
+				{ argv: ["make", "check"], match: "" },
+				{ argv: ["make", "check"], match: "PASS" },
+				{ argv: ["make", "check"], timeout_s: 0 },
+				{ argv: ["make", "check"], timeout_s: CHILD_MONITOR_MAX_TIMEOUT_S + 1 },
+				{ argv: ["make", "check"], timeout_s: Number.NaN },
+				{ argv: ["make", "check"], timeout_s: "60" },
+			]) {
+				expect(
+					evaluateChildMonitorStart(badExitOnly, {
+						liveRun: true,
+						planning: false,
+						authorizedCwd: dir,
+						callCwd: dir,
+						resolveExecutable,
+					}),
+				).toMatchObject({ ok: false });
+			}
+
+			for (const [authorizedCwd, callCwd] of [
+				[undefined, dir],
+				[dir, undefined],
+				[dir, otherDir],
+			]) {
+				expect(
+					evaluateChildMonitorStart(
+						{ argv: ["make", "check"] },
+						{ liveRun: true, planning: false, authorizedCwd, callCwd, resolveExecutable },
+					),
+				).toMatchObject({ ok: false, reason: expect.stringContaining("authorized worktree") });
+			}
+
+			for (const badArgv of [[], "make check", [123, "check"], ["make", "ch\0eck"]]) {
+				expect(
+					evaluateChildMonitorStart(
+						{ argv: badArgv },
+						{ liveRun: true, planning: false, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+					),
+				).toMatchObject({ ok: false, reason: expect.stringContaining("non-empty string array") });
+			}
+
+			for (const unapproved of [
+				["make"],
+				["make", "check", "-j4"],
+				["make", "test"],
+				["./make", "check"],
+				["/bin/sh", "check"],
+			]) {
+				expect(
+					evaluateChildMonitorStart(
+						{ argv: unapproved },
+						{ liveRun: true, planning: false, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+					),
+				).toMatchObject({ ok: false, reason: expect.stringContaining("approved exact local checks") });
+			}
+
+			expect(
+				evaluateChildMonitorStart(
+					{ argv: ["make", "check"] },
+					{
+						liveRun: true,
+						planning: false,
+						authorizedCwd: dir,
+						callCwd: dir,
+						resolveExecutable: () => undefined,
+					},
+				),
+			).toMatchObject({ ok: false });
+
+			expect(
+				evaluateChildMonitorStart(
+					{ argv: ["make", "check"], wake: false, timeout_s: 60 },
+					{ liveRun: true, planning: false, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+				),
+			).toEqual({ ok: true, resolvedArgv: [resolved, "check"] });
+
+			expect(
+				evaluateChildMonitorStart(
+					{ argv: [fakeBin, "check"] },
+					{ liveRun: true, planning: false, authorizedCwd: dir, callCwd: dir, resolveExecutable },
+				),
+			).toEqual({ ok: true, resolvedArgv: [resolved, "check"] });
+		});
+	});
+
+	it("handles child-gate queries, tool admission, pending wakes, and mid-spawn stopActive", async () => {
+		withTempDir((dir) => {
+			const tracker = createChildMonitorTracker();
+			const bus = fakeBus();
+			const stopAllSessions: string[] = [];
+			bus.events.on(CHILD_MONITOR_STOP_ALL_EVENT, (raw) => {
+				const { sessionId, register } = raw as { sessionId: string; register: (work: Promise<unknown>) => void };
+				stopAllSessions.push(sessionId);
+				register(Promise.resolve());
+			});
+			tracker.bind(bus);
+			tracker.setSessionId("s1");
+
+			let planning = false;
+			const { session } = fakeSession(false);
+			attachChildMonitors(session, tracker);
+			// Re-binding session unsubscribes previous listener cleanly.
+			attachChildMonitors(session, tracker);
+
+			// Tool admission before beginRun fails closed.
+			expect(tracker.admitToolCall("monitor_start", { argv: ["make", "check"] }, dir)).toContain("not active");
+			expect(tracker.admitToolCall("monitor_read", { id: "m1" }, dir)).toBeUndefined();
+
+			tracker.beginRun({ authorizedCwd: dir, isPlanning: () => planning });
+			// Resume calls beginRun without authorizedCwd, keeping the original authorized worktree.
+			tracker.beginRun({ isPlanning: () => planning });
+			expect(tracker.admitToolCall("monitor_stop", { id: "m1" }, dir)).toBeUndefined();
+			planning = true;
+			expect(tracker.admitToolCall("monitor_start", { argv: ["make", "check"] }, dir)).toContain("Plan mode");
+			expect(tracker.admitToolCall("monitor_stop", { id: "m1" }, dir)).toContain("Plan mode");
+			planning = false;
+			expect(tracker.admitToolCall("monitor_start", { argv: ["make", "check"] }, dir)).toBeUndefined();
+
+			// Malformed / wrong-version / unknown-action gate payloads are ignored.
+			bus.emit(CHILD_MONITOR_GATE_EVENT, null);
+			bus.emit(CHILD_MONITOR_GATE_EVENT, { version: 2, reply: vi.fn() });
+			const ignoredReply = vi.fn();
+			bus.emit(CHILD_MONITOR_GATE_EVENT, { version: CHILD_MONITOR_GATE_VERSION, action: "other", reply: ignoredReply });
+			expect(ignoredReply).not.toHaveBeenCalled();
+
+			// Session mismatch on start is denied.
+			const replies: unknown[] = [];
+			const reply = (v: unknown) => replies.push(v);
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "start",
+				sessionId: "other",
+				input: { argv: ["make", "check"] },
+				cwd: dir,
+				reply,
+			});
+			expect(replies.at(-1)).toMatchObject({ admitted: false, reason: expect.stringContaining("session mismatch") });
+
+			// Denied start via gate (non-string cwd) vs admitted start via gate.
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "start",
+				sessionId: "s1",
+				input: { argv: ["make", "check"] },
+				cwd: 123,
+				reply,
+			});
+			expect(replies.at(-1)).toMatchObject({ admitted: false });
+
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "start",
+				sessionId: "s1",
+				input: { argv: ["make", "check"] },
+				cwd: dir,
+				reply,
+			});
+			expect(replies.at(-1)).toMatchObject({ admitted: true });
+
+			// Wake gate sets pendingWake; agent_settled before streaming keeps it pending, agent_start clears it.
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "wake",
+				sessionId: "s1",
+				reply,
+			});
+			expect(replies.at(-1)).toEqual({ version: CHILD_MONITOR_GATE_VERSION, allowed: true });
+			expect(tracker.hasActive()).toBe(true);
+			session.emitEvent({ type: "message_start", message: { role: "user", content: "hi", timestamp: 0 } } as never);
+			session.emitEvent({ type: "agent_settled" } as never);
+			expect(tracker.hasActive()).toBe(true);
+			session.emitEvent({ type: "agent_start" } as never);
+			expect(tracker.hasActive()).toBe(false);
+
+			// Pending wake during streaming (or observed on MONITOR_STOPPED_EVENT) clears on turn_start / agent_settled.
+			session.setStreaming(true);
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "wake",
+				sessionId: "s1",
+				reply,
+			});
+			expect(tracker.hasActive()).toBe(true);
+			session.emitEvent({ type: "turn_start" } as never);
+			expect(tracker.hasActive()).toBe(false);
+
+			session.setStreaming(false);
+			bus.emit(CHILD_MONITOR_STARTED_EVENT, { sessionId: "s1", id: "m1" });
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "wake",
+				sessionId: "s1",
+				reply,
+			});
+			session.setStreaming(true);
+			bus.emit(CHILD_MONITOR_STOPPED_EVENT, { sessionId: "s1", id: "m1" });
+			session.setStreaming(false);
+			session.emitEvent({ type: "agent_settled" } as never);
+			expect(tracker.hasActive()).toBe(false);
+
+			// endRun revokes live wake permission; stopActive runs stop-all if startAttempted is set even with active=0.
+			tracker.endRun();
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "wake",
+				sessionId: "s1",
+				reply,
+			});
+			expect(replies.at(-1)).toEqual({ version: CHILD_MONITOR_GATE_VERSION, allowed: false });
+
+			// Wake allowed when sessionRef is unbound skips pendingWake cleanly.
+			const bare = createChildMonitorTracker();
+			bare.bind(bus);
+			bare.setSessionId("s-bare");
+			bare.beginRun({ authorizedCwd: dir, isPlanning: () => false });
+			bus.emit(CHILD_MONITOR_GATE_EVENT, {
+				version: CHILD_MONITOR_GATE_VERSION,
+				action: "wake",
+				sessionId: "s-bare",
+				reply,
+			});
+			expect(replies.at(-1)).toEqual({ version: CHILD_MONITOR_GATE_VERSION, allowed: true });
+			expect(bare.hasActive()).toBe(false);
+		});
+		// Check stopActive emits stop-all when gate start ran even if active is empty, while pure admitToolCall does not arm it.
+		const midSpawn = createChildMonitorTracker();
+		const midBus = fakeBus();
+		const stoppedMid: string[] = [];
+		midBus.events.on(CHILD_MONITOR_STOP_ALL_EVENT, (raw) => {
+			const { sessionId, register } = raw as { sessionId: string; register: (work: Promise<unknown>) => void };
+			stoppedMid.push(sessionId);
+			register(Promise.resolve());
+		});
+		midSpawn.bind(midBus);
+		midSpawn.setSessionId("s-mid");
+		const midDir = makeTestTempDir("child-mon-mid-", onTestFinished);
+		midSpawn.beginRun({ authorizedCwd: midDir, isPlanning: () => false });
+		expect(midSpawn.admitToolCall("monitor_start", { argv: ["make", "check"] }, midDir)).toBeUndefined();
+		await midSpawn.stopActive();
+		expect(stoppedMid).toEqual([]);
+
+		midBus.emit(CHILD_MONITOR_GATE_EVENT, {
+			version: CHILD_MONITOR_GATE_VERSION,
+			action: "start",
+			sessionId: "s-mid",
+			input: { argv: ["make", "check"] },
+			cwd: midDir,
+			reply: () => {},
+		});
+		await midSpawn.stopActive();
+		expect(stoppedMid).toEqual(["s-mid"]);
+	});
 });
 
 describe("drainBackgroundWakes with child monitors", () => {
@@ -203,11 +532,42 @@ describe("drainBackgroundWakes with child monitors", () => {
 		// Finish initial streaming turn -> enters call 1 of wake.next.
 		session.setStreaming(false);
 		await new Promise((resolve) => setTimeout(resolve, 5));
-		// Unrelated event ignored; turn_end aborts call 1's wakeController -> loops to call 2 -> prompts "child wake 1" -> call 3 -> waits on monitor stop.
+		// Unrelated event ignored; turn_start / turn_end aborts wakeController -> loops to call 2 -> prompts "child wake 1" -> call 3 -> waits on monitor stop.
 		session.emitEvent({ type: "message_start", message: { role: "user", content: "hi", timestamp: 0 } } as never);
-		session.emitEvent({ type: "turn_end" } as never);
+		session.emitEvent({ type: "turn_start" } as never);
 		await drain;
 		expect(prompts).toEqual(["child wake 1"]);
+	});
+
+	it("waits through agent_settled when a deferred monitor exit wake is still pending", async () => {
+		const tracker = createChildMonitorTracker();
+		const bus = fakeBus();
+		tracker.bind(bus);
+		tracker.setSessionId("s-def");
+		const { session } = fakeSession(false);
+		attachChildMonitors(session, tracker);
+		withTempDir((dir) => tracker.beginRun({ authorizedCwd: dir, isPlanning: () => false }));
+		bus.emit(CHILD_MONITOR_STARTED_EVENT, { sessionId: "s-def", id: "m-def" });
+
+		const drain = drainBackgroundWakes(session, undefined, { steered: false, aborted: false }, 0, undefined, tracker);
+		// Monitor stops and requests wake while session is not streaming (during agent_settled); deferred action starts turn next.
+		const replies: unknown[] = [];
+		bus.emit(CHILD_MONITOR_GATE_EVENT, {
+			version: CHILD_MONITOR_GATE_VERSION,
+			action: "wake",
+			sessionId: "s-def",
+			reply: (v: unknown) => replies.push(v),
+		});
+		bus.emit(CHILD_MONITOR_STOPPED_EVENT, { sessionId: "s-def", id: "m-def" });
+		session.emitEvent({ type: "agent_settled" } as never);
+		expect(tracker.hasActive()).toBe(true);
+		setTimeout(() => {
+			session.setStreaming(true);
+			session.emitEvent({ type: "agent_start" } as never);
+			setTimeout(() => session.setStreaming(false), 5);
+		}, 5);
+		await drain;
+		expect(tracker.hasActive()).toBe(false);
 	});
 
 	it("handles streaming wait abort, parent abort, and turn-cap steering across both monitor and non-monitor paths", async () => {

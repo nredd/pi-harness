@@ -187,8 +187,14 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   whose widget refresh began it, is never published. Concurrent disposal
   calls, including calls from termination callbacks, share one cleanup promise. Child sessions get
   headless per-session monitors (no widget, no startup orphan sweep across peer sessions, and no TUI
-  pending-monitor settle notice) when their subagent profile permits `monitor_*` tools; all owned
-  processes are reaped on child `session_shutdown`. Files live at
+  pending-monitor settle notice) when their subagent profile permits `monitor_*` tools, gated fail-closed
+  through `session-kit:monitor:child-gate`: `monitor_start` is denied in Plan mode, requires a live child
+  run and matching canonical worktree, enforces finite exit-only mode (`wake: false`/omitted, no `match`,
+  `timeout_s <= 3600`), admits only the repo-owned exact check `["make", "check"]` resolved to a trusted
+  system executable, drops wakes after run settle/abort, and reaps all owned processes on child settle,
+  abort, turn cap, or `session_shutdown`. Exact `argv` plus canonical worktree admission is not an OS
+  sandbox: inherited `env`, child-subprocess `$PATH`, and repo-owned Makefile/test code still run in the
+  child's trust domain. Files live at
   `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own
   directory even when two managers share a session and process, so disposal leaves other managers
   alone. Startup sweeps validate dead-owner records before signalling, including records in legacy
@@ -401,7 +407,10 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
 Commands/continuations are guarded. At `session_start`, parent-only goal and watchdog checkpoint tools are
 re-registered with Pi's `hidden` exposure: child scoping and deferred promotion cannot reactivate
 their schemas or nested-call capabilities (`monitor_start`, `monitor_read`, and `monitor_stop` are
-available in eligible child sessions, subject to the child's own tool scope and Plan mode). Tool-call and execute guards also deny parent-only child calls,
+available in eligible child sessions only under fail-closed child admission (`session-kit:monitor:child-gate`: fixed
+`["make", "check"]` resolved executable, finite exit-only up to 1 hour, exact canonical worktree match, live-run
+ownership, and unconditional Plan denial). Root-only GitHub CI waits and merge admission stay in the parent/root
+session). Tool-call and execute guards also deny parent-only child calls,
 even after a child renames itself and reloads. Initial child binding persists a
 `session-kit:child` entry with its session id; reload reads the active branch, not a generic
 parent-session link (fresh Plan sessions also have parents). Replacement sessions do not inherit

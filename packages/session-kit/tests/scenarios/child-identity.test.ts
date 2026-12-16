@@ -84,6 +84,16 @@ for (const child of [true, false]) {
 							)
 								throw error;
 						}
+						if (child && name === "monitor_start") {
+							const startRes = await definition.execute(
+								"probe-start",
+								{ argv: ["make", "check"], name: "probe" },
+								undefined,
+								undefined,
+								ctx,
+							);
+							if (!startRes.isError) throw new Error("Expected child monitor_start without admission to fail closed");
+						}
 						report.tools.push({ name, hidden: definition.exposure === "hidden", denied });
 					}
 					pi.appendEntry("harness:identity-probe", report);

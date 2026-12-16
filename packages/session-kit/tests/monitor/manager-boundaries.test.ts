@@ -74,6 +74,102 @@ function pidfiles(id = "m1", root = tmp.dir): string[] {
 	return globSync(`*/${id}.json`, { cwd: root }).map((file) => join(root, file));
 }
 
+describe("monitor manager stop", () => {
+	it("does not wake on buffered output while a stopped process is still exiting", async () => {
+		const mgr = manager();
+		await mgr.start({ argv: ["fixture"], name: "check", wake: true }, tmp.dir);
+		const child = processes.last;
+		vi.spyOn(child, "terminate").mockImplementation(() => {});
+		await child.stdout("ready\n");
+		const stopping = mgr.stopAll();
+		try {
+			clock.advance(COALESCE_MS);
+			expect(sent).toEqual([]);
+		} finally {
+			child.exit(null, "SIGTERM");
+			await stopping;
+		}
+		expect(mgr.read("check")?.lines.map((line) => line.text)).toEqual(["ready"]);
+	});
+
+	it("cancels and awaits an in-flight start when stopAll runs before spawn resolves", async () => {
+		const entered = deferred<void>();
+		const gate = deferred<MonitorProcess>();
+		let options: SpawnOptions | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, value) => {
+				options = value;
+				entered.resolve();
+				return gate.promise;
+			},
+		});
+		const starting = mgr.start({ argv: ["fixture"], name: "inflight" }, tmp.dir);
+		const rejected = expect(starting).rejects.toThrow("monitor start was stopped");
+		await entered.promise;
+		let stoppedAll = false;
+		const stopping = mgr.stopAll().then((stopped) => {
+			stoppedAll = true;
+			return stopped;
+		});
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(stoppedAll).toBe(false);
+		if (!options) throw new Error("spawn did not provide callbacks");
+		const child = new ControlledProcess(900_099, clock.now(), options);
+		try {
+			options.onSpawn?.(child);
+			expect(child.kills).toBe(1);
+			expect(child.alive).toBe(false);
+			expect(pidfiles()).toEqual([]);
+		} finally {
+			gate.resolve(child);
+		}
+		const [stopped] = await Promise.all([stopping, rejected]);
+		expect(stopped).toEqual([]);
+		expect(mgr.list()).toEqual([]);
+		expect(pidfiles()).toEqual([]);
+	});
+
+	it("cancels an in-flight start if stopAll runs after spawn finishes or during setup", async () => {
+		const gate = deferred<MonitorProcess>();
+		let options: SpawnOptions | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, value) => {
+				options = value;
+				return gate.promise;
+			},
+		});
+		const starting = mgr.start({ argv: ["fixture"], name: "after-spawn" }, tmp.dir);
+		const rejected = expect(starting).rejects.toThrow("monitor start was stopped");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		if (!options) throw new Error("spawn did not provide callbacks");
+		const child = new ControlledProcess(900_100, clock.now(), options);
+		options.onSpawn?.(child);
+		const stopping = mgr.stopAll();
+		gate.resolve(child);
+		await Promise.all([stopping, rejected]);
+		expect(child.alive).toBe(false);
+		expect(mgr.list()).toEqual([]);
+
+		// stopAll invoked synchronously during setup (BoundedMatcher construction) prevents registration.
+		let secondMgr!: MonitorManager;
+		secondMgr = manager({
+			clock: {
+				now: () => clock.now(),
+				setInterval: (fn, ms) => clock.setInterval(fn, ms),
+				setTimeout: (fn, ms) => {
+					void secondMgr.stopAll();
+					return clock.setTimeout(fn, ms);
+				},
+			},
+		});
+		await expect(secondMgr.start({ argv: ["fixture"], name: "setup-stop" }, tmp.dir)).rejects.toThrow(
+			"monitor start was stopped",
+		);
+		expect(processes.last.alive).toBe(false);
+		expect(secondMgr.list()).toEqual([]);
+	});
+});
+
 describe("monitor manager spawn failure outcomes", () => {
 	it("retains early stdout/stderr and flushes final fragments before reporting exit", async () => {
 		let child: ControlledProcess | undefined;

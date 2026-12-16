@@ -563,6 +563,25 @@ describe("required tools under a Plan policy (#1535)", () => {
 		]);
 	});
 
+	it("refuses monitor_start and monitor_stop under Plan even if a Plan policy would admit them", () => {
+		const session = {
+			getAllTools: vi.fn(() => [
+				{ name: "monitor_start", exposure: "direct" },
+				{ name: "monitor_stop", exposure: "direct" },
+			]),
+			getActiveToolNames: vi.fn(() => ["monitor_start", "monitor_stop"]),
+		} as unknown as Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
+		const permissive: PlanToolPolicy = () => undefined;
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["monitor_start", "monitor_stop"],
+				planPolicy: permissive,
+			}),
+		).toBe(formatPlanBlockedRequiredToolsError("worker", ["monitor_start", "monitor_stop"]));
+	});
+
 	it("passes ssh_exec when Plan refuses per host rather than per tool", () => {
 		const session = planSession();
 		const perHost: PlanToolPolicy = ({ toolName, input }) =>

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
+import { getChildMonitors } from "../src/child-monitors.ts";
 import type { PlanGate } from "../src/plan-mode-children.ts";
 import type { AgentConfig } from "../src/types.ts";
 import { writeFauxModels } from "./fixtures/faux-models-json.ts";
@@ -106,9 +107,13 @@ describe("the child's Plan gate (#437)", () => {
 		await expect(
 			session._beforeToolCall({ toolCall: { name: "alpha_write", id: "n1" }, args: {} }, "parent-call"),
 		).resolves.toMatchObject({ block: true, reason: "Plan blocks alpha_write" });
+		expect(getChildMonitors(session as never)?.admitToolCall("monitor_stop", {}, cwd)).toBe(
+			"Plan mode blocks 'monitor_stop' in subagents.",
+		);
 
 		// A resume after the parent left Plan: same hooks, no policy.
 		gate.policy = undefined;
+		expect(getChildMonitors(session as never)?.admitToolCall("monitor_stop", {}, cwd)).toBeUndefined();
 		await expect(
 			session._beforeToolCall({ toolCall: { name: "alpha_write", id: "n2" }, args: {} }, "parent-call"),
 		).resolves.toSatisfy(notBlocked);

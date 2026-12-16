@@ -1191,6 +1191,28 @@ describe("settling with nothing armed to wake the parent", () => {
 			await handler("agent_settled")({ type: "agent_settled" }, ctx);
 			expect(notices(ctx)[0][1]).toBe("warning");
 		});
+
+		it("ignores foreign sessions and binds only live pending or in_progress todos", async () => {
+			const snapshot = tasks({ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 });
+			snapshot.tasks[1] = { ...snapshot.tasks[1], status: "completed", evidence: "done" } as never;
+			snapshot.tasks[2] = { ...snapshot.tasks[2], status: "deferred", reason: "later" } as never;
+			snapshot.tasks[3] = { ...snapshot.tasks[3], status: "pending" } as never;
+			const { handler, ctx, bus, call } = await start(snapshot);
+
+			// Foreign or unstarted session is ignored.
+			for (const h of bus.get(MONITOR_STARTED_EVENT) ?? []) {
+				void h({ sessionId: "foreign", id: "m-foreign", name: "ci", wake: false, todos: [1] });
+			}
+			// Nonexistent (99), completed (2), and deferred (3) todos bind nothing; only live #1 and pending #4 bind.
+			link(bus, MONITOR_STARTED_EVENT, [99, 2, 3], "m-dead");
+			link(bus, MONITOR_STARTED_EVENT, [99, 1, 2, 4], "m-mix");
+			await call(ctx, { action: "update", id: 4, status: "in_progress" });
+			await handler("agent_settled")({ type: "agent_settled" }, ctx);
+			expect(notices(ctx)[0][0]).toContain("armed: monitor for #1, #4");
+			expect(notices(ctx)[0][0]).not.toContain("#99");
+			expect(notices(ctx)[0][0]).not.toContain("#2");
+			expect(notices(ctx)[0][0]).not.toContain("#3");
+		});
 	});
 
 	it("does not count a running agent without a completion notice as armed", async () => {
