@@ -347,8 +347,7 @@ launch separate Standards (`review-standards`) and Spec (`review-spec`) calls in
 Delegated workers can do the same when the runtime supports it (#1490). Plan mode is foreground-only.
 Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
-without parent permission, and returns final exact-HEAD receipts. The parent handles
-safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
+without parent permission (including in-scope structural hardening on distinct newly-surfaced edge cases), and returns final exact-HEAD receipts. Under two-tier `Safety escalation`, the worker escalates to the parent on defect recurrence, two failed attempts on the same defect, three corrective rounds without a clean review, or scope/tradeoff blockers; the parent independently inspects the evidence, directs in-scope structural fixes without interrupting the owner, and escalates to the owner only for scope cuts, unresolved tradeoffs, parking, or post-structural non-convergence alongside ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
 both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
 the parent critic and the parent design critic for design-level work.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted

@@ -43,7 +43,7 @@ Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `
 
 For the next unblocked PR in the order, use the `PARENT-ADMISSION` column of the slot table in `code-review` step 4:
 
-A delegated worker owns its corrective loop, including adjudication, fixes, gate, push and exact-HEAD or corrective-delta review per `/skill:shipping-contract`. The parent does not approve worker patches. Take over the worker's critic only when that worker truly cannot spawn it; the admission gate below is separate. If admission finds a confirmed blocker, return it to the worker to fix and re-review, unless `Safety escalation` requires an owner decision.
+A delegated worker owns its corrective loop, including adjudication, fixes, gate, push and exact-HEAD or corrective-delta review per `/skill:shipping-contract`. The parent does not approve worker patches. Take over the worker's critic only when that worker truly cannot spawn it; the admission gate below is separate. If admission finds a confirmed blocker, return it to the worker to fix and re-review (directing an in-scope structural fix directly when `Safety escalation` triggers at the parent tier), and hold for the owner only when `Safety escalation` requires an owner decision.
 
 - When a worker or permitted critic receipt is present, confirm it names `critic` (or `review-coherence`), its identity/model, original SHA-bound invocation, and tool-routing metadata; accept only its native `No findings.` or structured finding output. Never synthesize `Checked:` evidence for the critic. A worker critic receipt never fills a parent critic slot
 - Verify each report's original base equals the recorded original base per `code-review` step 1
