@@ -36,8 +36,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     agent = tmp_path / ".pi/agent"
-    write(Path("package.json"), {"overrides": {"@earendil-works/pi-coding-agent": "1.9.0"}})
-    write(AGENT / "package.json", {"version": "1.9.0", "bin": {"pi": "cli.js"}})
+    write(Path("package.json"), {"overrides": {"@earendil-works/pi-coding-agent": "1.10.0"}})
+    write(AGENT / "package.json", {"version": "1.10.0", "bin": {"pi": "cli.js"}})
     cli = AGENT / "cli.js"
     cli.write_text("throw new Error('doctor must not execute Pi');")
     cli.chmod(0o755)

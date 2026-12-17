@@ -1,11 +1,12 @@
 # Pi harness
 
-Eleven Pi extensions and two libraries share one npm workspace checkout. Development targets stock Pi 1.9.0. The exact SDK versions live in the root `package.json` overrides and `package-lock.json`.
+Twelve Pi extensions and two libraries share one npm workspace checkout. Development targets stock Pi 1.10.0. The exact SDK versions live in the root `package.json` overrides and `package-lock.json`.
 
 ## Packages
 
 | Package | Role |
 | --- | --- |
+| [compact-tools](packages/compact-tools) | Grouped exploration and compact tool rendering |
 | [computer-use](packages/computer-use) | Desktop tools and native helpers |
 | [deferred-context-engine](packages/deferred-context-engine) | Deferred tool discovery and context management |
 | [dev-tools](packages/dev-tools) | Repository, build and development tools |
@@ -160,6 +161,7 @@ Every PR, including a documentation change, runs the following GitHub Actions ch
 
 ```text
 prek
+compact-tools (linux-x64)
 computer-use (linux-x64)
 deferred-context-engine (linux-x64)
 dev-tools (linux-x64)
@@ -180,7 +182,7 @@ Coverage
 ```
 
 The two Integration checks run on Linux x64. `pinned` uses the root SDK overrides and lockfile
-(currently Pi 1.9.0). `latest` resolves the npm `latest` tag in a disposable installation, updates
+(currently Pi 1.10.0). `latest` resolves the npm `latest` tag in a disposable installation, updates
 the four SDK overrides there and checks the actual installed versions. Both checks record the
 resolved version in their job summary. A new upstream release can fail the compatibility check
 before we change the repository pin. Dotfiles always installs the committed lockfile.

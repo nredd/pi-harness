@@ -1,4 +1,4 @@
-// Real stock Pi 1.9.0 resource discovery over this package, as a configured local package.
+// Real stock Pi 1.10.0 resource discovery over this package, as a configured local package.
 // No model calls, no auth: only the resource loader and package manager run, against a temporary
 // agent directory and project, so nothing under the real `~/.pi` is read or written.
 import assert from "node:assert/strict";
@@ -152,8 +152,8 @@ test("sandbox redirects every env var that can move Pi's reads, and restores the
 	);
 });
 
-test("host is the declared stock Pi 1.9.0 release", () => {
-	assert.equal(VERSION, "1.9.0");
+test("host is the declared stock Pi 1.10.0 release", () => {
+	assert.equal(VERSION, "1.10.0");
 	assert.equal(manifest().devDependencies["@earendil-works/pi-coding-agent"], VERSION);
 });
 

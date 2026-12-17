@@ -221,7 +221,15 @@ import type {
 	WidgetMode,
 } from "./types.ts";
 import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.ts";
-import { AgentCallView, AgentResultView, type AgentRowLive, keepRowTicking, keepTicking } from "./ui/agent-row.ts";
+import {
+	AgentCallView,
+	AgentResultView,
+	type AgentRowLive,
+	agentRowSummary,
+	formatInteractionIdentity,
+	keepRowTicking,
+	keepTicking,
+} from "./ui/agent-row.ts";
 import {
 	type AgentActivity,
 	type AgentDetails,
@@ -381,6 +389,8 @@ function buildDetails(
 		status: string;
 		error?: string;
 		id?: string;
+		alias?: string;
+		handle?: string;
 		session?: any;
 		outputFile?: string;
 		lifetimeUsage: LifetimeUsage;
@@ -401,6 +411,7 @@ function buildDetails(
 		durationMs: recordElapsedMs(record, Date.now()),
 		status: record.status as AgentDetails["status"],
 		agentId: record.id,
+		agentHandle: record.alias ?? record.handle,
 		error: record.error,
 		outputFile: record.outputFile,
 		...overrides,
@@ -2527,6 +2538,7 @@ Terse command-style prompts produce shallow, generic work.
 		promptGuidelines: [
 			"Use Agent with specialized agents when the task matches an agent type's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing — if you delegate research to a subagent, do not also perform the same searches yourself.",
 			"For broad codebase exploration or research, spawn Agent with an appropriate subagent_type (e.g. Explore). Otherwise use direct tools (read, grep, find) when the target is already known.",
+			"Reuse an existing agent with steer_subagent or resume when its context fits the follow-up; start a new agent when independent work or review is needed.",
 			"When an agent runs in the background, you will be notified on completion — do not poll or sleep waiting for it. Continue with other work instead.",
 			"Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
 		],
@@ -2602,26 +2614,52 @@ Terse command-style prompts produce shallow, generic work.
 			// wraps, so closing here would leave that padding untinted, and HTML export closes
 			// any open span per line anyway. No badge means no tint, so an uncolored agent
 			// renders exactly the line it always did.
-			const rowBackground = hasAgentBadge(args.subagent_type)
+			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
+			const rowBackground = hasAgentBadge(subagentType)
 				? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
 				: "";
-			const desc = args.description ?? "";
-			const name = renderAgentName(args.subagent_type, theme, {
+			const desc = typeof args.description === "string" ? args.description : "";
+			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: "toolTitle",
 				restoreBackground: rowBackground,
 				bold: true,
 			});
-			// No ▸ here: core draws the disclosure marker on a settled tool row and
-			// folds the collapsed row to `<this line> · <first result line>`.
+			const requestedName = typeof args.name === "string" ? args.name : undefined;
+			const requestedResume = typeof args.resume === "string" ? args.resume : undefined;
+			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
+			// Stock Pi renders the call and result separately. Both components share
+			// state, so the call can display the live result on the same line.
+			const state = context.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
 			return new AgentCallView(
-				rowBackground + name + (desc ? `  ${theme.fg("muted", desc)}` : ""),
-				context.expanded ? args.prompt : undefined,
+				() => {
+					const record = state?.agentRowDetails?.agentId
+						? agentRowLive.getRecord(state.agentRowDetails.agentId)
+						: undefined;
+					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
+					const identity = formatInteractionIdentity(handle, requestedResume);
+					return `${rowBackground}${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
+				},
+				prompt,
 				theme,
+				state
+					? () =>
+							state.agentRowDetails ? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now()) : ""
+					: undefined,
+				state
+					? () => {
+							if (state.agentRowDetails) state.summaryPainted = true;
+						}
+					: undefined,
 			);
 		},
 
 		renderResult(result, { expanded }, theme, renderContext) {
 			const details = result.details as AgentDetails | undefined;
+			const state = renderContext.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
+			if (state) {
+				state.agentRowDetails = renderContext.isError ? undefined : details;
+				state.summaryPainted = false;
+			}
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument
 			// validation) as `{ content: [reason], details: {} }` with isError set —
@@ -2634,7 +2672,15 @@ Terse command-style prompts produce shallow, generic work.
 			if (!AGENT_ROW_STATUSES.has(details.status)) return new Text(text, 0, 0);
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
-			return new AgentResultView(details, text, expanded, agentRowLive, theme, clock);
+			return new AgentResultView(
+				details,
+				text,
+				expanded,
+				agentRowLive,
+				theme,
+				clock,
+				state ? () => state.summaryPainted === true : false,
+			);
 		},
 
 		// ---- Execute ----
@@ -2785,6 +2831,7 @@ Terse command-style prompts produce shallow, generic work.
 				displayName,
 				description: params.description,
 				subagentType,
+				agentHandle: undefined as string | undefined,
 				modelName,
 				modelNote: modelNoteOf(undefined),
 				modelFallback: modelFallbackOf(undefined),
@@ -2813,6 +2860,7 @@ Terse command-style prompts produce shallow, generic work.
 					return rec
 						? {
 								...detailBase,
+								agentHandle: rec.alias ?? rec.handle,
 								modelNote: modelNoteOf(rec),
 								modelFallback: modelFallbackOf(rec),
 								modelTier: rec.modelTier,
@@ -2826,6 +2874,7 @@ Terse command-style prompts produce shallow, generic work.
 					displayName: getDisplayName(type),
 					description: rec.description,
 					subagentType: type,
+					agentHandle: rec.alias ?? rec.handle,
 					modelName: recModelName,
 					modelNote: modelNoteOf(rec),
 					modelFallback: modelFallbackOf(rec),
@@ -2964,6 +3013,7 @@ Terse command-style prompts produce shallow, generic work.
 					if (!reopened.ok) return errorResult(`${continued}${couldNotResume(`agent "${latest}"`, reopened.failure)}`);
 					// No `.output` line: like every non-tool spawn it writes none, and
 					// the session file it reopened is the full transcript.
+					const reopenedRecord = manager.getRecord(reopened.id);
 					return textResult(
 						`${continued}Agent resumed in background, reopening evicted agent ${latest}.\n` +
 							`Agent ID: ${reopened.id} (new; ${params.resume} also resolves to it)\n` +
@@ -2971,6 +3021,17 @@ Terse command-style prompts produce shallow, generic work.
 							`Session file: ${entry.sessionFile}\n` +
 							`\nYou will be notified when this agent completes.\n` +
 							`Use get_subagent_result to retrieve full results, or steer_subagent to send it messages.`,
+						{
+							...detailBaseFor(reopenedRecord),
+							displayName: getDisplayName(entry.type),
+							description: entry.description,
+							subagentType: entry.type,
+							toolUses: 0,
+							tokens: "",
+							durationMs: 0,
+							status: "background" as const,
+							agentId: reopened.id,
+						},
 					);
 				}
 				if (!isTopLevelAgent(existing)) {
@@ -3280,6 +3341,7 @@ Terse command-style prompts produce shallow, generic work.
 					// changes — "thinking…" would be a lie for an agent that has not
 					// started and may not for minutes.
 					status: "running",
+					agentId: fgId,
 					activity:
 						queuedAhead === undefined
 							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall)

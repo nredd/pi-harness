@@ -9,7 +9,7 @@ The full checkout reads `settings/defaults.json` through [`make harness-config`]
 Standalone plugin users are unaffected. This is deliberately opt-in policy, not a replacement
 imposed on `@nredd/pi-dev-tools`, `@nredd/pi-session-kit`, or `@nredd/pi-subscription-router`.
 
-Tested hosts: `devDependencies` pin stock Pi `1.9.0`; see [Development](#development) for local gate coverage.
+Tested hosts: `devDependencies` pin stock Pi `1.10.0`; see [Development](#development) for local gate coverage.
 Peers are `*` per Pi's package rules.
 
 ## Install only the footer
@@ -189,7 +189,7 @@ Runtime TypeScript lives in `src/`. Tests live in `tests/`, with helper code in
 Interactive footer scenarios are wired to the shared stock `InteractiveMode` host from
 `@nredd/pi-test-lib/interactive` (sandboxed agent directory, xterm cells, `/new` opt-in);
 `tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
-The local package gate checks the port, footer scenarios and headless cases against stock Pi `1.9.0`
+The local package gate checks the port, footer scenarios and headless cases against stock Pi `1.10.0`
 under Node and Bun. Run `make -C packages/preset check` from the root for the package suites.
 `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes in [changelog fragments](#changelog-fragments).
 

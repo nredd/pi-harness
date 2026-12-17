@@ -997,7 +997,7 @@ make check
 ```
 
 The workspace check runs Biome, strict TypeScript and the full Vitest suite on Node and pinned Bun,
-including upstream cases and the settled-row regressions. Tests resolve the stock Pi `1.9.0`
+including upstream cases and the settled-row regressions. Tests resolve the stock Pi `1.10.0`
 packages pinned in `package-lock.json`. Interactive cases run stock `InteractiveMode` in-process on a
 headless xterm with the faux provider, not a launched `pi` process. From `packages/todo`, target tests with:
 

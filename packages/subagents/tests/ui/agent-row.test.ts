@@ -6,6 +6,7 @@ import {
 	AgentResultView,
 	type AgentRowLive,
 	agentRowSummary,
+	formatInteractionIdentity,
 	isRowLive,
 	keepRowTicking,
 	keepTicking,
@@ -111,6 +112,21 @@ describe("agentRowSummary", () => {
 });
 
 describe("AgentCallView", () => {
+	it("re-reads the shared identity and status on repaint", () => {
+		let name = "pending";
+		let status = "running";
+		const view = new AgentCallView(
+			() => `Interacted with ${name}`,
+			undefined,
+			theme,
+			() => status,
+		);
+		expect(view.render(80)).toEqual(["Interacted with pending · running"]);
+		name = "@reviewer";
+		status = "done";
+		view.invalidate();
+		expect(view.render(80)).toEqual(["Interacted with @reviewer · done"]);
+	});
 	it("is one line collapsed, with no disclosure marker of its own", () => {
 		const lines = new AgentCallView("Plan  plan the thing", undefined, theme).render(80);
 		expect(lines).toEqual(["Plan  plan the thing"]);
@@ -294,5 +310,21 @@ describe("agentRowSummary without a record", () => {
 	it("leads the unclamped summary with the fallback flag", () => {
 		const details = makeDetails({ status: "completed", modelFallback: { input: "ghost", used: "anthropic/x" } });
 		expect(agentRowSummary(details, live(undefined), theme, NOW)).toMatch(/^✓ \[fallback\] done/);
+	});
+});
+
+describe("formatInteractionIdentity and AgentCallView streaming guards", () => {
+	it("formats resolved handles, raw references, invalid inputs, and empty streaming args", () => {
+		expect(formatInteractionIdentity("reviewer", "a1")).toBe(" @reviewer");
+		expect(formatInteractionIdentity(undefined, "@reviewer")).toBe(" @reviewer");
+		expect(formatInteractionIdentity(undefined, "a1")).toBe(" a1");
+		expect(formatInteractionIdentity(undefined, "bad ref")).toBe(" (invalid agent reference)");
+		expect(formatInteractionIdentity(undefined, {})).toBe("");
+		expect(formatInteractionIdentity(undefined, "")).toBe("");
+	});
+
+	it("ignores non-string prompts on AgentCallView", () => {
+		const view = new AgentCallView("▸ Interacted with Agent", 123 as never, theme);
+		expect(view.render(80)).toEqual(["▸ Interacted with Agent"]);
 	});
 });

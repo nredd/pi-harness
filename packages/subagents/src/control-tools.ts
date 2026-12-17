@@ -5,7 +5,10 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionToolContext,
+	type Theme,
+	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
+import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable } from "./abortable.ts";
 import {
@@ -25,6 +28,7 @@ import { modelSelectionNote } from "./model-selection.ts";
 import { planSteerBlocked, planSteerRefusal } from "./plan-mode-children.ts";
 import { getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentRecord } from "./types.ts";
+import { AgentCallView, formatInteractionIdentity } from "./ui/agent-row.ts";
 import { formatCost, formatDuration, getDisplayName } from "./ui/agent-widget.ts";
 import { getLifetimeCost, getSessionContextPercent } from "./usage.ts";
 import type { WorkflowTask } from "./workflow/task.ts";
@@ -91,6 +95,63 @@ export function createStopActions(
 	return { stoppableAgents, stopAgent, describeStoppable, stopAllRunning };
 }
 
+interface InteractionState {
+	summary?: string;
+	agentHandle?: string;
+	summaryPainted?: boolean;
+}
+
+interface InteractionRenderContext {
+	state: unknown;
+	expanded: boolean;
+	isError: boolean;
+}
+
+function refHandle(ref: AgentRef | undefined): string | undefined {
+	if (!ref) return undefined;
+	if (ref.state === "saved") {
+		const entry = ref.tombstone ?? ref.note;
+		return entry?.alias ?? entry?.handle;
+	}
+	if (ref.state === "live" || ref.state === "queued" || ref.state === "retained") {
+		return ref.record.alias ?? ref.record.handle;
+	}
+	return undefined;
+}
+
+function interactionResult(
+	result: AgentToolResult<unknown>,
+	options: ToolRenderResultOptions,
+	_theme: Theme,
+	context: InteractionRenderContext,
+): Component {
+	const text = result.content
+		.filter((part) => part.type === "text")
+		.map((part) => part.text)
+		.join("\n");
+	const state = context.state as InteractionState | undefined;
+	if (state) {
+		const lines = text.split("\n");
+		const summary = lines.find((line) => line.includes("Status:")) ?? lines.find((line) => line.trim()) ?? "";
+		state.summary = `${context.isError ? "error: " : ""}${summary}`;
+		const detailsHandle = (result.details as { agentHandle?: unknown } | undefined)?.agentHandle;
+		if (typeof detailsHandle === "string") state.agentHandle = detailsHandle;
+		state.summaryPainted = false;
+	}
+	if (!options.expanded && state) {
+		// Interactive TUI paints interactionCall first (setting summaryPainted);
+		// non-repainting HTML exports keep the collapsed status/error summary line.
+		return {
+			render(width: number): string[] {
+				if (state.summaryPainted || !state.summary) return [];
+				return [truncateToWidth(state.summary, width)];
+			},
+			invalidate(): void {},
+		};
+	}
+	return new Text(text, 0, 0);
+}
+
 // A queued result wait must observe completion before its held notification
 // can fire, so successful waits can still suppress that redundant nudge.
 const QUEUE_WAIT_POLL_MS = Math.floor(NOTIFICATION_HOLD_MS / 4);
@@ -134,6 +195,37 @@ export function registerControlTools(deps: ControlToolDeps): void {
 		stopActions: { stopAgent, describeStoppable },
 	} = deps;
 
+	function withHandle(res: AgentToolResult, agentHandle: string | undefined): AgentToolResult {
+		return agentHandle ? { ...res, details: { agentHandle } } : res;
+	}
+
+	function interactionCall(
+		args: { agent_id?: unknown; message?: unknown },
+		theme: Theme,
+		context: InteractionRenderContext,
+	): AgentCallView {
+		const state = context.state as InteractionState | undefined;
+		const rawAgentId = typeof args.agent_id === "string" ? args.agent_id : "";
+		const header = () => {
+			const ref = rawAgentId ? resolveSessionRef(rawAgentId, "process") : undefined;
+			const handle = refHandle(ref) ?? state?.agentHandle;
+			const identity = formatInteractionIdentity(handle, rawAgentId);
+			return `${context.expanded ? "▾" : "▸"} Interacted with${identity}`;
+		};
+		const message = context.expanded && typeof args.message === "string" ? args.message : undefined;
+		return new AgentCallView(
+			header,
+			message,
+			theme,
+			state ? () => state.summary ?? "" : undefined,
+			state
+				? () => {
+						if (state.summary !== undefined) state.summaryPainted = true;
+					}
+				: undefined,
+		);
+	}
+
 	// ---- get_subagent_result tool ----
 
 	registerToolReportingUsage(
@@ -146,6 +238,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			// Plan mode admits a trusted tool only on `readOnlyHint`. Reading a child's
 			// status or result edits nothing and starts no child, so it stays callable in Plan.
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -170,7 +264,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					const diagnostic = agentNotFound(note.id, note, true);
 					if (note.fromSavedSession && (note.status === "running" || note.reopenRefusal))
 						return errorResult(diagnostic);
-					return textResult(diagnostic);
+					return withHandle(textResult(diagnostic), refHandle(ref));
 				}
 				// A workflow run or its child, a tombstone with no note, or nothing at all.
 				if (ref.state !== "live" && ref.state !== "queued" && ref.state !== "retained")
@@ -232,7 +326,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					}
 				}
 
-				return textResult(output);
+				return withHandle(textResult(output), record.alias ?? record.handle);
 			},
 		}),
 	);
@@ -249,6 +343,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				"with its full history and the message as its next prompt, exactly like Agent's resume; you will be notified when it completes. " +
 				"A saved conversation can also reopen after a process restart. A live stopped record is not resumed. To end an agent's run, use stop_subagent: a steer is read only after its current tool call, and the agent may ignore it.",
 			promptSnippet: "Send a message to a background agent: steer it mid-run, or resume it once finished",
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -304,10 +400,13 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					if (!record.pendingSteers) record.pendingSteers = [];
 					record.pendingSteers.push(params.message);
 					pi.events.emit("subagents:steered", { id: record.id, message: params.message });
-					return textResult(
-						ref.state === "queued"
-							? `Steering message queued for agent ${record.id} (status: queued). It will be delivered when the agent starts.`
-							: `Steering message queued for agent ${record.id}. It will be delivered once the session initializes.`,
+					return withHandle(
+						textResult(
+							ref.state === "queued"
+								? `Steering message queued for agent ${record.id} (status: queued). It will be delivered when the agent starts.`
+								: `Steering message queued for agent ${record.id}. It will be delivered once the session initializes.`,
+						),
+						record.alias ?? record.handle,
 					);
 				}
 
@@ -326,9 +425,12 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					if (contextPercent !== null) stateParts.push(`context ${Math.round(contextPercent)}% full`);
 					if (record.compactionCount)
 						stateParts.push(`${record.compactionCount} compaction${record.compactionCount === 1 ? "" : "s"}`);
-					return textResult(
-						`Steering message sent to agent ${record.id}. The agent will process it after its current tool execution.\n` +
-							`Current state: ${stateParts.join(" · ")}`,
+					return withHandle(
+						textResult(
+							`Steering message sent to agent ${record.id}. The agent will process it after its current tool execution.\n` +
+								`Current state: ${stateParts.join(" · ")}`,
+						),
+						record.alias ?? record.handle,
 					);
 				} catch (err) {
 					return errorResult(`Failed to steer agent: ${errorMessage(err)}`);
@@ -356,6 +458,8 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			// stay callable in Plan, where an orchestrator should still be able to
 			// stand a fan-out down.
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+			renderCall: interactionCall,
+			renderResult: interactionResult,
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -402,13 +506,16 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				const statsParts = [`Tool uses: ${record.toolUses}`];
 				const tokens = formatLifetimeTokens(record);
 				if (tokens) statsParts.push(tokens);
-				return textResult(
-					`Agent ${record.id} stopped.\n` +
-						`Type: ${getDisplayName(record.type)} | Status: ${record.status} | ${statsParts.join(" | ")}\n` +
-						`Description: ${record.description}\n\n` +
-						(wasQueued
-							? "It was still queued, so it never started and no completion notice follows."
-							: "It starts no further tool call. One completion notice with its partial output follows."),
+				return withHandle(
+					textResult(
+						`Agent ${record.id} stopped.\n` +
+							`Type: ${getDisplayName(record.type)} | Status: ${record.status} | ${statsParts.join(" | ")}\n` +
+							`Description: ${record.description}\n\n` +
+							(wasQueued
+								? "It was still queued, so it never started and no completion notice follows."
+								: "It starts no further tool call. One completion notice with its partial output follows."),
+					),
+					record.alias ?? record.handle,
 				);
 			},
 		}),

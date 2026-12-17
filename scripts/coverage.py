@@ -26,6 +26,7 @@ PACKAGE_PYTHON = {
 # Istanbul omits erased modules. V8 can list the same file with zero counters.
 # Always instrument these paths, and check any code they acquire normally.
 DECLARATIVE = {
+    "packages/compact-tools/src/render/context.ts",
     "packages/computer-use/src/platform/types.ts",
     "packages/deferred-context-engine/src/types.ts",
     "packages/dev-tools/src/core/index.ts",

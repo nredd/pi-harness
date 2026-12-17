@@ -1,13 +1,9 @@
 /**
  * agent-row.ts -- the `Agent` tool row.
  *
- * Core folds every collapsed tool row to one line,
- * `<first line of renderCall> · <first line of renderResult>`, and draws the
- * ▸/▾ disclosure marker itself. So the call's first line is just `Plan  desc`,
- * the result's first line is the summary (`thinking · 2m41s · 12s · 3.2k token`),
- * and neither draws a marker of its own. The result is a live component: it
- * reads the agent record on every render, so the summary keeps moving without
- * the tool re-emitting a result.
+ * Stock Pi renders call and result components separately. The call view reads
+ * the shared result state so its collapsed row can include the live summary;
+ * the result view supplies expanded detail. The host handles click expansion.
  */
 
 import { pathToFileURL } from "node:url";
@@ -43,6 +39,19 @@ export interface AgentRowLive {
 
 /** Statuses after which nothing about the run changes any more. */
 const TERMINAL = new Set(["completed", "steered", "aborted", "stopped", "error"]);
+
+/**
+ * Format the target suffix for `Interacted with <target>` rows.
+ * Preserves `@handle` prefixes for resolved handles and validates raw IDs
+ * or handles while safely ignoring missing or non-string streaming inputs.
+ */
+export function formatInteractionIdentity(resolvedHandle: string | undefined, rawRef: unknown): string {
+	const candidate = resolvedHandle ?? (typeof rawRef === "string" ? rawRef : undefined);
+	if (!candidate) return "";
+	const clean = candidate.replace(/^@/, "");
+	if (!/^[a-zA-Z0-9_-]+$/.test(clean)) return " (invalid agent reference)";
+	return ` ${resolvedHandle || candidate.startsWith("@") ? "@" : ""}${clean}`;
+}
 
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
@@ -195,6 +204,7 @@ export class AgentResultView implements Component {
 	private readonly live: AgentRowLive;
 	private readonly theme: Theme;
 	private readonly clock: Clock;
+	private readonly summaryInCall: boolean | (() => boolean);
 	constructor(
 		details: AgentDetails,
 		resultText: string,
@@ -202,6 +212,7 @@ export class AgentResultView implements Component {
 		live: AgentRowLive,
 		theme: Theme,
 		clock: Clock = realClock,
+		summaryInCall: boolean | (() => boolean) = false,
 	) {
 		this.details = details;
 		this.resultText = resultText;
@@ -209,10 +220,12 @@ export class AgentResultView implements Component {
 		this.live = live;
 		this.theme = theme;
 		this.clock = clock;
+		this.summaryInCall = summaryInCall;
 	}
 
 	render(width: number): string[] {
-		const lines = [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
+		const painted = typeof this.summaryInCall === "function" ? this.summaryInCall() : this.summaryInCall;
+		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
 		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
@@ -240,20 +253,36 @@ export class AgentResultView implements Component {
 	}
 }
 
-/** The call half: `Plan  desc`, and the prompt underneath when expanded. */
+/**
+ * The call half: renders a static or lazy header (`Interacted with …`), optional
+ * expanded prompt body, optional live summary suffix, and optional paint hook.
+ */
 export class AgentCallView implements Component {
-	private readonly header: string;
+	private readonly header: string | (() => string);
 	private readonly prompt: string | undefined;
 	private readonly theme: Theme;
-	constructor(header: string, prompt: string | undefined, theme: Theme) {
+	private readonly summary: (() => string) | undefined;
+	private readonly onRender: (() => void) | undefined;
+	constructor(
+		header: string | (() => string),
+		prompt: string | undefined,
+		theme: Theme,
+		summary?: () => string,
+		onRender?: () => void,
+	) {
 		this.header = header;
 		this.prompt = prompt;
 		this.theme = theme;
+		this.summary = summary;
+		this.onRender = onRender;
 	}
 
 	render(width: number): string[] {
-		const lines = [truncateToWidth(this.header, width)];
-		if (this.prompt) {
+		this.onRender?.();
+		const summary = this.summary?.();
+		const header = typeof this.header === "string" ? this.header : this.header();
+		const lines = [truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width)];
+		if (typeof this.prompt === "string" && this.prompt.length > 0) {
 			const wrapped = this.prompt
 				.split("\n")
 				.flatMap((line) => wrapTextWithAnsi(this.theme.fg("dim", `  ${line}`), width));
@@ -264,6 +293,6 @@ export class AgentCallView implements Component {
 	}
 
 	invalidate(): void {
-		/* static */
+		/* reads shared row state on every render */
 	}
 }

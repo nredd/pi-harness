@@ -106,6 +106,8 @@ export interface AgentDetails {
 	/** Estimated cost in USD; 0 when the model has no pricing data. */
 	cost?: number;
 	agentId?: string;
+	/** Persisted handle/alias so reloaded transcript rows keep their `@handle`. */
+	agentHandle?: string;
 	error?: string;
 	/** The `.output` transcript, when one was written. */
 	outputFile?: string;

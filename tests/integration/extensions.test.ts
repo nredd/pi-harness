@@ -43,6 +43,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		.sort();
 	// An independent product expectation catches a missing manifest declaration too.
 	const witness: Record<string, string | null> = {
+		"compact-tools": null,
 		"computer-use": "find_roots",
 		"deferred-context-engine": "search_tools",
 		"dev-tools": "git_worktree_list",
@@ -81,7 +82,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		assert(owner);
 		const tool = witness[owner];
 		if (tool) assert(extension.tools.has(tool), `${owner} missing ${tool}`);
-		else assert(extension.handlers.has("session_start"), "Missing preset startup handler");
+		else assert(extension.handlers.has("session_start"), `Missing ${owner} startup handler`);
 	});
 	const modelRuntime = await ModelRuntime.create({
 		credentials: new InMemoryCredentialStore(),

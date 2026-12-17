@@ -15,7 +15,7 @@ import pytest
 from scripts import installer
 
 SHA = "a" * 40
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 
 
 @pytest.fixture
