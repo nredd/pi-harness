@@ -47,7 +47,7 @@ function promotionLifetime(defaults: Dict, user: Dict): Config["promotionLifetim
 	const fromDefaults = parsePromotionLifetime(defaults.promotionLifetime);
 
 	if (!fromDefaults.ok) {
-		throw new Error("defaults.promotionLifetime must be run|session|persist (config.default.json)");
+		throw new Error(`defaults.${fromDefaults.error} (config.default.json)`);
 	}
 
 	return fromDefaults.value;

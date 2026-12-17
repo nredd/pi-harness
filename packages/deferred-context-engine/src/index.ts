@@ -1,7 +1,8 @@
 /** Factory-style deferred context for registered Pi tools and skills. */
+import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
-import { addAlwaysActive, blockedToolsCautionWarnings, loadConfig } from "./config.ts";
+import { addAlwaysActive, blockedToolsCautionWarnings, loadConfig, SPINE_NAMES } from "./config.ts";
 import {
 	isNativePromptOptions,
 	normalizeSystemPromptText,
@@ -51,7 +52,17 @@ const DEFERRED_TOOLS_BLURB = `<deferred_tools>\n${DEFERRED_TOOLS_TEXT}\n</deferr
 /** A host context that can ask the user to confirm. */
 type ConfirmContext = HostContext & { ui: Required<NonNullable<HostContext["ui"]>> };
 
+const CHILD_CONTEXT = Symbol.for("pi-subagents:child-session-context");
+
+/** Read the optional pi-subagents loader marker at registration so child sessions never mutate global pins. */
+function isChildActivation(): boolean {
+	const globals = globalThis as typeof globalThis & { [CHILD_CONTEXT]?: AsyncLocalStorage<boolean> };
+
+	return globals[CHILD_CONTEXT]?.getStore() === true;
+}
+
 export default function piDeferredContextEngine(pi: ExtensionAPI): void {
+	const childSession = isChildActivation();
 	let config: Config = loadConfig();
 	let skills: SkillLike[] = [];
 	const controller = createDeferredController(pi, config);
@@ -203,14 +214,16 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	}
 
 	function persistablePromotions(excludeAsked: boolean): string[] {
-		const pinned = new Set(config.alwaysActive);
-		const stillBlocked = new Set(controller.configuredBlockedNames());
+		const excluded = new Set([
+			...SPINE_NAMES,
+			...config.alwaysActive,
+			...config.neverDefer,
+			...controller.configuredBlockedNames(),
+		]);
 
 		return controller
 			.promotedNames()
-			.filter(
-				(name) => (!excludeAsked || !promotionKeepAsked.has(name)) && !pinned.has(name) && !stillBlocked.has(name),
-			);
+			.filter((name) => (!excludeAsked || !promotionKeepAsked.has(name)) && !excluded.has(name));
 	}
 
 	async function persistPromotions(
@@ -233,8 +246,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 				if (!config.enabled || revision !== sessionRevision) return;
 				const livePromoted = new Set(controller.promotedNames());
-				const stillBlocked = new Set(controller.configuredBlockedNames());
-				candidates = candidates.filter((name) => livePromoted.has(name) && !stillBlocked.has(name));
+				const excluded = new Set([...SPINE_NAMES, ...config.neverDefer, ...controller.configuredBlockedNames()]);
+				candidates = candidates.filter((name) => livePromoted.has(name) && !excluded.has(name));
 
 				if (candidates.length === 0) return;
 			}
@@ -268,6 +281,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 			return;
 		}
+
+		if (childSession) return;
 
 		if (config.promotionLifetime === "session" && !canConfirm(ctx)) return;
 		// Reconcile before persisting or offering pins: a promoted name that left

@@ -38,9 +38,11 @@ omp install ./packages/deferred-context-engine
   interactive sessions offer once per tool to pin into `alwaysActive`. With
   `promotionLifetime: "persist"`, promoted tools are automatically persisted
   into `alwaysActive` (mirroring `neverDefer` when maintained) without a
-  confirmation prompt. OMP has no `agent_settled`; a final `agent_end`
-  (`willContinue` present and not `true`) is the same boundary. A continuing
-  OMP run (`willContinue: true`) keeps promotions.
+  confirmation prompt; `neverDefer`-only guards, blocked tools, and delegated
+  subagent child sessions are not persisted into `alwaysActive`. OMP has no
+  `agent_settled`; a final `agent_end` (`willContinue` present and not `true`)
+  is the same boundary. A continuing OMP run (`willContinue: true`) keeps
+  promotions.
 
 An intermediate `agent_end` while Pi is still busy does not clear promotions or
 open a keep-pinned dialog. Legacy hosts use `agent_end` when idle, or when the

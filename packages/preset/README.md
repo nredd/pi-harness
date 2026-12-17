@@ -218,7 +218,8 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   (including `update_steps`, `manage_task`, `schedule`, `exit_plan_mode`, and `request_plan_review`).
   `deferredTools.promotionLifetime` defaults to `"persist"` so requested tool promotions are
   automatically pinned into `alwaysActive` without a confirmation prompt (`"session"` keeps the
-  confirmation prompt and `"run"` clears promotions after each run).
+  confirmation prompt under the preset; `"run"` clears promotions after each run in standalone
+  installs and is rejected by the preset's `memory` doctor check).
   `compactTools` supplies the default `pi-compact-tools.json` settings (`language: "en"`,
   `verbosity: "medium"`, compact default mode, grouping enabled), and `planMode.defaultPlanTools`
   admits `exit_plan_mode` and read-only `manage_task` alongside `/plan auto` workflows.

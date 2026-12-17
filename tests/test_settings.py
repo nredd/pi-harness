@@ -1140,10 +1140,11 @@ def test_legacy_extensions_retire_defaults_and_keep_edits(
         bindings["Explore"] = "example/small"
         session["titles"]["enabled"] = False
     put(agent / "pi-plan-mode.json", preset["planMode"])
-    put(agent / "deferred-tools.json", preset["deferredTools"])
+    put(agent / "deferred-tools.json", preset["deferredTools"] | {"promotionLifetime": "session"})
     put(agent / "subagents.json", old)
     put(agent / "pi-session-kit.json", session)
     assert configure(agent) == 0
+    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "persist"
     options = get(agent / "settings.json").get("piHarness", {})
     if edited:
         assert options == {
@@ -1961,13 +1962,18 @@ def test_replace_files_rejects_linked_parent_before_writes(agent: Path, tmp_path
     ext_dir.unlink()
 
 
-def test_deferred_promotion_lifetime_override_preserves_alternatives(agent: Path) -> None:
-    put(agent / "settings.json", {"piHarness": {"deferredTools": {"promotionLifetime": "session"}}})
+def test_deferred_promotion_lifetime_override_preserves_alternatives(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def inspect(stage: Path, **_: object) -> list:
+        doctor.memory(stage, {"memory", "deferred-context-engine"}, env={})
+        return []
+
+    monkeypatch.setattr(doctor, "run_doctor", inspect)
+    put(agent / "deferred-tools.json", {"promotionLifetime": "session"})
     assert configure(agent) == 0
+    assert get(agent / "settings.json")["piHarness"]["deferredTools"] == {"promotionLifetime": "session"}
     assert get(agent / "deferred-tools.json")["promotionLifetime"] == "session"
-    assert doctor.memory(agent, {"memory", "deferred-context-engine"}, env={}) == 5
     put(agent / "settings.json", {"piHarness": {"deferredTools": {"promotionLifetime": "run"}}})
-    assert configure(agent) == 0
-    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "run"
-    with pytest.raises(doctor.Finding, match="memory requires session or persistent promotion"):
-        doctor.memory(agent, {"memory", "deferred-context-engine"}, env={})
+    assert configure(agent) == 1
+    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "session"
