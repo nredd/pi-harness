@@ -2,6 +2,7 @@
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getGraceTurns, resumeAgent, setGraceTurns } from "../src/agent-runner.ts";
+import { attachChildMonitors, createChildMonitorTracker } from "../src/child-monitors.ts";
 
 /** A controllable session boundary; the observer and report implementation are real. */
 function controlledSession() {
@@ -159,5 +160,23 @@ describe("resumed turn-cap settlement after the ca93a52 rebase", () => {
 		expect(run.fake.steer).toHaveBeenCalledTimes(2);
 		expect(run.fake.abort).not.toHaveBeenCalled();
 		expect(run.listeners.size).toBe(0);
+	});
+
+	it("evaluates planPolicy on attached child monitors during resume and revokes liveRun on settle", async () => {
+		const run = controlledSession();
+		const tracker = createChildMonitorTracker();
+		attachChildMonitors(run.session, tracker);
+		let liveDecision: string | undefined;
+		run.fake.prompt.mockImplementationOnce(async () => {
+			liveDecision = tracker.admitToolCall("monitor_start", { argv: ["make", "check"] }, process.cwd());
+		});
+
+		await resumeAgent(run.session, "continue", {
+			type: "general-purpose",
+			planPolicy: () => undefined,
+		});
+
+		expect(liveDecision).toBe("Plan mode blocks 'monitor_start' in subagents.");
+		expect(tracker.admitToolCall("monitor_start", { argv: ["make", "check"] }, process.cwd())).toContain("not active");
 	});
 });

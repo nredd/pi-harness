@@ -281,6 +281,7 @@ function planBlocks(
 	toolName: string,
 ): boolean {
 	if (!input.planPolicy) return false;
+	if (toolName === "monitor_start" || toolName === "monitor_stop") return true;
 	const scope = sessionPlanScopes.get(input.session as AgentSession);
 	const gate = { policy: input.planPolicy };
 	const exempt = scope?.exempt ?? new Set<string>();

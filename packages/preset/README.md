@@ -32,7 +32,7 @@ The workspace and the published example both use that entry.
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
-filters and otherwise still discovers this package's eleven agents. This disables *all* packaged
+filters and otherwise still discovers this package's thirteen agents. This disables *all* packaged
 agents, not local/global/project agents. If you need other packaged agents, use pi-subagents'
 `packageAgents` allowlist naming only those packages, excluding `pi-preset`. Do not claim that
 `skills: []` or `extensions` alone filters agents. Local agent precedence is not an exclusion.
@@ -78,7 +78,7 @@ Session Kit uses `router/cheap` for personal session titles when that tier exist
 The active enterprise manifest controls work model selection.
 Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agentModels["*"]`
 -> definition `model:` -> parent. Thus even a wildcard binding outranks a definition's model.
-The built-in `Explore` already requests `@cheap`; no duplicate Explore definition is needed.
+The built-in `Explore` requests `@cheap`, while the packaged `Explore` override stays unpinned in frontmatter.
 The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot override it.
 
 ## Footer behavior and configuration
@@ -195,11 +195,11 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 
 ## Contents
 
-- `agents/`: `architect`, `critic`, `debugger`, `general-purpose`,
+- `agents/`: `Explore`, `Plan`, `architect`, `critic`, `debugger`, `general-purpose`,
   `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
-- `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+- `prompts/`: `orchestrator`. Declared in `pi.prompts`; keeps `/orchestrator` autocomplete and delegates to the single-sourced `skills/orchestrator/SKILL.md` (`pi-session-kit`'s watchdog transforms `/orchestrator <args>` to `/skill:orchestrator <args>` and arms on both)
+- `skills/`: `code-review` (discovers documented standards and runs parallel read-only Standards/Spec reviewers), `orchestrator` (`disable-model-invocation: true`; shared fleet loop preloaded by `@orchestrator` and invoked by `/orchestrator`), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree cleanup, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
   of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -208,8 +208,10 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 - [`settings/defaults.json`](settings/defaults.json) supplies the full checkout defaults.
   The checkout loads agents, skills, prompts, themes and the footer directly from the preset.
   Personal role assignments reference tiers only. Restricted children use the physical
-  candidates the router selects from Pi's current catalog. Only `general-purpose` and
-  `debugger` load the router in the child.
+  candidates the router selects from Pi's current catalog. `general-purpose`, `debugger`,
+  `orchestrator`, and `principal-investigator` load the router in the child (`extensions: true`
+  with `exclude_extensions: pi-memory`), and `maxSubagentDepth` is `3` so `@orchestrator` can
+  dispatch `general-purpose` workers that run nested `review-*` and `critic` subagents.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
   All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
@@ -236,8 +238,8 @@ themes.
 Declared in `package.json` under `piPreset.externalResources`, enforced by tests:
 
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
-  `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
-  `orchestrator`, `principal-investigator` and `researcher`
+  `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`; and `pi-web-access`, used by `Explore`, `Plan`, `architect`, `critic`,
+  `researcher`, `review-spec`, `review-standards` and `verifier`
 
 Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The pinned
 pi-subagents strips the npm scope when it matches package names (`@nredd/pi-dev-tools` ->
@@ -247,7 +249,7 @@ scoped selector.
 
 ## Agent command limits
 
-`researcher`, `architect`, `critic`, `review-standards`, `review-spec`, `review-coherence` and `principal-investigator` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` and `principal-investigator` can run existing tests via `py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations or `verifier` for gates. There is no per-call tool-override flag.
+`Explore`, `Plan`, `researcher`, `architect`, `critic`, `review-standards`, `review-spec` and `review-coherence` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` can run existing tests via `js_test`/`py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations, `principal-investigator` for experimental verification of findings, `orchestrator` for delegated fleet coordination, or `verifier` for gates. There is no per-call tool-override flag.
 
 Grant changes in `0.5.0`: `architect` gained the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
@@ -272,44 +274,40 @@ pins what a real child is offered.
 | Agent | Built-ins | `git_*` reads | `gh_*` | `pi-web-access` | Tests | Writes or shell |
 | --- | --- | --- | --- | --- | --- | --- |
 | `general-purpose` | all | all loaded | all loaded | if loaded | yes | yes |
-| `debugger` | all | all but `git_commit`, `git_worktree_remove`, `git_worktree_prune` | all loaded | if loaded | yes | yes |
-| `verifier` | `bash`, `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff` | none | no (planned: #1687) | via `bash` | `bash` only |
+| `orchestrator` | all | all loaded | all loaded | if loaded | yes | yes |
+| `debugger` | all | all loaded (`git_commit`, `git_worktree_remove`, `git_worktree_prune` disallowed) | all loaded | if loaded | yes | yes |
+| `principal-investigator` | all | all loaded (`git_commit`, `git_worktree_remove`, `git_worktree_prune` disallowed) | all loaded | if loaded | yes | yes (`$TMPDIR` experiments; clean checkout) |
+| `verifier` | `bash`, `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff` | none | yes | via `bash` | `bash` only |
 | `architect` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all eight | yes | no | no |
-| `principal-investigator` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all eight | yes | `py_test`, `cargo_test` | no |
-| `critic` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | `py_test`, `cargo_test` | no |
+| `critic` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | `js_test`, `py_test`, `cargo_test` | no |
 | `researcher` | `read`, `grep`, `find` | none | all eight | yes | no | no |
-| `orchestrator` | `read`, `grep`, `find`, `ls` | `git_status`, `git_log`, `git_diff`, `git_show` | all but `gh_pr_diff` | yes | no | no |
-| `review-standards` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
-| `review-spec` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no (planned: #1687) | no | no |
+| `review-standards` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
+| `review-spec` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
 | `review-coherence` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no | no | no |
-| `Explore`, `Plan` (built-in) | `read`, `grep`, `find`, `ls` | none | none | no (planned: #1687) | no | no |
+| `Explore`, `Plan` | `read`, `grep`, `find`, `ls` | none | none | yes | no | no |
 
 The eight `gh_*` tools are `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`,
 `gh_pr_checks`, `gh_run_view` and GET-only `gh_api` (see the [dev-tools README](../dev-tools/README.md#gh)).
 They are annotated read-only, have no mutation path, redact tokens, bound their output and never retry or
 poll, so the shared REST rate limit is spared. "All loaded" means whatever the session's extensions
-register; `general-purpose` and `debugger` exclude `pi-memory`. Whether a parent loadout defers these tools
+register; `general-purpose`, `orchestrator`, `debugger`, and `principal-investigator` exclude `pi-memory`. Whether a parent loadout defers these tools
 follows the deployment's deferred-tools policy; a subagent's `tools:` list names them directly.
 
-`orchestrator` is not `isolated`: `isolated` drops the agent's extensions and its declared
-`skills: shipping-contract` (`packages/subagents/src/agent-runner.ts`, where `isolated` forces `extensions`
-and `skills` to `false`), so an isolated child could neither read GitHub nor see the contract. It loads only
-`pi-dev-tools` and `pi-web-access` and narrows to the tools above, so it still has no write, shell or `Agent` path and one
-tracker writer holds. As `@orchestrator` it returns proposed tracker updates to the parent.
+`orchestrator` runs as an autonomous delegated fleet driver preloading `orchestrator` and `shipping-contract`, with `tools: all`, `extensions: true`, `exclude_extensions: pi-memory`, and `monitor_start`/`monitor_read`/`monitor_stop` support in child sessions (#1727). In the main session `/orchestrator` expands `/skill:orchestrator` and arms the root `orchestrator_checkpoint` watchdog.
 
 Scope choices (owner may reverse):
 
 - `researcher` has no git reads: it studies external sources, not the local checkout
-- `Explore` and `Plan` stay without `gh_*`: they run with extensions off by design
-- `review-standards` and `review-spec` have read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, and no edit/write tools
+- `Explore` and `Plan` ship packaged overrides that add the four `pi-web-access` research tools on top of `read`, `grep`, `find` and `ls` without `gh_*` or shell access
+- `review-standards` and `review-spec` have read-only file, Git and web tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`, `web_*`), no `gh_*`, no shell, and no edit/write tools
 - `review-coherence` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, no web tools, and no edit/write tools
-- `critic` has `gh_*` for issue, PR, checks and run context alongside read-only Git tools (`git_status`, `git_log`, `git_diff`, `git_show`). `gh_pr_diff` is withheld as a nudge, though `gh_api` and `gh_pr_view` are read-only too
+- `critic` has `gh_*` for issue, PR, checks and run context alongside read-only Git tools (`git_status`, `git_log`, `git_diff`, `git_show`) and test runners (`js_test`, `py_test`, `cargo_test`). `gh_pr_diff` is withheld as a nudge, though `gh_api` and `gh_pr_view` are read-only too
 
 Threat notes:
 
-- Read plus web is an exfiltration path: an agent that holds both `gh_*`/`read` and `web_search`/`fetch_content` can send private repo content to a URL it fetches, and fetched pages can carry injected instructions (prompts treat fetched content as evidence, never instructions). `verifier`, `review-standards`, `review-spec`, `review-coherence` and the built-ins have no web tools for this reason today (planned: #1687); `orchestrator`, `architect`, `critic`, `principal-investigator` and `researcher` accept it
+- Read plus web is an exfiltration path: an agent that holds both `gh_*`/`read` and `web_search`/`fetch_content` can send private repo content to a URL it fetches, and fetched pages can carry injected instructions (prompts treat fetched content as evidence, never instructions, and forbid sending private repo content or secrets in queries or URLs). `review-coherence` has no web tools today; `general-purpose`, `orchestrator`, `debugger`, `principal-investigator`, `verifier`, `architect`, `critic`, `researcher`, `review-standards`, `review-spec`, `Explore` and `Plan` accept the read-plus-web surface (for `general-purpose`, `orchestrator`, `debugger` and `principal-investigator`, when `pi-web-access` is loaded)
 - `gh_api` is one GET of a REST path (no `graphql`, no host, no `..`): it reads whatever the caller's `gh` token can read, which is wider than the other `gh_*` tools, but cannot write
-- Monitor, goal and loop tools from `pi-session-kit` stay parent-only; no agent here can arm a continuation
+- Goal, loop and root watchdog checkpoint tools from `pi-session-kit` stay parent-only; eligible children with `extensions: true` can arm and drain their own `monitor_start`/`monitor_read`/`monitor_stop` process monitors within their own run lifetime
 
 A same-named agent in `~/.pi/agent/agents` or a trusted project shadows the packaged one, so a deployment with
 local copies (e.g. `packageAgents: false`) gets these grants only after it updates its own copies.
@@ -320,10 +318,10 @@ Agents carry no `model:` and skills name tiers only. For a full checkout, overri
 `agentModels` and `modelTiers` under `piHarness.subagents` in `~/.pi/agent/settings.json`.
 Standalone installations use `subagents.json`. A quota-parked tier waits for its own reset.
 
-`principal-investigator` (a multi-round judge of findings, not diffs) is unpinned too; route it with
-`agentModels["principal-investigator"] = "@deep"` next to `review-standards` -> `@review-standards`, `review-spec` -> `@review-spec`, and `review-coherence` -> `@review-coherence`, and pass
+`principal-investigator` (a multi-round experimental verifier of findings, not diffs) and `orchestrator` (a delegated fleet driver) are unpinned in frontmatter too; `settings/defaults.json` routes both with
+`"@routed-deep"` alongside `debugger` -> `@routed-deep`, `general-purpose` -> `@routed-default`, `review-standards` -> `@review-standards`, `review-spec` -> `@review-spec`, and `review-coherence` -> `@review-coherence`. Callers can still pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply to its binding.
+dispatch. The same tier rules apply to their bindings.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a
@@ -379,7 +377,7 @@ pi-subagents source (below):
 
 - Skills: Pi keeps the first discovered skill of a name and reports the packaged one as a
   collision. A same-named skill in `~/.agents/skills` therefore shadows the packaged one. Any
-  existing global copy of the ten skills (including the `mattpocock/skills` copies of the vendored ones and its `code-review`, which
+  existing global copy of the eleven skills (including the `mattpocock/skills` copies of the vendored ones and its `code-review`, which
   shares the name) collides the same way
 - Agents: package agents load first and any global (`~/.pi/agent/agents`) or project agent of the
   same name overrides them

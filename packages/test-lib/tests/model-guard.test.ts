@@ -119,6 +119,7 @@ test("tier references and look-alike prose stay clean", () => {
 		"models: @review, @deep",
 		fence("yaml", 'models:\n  - "@review"\n  - "@deep"\n# see https://example.com/models'),
 		fence("json", '{"agentModels": {"critic": "@frontier"}}'),
+		"---\nname: orchestrator\ndisable-model-invocation: true\n---\nbody\n",
 		"Astral tooling; Pydantic `BaseModel`; identities/models; Claude Code; C# models.",
 	])
 		assert.deepEqual(modelLeaks(clean), [], clean);

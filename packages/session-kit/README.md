@@ -82,15 +82,16 @@ monitor pidfiles and orphan sweeps. Optional `clock` (`now`, cancellable `setTim
 and `spawnMonitor` seams control scheduling and child lifetime in SDK tests; the real manager,
 ring, coalescer, regex worker and host follow-up queue still run. The regex worker's startup,
 per-line and drain deadlines use the same `clock`. Controlled stdout callbacks resolve
-after matching/ingestion; native pipe events need not await them. Omitted options keep the CLI defaults. The extension installs no daemon or
+after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
+`SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
 
 ## Orchestrator watchdog
 
-A raw root `/orchestrator <scope>` arms a session-local watchdog, but only in `tui` or `rpc` mode and only
-when a prompt template named `orchestrator` exists. Print and JSON modes, child sessions and unknown commands
+A raw root `/orchestrator <scope>` (or `/skill:orchestrator <scope>`, to which `/orchestrator` transforms when the `orchestrator` skill is loaded) arms a session-local watchdog, but only in `tui` or `rpc` mode and only
+when a prompt template (`orchestrator`) or skill (`skill:orchestrator`) exists. Print and JSON modes, child sessions and unknown commands
 are never armed. At a completed yield it asks the root to reconcile when something material changed since
 the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
 material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
@@ -170,12 +171,30 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   and later recovery after SIGKILL. Sweeps reauthenticate the leader after enumerating members;
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
-  Spawn failures after child creation kill the child; matcher initialization failures also remove
-  its pidfile. Concurrent disposal calls, including calls from termination callbacks, share one
-  cleanup promise for registered monitors. A spawn completing after disposal is killed without
-  registration; disposal does not wait for the pending spawn. Root commands still launch directly.
-  The pidfile is written after spawn, so this does not guarantee cleanup if the owner exits before
-  recording the child. Files live at
+  Start parameters are read once, before admission; a non-string `match` is rejected. A start then
+  creates its recovery directory, so failing to create it denies the start before anything runs; a
+  directory that exists but cannot be written fails later, at the pidfile write below.
+  Commands launch directly: Node and Bun return from spawn only after the target exec'd, and an exec
+  failure (e.g. `ENOENT`) is a start error with nothing recorded. Ownership and the pidfile are
+  recorded in that same synchronous turn, before control returns to the event loop, so the exit
+  backstop and disposal already cover a start still in flight. This is no pre-exec gate: the target
+  may run before its pidfile exists, an uncatchable owner death (SIGKILL, native crash) between exec
+  and that record can leak its group, and a pidfile write failure kills a target that already ran
+  (`started pid N but cannot record monitor pidfile, so killed it`) at once, not a denial. Anything
+  after exec, including exit `125`-`127`, is the target's own exit. A failure while setting up the
+  matcher, batching or timeout also kills the child; its pidfile goes once its exit is processed.
+  Disposal kills and waits for starts in flight, and a start that finishes after disposal began, or
+  whose widget refresh began it, is never published. Concurrent disposal
+  calls, including calls from termination callbacks, share one cleanup promise. Child sessions get
+  headless per-session monitors (no widget, no startup orphan sweep across peer sessions, and no TUI
+  pending-monitor settle notice) when their subagent profile permits `monitor_*` tools, gated fail-closed
+  through `session-kit:monitor:child-gate`: `monitor_start` is denied in Plan mode, requires a live child
+  run and matching canonical worktree, enforces finite exit-only mode (`wake: false`/omitted, no `match`,
+  `timeout_s <= 3600`), admits only the repo-owned exact check `["make", "check"]` resolved to a trusted
+  system executable, drops wakes after run settle/abort, and reaps all owned processes on child settle,
+  abort, turn cap, or `session_shutdown`. Exact `argv` plus canonical worktree admission is not an OS
+  sandbox: inherited `env`, child-subprocess `$PATH`, and repo-owned Makefile/test code still run in the
+  child's trust domain. Files live at
   `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own
   directory even when two managers share a session and process, so disposal leaves other managers
   alone. Startup sweeps validate dead-owner records before signalling, including records in legacy
@@ -385,13 +404,17 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
 
 `pi-subagents` exposes no public child-context marker. The kit recognises its generated
 `<type>#<8 hex>` session names; this is a compatibility heuristic, not a security boundary.
-Commands/continuations are guarded. At `session_start`, parent-only goal/monitor tools are
+Commands/continuations are guarded. At `session_start`, parent-only goal and watchdog checkpoint tools are
 re-registered with Pi's `hidden` exposure: child scoping and deferred promotion cannot reactivate
-their schemas or nested-call capabilities. Tool-call and execute guards also deny child calls,
+their schemas or nested-call capabilities (`monitor_start`, `monitor_read`, and `monitor_stop` are
+available in eligible child sessions only under fail-closed child admission (`session-kit:monitor:child-gate`: fixed
+`["make", "check"]` resolved executable, finite exit-only up to 1 hour, exact canonical worktree match, live-run
+ownership, and unconditional Plan denial). Root-only GitHub CI waits and merge admission stay in the parent/root
+session). Tool-call and execute guards also deny parent-only child calls,
 even after a child renames itself and reloads. Initial child binding persists a
 `session-kit:child` entry with its session id; reload reads the active branch, not a generic
 parent-session link (fresh Plan sessions also have parents). Replacement sessions do not inherit
-cached identity or another session's marker. Goal/monitor factories register the shared identity
+cached identity or another session's marker. Goal, watchdog and monitor factories register the shared identity
 hook before their rebuild hooks, without querying an unbound runtime during factory loading.
 No private subagent marker is imported. Existing tool permissions are not widened.
 

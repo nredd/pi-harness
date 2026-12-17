@@ -197,6 +197,8 @@ export class ControlledProcesses {
 		if (argv[0] === "/nonexistent/binary") throw new Error("spawn /nonexistent/binary ENOENT");
 		const child = new ControlledProcess(900_000 + this.children.length, this.clock.now(), options);
 		this.children.push(child);
+		// Like the native seam: ownership is reported in the spawn's own synchronous turn.
+		options.onSpawn?.(child);
 		return child;
 	};
 

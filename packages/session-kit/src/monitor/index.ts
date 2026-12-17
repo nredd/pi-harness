@@ -13,12 +13,13 @@
  *   that. `monitor_start` runs arbitrary argv and goes through the normal `tool_call` guards
  */
 
+import { isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
+import { isChildSession, registerChildIdentity } from "../child.ts";
 import { COLLAPSE_KEY_OFF, defaultConfig, type KitConfig } from "../config.ts";
-import { type ManagerOptions, MonitorError, MonitorManager } from "./manager.ts";
+import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
 import { boundTail } from "./output.ts";
 import { ensureRoot, rootDir, sessionDirName, sweepOrphans } from "./pidfiles.ts";
@@ -35,7 +36,14 @@ export const MESSAGE_TYPE = "session-kit:monitor";
  * the parent, and for which work.
  */
 export const MONITOR_STARTED_EVENT = "session-kit:monitor:started";
+/** Lifecycle event emitted once when a monitor stops. */
 export const MONITOR_STOPPED_EVENT = "session-kit:monitor:stopped";
+/** Request cleanup for a `sessionId`; `register` synchronously receives the cleanup promise. */
+export const MONITOR_STOP_ALL_EVENT = "session-kit:monitor:stop-all";
+/** Synchronous child admission / wake-liveness handshake channel (`@nredd/pi-subagents`). */
+export const MONITOR_CHILD_GATE_EVENT = "session-kit:monitor:child-gate";
+/** Protocol version for {@link MONITOR_CHILD_GATE_EVENT}. */
+export const MONITOR_CHILD_GATE_VERSION = 1;
 
 /** The `pi.events` payload of both lifecycle events; optional keys are absent, not undefined. */
 export interface LifecyclePayload {
@@ -53,6 +61,61 @@ function lifecyclePayload(sessionId: string, info: MonitorInfo): LifecyclePayloa
 }
 
 const NOT_AVAILABLE = "monitors are not available in this session";
+
+type ChildStartDecision = { ok: true; resolvedArgv: string[] } | { ok: false; reason: string };
+
+function queryChildStart(
+	pi: Pick<ExtensionAPI, "events">,
+	sessionId: string,
+	input: unknown,
+	cwd: string,
+): ChildStartDecision {
+	const replies: unknown[] = [];
+	pi.events.emit(MONITOR_CHILD_GATE_EVENT, {
+		version: MONITOR_CHILD_GATE_VERSION,
+		action: "start",
+		sessionId,
+		input,
+		cwd,
+		reply: (answer: unknown) => {
+			replies.push(answer);
+		},
+	});
+	if (replies.length === 0) return { ok: false, reason: "child monitor admission is unavailable" };
+	if (replies.length > 1) return { ok: false, reason: "ambiguous child monitor admission" };
+	const answer = replies[0] as
+		| { version?: unknown; admitted?: unknown; reason?: unknown; resolvedArgv?: unknown }
+		| undefined;
+	if (answer?.version !== MONITOR_CHILD_GATE_VERSION || answer.admitted !== true) {
+		const reason = typeof answer?.reason === "string" && answer.reason ? answer.reason : "child monitor command denied";
+		return { ok: false, reason };
+	}
+	const resolvedArgv = answer.resolvedArgv;
+	if (
+		!Array.isArray(resolvedArgv) ||
+		resolvedArgv.length === 0 ||
+		resolvedArgv.some((part) => typeof part !== "string" || part.includes("\0")) ||
+		!isAbsolute(resolvedArgv[0])
+	) {
+		return { ok: false, reason: "child monitor admission missing resolved argv" };
+	}
+	return { ok: true, resolvedArgv: [...resolvedArgv] };
+}
+
+function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
+	const replies: unknown[] = [];
+	pi.events.emit(MONITOR_CHILD_GATE_EVENT, {
+		version: MONITOR_CHILD_GATE_VERSION,
+		action: "wake",
+		sessionId,
+		reply: (answer: unknown) => {
+			replies.push(answer);
+		},
+	});
+	if (replies.length !== 1) return false;
+	const answer = replies[0] as { version?: unknown; allowed?: unknown } | undefined;
+	return answer?.version === MONITOR_CHILD_GATE_VERSION && answer.allowed === true;
+}
 
 function describeAt(info: MonitorInfo, now: number): string {
 	const age = formatDuration((info.endedAt ?? now) - info.startedAt);
@@ -121,36 +184,44 @@ export function register(
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
 		await teardown();
-		if (isChildSession(pi)) return;
+		const child = isChildSession(pi);
 		const sessionId = ctx.sessionManager.getSessionId();
 		const root = monitorRoot ?? rootDir();
 		try {
 			ensureRoot(root);
 		} catch (error) {
-			ctx.ui.notify(`/monitor: cannot create ${root}: ${(error as Error).message}`, "warning");
+			if (!child) ctx.ui.notify(`/monitor: cannot create ${root}: ${(error as Error).message}`, "warning");
 			return;
 		}
+		let w: MonitorWidget | undefined;
 		const m: MonitorManager = new MonitorManager({
 			...runtime,
 			sessionId,
 			root,
 			// The manager sends only wakes (match, `wake`, exit, timeout); passive output stays in its ring.
+			// Child runs must still be live (`isChildWakeAllowed`) so post-settle exits cannot start orphan turns.
 			send: (message) => {
+				if (child && !isChildWakeAllowed(pi, sessionId)) return;
 				pi.sendMessage(
 					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
 			},
+			// The manager calls this only while live, but the refresh itself may start teardown: then publish nothing.
 			onChange: () => {
-				w.refresh();
+				w?.refresh();
+				if (manager !== m) return;
 				announce(m.running());
 			},
 		});
 		announcedFor = sessionId;
-		const w = new MonitorWidget(() => m.list(), { maxLines: maxWidgetLines, collapseKey });
-		w.attach(ctx);
-		widget = w;
+		if (!child) {
+			w = new MonitorWidget(() => m.list(), { maxLines: maxWidgetLines, collapseKey });
+			w.attach(ctx);
+			widget = w;
+		}
 		manager = m;
+		if (child) return;
 		// Fire and forget: never delay startup on the sweep, and never let it throw into pi.
 		sweepOrphans(root, sessionDirName(sessionId, process.pid))
 			.then((result) => {
@@ -162,14 +233,25 @@ export function register(
 
 	pi.on("session_shutdown", teardown);
 
-	// A run that settles with monitors running has not finished its work: say what is armed to wake
-	// the parent, instead of leaving a quiet prompt. No manager (a child session) means no monitors.
+	// Subagent child settle teardown (#1727): stops all running monitors in `sessionId` directly
+	// through the manager (keeping completed output readable on `@handle` resume and bypassing
+	// tool-call gates during abort or turn-cap teardown).
+	pi.events.on(MONITOR_STOP_ALL_EVENT, (raw) => {
+		if (!manager || !raw || typeof raw !== "object") return;
+		const { sessionId, register: registerWork } = raw as { sessionId?: unknown; register?: unknown };
+		if (sessionId !== announcedFor || typeof registerWork !== "function") return;
+		(registerWork as (work: Promise<unknown>) => void)(manager.stopAll());
+	});
+
+	// A root run that settles with monitors running has not finished its work: say what is armed to wake
+	// the parent, instead of leaving a quiet prompt. Child runs drain their own monitors internally.
 	pi.on("agent_settled", (_event, ctx) => {
+		if (isChildSession(pi)) return;
 		const message = formatPendingMonitors(manager?.running() ?? []);
 		if (message) ctx.ui.notify(message, "info");
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_start",
 		label: "Monitor start",
 		description:
@@ -206,8 +288,14 @@ export function register(
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 		async execute(_id, params, _signal, _update, ctx) {
 			if (!manager) return text(NOT_AVAILABLE, undefined, true);
+			let startParams = snapshotParams(params);
+			if (isChildSession(pi)) {
+				const decision = queryChildStart(pi, announcedFor, startParams, ctx.cwd);
+				if (!decision.ok) return text(decision.reason, undefined, true);
+				startParams = { ...startParams, argv: decision.resolvedArgv, wake: false, match: undefined };
+			}
 			try {
-				const info = await manager.start(params, ctx.cwd);
+				const info = await manager.start(startParams, ctx.cwd);
 				const how = info.match
 					? `wakes on /${info.match}/`
 					: info.wake
@@ -225,7 +313,7 @@ export function register(
 		},
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_read",
 		label: "Monitor read",
 		description:
@@ -255,7 +343,7 @@ export function register(
 		},
 	});
 
-	registerParentTool(pi, {
+	pi.registerTool({
 		name: "monitor_stop",
 		label: "Monitor stop",
 		description: "Stop a monitor by id or name: SIGTERM to its process group, SIGKILL after 2s.",

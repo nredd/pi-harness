@@ -17,14 +17,21 @@ interface Running {
 const sessions = new Map<string, Map<string, Running>>();
 
 /** Record one monitor lifecycle event, `started` or `stopped`; malformed payloads are ignored. */
-export function applyMonitorEvent(channel: string, payload: unknown): void {
+export function applyMonitorEvent(
+	channel: string,
+	payload: unknown,
+	liveTodos: (sessionId: string) => ReadonlySet<number> | undefined,
+): void {
 	if (!payload || typeof payload !== "object") return;
 	const { sessionId, id, name, todos } = payload as Record<string, unknown>;
 	if (typeof sessionId !== "string" || typeof id !== "string" || !id) return;
 	if (channel === MONITOR_STARTED_EVENT) {
-		const running = sessions.get(sessionId) ?? new Map<string, Running>();
+		const validTodos = liveTodos(sessionId);
+		if (!validTodos) return;
 		const linked = Array.isArray(todos) ? todos : [];
-		const links = linked.filter((t): t is number => Number.isSafeInteger(t) && t >= 1);
+		const links = linked.filter((t): t is number => Number.isSafeInteger(t) && t >= 1 && validTodos.has(t));
+		if (links.length === 0) return;
+		const running = sessions.get(sessionId) ?? new Map<string, Running>();
 		running.set(id, { name: typeof name === "string" && name ? name : id, todos: links });
 		sessions.set(sessionId, running);
 		return;

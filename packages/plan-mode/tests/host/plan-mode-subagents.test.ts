@@ -6,10 +6,13 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentStack, ask, closeAgentStack, report } from "../../../preset/tests/host/agents-support.ts";
+import { createSessionKit } from "../../../session-kit/src/index.ts";
+import { ControlledProcesses, configFor } from "../../../session-kit/tests/fixtures/session.ts";
 import { NOTIFICATION_HOLD_MS } from "../../../subagents/src/completion-outbox.ts";
 import {
 	PLAN_MODE_GATE_QUERY,
@@ -317,6 +320,66 @@ describe("Plan web access", { timeout: 20_000 }, () => {
 			},
 		);
 	}
+
+	it("principal-investigator obeys Plan mode write and bash gating while keeping read/web tools", async () => {
+		const h = await startPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } });
+		await h.session.prompt("/plan start");
+		const reply = await ask(h, "principal-investigator", [
+			toolCall("write", { path: "blocked.txt", content: "nope" }),
+			toolCall("bash", { command: "echo nope" }),
+			STORED,
+			report,
+		]);
+		expect(reply).toContain("Plan mode blocks mutating tool 'write'");
+		expect(reply).toContain("Plan mode blocks");
+		expect(reply).toMatch(STORED_ERROR);
+	});
+
+	it("denies child monitor_start and monitor_stop under Plan even if defaultPlanTools names them", async () => {
+		const home = isolateStackHome();
+		const clock = new FakeClock();
+		const processes = new ControlledProcesses(clock);
+		const kitOptions = {
+			config: configFor("monitor"),
+			agentDir: join(home.root, "agent"),
+			monitorRoot: join(home.root, "monitors"),
+			clock,
+			spawnMonitor: processes.spawn,
+		};
+		const kit = createSessionKit(kitOptions);
+		const subagentsPkg = packageDir("subagents");
+		const planModePkg = packageDir("plan-mode");
+		const kitFixturePkg = join(subagentsPkg, "tests/host/fixtures/pi-session-kit");
+		const OPTIONS = Symbol.for("pi-stack-tests:kit-options");
+		(globalThis as Record<symbol, unknown>)[OPTIONS] = kitOptions;
+		const settingsPath = join(home.root, "pi-plan-mode.json");
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({ defaultPlanTools: ["Agent", "monitor_start", "monitor_read", "monitor_stop"] }),
+		);
+		const h = await agentStack(home.root, {
+			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
+			factories: [kit],
+			packages: [subagentsPkg, planModePkg, kitFixturePkg],
+		});
+		try {
+			await h.session.prompt("/plan start");
+			const reply = await ask(h, "general-purpose", [
+				toolCall("monitor_start", { argv: ["make", "check"], name: "plan-mon" }),
+				toolCall("monitor_stop", { id: "plan-mon" }),
+				toolCall("monitor_read", { id: "missing" }),
+				report,
+			]);
+			expect(reply).toContain("Plan mode blocks 'monitor_start' in subagents");
+			expect(reply).toContain("Plan mode blocks 'monitor_stop' in subagents");
+			expect(reply).toContain('no monitor "missing"');
+			expect(processes.calls).toEqual([]);
+		} finally {
+			await closeAgentStack(h);
+			delete (globalThis as Record<symbol, unknown>)[OPTIONS];
+			home.cleanup();
+		}
+	});
 });
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {

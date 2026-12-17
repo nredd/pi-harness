@@ -256,6 +256,7 @@ export function unguardedTools(session: {
 export type ChildCallGate = {
 	ready?: boolean;
 	admits?: (identity: ToolIdentity) => boolean;
+	monitorReason?: (identity: ToolIdentity, input: unknown, cwd: string) => string | undefined;
 	planReason?: (identity: ToolIdentity, input: unknown, cwd: string) => string | undefined;
 	workflowError?: string;
 	/** The winning, owned tool for a name, once the session exists. */
@@ -282,7 +283,8 @@ export function childBoundaryDecision(
 			!gate.admits(identity)
 		)
 			return `Tool "${identity.name}" is not available to this subagent.`;
-		return gate.planReason?.(identity, input, cwd ?? fallbackCwd);
+		const callCwd = cwd ?? fallbackCwd;
+		return gate.monitorReason?.(identity, input, callCwd) ?? gate.planReason?.(identity, input, callCwd);
 	};
 }
 

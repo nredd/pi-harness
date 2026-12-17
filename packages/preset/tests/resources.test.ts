@@ -12,6 +12,8 @@ import { RETIRED_WORKER_RULE, retiredWorkerRules } from "../../test-lib/src/revi
 import { frontmatterOf, type Json, manifest, pkgRoot, readJson, readText, walk } from "./fixtures/package.ts";
 
 const AGENTS = [
+	"Explore",
+	"Plan",
 	"architect",
 	"critic",
 	"debugger",
@@ -31,6 +33,7 @@ const SKILLS = [
 	"coding-like-redd",
 	"diagnosing-bugs",
 	"get-it-merged",
+	"orchestrator",
 	"research",
 	"ship-issue",
 	"shipping-contract",
@@ -49,6 +52,7 @@ const AGENT_KEYS = new Set([
 	"skills",
 	"thinking",
 	"max_turns",
+	"notification_result_chars",
 	"prompt_mode",
 	"allowed_subagents",
 ]);
@@ -83,7 +87,7 @@ test("TDD warns about mock drift and independent dependency contracts", () => {
 	assert.ok(skill.includes("a recorded response, the dependency's docs or types, a contract test"));
 });
 
-test("exactly the eleven agents ship, each a well-formed definition", () => {
+test("exactly the thirteen agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
 		walk("agents").map((p) => p.replace(/^agents\/|\.md$/g, "")),
 		AGENTS,
@@ -105,9 +109,10 @@ test("shell-less agents disclose their limits in the first sentence and stop on 
 		const firstSentence = description.split(/[.!?](?:\s|$)/)[0] ?? "";
 		if (
 			[
+				"Explore",
+				"Plan",
 				"architect",
 				"critic",
-				"principal-investigator",
 				"researcher",
 				"review-coherence",
 				"review-spec",
@@ -121,49 +126,41 @@ test("shell-less agents disclose their limits in the first sentence and stop on 
 			assert.ok(!description.includes("no shell/ssh"), agent);
 		}
 	}
-	for (const agent of ["critic", "principal-investigator"]) {
-		assert.ok(
-			String(frontmatterOf(`agents/${agent}.md`).frontmatter.description).includes(
-				"except existing tests via py_test/cargo_test",
-			),
-			agent,
-		);
-	}
+	assert.ok(
+		String(frontmatterOf("agents/critic.md").frontmatter.description).includes(
+			"except existing tests via js_test/py_test/cargo_test",
+		),
+	);
 });
 
-test("principal-investigator is a read-only, unpinned judge with a fixed output template", () => {
+test("principal-investigator is an experimental, unpinned verifier with clean-checkout discipline and a fixed output template", () => {
 	const { frontmatter, body } = frontmatterOf("agents/principal-investigator.md");
-	assert.deepEqual(csv(frontmatter.tools), [
-		"read",
-		"grep",
-		"find",
-		"ext:pi-dev-tools/git_diff",
-		"ext:pi-dev-tools/git_show",
-		"ext:pi-dev-tools/git_log",
-		"ext:pi-dev-tools/git_status",
-		"ext:pi-dev-tools/py_test",
-		"ext:pi-dev-tools/cargo_test",
-		"ext:pi-dev-tools/gh_issue_view",
-		"ext:pi-dev-tools/gh_issue_list",
-		"ext:pi-dev-tools/gh_pr_view",
-		"ext:pi-dev-tools/gh_pr_list",
-		"ext:pi-dev-tools/gh_pr_diff",
-		"ext:pi-dev-tools/gh_pr_checks",
-		"ext:pi-dev-tools/gh_run_view",
-		"ext:pi-dev-tools/gh_api",
-		"ext:pi-web-access",
-	]);
-	assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools", "pi-web-access"]);
-	for (const key of ["model", "thinking", "allowed_subagents", "disallowed_tools"]) {
+	assert.equal(frontmatter.tools, "all");
+	assert.equal(frontmatter.extensions, true);
+	assert.deepEqual(list(frontmatter.exclude_extensions), ["pi-memory"]);
+	assert.deepEqual(list(frontmatter.disallowed_tools), ["git_commit", "git_worktree_remove", "git_worktree_prune"]);
+	assert.deepEqual(list(frontmatter.allowed_subagents), ["Explore", "researcher"]);
+	assert.equal(frontmatter.skills, false);
+	assert.equal(frontmatter.max_turns, 80);
+	assert.equal(frontmatter.prompt_mode, "replace");
+	for (const key of ["model", "thinking"]) {
 		assert.ok(!(key in frontmatter), `principal-investigator: no ${key}`);
 	}
-	assert.ok(!csv(frontmatter.tools).some((t) => /bash|edit|write|ssh/.test(t)));
-	assert.match(String(frontmatter.description), /^Read-only principal investigator, no shell\/ssh/);
+	assert.match(String(frontmatter.description), /^Experimental principal investigator:/);
 	assert.ok(String(frontmatter.description).includes("at most 3 acceptance items"));
-	for (const part of ["Reviewed:", "Not checked:", "Reproduced:", "Satisfied? YES|NO", "Factual concerns:"]) {
+	for (const part of [
+		"$TMPDIR",
+		"PI-reproduced",
+		"caller-supplied",
+		"Reviewed:",
+		"Scratch:",
+		"Not checked:",
+		"Reproduced:",
+		"Satisfied? YES|NO",
+		"Factual concerns:",
+	]) {
 		assert.ok(body.includes(part), part);
 	}
-	assert.ok(body.includes("caller-supplied"));
 });
 
 test("agents carry no model or logical-role references (strict roles are not implemented yet)", () => {
@@ -211,6 +208,7 @@ const DEV_TOOLS = new Set([
 	"git_show",
 	"git_log",
 	"git_status",
+	"js_test",
 	"py_test",
 	"cargo_test",
 	"git_commit",
@@ -424,7 +422,7 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the ten owned skills ship with valid SKILL.md files", () => {
+test("the eleven owned skills ship with valid SKILL.md files", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
@@ -435,6 +433,7 @@ test("the ten owned skills ship with valid SKILL.md files", () => {
 			"coding-like-redd/SKILL.md",
 			"diagnosing-bugs/SKILL.md",
 			"get-it-merged/SKILL.md",
+			"orchestrator/SKILL.md",
 			"research/SKILL.md",
 			"ship-issue/SKILL.md",
 			"shipping-contract/SKILL.md",
@@ -471,7 +470,7 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	}
 	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
 	assert.ok(body.includes("`/skill:code-review` step 4"));
-	assert.ok(body.includes("Workers link their PR and report blockers"));
+	assert.ok(body.includes("Implementation workers link their PR and report blockers"));
 	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
 	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
 	const mergeSkill = readText("skills/get-it-merged/SKILL.md");
@@ -480,10 +479,13 @@ test("the shipping contract is discoverable and every caller names it", () => {
 		mergeSkill,
 		/On `MERGED`:[^\n]*`Tracker owner` rule in `\/skill:shipping-contract`[^\n]*return to step 3/,
 	);
-	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
+	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), [
+		"orchestrator",
+		"shipping-contract",
+	]);
 	for (const rel of [
 		"prompts/orchestrator.md",
-		...["ship-issue", "get-it-merged", "code-review"].map((s) => `skills/${s}/SKILL.md`),
+		...["orchestrator", "ship-issue", "get-it-merged", "code-review"].map((s) => `skills/${s}/SKILL.md`),
 	]) {
 		assert.ok(readText(rel).includes("/skill:shipping-contract"), rel);
 	}
@@ -686,9 +688,13 @@ test("review-standards and review-spec ship 3-SHA receipt skeletons and read-onl
 			"ext:pi-dev-tools/git_show",
 			"ext:pi-dev-tools/git_log",
 			"ext:pi-dev-tools/git_status",
+			"ext:pi-web-access/web_search",
+			"ext:pi-web-access/fetch_content",
+			"ext:pi-web-access/get_search_content",
+			"ext:pi-web-access/source_check",
 		]);
 		assert.equal(frontmatter.isolated, undefined);
-		assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools"]);
+		assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools", "pi-web-access"]);
 		assert.equal(frontmatter.skills, false);
 	}
 });
@@ -739,32 +745,36 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[advisory]`"));
 });
 
-test("orchestrator is a read-only coordinator with GitHub reads and its skill, with a matching prompt and no dotfiles-local paths", () => {
-	const { frontmatter } = frontmatterOf("agents/orchestrator.md");
-	// Not isolated: `isolated` drops extensions and the declared skill, so the child would lose both.
+test("orchestrator is an autonomous fleet driver preloading single-sourced skills/orchestrator/SKILL.md and shipping-contract, with no dotfiles-local paths", () => {
+	const { frontmatter, body: agentBody } = frontmatterOf("agents/orchestrator.md");
 	assert.ok(!("isolated" in frontmatter));
-	assert.deepEqual(list(frontmatter.tools), [
-		"read",
-		"grep",
-		"find",
-		"ls",
-		...["git_status", "git_log", "git_diff", "git_show"].map((t) => `ext:pi-dev-tools/${t}`),
-		...["gh_issue_view", "gh_issue_list", "gh_pr_view", "gh_pr_list", "gh_pr_checks", "gh_run_view", "gh_api"].map(
-			(t) => `ext:pi-dev-tools/${t}`,
-		),
-		...["web_search", "fetch_content", "get_search_content", "source_check"].map((t) => `ext:pi-web-access/${t}`),
+	assert.equal(frontmatter.tools, "all");
+	assert.equal(frontmatter.extensions, true);
+	assert.deepEqual(list(frontmatter.exclude_extensions), ["pi-memory"]);
+	assert.deepEqual(list(frontmatter.skills), ["orchestrator", "shipping-contract"]);
+	assert.deepEqual(list(frontmatter.allowed_subagents), [
+		"general-purpose",
+		"debugger",
+		"architect",
+		"researcher",
+		"Explore",
+		"Plan",
+		"verifier",
+		"critic",
+		"review-standards",
+		"review-spec",
+		"review-coherence",
+		"principal-investigator",
 	]);
-	assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools", "pi-web-access"]);
-	assert.deepEqual(list(frontmatter.skills), ["shipping-contract"]);
-	// One tracker writer: no write, shell or PR diff path; web research is offered.
-	assert.ok(!list(frontmatter.tools).some((t) => /bash|edit|write|ssh|git_commit|git_worktree|gh_pr_diff/.test(t)));
-	assert.equal(frontmatter.prompt_mode, "replace");
-	const { body: agentBody } = frontmatterOf("agents/orchestrator.md");
+	assert.equal(frontmatter.prompt_mode, "append");
+	assert.ok(!list(frontmatter.allowed_subagents).includes("orchestrator"));
+	assert.ok(agentBody.includes("Never spawn a nested `orchestrator` child, wait on GitHub CI, or merge a PR"));
+	const { frontmatter: skillFrontmatter, body: skillBody } = frontmatterOf("skills/orchestrator/SKILL.md");
+	assert.equal(skillFrontmatter["disable-model-invocation"], true);
 	const { body: promptBody } = frontmatterOf("prompts/orchestrator.md");
-	// The main session only sees the expanded prompt, never the agent body: carry the loop verbatim (single source: the agent)
 	const expanded = promptBody.replaceAll("$ARGUMENTS", "SCOPE-MARKER");
 	assert.ok(expanded.includes("SCOPE-MARKER"));
-	assert.ok(expanded.includes(agentBody.trim()), "prompt must embed the agent body verbatim");
+	assert.ok(expanded.includes("/skill:orchestrator"));
 	for (const phrase of [
 		"repo or user `AGENTS.md` shipping contract, if any",
 		"one tracker writer",
@@ -772,14 +782,19 @@ test("orchestrator is a read-only coordinator with GitHub reads and its skill, w
 		"never merge past a blocker",
 		"direct in-scope structural fixes at the parent tier",
 		"escalate to the owner only on scope/tradeoff blockers or non-convergence after a parent-directed structural fix",
+		"Main session loop:",
+		"1. **Reconcile before dispatch.**",
+		"7. **Refill on every event.**",
 	]) {
-		assert.ok(agentBody.includes(phrase), `orchestrator fallback missing: ${phrase}`);
+		assert.ok(skillBody.includes(phrase), `orchestrator skill missing: ${phrase}`);
 	}
-	for (const phrase of ["Main session loop:", "1. **Reconcile before dispatch.**", "7. **Refill on every event.**"]) {
-		assert.ok(expanded.includes(phrase), `expanded prompt missing: ${phrase}`);
-	}
-	assert.ok(!promptBody.includes("Follow the packaged"), "prompt must not defer to an unreadable agent file");
-	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md", "skills/code-review/SKILL.md"]) {
+	assert.ok(!promptBody.includes("Main session loop:"), "prompt delegates to single-sourced skill");
+	for (const rel of [
+		"agents/orchestrator.md",
+		"prompts/orchestrator.md",
+		"skills/orchestrator/SKILL.md",
+		"skills/code-review/SKILL.md",
+	]) {
 		const text = readText(rel);
 		assert.ok(!text.includes("~/.pi/agent/"), `${rel}: hardcoded ~/.pi/agent/ path`);
 		assert.ok(!text.includes("~/.agents/"), `${rel}: hardcoded ~/.agents/ path`);
@@ -1361,19 +1376,26 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 		JSON.stringify(defaults),
 		/enabledModels|apiKey|httpProxy|externalEditor|shellPath|trackingId|deviceId|https?:|\b(?:claude-|gpt-)/i,
 	);
+	assert.equal(subagents.maxSubagentDepth, 3);
 	const roles = personal.agentModels as Record<string, string>;
 	for (const [role, tier] of Object.entries(roles)) {
-		assert.ok(["*", "Explore", ...AGENTS].includes(role), role);
+		assert.ok(["*", ...AGENTS].includes(role), role);
 		assert.match(tier, TIER_REF);
 	}
 	assert.equal(roles["*"], "@default");
 	assert.equal(roles.Explore, "@cheap");
+	assert.equal(roles.orchestrator, "@routed-deep");
+	assert.equal(roles["principal-investigator"], "@routed-deep");
 	assert.equal(roles["review-standards"], "@review-standards");
 	assert.equal(roles["review-spec"], "@review-spec");
 	assert.equal(roles["review-coherence"], "@review-coherence");
 	for (const agent of AGENTS) {
 		const routed = (roles[agent] ?? roles["*"]).startsWith("@routed-");
-		assert.equal(routed, ["debugger", "general-purpose"].includes(agent), agent);
+		assert.equal(
+			routed,
+			["debugger", "general-purpose", "orchestrator", "principal-investigator"].includes(agent),
+			agent,
+		);
 	}
 });
 
@@ -1738,7 +1760,7 @@ const ghGrants = (agent: string): string[] =>
 const webGrants = (agent: string): string[] =>
 	csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools).filter((t) => t.startsWith("ext:pi-web-access"));
 
-test("read-only agents get gh reads and review-* agents get read-only git tools without gh or web access", () => {
+test("read-only agents get gh reads and review/verifier/Explore/Plan agents get their declared git/web/test tools", () => {
 	const all = GH_TOOLS.map((t) => `ext:pi-dev-tools/${t}`);
 	assert.equal(all.length, 8);
 	const context = all.filter((t) => t !== "ext:pi-dev-tools/gh_pr_diff");
@@ -1746,32 +1768,41 @@ test("read-only agents get gh reads and review-* agents get read-only git tools 
 	const web = ["web_search", "fetch_content", "get_search_content", "source_check"].map(
 		(t) => `ext:pi-web-access/${t}`,
 	);
-	assert.deepEqual(ghGrants("orchestrator"), context);
-	assert.deepEqual(webGrants("orchestrator"), web);
-	assert.deepEqual(extensionsOf("orchestrator"), ["pi-dev-tools", "pi-web-access"]);
-	for (const agent of ["researcher", "architect", "principal-investigator"]) {
+	for (const agent of ["researcher", "architect"]) {
 		assert.deepEqual(ghGrants(agent), all, `${agent}: gh grants`);
-		// Web research is non-negotiable for these three: pin every tool, not just "some".
 		for (const tool of web)
 			assert.ok(webGrants(agent).includes(tool) || webGrants(agent).includes("ext:pi-web-access"), `${agent}: ${tool}`);
 		assert.deepEqual(extensionsOf(agent).sort(), ["pi-dev-tools", "pi-web-access"].sort());
 	}
 	assert.deepEqual(ghGrants("critic"), context);
-	assert.deepEqual(webGrants("critic"), [
-		"ext:pi-web-access/web_search",
-		"ext:pi-web-access/fetch_content",
-		"ext:pi-web-access/get_search_content",
-		"ext:pi-web-access/source_check",
-	]);
+	assert.deepEqual(webGrants("critic"), web);
 	assert.deepEqual(extensionsOf("critic"), ["pi-dev-tools", "pi-web-access"]);
-	for (const agent of ["review-standards", "review-spec", "review-coherence"]) {
+	const criticTools = csv(frontmatterOf("agents/critic.md").frontmatter.tools);
+	for (const tool of ["js_test", "py_test", "cargo_test"]) {
+		assert.ok(criticTools.includes(`ext:pi-dev-tools/${tool}`), `critic: ${tool}`);
+	}
+	for (const agent of ["Explore", "Plan"]) {
 		assert.deepEqual(ghGrants(agent), [], `${agent}: gh grants`);
-		assert.deepEqual(webGrants(agent), [], `${agent}: web grants`);
-		assert.deepEqual(extensionsOf(agent), ["pi-dev-tools"], `${agent}: extensions`);
+		assert.deepEqual(webGrants(agent), web, `${agent}: web grants`);
+		assert.deepEqual(extensionsOf(agent), ["pi-web-access"], `${agent}: extensions`);
+	}
+	assert.deepEqual(ghGrants("verifier"), []);
+	assert.deepEqual(webGrants("verifier"), web);
+	assert.deepEqual(extensionsOf("verifier"), ["pi-dev-tools", "pi-web-access"]);
+	for (const agent of ["review-standards", "review-spec"]) {
+		assert.deepEqual(ghGrants(agent), [], `${agent}: gh grants`);
+		assert.deepEqual(webGrants(agent), web, `${agent}: web grants`);
+		assert.deepEqual(extensionsOf(agent), ["pi-dev-tools", "pi-web-access"], `${agent}: extensions`);
 		const tools = csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools);
 		for (const tool of ["git_diff", "git_show", "git_log", "git_status"]) {
 			assert.ok(tools.includes(`ext:pi-dev-tools/${tool}`), `${agent}: ${tool}`);
 		}
+	}
+	assert.deepEqual(ghGrants("review-coherence"), []);
+	assert.deepEqual(webGrants("review-coherence"), []);
+	assert.deepEqual(extensionsOf("review-coherence"), ["pi-dev-tools"]);
+	for (const tool of ["git_diff", "git_show", "git_log", "git_status"]) {
+		assert.ok(csv(frontmatterOf("agents/review-coherence.md").frontmatter.tools).includes(`ext:pi-dev-tools/${tool}`));
 	}
 	assert.ok(frontmatterOf("agents/critic.md").body.includes("**Review scope:**"));
 });
@@ -1785,7 +1816,8 @@ test("no other agent is pinned to gh tools, and only read gh names are ever gran
 				`${agent}: ${tool}`,
 			);
 		}
-		if (["verifier", "debugger", "general-purpose"].includes(agent)) assert.deepEqual(ghGrants(agent), [], agent);
+		if (["verifier", "debugger", "general-purpose", "orchestrator", "principal-investigator"].includes(agent))
+			assert.deepEqual(ghGrants(agent), [], agent);
 	}
 });
 
@@ -1827,11 +1859,12 @@ test("shipping family keeps one home per rule and no private source details", ()
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	assert.ok(!/dotfiles|private_dot_agents|[0-9a-f]{40}/.test(contract));
 	assert.ok(!/private_dot_agents|284d4548/.test(readText("README.md")));
-	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md"]) {
+	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md", "skills/orchestrator/SKILL.md"]) {
 		const text = readText(rel);
 		assert.ok(!text.includes("Prune only eligible"), `${rel}: prune contradiction`);
-		assert.ok(text.includes("**Start slow:**") && text.includes("**Briefs:**"), `${rel}: harvested patterns`);
 	}
+	const orchSkill = readText("skills/orchestrator/SKILL.md");
+	assert.ok(orchSkill.includes("**Start slow:**") && orchSkill.includes("**Briefs:**"));
 	const ship = readText("skills/ship-issue/SKILL.md");
 	assert.ok(!ship.includes("\u{1F916}"), "no robot-emoji footer");
 	assert.ok(ship.includes("under `$TMPDIR`"));
@@ -1852,6 +1885,8 @@ test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeS
 	const text = readText("skills/coding-like-redd/SKILL.md");
 	assert.ok(!/tox/i.test(text));
 	assert.ok(text.includes("--cov-branch --cov-fail-under=100"));
+	assert.ok(text.includes("capture_output=True, text=True, check=False"));
+	assert.ok(text.includes("never merge `stderr` into `stdout`"));
 	assert.ok(text.includes("docs/coverage.md"));
 	assert.ok(!text.includes("find -O3"));
 	for (const name of ["codebase-design", "tdd"]) assert.ok(text.includes(`/skill:${name}`), name);
@@ -1870,7 +1905,7 @@ test("two-tier Safety escalation keeps forward progress autonomous and gives par
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	const ship = readText("skills/ship-issue/SKILL.md");
 	const merge = readText("skills/get-it-merged/SKILL.md");
-	const orchestrator = readText("agents/orchestrator.md");
+	const orchestrator = readText("skills/orchestrator/SKILL.md");
 	for (const phrase of [
 		"Autonomous forward progress:",
 		"Worker -> parent trigger:",

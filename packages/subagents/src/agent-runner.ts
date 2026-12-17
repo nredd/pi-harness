@@ -32,11 +32,18 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { abortable } from "./abortable.ts";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import type { BackgroundWake } from "./background-wake.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
 import { childModelFor, childSelection } from "./child-model.ts";
+import {
+	attachChildMonitors,
+	type ChildMonitorState,
+	createChildMonitorTracker,
+	getChildMonitors,
+} from "./child-monitors.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
@@ -518,11 +525,13 @@ function scopeGateExtension(
 	decide: BoundaryDecision,
 	gate: ChildCallGate,
 	selection: ReturnType<typeof childSelection>,
+	monitors: ReturnType<typeof createChildMonitorTracker>,
 ): InlineExtension {
 	return {
 		name: SCOPE_GATE_NAME,
 		hidden: true,
 		factory: (ext) => {
+			monitors.bind(ext);
 			ext.on("model_select", (event) => selection.observe(event.model));
 			ext.on(
 				"tool_call",
@@ -931,8 +940,9 @@ function mayFollowUp(session: AgentSession, startIndex: number, signal: AbortSig
 }
 
 /**
- * Keep a run open while it owns outstanding background children (#1490): prompt each
- * wake as the agent's next input, as a completion notice wakes the top-level session.
+ * Keep a run open while it owns outstanding background children (#1490) or active
+ * `session-kit` monitors (#1727): prompt each child wake as the agent's next input, and
+ * wait for monitor-triggered turns (`pi.sendMessage({ triggerTurn: true })`) to settle.
  * Stops at the turn cap, an abort or a failed turn; the settle that follows stops
  * whatever is still outstanding.
  */
@@ -942,17 +952,69 @@ export async function drainBackgroundWakes(
 	run: TurnCapState,
 	startIndex: number,
 	signal: AbortSignal | undefined,
+	monitors: ChildMonitorState | undefined = getChildMonitors(session),
 ): Promise<void> {
-	if (wake === undefined) return;
-	while (
+	const canContinue = (): boolean =>
 		!run.steered &&
 		!run.aborted &&
 		mayFollowUp(session, startIndex, signal) &&
-		finalTurnError(session, startIndex) === undefined
-	) {
-		const prompt = await wake.next(signal);
-		if (prompt === undefined || run.aborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
-		await promptChild(session, prompt);
+		finalTurnError(session, startIndex) === undefined;
+	const waitIdle = async (): Promise<boolean> => {
+		if (!session.isStreaming) return true;
+		try {
+			await abortable(session.waitForIdle(), signal);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	while (canContinue()) {
+		if (!(await waitIdle()) || !canContinue()) return;
+		if (wake !== undefined) {
+			if (!monitors?.hasActive()) {
+				const prompt = await wake.next(signal);
+				if (prompt !== undefined) {
+					if (!canContinue() || !(await waitIdle()) || !canContinue()) return;
+					await promptChild(session, prompt);
+					continue;
+				}
+				if (session.isStreaming || monitors?.hasActive()) continue;
+				return;
+			}
+			const wakeController = new AbortController();
+			let interruptedByMonitor = false;
+			const onParentAbort = () => wakeController.abort();
+			signal?.addEventListener("abort", onParentAbort, { once: true });
+			const unsubscribe = session.subscribe((event) => {
+				if (
+					event.type === "agent_start" ||
+					event.type === "turn_start" ||
+					event.type === "turn_end" ||
+					event.type === "agent_settled"
+				) {
+					interruptedByMonitor = true;
+					wakeController.abort();
+				}
+			});
+			let prompt: string | undefined;
+			try {
+				prompt = await wake.next(wakeController.signal);
+			} finally {
+				unsubscribe();
+				signal?.removeEventListener("abort", onParentAbort);
+			}
+			if (prompt !== undefined) {
+				if (!canContinue() || !(await waitIdle()) || !canContinue()) return;
+				await promptChild(session, prompt);
+				continue;
+			}
+			if (interruptedByMonitor || session.isStreaming) continue;
+		}
+		if (monitors?.hasActive()) {
+			await monitors.waitForEvent(session, signal);
+			continue;
+		}
+		return;
 	}
 }
 
@@ -1373,6 +1435,7 @@ async function runClaimedAgent(
 	// and carries our stock built-ins on every (re)load.
 	const childCallGate: ChildCallGate = {};
 	const selection = childSelection(options.modelSelection.model);
+	const childMonitors = createChildMonitorTracker();
 	const boundaryDecide = childBoundaryDecision(childCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
 	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
 		selection.registrations(base.runtime);
@@ -1397,7 +1460,7 @@ async function runClaimedAgent(
 					{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 					{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 					{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-					scopeGateExtension(boundaryDecide, childCallGate, selection),
+					scopeGateExtension(boundaryDecide, childCallGate, selection, childMonitors),
 				],
 				// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
 				// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1682,6 +1745,8 @@ async function runClaimedAgent(
 	}
 
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
+	attachChildMonitors(session, childMonitors);
 
 	const baseSessionName = agentConfig?.name ?? type;
 	session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
@@ -1770,6 +1835,8 @@ async function runClaimedAgent(
 		throw new Error(sessionToolRefusal);
 	}
 
+	// Child monitor admission (#1727): judged at the owned boundary (after identity/scope, before Plan).
+	childCallGate.monitorReason = (identity, input, cwd) => childMonitors.admitToolCall(identity.name, input, cwd);
 	// Plan mode (#437): judged at the owned boundary, and first by the early veto.
 	// Read per call, because the manager decides the gate per run (spawn, resume).
 	const planGate = options.planGate;
@@ -1812,6 +1879,10 @@ async function runClaimedAgent(
 	const startLen = session.messages.length;
 	let structuredRetried = false;
 
+	childMonitors.beginRun({
+		authorizedCwd: effectiveCwd,
+		isPlanning: () => Boolean(options.planGate?.policy),
+	});
 	try {
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
@@ -1835,6 +1906,8 @@ async function runClaimedAgent(
 			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 		}
 	} finally {
+		childMonitors.endRun();
+		await childMonitors.stopActive();
 		run.unsubscribe();
 		collector.unsubscribe();
 		cleanupAbort();
@@ -1950,11 +2023,15 @@ async function resumeClaimedAgent(
 		maxTurns: resolveEffectiveMaxTurns(options.maxTurns, getAgentConfig(options.type)?.maxTurns),
 	});
 
+	const childMonitors = getChildMonitors(session);
+	childMonitors?.beginRun({ isPlanning: () => Boolean(options.planPolicy) });
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await promptChild(session, prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 	} finally {
+		childMonitors?.endRun();
+		await childMonitors?.stopActive();
 		collector.unsubscribe();
 		run.unsubscribe();
 		cleanupAbort();
