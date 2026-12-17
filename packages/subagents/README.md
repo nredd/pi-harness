@@ -231,7 +231,7 @@ The token field is annotated with two optional signals inside parens:
 Stock Pi renders the call and result separately. The `Agent` renderer shares state between them to display a compact, clickable row:
 
 ```
-▸ Interacted with Plan @planner  design the cache · ⠹ thinking · 12s
+▸ Interacted with Plan @planner  design the cache · ⠹ thinking… · 12s
 ▸ Interacted with Plan @planner  design the cache · ✓ done · 41s
 ```
 

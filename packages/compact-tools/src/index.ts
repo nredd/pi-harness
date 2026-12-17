@@ -2,13 +2,12 @@ import type { ExtensionAPI, ToolRendererResolver } from "@earendil-works/pi-codi
 import { type CommandHost, registerCommands } from "./commands.ts";
 import { loadConfig } from "./config.ts";
 import {
+	applyCompactionReset,
 	bindTranscriptSource,
-	clearRenderedRows,
 	type GroupingEvent,
 	type GroupingHost,
 	hasRegisteredMembers,
 	registerGroupingEvents,
-	resetGrouping,
 	seedHistoricalGroups,
 } from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
@@ -86,13 +85,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.
-			const entries = ctx.sessionManager.buildContextEntries();
-			bindTranscriptSource(ctx.sessionManager, entries);
-			resetGrouping({ repaint: false });
-			clearRenderedRows();
-			seedHistoricalGroups(entries, {
-				preserveMembers: false,
-			});
+			applyCompactionReset(ctx.sessionManager, ctx.sessionManager.buildContextEntries());
 		});
 	});
 }

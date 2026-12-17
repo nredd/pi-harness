@@ -746,6 +746,10 @@ test("native mode hands the tool back to its base renderer", () => {
 			resolver("read", () => base),
 			base,
 		);
+		assert.equal(
+			resolver("Agent", () => undefined),
+			undefined,
+		);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -1944,6 +1948,52 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 			.render(80),
 	);
 	assert.deepEqual(customCollapsed, ["matched chunk"]);
+
+	// Under "quiet" (compact default) and whitespace-only errors, /export keeps a non-empty collapsible badge.
+	setConfig(presetConfig("quiet"));
+	try {
+		const quietState = {};
+		customDef
+			.renderCall(
+				{ query: "notes" },
+				spyTheme,
+				exportCtx("export-quiet", { query: "notes" }, false, true, false, quietState),
+			)
+			.render(80);
+		const quietCollapsed = plain(
+			customDef
+				.renderResult(
+					{ content: [{ type: "text", text: "matched chunk" }], details: {}, isError: false },
+					{ expanded: false, isPartial: false },
+					spyTheme,
+					exportCtx("export-quiet", { query: "notes" }, false, false, false, quietState),
+				)
+				.render(80),
+		);
+		assert.deepEqual(quietCollapsed, ["✓"]);
+
+		const blankErrState = {};
+		customDef
+			.renderCall(
+				{ query: "bad" },
+				spyTheme,
+				exportCtx("export-blank-err", { query: "bad" }, false, true, false, blankErrState),
+			)
+			.render(80);
+		const blankErrCollapsed = plain(
+			customDef
+				.renderResult(
+					{ content: [{ type: "text", text: "   " }], details: {}, isError: true },
+					{ expanded: false, isPartial: false },
+					spyTheme,
+					exportCtx("export-blank-err", { query: "bad" }, false, false, true, blankErrState),
+				)
+				.render(80),
+		);
+		assert.deepEqual(blankErrCollapsed, ["✗ failed"]);
+	} finally {
+		setConfig(createDefaultConfig());
+	}
 
 	// Non-snapshot collapsed renderResult keeps its standalone title row.
 	const nonSnapLines = plain(

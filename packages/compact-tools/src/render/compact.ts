@@ -154,14 +154,15 @@ function exportCollapsedLines(
 	const badge = summary.status === "success" ? theme.fg("success", "✓") : "";
 	const head = [badge, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
 	const previews = previewRows(theme, summary, width, policy, isError, "");
-	return head ? [head, ...previews] : previews;
+	if (head) return [head, ...previews];
+	if (previews.length > 0) return previews;
+	return [isError ? theme.fg("error", "✗ failed") : theme.fg("success", "✓")];
 }
 
 function createCompactRenderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers {
 	const runtime = currentRuntime();
 	const selfShell = base?.renderShell === "self";
 	const policy = () => resolvePolicy(toolName);
-	if (policy().density === "native" && base) return base;
 	const renderers: ToolRenderers = {
 		renderShell: "self",
 		renderCall(args, theme, context) {
@@ -200,7 +201,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				if (!context.lastComponent) {
-					syncBoundaryCompaction(context.toolCallId, context.state);
+					syncBoundaryCompaction();
 				}
 				trackRenderedRow(context.toolCallId, context.invalidate);
 				// Only the first paint of a row may register a call. Pi re-runs renderCall on
@@ -360,6 +361,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 
 export const compactToolsResolver: ToolRendererResolver = (toolName, next) => {
 	const base = next();
+	if (resolvePolicy(toolName).density === "native") return base;
 	if (isCompactRenderer(base)) return base;
 	return createCompactRenderers(toolName, base);
 };

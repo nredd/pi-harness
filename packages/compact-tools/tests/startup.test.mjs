@@ -297,17 +297,35 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 		),
 	);
 	let entries = [];
+	let leafId = null;
+	let byId = new Map();
+	let buildCalls = 0;
+	let useTreeApi = false;
+	const syncEntries = (nextEntries, nextLeafId = nextEntries.at(-1)?.id ?? null) => {
+		entries = nextEntries;
+		leafId = nextLeafId;
+		byId = new Map(nextEntries.map((entry) => [entry.id, entry]));
+	};
 	const ctx = {
 		hasUI: true,
 		ui: { notify() {} },
-		sessionManager: { buildContextEntries: () => entries },
+		sessionManager: {
+			buildContextEntries: () => {
+				buildCalls += 1;
+				return entries;
+			},
+			getLeafId: () => (useTreeApi ? leafId : undefined),
+			getEntry: (id) => (useTreeApi ? byId.get(id) : undefined),
+		},
 	};
 	for (const handler of handlers.get("session_start")) await handler({}, ctx);
 	const toolDef = resolver("read", () => createReadToolDefinition(process.cwd()));
+	const callsBeforeStart = buildCalls;
 	for (const handler of handlers.get("tool_execution_start")) {
 		await handler({ toolCallId: "b-head", toolName: "read", args: { path: "head.ts" } }, ctx);
 		await handler({ toolCallId: "b-tail", toolName: "read", args: { path: "tail.ts" } }, ctx);
 	}
+	assert.equal(buildCalls > callsBeforeStart, true);
 	let staleInvalidates = 0;
 	const headState = {};
 	const tailState = {};
@@ -467,7 +485,83 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 	assert.deepEqual(hiddenFollower.render(80), []);
 	assert.ok(firstHeadComp);
 
-	// Shutdown clears sessionManager/compactionId cleanly.
+	// Switch to O(1) leaf/entry API: unchanged leaf and non-compaction message walks do NOT call buildContextEntries().
+	useTreeApi = true;
+	const baselineEntries = [
+		{ type: "compaction", id: "bc-3", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact 3" },
+	];
+	syncEntries(baselineEntries, "bc-3");
+	for (const handler of handlers.get("session_start")) await handler({}, ctx);
+	const buildsAtStart = buildCalls;
+
+	// Normal message append stays O(1) without calling buildContextEntries().
+	syncEntries([...baselineEntries, assistantEntry("msg-4", "bc-3", [["r1", "one.ts"]])], "msg-4");
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "r1", toolName: "read", args: { path: "one.ts" } }, ctx);
+		await handler({ toolCallId: "r2", toolName: "read", args: { path: "two.ts" } }, ctx);
+	}
+	assert.equal(buildCalls, buildsAtStart);
+
+	// Boundary compaction drops the open group [r1, r2] (keeping 0 calls) via entry_appended;
+	// message_start before Turn 2 must reset stale currentGroup so r3 renders standalone, not ZERO.
+	syncEntries(
+		[{ type: "compaction", id: "bc-4", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact 4" }],
+		"bc-4",
+	);
+	for (const handler of handlers.get("message_start")) {
+		await handler({ message: { role: "assistant", content: [] } }, ctx);
+	}
+	assert.equal(buildCalls, buildsAtStart + 1);
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "r3", toolName: "read", args: { path: "three.ts" } }, ctx);
+	}
+	const r3Comp = toolDef.renderCall({ path: "three.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "r3",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	assert.ok(r3Comp.render(80).some((line) => stripTerminalSequences(line).includes("read three.ts")));
+
+	// Direct tool_execution_start after a boundary compaction (no message_start) also resets stale group,
+	// and a broken parentId link safely falls back to buildContextEntries() without looping.
+	syncEntries(
+		[
+			{ type: "compaction", id: "bc-5", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact 5" },
+			assistantEntry("msg-5", "missing-parent", [["r4", "four.ts"]]),
+		],
+		"msg-5",
+	);
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "r4", toolName: "read", args: { path: "four.ts" } }, ctx);
+	}
+	const r4Comp = toolDef.renderCall({ path: "four.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "r4",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	assert.ok(r4Comp.render(80).some((line) => stripTerminalSequences(line).includes("read four.ts")));
+
+	// Missing getEntry falls back cleanly to buildContextEntries().
+	ctx.sessionManager.getEntry = undefined;
+	syncEntries(
+		[{ type: "compaction", id: "bc-6", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact 6" }],
+		"bc-6",
+	);
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "r5", toolName: "read", args: { path: "five.ts" } }, ctx);
+	}
+
+	// Shutdown clears sessionManager/compactionId/leafId cleanly.
 	for (const handler of handlers.get("session_shutdown")) await handler({}, ctx);
 	toolDef.renderCall({ path: "after-shutdown.ts" }, theme, {
 		cwd: process.cwd(),

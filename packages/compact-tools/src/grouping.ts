@@ -234,6 +234,7 @@ function scheduleGroupInvalidate(group: ToolGroup): void {
  * run; any other tool closes it. Idempotent for renderers called more than once.
  */
 export function beginTool(toolCallId: string, toolName: string, args: unknown): GroupMember | undefined {
+	syncBoundaryCompaction();
 	const runtime = currentRuntime();
 	const existing = runtime.members.get(toolCallId);
 	if (existing) {
@@ -431,6 +432,8 @@ export interface ResetGroupingOptions {
 
 export interface TranscriptSource {
 	buildContextEntries(): readonly SessionEntry[];
+	getLeafId?(): string | null;
+	getEntry?(id: string): SessionEntry | undefined;
 }
 
 function leadingCompactionId(entries: readonly SessionEntry[]): string | undefined {
@@ -438,30 +441,57 @@ function leadingCompactionId(entries: readonly SessionEntry[]): string | undefin
 	return first?.type === "compaction" ? first.id : undefined;
 }
 
+function hasCompactionSince(
+	source: TranscriptSource,
+	leafId: string | null | undefined,
+	previousLeafId: string | null | undefined,
+): boolean {
+	if (!source.getEntry || leafId === undefined) return true;
+	if (leafId === previousLeafId) return false;
+	let cursor: string | null | undefined = leafId;
+	while (cursor && cursor !== previousLeafId) {
+		const entry = source.getEntry(cursor);
+		if (!entry || entry.type === "compaction") return true;
+		cursor = entry.parentId;
+	}
+	return false;
+}
+
 /** Track the active transcript source and latest compaction boundary for this runtime. */
 export function bindTranscriptSource(source: TranscriptSource, entries: readonly SessionEntry[]): void {
 	const runtime = currentRuntime();
 	runtime.sessionManager = source;
 	runtime.compactionId = leadingCompactionId(entries);
+	runtime.leafId = source.getLeafId?.();
+}
+
+/** Reset live grouping and rendered row callbacks after a compaction boundary. */
+export function applyCompactionReset(source: TranscriptSource, entries: readonly SessionEntry[]): void {
+	bindTranscriptSource(source, entries);
+	resetGrouping({ repaint: false });
+	clearRenderedRows();
+	seedHistoricalGroups(entries, { preserveMembers: false });
 }
 
 /**
  * Detect boundary compaction (`_commitBoundaryDrafts`) that rebuilt chat rows
  * via `entry_appended` without firing `session_compact`, and reseed groups
- * before the recreated row reattaches to a stale pre-compaction group.
+ * before a recreated or newly started row attaches to stale pre-compaction state.
  */
-export function syncBoundaryCompaction(toolCallId: string, contextState: unknown): void {
+export function syncBoundaryCompaction(): void {
 	const runtime = currentRuntime();
 	const source = runtime.sessionManager;
 	if (!source) return;
-	const existing = runtime.members.get(toolCallId);
-	if (!existing?.context || existing.context.state === contextState) return;
+	const leafId = source.getLeafId?.();
+	if (!hasCompactionSince(source, leafId, runtime.leafId)) {
+		runtime.leafId = leafId;
+		return;
+	}
 	const entries = source.buildContextEntries();
 	const compactionId = leadingCompactionId(entries);
+	runtime.leafId = leafId;
 	if (!compactionId || compactionId === runtime.compactionId) return;
-	runtime.compactionId = compactionId;
-	resetGrouping({ repaint: false });
-	seedHistoricalGroups(entries, { preserveMembers: false });
+	applyCompactionReset(source, entries);
 }
 
 /**
@@ -528,6 +558,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	});
 	pi.on("message_start", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
+		syncBoundaryCompaction();
 		currentRuntime().breakingMessage = undefined;
 		if (messageBreaksGroup(event.message)) closeGroup();
 	});
@@ -552,6 +583,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		const runtime = currentRuntime();
 		runtime.sessionManager = undefined;
 		runtime.compactionId = undefined;
+		runtime.leafId = undefined;
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 	});
