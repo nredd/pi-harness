@@ -1,0 +1,454 @@
+// Scenario for opt-in WSL2 -> Windows stock-Pi smoke against `wsl_windows_synthetic_app.exe`
+// using `PI_COMPUTER_USE_WSL_HOST=1` and cross-compiled `windows-bridge.exe` over WSL interop.
+// Exits 0 on pass, 1 on fail, 77 when Windows interop/desktop prerequisites are unavailable.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const here = path.dirname(fileURLToPath(import.meta.url));
+const packageDir = path.resolve(here, "..", "..");
+const bridgeManifest = path.join(packageDir, "native", "windows", "bridge-rs", "Cargo.toml");
+const targetReleaseDir = path.join(
+	packageDir,
+	"native",
+	"windows",
+	"bridge-rs",
+	"target",
+	"x86_64-pc-windows-gnu",
+	"release",
+);
+const prefix = process.env.PI_CU_SMOKE_PREFIX;
+const home = process.env.PI_CU_SMOKE_HOME;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const within = (promise, ms) => {
+	let timer;
+	return Promise.race([
+		promise,
+		new Promise((resolve) => {
+			timer = setTimeout(resolve, ms, "timeout");
+		}),
+	]).finally(() => clearTimeout(timer));
+};
+
+if (process.env.PI_CU_WSL_WINDOWS_LIVE !== "1") {
+	console.error("NOT RUN: PI_CU_WSL_WINDOWS_LIVE=1 is required");
+	process.exit(77);
+}
+
+const rustEnv = {
+	...process.env,
+	PATH: `${path.join(os.homedir(), ".cargo", "bin")}:${path.join(os.homedir(), ".rustup", "toolchains", "stable-x86_64-unknown-linux-gnu", "bin")}:${process.env.PATH ?? ""}`,
+};
+
+async function findWindowsTempRoot() {
+	const candidates = [
+		`/mnt/c/Users/${os.userInfo().username}/AppData/Local/Temp`,
+		"/mnt/c/Users/Public",
+		"/mnt/c/Windows/Temp",
+	];
+	for (const candidate of candidates) {
+		try {
+			await fs.access(candidate, fs.constants.W_OK);
+			return candidate;
+		} catch {
+			// Check next Windows-backed path.
+		}
+	}
+	return undefined;
+}
+
+async function resolveWorkingInterop(bridgeExe) {
+	const candidates = [
+		process.env.WSL_INTEROP,
+		"/run/WSL/1_interop",
+		...(await fs.readdir("/run/WSL").catch(() => []))
+			.filter((name) => name.endsWith("_interop"))
+			.map((name) => path.join("/run/WSL", name)),
+	].filter(Boolean);
+	for (const sock of new Set(candidates)) {
+		try {
+			const res = await runBridgeOnce(
+				bridgeExe,
+				{ cmd: "diagnostics", args: {} },
+				{ ...process.env, WSL_INTEROP: sock },
+			);
+			if (
+				res.ok &&
+				res.result?.session_id > 0 &&
+				res.result?.window_station === "WinSta0" &&
+				res.result?.input_desktop === "Default"
+			) {
+				return { interop: sock, diagnostics: res.result };
+			}
+		} catch {
+			// Try next interop socket.
+		}
+	}
+	return undefined;
+}
+
+function runBridgeOnce(bridgeExe, request, env) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		const timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			reject(new Error(`windows-bridge probe timed out: ${err}`));
+		}, 10_000);
+		child.stdout.on("data", (chunk) => {
+			out += String(chunk);
+			const nl = out.indexOf("\n");
+			if (nl >= 0) {
+				clearTimeout(timer);
+				const line = out.slice(0, nl);
+				child.stdin.end();
+				try {
+					resolve(JSON.parse(line));
+				} catch (error) {
+					reject(error);
+				}
+			}
+		});
+		child.stderr.on("data", (chunk) => {
+			err += String(chunk);
+		});
+		child.on("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.on("exit", (code) => {
+			clearTimeout(timer);
+			if (!out.includes("\n")) reject(new Error(`windows-bridge exited (${code}): ${err}`));
+		});
+		child.stdin.write(`${JSON.stringify({ protocolVersion: 6, id: "probe-1", ...request })}\n`);
+	});
+}
+
+const cases = [];
+const pass = (name, detail = "") => {
+	cases.push(name);
+	console.log(`CASE ${name}: PASS${detail ? ` (${detail})` : ""}`);
+};
+
+const winTempRoot = await findWindowsTempRoot();
+if (!winTempRoot) {
+	console.error("NOT RUN: no writable Windows host temp directory found under /mnt/c");
+	process.exit(77);
+}
+
+await fs.mkdir(home, { recursive: true, mode: 0o700 });
+const winStageDir = await fs.mkdtemp(path.join(winTempRoot, "pi-cu-wsl-win-"));
+const bridgeExe = path.join(winStageDir, "windows-bridge.exe");
+const fixtureExe = path.join(winStageDir, "wsl_windows_synthetic_app.exe");
+const lockDir = path.join(winStageDir, "shared-input-lease");
+const owned = [];
+let failure;
+
+try {
+	await execFileAsync(
+		"cargo",
+		[
+			"build",
+			"--release",
+			"--locked",
+			"--target",
+			"x86_64-pc-windows-gnu",
+			"--bin",
+			"windows-bridge",
+			"--example",
+			"wsl_windows_synthetic_app",
+			"--manifest-path",
+			bridgeManifest,
+		],
+		{ env: rustEnv, maxBuffer: 10 * 1024 * 1024 },
+	);
+	await fs.copyFile(path.join(targetReleaseDir, "windows-bridge.exe"), bridgeExe);
+	await fs.copyFile(path.join(targetReleaseDir, "examples", "wsl_windows_synthetic_app.exe"), fixtureExe);
+	await fs.chmod(bridgeExe, 0o700);
+	await fs.chmod(fixtureExe, 0o700);
+
+	const resolved = await resolveWorkingInterop(bridgeExe);
+	if (!resolved) {
+		console.error("NOT RUN: active Windows Session 1 WinSta0/Default interop unavailable");
+		process.exit(77);
+	}
+	const { interop, diagnostics } = resolved;
+	assert.equal(diagnostics.capabilities.includes("effect-time-blocklist-v1"), true);
+	pass(
+		"WSL interop diagnostics",
+		`session=${diagnostics.session_id} desktop=${diagnostics.window_station}\\${diagnostics.input_desktop} integrity=${diagnostics.integrity_level}`,
+	);
+
+	const unapproved = await execFileAsync(fixtureExe, [], {
+		env: {
+			...rustEnv,
+			WSL_INTEROP: interop,
+			WSLENV: "PI_CU_WSL_WINDOWS_LIVE:PI_CU_WSL_WINDOWS_TITLE",
+			PI_CU_WSL_WINDOWS_LIVE: "0",
+		},
+	}).then(
+		() => ({ code: 0 }),
+		(error) => ({ code: error.code, stderr: String(error.stderr ?? "") }),
+	);
+	assert.equal(unapproved.code, 77, "synthetic Windows fixture must refuse launch without PI_CU_WSL_WINDOWS_LIVE=1");
+	assert.match(unapproved.stderr, /PI_CU_WSL_WINDOWS_LIVE=1 is required/);
+	pass("fixture refuses unapproved launch", "exited 77 before creating any HWND");
+
+	const helperSha256 = createHash("sha256")
+		.update(await fs.readFile(bridgeExe))
+		.digest("hex");
+	const installedDir = path.join(prefix, "node_modules", "@nredd", "pi-computer-use");
+
+	const wslEnv = {
+		...rustEnv,
+		WSL_INTEROP: interop,
+		HOME: home,
+		PI_OFFLINE: "1",
+		PI_CODING_AGENT_DIR: path.join(home, "agent"),
+		PI_COMPUTER_USE_HEADLESS: "0",
+		PI_COMPUTER_USE_BROWSER_USE: "0",
+		PI_COMPUTER_USE_WSL_HOST: "1",
+		PI_COMPUTER_USE_WSL_HOST_HELPER: bridgeExe,
+		PI_COMPUTER_USE_WSL_HOST_SHA256: helperSha256,
+		PI_COMPUTER_USE_WSL_HOST_LOCK: lockDir,
+	};
+
+	const launchSyntheticApp = async () => {
+		const child = spawn(fixtureExe, [], {
+			cwd: winStageDir,
+			env: {
+				...wslEnv,
+				WSLENV: "PI_CU_WSL_WINDOWS_LIVE:PI_CU_WSL_WINDOWS_TITLE",
+				PI_CU_WSL_WINDOWS_LIVE: "1",
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+		owned.push(child);
+		let out = "";
+		const ready = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`Timed out waiting for synthetic HWND (${out})`)), 15_000);
+			child.once("exit", (code) => {
+				clearTimeout(timer);
+				reject(new Error(`Synthetic Windows fixture exited early with ${code}`));
+			});
+			child.stdout.on("data", (chunk) => {
+				out += String(chunk);
+				const nl = out.indexOf("\n");
+				if (nl >= 0) {
+					clearTimeout(timer);
+					resolve(JSON.parse(out.slice(0, nl)));
+				}
+			});
+		});
+		await delay(300);
+		return { child, ...ready };
+	};
+
+	const extDir = path.join(prefix, "ext");
+	await fs.mkdir(extDir);
+	await fs.copyFile(
+		path.join(here, "wsl-windows-stock-pi-smoke-extension.mjs"),
+		path.join(extDir, "wsl-windows-stock-pi-smoke-extension.mjs"),
+	);
+	const logPath = path.join(prefix, "tool-log.jsonl");
+	const piCli = path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js");
+	const computerUseEntry = path.join(installedDir, "src", "index.ts");
+
+	const runPi = async (phase, extraEnv = {}) => {
+		let piOut = "";
+		const targetLog = extraEnv.PI_CU_SMOKE_LOG ?? logPath;
+		await fs.writeFile(targetLog, "");
+		const child = spawn(
+			process.execPath,
+			[
+				piCli,
+				"--offline",
+				"--no-session",
+				"-ne",
+				"-ns",
+				"-np",
+				"-nc",
+				"--no-mcp",
+				"--agent-dir",
+				path.join(home, "agent"),
+				"-e",
+				path.join(extDir, "wsl-windows-stock-pi-smoke-extension.mjs"),
+				"-e",
+				computerUseEntry,
+				"--provider",
+				"synthetic",
+				"--model",
+				"script",
+				"--print",
+				"Run the synthetic WSL Windows computer-use script.",
+			],
+			{
+				cwd: prefix,
+				stdio: ["ignore", "pipe", "pipe"],
+				env: {
+					...wslEnv,
+					PI_CU_WSL_WIN_PHASE: phase,
+					PI_CU_SMOKE_LOG: targetLog,
+					...extraEnv,
+				},
+			},
+		);
+		owned.push(child);
+		child.stdout.on("data", (chunk) => {
+			piOut += String(chunk);
+		});
+		child.stderr.on("data", (chunk) => process.stderr.write(chunk));
+		const code = await within(
+			new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode))),
+			120_000,
+		);
+		if (code !== 0) {
+			child.kill("SIGKILL");
+			throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
+		}
+		return (await fs.readFile(targetLog, "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+	};
+
+	const app = await launchSyntheticApp();
+
+	// 1-4: discovery, screenshot, unread label read_text, UIA setText+press, HID coordinate click fallback.
+	const mainRecords = await runPi("main");
+	const summary = mainRecords.map((r, i) => ({
+		i,
+		tool: r.tool,
+		isError: r.isError,
+		text: r.text.slice(0, 180),
+	}));
+	const failedMain = mainRecords.find((record) => record.isError);
+	assert(!failedMain, `main tool error: ${failedMain?.text}\nsummary=${JSON.stringify(summary)}`);
+	assert.equal(mainRecords.length, 7, `expected 7 main records, got ${mainRecords.length}: ${JSON.stringify(summary)}`);
+	const [findRec, visualRec, readRec, setPressRec, afterApplyRec, clickRec, afterClickRec] = mainRecords;
+	const foundWin = findRec.details?.windows?.find((w) => w.windowTitle === "Pi WSL Windows Synthetic App");
+	assert(foundWin && foundWin.windowId > 0, "Windows synthetic fixture must be discovered");
+	assert.equal(foundWin.blocked, false);
+	assert(visualRec.images > 0, "visual observe_ui must return screenshot");
+	assert(visualRec.details?.capture?.width > 0 && visualRec.details?.capture?.height > 0);
+	assert.match(readRec.text, /Unread message complete synthetic label/);
+	pass(
+		"discovery, capture, and unread label",
+		`hwnd=${foundWin.windowId}, ${visualRec.details.capture.width}x${visualRec.details.capture.height}`,
+	);
+
+	assert.equal(setPressRec.details?.execution?.outcome, "worked");
+	assert.equal(setPressRec.details?.execution?.steps?.[0]?.delivery, "ax");
+	assert.equal(setPressRec.details?.execution?.steps?.[1]?.delivery, "ax");
+	assert.match(afterApplyRec.details?.renderedOutline ?? "", /Applied: wsl windows text/);
+	pass("UIA setText and button press", "Applied: wsl windows text");
+
+	const clickStep = clickRec.details?.execution?.steps?.[0];
+	assert.equal(
+		clickStep?.performed?.delivery,
+		"hid",
+		`non-invokable click must use hid fallback: ${JSON.stringify(clickStep)}`,
+	);
+	assert.match(afterClickRec.details?.renderedOutline ?? "", /Clicked: 1/);
+	pass("pattern-with-coordinate HID fallback", "non-invokable control delivered via hid -> Clicked: 1");
+
+	// 5: minimize + restore capture freshness via stock Pi observe_ui.
+	app.child.stdin.write("minimize\n");
+	let minimized = false;
+	for (let attempt = 0; attempt < 20; attempt++) {
+		const listed = await runBridgeOnce(
+			bridgeExe,
+			{ cmd: "listRoots", args: { pid: app.pid } },
+			{ ...process.env, WSL_INTEROP: interop },
+		);
+		if (listed?.result?.roots?.some((root) => root.windowId === app.hwnd && root.isMinimized)) {
+			minimized = true;
+			break;
+		}
+		await delay(50);
+	}
+	assert.equal(minimized, true, "fixture must minimize before restore verification");
+	const restoreRecords = await runPi("restore");
+	const failedRestore = restoreRecords.find((record) => record.isError);
+	assert(!failedRestore, `restore tool error: ${failedRestore?.text}`);
+	const restoreObserve = restoreRecords[1];
+	assert(restoreObserve.images > 0 && restoreObserve.details?.capture?.width > 0);
+	pass("minimize restore capture", "minimized window restored and captured");
+
+	// 6: blocked_apps refusal.
+	const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "wsl_windows_synthetic_app.exe" });
+	assert.equal(blockedRecords[0].details?.windows?.find((w) => w.windowId === app.hwnd)?.blocked, true);
+	assert.equal(blockedRecords[1].isError, true);
+	assert.match(blockedRecords[1].text, /app_blocked/);
+	pass("blocked-app guard", "wsl_windows_synthetic_app.exe refused with app_blocked");
+
+	// 7: multi-session shared lease queueing + retained-lease refusal across real Pi processes.
+	const logA = path.join(prefix, "tool-log-a.jsonl");
+	const logB = path.join(prefix, "tool-log-b.jsonl");
+	const [recordsA, recordsB] = await Promise.all([
+		runPi("concurrent", { PI_CU_SMOKE_LOG: logA }),
+		runPi("concurrent", { PI_CU_SMOKE_LOG: logB }),
+	]);
+	assert.equal(
+		recordsA.some((record) => record.isError),
+		false,
+		`session A failed: ${JSON.stringify(recordsA)}`,
+	);
+	assert.equal(
+		recordsB.some((record) => record.isError),
+		false,
+		`session B failed: ${JSON.stringify(recordsB)}`,
+	);
+	assert.equal(recordsA.length, 3, `expected 3 concurrent records for A, got ${JSON.stringify(recordsA)}`);
+	assert.equal(recordsB.length, 3, `expected 3 concurrent records for B, got ${JSON.stringify(recordsB)}`);
+	assert.match(recordsA[2].text, /Clicked: 1|Unread message complete synthetic label/);
+	assert.match(recordsB[2].text, /Clicked: 1|Unread message complete synthetic label/);
+	await assert.rejects(fs.stat(lockDir), { code: "ENOENT" });
+
+	await fs.mkdir(lockDir, { mode: 0o700 });
+	const retainedRecords = await runPi("retained-lease");
+	assert.equal(retainedRecords[0].isError, true);
+	assert.match(retainedRecords[0].text, /aborted|lease retained|timed out/i);
+	assert.equal((await fs.stat(lockDir)).isDirectory(), true, "retained lease must never be stolen");
+	await fs.rmdir(lockDir);
+	pass("multi-session lease queueing", "concurrent Pi sessions serialized and retained lease preserved");
+
+	// 8: clean synthetic fixture shutdown.
+	app.child.stdin.write("close\n");
+	app.child.stdin.end();
+	const closeCode = await within(
+		new Promise((resolve) =>
+			app.child.exitCode === null ? app.child.once("exit", resolve) : resolve(app.child.exitCode),
+		),
+		5_000,
+	);
+	assert.equal(closeCode, 0, `fixture close exit=${closeCode}`);
+	pass("cleanup", "fixture exited cleanly and staging dir scheduled for removal");
+} catch (error) {
+	failure = error;
+} finally {
+	for (const child of owned) {
+		if (child.exitCode === null) child.kill("SIGKILL");
+	}
+	await execFileAsync("/mnt/c/Windows/System32/taskkill.exe", ["/F", "/IM", "wsl_windows_synthetic_app.exe"], {
+		env: { ...process.env, WSL_INTEROP: process.env.WSL_INTEROP ?? "/run/WSL/1_interop" },
+	}).catch(() => {});
+	await execFileAsync("/mnt/c/Windows/System32/taskkill.exe", ["/F", "/IM", "windows-bridge.exe"], {
+		env: { ...process.env, WSL_INTEROP: process.env.WSL_INTEROP ?? "/run/WSL/1_interop" },
+	}).catch(() => {});
+	await delay(200);
+	await fs.rm(winStageDir, { recursive: true, force: true }).catch(() => {});
+}
+
+if (failure) {
+	console.error(`FAILED: ${failure.stack ?? failure}`);
+	process.exitCode = 1;
+}

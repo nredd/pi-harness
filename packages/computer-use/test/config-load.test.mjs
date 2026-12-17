@@ -9,6 +9,7 @@ import {
 	ALWAYS_BLOCKED_BUNDLE_IDS,
 	defaultBlockedApps,
 	effectiveBlockedBundleIds,
+	effectiveWindowsBlockedApps,
 	getComputerUseConfig,
 	getLoadedComputerUseConfig,
 	isBlockedBundleId,
@@ -60,6 +61,12 @@ afterEach(() => {
 	if (savedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = savedAgentDir;
 	loadComputerUseConfig(path.join(root, "reset"));
+});
+
+test("effective Windows blocklist retains mandatory entries and deduplicates configured names", () => {
+	writeJson(userFile(), { blocked_apps: ["consent.exe", "Custom.EXE", "Custom.EXE"] });
+	loadComputerUseConfig(cwd(), "windows");
+	assert.deepEqual(effectiveWindowsBlockedApps(), ["consent.exe", "LogonUI.exe", "LockApp.exe", "Custom.EXE"]);
 });
 
 describe("defaults", () => {

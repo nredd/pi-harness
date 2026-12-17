@@ -43,3 +43,7 @@ path = "tests/fixtures/abandon_input_lease.rs"
 [[example]]
 name = "disposable_windows_fixture"
 path = "tests/fixtures/disposable_windows_fixture.rs"
+
+[[example]]
+name = "wsl_windows_synthetic_app"
+path = "tests/fixtures/wsl_windows_synthetic_app.rs"

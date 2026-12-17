@@ -347,8 +347,8 @@ fn handle_request(request: &Request) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = match request.cmd.as_str() {
-        "diagnostics" => Ok(diagnostics()),
+    let result = input::with_blocklist(&request.args, || match request.cmd.as_str() {
+        "diagnostics" => diagnostics(),
         "listRoots" | "listWindows" => handle_list_roots(&request.args),
         "look" | "screenshot" => handle_look(&request.args),
         "focusWindow" => handle_focus_window(&request.args),
@@ -361,7 +361,7 @@ fn handle_request(request: &Request) -> Response {
             format!("Unknown command '{other}'"),
             ErrorCode::UnsupportedCommand,
         )),
-    };
+    });
 
     match result {
         Ok(value) => Response::ok(&request.id, value),
@@ -369,18 +369,42 @@ fn handle_request(request: &Request) -> Response {
     }
 }
 
-fn diagnostics() -> Value {
-    json!({
+fn diagnostics() -> Result<Value, ProtocolError> {
+    #[cfg(windows)]
+    let session = windows_bridge::desktop::session_diagnostics().map(Some);
+    #[cfg(not(windows))]
+    let session: Result<Option<windows_bridge::desktop::SessionDiagnostics>, ProtocolError> =
+        Ok(None);
+    diagnostics_with_session(session)
+}
+
+fn diagnostics_with_session(
+    session: Result<Option<windows_bridge::desktop::SessionDiagnostics>, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    let session = session?;
+    let mut capabilities = vec!["fail-closed-live-target-v1"];
+    if session.is_some() {
+        capabilities.push("read-only-session-diagnostics-v1");
+        capabilities.push("effect-time-blocklist-v1");
+    }
+    let mut value = json!({
         "protocolVersion": PROTOCOL_VERSION,
         "architectureVersion": 1,
-        "capabilities": ["fail-closed-live-target-v1"],
+        "capabilities": capabilities,
         "invariants": ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "accessibility": true,
         "screenRecording": true
-    })
+    });
+    if let Some(session) = session {
+        value["session_id"] = json!(session.session_id);
+        value["window_station"] = json!(session.window_station);
+        value["input_desktop"] = json!(session.input_desktop);
+        value["integrity_level"] = json!(session.integrity_level);
+    }
+    Ok(value)
 }
 
 fn handle_list_roots(args: &Value) -> Result<Value, ProtocolError> {
@@ -1050,7 +1074,7 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
                             window::ensure_point_owned(record.hwnd, &json!({"x":x,"y":y}))?;
                             Ok(true)
                         },
-                        || input::act(&executable),
+                        || input::with_target(record.hwnd, || input::act(&executable)),
                     )
                 })?
             }
@@ -1117,6 +1141,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
             let step = match handle_act(&deferred) {
                 Ok(step) => step,
                 Err(error) => {
+                    let error = input::uncertain_if_posted(error);
                     if error.outcome_uncertain() {
                         return Err(error);
                     }
@@ -1324,10 +1349,10 @@ fn coordinate_fallback(
                     executable["resolvedPoint"] = Value::Null;
                     return windows_bridge::guard::observe_after_delivery(|| {
                         validate()?; // Focus may have changed layout or ownership.
-                        input::act(&executable)
+                        input::with_target(element.hwnd, || input::act(&executable))
                     });
                 }
-                input::act(&executable)
+                input::with_target(element.hwnd, || input::act(&executable))
             },
         )
     })
@@ -1949,7 +1974,7 @@ fn handle_open_browser_location(args: &Value) -> Result<Value, ProtocolError> {
                 root.get("pid").and_then(Value::as_u64),
             )?;
             window::request_foreground(hwnd)?;
-            input::open_browser_location(url)
+            input::with_target(hwnd, || input::open_browser_location(url))
         })?;
         Ok(json!({ "opened": true }))
     } else {
@@ -2228,10 +2253,39 @@ mod tests {
 
     #[test]
     fn diagnostics_bind_guarded_helper_capability_to_protocol_6() {
-        let value = diagnostics();
+        let value =
+            diagnostics_with_session(Ok(Some(windows_bridge::desktop::SessionDiagnostics {
+                session_id: 42,
+                window_station: "WinSta0".to_owned(),
+                input_desktop: "Default".to_owned(),
+                integrity_level: 8192,
+            })))
+            .unwrap();
         assert_eq!(value["protocolVersion"], 6);
         assert_eq!(value["architectureVersion"], 1);
-        assert_eq!(value["capabilities"], json!(["fail-closed-live-target-v1"]));
+        assert_eq!(
+            value["capabilities"],
+            json!([
+                "fail-closed-live-target-v1",
+                "read-only-session-diagnostics-v1",
+                "effect-time-blocklist-v1"
+            ])
+        );
+        assert_eq!(value["pid"], std::process::id());
+        assert_eq!(value["session_id"], 42);
+        assert_eq!(value["window_station"], "WinSta0");
+        assert_eq!(value["input_desktop"], "Default");
+        assert_eq!(value["integrity_level"], 8192);
+        let unavailable = diagnostics_with_session(Ok(None)).unwrap();
+        assert_eq!(
+            unavailable["capabilities"],
+            json!(["fail-closed-live-target-v1"])
+        );
+        assert!(unavailable.get("session_id").is_none());
+        let refusal = diagnostics_with_session(Err(internal("session query failed"))).unwrap_err();
+        let response = Response::err("probe", refusal);
+        assert!(!response.ok);
+        assert!(response.result.is_none());
     }
 
     #[test]

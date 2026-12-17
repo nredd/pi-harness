@@ -43,6 +43,12 @@ test("the Windows reference keeps its discovery, fallback and input-lease paragr
 	}
 });
 
+test("session diagnostics are advisory, not authorization", () => {
+	expect(readme).toContain("**advisory only**, never authorization");
+	expect(readme).toContain("disconnect and reconnect can occur between the two active-session checks");
+	expect(readme).toContain("session checks remain the sole guard");
+});
+
 test("the four protocol citations in the Windows reference are the helper and client protocol", () => {
 	const helper = /pub const PROTOCOL_VERSION: u32 = (\d+);/.exec(protocol);
 	if (!helper) throw new Error("PROTOCOL_VERSION is not declared");

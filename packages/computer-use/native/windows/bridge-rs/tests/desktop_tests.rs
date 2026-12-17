@@ -1,5 +1,32 @@
 //! Mandatory access decisions use independent Win32 evidence before mutation.
-use windows_bridge::desktop::access_allowed;
+use windows_bridge::desktop::{access_allowed, active_session_diagnostics};
+use windows_bridge::{ErrorCode, ProtocolError};
+
+#[test]
+fn diagnostics_refuse_disconnected_changing_or_unreadable_session() {
+    for states in [vec![false], vec![true, false]] {
+        let mut states = states.into_iter();
+        assert!(active_session_diagnostics(|| Ok(states.next().unwrap()), || Ok(42)).is_err());
+    }
+    let mut states = [true, true].into_iter();
+    assert_eq!(
+        active_session_diagnostics(|| Ok(states.next().unwrap()), || Ok(42)).unwrap(),
+        42
+    );
+    assert!(active_session_diagnostics::<()>(
+        || Err(ProtocolError::new("unreadable", ErrorCode::InternalError)),
+        || panic!("must not query desktop"),
+    )
+    .is_err());
+    assert!(active_session_diagnostics::<()>(
+        || Ok(true),
+        || Err(ProtocolError::new(
+            "desktop unavailable",
+            ErrorCode::InternalError
+        )),
+    )
+    .is_err());
+}
 
 #[test]
 fn refuses_wrong_or_service_session() {

@@ -1,0 +1,349 @@
+//! Disposable Win32 GUI fixture for opt-in WSL2 -> Windows stock-Pi end-to-end tests.
+//! Refuses launch unless `PI_CU_WSL_WINDOWS_LIVE=1` is set.
+#[cfg(windows)]
+mod native {
+    use serde_json::json;
+    use std::ffi::OsStr;
+    use std::io::{BufRead, BufReader};
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, HBRUSH,
+        HDC, HGDIOBJ, PAINTSTRUCT,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Accessibility::UiaClientsAreListening;
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON,
+        CW_USEDEFAULT, ES_AUTOHSCROLL, HMENU, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT,
+        WM_PRINTCLIENT, WM_SYSCOMMAND, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
+    };
+
+    const ID_APPLY_BUTTON: usize = 102;
+    static CLICKS: AtomicUsize = AtomicUsize::new(0);
+    static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
+    static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
+    static LABEL_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe fn set_text(hwnd: HWND, text: &str) {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0);
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+
+    unsafe fn read_window_text(hwnd: HWND) -> String {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 2];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied as usize])
+    }
+
+    unsafe extern "system" fn root_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_PAINT | WM_PRINTCLIENT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = if message == WM_PAINT {
+                    BeginPaint(hwnd, &mut paint)
+                } else {
+                    HDC(wparam.0 as *mut _)
+                };
+                let left = CreateSolidBrush(COLORREF(0x004080c0));
+                let right = CreateSolidBrush(COLORREF(0x00c08040));
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: 0,
+                        top: 0,
+                        right: 260,
+                        bottom: 320,
+                    },
+                    left,
+                );
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: 260,
+                        top: 0,
+                        right: 520,
+                        bottom: 320,
+                    },
+                    right,
+                );
+                let _ = DeleteObject(HGDIOBJ(left.0));
+                let _ = DeleteObject(HGDIOBJ(right.0));
+                if message == WM_PAINT {
+                    let _ = EndPaint(hwnd, &paint);
+                }
+                LRESULT(0)
+            }
+            WM_COMMAND => {
+                let id = wparam.0 & 0xffff;
+                if id == ID_APPLY_BUTTON {
+                    let edit = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut _);
+                    let status = HWND(STATUS_HWND.load(Ordering::SeqCst) as *mut _);
+                    if !edit.0.is_null() && !status.0.is_null() {
+                        let entered = read_window_text(edit);
+                        set_text(status, &format!("Applied: {entered}"));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
+    unsafe extern "system" fn label_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_LBUTTONUP {
+            let count = CLICKS.fetch_add(1, Ordering::SeqCst) + 1;
+            set_text(hwnd, &format!("Clicked: {count}"));
+            return LRESULT(0);
+        }
+        if message == WM_GETOBJECT
+            && CLICKS.load(Ordering::SeqCst) == 0
+            && UiaClientsAreListening().as_bool()
+        {
+            let _ = SetWindowTextW(hwnd, w!("Unread message complete synthetic label"));
+        }
+        if message == WM_PAINT || message == WM_PRINTCLIENT {
+            let mut paint = PAINTSTRUCT::default();
+            let dc = if message == WM_PAINT {
+                BeginPaint(hwnd, &mut paint)
+            } else {
+                HDC(wparam.0 as *mut _)
+            };
+            let accent = CreateSolidBrush(COLORREF(0x002266aa));
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: 420,
+                    bottom: 44,
+                },
+                accent,
+            );
+            let _ = DeleteObject(HGDIOBJ(accent.0));
+            if message == WM_PAINT {
+                let _ = EndPaint(hwnd, &paint);
+            }
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+
+    pub fn run() -> i32 {
+        if std::env::var_os("PI_CU_WSL_WINDOWS_LIVE").as_deref() != Some(OsStr::new("1")) {
+            eprintln!("WSL_WINDOWS_FIXTURE_NOT_RUN: PI_CU_WSL_WINDOWS_LIVE=1 is required");
+            return 77;
+        }
+        let title_wide: Vec<u16> = std::env::var("PI_CU_WSL_WINDOWS_TITLE")
+            .unwrap_or_else(|_| "Pi WSL Windows Synthetic App".to_owned())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let (tx, rx) = mpsc::channel::<isize>();
+        let ui_thread = std::thread::spawn(move || unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let instance = HINSTANCE(GetModuleHandleW(None).expect("module handle").0);
+            let root_class = WNDCLASSW {
+                lpfnWndProc: Some(root_proc),
+                hInstance: instance,
+                hbrBackground: HBRUSH::default(),
+                lpszClassName: w!("PiWslWindowsSyntheticApp"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&root_class), 0, "register root class");
+            let label_class = WNDCLASSW {
+                lpfnWndProc: Some(label_proc),
+                hInstance: instance,
+                lpszClassName: w!("PiWslNoninvokableControl"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&label_class), 0, "register label class");
+
+            let root = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("PiWslWindowsSyntheticApp"),
+                PCWSTR(title_wide.as_ptr()),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                120,
+                120,
+                520,
+                320,
+                None,
+                None,
+                instance,
+                None,
+            )
+            .expect("create synthetic window");
+
+            let _prompt = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Synthetic entry"),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                16,
+                220,
+                20,
+                root,
+                None,
+                instance,
+                None,
+            )
+            .expect("create prompt static");
+
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_BORDER
+                    | WS_TABSTOP
+                    | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                20,
+                40,
+                320,
+                28,
+                root,
+                HMENU(101 as *mut _),
+                instance,
+                None,
+            )
+            .expect("create edit control");
+            EDIT_HWND.store(edit.0 as isize, Ordering::SeqCst);
+
+            let apply = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Apply"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
+                356,
+                40,
+                110,
+                28,
+                root,
+                HMENU(ID_APPLY_BUTTON as *mut _),
+                instance,
+                None,
+            )
+            .expect("create apply button");
+            let _ = SendMessageW(apply, BM_SETSTYLE, WPARAM(0), LPARAM(0));
+
+            let status = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("Status: Ready"),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                84,
+                440,
+                24,
+                root,
+                HMENU(103 as *mut _),
+                instance,
+                None,
+            )
+            .expect("create status label");
+            STATUS_HWND.store(status.0 as isize, Ordering::SeqCst);
+
+            let noninvokable = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("PiWslNoninvokableControl"),
+                w!("Awaiting assistive discovery"),
+                WS_CHILD | WS_VISIBLE,
+                20,
+                130,
+                420,
+                44,
+                root,
+                HMENU(104 as *mut _),
+                instance,
+                None,
+            )
+            .expect("create noninvokable child");
+            LABEL_HWND.store(noninvokable.0 as isize, Ordering::SeqCst);
+
+            let _ = CW_USEDEFAULT;
+            let _ = ShowWindow(root, SW_SHOW);
+            tx.send(root.0 as isize).expect("publish root hwnd");
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+
+        let hwnd = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("synthetic window failed to initialize");
+        println!("{}", json!({ "pid": std::process::id(), "hwnd": hwnd }));
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+
+        for line in BufReader::new(std::io::stdin()).lines() {
+            match line.as_deref() {
+                Ok("minimize") => unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd as *mut _),
+                        WM_SYSCOMMAND,
+                        WPARAM(SC_MINIMIZE as usize),
+                        LPARAM(0),
+                    );
+                },
+                Ok("close") => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        unsafe {
+            let _ = PostMessageW(HWND(hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        let _ = ui_thread.join();
+        0
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    std::process::exit(native::run());
+    #[cfg(not(windows))]
+    {
+        eprintln!("WSL_WINDOWS_FIXTURE_NOT_RUN: Windows execution required");
+        std::process::exit(77);
+    }
+}

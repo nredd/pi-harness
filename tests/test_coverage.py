@@ -114,7 +114,7 @@ def test_no_double_count_or_inconsistent_total(tmp_path: Path) -> None:
         gate.vitest(report, {"packages/a/x.ts"})
 
 
-def python_sample(source: str) -> dict:
+def python_sample(*sources: str) -> dict:
     counts = {
         "num_statements": 3,
         "covered_lines": 3,
@@ -125,18 +125,24 @@ def python_sample(source: str) -> dict:
         "missing_branches": 0,
         "num_partial_branches": 0,
     }
+    totals = counts.copy()
+    totals["num_statements"] *= len(sources)
+    totals["covered_lines"] *= len(sources)
+    totals["num_branches"] *= len(sources)
+    totals["covered_branches"] *= len(sources)
     return {
         "meta": {"branch_coverage": True},
-        "totals": counts.copy(),
+        "totals": totals,
         "files": {
             source: {
-                "summary": counts,
+                "summary": counts.copy(),
                 "executed_lines": [1, 2, 3],
                 "executed_branches": [[1, 2], [1, 3]],
                 "missing_lines": [],
                 "missing_branches": [],
                 "excluded_lines": [],
             }
+            for source in sources
         },
     }
 
@@ -236,7 +242,13 @@ def matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                     {"total": sample(), str(folder / source): sample()},
                 )
             if name == "computer-use" and signal == "primary":
-                write(path / "python.json", python_sample(str(folder / "tests/fixtures/synthetic-app.py")))
+                write(
+                    path / "python.json",
+                    python_sample(
+                        str(folder / "tests/fixtures/synthetic-app.py"),
+                        str(folder / "tests/fixtures/wslg-synthetic-app.py"),
+                    ),
+                )
     rust = Path("packages/computer-use/native/linux/bridge-rs/src/main.rs")
     write(rust, {})
     (rust.parent / "lib.rs").write_text("//! Bridge\npub mod main;\npub use main::Foo;\n")

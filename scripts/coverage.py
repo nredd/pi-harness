@@ -18,7 +18,10 @@ LOGGER = logging.getLogger(__name__)
 METRICS = ("lines", "functions", "branches", "statements")
 SOURCE_TYPES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"}
 PACKAGE_PYTHON = {
-    "computer-use": "tests/fixtures/synthetic-app.py",
+    "computer-use": (
+        "tests/fixtures/synthetic-app.py",
+        "tests/fixtures/wslg-synthetic-app.py",
+    ),
 }
 # Istanbul omits erased modules. V8 can list the same file with zero counters.
 # Always instrument these paths, and check any code they acquire normally.
@@ -214,7 +217,10 @@ def account(targets: list[str], identity: str) -> list[str]:
         folder = artifacts / job
         details = reports(folder, inventory(package))
         if package.name in PACKAGE_PYTHON:
-            lines = python_report(folder / "python.json", {str(package / PACKAGE_PYTHON[package.name])})
+            lines = python_report(
+                folder / "python.json",
+                {str(package / source) for source in PACKAGE_PYTHON[package.name]},
+            )
             details.append(f"Python ({lines} lines)")
         if package.name == "computer-use":
             details.append(native(folder, target))
