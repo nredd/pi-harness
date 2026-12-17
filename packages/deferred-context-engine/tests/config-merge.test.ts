@@ -41,6 +41,7 @@ describe("mergeConfig", () => {
 			defaults.promotionLifetime,
 		);
 		expect(mergeConfig(defaults, { promotionLifetime: "session" }).promotionLifetime).toBe("session");
+		expect(mergeConfig(defaults, { promotionLifetime: "persist" }).promotionLifetime).toBe("persist");
 	});
 
 	it("replaces or extends pin lists and tolerates defaults without lists", () => {

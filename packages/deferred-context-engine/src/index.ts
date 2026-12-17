@@ -13,7 +13,7 @@ import { errorMessage, isFunction, isObject } from "./decode.ts";
 import { createDeferredController } from "./engine.ts";
 import { prioritizeContext, prioritizePayload, toolPriorityGuidance, toolPriorityText } from "./routing.ts";
 import { registerDeferredTools } from "./tools.ts";
-import type { Config, Dict, HostContext, PromptOptions, SkillLike } from "./types.ts";
+import type { Config, Dict, HostContext, NotifyLevel, PromptOptions, SkillLike } from "./types.ts";
 
 export { parseDeferredCommand, parseSearchToolsParams, parseToolNames } from "./params.ts";
 
@@ -193,41 +193,65 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			reason: `DCE blocks this tool: ${event.toolName}. Use /deferred unblock to change the policy.`,
 		};
 	});
-	// Session-lifetime promotions survive across runs; at the end of a task the
-	// user is offered ONCE per tool to keep it pinned (alwaysActive) for future
-	// sessions. Declined or accepted names are never re-asked this session.
+	// Session-lifetime promotions survive across runs; at the end of a task
+	// "session" offers ONCE per tool to pin it (alwaysActive) for future
+	// sessions, while "persist" pins automatically without a confirmation prompt.
 	// OMP has agent_end (not agent_settled); listen to both.
 
-	async function keepPromotions(ctx: ConfirmContext, candidates: string[], revision: number): Promise<void> {
-		try {
-			const keep = await ctx.ui.confirm(
-				"Keep promoted tools?",
-				`Promoted this session: ${candidates.join(", ")}. Add to alwaysActive so future sessions start with them?`,
+	function notify(ctx: HostContext | undefined, message: string, level: NotifyLevel): void {
+		if (isFunction(ctx?.ui?.notify)) ctx.ui.notify(message, level);
+	}
+
+	function persistablePromotions(excludeAsked: boolean): string[] {
+		const pinned = new Set(config.alwaysActive);
+		const stillBlocked = new Set(controller.configuredBlockedNames());
+
+		return controller
+			.promotedNames()
+			.filter(
+				(name) => (!excludeAsked || !promotionKeepAsked.has(name)) && !pinned.has(name) && !stillBlocked.has(name),
 			);
+	}
 
-			// A dialog belongs to the session that opened it, even if another
-			// session promotes the same names or shutdown restored owned schemas.
-			if (!keep || !config.enabled || revision !== sessionRevision) return;
-			await Promise.resolve(controller.synchronize());
+	async function persistPromotions(
+		ctx: HostContext | undefined,
+		candidates: string[],
+		revision: number,
+		confirmCtx: ConfirmContext | null,
+	): Promise<void> {
+		try {
+			if (confirmCtx) {
+				const keep = await confirmCtx.ui.confirm(
+					"Keep promoted tools?",
+					`Promoted this session: ${candidates.join(", ")}. Add to alwaysActive so future sessions start with them?`,
+				);
 
-			if (!config.enabled || revision !== sessionRevision) return;
-			const livePromoted = new Set(controller.promotedNames());
-			const stillBlocked = new Set(controller.configuredBlockedNames());
-			candidates = candidates.filter((name) => livePromoted.has(name) && !stillBlocked.has(name));
+				// A dialog belongs to the session that opened it, even if another
+				// session promotes the same names or shutdown restored owned schemas.
+				if (!keep || !config.enabled || revision !== sessionRevision) return;
+				await Promise.resolve(controller.synchronize());
 
-			if (candidates.length === 0) return;
+				if (!config.enabled || revision !== sessionRevision) return;
+				const livePromoted = new Set(controller.promotedNames());
+				const stillBlocked = new Set(controller.configuredBlockedNames());
+				candidates = candidates.filter((name) => livePromoted.has(name) && !stillBlocked.has(name));
+
+				if (candidates.length === 0) return;
+			}
+
 			const added = addAlwaysActive(candidates);
 			config = loadConfig(undefined, { strict: true });
 			await Promise.resolve(controller.setConfig(config, { resetPromotions: false, clearSessionUnblocks: false }));
 
 			if (revision !== sessionRevision) return;
-			ctx.ui.notify(
+			notify(
+				ctx,
 				added.length > 0 ? `pinned alwaysActive: ${added.join(", ")}` : `already pinned: ${candidates.join(", ")}`,
 				"info",
 			);
 		} catch (error) {
 			if (revision !== sessionRevision) return;
-			ctx.ui.notify(`deferred keep-promotion failed: ${errorMessage(error)}`, "error");
+			notify(ctx, `deferred keep-promotion failed: ${errorMessage(error)}`, "error");
 		}
 	}
 
@@ -245,24 +269,29 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (!canConfirm(ctx)) return;
-		// Reconcile before offering pins: a promoted name that left the registry
-		// (MCP disconnect) must not be written to alwaysActive.
+		if (config.promotionLifetime === "session" && !canConfirm(ctx)) return;
+		// Reconcile before persisting or offering pins: a promoted name that left
+		// the registry (MCP disconnect) must not be written to alwaysActive.
 		await Promise.resolve(controller.synchronize());
 
 		if (!config.enabled || revision !== sessionRevision) return;
-		const pinned = new Set(config.alwaysActive);
-		const stillBlocked = new Set(controller.configuredBlockedNames());
 
-		const candidates = controller
-			.promotedNames()
-			.filter((name) => !promotionKeepAsked.has(name) && !pinned.has(name) && !stillBlocked.has(name));
+		if (config.promotionLifetime === "persist") {
+			const candidates = persistablePromotions(false);
+
+			if (candidates.length > 0) await persistPromotions(ctx, candidates, revision, null);
+
+			return;
+		}
+
+		if (config.promotionLifetime !== "session" || !canConfirm(ctx)) return;
+		const candidates = persistablePromotions(true);
 
 		if (candidates.length === 0) return;
 
 		for (const name of candidates) promotionKeepAsked.add(name);
 
-		await keepPromotions(ctx, candidates, revision);
+		await persistPromotions(ctx, candidates, revision, ctx);
 	}
 
 	on("agent_settled", onAgentSettled);

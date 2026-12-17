@@ -85,7 +85,7 @@
 		"deferByDefault": true,
 		"deferSkills": true,
 		"deduplicateContext": true,
-		"promotionLifetime": "session",
+		"promotionLifetime": "persist",
 		"replaceAlwaysActive": true,
 		"replaceNeverDefer": true,
 		"alwaysActive": [

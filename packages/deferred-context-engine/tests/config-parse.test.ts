@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import { parsePromotionLifetime, parseUserConfig } from "../src/config-parse.ts";
 
 describe("parsePromotionLifetime", () => {
-	it("accepts run and session only", () => {
+	it("accepts run, session, and persist only", () => {
 		expect(parsePromotionLifetime("run")).toEqual({ ok: true, value: "run" });
-		expect(parsePromotionLifetime("forever")).toEqual({ ok: false, error: "promotionLifetime must be run|session" });
+		expect(parsePromotionLifetime("session")).toEqual({ ok: true, value: "session" });
+		expect(parsePromotionLifetime("persist")).toEqual({ ok: true, value: "persist" });
+		expect(parsePromotionLifetime("forever")).toEqual({
+			ok: false,
+			error: "promotionLifetime must be run|session|persist",
+		});
 	});
 });
 
@@ -37,7 +42,7 @@ describe("parseUserConfig", () => {
 	it("reports the first strict error per field type and silently drops it when lenient", () => {
 		const bad: [Record<string, unknown>, string][] = [
 			[{ enabled: "yes" }, "enabled must be a boolean"],
-			[{ promotionLifetime: "x" }, "promotionLifetime must be run|session"],
+			[{ promotionLifetime: "x" }, "promotionLifetime must be run|session|persist"],
 			[{ maxSkillBytes: 0 }, "maxSkillBytes must be a positive integer"],
 			[{ alwaysActive: "a" }, "alwaysActive must be an array of strings"],
 			[{ activeSkillDirs: "dir" }, "activeSkillDirs must be an array of strings"],
