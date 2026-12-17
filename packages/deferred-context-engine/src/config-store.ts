@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { isBlocked, mergeConfig, packageDefaults, SPINE_NAMES } from "./config.ts";
+import { classifyAlwaysActive, mergeConfig, packageDefaults } from "./config.ts";
 import { parseUserConfig } from "./config-parse.ts";
 import { readConfigText, userConfigPath } from "./config-paths.ts";
 import { uniqueNames } from "./decode.ts";
@@ -130,25 +130,15 @@ export function persistAlwaysActive(
 		}
 
 		const rawAlways = Array.isArray(raw.alwaysActive) ? raw.alwaysActive : [];
-		const liveAlways = new Set(live.alwaysActive);
-		const liveNeverDeferOnly = new Set(live.neverDefer.filter((name) => !liveAlways.has(name)));
-		const added: string[] = [];
-		const alreadyPinned: string[] = [];
-		const skipped: string[] = [];
+		const result = classifyAlwaysActive(clean, live);
 
-		for (const name of clean) {
-			if (SPINE_NAMES.has(name) || isBlocked(name, live) || liveNeverDeferOnly.has(name)) skipped.push(name);
-			else if (liveAlways.has(name)) alreadyPinned.push(name);
-			else added.push(name);
-		}
+		if (result.added.length === 0) return result;
+		raw.alwaysActive = [...rawAlways, ...result.added];
 
-		if (added.length === 0) return { added, alreadyPinned, skipped };
-		raw.alwaysActive = [...rawAlways, ...added];
-
-		if (Array.isArray(raw.neverDefer)) raw.neverDefer = [...new Set([...raw.neverDefer, ...added])];
+		if (Array.isArray(raw.neverDefer)) raw.neverDefer = [...new Set([...raw.neverDefer, ...result.added])];
 		writeUserConfig(file, raw);
 
-		return { added, alreadyPinned, skipped };
+		return result;
 	});
 }
 

@@ -2,7 +2,7 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
-import { blockedToolsCautionWarnings, loadConfig, persistAlwaysActive, SPINE_NAMES } from "./config.ts";
+import { blockedToolsCautionWarnings, classifyAlwaysActive, loadConfig, persistAlwaysActive } from "./config.ts";
 import {
 	isNativePromptOptions,
 	normalizeSystemPromptText,
@@ -213,21 +213,10 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (isFunction(ctx?.ui?.notify)) ctx.ui.notify(message, level);
 	}
 
-	function nonPersistableNames(includePinned: boolean): Set<string> {
-		return new Set([
-			...SPINE_NAMES,
-			...(includePinned ? config.alwaysActive : []),
-			...config.neverDefer,
-			...controller.configuredBlockedNames(),
-		]);
-	}
-
 	function persistablePromotions(excludeAsked: boolean): string[] {
-		const excluded = nonPersistableNames(true);
+		const { added } = classifyAlwaysActive(controller.promotedNames(), config);
 
-		return controller
-			.promotedNames()
-			.filter((name) => (!excludeAsked || !promotionKeepAsked.has(name)) && !excluded.has(name));
+		return excludeAsked ? added.filter((name) => !promotionKeepAsked.has(name)) : added;
 	}
 
 	async function persistPromotions(
@@ -250,15 +239,19 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 				if (!config.enabled || revision !== sessionRevision) return;
 				const livePromoted = new Set(controller.promotedNames());
-				const excluded = nonPersistableNames(false);
-				candidates = candidates.filter((name) => livePromoted.has(name) && !excluded.has(name));
+				candidates = candidates.filter((name) => livePromoted.has(name));
 
 				if (candidates.length === 0) return;
 			}
 
 			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
 			config = loadConfig(undefined, { strict: true });
-			await Promise.resolve(controller.setConfig(config, { resetPromotions: false, clearSessionUnblocks: false }));
+			await Promise.resolve(
+				controller.setConfig(config, {
+					resetPromotions: config.promotionLifetime === "run",
+					clearSessionUnblocks: false,
+				}),
+			);
 
 			if (revision !== sessionRevision) return;
 

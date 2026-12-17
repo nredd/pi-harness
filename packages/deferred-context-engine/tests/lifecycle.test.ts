@@ -366,6 +366,27 @@ describe("auto-persist promotions", () => {
 		await confirmedBlocked.emit("agent_settled");
 		expect(confirmedBlocked.notices).toHaveLength(0);
 		expect(JSON.parse(fs.readFileSync(confirmedBlocked.configFile, "utf8")).alwaysActive).toEqual([]);
+
+		const confirmedMirrored = await host({ ...SESSION, blockedTools: ["other"], alwaysActive: [], neverDefer: [] }, [
+			tool("weather"),
+			tool("other"),
+		]);
+		await confirmedMirrored.run("promote_tools", { names: ["weather"] });
+		confirmedMirrored.ui.confirm = async () => {
+			fs.writeFileSync(
+				confirmedMirrored.configFile,
+				JSON.stringify({
+					...SESSION,
+					blockedTools: ["other"],
+					alwaysActive: ["weather"],
+					neverDefer: ["weather"],
+				}),
+			);
+			await confirmedMirrored.command("unblock other --persist");
+			return true;
+		};
+		await confirmedMirrored.emit("agent_settled");
+		expect(lastNotice(confirmedMirrored)).toMatchObject({ level: "info", text: "already pinned: weather" });
 	});
 
 	it("respects a lifetime reload during reconciliation without clearing promotions", async () => {
