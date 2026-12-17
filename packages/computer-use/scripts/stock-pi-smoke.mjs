@@ -29,34 +29,55 @@ const PACKAGE_DIR = path.resolve(here, "..");
 const SESSION = path.join(PACKAGE_DIR, "tests", "fixtures", "stock-pi-smoke-session.mjs");
 
 /**
- * Run the smoke; every external effect is injectable so failure paths are testable without a desktop.
- * @param {object} [deps] Replaceable effects.
+ * Run a packaged stock-Pi smoke flow; every external effect is injectable so failure paths are testable.
+ * @param {object} deps Replaceable effects.
+ * @param {object} [options] Smoke target configuration.
  * @returns {Promise<number>} The process exit code.
  * @throws {Error} Never for a failed step: failures are logged and return 1.
  */
-export async function runStockPiSmoke(deps = {}) {
+export async function runPackagedPiSmoke(deps, options = {}) {
 	const {
 		platform = process.platform,
 		env = process.env,
 		signals = process,
 		run = runCheckCommand,
 		access = fs.access,
-		makePrefix = () => makeOwnedTempDir("pi-cu-stock-smoke-"),
+		makePrefix = () => makeOwnedTempDir(prefixName),
 		readFile = fs.readFile,
 		log = console.error,
 	} = deps;
+	const {
+		prefixName = "pi-cu-stock-smoke-",
+		prerequisites = PREREQUISITES,
+		checkEnv,
+		extraProbe,
+		sessionCommand = "/usr/bin/dbus-run-session",
+		sessionArgs = ["--", process.execPath, SESSION],
+		sessionLabel = "stock-Pi smoke session",
+		bannerPrefix = "Stock Pi",
+		gtkProbe = true,
+		buildHelper = true,
+	} = options;
 	if (platform !== "linux") return notRun(log, "Linux is required");
-	for (const executable of PREREQUISITES) {
+	const envIssue = checkEnv?.(env);
+	if (envIssue) return notRun(log, envIssue);
+	for (const executable of prerequisites) {
 		try {
 			await access(executable, 1);
 		} catch {
 			return notRun(log, `'${executable}' is missing`);
 		}
 	}
-	try {
-		await run("python", ["-c", GTK_PROBE], { label: "GTK probe", timeoutMs: 15_000, inheritGroup: true });
-	} catch {
-		return notRun(log, "ctypes or the GTK3 runtime is unavailable");
+	if (gtkProbe) {
+		try {
+			await run("python", ["-c", GTK_PROBE], { label: "GTK probe", timeoutMs: 15_000, inheritGroup: true });
+		} catch {
+			return notRun(log, "ctypes or the GTK3 runtime is unavailable");
+		}
+	}
+	if (extraProbe) {
+		const probeIssue = await extraProbe({ env, run });
+		if (probeIssue) return notRun(log, probeIssue);
 	}
 	const { dir: prefix, remove } = makePrefix();
 	const { signal, dispose } = watchInterrupts(signals);
@@ -93,40 +114,37 @@ export async function runStockPiSmoke(deps = {}) {
 		if (pkg.name !== manifest.name || pkg.version !== manifest.version) {
 			throw new Error(`unexpected packed package ${pkg.name}@${pkg.version}`);
 		}
-		await step(
-			"build the helper",
-			process.execPath,
-			[path.join(installed, "scripts", "setup-helper.mjs"), "--platform", "linux", "--allow-build"],
-			{
-				env: {
-					...npmEnv,
-					HOME: home,
-					XDG_CACHE_HOME: path.join(prefix, "cache"),
-					CARGO_HOME: env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
-					RUSTUP_HOME: env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
-					PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
+		if (buildHelper) {
+			await step(
+				"build the helper",
+				process.execPath,
+				[path.join(installed, "scripts", "setup-helper.mjs"), "--platform", "linux", "--allow-build"],
+				{
+					env: {
+						...npmEnv,
+						HOME: home,
+						XDG_CACHE_HOME: path.join(prefix, "cache"),
+						CARGO_HOME: env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+						RUSTUP_HOME: env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+						PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
+					},
 				},
-			},
-		);
+			);
+		}
 		const pi = JSON.parse(
 			await readFile(path.join(prefix, "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), "utf8"),
 		);
 		if (pi.version !== PI_VERSION) throw new Error(`stock Pi is '${pi.version}', expected '${PI_VERSION}'`);
-		const session = await step(
-			"stock-Pi smoke session",
-			"/usr/bin/dbus-run-session",
-			["--", process.execPath, SESSION],
-			{
-				timeoutMs: 5 * 60_000,
-				env: {
-					...npmEnv,
-					PI_CU_SMOKE_PREFIX: prefix,
-					PI_CU_SMOKE_HOME: home,
-					PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
-				},
+		const session = await step(sessionLabel, sessionCommand, sessionArgs, {
+			timeoutMs: 5 * 60_000,
+			env: {
+				...npmEnv,
+				PI_CU_SMOKE_PREFIX: prefix,
+				PI_CU_SMOKE_HOME: home,
+				PI_COMPUTER_USE_LINUX_HELPER_PATH: helper,
 			},
-		);
-		log(`Stock Pi ${pi.version} with ${pkg.name}@${pkg.version}`);
+		});
+		log(`${bannerPrefix} ${pi.version} with ${pkg.name}@${pkg.version}`);
 		log(session.stdout);
 	} catch (error) {
 		// `runCheckCommand` keeps the captured output on the failure's `cause`.
@@ -145,6 +163,16 @@ export async function runStockPiSmoke(deps = {}) {
 		if (!keepPrefix) remove();
 	}
 	return code;
+}
+
+/**
+ * Run the isolated Xvfb smoke; every external effect is injectable so failure paths are testable without a desktop.
+ * @param {object} [deps] Replaceable effects.
+ * @returns {Promise<number>} The process exit code.
+ * @throws {Error} Never for a failed step: failures are logged and return 1.
+ */
+export async function runStockPiSmoke(deps = {}) {
+	return await runPackagedPiSmoke(deps);
 }
 
 /**

@@ -333,11 +333,11 @@ fn query_process_path(
 ) -> Option<String> {
     let mut initial = [0u16; 260];
     match query(&mut initial) {
-        Ok(len) => initial.get(..len).map(String::from_utf16_lossy),
+        Ok(len) => String::from_utf16(initial.get(..len)?).ok(),
         Err(QueryError::InsufficientBuffer) => {
             let mut extended = vec![0u16; 32_767];
             let len = query(&mut extended).ok()?;
-            extended.get(..len).map(String::from_utf16_lossy)
+            String::from_utf16(extended.get(..len)?).ok()
         }
         Err(QueryError::Unavailable) => None,
     }
@@ -519,6 +519,14 @@ pub fn owner_pid(hwnd: isize) -> Option<u64> {
         let thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
         (thread != 0 && pid != 0).then_some(u64::from(pid))
     }
+}
+
+/// Read the executable basename for a live HWND, refusing an owner change or failed query.
+#[cfg(windows)]
+pub fn owner_executable(hwnd: isize) -> Option<String> {
+    let pid = owner_pid(hwnd)?;
+    let name = unsafe { get_process_name_by_pid(u32::try_from(pid).ok()?) };
+    (owner_pid(hwnd) == Some(pid) && !name.is_empty()).then_some(name)
 }
 
 /// Window property naming the helper's instance tag on a discovered window.
@@ -773,10 +781,13 @@ fn foreground_impl(hwnd: isize, allow_input_hint: bool) -> Result<(), ProtocolEr
     #[cfg(windows)]
     {
         crate::desktop::validated_bounds(hwnd, None)?;
+        crate::input::admit_target(hwnd)?;
         let target = HWND(hwnd as *mut _);
         // SW_RESTORE is idempotent, unlike taskbar toggles or SW_SHOW.
         // SAFETY: IsIconic borrows the validated HWND and retains no pointers.
-        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(target).as_bool() } {
+        let was_minimized =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(target).as_bool() };
+        if was_minimized {
             // SAFETY: target is a validated borrowed HWND; SW_RESTORE is a documented command.
             let _ = unsafe {
                 windows::Win32::UI::WindowsAndMessaging::ShowWindow(
@@ -789,12 +800,44 @@ fn foreground_impl(hwnd: isize, allow_input_hint: bool) -> Result<(), ProtocolEr
         if unsafe { GetForegroundWindow() != target } {
             // SAFETY: SetForegroundWindow borrows the validated HWND; success is verified below.
             let _ = unsafe { SetForegroundWindow(target) };
+            // SAFETY: zero-input AttachThreadInput transfer avoids posting Alt to a blocked foreground window.
+            if unsafe { GetForegroundWindow() != target } {
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_tid = if !fg.0.is_null() {
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, None)
+                    }
+                } else {
+                    0
+                };
+                let cur_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+                if fg_tid != 0
+                    && fg_tid != cur_tid
+                    && !unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(fg).as_bool()
+                    }
+                    && unsafe {
+                        windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, true)
+                            .as_bool()
+                    }
+                {
+                    let _ = unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target)
+                    };
+                    let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = unsafe {
+                        windows::Win32::System::Threading::AttachThreadInput(cur_tid, fg_tid, false)
+                    };
+                }
+            }
             // SAFETY: no pointers are retained by this foreground query.
             if allow_input_hint && unsafe { GetForegroundWindow() != target } {
                 // Windows documents Alt as releasing the foreground lock.
-                // The complete explicit transition remains under the caller's
-                // shared physical-input lease, including paired key cleanup.
-                crate::input::foreground_hint()?;
+                // A pre-delivery refusal without a prior restore did not mutate anything;
+                // once SW_RESTORE ran, observe_capture keeps uncertainty fail-closed.
+                crate::guard::observe_capture(was_minimized, || {
+                    crate::input::with_target(hwnd, crate::input::foreground_hint)
+                })?;
                 // SAFETY: target remains a borrowed HWND; the API reports a vanished/refused target.
                 unsafe { windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(target) }
                     .map_err(|_| {
@@ -1263,5 +1306,24 @@ mod unit_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn foreground_hint_preserves_pre_delivery_refusal_unless_restored() {
+        let refused_no_restore: Result<(), ProtocolError> =
+            crate::guard::observe_capture(false, || {
+                Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
+            });
+        let err_no_restore = refused_no_restore.unwrap_err();
+        assert_eq!(err_no_restore.code, ErrorCode::AppBlocked);
+        assert!(!err_no_restore.outcome_uncertain());
+
+        let refused_after_restore: Result<(), ProtocolError> =
+            crate::guard::observe_capture(true, || {
+                Err(ProtocolError::new("blocked", ErrorCode::AppBlocked))
+            });
+        let err_after_restore = refused_after_restore.unwrap_err();
+        assert_eq!(err_after_restore.code, ErrorCode::AppBlocked);
+        assert!(err_after_restore.outcome_uncertain());
     }
 }

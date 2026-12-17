@@ -19,6 +19,7 @@ import {
 } from "./bridge.ts";
 import { getComputerUseConfig, getLoadedComputerUseConfig, hostPlatform, loadComputerUseConfig } from "./config.ts";
 import { executeDesktopInput, executeDesktopScreenshot } from "./desktop.ts";
+import { platformNameForRuntime } from "./platform/index.ts";
 import { macosHelper, STALE_HELPER_REPAIR } from "./platform/macos/helper.ts";
 
 const stateId = Type.String({ description: "Required state id owning every @e ref used by this operation" });
@@ -425,13 +426,13 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 	pi.registerCommand("computer-use", {
 		description: "Show pi-computer-use configuration",
 		handler: async (_args, ctx) => {
-			loadComputerUseConfig(ctx.cwd);
+			loadComputerUseConfig(ctx.cwd, platformNameForRuntime());
 			ctx.ui.notify(formatConfigStatus(), "info");
 		},
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		const loaded = loadComputerUseConfig(ctx.cwd);
+		const loaded = loadComputerUseConfig(ctx.cwd, platformNameForRuntime());
 		for (const warning of loaded.blockedAppsWarnings) {
 			if (ctx.hasUI) ctx.ui.notify(`blocked_apps warning: ${warning}`, "warning");
 			else process.stderr.write(`pi-computer-use: blocked_apps warning: ${warning}\n`);

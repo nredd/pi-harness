@@ -28,6 +28,8 @@ pub enum ErrorCode {
     CoordinateUnavailableForRoot,
     #[serde(rename = "coordinate_blocked")]
     CoordinateBlocked,
+    #[serde(rename = "app_blocked")]
+    AppBlocked,
     #[serde(rename = "foreground_required")]
     ForegroundRequired,
     #[serde(rename = "occluded_target")]
@@ -51,6 +53,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::StaleRef => "stale_ref",
             ErrorCode::CoordinateUnavailableForRoot => "coordinate_unavailable_for_root",
             ErrorCode::CoordinateBlocked => "coordinate_blocked",
+            ErrorCode::AppBlocked => "app_blocked",
             ErrorCode::ForegroundRequired => "foreground_required",
             ErrorCode::OccludedTarget => "occluded_target",
             ErrorCode::SecureTextUnreadable => "secure_text_unreadable",

@@ -56,6 +56,62 @@ stdin write that fails (e.g. `EPIPE` from a helper that closed its pipe) rejects
 the write error, never `reply_lost`, and the stream's `error` is handled.
 Deterministic client tests use scripted stdio helpers, not Windows UI or native coverage.
 
+## Windows host control from WSL2
+
+This experimental opt-in selects the Windows backend instead of the default Linux/WSLg backend.
+It requires a separately built, trusted native Windows helper; no helper is installed, no shell or
+PowerShell is used for transport, and interop and privileges are never enabled automatically.
+Build the helper from `native/windows/bridge-rs` in a trusted Windows checkout and independently
+verify its provenance and SHA-256. In an interactive WSL guest with interop already available, set:
+
+```sh
+export PI_COMPUTER_USE_WSL_HOST=1
+export PI_COMPUTER_USE_WSL_HOST_HELPER=/mnt/c/Example/windows-bridge.exe
+export PI_COMPUTER_USE_WSL_HOST_SHA256='<verified-64-hex-sha256>'
+export PI_COMPUTER_USE_WSL_HOST_LOCK=/mnt/c/Example/shared-input-lease
+```
+
+The executable must be an explicit canonical regular file at most 64 MiB and match the pin before
+each request. The first diagnostics response must match the Windows protocol and architecture and
+advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.
+The helper must also advertise `read-only-session-diagnostics-v1`
+and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero
+integrity level before UI commands. Those sampled diagnostics are advisory and can become stale:
+they never authorize an action in place of action-time guards. Guarded host mutations (`look`,
+`screenshot`, `focusWindow`, `act`, `actBatch` and `openBrowserLocation`) require diagnostics to
+also advertise `effect-time-blocklist-v1` and forward `effectiveWindowsBlockedApps()` on every
+non-read-only command (overwriting caller-supplied `blockedApps` values). Helpers without
+`effect-time-blocklist-v1` still serve read-only commands (`diagnostics`, `listRoots`, `uiaReadText`
+and `uiaWaitFor`) and refuse mutations with `wsl_blocklist_forwarding_unavailable` without
+retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
+and does not protect against same-user replacement between verification and execution. CI cannot opt in.
+
+One bounded long-lived JSON-lines process runs with the executable's host-backed parent as its working directory and handles requests without coordinate conversion. Every
+participating WSL session must use the same initially absent lease directory on the host volume.
+It serializes complete requests and batches, not Windows-native helpers, other automation or human
+input: do not run those concurrently. Requests are limited to 1 MiB, replies to 8 MiB and the queue
+to 32; the default deadline is 15 seconds, maximum 120. Complete correlated response envelopes
+are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease,
+reports `reply_lost` and closes the transport; no uncertain action is replayed. Even a clean exit
+closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
+against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
+handoff before falling back to the guarded `VK_MENU` hint (which still refuses posting `Alt`
+while a blocked app holds foreground, and without a prior restore returns structured `app_blocked`
+without terminating the helper).
+
+Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
+stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they
+are quiescent. Late filesystem operations may complete after a deadline, including lease creation;
+cleanup verifies directory identity but cannot atomically exclude replacement by another process.
+
+Cross-compiled `windows-bridge.exe`, `disposable_windows_fixture.exe`, and the opt-in
+`PI_CU_WSL_WINDOWS_LIVE=1 npm run test:wsl-windows-smoke` flow were exercised live over WSL
+interop against stock Pi on single-monitor 96 DPI Windows 11 Session 1 (`WinSta0\Default`),
+covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-coordinate HID
+fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
+queueing, and retained-lease preservation. Mixed-DPI negative-origin multi-monitor desktop
+verification remains **NOT RUN**.
+
 ## Windows native helper safety
 
 The native source is `native/windows/bridge-rs/`. This source change is a sibling of the
@@ -67,6 +123,13 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `uiaWaitFor`. An older helper or client fails the version check) and architecture `1`. Diagnostics advertise
   `capabilities: ["fail-closed-live-target-v1"]`. The coordinated WSL client must require this
   capability before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
+  Native Windows diagnostics also advertise `read-only-session-diagnostics-v1` and return `pid`,
+  `session_id` (Windows session ID), `window_station` and `input_desktop` (names), and
+  `integrity_level` (numeric mandatory integrity RID). These fields are **advisory only**, never authorization:
+  disconnect and reconnect can occur between the two active-session checks, and state can change after the reply.
+  Consumers may refuse a mismatch but must not authorize an action from this sample; action-time desktop and
+  session checks remain the sole guard. Failed queries or an inactive endpoint return an error. No privilege,
+  desktop or session is changed. Non-Windows test builds do not advertise this capability.
   The literal is a STATIC claim in `diagnostics()`, not derived at runtime from the routes. It is guarded
   by the headless guard tests in `tests/guard_tests.rs` (live identity, every vertex, hit ancestry,
   focus/read-back uncertainty, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
@@ -147,6 +210,18 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   have run, and a forced stop can leave key/button state uncertain. The owner must verify the stopped
   process and input/app state before clearing the retained WSL lease.
 
+Native Windows protocol `6` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1`.
+Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
+must require both capabilities from the same helper process and attach `args.blockedApps: string[]` with
+its effective Windows executable basenames, including mandatory entries. Missing, empty or malformed lists
+refuse physical input. Immediately before each cursor move, key-down or mouse input, the helper checks the
+selected target and foreground owners and, for pointer input, the owner at the point; unreadable or blocked
+owners refuse with `app_blocked` without posting the unit. Matching is case-insensitive and exact on the
+basename; no path stripping or suffix synthesis is done to list entries. Cleanup releases owed after an
+attempted press bypass admission. A refusal after a previous physical post is uncertain: the helper stops
+without acknowledgement and must not be replayed. Windows can change focus or point ownership between the
+query and the OS input call; this is not atomic and does not guard against nonparticipating processes.
+
 Coordinate acts with `preserveFocus` require the target to already be foreground; the option never authorizes input into a background window.
 
 Native `openBrowserLocation` requires an explicit nonempty `appName` matching a discovered browser root; it never types a URL into the first unrelated window.
@@ -178,10 +253,12 @@ runs those cases; portable negative-coordinate tests do not substitute for that 
 
 Windows helper verification is deferred. CI currently exercises Linux and macOS.
 
-Local Rust tests and Windows-target type checks are NOT Windows link/run proof. The full #673 matrix
-still needs an authorized interactive Windows/WSL2 owner: rich-app labels, non-invokable control input,
-image read-back, minimized/focus/layout changes, mixed DPI/negative origins, desktop/session/permission
-refusals, two actual Pi sessions and retained-lease recovery. No owner target or CI interop is activated.
+Local Rust unit tests and Windows-target cross-compiles are NOT Windows runtime proof. Single-monitor
+96 DPI WSL2 -> Windows synthetic acceptance (`test:wsl-windows-smoke` and `disposable_windows_fixture`)
+exercised unread labels, UIA and HID fallback controls, screenshot read-back, minimize/restore transitions,
+desktop/session/blocklist refusals, concurrent Pi session queueing, and retained-lease safety (`#1754`).
+Mixed-DPI and negative-origin multi-monitor desktop execution remains explicit `NOT RUN` unless an
+authorized interactive multi-monitor host runs those cases.
 
 ## Tools
 
@@ -229,14 +306,14 @@ These rules apply to every OS and transport. They describe required behavior, no
 5. Never automatically retry refused, partial or uncertain delivery.
 6. Strict headless (`ax_only`) never posts synthesized input, focuses a window or moves the cursor. An action that needs those effects fails with `foreground_required`.
 7. Refuse a known blocked app root with `app_blocked` in TypeScript before any helper call. Match the single `blocked_apps` list by host identity: macOS bundle id, Windows or Linux executable basename (case-insensitive), plus `WM_CLASS` on Linux X11. Never match an app-supplied display name.
-8. PID-targeted delivery reaches only the selected process. Global delivery additionally needs a helper-side blocklist at effect. Forward and enforce it before adding any global-input tool or the Windows transport for WSL (#981). Linux and Windows helpers do not receive the list today; selection-time refusal alone does not guard global input.
+8. PID-targeted delivery reaches only the selected process. Global delivery additionally needs a helper-side blocklist at effect. Windows accepts `blockedApps` as described above; Linux does not receive the list today, so selection-time refusal alone does not guard global input.
 9. Use `app_blocked` for blocked identity (and, fail-closed, a macOS key-down whose AX key-focus probe failed), `foreground_required` for policy requiring foreground, `focus_not_acquired` for unconfirmed target focus, `occluded_target` for a covered target, `coordinate_blocked` for refused coordinates, `stale_ref` for an expired element ref, and `stale_look` for an expired helper observation.
 
 Current implementation:
 
 | Rules | macOS native desktop delivery | Windows native desktop delivery | Linux native desktop delivery |
 | --- | --- | --- | --- |
-| 1, 2, 8: admission, stop and routing | PID delivery targets the selected process. HID checks focus and blocked apps. Web `setText` rechecks after the focus write, value read and selection write, and before `cmd+a` and the replacement text; `typeText` and `keypress` admit every key-down and always send its key-up. Every key-down also probes AX key focus afresh, so a blocked app that takes key focus without becoming frontmost is refused before the next key-down (#1173). An AX probe that fails or times out refuses that key-down with `app_blocked` (fails closed); only a probe that reports no focused app at all falls back to the frontmost check. Gap: focus can change between admission and the HID post. | UIA and HWND delivery resolve the selected root; foreground `SendInput` uses target/focus guards but has no helper blocklist. | AT-SPI is target-scoped; X11 XTEST is global and checks the active window before every event, not the blocklist, and rechecks the pointer point before every motion and button press, drag start included. A press of a key or button that is already down is refused with `input_unsafe`. SIGTERM, SIGINT or stdin EOF stop admission before the next event, even while every request worker is busy and more requests wait; requests read but not started are answered with `cancelled`. Every action or batch that holds the action lock once shutdown began answers `cancelled` without starting, whether it waited for the lock or got it at once, semantic (AT-SPI) actions included, and so do `focusWindow` and `openBrowserLocation`. A `focusWindow` or foreground activation admitted before shutdown checks again after its blocking X11 connection setup and atom lookup, right before sending `_NET_ACTIVE_WINDOW`, and answers `cancelled` without sending. A semantic action admitted before shutdown checks again right before `DoAction` or `SetTextContents`, after its preparatory AT-SPI reads, and answers `cancelled` without mutating; a mutation already sent finishes and is never replayed. A batch stops before its next step, keeping the outcomes of steps that ran. The helper posts what it owes and exits, and the client waits `HELPER_TERMINATE_GRACE_MS` (750 ms) before SIGKILL. A request still running 300 ms after shutdown began, e.g. stuck on an X11 reply that never comes, is not waited for: the helper exits with status 3 naming on stderr every owed release and every input a running action registered before submitting its press, or with status 0 when there are none and no unresolved journal problem. Replies already queued then, e.g. `cancelled` for requests that never started, get at most 200 ms more to reach stdout, so the helper's own waits on that path total at most 500 ms; they are best effort there, since a blocked stdout does not hold the exit. That limit is only for this stuck path: once every request finished, the helper still waits for its stdout writer without a limit, as before, so a blocked stdout there holds it until the client's SIGKILL. A TS abort or timeout only stops waiting: the protocol has no cancel message, so the action runs to its end or next refusal, and its lost reply is `unknown` with `reply_lost`. An event already submitted is never interrupted. The XTEST sequencer runs headless against a recording sink in tests; the live XTEST adapter is exercised by the `computer-use (linux-x64)` check, but the shared conformance runner has no automated run. |
+| 1, 2, 8: admission, stop and routing | PID delivery targets the selected process. HID checks focus and blocked apps. Web `setText` rechecks after the focus write, value read and selection write, and before `cmd+a` and the replacement text; `typeText` and `keypress` admit every key-down and always send its key-up. Every key-down also probes AX key focus afresh, so a blocked app that takes key focus without becoming frontmost is refused before the next key-down (#1173). An AX probe that fails or times out refuses that key-down with `app_blocked` (fails closed); only a probe that reports no focused app at all falls back to the frontmost check. Gap: focus can change between admission and the HID post. | UIA and HWND delivery resolve the selected root; foreground input checks the effective helper blocklist at each physical post, with the check/post race described above. | AT-SPI is target-scoped; X11 XTEST is global and checks the active window before every event, not the blocklist, and rechecks the pointer point before every motion and button press, drag start included. A press of a key or button that is already down is refused with `input_unsafe`. SIGTERM, SIGINT or stdin EOF stop admission before the next event, even while every request worker is busy and more requests wait; requests read but not started are answered with `cancelled`. Every action or batch that holds the action lock once shutdown began answers `cancelled` without starting, whether it waited for the lock or got it at once, semantic (AT-SPI) actions included, and so do `focusWindow` and `openBrowserLocation`. A `focusWindow` or foreground activation admitted before shutdown checks again after its blocking X11 connection setup and atom lookup, right before sending `_NET_ACTIVE_WINDOW`, and answers `cancelled` without sending. A semantic action admitted before shutdown checks again right before `DoAction` or `SetTextContents`, after its preparatory AT-SPI reads, and answers `cancelled` without mutating; a mutation already sent finishes and is never replayed. A batch stops before its next step, keeping the outcomes of steps that ran. The helper posts what it owes and exits, and the client waits `HELPER_TERMINATE_GRACE_MS` (750 ms) before SIGKILL. A request still running 300 ms after shutdown began, e.g. stuck on an X11 reply that never comes, is not waited for: the helper exits with status 3 naming on stderr every owed release and every input a running action registered before submitting its press, or with status 0 when there are none and no unresolved journal problem. Replies already queued then, e.g. `cancelled` for requests that never started, get at most 200 ms more to reach stdout, so the helper's own waits on that path total at most 500 ms; they are best effort there, since a blocked stdout does not hold the exit. That limit is only for this stuck path: once every request finished, the helper still waits for its stdout writer without a limit, as before, so a blocked stdout there holds it until the client's SIGKILL. A TS abort or timeout only stops waiting: the protocol has no cancel message, so the action runs to its end or next refusal, and its lost reply is `unknown` with `reply_lost`. An event already submitted is never interrupted. The XTEST sequencer runs headless against a recording sink in tests; the live XTEST adapter is exercised by the `computer-use (linux-x64)` check, but the shared conformance runner has no automated run. |
 | 3, 4: cleanup and partial delivery | Paste restores the previous pasteboard contents only if no newer write intervenes. Drag reserves mouse-up before any input and stamps every pointer event from a monotonic clock when it posts, so the reserved release never predates the down; a failed move or mouse-down allocation posts no unmatched release. No general partial-delivery count guarantee. | The helper attempts to release buttons after interrupted clicks and drags and keys after interrupted chords. Unicode typing sends down/up pairs in a single batch and does not attempt a release after partial insertion. No clipboard handling or general partial-delivery count guarantee. | X11 attempts cleanup newest first and without admission on refusal, failure, panic or shutdown; a panic in one release does not skip the rest. A press with unknown delivery is kept as debt without posting a release for it. Unconfirmed releases are reported in `evidence.unconfirmedReleases` and block further physical input with `input_unsafe`. The same helper can settle known-press debt only after verifying the original X server, session and boot: an input seen up settles, a definitely rejected release can be retried, and a release whose delivery is unknown is never resent. A fresh helper or one without a verified binding requires [manual recovery](#linux-x11-recovery). Core pointer state shows only logical buttons 1 to 5 (after the pointer mapping), so horizontal scroll buttons 6 and 7 are unobservable: their momentary press skips the already-held check, and an owed release of one settles only by a confirmed release post, never by a state query, so one whose delivery is unknown stays owed. A state check and the post after it are separate requests, not atomic: another client can press or release in between. Before each XTEST press, the helper durably records its owed release as delivery-unknown in a private journal, so a later journal write failure cannot strand an acknowledged press. A failed journal update blocks further physical input and keeps the unresolved record for manual recovery. When an action opens the journal, and once more after the preparation of a `focusWindow` or an action's own focus, the helper checks the locked journal's actual destination and that it can stage, sync and rename a file of the maximum journal size. It does not repeat that probe per unit: a press publishes its record, which validates the destination and stages a file itself, and a pointer motion owes no release and does no journal I/O, so typing or dragging costs two publishes per press, not extra probes. Each unit still revalidates the X11 target, point and input state as applicable, and rechecks shutdown and the deadline before posting; the target's atoms are interned once per connection. First-time server-token initialization also waits for the journal check. Every publish or clear revalidates the loaded destination's type, identity and contents immediately before mutation. The lock excludes cooperating helpers; a non-cooperating same-user process can still replace the destination between validation and rename or unlink. This is conservative and cannot predict a later filesystem failure. Owed releases do not wait for another writability probe, and a chord or settlement posts its safely releasable inputs newest-first before persisting the resulting snapshot. Before a graceful exit the helper tries once, for at most 300 ms, to confirm owed releases on a fresh X11 connection, through the same settlement as a later request; if any stay owed it names them on stderr and exits with status 3. The client reads helper stderr (bounded to its last 8,192 bytes), latches status 3 on the `exit` event, before the pipes close, and rechecks it right before writing each physical command. Disposal waits boundedly for stderr to drain so a successor can inherit late journal recovery instructions. A physical command sent while a discarded helper's exit status is unknown waits for it, at most `DISCARDED_EXIT_WAIT_MS` (1,750 ms), and a helper that never exits is refused like status 3. So is a helper that died by a signal, e.g. the SIGKILL backstop, after the client attempted to write a physical command to that same helper, whether or not its reply arrived: it skipped its cleanup and exit report, so held keys and buttons are unknown. A request that cannot be serialized is never written and does not count. The signal death of a helper that only observed does not itself latch a refusal, even after an earlier helper of the session took physical input and exited cleanly; a refusal already latched stays. After status 3 the client refuses every later physical command (`act`/`actBatch` not limited to `ax_only`, `focusWindow`) for the session with `input_unsafe` naming the owed inputs and saying to release them by hand and restart Pi, so a respawned helper never continues past a possibly stuck key; semantic and observation commands still respawn it. Session shutdown waits for the same exit status and surfaces that refusal as a UI warning, also written to stderr on `/quit` or without a UI, since Pi stops the TUI before `session_shutdown` on `/quit`. The next session's client holds every physical write until that disposal settles and inherits the refusal first, so a command sent during the reset never reaches a fresh helper before the old status is known; concurrent resets chain the refusal to the newest client, and each disposal starts its own bounded wait when it begins, so concurrent resets overlap their waits instead of stacking them; a disposal resolves once both its own wait and its predecessor's disposal have settled. A release submitted when that wait ends is marked delivery-unknown first and named so, never resent. A reconnect or XTEST negotiation failure while releases are owed is `input_unsafe` naming them. SIGKILL, OOM, a crash or `panic = "abort"` skip cleanup, not the pre-press journal write. A rejected press is not owed; one whose reply was lost is. A stop after any posted XTEST event, or after an unconfirmed post, is `unknown` with `evidence.deliveredUnits` (confirmed events, owed releases included), `evidence.deliveryUncertain` and the refusal code. `act_ui` runs no later action and says not to replay; a stopped batch stays `unknown` once an earlier step ran. A strict-headless batch whose reply was lost is `unknown` with no step index, an abort during the follow-up observation keeps the stop text and its `unknown` trace on the thrown error, and a matching observed `setText` value never upgrades a stopped transaction to `worked`. A `didnt` refusal after an earlier step, e.g. a semantic step after a physical one, records `stoppedAt` even with no error and keeps the transaction `unknown`; so does an `input_unsafe` or `cancelled` thrown after an earlier step, keeping the checked prefix and stop index. Any stop, an errorless first-step `didnt` included, skips `expect` verification and value upgrades. No clipboard handling. |
 | 5: retry | The bridge still retries `foreground_required` refusals outside strict headless. Result-based keyboard resend (a background `typeText` or `keypress` resent in the foreground after a `didnt` reporting `evidence.postedUnits: 0`) is currently inactive: no backend emits that result. A `typeText` is `worked` only when two successful readbacks differ; otherwise it is `unknown` with `evidence.deliveryUnknown`. An `AXPress` failure other than a dead element or a refused action (e.g. `cannotComplete`) is `unknown` with `ax_delivery_unknown`: no second press, no pointer fallback. A non-web `AXValue` write that fails ambiguously (e.g. `cannotComplete`) is `unknown` with `ax_delivery_unknown` and `evidence.deliveryUnknown`, and is not retried. A non-web accepted `AXValue` write whose readback is stale or failed is `unknown` with `evidence.deliveryUnknown`, never `foreground_required`, so the bridge does not automatically resend it (#1290). Each stops the transaction (#1240, #1241). | Shared fallback; a `didnt` without `evidence.postedUnits: 0` is not resent. | Shared fallback; a `didnt` without `evidence.postedUnits: 0` is not resent. X11 reports `didnt` or an error only when no input was posted or may have been. |
 | 6: strict headless | Prohibits synthesized input, focus and cursor movement; input requiring foreground returns `foreground_required`. | Prohibits raw input and forced focus; raw-input refusal can be `coordinate_blocked`. | Prohibits XTEST and EWMH focus. A physical-only request (a coordinate target, an element action AT-SPI cannot perform semantically, or `focusWindow`) returns `foreground_required` right after request-shape validation, before any look, target or root lookup and before connecting to AT-SPI, so an unknown handle or an unavailable bus never masks it. An element `press`, `click`, `setText` or `typeText` tries AT-SPI first and is refused the same way only when it would fall back. This holds on X11, Wayland and with no graphical session, batch steps included (#1298). |
@@ -1361,11 +1438,19 @@ The fixture starts its own Xvfb, requires its displayfd to confirm the selected 
 
 `npm run test:stock-pi-smoke` installs stock Pi (the workspace pin, currently 1.9.0) and the packed package into a disposable prefix. It builds the helper there and runs a credential-free synthetic provider against a private Xvfb and the GTK fixture `tests/fixtures/synthetic-app.py`. Linux x64 CI supplies the inspected archive in `TARBALL`. The command packs locally when you leave that variable unset.
 
-Run `make install` at the repository root first. The smoke uses the workspace Python through uv. Missing ctypes or GTK3 exits 77 (NOT RUN). The fixture refuses any `DISPLAY` other than the private display passed in `PI_CU_FIXTURE_OWNED_DISPLAY` before GTK starts. The checks exercise only the owned Xvfb. No input was tested on WSLg or Windows.
+Run `make install` at the repository root first. The smoke uses the workspace Python through uv. Missing ctypes or GTK3 exits 77 (NOT RUN). The fixture refuses any `DISPLAY` other than the private display passed in `PI_CU_FIXTURE_OWNED_DISPLAY` before GTK starts. The isolated Xvfb checks exercise only the owned Xvfb; use `npm run test:wslg-smoke` for opt-in live WSLg verification.
 
 - Semantic (AT-SPI, `ax` delivery, `PI_COMPUTER_USE_HEADLESS=1`): discovery and a visual capture with nonzero dimensions, labels `Synthetic entry` and `Apply`, typing with `read_text` readback, a click on `Apply` showing `Applied: <text>`, and the listener guard around those two input batches.
 - Physical (XTEST, `hid` delivery, `PI_COMPUTER_USE_HEADLESS=0`, foreground policy, window manager xfwm4, a fresh fixture): a coordinate click into the entry, unscoped `typeText` and a coordinate click on `Apply`, with the guard before and after both batches. The entry value (`read_text`) and the status label (a separate observation) are checked independently of the action result, which XTEST may report as `unknown`. Every step must report `delivery: hid` and `mechanism: xtest`.
 - Safety: the fixture refuses a foreign display, the smoke's guard hooks latch after any failed check, and cleanup sends SIGTERM, then SIGKILL after a grace period, then verifies. "No survivors" covers the children the session spawned and processes executing the helper binary; the AT-SPI `dbus-daemon` and `at-spi2-registryd` started by the bus launcher, and the window manager's own helpers, are out of scope and not verified. A failed run prints the display, child states, X11 listeners and the tool log tail.
+
+For opt-in live WSLg verification against stock Pi, run inside the live graphical session (`DISPLAY=:0` and `DBUS_SESSION_BUS_ADDRESS`):
+
+```bash
+PI_CU_WSLG_LIVE=1 npm run test:wslg-smoke
+```
+
+It installs exact stock Pi and the packed package into a disposable prefix, builds `linux-bridge`, and exercises `tests/fixtures/wslg-synthetic-app.py` (which refuses unapproved launches or non-`:0` displays before touching GTK) across discovery/X11 pairing, visual capture, AT-SPI `ax` delivery, `blocked_apps` refusal (`app_blocked`), headless and unfocused-target refusals (`foreground_required`), physical `hid/xtest` delivery, and cleanup. Missing approval or WSLg prerequisites exits 77 (`NOT RUN`).
 
 ## macOS release signing
 
@@ -1427,11 +1512,13 @@ To upgrade a previously installed protocol-11 helper for the fail-closed `Parent
 
 The upstream [AT-SPI development guide](https://gnome.pages.gitlab.gnome.org/at-spi2-core/devel-docs/index.html) describes the accessibility stack. Containers, system services, `sudo`, and unrelated SSH sessions do not automatically inherit the graphical user's bus.
 
-## WSL2 limits
+## WSL2 limits and WSLg
 
-Under WSL2, Pi runs in the Linux guest and the Linux backend only sees the guest's AT-SPI bus. Windows host windows (a WebView2 or Electron client, for example) never appear there. WSLg delivery to Linux guest apps has not been qualified by the isolated Xvfb test; an Xvfb result is not WSLg evidence.
+Under WSL2, Pi runs in the Linux guest and the Linux backend sees the guest's AT-SPI bus and WSLg (`DISPLAY=:0`). Windows host windows (a WebView2 or Electron client, for example) never appear there without the opt-in Windows host bridge. An isolated Xvfb result is not WSLg evidence; use `PI_CU_WSLG_LIVE=1 npm run test:wslg-smoke` on a live WSLg session to exercise WSLg directly.
 
-WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. Reaching host windows needs a Windows-host bridge, tracked in [nredd/pi-harness#668](https://github.com/nredd/pi-harness/issues/668); it is not implemented. Native Linux behavior and messages are unchanged.
+Under WSLg, Weston's XWayland shell does not publish `_NET_CLIENT_LIST` or `_NET_CLIENT_LIST_STACKING`, so `linux-bridge` falls back to a bounded ICCCM `QueryTree` + `WM_STATE` traversal when both properties are empty. Linux GUI apps running on WSLg XWayland (`GDK_BACKEND=x11`, `DISPLAY=:0`) support X11 window pairing (`wmClass`, `windowId`), XComposite screenshots, AT-SPI `ax` actions, and guarded XTEST physical input; native Wayland apps (`GDK_BACKEND=wayland`, `WAYLAND_DISPLAY=wayland-0`) without `org.freedesktop.portal.Desktop` remain semantic AT-SPI-only (`screenshots: false`, `coordinateInput: false`). Keep `DISPLAY=:0` and `DBUS_SESSION_BUS_ADDRESS` set when running Pi from a non-WSLg shell (for example systemd or an SSH/daemon session).
+
+WSL is detected from `WSL_DISTRO_NAME`, `WSL_INTEROP`, the `/proc/sys/fs/binfmt_misc/WSLInterop` entry or a `microsoft`/`wsl` string in `/proc/version`. When the guest has no windows to report, `find_roots` appends the explanation to its empty or filter-miss result and `observe_ui`, `act_ui` and `search_ui` fail with `No frontmost window was available. Running under WSL2: Windows host windows are not reachable from the WSL2 guest ...` instead of the bare message. The opt-in [Windows host transport](#windows-host-control-from-wsl2) selects a separate Windows backend and can be exercised live with `PI_CU_WSL_WINDOWS_LIVE=1 npm run test:wsl-windows-smoke`. Native Linux behavior and messages are unchanged.
 
 ## Cancellation checks
 
@@ -1613,7 +1700,7 @@ AT-SPI semantic presses/clicks and editable-text replacement are attempted first
 
 ## Windows windows are missing under WSL2
 
-`find_roots` returns no roots, or `observe_ui` reports `No frontmost window was available. Running under WSL2: ...`, when the target is a Windows host app. The WSL2 guest cannot reach host windows; only Linux apps in the guest are visible. See [Run on Linux](./linux.mdx) and nredd/pi-harness#668.
+`find_roots` returns no roots, or `observe_ui` reports `No frontmost window was available. Running under WSL2: ...`, when the target is a Windows host app and opt-in host bridging is disabled. By default the WSL2 guest reaches only Linux/WSLg apps; to control Windows host apps over explicit stdio interop, configure `PI_COMPUTER_USE_WSL_HOST=1` per [Windows host control from WSL2](#windows-host-control-from-wsl2). See [Run on Linux](./linux.mdx) and nredd/pi-harness#668.
 
 ## Repair a missing macOS helper
 

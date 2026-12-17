@@ -179,6 +179,9 @@ fn windows_of(conn: &impl Connection, screen: usize) -> Result<Vec<WindowInfo>, 
     if windows.is_empty() {
         windows = property32(conn, root, a.clients, AtomEnum::WINDOW.into())?;
     }
+    if windows.is_empty() {
+        windows = client_windows_from_tree(conn, root, a.wm_state)?;
+    }
     let mut out = Vec::new();
     for (z_order, id) in windows.into_iter().rev().enumerate() {
         let g = conn.get_geometry(id).map_err(xerr)?.reply().map_err(xerr)?;
@@ -225,6 +228,73 @@ fn windows_of(conn: &impl Connection, screen: usize) -> Result<Vec<WindowInfo>, 
         });
     }
     Ok(out)
+}
+
+const TREE_MAX_DEPTH: usize = 4;
+const TREE_MAX_WINDOWS: usize = 512;
+const WM_STATE_WITHDRAWN: u32 = 0;
+
+/// Discover top-level ICCCM client windows by walking `query_tree` when an X server/WM
+/// (such as Weston XWayland under WSLg) omits `_NET_CLIENT_LIST*`. Fails closed whenever
+/// traversal exceeds the bounded window or depth budget so a partial client list can never
+/// admit an unchecked blocked app.
+fn client_windows_from_tree(
+    conn: &impl Connection,
+    root: Window,
+    wm_state: Atom,
+) -> Result<Vec<Window>, ProtocolError> {
+    client_windows_from_tree_bounded(conn, root, wm_state, TREE_MAX_DEPTH, TREE_MAX_WINDOWS)
+}
+
+fn client_windows_from_tree_bounded(
+    conn: &impl Connection,
+    root: Window,
+    wm_state: Atom,
+    max_depth: usize,
+    max_windows: usize,
+) -> Result<Vec<Window>, ProtocolError> {
+    let mut queue = std::collections::VecDeque::from([(root, 0usize)]);
+    let mut visited = 0usize;
+    let mut clients = Vec::new();
+    while let Some((parent, depth)) = queue.pop_front() {
+        let tree = conn
+            .query_tree(parent)
+            .map_err(xerr)?
+            .reply()
+            .map_err(xerr)?;
+        if depth >= max_depth {
+            if !tree.children.is_empty() {
+                return Err(err(
+                    "X11 window tree exceeded traversal depth limit",
+                    ErrorCode::InternalError,
+                ));
+            }
+            continue;
+        }
+        for child in tree.children {
+            if visited >= max_windows {
+                return Err(err(
+                    "X11 window tree exceeded traversal window limit",
+                    ErrorCode::InternalError,
+                ));
+            }
+            visited += 1;
+            let state = conn
+                .get_property(false, child, wm_state, AtomEnum::ANY, 0, 2)
+                .map_err(xerr)?
+                .reply()
+                .map_err(xerr)?;
+            if state.type_ != x11rb::NONE {
+                if state.value32().and_then(|mut values| values.next()) != Some(WM_STATE_WITHDRAWN)
+                {
+                    clients.push(child);
+                }
+            } else {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    Ok(clients)
 }
 
 /// Pair each root with its best-ranked X11 window of the same PID, title first, then
@@ -2243,6 +2313,7 @@ struct Atoms {
     state: Atom,
     hidden: Atom,
     utf8: Atom,
+    wm_state: Atom,
 }
 impl Atoms {
     fn new(c: &impl Connection) -> Result<Self, ProtocolError> {
@@ -2255,6 +2326,7 @@ impl Atoms {
             state: intern(c, "_NET_WM_STATE")?,
             hidden: intern(c, "_NET_WM_STATE_HIDDEN")?,
             utf8: intern(c, "UTF8_STRING")?,
+            wm_state: intern(c, "WM_STATE")?,
         })
     }
 }
@@ -4847,8 +4919,18 @@ mod wire_tests {
     /// `overrides` with its value on every window, and the first request labelled `fault.0`
     /// with `fault.1`. Returns each request's label.
     fn serve(
+        stream: UnixStream,
+        fakes: Vec<Fake>,
+        overrides: Vec<(&'static str, Option<Raw>)>,
+        fault: Option<(&'static str, Fault)>,
+    ) -> Vec<String> {
+        serve_with_tree(stream, fakes, HashMap::new(), overrides, fault)
+    }
+
+    fn serve_with_tree(
         mut stream: UnixStream,
         fakes: Vec<Fake>,
+        tree_children: HashMap<Window, Vec<Window>>,
         overrides: Vec<(&'static str, Option<Raw>)>,
         fault: Option<(&'static str, Fault)>,
     ) -> Vec<String> {
@@ -4876,6 +4958,7 @@ mod wire_tests {
                     atom => atoms.get(&atom).cloned().unwrap_or_default(),
                 },
                 14 => "geometry".to_owned(),
+                15 => "query_tree".to_owned(),
                 40 => "translate".to_owned(),
                 3 => "attributes".to_owned(),
                 opcode => format!("unexpected opcode {opcode}"),
@@ -4923,6 +5006,15 @@ mod wire_tests {
                     .concat(),
                     &[],
                 ),
+                (15, _) => {
+                    let children = tree_children.get(&window).cloned().unwrap_or_default();
+                    let child_count = u16::try_from(children.len()).unwrap();
+                    let mut body = Vec::with_capacity(10);
+                    body.extend(ROOT.to_ne_bytes());
+                    body.extend(0u32.to_ne_bytes());
+                    body.extend(child_count.to_ne_bytes());
+                    reply(seq, 0, &body, &words(&children))
+                }
                 (40, _) => reply(
                     seq,
                     1,
@@ -4939,6 +5031,14 @@ mod wire_tests {
                 (_, "_NET_CLIENT_LIST_STACKING" | "_NET_CLIENT_LIST") => {
                     let ids = fakes.iter().map(|fake| fake.id).collect::<Vec<_>>();
                     answer(Some((33, 32, words(&ids))))
+                }
+                (_, "WM_STATE") => {
+                    let wm_state_atom = atoms
+                        .iter()
+                        .find(|(_, name)| *name == "WM_STATE")
+                        .map(|(&atom, _)| atom)
+                        .unwrap_or(0x208);
+                    answer(fake.map(|_| (wm_state_atom, 32, words(&[1, 0]))))
                 }
                 (_, "_NET_WM_PID") => answer(fake.map(|fake| (6, 32, words(&[fake.pid])))),
                 (_, "_NET_WM_NAME") => {
@@ -5044,7 +5144,7 @@ mod wire_tests {
     #[test]
     fn disconnect_after_atoms_fails_the_listing() {
         let (listed, labels) = listing(Some(("_NET_ACTIVE_WINDOW", Fault::Disconnect)));
-        assert_eq!(labels.iter().filter(|l| *l == "intern").count(), 8);
+        assert_eq!(labels.iter().filter(|l| *l == "intern").count(), 9);
         let error = listed.unwrap_err();
         assert_eq!(error.code, ErrorCode::InternalError);
     }
@@ -5134,5 +5234,142 @@ mod wire_tests {
             assert!(labels.iter().any(|l| l == "_NET_CLIENT_LIST"), "{labels:?}");
             assert!(listed.is_err(), "fallback {how:?} still listed {listed:?}");
         }
+    }
+
+    #[test]
+    fn query_tree_fallback_lists_wm_state_clients_and_fails_closed() {
+        let absent_lists = || {
+            vec![
+                ("_NET_CLIENT_LIST_STACKING", None),
+                ("_NET_CLIENT_LIST", None),
+            ]
+        };
+        // Reparented WM frame `0x300` (no `WM_STATE`) wraps client `0x401` (which also has an
+        // unmapped child `0x500` that must not be descended into), alongside direct client `0x402`
+        // and container `0x301` (no `WM_STATE`).
+        let tree = HashMap::from([
+            (ROOT, vec![0x300, 0x402, 0x301]),
+            (0x300, vec![0x401]),
+            (0x401, vec![0x500]),
+        ]);
+        let (client, server) = UnixStream::pair().unwrap();
+        let tree_clone = tree.clone();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(server, windows(None), tree_clone, absent_lists(), None)
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let listed = RustConnection::connect_to_stream(stream, 0)
+            .map_err(xerr)
+            .and_then(|conn| windows_of(&conn, 0))
+            .unwrap();
+        let labels = served.join().unwrap();
+        assert!(labels.iter().any(|l| l == "query_tree"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "WM_STATE"), "{labels:?}");
+        assert_eq!(
+            listed.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![0x401, 0x402]
+        );
+        let vault = listed.iter().find(|w| w.id == 0x401).unwrap();
+        assert_eq!(
+            vault.wm_class,
+            Some(("keepassxc".to_owned(), "KeePassXC".to_owned()))
+        );
+        assert_eq!(
+            (vault.pid, vault.title.as_str(), vault.focused),
+            (42, "Vault", true)
+        );
+
+        for at in ["query_tree", "WM_STATE"] {
+            for how in [Fault::Disconnect, Fault::Error] {
+                let (client, server) = UnixStream::pair().unwrap();
+                let tree_clone = tree.clone();
+                let served = std::thread::spawn(move || {
+                    serve_with_tree(
+                        server,
+                        windows(None),
+                        tree_clone,
+                        absent_lists(),
+                        Some((at, how)),
+                    )
+                });
+                let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+                let listed = RustConnection::connect_to_stream(stream, 0)
+                    .map_err(xerr)
+                    .and_then(|conn| windows_of(&conn, 0));
+                let labels = served.join().unwrap();
+                assert!(labels.iter().any(|l| l == at), "{at} never requested");
+                assert!(listed.is_err(), "{at} {how:?} still listed {listed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn query_tree_fallback_respects_depth_and_window_bounds() {
+        let tree = HashMap::from([
+            (ROOT, vec![0x300, 0x402]),
+            (0x300, vec![0x301]),
+            (0x301, vec![0x401]),
+        ]);
+        // Max depth 2 stops at `0x301`, which still has child `0x401` -> fail closed.
+        let (client, server) = UnixStream::pair().unwrap();
+        let tree_depth = tree.clone();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(server, windows(None), tree_depth, Vec::new(), None)
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let limited_depth = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 2, 32);
+        drop(conn);
+        served.join().unwrap();
+        assert_eq!(limited_depth.unwrap_err().code, ErrorCode::InternalError);
+
+        // An empty leaf container at max_depth has no unexamined descendants -> succeeds.
+        let leaf_tree = HashMap::from([(ROOT, vec![0x300, 0x402]), (0x300, vec![0x301])]);
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(server, windows(None), leaf_tree, Vec::new(), None)
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let leaf_listed = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 2, 32).unwrap();
+        drop(conn);
+        served.join().unwrap();
+        assert_eq!(leaf_listed, vec![0x402]);
+
+        // Max windows 1 stops before inspecting `0x402` -> fail closed.
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(server, windows(None), tree, Vec::new(), None)
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let limited_count = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 4, 1);
+        drop(conn);
+        served.join().unwrap();
+        assert_eq!(limited_count.unwrap_err().code, ErrorCode::InternalError);
+
+        // WithdrawnState (0) windows are omitted rather than listed.
+        let withdrawn_tree = HashMap::from([(ROOT, vec![0x402])]);
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(
+                server,
+                windows(None),
+                withdrawn_tree,
+                vec![("WM_STATE", Some((6, 32, words(&[0, 0]), 0)))],
+                None,
+            )
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let withdrawn_listed =
+            client_windows_from_tree_bounded(&conn, ROOT, wm_state, 4, 32).unwrap();
+        drop(conn);
+        served.join().unwrap();
+        assert!(withdrawn_listed.is_empty());
     }
 }

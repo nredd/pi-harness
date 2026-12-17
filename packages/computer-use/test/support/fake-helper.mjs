@@ -79,7 +79,12 @@ export function createHelperEngine({
 		protocolVersion,
 		/** Envelope profile only: the name in the protocol-mismatch message ("Windows" or "Linux"). */
 		platform,
-		diagnostics: { ...diagnostics },
+		diagnostics: {
+			...(profile === "envelope" && platform === "Windows" && protocolVersion === 6
+				? { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] }
+				: {}),
+			...diagnostics,
+		},
 		requests: [],
 		handlers: { ...handlers },
 		/** Replace (or add) the script for `cmd`. */

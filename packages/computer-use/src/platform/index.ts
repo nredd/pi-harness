@@ -1,4 +1,5 @@
 import { linuxBackend } from "./linux/backend.ts";
+import { createWslWindowsBackend, wslHostHelperConfig } from "./linux/wsl-helper.ts";
 import { macosBackend } from "./macos/backend.ts";
 import { isBrowserApp, isChromeFamilyApp, openBrowserLocationWithAppleScript } from "./macos/browser.ts";
 import { ensureMacosReady } from "./macos/permissions.ts";
@@ -72,10 +73,21 @@ class UnsupportedPlatformBackend implements ComputerUsePlatformBackend {
 	}
 }
 
+/** Resolve the runtime platform backend name without constructing a new helper client. */
+export function platformNameForRuntime(platform: NodeJS.Platform = process.platform): PlatformName {
+	if (platform === "darwin") return "macos";
+	if (platform === "win32") return "windows";
+	if (platform === "linux") return wslHostHelperConfig() ? "windows" : "linux";
+	return "linux";
+}
+
 export function platformBackendForRuntime(platform: NodeJS.Platform = process.platform): ComputerUsePlatformBackend {
 	if (platform === "darwin") return macosPlatformBackend;
 	if (platform === "win32") return windowsBackend;
-	if (platform === "linux") return linuxBackend;
+	if (platform === "linux") {
+		const helperConfig = wslHostHelperConfig();
+		return helperConfig ? createWslWindowsBackend(helperConfig) : linuxBackend;
+	}
 	return new UnsupportedPlatformBackend(platform);
 }
 

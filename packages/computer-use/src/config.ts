@@ -319,6 +319,11 @@ export function isHeadlessMode(): boolean {
 	return activeConfig.headless;
 }
 
+/** Effective Windows executable blocklist, including mandatory system agents. */
+export function effectiveWindowsBlockedApps(): string[] {
+	return [...new Set([...BLOCKED_APPS_BY_PLATFORM.windows.always, ...activeConfig.blocked_apps])];
+}
+
 /** Every bundle id the policy blocks: the always-blocked system agents plus the configured `blocked_apps`. */
 export function effectiveBlockedBundleIds(): string[] {
 	return [...new Set([...ALWAYS_BLOCKED_BUNDLE_IDS, ...activeConfig.blocked_apps])];

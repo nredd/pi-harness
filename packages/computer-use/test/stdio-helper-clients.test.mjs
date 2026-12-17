@@ -182,13 +182,14 @@ describe("Windows helper client", () => {
 		assert.equal(helperSpawns(spawn).length, 1);
 		assert.deepEqual(
 			engine.requests.map((request) => request.cmd),
-			["look", "look"],
+			["diagnostics", "look", "look"],
 		);
-		assert.deepEqual(engine.requests[0].raw, {
+		const { effectiveWindowsBlockedApps } = await import("../src/config.ts");
+		assert.deepEqual(engine.requests[1].raw, {
 			protocolVersion: 6,
-			id: engine.requests[0].id,
+			id: engine.requests[1].id,
 			cmd: "look",
-			args: { app: "x" },
+			args: { app: "x", blockedApps: effectiveWindowsBlockedApps() },
 		});
 	});
 
@@ -244,7 +245,10 @@ describe("Windows helper client", () => {
 		const spawned = spawn.calls.length;
 		await assert.rejects(client.command("look", {}, { signal: AbortSignal.abort() }), /Operation aborted\./);
 		assert.equal(spawn.calls.length, spawned);
-		assert.equal(engine.requests.length, 1, "only the first command reached the helper");
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics", "look"],
+		);
 	});
 
 	test("an already aborted signal does not respawn an exited helper (#735)", async () => {
@@ -266,7 +270,10 @@ describe("Windows helper client", () => {
 		const aborted = client.command("look", {}, { signal: controller.signal });
 		controller.abort();
 		await assert.rejects(aborted, /Operation aborted\./);
-		assert.equal(engine.requests.length, 1, "only the first command reached the helper");
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics", "look"],
+		);
 	});
 
 	test("setup honours an already aborted signal without spawning", async () => {

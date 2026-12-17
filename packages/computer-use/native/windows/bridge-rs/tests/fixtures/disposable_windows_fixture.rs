@@ -66,7 +66,8 @@ mod native {
             }
         }
 
-        fn request(&mut self, cmd: &str, args: Value) -> Value {
+        fn request(&mut self, cmd: &str, mut args: Value) -> Value {
+            args["blockedApps"] = json!(["blocked-fixture.exe"]);
             self.next_id += 1;
             let id = format!("fixture-{}", self.next_id);
             writeln!(
@@ -402,15 +403,35 @@ mod native {
         );
 
         let fixture_input = PhysicalLease::acquire().expect("own explicit fixture focus/capture");
-        windows_bridge::window::request_foreground(fixture.hwnd)
-            .expect("foreground disposable fixture");
+        windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || windows_bridge::window::request_foreground(fixture.hwnd),
+        )
+        .expect("foreground disposable fixture");
         drop(fixture_input);
         let mut helper = HelperClient::new();
         let diagnostics = helper.success("diagnostics", json!({}));
         assert_eq!(
             diagnostics["capabilities"],
-            json!(["fail-closed-live-target-v1"])
+            json!([
+                "fail-closed-live-target-v1",
+                "read-only-session-diagnostics-v1",
+                "effect-time-blocklist-v1"
+            ])
         );
+        assert!(diagnostics["pid"].as_u64().is_some_and(|pid| pid > 0));
+        assert!(diagnostics["session_id"]
+            .as_u64()
+            .is_some_and(|session| session > 0));
+        assert!(diagnostics["window_station"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty()));
+        assert!(diagnostics["input_desktop"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty()));
+        assert!(diagnostics["integrity_level"]
+            .as_u64()
+            .is_some_and(|rid| rid > 0));
         let pid = std::process::id();
         // The fixture already carries this test's tag, so discovery binds that instance.
         let root_ref = |listed: &Value| {
@@ -592,10 +613,16 @@ mod native {
             unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool(),
             "fixture must actually be minimized before restore"
         );
-        windows_bridge::window::request_foreground(fixture.hwnd)
-            .expect("restore fixture idempotently");
-        windows_bridge::window::request_foreground(fixture.hwnd)
-            .expect("repeat restore must not toggle minimized");
+        windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || windows_bridge::window::request_foreground(fixture.hwnd),
+        )
+        .expect("restore fixture idempotently");
+        windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || windows_bridge::window::request_foreground(fixture.hwnd),
+        )
+        .expect("repeat restore must not toggle minimized");
         assert!(!unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
         let mut store = RefStore::new();
         let reference = store.insert_window(NativeHandle::new(fixture.hwnd), 0);
@@ -604,12 +631,17 @@ mod native {
             unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool(),
             "capture must start from an actually minimized fixture"
         );
-        let capture = windows_bridge::capture::screenshot(
-            &mut store,
-            &reference,
-            false,
-            Some(400),
-            u64::from(std::process::id()),
+        let capture = windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || {
+                windows_bridge::capture::screenshot(
+                    &mut store,
+                    &reference,
+                    false,
+                    Some(400),
+                    u64::from(std::process::id()),
+                )
+            },
         )
         .expect("fresh selected-window capture");
         assert!(
@@ -678,8 +710,11 @@ mod native {
         let _ = unsafe { ShowWindow(HWND(fixture.hwnd as *mut _), SW_MINIMIZE) };
         assert!(unsafe { IsIconic(HWND(fixture.hwnd as *mut _)) }.as_bool());
         let _ = unsafe { ShowWindow(HWND(fixture.sentinel as *mut _), SW_SHOW) };
-        windows_bridge::window::request_foreground(fixture.sentinel)
-            .expect("activate only the owned foreground sentinel");
+        windows_bridge::input::with_blocklist(
+            &json!({"blockedApps":["blocked-fixture.exe"]}),
+            || windows_bridge::window::request_foreground(fixture.sentinel),
+        )
+        .expect("activate only the owned foreground sentinel");
         let foreground_before = unsafe { GetForegroundWindow() };
         assert_eq!(
             foreground_before,
