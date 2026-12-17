@@ -10,7 +10,7 @@
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
-import { PROVIDER_DENIED, type ProviderDenialLatch } from "./exhaustion.ts";
+import { type AllowanceCooldown, PROVIDER_DENIED, type ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
 import {
@@ -50,6 +50,8 @@ export function hasPartialOutput(message: Pick<AssistantMessage, "content">): bo
 export interface RouteEnv {
 	/** The physical model for a chain entry, or undefined when unknown or without credentials. */
 	resolve(entry: ChainEntry): Model<Api> | undefined;
+	/** True when `model` uses an active subscription OAuth credential on a provider without a quota collector. */
+	isUnmeasuredSubscription?(model: Model<Api>): boolean;
 }
 
 /** The slice of `UsageService` routing depends on. */
@@ -179,6 +181,7 @@ export class Router {
 		private readonly now: () => number = Date.now,
 		/** Called once per scored pick (not sticky continuations or same-model retries). */
 		private readonly onDecision?: (decision: RouteDecision) => void,
+		private readonly cooldowns?: AllowanceCooldown,
 	) {}
 
 	/** Latch a terminal denial before any more requests can reach this provider. */
@@ -189,17 +192,25 @@ export class Router {
 	}
 
 	/** Why `model` is blocked, or undefined when it is eligible. */
-	blockedBy(model: ModelRef): { reason: string; resetAt?: number } | undefined {
+	blockedBy(model: ModelRef, env?: RouteEnv): { reason: string; resetAt?: number } | undefined {
 		if (this.tracker.isDenied(model.provider)) return { reason: PROVIDER_DENIED };
-		const rejection = this.quotaFilters(model).find(({ result }) => result.outcome === "reject")?.result;
+		const cooldown = this.cooldowns?.blocking(model.provider, this.now());
+		const resolved = cooldown ? env?.resolve(model) : undefined;
+		const active = resolved && env?.isUnmeasuredSubscription?.(resolved) === true ? cooldown : undefined;
+		const rejection = this.quotaFilters(model, active).find(({ result }) => result.outcome === "reject")?.result;
 		return rejection?.outcome === "reject" ? { reason: rejection.reason, resetAt: rejection.recheckAt } : undefined;
 	}
 
 	/** Shared capture for admission, legacy affinity and policy selection, in historical dependency order. */
-	private quotaFilters(model: ModelRef): SafetyFilter[] {
+	private quotaFilters(model: ModelRef, cooldown?: { resetAt?: number }): SafetyFilter[] {
 		const decision = this.usage.decisionFor(model);
 		return [
-			{ name: "confirmed-quota", result: { outcome: "pass" } },
+			{
+				name: "confirmed-quota",
+				result: cooldown
+					? { outcome: "reject", reason: "allowance exhausted", recheckAt: cooldown.resetAt }
+					: { outcome: "pass" },
+			},
 			{
 				name: "cached-exhaustion",
 				result: decision.block
@@ -243,7 +254,7 @@ export class Router {
 			if (!picked.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
 			return { ok: false, resetAt: picked.resetAt, wait: canWait(profile.exhaustion, picked.resetAt, this.now()) };
 		}
-		const blocked = this.blockedBy({ provider, id });
+		const blocked = this.blockedBy({ provider, id }, env);
 		if (!blocked) return { ok: true, resolvedModel: ref };
 		return { ok: false, resetAt: blocked.resetAt, wait: canWait(undefined, blocked.resetAt, this.now()) };
 	}
@@ -281,13 +292,16 @@ export class Router {
 				continue;
 			}
 			// Preserve historical resolve -> tracker -> usage -> peek ordering and each dependency's clock.
-			filters.push(...this.quotaFilters(model));
+			const unmeasuredSub = env.isUnmeasuredSubscription?.(model) === true;
+			const cooldown = unmeasuredSub ? this.cooldowns?.blocking(model.provider, this.now()) : undefined;
+			filters.push(...this.quotaFilters(model, cooldown));
 			const rejection = filters.find(({ result }) => result.outcome === "reject")?.result;
 			if (rejection?.outcome === "reject")
 				blocked.push({ entry, reason: rejection.reason, resetAt: rejection.recheckAt, quota: true });
 			else {
 				const snapshot = profile.policy ? member.snapshot : this.usage.peek?.(model.provider);
 				member.snapshot = snapshot;
+				if (unmeasuredSub) member.unmeasuredSubscription = true;
 				candidates.push({
 					entry,
 					model,
@@ -321,14 +335,16 @@ export class Router {
 		if (profile.policy) return { ...picked.evaluation, forecast: true };
 		// Blocked members did not need a peek on the compatibility-sensitive selection path.
 		const members = picked.evaluation.members.map((row) => {
-			const provider = (profile.chain[row.index] as ChainEntry).provider;
-			const snapshot = this.tracker.isDenied(provider) ? undefined : this.usage.peek?.(provider);
+			const ref = profile.chain[row.index] as ChainEntry;
+			const snapshot = this.tracker.isDenied(ref.provider) ? undefined : this.usage.peek?.(ref.provider);
+			const candidate = picked.ok ? picked.candidates.find((item) => item.entry === ref) : undefined;
 			return {
-				ref: profile.chain[row.index] as ChainEntry,
+				ref,
 				index: row.index,
 				filters: row.filters,
 				snapshot,
 				fresh: snapshot ? isFreshReading(snapshot, picked.evaluation.at) : false,
+				...(candidate && env.isUnmeasuredSubscription?.(candidate.model) ? { unmeasuredSubscription: true } : {}),
 			};
 		});
 		return {
@@ -405,7 +421,7 @@ export class Router {
 			previous
 		) {
 			const entry = profile.chain.find((item) => sameModel(item, previous.model));
-			if (entry && !this.blockedBy(previous.model)) {
+			if (entry && !this.blockedBy(previous.model, env)) {
 				const model = env.resolve(entry);
 				if (model) return this.toRoute(entry, model, request.thinkingLevel);
 			}

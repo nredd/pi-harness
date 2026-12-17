@@ -205,7 +205,7 @@ With a subscription router installed (e.g. [pi-subscription-router](https://gith
   - A park saved disabled across restart and re-enabled in the new process has no retained budget or arming. It arms from `target - clock.now()` in wall-clock time and fires a plain 100ms cached admission without refresh: rollback before re-arming adds time, and a target inside router warm-up can still fail open ([follow-up](https://github.com/nredd/pi-harness/issues/1534#issuecomment-7336455640))
 - Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown/past reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
 
-Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child.
+Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child. Child assistant outcomes are forwarded on `pi.events` as `router:outcome` `{ provider, model, stopReason, errorMessage }` so restricted (`extensions: false`) children still inform parent router cooldowns and denials.
 
 ## UI
 

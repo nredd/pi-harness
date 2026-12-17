@@ -8,8 +8,54 @@
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
 
 export const PROVIDER_DENIED = "Provider service denied for this credential; explicit reset required.";
+/** Fallback elapsed cooldown when an allowance response has no usable reset. */
+export const DEFAULT_ALLOWANCE_COOLDOWN_MS = 15 * 60_000;
+
+type CooldownEntry = { deadline: ResetDeadline; hasReset: boolean };
+
+/** Process-local monotonic cooldown for unmeasured providers after an observed allowance 429. */
+export class AllowanceCooldown {
+	private readonly entries = new Map<string, CooldownEntry>();
+
+	constructor(private readonly monotonicNow: () => number = () => performance.now()) {}
+
+	/** Cool down `provider` until `resetAt` (anchored monotonically), else for the default elapsed budget. */
+	record(provider: string, now: number, resetAt?: number): void {
+		const monotonic = this.monotonicNow();
+		if (resetAt !== undefined && resetAt > now) {
+			this.entries.set(provider, {
+				deadline: anchorReset(resetAt, now, monotonic, this.monotonicNow),
+				hasReset: true,
+			});
+			return;
+		}
+		this.entries.set(provider, {
+			deadline: anchorElapsed(DEFAULT_ALLOWANCE_COOLDOWN_MS, monotonic, this.monotonicNow),
+			hasReset: false,
+		});
+	}
+
+	/** Active cooldown for `provider` at `now`, or undefined once expired. */
+	blocking(provider: string, now: number): { resetAt?: number } | undefined {
+		const entry = this.entries.get(provider);
+		if (!entry) return undefined;
+		const projected = entry.deadline(now);
+		if (projected <= now) {
+			this.entries.delete(provider);
+			return undefined;
+		}
+		return entry.hasReset ? { resetAt: projected } : {};
+	}
+
+	/** Clear cooldown state for one provider, or for every provider on `/router reset`. */
+	clear(provider?: string): void {
+		if (provider !== undefined) this.entries.delete(provider);
+		else this.entries.clear();
+	}
+}
 
 /** Tracks terminal provider denials so routing never reaches a denied credential. */
 export class ProviderDenialLatch {

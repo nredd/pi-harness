@@ -137,14 +137,6 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   Counts such as `37/250 req obs` describe locally observed usage, not account-wide quota;
   unknown limits have no denominator. Model buckets appear for the routed or directly selected
   model and for models with active blocks.
-  V1 replies also get a `Gemini` (`Gem`) row with the router's `antigravity` 5h and 7d windows when
-  the reply carries an `antigravity` snapshot that is not `unavailable` (the router returns only
-  cached readings, fresh or stale) or an active block for it. The footer never reads credentials
-  directly: Gemini percentages and `--` placeholders need a cached router reading, so a cold cache
-  without a readable credential adds no row, while an active block adds a block-only `Gemini` row
-  until that block expires. Windows scoped to the `gemini` family show
-  whatever the current model, since the row name says so, as in a v2 view that keeps that
-  selection; other windows on the row keep the ordinary model-bucket rule.
   Every active block is shown, legacy rows included: v1 `blocks` attach to their provider (a block
   for a provider without a row gets its own), and a confirmed Opus block appears beside healthy
   provider-wide quota, e.g. `| opus blocked->Jan 18 12:00 read`. The pre-view footer ignored
@@ -345,8 +337,7 @@ launch separate Standards (`review-standards`) and Spec (`review-spec`) calls in
 Delegated workers can do the same when the runtime supports it (#1490). Plan mode is foreground-only.
 Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
-without parent permission, and returns final exact-HEAD receipts. The parent handles
-safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
+without parent permission (including in-scope structural hardening on distinct newly-surfaced edge cases), and returns final exact-HEAD receipts. Under two-tier `Safety escalation` in [`skills/shipping-contract/SKILL.md`](skills/shipping-contract/SKILL.md), the parent independently inspects worker escalations and directs in-scope structural fixes without interrupting the owner, escalating to the owner only for scope cuts, unresolved tradeoffs, parking, or post-structural non-convergence; the parent also resolves ambiguous specs and owns merge admission. The `WORKER-CORRECTION` gate requires
 both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
 the parent critic and the parent design critic for design-level work.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted

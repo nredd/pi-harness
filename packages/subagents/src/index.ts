@@ -1296,6 +1296,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			);
 		},
 		savePersistedRun,
+		(_record, message) => {
+			pi.events.emit("router:outcome", {
+				provider: message.provider,
+				model: message.model,
+				stopReason: message.stopReason,
+				errorMessage: message.errorMessage,
+			});
+		},
 	);
 
 	// A live survivor of an orphaned manager keeps its handle: reusing it would make a lifecycle listener

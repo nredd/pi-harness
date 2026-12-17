@@ -72,7 +72,7 @@ Ordinary work, scoped to the issue. Tests by default -- the repo's existing test
 you where they go and what style they are in.
 
 - Existing public fixture seams and low-risk reversible fixture choices are approved. Escalate scope, ownership or unavailable mandatory infrastructure, not fixture choices
-- Hand back an invariants and adversarial-cases note before safety implementation, not a repo plan
+- Implement routine in-scope safety work directly; hand back an invariants and adversarial-cases note before safety implementation only when safety boundaries or tradeoffs are genuinely ambiguous or disputed (never a repo plan)
 - Turn each critic scenario into a failing test, covering failure, nonreturn/stall and adjacent orderings
 - Mutation-check the tests
 - Self-review before dispatching reviewers
@@ -130,7 +130,7 @@ the parent-owned final critic. A parent driver consumes its own final-HEAD criti
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
 - The worker owns its review loop. Dispatch the permitted worker critic in the same round as Standards and Spec; verify all three reports before adjudicating. Use `WORKER-CORRECTION` for the patch gate and `PARENT-ADMISSION` only at the parent's gate. Only if the critic is truly unavailable to the worker does the parent take that review; a quota-parked route is not a reason to hand it off
-- Apply, gate, commit and push confirmed fixes without parent authorization. Check `Safety escalation` before each corrective batch and route ambiguous spec questions to the parent. After a HEAD change, rerun Standards, Spec and critic in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining; exclude superseded receipts
+- Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR with clean receipts; check `Safety escalation` in `/skill:shipping-contract` before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, or an external blocker stops progress. After a HEAD change, rerun Standards, Spec and critic in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining; exclude superseded receipts
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
 - The worker records its final dispositions with concrete rationale for retained judgement findings. The parent owns merge admission, not approval of the worker's corrective patches
 

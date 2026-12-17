@@ -952,14 +952,14 @@ it("sends restricted children the same fresh choice, omitting providers only reg
 		{ provider: "openai-codex", id: "gpt-7-terra" },
 		{ provider: "anthropic", id: "claude-haiku-6" },
 		{ provider: "openai-codex", id: "gpt-7-luna" },
-		{ provider: "antigravity", id: "gemini-4-neon" },
+		{ provider: "google-subscription", id: "gemini-4-neon" },
 		{ provider: "google", id: "gemini-4-neon" },
 	];
 	const modelRegistry = {
 		getAvailable: () => models,
 		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
 		hasConfiguredAuth: () => true,
-		getRegisteredProviderConfig: (id: string) => id === "antigravity",
+		getRegisteredProviderConfig: (id: string) => id === "google-subscription",
 		getRegisteredNativeProvider: (id: string) => id === "google",
 	};
 	const ctx = { modelRegistry, ui: { notify: vi.fn() }, scopedModels: [] } as unknown as ExtensionCommandContext;
@@ -974,7 +974,9 @@ it("sends restricted children the same fresh choice, omitting providers only reg
 	expect((await h.admit({ model: "router/default" })).data).toMatchObject({
 		resolvedModel: "openai-codex/gpt-7-terra",
 	});
-	expect((await h.admit({ model: "router/deep" })).data).toMatchObject({ resolvedModel: "antigravity/gemini-4-neon" });
+	expect((await h.admit({ model: "router/deep" })).data).toMatchObject({
+		resolvedModel: "google-subscription/gemini-4-neon",
+	});
 	expect((await h.admit({ model: "router/deep", portable: true })).data).toEqual({ ok: true });
 	expect((await h.admit({ model: "router/cheap", portable: true })).data).toMatchObject({
 		resolvedModel: "openai-codex/gpt-7-luna",
