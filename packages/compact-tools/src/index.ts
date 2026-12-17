@@ -2,11 +2,13 @@ import type { ExtensionAPI, ToolRendererResolver } from "@earendil-works/pi-codi
 import { type CommandHost, registerCommands } from "./commands.ts";
 import { loadConfig } from "./config.ts";
 import {
+	bindTranscriptSource,
 	clearRenderedRows,
 	type GroupingEvent,
 	type GroupingHost,
 	hasRegisteredMembers,
 	registerGroupingEvents,
+	resetGrouping,
 	seedHistoricalGroups,
 } from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
@@ -58,7 +60,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 			// handler runs as well. If rows already registered, rebind them to the
 			// historical plan; clearing them would leave every restored row standalone
 			// because a repaint never re-registers a member.
-			seedHistoricalGroups(ctx.sessionManager.buildContextEntries(), {
+			const entries = ctx.sessionManager.buildContextEntries();
+			bindTranscriptSource(ctx.sessionManager, entries);
+			seedHistoricalGroups(entries, {
 				preserveMembers: hasRegisteredMembers(),
 			});
 		});
@@ -69,7 +73,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			// Same ordering hazard as session_start: Pi may replace the transcript
 			// before or after this event, so never drop members that are still painted.
-			seedHistoricalGroups(ctx.sessionManager.buildContextEntries(), {
+			const entries = ctx.sessionManager.buildContextEntries();
+			bindTranscriptSource(ctx.sessionManager, entries);
+			seedHistoricalGroups(entries, {
 				preserveMembers: hasRegisteredMembers(),
 			});
 		});
@@ -80,8 +86,11 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.
+			const entries = ctx.sessionManager.buildContextEntries();
+			bindTranscriptSource(ctx.sessionManager, entries);
+			resetGrouping({ repaint: false });
 			clearRenderedRows();
-			seedHistoricalGroups(ctx.sessionManager.buildContextEntries(), {
+			seedHistoricalGroups(entries, {
 				preserveMembers: false,
 			});
 		});

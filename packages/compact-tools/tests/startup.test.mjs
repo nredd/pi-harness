@@ -249,3 +249,234 @@ test("scoped registrations isolate config, grouping, rendered rows, and ignore h
 		remove();
 	}
 });
+
+test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
+	const handlers = new Map();
+	let resolver;
+	let commandHandler;
+	const theme = { fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s };
+	const assistantEntry = (id, parentId, calls) => ({
+		type: "message",
+		id,
+		parentId,
+		timestamp: "2026-12-16T00:00:01.000Z",
+		message: {
+			role: "assistant",
+			content: calls.map(([callId, path]) => ({ type: "toolCall", id: callId, name: "read", arguments: { path } })),
+			api: "openai-completions",
+			provider: "test",
+			model: "test",
+			usage: {
+				input: 1,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: Date.parse("2026-12-16T00:00:01.000Z"),
+		},
+	});
+	register(
+		new Proxy(
+			{
+				registerToolRenderer(fn) {
+					resolver = fn;
+				},
+				registerCommand(_name, opts) {
+					commandHandler = opts.handler;
+				},
+				on(name, handler) {
+					const list = handlers.get(name) ?? [];
+					list.push(handler);
+					handlers.set(name, list);
+				},
+			},
+			{ get: (target, prop) => (prop in target ? target[prop] : () => undefined) },
+		),
+	);
+	let entries = [];
+	const ctx = {
+		hasUI: true,
+		ui: { notify() {} },
+		sessionManager: { buildContextEntries: () => entries },
+	};
+	for (const handler of handlers.get("session_start")) await handler({}, ctx);
+	const toolDef = resolver("read", () => createReadToolDefinition(process.cwd()));
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "b-head", toolName: "read", args: { path: "head.ts" } }, ctx);
+		await handler({ toolCallId: "b-tail", toolName: "read", args: { path: "tail.ts" } }, ctx);
+	}
+	let staleInvalidates = 0;
+	const headState = {};
+	const tailState = {};
+	const firstHeadComp = toolDef.renderCall({ path: "head.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-head",
+		invalidate: () => {
+			staleInvalidates += 1;
+		},
+		state: headState,
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	const firstTailComp = toolDef.renderCall({ path: "tail.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-tail",
+		invalidate: () => {},
+		state: tailState,
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	assert.deepEqual(firstTailComp.render(80), []);
+	// Same component/state repaint before compaction exercises the unchanged-state guard.
+	toolDef.renderCall({ path: "tail.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-tail",
+		invalidate: () => {},
+		lastComponent: firstTailComp,
+		state: tailState,
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+
+	// Non-compaction transcript or matching state on recreated component must not reseed.
+	entries = [
+		assistantEntry("msg-1", null, [
+			["b-head", "head.ts"],
+			["b-tail", "tail.ts"],
+		]),
+	];
+	toolDef.renderCall({ path: "tail.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-tail",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	toolDef.renderCall({ path: "head.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-head",
+		invalidate: () => {
+			staleInvalidates += 1;
+		},
+		state: headState,
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+
+	// Boundary compaction drops b-head and keeps b-tail via entry_appended (no session_compact).
+	entries = [
+		{ type: "compaction", id: "bc-1", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact" },
+		assistantEntry("msg-2", "bc-1", [["b-tail", "tail.ts"]]),
+	];
+	const recreatedTail = toolDef.renderCall({ path: "tail.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-tail",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	const tailLines = recreatedTail.render(80).map((line) => stripTerminalSequences(line).trim());
+	assert.ok(tailLines.some((line) => line.includes("read tail.ts")));
+	staleInvalidates = 0;
+	await commandHandler("group on", ctx);
+	assert.equal(staleInvalidates, 0);
+
+	// Repeating with the same compaction ID does not drop and rebuild live state.
+	toolDef.renderCall({ path: "tail.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "b-tail",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+
+	// Multi-call kept tail promotes g2 to head after dropping g1 in boundary compaction bc-2.
+	for (const handler of handlers.get("tool_execution_start")) {
+		await handler({ toolCallId: "g1", toolName: "read", args: { path: "1.ts" } }, ctx);
+		await handler({ toolCallId: "g2", toolName: "read", args: { path: "2.ts" } }, ctx);
+		await handler({ toolCallId: "g3", toolName: "read", args: { path: "3.ts" } }, ctx);
+	}
+	toolDef.renderCall({ path: "1.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "g1",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	toolDef.renderCall({ path: "2.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "g2",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	entries = [
+		{ type: "compaction", id: "bc-2", parentId: null, timestamp: "2026-12-16T00:00:00.000Z", summary: "compact 2" },
+		assistantEntry("msg-3", "bc-2", [
+			["g2", "2.ts"],
+			["g3", "3.ts"],
+		]),
+	];
+	const promotedHead = toolDef.renderCall({ path: "2.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "g2",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	const hiddenFollower = toolDef.renderCall({ path: "3.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "g3",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+	assert.ok(promotedHead.render(80).some((line) => stripTerminalSequences(line).includes("2 calls")));
+	assert.deepEqual(hiddenFollower.render(80), []);
+	assert.ok(firstHeadComp);
+
+	// Shutdown clears sessionManager/compactionId cleanly.
+	for (const handler of handlers.get("session_shutdown")) await handler({}, ctx);
+	toolDef.renderCall({ path: "after-shutdown.ts" }, theme, {
+		cwd: process.cwd(),
+		toolCallId: "g2",
+		invalidate: () => {},
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+	});
+});

@@ -433,6 +433,37 @@ export interface TranscriptSource {
 	buildContextEntries(): readonly SessionEntry[];
 }
 
+function leadingCompactionId(entries: readonly SessionEntry[]): string | undefined {
+	const first = entries[0];
+	return first?.type === "compaction" ? first.id : undefined;
+}
+
+/** Track the active transcript source and latest compaction boundary for this runtime. */
+export function bindTranscriptSource(source: TranscriptSource, entries: readonly SessionEntry[]): void {
+	const runtime = currentRuntime();
+	runtime.sessionManager = source;
+	runtime.compactionId = leadingCompactionId(entries);
+}
+
+/**
+ * Detect boundary compaction (`_commitBoundaryDrafts`) that rebuilt chat rows
+ * via `entry_appended` without firing `session_compact`, and reseed groups
+ * before the recreated row reattaches to a stale pre-compaction group.
+ */
+export function syncBoundaryCompaction(toolCallId: string, contextState: unknown): void {
+	const runtime = currentRuntime();
+	const source = runtime.sessionManager;
+	if (!source) return;
+	const existing = runtime.members.get(toolCallId);
+	if (!existing?.context || existing.context.state === contextState) return;
+	const entries = source.buildContextEntries();
+	const compactionId = leadingCompactionId(entries);
+	if (!compactionId || compactionId === runtime.compactionId) return;
+	runtime.compactionId = compactionId;
+	resetGrouping({ repaint: false });
+	seedHistoricalGroups(entries, { preserveMembers: false });
+}
+
 /**
  * Apply a grouping change to rows that are already on screen. Clearing the
  * registry alone would leave restored groups as standalone rows forever (a
@@ -518,6 +549,9 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	// read render alone while the following reads formed a new group.
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (ctx?.hasUI === false) return;
+		const runtime = currentRuntime();
+		runtime.sessionManager = undefined;
+		runtime.compactionId = undefined;
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 	});

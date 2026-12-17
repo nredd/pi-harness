@@ -16,6 +16,7 @@ import {
 	isHistoricalCall,
 	memberOf,
 	noteResult,
+	syncBoundaryCompaction,
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
@@ -115,6 +116,21 @@ function fallbackResult(result: AgentToolResult<unknown>, theme: Theme, padX: nu
 	return new Text(resultTextLines(result, theme).join("\n"), padX, 0);
 }
 
+function previewRows(
+	theme: Theme,
+	summary: ReturnType<typeof buildSummary>,
+	width: number,
+	policy: ReturnType<typeof resolvePolicy>,
+	isError: boolean,
+	indent: string,
+): string[] {
+	if (policy.density !== "preview" && policy.density !== "diff" && !isError) return [];
+	// Below 50 columns a row must stay a title plus at most one preview
+	// line; a two-line edit diff would otherwise eat half a phone-width row.
+	const previews = renderPreviewLines(theme, summary, width);
+	return (width < 50 ? previews.slice(0, 1) : previews).map((preview) => `${indent}${preview}`);
+}
+
 function collapsedRowLines(
 	theme: Theme,
 	summary: ReturnType<typeof buildSummary>,
@@ -122,16 +138,23 @@ function collapsedRowLines(
 	policy: ReturnType<typeof resolvePolicy>,
 	isError: boolean,
 ): string[] {
-	const lines = [renderTitleLine(theme, summary, width, false, isError)];
-	if (policy.density === "preview" || policy.density === "diff" || isError) {
-		// Below 50 columns a row must stay a title plus at most one preview
-		// line; a two-line edit diff would otherwise eat half a phone-width row.
-		const previews = renderPreviewLines(theme, summary, width);
-		for (const preview of width < 50 ? previews.slice(0, 1) : previews) {
-			lines.push(`  ${preview}`);
-		}
-	}
-	return lines;
+	return [
+		renderTitleLine(theme, summary, width, false, isError),
+		...previewRows(theme, summary, width, policy, isError, "  "),
+	];
+}
+
+function exportCollapsedLines(
+	theme: Theme,
+	summary: ReturnType<typeof buildSummary>,
+	width: number,
+	policy: ReturnType<typeof resolvePolicy>,
+	isError: boolean,
+): string[] {
+	const badge = summary.status === "success" ? theme.fg("success", "✓") : "";
+	const head = [badge, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
+	const previews = previewRows(theme, summary, width, policy, isError, "");
+	return head ? [head, ...previews] : previews;
 }
 
 function createCompactRenderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers {
@@ -147,27 +170,55 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				if (context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) {
 					state.exportSnapshot = true;
 				}
-				if (!state.exportSnapshot) {
-					trackRenderedRow(context.toolCallId, context.invalidate);
-					// Only the first paint of a row may register a call. Pi re-runs renderCall on
-					// every repaint (settings toggles, group refresh), and a repaint of a restored
-					// row must never be adopted by the live run that happens to be open.
-					const member =
-						memberOf(context.toolCallId) ??
-						(context.lastComponent ? undefined : beginTool(context.toolCallId, toolName, args));
-					// A row can be created before its argument deltas finish streaming; keep the
-					// member's args current so group titles and stats reflect the final call.
-					if (member && args !== undefined && member.args !== args) member.args = args;
-					attachMember(member, base, state, context);
-					state.startedAt ??= Date.now();
+				if (state.exportSnapshot) {
+					// /export renders renderCall(..., isPartial=true) into .tool-header before
+					// renderResult(). Paint a settled title-only header (no toolPendingBg, no
+					// "searching…"/"running…" status) and leave live grouping/callbacks untouched.
+					const currentPolicy = policy();
+					return new CompactLines(
+						(width) =>
+							withRuntime(runtime, () => [
+								renderTitleLine(
+									theme,
+									buildSummary({
+										toolName,
+										args,
+										state,
+										context,
+										policy: currentPolicy,
+										width,
+										historical: true,
+									}),
+									width,
+									false,
+									state.isError,
+								),
+							]),
+						(text) => text,
+						context.outputPad,
+					);
+				}
 
-					const group = activeGroup(member);
-					if (group) {
-						if (!isGroupHead(member)) return ZERO;
-						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
-					}
-				} else {
-					state.startedAt ??= Date.now();
+				if (!context.lastComponent) {
+					syncBoundaryCompaction(context.toolCallId, context.state);
+				}
+				trackRenderedRow(context.toolCallId, context.invalidate);
+				// Only the first paint of a row may register a call. Pi re-runs renderCall on
+				// every repaint (settings toggles, group refresh), and a repaint of a restored
+				// row must never be adopted by the live run that happens to be open.
+				const member =
+					memberOf(context.toolCallId) ??
+					(context.lastComponent ? undefined : beginTool(context.toolCallId, toolName, args));
+				// A row can be created before its argument deltas finish streaming; keep the
+				// member's args current so group titles and stats reflect the final call.
+				if (member && args !== undefined && member.args !== args) member.args = args;
+				attachMember(member, base, state, context);
+				state.startedAt ??= Date.now();
+
+				const group = activeGroup(member);
+				if (group) {
+					if (!isGroupHead(member)) return ZERO;
+					return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
 				}
 
 				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
@@ -291,9 +342,11 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 								context,
 								policy: currentPolicy,
 								width,
-								historical: isHistoricalCall(context.toolCallId),
+								historical: isHistoricalCall(context.toolCallId) || state.exportSnapshot === true,
 							});
-							return collapsedRowLines(theme, summary, width, currentPolicy, state.isError);
+							return state.exportSnapshot
+								? exportCollapsedLines(theme, summary, width, currentPolicy, state.isError)
+								: collapsedRowLines(theme, summary, width, currentPolicy, state.isError);
 						}),
 					paint,
 					context.outputPad,

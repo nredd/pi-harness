@@ -1773,17 +1773,17 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	setConfig(createDefaultConfig());
 });
 
-test("/export HTML snapshots render compact collapsed rows without clobbering live groups or callbacks", async () => {
+test("/export HTML snapshots render settled title-only headers and compact results without clobbering live groups or callbacks", async () => {
 	resetGrouping();
 	let liveInvalidates = 0;
 	let groupInvalidates = 0;
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const grepDef = resolver("grep", () => createGrepToolDefinition(cwd));
 	const c1 = new ToolExecutionComponent(
-		"read",
-		"export-read-1",
-		{ path: "a.ts", offset: 1, limit: 10 },
+		"grep",
+		"export-grep-1",
+		{ pattern: "alpha", path: "src" },
 		{ outputPad: 1 },
-		definition,
+		grepDef,
 		{
 			requestRender() {
 				groupInvalidates++;
@@ -1792,11 +1792,11 @@ test("/export HTML snapshots render compact collapsed rows without clobbering li
 		cwd,
 	);
 	const c2 = new ToolExecutionComponent(
-		"read",
-		"export-read-2",
-		{ path: "b.ts", offset: 1, limit: 10 },
+		"grep",
+		"export-grep-2",
+		{ pattern: "needle", path: "src" },
 		{ outputPad: 1 },
-		definition,
+		grepDef,
 		{
 			requestRender() {
 				liveInvalidates++;
@@ -1806,72 +1806,189 @@ test("/export HTML snapshots render compact collapsed rows without clobbering li
 	);
 	c1.setArgsComplete();
 	c2.setArgsComplete();
-	c1.updateResult({ content: [{ type: "text", text: "1|const a = 1;" }], details: {}, isError: false }, false);
-	c2.updateResult({ content: [{ type: "text", text: "1|const b = 2;" }], details: {}, isError: false }, false);
+	c1.updateResult({ content: [{ type: "text", text: "src/a.ts:1:alpha" }], details: {}, isError: false }, false);
+	c2.updateResult(
+		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {}, isError: false },
+		false,
+	);
 	c1.render(80);
 	c2.render(80);
 
-	// Replicate Pi's export-html/tool-renderer.js: renderCall().render(width) BEFORE renderResult().render(width) with fresh state.
+	// Replicate Pi's export-html/tool-renderer.js: renderCall(..., isPartial=true) BEFORE renderResult() with fresh state.
+	const bgTokens = [];
+	const spyTheme = {
+		fg: (_c, s) => s,
+		bg: (token, s) => {
+			bgTokens.push(token);
+			return s;
+		},
+		bold: (s) => s,
+	};
 	const exportState = {};
-	const exportCtx = (expanded) => ({
+	const exportCtx = (toolCallId, args, expanded, isPartial, isError = false, state = exportState) => ({
 		cwd,
-		args: { path: "b.ts", offset: 1, limit: 10 },
-		toolCallId: "export-read-2",
+		args,
+		toolCallId,
 		invalidate: () => {},
 		lastComponent: undefined,
-		state: exportState,
+		state,
 		executionStarted: true,
 		argsComplete: true,
-		isPartial: !expanded,
+		isPartial,
 		expanded,
-		isError: false,
+		isError,
 		outputPad: 1,
 	});
-	const snapCall = definition.renderCall(
-		{ path: "b.ts", offset: 1, limit: 10 },
-		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
-		exportCtx(false),
+	const snapCall = grepDef.renderCall(
+		{ pattern: "needle", path: "src" },
+		spyTheme,
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, true),
 	);
-	snapCall.render(80);
-	const snapResult = definition.renderResult(
-		{ content: [{ type: "text", text: "1|const b = 2;" }], details: {}, isError: false },
-		{ expanded: false, isPartial: false },
-		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
-		exportCtx(false),
+	const callLines = plain(snapCall.render(80));
+	assert.ok(callLines.some((line) => line.includes('grep "needle"')));
+	assert.equal(
+		callLines.some((line) => line.includes("searching…") || line.includes("running")),
+		false,
 	);
-	const snapLines = plain(snapResult.render(80));
-	assert.ok(snapLines.some((line) => line.includes("read b.ts")));
+	assert.equal(bgTokens.includes("toolPendingBg"), false);
 
-	// Live grouped member and tracked callbacks remain intact after /export snapshot.
-	assert.equal(activeGroup(memberOf("export-read-2"))?.members.length, 2);
+	const snapCollapsed = grepDef.renderResult(
+		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {}, isError: false },
+		{ expanded: false, isPartial: false },
+		spyTheme,
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, false),
+	);
+	const collapsedLines = plain(snapCollapsed.render(80));
+	assert.ok(collapsedLines.some((line) => line.includes("2 matches")));
+	assert.equal(
+		collapsedLines.some((line) => line.includes('grep "needle"')),
+		false,
+	);
+	assert.ok(bgTokens.includes("toolSuccessBg"));
+
+	const snapExpanded = grepDef.renderResult(
+		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {}, isError: false },
+		{ expanded: true, isPartial: false },
+		spyTheme,
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, true, false),
+	);
+	assert.ok(plain(snapExpanded.render(80)).some((line) => line.includes("src/b.ts:2:needle")));
+
+	// Exercise error badge, success badge (powershell without duration), and head-less preview export rows.
+	const errState = {};
+	grepDef
+		.renderCall(
+			{ pattern: "missing", path: "src" },
+			spyTheme,
+			exportCtx("export-err", { pattern: "missing", path: "src" }, false, true, false, errState),
+		)
+		.render(80);
+	const errResult = grepDef.renderResult(
+		{ content: [{ type: "text", text: "rg failed" }], details: {}, isError: true },
+		{ expanded: false, isPartial: false },
+		spyTheme,
+		exportCtx("export-err", { pattern: "missing", path: "src" }, false, false, true, errState),
+	);
+	assert.deepEqual(plain(errResult.render(80)), ["✗ rg failed"]);
+
+	const psDef = resolver("powershell", () => createPowerShellToolDefinition(cwd));
+	const psState = {};
+	const psCall = plain(
+		psDef
+			.renderCall(
+				{ command: "echo ok" },
+				spyTheme,
+				exportCtx("export-ps", { command: "echo ok" }, false, true, false, psState),
+			)
+			.render(80),
+	);
+	assert.equal(
+		psCall.some((line) => line.includes("running")),
+		false,
+	);
+	const psCollapsed = plain(
+		psDef
+			.renderResult(
+				{ content: [{ type: "text", text: "ok" }], details: {}, isError: false },
+				{ expanded: false, isPartial: false },
+				spyTheme,
+				exportCtx("export-ps", { command: "echo ok" }, false, false, false, psState),
+			)
+			.render(80),
+	);
+	assert.deepEqual(psCollapsed, ["✓"]);
+
+	const customDef = resolver("memory_search", () => undefined);
+	const customState = {};
+	const customCall = plain(
+		customDef
+			.renderCall(
+				{ query: "notes" },
+				spyTheme,
+				exportCtx("export-custom", { query: "notes" }, false, true, false, customState),
+			)
+			.render(80),
+	);
+	assert.equal(
+		customCall.some((line) => line.includes("running")),
+		false,
+	);
+	const customCollapsed = plain(
+		customDef
+			.renderResult(
+				{ content: [{ type: "text", text: "matched chunk" }], details: {}, isError: false },
+				{ expanded: false, isPartial: false },
+				spyTheme,
+				exportCtx("export-custom", { query: "notes" }, false, false, false, customState),
+			)
+			.render(80),
+	);
+	assert.deepEqual(customCollapsed, ["matched chunk"]);
+
+	// Non-snapshot collapsed renderResult keeps its standalone title row.
+	const nonSnapLines = plain(
+		grepDef
+			.renderResult(
+				{ content: [{ type: "text", text: "src/d.ts:1:z" }], details: {}, isError: false },
+				{ expanded: false, isPartial: false },
+				spyTheme,
+				{
+					cwd,
+					args: { pattern: "z", path: "src" },
+					toolCallId: "direct-collapsed-result",
+					invalidate: () => {},
+					lastComponent: undefined,
+					state: {},
+					executionStarted: false,
+					argsComplete: true,
+					isPartial: false,
+					expanded: false,
+					isError: false,
+					outputPad: 1,
+				},
+			)
+			.render(80),
+	);
+	assert.ok(nonSnapLines.some((line) => line.includes('grep "z"') && line.includes("1 match")));
+
+	// Live grouped member and tracked callbacks remain intact after /export snapshots.
+	assert.equal(activeGroup(memberOf("export-grep-2"))?.members.length, 2);
 	const { repaintRenderedRows } = await import("../src/grouping.ts");
 	repaintRenderedRows();
 	assert.ok(liveInvalidates > 0 || groupInvalidates > 0);
 
 	// An off-branch/untracked tool call rendered via /export must not create a group member.
 	const offBranchState = {};
-	const offBranchCall = definition.renderCall(
-		{ path: "off-branch.ts", offset: 1, limit: 5 },
-		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
-		{
-			cwd,
-			args: { path: "off-branch.ts", offset: 1, limit: 5 },
-			toolCallId: "export-off-branch",
-			invalidate: () => {},
-			lastComponent: undefined,
-			state: offBranchState,
-			executionStarted: true,
-			argsComplete: true,
-			isPartial: true,
-			expanded: false,
-			isError: false,
-			outputPad: 1,
-		},
+	const offBranchCall = grepDef.renderCall(
+		{ pattern: "off", path: "src" },
+		spyTheme,
+		exportCtx("export-off-branch", { pattern: "off", path: "src" }, false, true, false, offBranchState),
 	);
 	offBranchCall.render(80);
 	assert.equal(memberOf("export-off-branch"), undefined);
 
 	// Interactive renders with executionStarted=true before argsComplete/settlement are not snapshots.
+	const definition = resolver("read", () => createReadToolDefinition(cwd));
 	const partialInteractive = new ToolExecutionComponent(
 		"read",
 		"interactive-started",

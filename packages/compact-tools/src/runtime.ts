@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
-import type { GroupMember, ToolGroup } from "./grouping.ts";
+import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
 
 /** Mutable extension state isolated per `registerCompactTools` instance. */
 export interface CompactRuntime {
@@ -14,6 +14,8 @@ export interface CompactRuntime {
 	currentGroup: ToolGroup | undefined;
 	nextGroupId: number;
 	breakingMessage: unknown;
+	sessionManager: TranscriptSource | undefined;
+	compactionId: string | undefined;
 }
 
 /** Allocate an isolated empty runtime for a session registration or test. */
@@ -29,6 +31,8 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		currentGroup: undefined,
 		nextGroupId: 1,
 		breakingMessage: undefined,
+		sessionManager: undefined,
+		compactionId: undefined,
 	};
 }
 

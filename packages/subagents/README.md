@@ -346,7 +346,7 @@ The cost is a visible turn — the model's reasoning and its tool block, narrati
 @cyan whats your favorite color        →  (nothing in the chat)
   └─ clone of this conversation, off-screen
        └─ Agent(subagent_type: "cyan", prompt: …)
-            ▸ Interacted with Cyan Agent  @cyan  favorite color        ← widget, fleet row, handle
+            ▸ Interacted with Cyan Agent @cyan  favorite color        ← widget, fleet row, handle
 ```
 
 It is a literal clone — the session's own entries and the same system prompt, not [`inherit_context`](#frontmatter-fields)'s text rendering of them — taken from memory and compaction-aware, so what the copy reads is what the main model is working from. The clone gets one tool and one job; it cannot read, write or run anything, because an invisible turn with the full toolset could do invisible work. The agent it starts is attributed to the *real* session, so its transcript and `rootSessionId` land where they would have anyway, and it carries no `tool-use-id` — the main conversation never issued one.
@@ -389,13 +389,13 @@ Individual agent calls and control tools (`get_subagent_result`, `steer_subagent
 
 | State | Header + summary |
 |-------|------------------|
-| **Running** | `▸ Interacted with Plan @plan  desc · ⠹ ↻3≤30 · 3 tool uses · 12.4k token (8%)` |
-| **Completed** | `▸ Interacted with Plan @plan  desc · ✓ done · 12.3s · 33.8k token (62%)` |
-| **Wrapped up** | `▸ Interacted with Plan @plan  desc · ✓ wrapped up (turn limit) · 45.2s · 89.1k token` |
-| **Stopped** | `▸ Interacted with Plan @plan  desc · ■ stopped · 8.1s · 12.4k token` |
-| **Error** | `▸ Interacted with Plan @plan  desc · ✗ error: timeout · 4.0s · 12.4k token` |
-| **Aborted** | `▸ Interacted with Plan @plan  desc · ✗ aborted (max turns exceeded) · 102.3k token` |
-| **Interaction** | `▸ Interacted with @plan · ✓ Status: completed` / `▸ Interacted with @plan · error: …` |
+| **Running** | `▸ Interacted with Plan @plan  desc · ⠹ searching… · 5s · 12.4k token` |
+| **Completed** | `▸ Interacted with Plan @plan  desc · ✓ done · 12s · 33.8k token` |
+| **Wrapped up** | `▸ Interacted with Plan @plan  desc · ✓ wrapped up (turn limit) · 45s · 89.1k token` |
+| **Stopped** | `▸ Interacted with Plan @plan  desc · ■ stopped · 8s · 12.4k token` |
+| **Error** | `▸ Interacted with Plan @plan  desc · ✗ error: timeout · 4s · 12.4k token` |
+| **Aborted** | `▸ Interacted with Plan @plan  desc · ✗ aborted (max turns exceeded) · 1m02s · 102.3k token` |
+| **Interaction** | `▸ Interacted with @plan · Type: Plan \| Status: completed \| Tool uses: 3 \| 12.4k token \| Duration: 12.3s` / `▸ Interacted with @plan · error: …` |
 
 Completed results can be expanded (ctrl+o in pi) to show the full agent output inline.
 
@@ -771,7 +771,7 @@ Concurrency is capped at `max(1, min(16, cpus - 2))` — the run's own limit, in
 
 ### `get_subagent_result`
 
-Check status and retrieve results from a background agent (renders compact `Interacted with <@handle|id> · Status: …` rows in chat).
+Check status and retrieve results from a background agent (renders compact `Interacted with <@handle|id> · Type: … | Status: …` rows in chat).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
