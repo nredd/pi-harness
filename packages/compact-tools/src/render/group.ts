@@ -4,6 +4,7 @@ import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui"
 import { getConfig } from "../config.ts";
 import { type GroupMember, isHistoricalCall, type MemberViewCache, type ToolGroup } from "../grouping.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
+import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
@@ -407,6 +408,7 @@ export class GroupCard implements Component {
 	private readonly expanded: boolean;
 	private readonly pad: number;
 	private readonly onInvalidate?: () => void;
+	private readonly runtime: CompactRuntime;
 
 	constructor(group: ToolGroup, theme: Theme, expanded: boolean, pad = 0, onInvalidate?: () => void) {
 		this.group = group;
@@ -414,42 +416,45 @@ export class GroupCard implements Component {
 		this.expanded = expanded;
 		this.pad = pad;
 		this.onInvalidate = onInvalidate;
+		this.runtime = currentRuntime();
 	}
 
 	render(width: number): readonly string[] {
-		const members = groupMembers(this.group);
-		this.rowTargets.clear();
-		if (members.length < 2) return [];
-		const innerWidth = Math.max(1, width - this.pad * 2);
-		const prefix = " ".repeat(Math.max(0, this.pad));
-		const groupBg = groupBackground(members);
-		const painted = (line: string, background: ThemeBg) =>
-			paintRow(this.theme, background, line, prefix, innerWidth, width);
-		const transparent = () => truncateToWidth(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
+		return withRuntime(this.runtime, () => {
+			const members = groupMembers(this.group);
+			this.rowTargets.clear();
+			if (members.length < 2) return [];
+			const innerWidth = Math.max(1, width - this.pad * 2);
+			const prefix = " ".repeat(Math.max(0, this.pad));
+			const groupBg = groupBackground(members);
+			const painted = (line: string, background: ThemeBg) =>
+				paintRow(this.theme, background, line, prefix, innerWidth, width);
+			const transparent = () => truncateToWidth(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
 
-		if (!this.expanded) {
-			for (const member of members) member.bodyExpanded = false;
-			const lines = [painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg)];
-			const error = groupErrorLine(this.theme, members, innerWidth);
-			if (error) lines.push(painted(`  ${error}`, groupBg));
+			if (!this.expanded) {
+				for (const member of members) member.bodyExpanded = false;
+				const lines = [painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg)];
+				const error = groupErrorLine(this.theme, members, innerWidth);
+				if (error) lines.push(painted(`  ${error}`, groupBg));
+				return lines;
+			}
+
+			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];
+			for (const member of members) {
+				const background = memberBackground(member);
+				// One member's rows are cached whole: a repaint caused by another member's
+				// result must not re-render, re-clip and re-trim every body in the run.
+				const view = memberView(member, this.theme, width, this.pad, background, Boolean(member.bodyExpanded));
+				const base = lines.length;
+				for (const line of view.lines) lines.push(line);
+				for (const offset of view.targets) this.rowTargets.set(base + offset, member);
+			}
+			// Match the native expanded shell's bottom padding without adding a top blank:
+			// Pi already inserts one transparent spacer above every self-rendered row.
+			// Keep this spacer transparent; painting it with the group error color reads as an empty failed row.
+			lines.push(transparent());
 			return lines;
-		}
-
-		const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];
-		for (const member of members) {
-			const background = memberBackground(member);
-			// One member's rows are cached whole: a repaint caused by another member's
-			// result must not re-render, re-clip and re-trim every body in the run.
-			const view = memberView(member, this.theme, width, this.pad, background, Boolean(member.bodyExpanded));
-			const base = lines.length;
-			for (const line of view.lines) lines.push(line);
-			for (const offset of view.targets) this.rowTargets.set(base + offset, member);
-		}
-		// Match the native expanded shell's bottom padding without adding a top blank:
-		// Pi already inserts one transparent spacer above every self-rendered row.
-		// Keep this spacer transparent; painting it with the group error color reads as an empty failed row.
-		lines.push(transparent());
-		return lines;
+		});
 	}
 
 	handleMouse(event: TuiMouseEvent): { handled: true } | undefined {

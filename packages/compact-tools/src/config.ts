@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { currentRuntime } from "./runtime.ts";
 import { PREVIEW_MAX_CHARS } from "./util.ts";
 
 export type DisplayMode = "compact" | "preview" | "diff" | "native";
@@ -81,6 +82,7 @@ export const DEFAULT_TOOL_MODES = {
 	search_tools: "native",
 	list_capabilities: "native",
 	promote_tools: "native",
+	demote_tools: "native",
 	todo: "native",
 	plan_mode_question: "native",
 	plan_mode_complete: "native",
@@ -103,14 +105,14 @@ export function cloneConfig(config: CompactConfig): CompactConfig {
 	return structuredClone(config);
 }
 
-let current = createDefaultConfig();
-
 export function getConfig(): CompactConfig {
-	return current;
+	const runtime = currentRuntime();
+	runtime.config ??= createDefaultConfig();
+	return runtime.config;
 }
 
 export function setConfig(config: CompactConfig): void {
-	current = cloneConfig(config);
+	currentRuntime().config = cloneConfig(config);
 }
 
 export function getConfigPath(agentDir = getAgentDir()): string {
@@ -222,6 +224,7 @@ function parseConfig(raw: unknown): { config: CompactConfig; warnings: string[] 
 }
 
 export function loadConfig(agentDir = getAgentDir()): LoadResult {
+	const runtime = currentRuntime();
 	const path = getConfigPath(agentDir);
 	let rawText: string;
 	try {
@@ -229,21 +232,21 @@ export function loadConfig(agentDir = getAgentDir()): LoadResult {
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") {
-			current = createDefaultConfig();
-			return { config: current, path };
+			runtime.config = createDefaultConfig();
+			return { config: runtime.config, path };
 		}
-		current = createDefaultConfig();
-		return { config: current, path, warning: `读取配置失败：${String(error)}` };
+		runtime.config = createDefaultConfig();
+		return { config: runtime.config, path, warning: `读取配置失败：${String(error)}` };
 	}
 
 	try {
 		const parsed: unknown = JSON.parse(rawText);
 		const { config, warnings } = parseConfig(parsed);
-		current = config;
+		runtime.config = config;
 		return { config, path, warning: warnings.length > 0 ? warnings.join("；") : undefined };
 	} catch (error) {
-		current = createDefaultConfig();
-		return { config: current, path, warning: `配置 JSON 解析失败：${String(error)}` };
+		runtime.config = createDefaultConfig();
+		return { config: runtime.config, path, warning: `配置 JSON 解析失败：${String(error)}` };
 	}
 }
 
@@ -282,7 +285,7 @@ export function applyPresetConfig(config: CompactConfig, name: PresetName): Comp
 	return next;
 }
 
-export function saveConfig(config: CompactConfig = current, agentDir = getAgentDir()): string {
+export function saveConfig(config: CompactConfig = getConfig(), agentDir = getAgentDir()): string {
 	const path = getConfigPath(agentDir);
 	mkdirSync(dirname(path), { recursive: true });
 	// Write-then-rename: a crash mid-write must not leave a truncated config that
@@ -303,14 +306,16 @@ export function saveConfig(config: CompactConfig = current, agentDir = getAgentD
 }
 
 export function setGroupingEnabled(enabled: boolean): CompactConfig {
-	current = {
-		...current,
-		grouping: { ...current.grouping, enabled },
+	const active = getConfig();
+	const next = {
+		...active,
+		grouping: { ...active.grouping, enabled },
 	};
-	return current;
+	currentRuntime().config = next;
+	return next;
 }
 
-export function describeConfig(config = current, path = getConfigPath()): string[] {
+export function describeConfig(config: CompactConfig = getConfig(), path = getConfigPath()): string[] {
 	const tools = Object.entries(config.tools)
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([name, tool]) => `${name}=${tool.mode ?? "unset"}`)

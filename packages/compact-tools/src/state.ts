@@ -12,6 +12,10 @@ export interface RowState {
 	 * freezes a group's duration on the first chunk.
 	 */
 	isPartial?: boolean;
+	/** Set when `renderCall` painted a settled/updated result in the same render pass. */
+	renderedWithResult?: boolean;
+	/** Set for static non-repainting `/export` HTML snapshots so live grouping stays untouched. */
+	exportSnapshot?: boolean;
 	startedAt?: number;
 	result?: AgentToolResult<unknown>;
 	callBase?: Component;

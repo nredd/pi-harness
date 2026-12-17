@@ -46,9 +46,9 @@ test("config page renders and Enter applies a preset", async () => {
 		assert.ok(lines.some((line) => line.includes("工具 · edit") && line.includes("diff")));
 
 		// Selecting edit shows the diff mode in its description.
-		for (let i = 0; i < 6; i++) component.handleInput("\x1b[B");
+		for (let i = 0; i < 7; i++) component.handleInput("\x1b[B");
 		assert.ok(component.render(80).some((line) => line.includes("diff=最多 3 行")));
-		for (let i = 0; i < 6; i++) component.handleInput("\x1b[A");
+		for (let i = 0; i < 7; i++) component.handleInput("\x1b[A");
 
 		// The selected item starts at preset=balanced; Enter cycles to quiet.
 		component.handleInput("\r");

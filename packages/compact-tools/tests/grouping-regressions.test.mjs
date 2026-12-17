@@ -19,7 +19,7 @@ import {
 	seedHistoricalGroups,
 	trackRenderedRow,
 } from "../src/grouping.ts";
-import extension from "../src/index.ts";
+import { compactToolsResolver } from "../src/render/compact.ts";
 
 initTheme("dark", false);
 
@@ -29,13 +29,10 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 const plain = (lines) => lines.map((line) => stripTerminalSequences(line).trim());
 
 function makeHarness() {
-	let resolver;
 	const handlers = new Map();
 	const pi = new Proxy(
 		{
-			registerToolRenderer(fn) {
-				resolver = fn;
-			},
+			registerToolRenderer() {},
 			registerCommand() {},
 			on(event, handler) {
 				handlers.set(event, handler);
@@ -47,10 +44,9 @@ function makeHarness() {
 			},
 		},
 	);
-	extension(pi);
 	registerGroupingEvents(pi);
 	return {
-		resolver,
+		resolver: compactToolsResolver,
 		emit(event) {
 			handlers.get(event.type)?.(event);
 		},

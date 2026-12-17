@@ -204,7 +204,7 @@ export class AgentResultView implements Component {
 	private readonly live: AgentRowLive;
 	private readonly theme: Theme;
 	private readonly clock: Clock;
-	private readonly summaryInCall: boolean;
+	private readonly summaryInCall: boolean | (() => boolean);
 	constructor(
 		details: AgentDetails,
 		resultText: string,
@@ -212,7 +212,7 @@ export class AgentResultView implements Component {
 		live: AgentRowLive,
 		theme: Theme,
 		clock: Clock = realClock,
-		summaryInCall = false,
+		summaryInCall: boolean | (() => boolean) = false,
 	) {
 		this.details = details;
 		this.resultText = resultText;
@@ -224,9 +224,8 @@ export class AgentResultView implements Component {
 	}
 
 	render(width: number): string[] {
-		const lines = this.summaryInCall
-			? []
-			: [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
+		const painted = typeof this.summaryInCall === "function" ? this.summaryInCall() : this.summaryInCall;
+		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
 		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
@@ -254,20 +253,32 @@ export class AgentResultView implements Component {
 	}
 }
 
-/** The call half: `Plan  desc`, and the prompt underneath when expanded. */
+/**
+ * The call half: renders a static or lazy header (`Interacted with …`), optional
+ * expanded prompt body, optional live summary suffix, and optional paint hook.
+ */
 export class AgentCallView implements Component {
 	private readonly header: string | (() => string);
 	private readonly prompt: string | undefined;
 	private readonly theme: Theme;
 	private readonly summary: (() => string) | undefined;
-	constructor(header: string | (() => string), prompt: string | undefined, theme: Theme, summary?: () => string) {
+	private readonly onRender: (() => void) | undefined;
+	constructor(
+		header: string | (() => string),
+		prompt: string | undefined,
+		theme: Theme,
+		summary?: () => string,
+		onRender?: () => void,
+	) {
 		this.header = header;
 		this.prompt = prompt;
 		this.theme = theme;
 		this.summary = summary;
+		this.onRender = onRender;
 	}
 
 	render(width: number): string[] {
+		this.onRender?.();
 		const summary = this.summary?.();
 		const header = typeof this.header === "string" ? this.header : this.header();
 		const lines = [truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width)];

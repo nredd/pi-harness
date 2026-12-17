@@ -62,6 +62,7 @@ test("default policy keeps per-tool densities and grouping on", () => {
 		"search_tools",
 		"list_capabilities",
 		"promote_tools",
+		"demote_tools",
 		"todo",
 		"plan_mode_question",
 		"plan_mode_complete",

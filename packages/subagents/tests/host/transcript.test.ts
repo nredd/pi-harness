@@ -286,7 +286,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	disclosure(false, false);
 	expect(host.viewport().join("\n")).toContain("earlier lines");
 });
-// Stock v1.9.0 source has no timestamp-display setting (message instants only reach markdown transformers), so displayed labels are unported, not asserted.
+// Stock v1.10.0 source has no timestamp-display setting (message instants only reach markdown transformers), so displayed labels are unported, not asserted.
 it.each([
 	[80, 24],
 	[120, 40],

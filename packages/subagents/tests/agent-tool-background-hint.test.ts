@@ -142,22 +142,89 @@ describe("Agent interaction rendering", () => {
 		const emptyStreaming = getTool.renderCall({}, theme, { isPartial: true, isError: false, state: {} });
 		expect(emptyStreaming.render(120)).toEqual(["▸ Interacted with"]);
 
-		const persistedState: Record<string, unknown> = {};
-		getTool.renderResult(
-			{ content: [{ type: "text", text: "Status: running" }], details: { agentHandle: "reviewer" } },
-			{ expanded: false, isPartial: false },
-			theme,
-			{ isError: false, state: persistedState },
+		// Reload ordering through ToolExecutionComponent: renderCall runs before renderResult sets agentHandle.
+		initTheme("dark", false);
+		const reloadRow = new ToolExecutionComponent(
+			"get_subagent_result",
+			"reload-interaction",
+			{ agent_id: "a1", message: "keep going" },
+			{},
+			getTool,
+			{ requestRender: () => {} } as never,
+			process.cwd(),
 		);
-		const reloaded = getTool.renderCall({ agent_id: "a1", message: "keep going" }, theme, {
-			isPartial: false,
+		reloadRow.setArgsComplete();
+		reloadRow.updateResult(
+			{
+				isError: false,
+				content: [{ type: "text", text: "Status: running" }],
+				details: { agentHandle: "reviewer" },
+			},
+			false,
+		);
+		const reloadCollapsed = reloadRow.render(120).map(stripTerminalSequences).join("\n");
+		expect(reloadCollapsed).toContain("▸ Interacted with @reviewer");
+		expect(reloadCollapsed).toContain("Status: running");
+
+		// /export HTML snapshots call renderCall().render() BEFORE renderResult().render();
+		// collapsed renderResult must retain the summary line instead of returning empty text.
+		const exportState: Record<string, unknown> = {};
+		const exportCall = getTool.renderCall({ agent_id: "a1" }, theme, {
+			isPartial: true,
 			isError: false,
-			expanded: true,
-			state: persistedState,
+			state: exportState,
 		});
-		const reloadedLines = reloaded.render(120).join("\n");
-		expect(reloadedLines).toContain("▾ Interacted with @reviewer");
-		expect(reloadedLines).toContain("keep going");
+		exportCall.render(120);
+		const exportCollapsed = getTool
+			.renderResult(
+				{
+					isError: true,
+					content: [{ type: "text", text: "Agent crashed\nFull trace" }],
+					details: { agentHandle: "reviewer" },
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				{ isError: true, state: exportState },
+			)
+			.render(120)
+			.map(stripTerminalSequences)
+			.join("\n");
+		expect(exportCollapsed).toContain("error: Agent crashed");
+
+		// Agent /export snapshot order: renderCall().render() before renderResult().render() retains collapsed summary.
+		const agent = agentTool();
+		const agentExportState: Record<string, unknown> = {};
+		const agentExportCall = agent.renderCall({ subagent_type: "general-purpose", description: "Exported" }, theme, {
+			isPartial: true,
+			isError: false,
+			state: agentExportState,
+		});
+		agentExportCall.render(120);
+		const agentExportRes = agent
+			.renderResult(
+				{
+					isError: false,
+					content: [{ type: "text", text: "done report" }],
+					details: {
+						displayName: "Agent",
+						description: "Exported",
+						subagentType: "general-purpose",
+						toolUses: 2,
+						tokens: "1.0k token",
+						durationMs: 3000,
+						status: "completed",
+						agentId: "ag-1",
+						agentHandle: "explore",
+					},
+				},
+				{ expanded: false, isPartial: false },
+				theme,
+				{ isError: false, state: agentExportState },
+			)
+			.render(120)
+			.map(stripTerminalSequences)
+			.join("\n");
+		expect(agentExportRes).toContain("done");
 	});
 });
 

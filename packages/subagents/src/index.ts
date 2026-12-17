@@ -2621,7 +2621,7 @@ Terse command-style prompts produce shallow, generic work.
 			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
 			// Stock Pi renders the call and result separately. Both components share
 			// state, so the call can display the live result on the same line.
-			const state = context.state as { agentRowDetails?: AgentDetails } | undefined;
+			const state = context.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
 			return new AgentCallView(
 				() => {
 					const record = state?.agentRowDetails?.agentId
@@ -2637,13 +2637,21 @@ Terse command-style prompts produce shallow, generic work.
 					? () =>
 							state.agentRowDetails ? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now()) : ""
 					: undefined,
+				state
+					? () => {
+							if (state.agentRowDetails) state.summaryPainted = true;
+						}
+					: undefined,
 			);
 		},
 
 		renderResult(result, { expanded }, theme, renderContext) {
 			const details = result.details as AgentDetails | undefined;
-			const state = renderContext.state as { agentRowDetails?: AgentDetails } | undefined;
-			if (state) state.agentRowDetails = renderContext.isError ? undefined : details;
+			const state = renderContext.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
+			if (state) {
+				state.agentRowDetails = renderContext.isError ? undefined : details;
+				state.summaryPainted = false;
+			}
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument
 			// validation) as `{ content: [reason], details: {} }` with isError set —
@@ -2656,7 +2664,15 @@ Terse command-style prompts produce shallow, generic work.
 			if (!AGENT_ROW_STATUSES.has(details.status)) return new Text(text, 0, 0);
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
-			return new AgentResultView(details, text, expanded, agentRowLive, theme, clock, state !== undefined);
+			return new AgentResultView(
+				details,
+				text,
+				expanded,
+				agentRowLive,
+				theme,
+				clock,
+				state ? () => state.summaryPainted === true : false,
+			);
 		},
 
 		// ---- Execute ----

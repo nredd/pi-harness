@@ -3,6 +3,7 @@ import { planImageDetach } from "./detach.ts";
 import { messageBreaksGroup, planHistoricalGroups } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
+import { currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
 
 /**
@@ -81,29 +82,8 @@ export interface GroupingEvent {
 }
 
 export interface GroupingHost {
-	on(event: string, handler: (event: GroupingEvent) => void): unknown;
+	on(event: string, handler: (event: GroupingEvent, ctx?: { hasUI?: boolean }) => void): unknown;
 }
-
-const members = new Map<string, GroupMember>();
-/**
- * Ids that belong to the transcript Pi restored. Rendering one of those rows again
- * (settings toggles repaint every row, `/reload` re-renders the chat) is not a new
- * tool call: it may only reuse its seeded group, never start or join a live run.
- */
-const historicalIds = new Set<string>();
-const scheduledGroups = new Set<ToolGroup>();
-const scheduledMembers = new Set<string>();
-const headScheduled = new Set<ToolGroup>();
-/**
- * Every row our renderers painted, grouped or standalone. Grouping only needs
- * group members, but a density change must also repaint standalone rows; without
- * this registry those rows keep their old layout until the session is reloaded.
- */
-const renderedRows = new Map<string, () => void>();
-let currentGroup: ToolGroup | undefined;
-let nextGroupId = 1;
-/** The message whose text already closed the current run (see message_update). */
-let breakingMessage: unknown;
 
 function makeMember(id: string, toolName: string, args: unknown, startedAt = Date.now()): GroupMember {
 	return {
@@ -133,14 +113,15 @@ export interface HistoricalSeedOptions {
  * into a new run.
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
+	const runtime = currentRuntime();
 	const plan = planHistoricalGroups(entries);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
-		existing = new Map(members);
-		currentGroup = undefined;
-		breakingMessage = undefined;
-		for (const member of members.values()) {
+		existing = new Map(runtime.members);
+		runtime.currentGroup = undefined;
+		runtime.breakingMessage = undefined;
+		for (const member of runtime.members.values()) {
 			member.group = undefined;
 			member.detached = false;
 			member.bodyExpanded = false;
@@ -151,7 +132,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 
 	for (const seed of plan.groups) {
 		const group: ToolGroup = {
-			id: nextGroupId++,
+			id: runtime.nextGroupId++,
 			members: [],
 			startedAt: seed.startedAt,
 			endedAt: seed.endedAt,
@@ -168,37 +149,40 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			member.args = seedMember.args;
 			member.startedAt = seedMember.startedAt;
 			group.members.push(member);
-			members.set(member.id, member);
+			runtime.members.set(member.id, member);
 		}
 	}
 
-	historicalIds.clear();
-	for (const id of plan.toolCallIds) historicalIds.add(id);
-	for (const id of renderedRows.keys()) {
-		if (!plan.toolCallIds.has(id)) renderedRows.delete(id);
+	runtime.historicalIds.clear();
+	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
+	for (const id of runtime.renderedRows.keys()) {
+		if (!plan.toolCallIds.has(id)) runtime.renderedRows.delete(id);
 	}
 
 	if (existing) {
 		// A preserved registry can still hold rows from an earlier rebuild whose
 		// message was compacted away. Drop them so repeated /reload stays bounded.
 		for (const id of existing.keys()) {
-			if (!plan.toolCallIds.has(id)) members.delete(id);
+			if (!plan.toolCallIds.has(id)) runtime.members.delete(id);
 		}
 		for (const [id, member] of existing) {
-			if (members.has(id)) member.invalidate?.();
+			if (runtime.members.has(id)) member.invalidate?.();
 		}
 	}
 }
 
 function scheduleInvalidate(member: GroupMember | undefined): void {
 	if (!member?.invalidate) return;
+	const runtime = currentRuntime();
 	// Dedupe per member, not per group: repainting one member of a group must not
 	// swallow the repaint another member (image detach, seed rebind) still needs.
-	if (scheduledMembers.has(member.id)) return;
-	scheduledMembers.add(member.id);
+	if (runtime.scheduledMembers.has(member.id)) return;
+	runtime.scheduledMembers.add(member.id);
 	queueMicrotask(() => {
-		scheduledMembers.delete(member.id);
-		member.invalidate?.();
+		withRuntime(runtime, () => {
+			runtime.scheduledMembers.delete(member.id);
+			member.invalidate?.();
+		});
 	});
 }
 
@@ -219,23 +203,29 @@ function requestGroupRender(group: ToolGroup | undefined): void {
  */
 function requestHeadRender(group: ToolGroup | undefined): void {
 	if (!group || group.members.length < 2) return;
+	const runtime = currentRuntime();
 	const head = group.members[0];
-	if (!head || scheduledGroups.has(group) || headScheduled.has(group)) return;
-	headScheduled.add(group);
+	if (!head || runtime.scheduledGroups.has(group) || runtime.headScheduled.has(group)) return;
+	runtime.headScheduled.add(group);
 	queueMicrotask(() => {
-		headScheduled.delete(group);
-		if (head.group === group) head.invalidate?.();
+		withRuntime(runtime, () => {
+			runtime.headScheduled.delete(group);
+			if (head.group === group) head.invalidate?.();
+		});
 	});
 }
 
 function scheduleGroupInvalidate(group: ToolGroup): void {
-	if (scheduledGroups.has(group)) return;
-	scheduledGroups.add(group);
+	const runtime = currentRuntime();
+	if (runtime.scheduledGroups.has(group)) return;
+	runtime.scheduledGroups.add(group);
 	queueMicrotask(() => {
-		scheduledGroups.delete(group);
-		for (const member of group.members) {
-			if (member.group === group) member.invalidate?.();
-		}
+		withRuntime(runtime, () => {
+			runtime.scheduledGroups.delete(group);
+			for (const member of group.members) {
+				if (member.group === group) member.invalidate?.();
+			}
+		});
 	});
 }
 
@@ -244,7 +234,8 @@ function scheduleGroupInvalidate(group: ToolGroup): void {
  * run; any other tool closes it. Idempotent for renderers called more than once.
  */
 export function beginTool(toolCallId: string, toolName: string, args: unknown): GroupMember | undefined {
-	const existing = members.get(toolCallId);
+	const runtime = currentRuntime();
+	const existing = runtime.members.get(toolCallId);
 	if (existing) {
 		if (args !== undefined) existing.args = args;
 		return existing;
@@ -253,34 +244,34 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	// A restored row repaints through renderCall again (settings toggles walk every
 	// chat child); it must keep rendering standalone or in its seeded group instead of
 	// being adopted by whatever live run happens to be open.
-	if (historicalIds.has(toolCallId)) return undefined;
+	if (runtime.historicalIds.has(toolCallId)) return undefined;
 
 	if (!isGroupKind(toolName)) {
 		closeGroup();
 		return undefined;
 	}
 
-	if (!currentGroup || currentGroup.closed) {
-		currentGroup = {
-			id: nextGroupId++,
+	if (!runtime.currentGroup || runtime.currentGroup.closed) {
+		runtime.currentGroup = {
+			id: runtime.nextGroupId++,
 			members: [],
 			startedAt: Date.now(),
 			closed: false,
 		};
 	}
 
-	const group = currentGroup;
+	const group = runtime.currentGroup;
 	const member = makeMember(toolCallId, toolName, args);
 	member.group = group;
 	group.members.push(member);
 	group.endedAt = undefined;
-	members.set(toolCallId, member);
+	runtime.members.set(toolCallId, member);
 	requestHeadRender(group);
 	return member;
 }
 
 export function memberOf(toolCallId: string): GroupMember | undefined {
-	return members.get(toolCallId);
+	return currentRuntime().members.get(toolCallId);
 }
 
 /**
@@ -289,13 +280,13 @@ export function memberOf(toolCallId: string): GroupMember | undefined {
  * members instead of clearing a registry that is still holding on-screen rows.
  */
 export function hasRegisteredMembers(): boolean {
-	return members.size > 0;
+	return currentRuntime().members.size > 0;
 }
 
 /** Remember the repaint callback of every row our compact renderers paint. */
 export function trackRenderedRow(toolCallId: string, invalidate: (() => void) | undefined): void {
 	if (!invalidate) return;
-	renderedRows.set(toolCallId, invalidate);
+	currentRuntime().renderedRows.set(toolCallId, invalidate);
 }
 
 /**
@@ -304,12 +295,12 @@ export function trackRenderedRow(toolCallId: string, invalidate: (() => void) | 
  * round-trip is not, because Pi fixed the renderer when it created the row.
  */
 export function repaintRenderedRows(): void {
-	for (const invalidate of renderedRows.values()) invalidate();
+	for (const invalidate of currentRuntime().renderedRows.values()) invalidate();
 }
 
 /** Shutdown hook: rows are gone, so their closures must not keep the session alive. */
 export function clearRenderedRows(): void {
-	renderedRows.clear();
+	currentRuntime().renderedRows.clear();
 }
 
 /**
@@ -318,7 +309,7 @@ export function clearRenderedRows(): void {
  * and must not be mistaken for "arguments still streaming".
  */
 export function isHistoricalCall(toolCallId: string | undefined): boolean {
-	return toolCallId !== undefined && historicalIds.has(toolCallId);
+	return toolCallId !== undefined && currentRuntime().historicalIds.has(toolCallId);
 }
 
 export function attachMember(
@@ -368,10 +359,11 @@ export function noteResult(member: GroupMember | undefined, hasImage: boolean): 
 }
 
 export function closeGroup(): void {
-	const group = currentGroup;
+	const runtime = currentRuntime();
+	const group = runtime.currentGroup;
 	if (!group) return;
 	group.closed = true;
-	currentGroup = undefined;
+	runtime.currentGroup = undefined;
 	// A closed run hides "running" and may now show its final duration, so the
 	// header has to repaint even though no new result arrived.
 	requestHeadRender(group);
@@ -385,10 +377,11 @@ export function closeGroup(): void {
 export function detachFrom(member: GroupMember): void {
 	const group = member.group;
 	if (!group) return;
+	const runtime = currentRuntime();
 	const detach = planImageDetach(group.members, group.members.indexOf(member));
 	if (!detach) return;
 
-	const wasCurrent = currentGroup === group;
+	const wasCurrent = runtime.currentGroup === group;
 	removeMember(detach.image);
 	group.members = [...detach.prefix];
 	if (!detach.keepPrefix) {
@@ -403,7 +396,7 @@ export function detachFrom(member: GroupMember): void {
 	if (detach.keepRest) {
 		const rest = [...detach.rest];
 		next = {
-			id: nextGroupId++,
+			id: runtime.nextGroupId++,
 			members: rest,
 			startedAt: rest.slice(0, 1).reduce((_, candidate) => candidate.startedAt, group.startedAt),
 			endedAt: rest.every((candidate) => isSettled(candidate.state)) ? Date.now() : undefined,
@@ -420,7 +413,7 @@ export function detachFrom(member: GroupMember): void {
 
 	requestGroupRender(group);
 	requestGroupRender(next);
-	if (wasCurrent) currentGroup = next;
+	if (wasCurrent) runtime.currentGroup = next;
 }
 
 /** Turn a member back into a standalone row and repaint it on its own. */
@@ -459,54 +452,63 @@ export function regroupFromTranscript(source?: TranscriptSource): void {
 }
 
 export function resetGrouping(options: ResetGroupingOptions = {}): void {
-	const stale = [...members.values()];
+	const runtime = currentRuntime();
+	const stale = [...runtime.members.values()];
 	// Clear first: repainting while the map still holds the old members would bind
 	// those rows back to detached members and make the reset look like a no-op.
-	members.clear();
-	historicalIds.clear();
-	scheduledGroups.clear();
-	scheduledMembers.clear();
-	headScheduled.clear();
-	currentGroup = undefined;
-	nextGroupId = 1;
-	breakingMessage = undefined;
+	runtime.members.clear();
+	runtime.historicalIds.clear();
+	runtime.scheduledGroups.clear();
+	runtime.scheduledMembers.clear();
+	runtime.headScheduled.clear();
+	runtime.currentGroup = undefined;
+	runtime.nextGroupId = 1;
+	runtime.breakingMessage = undefined;
 	if (stale.length === 0) return;
 	// Drop the painted rows before an optional repaint: the members are already
 	// unreachable, and a shutdown reset should not keep their strings alive.
 	for (const member of stale) member.viewCache = undefined;
 	if (options.repaint === false) return;
 	queueMicrotask(() => {
-		for (const member of stale) member.invalidate?.();
+		withRuntime(runtime, () => {
+			for (const member of stale) member.invalidate?.();
+		});
 	});
 }
 
 /** Public Pi events keep grouping boundaries independent of render order. */
 export function registerGroupingEvents(pi: GroupingHost): void {
-	pi.on("tool_execution_start", (event) => {
+	pi.on("tool_execution_start", (event, ctx) => {
+		if (ctx?.hasUI === false) return;
 		// Nested calls made through ctx.executeTool() never own a chat row, so they
 		// would sit in a group as members that can never report a result.
 		if (event.parentToolCallId) return;
 		if (event.toolCallId && event.toolName) beginTool(event.toolCallId, event.toolName, event.args);
 	});
-	pi.on("tool_execution_update", (event) => {
+	pi.on("tool_execution_update", (event, ctx) => {
+		if (ctx?.hasUI === false) return;
 		if (event.parentToolCallId) return;
 		if (event.toolCallId) requestHeadRender(memberOf(event.toolCallId)?.group);
 	});
-	pi.on("tool_execution_end", (event) => {
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (ctx?.hasUI === false) return;
 		if (event.parentToolCallId) return;
 		if (event.toolCallId) requestHeadRender(memberOf(event.toolCallId)?.group);
 	});
-	pi.on("message_start", (event) => {
-		breakingMessage = undefined;
+	pi.on("message_start", (event, ctx) => {
+		if (ctx?.hasUI === false) return;
+		currentRuntime().breakingMessage = undefined;
 		if (messageBreaksGroup(event.message)) closeGroup();
 	});
-	pi.on("message_update", (event) => {
+	pi.on("message_update", (event, ctx) => {
+		if (ctx?.hasUI === false) return;
+		const runtime = currentRuntime();
 		// The streaming message object is reused across token updates; scanning its
 		// growing content on every token would be quadratic. Closing is idempotent,
 		// so remember the message that already broke the run and skip it.
-		if (event.message === breakingMessage) return;
+		if (event.message === runtime.breakingMessage) return;
 		if (messageBreaksGroup(event.message)) {
-			breakingMessage = event.message;
+			runtime.breakingMessage = event.message;
 			closeGroup();
 		}
 	});
@@ -514,7 +516,8 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	// span several assistant turns; only visible user/assistant text, custom
 	// messages, and non-group tools close the run. Closing here made the first
 	// read render alone while the following reads formed a new group.
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (_event, ctx) => {
+		if (ctx?.hasUI === false) return;
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 	});

@@ -8,7 +8,7 @@ import {
 	type Theme,
 	type ToolRenderResultOptions,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable } from "./abortable.ts";
 import {
@@ -98,6 +98,7 @@ export function createStopActions(
 interface InteractionState {
 	summary?: string;
 	agentHandle?: string;
+	summaryPainted?: boolean;
 }
 
 interface InteractionRenderContext {
@@ -123,7 +124,7 @@ function interactionResult(
 	options: ToolRenderResultOptions,
 	_theme: Theme,
 	context: InteractionRenderContext,
-): Text {
+): Component {
 	const text = result.content
 		.filter((part) => part.type === "text")
 		.map((part) => part.text)
@@ -135,8 +136,20 @@ function interactionResult(
 		state.summary = `${context.isError ? "error: " : ""}${summary}`;
 		const detailsHandle = (result.details as { agentHandle?: unknown } | undefined)?.agentHandle;
 		if (typeof detailsHandle === "string") state.agentHandle = detailsHandle;
+		state.summaryPainted = false;
 	}
-	return new Text(options.expanded || !state ? text : "", 0, 0);
+	if (!options.expanded && state) {
+		// Interactive TUI paints interactionCall first (setting summaryPainted);
+		// non-repainting HTML exports keep the collapsed status/error summary line.
+		return {
+			render(width: number): string[] {
+				if (state.summaryPainted || !state.summary) return [];
+				return [truncateToWidth(state.summary, width)];
+			},
+			invalidate(): void {},
+		};
+	}
+	return new Text(text, 0, 0);
 }
 
 // A queued result wait must observe completion before its held notification
@@ -193,15 +206,23 @@ export function registerControlTools(deps: ControlToolDeps): void {
 	): AgentCallView {
 		const state = context.state as InteractionState | undefined;
 		const rawAgentId = typeof args.agent_id === "string" ? args.agent_id : "";
-		const ref = rawAgentId ? resolveSessionRef(rawAgentId, "process") : undefined;
-		const handle = refHandle(ref) ?? state?.agentHandle;
-		const identity = formatInteractionIdentity(handle, rawAgentId);
+		const header = () => {
+			const ref = rawAgentId ? resolveSessionRef(rawAgentId, "process") : undefined;
+			const handle = refHandle(ref) ?? state?.agentHandle;
+			const identity = formatInteractionIdentity(handle, rawAgentId);
+			return `${context.expanded ? "▾" : "▸"} Interacted with${identity}`;
+		};
 		const message = context.expanded && typeof args.message === "string" ? args.message : undefined;
 		return new AgentCallView(
-			`${context.expanded ? "▾" : "▸"} Interacted with${identity}`,
+			header,
 			message,
 			theme,
 			state ? () => state.summary ?? "" : undefined,
+			state
+				? () => {
+						if (state.summary !== undefined) state.summaryPainted = true;
+					}
+				: undefined,
 		);
 	}
 

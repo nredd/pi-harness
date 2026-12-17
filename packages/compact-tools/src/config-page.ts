@@ -30,6 +30,7 @@ import {
 } from "./config.ts";
 import { regroupFromTranscript, repaintRenderedRows, type TranscriptSource } from "./grouping.ts";
 import { resolvePolicy } from "./policy.ts";
+import { type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
 
 export interface ConfigPageContext {
 	ui: Pick<ExtensionUIContext, "custom" | "notify">;
@@ -296,6 +297,7 @@ class ConfigPage extends Container {
 	private readonly theme: Theme;
 	private readonly ctx: ConfigPageContext;
 	private readonly done: (result: undefined) => void;
+	private readonly runtime: CompactRuntime;
 
 	constructor(tui: TUI, theme: Theme, ctx: ConfigPageContext, done: (result: undefined) => void) {
 		super();
@@ -303,6 +305,7 @@ class ConfigPage extends Container {
 		this.theme = theme;
 		this.ctx = ctx;
 		this.done = done;
+		this.runtime = currentRuntime();
 		this.config = getConfig();
 		this.status = new Text("", 1, 0);
 		const baseTheme = getSettingsListTheme();
@@ -349,8 +352,10 @@ class ConfigPage extends Container {
 	}
 
 	handleInput(data: string): void {
-		this.list.handleInput(data);
-		this.tui.requestRender();
+		withRuntime(this.runtime, () => {
+			this.list.handleInput(data);
+			this.tui.requestRender();
+		});
 	}
 
 	private onChange(id: string, value: string): void {
@@ -392,6 +397,7 @@ class ConfigPage extends Container {
 }
 
 export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
+	const runtime = currentRuntime();
 	const custom = ctx.ui.custom?.bind(ctx.ui);
 	if (typeof custom !== "function") {
 		ctx.ui.notify("pi-compact-tools：配置页需要交互终端；请用 /compact-tools show|reload|group|preset", "warning");
@@ -399,10 +405,12 @@ export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
 	}
 	let built = false;
 	try {
-		await custom<void>((tui, theme, _keybindings, done) => {
-			built = true;
-			return new ConfigPage(tui, theme, ctx, done);
-		});
+		await custom<void>((tui, theme, _keybindings, done) =>
+			withRuntime(runtime, () => {
+				built = true;
+				return new ConfigPage(tui, theme, ctx, done);
+			}),
+		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		ctx.ui.notify(`pi-compact-tools：配置页打开失败：${message}`, "warning");

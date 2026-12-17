@@ -14,6 +14,7 @@ import { beforeEach, test } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
 import extension from "../src/index.ts";
+import { compactToolsResolver } from "../src/render/compact.ts";
 
 initTheme("dark", false);
 
@@ -50,7 +51,7 @@ function makeResolver() {
 	);
 	extension(pi);
 	assert.ok(resolver, "extension must register a tool renderer");
-	return { resolver, calls };
+	return { resolver: compactToolsResolver, calls };
 }
 
 const { resolver, calls } = makeResolver();
@@ -133,6 +134,7 @@ test("custom-rendered harness tools preserve their custom renderer by default", 
 		"search_tools",
 		"list_capabilities",
 		"promote_tools",
+		"demote_tools",
 		"todo",
 		"plan_mode_question",
 		"plan_mode_complete",
@@ -1690,12 +1692,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 		{ content: [{ type: "text", text: "" }], details: {} },
 		{ definition, error: true },
 	);
-	const peer = createComponent(
-		"read",
-		{},
-		{ content: [{ type: "text", text: "first\n\nlast" }], details: {} },
-		{ definition },
-	);
+	createComponent("read", {}, { content: [{ type: "text", text: "first\n\nlast" }], details: {} }, { definition });
 	await tick();
 
 	const collapsed = plain(head.render(78));
@@ -1720,8 +1717,6 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	assert.ok(expandedLines.some((line) => stripTerminalSequences(line).trim() === ""));
 
 	// Test GroupCard mouse handling and <2 members guard via direct resolver renderCall.
-	const groupHead = memberOf("read-1") ?? Array.from([head, peer])[0];
-	assert.ok(groupHead);
 
 	// Use custom group with GroupCard directly through resolver on a Group with an edit diff body that expands >4 lines.
 	resetGrouping();
@@ -1776,4 +1771,137 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	const expandedCard = liveCard.render(78).map((l) => stripTerminalSequences(l));
 	assert.ok(expandedCard.some((l) => l.includes("+line 12")));
 	setConfig(createDefaultConfig());
+});
+
+test("/export HTML snapshots render compact collapsed rows without clobbering live groups or callbacks", async () => {
+	resetGrouping();
+	let liveInvalidates = 0;
+	let groupInvalidates = 0;
+	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const c1 = new ToolExecutionComponent(
+		"read",
+		"export-read-1",
+		{ path: "a.ts", offset: 1, limit: 10 },
+		{ outputPad: 1 },
+		definition,
+		{
+			requestRender() {
+				groupInvalidates++;
+			},
+		},
+		cwd,
+	);
+	const c2 = new ToolExecutionComponent(
+		"read",
+		"export-read-2",
+		{ path: "b.ts", offset: 1, limit: 10 },
+		{ outputPad: 1 },
+		definition,
+		{
+			requestRender() {
+				liveInvalidates++;
+			},
+		},
+		cwd,
+	);
+	c1.setArgsComplete();
+	c2.setArgsComplete();
+	c1.updateResult({ content: [{ type: "text", text: "1|const a = 1;" }], details: {}, isError: false }, false);
+	c2.updateResult({ content: [{ type: "text", text: "1|const b = 2;" }], details: {}, isError: false }, false);
+	c1.render(80);
+	c2.render(80);
+
+	// Replicate Pi's export-html/tool-renderer.js: renderCall().render(width) BEFORE renderResult().render(width) with fresh state.
+	const exportState = {};
+	const exportCtx = (expanded) => ({
+		cwd,
+		args: { path: "b.ts", offset: 1, limit: 10 },
+		toolCallId: "export-read-2",
+		invalidate: () => {},
+		lastComponent: undefined,
+		state: exportState,
+		executionStarted: true,
+		argsComplete: true,
+		isPartial: !expanded,
+		expanded,
+		isError: false,
+		outputPad: 1,
+	});
+	const snapCall = definition.renderCall(
+		{ path: "b.ts", offset: 1, limit: 10 },
+		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
+		exportCtx(false),
+	);
+	snapCall.render(80);
+	const snapResult = definition.renderResult(
+		{ content: [{ type: "text", text: "1|const b = 2;" }], details: {}, isError: false },
+		{ expanded: false, isPartial: false },
+		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
+		exportCtx(false),
+	);
+	const snapLines = plain(snapResult.render(80));
+	assert.ok(snapLines.some((line) => line.includes("read b.ts")));
+
+	// Live grouped member and tracked callbacks remain intact after /export snapshot.
+	assert.equal(activeGroup(memberOf("export-read-2"))?.members.length, 2);
+	const { repaintRenderedRows } = await import("../src/grouping.ts");
+	repaintRenderedRows();
+	assert.ok(liveInvalidates > 0 || groupInvalidates > 0);
+
+	// An off-branch/untracked tool call rendered via /export must not create a group member.
+	const offBranchState = {};
+	const offBranchCall = definition.renderCall(
+		{ path: "off-branch.ts", offset: 1, limit: 5 },
+		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
+		{
+			cwd,
+			args: { path: "off-branch.ts", offset: 1, limit: 5 },
+			toolCallId: "export-off-branch",
+			invalidate: () => {},
+			lastComponent: undefined,
+			state: offBranchState,
+			executionStarted: true,
+			argsComplete: true,
+			isPartial: true,
+			expanded: false,
+			isError: false,
+			outputPad: 1,
+		},
+	);
+	offBranchCall.render(80);
+	assert.equal(memberOf("export-off-branch"), undefined);
+
+	// Interactive renders with executionStarted=true before argsComplete/settlement are not snapshots.
+	const partialInteractive = new ToolExecutionComponent(
+		"read",
+		"interactive-started",
+		{ path: "c.ts" },
+		{ outputPad: 1 },
+		definition,
+		ui,
+		cwd,
+	);
+	partialInteractive.markExecutionStarted();
+	partialInteractive.render(80);
+	assert.ok(memberOf("interactive-started"));
+	definition.renderCall(
+		{ path: "settled.ts" },
+		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
+		{
+			cwd,
+			args: { path: "settled.ts" },
+			toolCallId: "settled-non-snapshot",
+			invalidate: () => {},
+			lastComponent: undefined,
+			state: {},
+			executionStarted: true,
+			argsComplete: true,
+			isPartial: false,
+			expanded: false,
+			isError: false,
+			outputPad: 1,
+		},
+	);
+	assert.ok(memberOf("settled-non-snapshot"));
+	resetGrouping();
 });
