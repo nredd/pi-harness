@@ -30,7 +30,7 @@ const SESSION = path.join(PACKAGE_DIR, "tests", "fixtures", "stock-pi-smoke-sess
 
 /**
  * Run a packaged stock-Pi smoke flow; every external effect is injectable so failure paths are testable.
- * @param {object} [deps] Replaceable effects.
+ * @param {object} deps Replaceable effects.
  * @param {object} [options] Smoke target configuration.
  * @returns {Promise<number>} The process exit code.
  * @throws {Error} Never for a failed step: failures are logged and return 1.

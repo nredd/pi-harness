@@ -1450,7 +1450,7 @@ For opt-in live WSLg verification against stock Pi, run inside the live graphica
 PI_CU_WSLG_LIVE=1 npm run test:wslg-smoke
 ```
 
-It installs exact stock Pi and the packed package into a disposable prefix, builds `linux-bridge`, and exercises `tests/fixtures/wslg-synthetic-app.py` (which refuses unapproved launches or non-`:0` displays before touching GTK) across discovery/X11 pairing, visual capture, AT-SPI `ax` delivery, `blocked_apps` refusal (`app_blocked`), headless and `preserveFocus` refusals (`foreground_required`), physical `hid/xtest` delivery, and cleanup. Missing approval or WSLg prerequisites exits 77 (`NOT RUN`).
+It installs exact stock Pi and the packed package into a disposable prefix, builds `linux-bridge`, and exercises `tests/fixtures/wslg-synthetic-app.py` (which refuses unapproved launches or non-`:0` displays before touching GTK) across discovery/X11 pairing, visual capture, AT-SPI `ax` delivery, `blocked_apps` refusal (`app_blocked`), headless and unfocused-target refusals (`foreground_required`), physical `hid/xtest` delivery, and cleanup. Missing approval or WSLg prerequisites exits 77 (`NOT RUN`).
 
 ## macOS release signing
 

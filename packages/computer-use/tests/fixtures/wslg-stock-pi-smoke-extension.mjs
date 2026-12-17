@@ -1,5 +1,5 @@
 // Stock-Pi extension for the opt-in WSLg smoke: a credential-free synthetic provider that scripts
-// semantic, blocked-app, unfocused-preserve, and physical XTEST phases on WSLg `:0`, logging every tool
+// semantic, blocked-app, unfocused, and physical XTEST phases on WSLg `:0`, logging every tool
 // result to `PI_CU_SMOKE_LOG`.
 import fs from "node:fs";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
@@ -31,7 +31,7 @@ function nextCall(results) {
 				return undefined;
 		}
 	}
-	if (PHASE === "unfocused-preserve") {
+	if (PHASE === "unfocused") {
 		switch (results.length) {
 			case 0:
 				return call("find_roots", { text: "PI CU WSLG FIXTURE" });
@@ -42,7 +42,6 @@ function nextCall(results) {
 			case 3:
 				return call("act_ui", {
 					stateId: stateOf(results[1]),
-					focus: "preserve",
 					actions: [{ action: "click", ...center(results[2]) }],
 				});
 			case 4:
@@ -62,7 +61,10 @@ function nextCall(results) {
 			case 3:
 				return call("act_ui", {
 					stateId: stateOf(results[1]),
-					actions: [{ action: "typeText", ...center(results[2]), text: "wslg physical" }],
+					actions: [
+						{ action: "click", ...center(results[2]) },
+						{ action: "typeText", text: "wslg physical" },
+					],
 				});
 			case 4:
 				return call("observe_ui", { root: rootOf(results), mode: "visual" });

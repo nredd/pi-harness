@@ -208,18 +208,18 @@ try {
 	assert.match(blockedRecords[1].text, /app_blocked/);
 	pass("WSLg blocked-app guard", "PiCuWslgFixture refused with app_blocked");
 
-	// Phase 3: focus="preserve" refuses background coordinate click without stealing focus.
+	// Phase 3: unfocused background coordinate click is refused fail-closed (`foreground_required`) without moving focus.
 	const sentinel = await startFixture({ PI_CU_WSLG_TITLE: "PI CU WSLG SENTINEL" });
-	const preserveRecords = await runPi("unfocused-preserve", { PI_COMPUTER_USE_HEADLESS: "0" });
-	const preserveClick = preserveRecords[3];
-	assert.equal(preserveClick.isError, true, "unfocused preserve click must fail closed");
-	assert.match(preserveClick.text, /Window manager did not activate the owning X11 window; refusing XTEST delivery/);
+	const unfocusedRecords = await runPi("unfocused", { PI_COMPUTER_USE_HEADLESS: "0" });
+	const unfocusedClick = unfocusedRecords[3];
+	assert.equal(unfocusedClick.isError, true, "unfocused click must fail closed");
+	assert.match(unfocusedClick.text, /Window manager did not activate the owning X11 window; refusing XTEST delivery/);
 	assert.equal(
-		preserveRecords[4].details?.windows?.find((w) => w.windowTitle === "PI CU WSLG SENTINEL")?.isFocused,
+		unfocusedRecords[4].details?.windows?.find((w) => w.windowTitle === "PI CU WSLG SENTINEL")?.isFocused,
 		true,
 		"sentinel must retain focus after refused background click",
 	);
-	pass("WSLg focus guard", "preserveFocus refused background physical click and preserved sentinel focus");
+	pass("WSLg focus guard", "unfocused physical click refused (foreground_required) and sentinel kept focus");
 	sentinel.kill("SIGTERM");
 	await within(exited(sentinel), 5_000);
 	fixture.kill("SIGTERM");
