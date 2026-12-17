@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isBlocked, mergeConfig, packageDefaults, SPINE_NAMES } from "./config.ts";
 import { parseUserConfig } from "./config-parse.ts";
 import { readConfigText, userConfigPath } from "./config-paths.ts";
 import { uniqueNames } from "./decode.ts";
-import type { Dict } from "./types.ts";
+import type { Dict, PromotionLifetime, UserConfig } from "./types.ts";
 
 // Resolve once before reading and replacing: a configured symlink is not the file
 // to replace. Dangling links fail rather than being detached by a first write.
@@ -12,19 +13,19 @@ function configFile(file: string): string {
 	return fs.lstatSync(file, { throwIfNoEntry: false }) ? fs.realpathSync(file) : file;
 }
 
-function readUserConfig(file: string): Dict {
-	if (!fs.existsSync(file)) return {};
+function readUserConfig(file: string): { raw: Dict; user: UserConfig } {
+	if (!fs.existsSync(file)) return { raw: {}, user: {} };
 	const raw = JSON.parse(readConfigText(file));
 	const parsed = parseUserConfig(raw, { strict: true });
 
 	if (!parsed.ok) throw new Error(`Invalid deferred-tools config at ${file}: ${parsed.error}`);
 
-	return raw;
+	return { raw, user: parsed.value };
 }
 
 // Atomic replacement protects readers, not concurrent read-modify-write snapshots.
 // Cooperating writers hold the canonical-path lock through both read and rename.
-function updateUserConfig<T>(file: string, update: (file: string, raw: Dict) => T): T {
+function updateUserConfig<T>(file: string, update: (file: string, loaded: { raw: Dict; user: UserConfig }) => T): T {
 	file = configFile(file);
 
 	if (/\.lock$/i.test(file)) {
@@ -80,7 +81,7 @@ export function removeBlockedTools(
 
 	if (clean.length === 0) return { removed: [], missing: [] };
 
-	return updateUserConfig(configPath, (file, raw) => {
+	return updateUserConfig(configPath, (file, { raw }) => {
 		const existing = Array.isArray(raw.blockedTools) ? raw.blockedTools : [];
 		const existingSet = new Set(existing);
 		const removed = clean.filter((name) => existingSet.has(name));
@@ -96,22 +97,62 @@ export function removeBlockedTools(
 	});
 }
 
-/** New pins mirror an explicitly maintained neverDefer list, never create one. */
-export function addAlwaysActive(names: unknown[], configPath: string = userConfigPath()): string[] {
+/** Options for persisting `alwaysActive` pins against the live on-disk policy. */
+export interface PersistAlwaysActiveOptions {
+	configPath?: string;
+	requireLifetime?: PromotionLifetime;
+}
+
+/** Outcome of a locked `alwaysActive` persistence attempt. */
+export interface PersistAlwaysActiveResult {
+	added: string[];
+	alreadyPinned: string[];
+	skipped: string[];
+}
+
+/** Persist pins under lock against live on-disk policy; mirrors an explicitly maintained neverDefer list. */
+export function persistAlwaysActive(
+	names: unknown[],
+	options: PersistAlwaysActiveOptions = {},
+): PersistAlwaysActiveResult {
 	const clean = uniqueNames(names);
 
-	if (clean.length === 0) return [];
+	if (clean.length === 0) return { added: [], alreadyPinned: [], skipped: [] };
 
-	return updateUserConfig(configPath, (file, raw) => {
-		const existing = Array.isArray(raw.alwaysActive) ? raw.alwaysActive : [];
-		const added = clean.filter((name) => !existing.includes(name));
+	return updateUserConfig(options.configPath ?? userConfigPath(), (file, { raw, user }) => {
+		const live = mergeConfig(packageDefaults(), user);
 
-		if (added.length === 0) return [];
-		raw.alwaysActive = [...existing, ...added];
+		if (
+			!live.enabled ||
+			(options.requireLifetime !== undefined && live.promotionLifetime !== options.requireLifetime)
+		) {
+			return { added: [], alreadyPinned: [], skipped: clean };
+		}
+
+		const rawAlways = Array.isArray(raw.alwaysActive) ? raw.alwaysActive : [];
+		const liveAlways = new Set(live.alwaysActive);
+		const liveNeverDeferOnly = new Set(live.neverDefer.filter((name) => !liveAlways.has(name)));
+		const added: string[] = [];
+		const alreadyPinned: string[] = [];
+		const skipped: string[] = [];
+
+		for (const name of clean) {
+			if (SPINE_NAMES.has(name) || isBlocked(name, live) || liveNeverDeferOnly.has(name)) skipped.push(name);
+			else if (liveAlways.has(name)) alreadyPinned.push(name);
+			else added.push(name);
+		}
+
+		if (added.length === 0) return { added, alreadyPinned, skipped };
+		raw.alwaysActive = [...rawAlways, ...added];
 
 		if (Array.isArray(raw.neverDefer)) raw.neverDefer = [...new Set([...raw.neverDefer, ...added])];
 		writeUserConfig(file, raw);
 
-		return added;
+		return { added, alreadyPinned, skipped };
 	});
+}
+
+/** New pins mirror an explicitly maintained neverDefer list, never create one. */
+export function addAlwaysActive(names: unknown[], configPath: string = userConfigPath()): string[] {
+	return persistAlwaysActive(names, { configPath }).added;
 }

@@ -326,6 +326,48 @@ describe("auto-persist promotions", () => {
 		expect(silentFail.notices).toHaveLength(0);
 	});
 
+	it("respects live on-disk blocks, guards, and opt-outs without misleading notifications", async () => {
+		const cases: Record<string, unknown>[] = [
+			{ ...PERSIST, blockedTools: ["weather"], alwaysActive: [], neverDefer: [] },
+			{ ...PERSIST, blockedPrefixes: ["weath"], alwaysActive: [], neverDefer: [] },
+			{ ...PERSIST, alwaysActive: [], neverDefer: ["weather"] },
+			{ ...PERSIST, enabled: false, alwaysActive: [], neverDefer: [] },
+			{ promotionLifetime: "session", alwaysActive: [], neverDefer: [] },
+			{ promotionLifetime: "run", alwaysActive: [], neverDefer: [] },
+		];
+		for (const onDisk of cases) {
+			const h = await promoted({ ...PERSIST, alwaysActive: [], neverDefer: [] });
+			const before = JSON.stringify(onDisk);
+			fs.writeFileSync(h.configFile, before);
+			await h.emit("agent_settled");
+			expect(h.notices).toHaveLength(0);
+			expect(fs.readFileSync(h.configFile, "utf8")).toBe(before);
+		}
+
+		const partial = await host({ ...PERSIST, alwaysActive: [], neverDefer: [] }, [tool("weather"), tool("dangerous")]);
+		await partial.run("promote_tools", { names: ["weather", "dangerous"] });
+		fs.writeFileSync(
+			partial.configFile,
+			JSON.stringify({ ...PERSIST, blockedTools: ["dangerous"], alwaysActive: [], neverDefer: [] }),
+		);
+		await partial.emit("agent_settled");
+		expect(lastNotice(partial)).toMatchObject({ level: "info", text: "pinned alwaysActive: weather" });
+		expect(JSON.parse(fs.readFileSync(partial.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(await partial.emit("tool_call", { toolName: "dangerous" })).toMatchObject({ block: true });
+
+		const confirmedBlocked = await promoted({ ...SESSION, alwaysActive: [], neverDefer: [] });
+		confirmedBlocked.ui.confirm = async () => {
+			fs.writeFileSync(
+				confirmedBlocked.configFile,
+				JSON.stringify({ ...SESSION, blockedTools: ["weather"], alwaysActive: [], neverDefer: [] }),
+			);
+			return true;
+		};
+		await confirmedBlocked.emit("agent_settled");
+		expect(confirmedBlocked.notices).toHaveLength(0);
+		expect(JSON.parse(fs.readFileSync(confirmedBlocked.configFile, "utf8")).alwaysActive).toEqual([]);
+	});
+
 	it("respects a lifetime reload during reconciliation without clearing promotions", async () => {
 		for (const nextLifetime of ["run", "session"] as const) {
 			const h = await host({ ...PERSIST, blockedTools: ["other"] }, [tool("weather"), tool("other")]);

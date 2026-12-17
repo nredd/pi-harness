@@ -2,7 +2,7 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
-import { addAlwaysActive, blockedToolsCautionWarnings, loadConfig, SPINE_NAMES } from "./config.ts";
+import { blockedToolsCautionWarnings, loadConfig, persistAlwaysActive, SPINE_NAMES } from "./config.ts";
 import {
 	isNativePromptOptions,
 	normalizeSystemPromptText,
@@ -213,13 +213,17 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (isFunction(ctx?.ui?.notify)) ctx.ui.notify(message, level);
 	}
 
-	function persistablePromotions(excludeAsked: boolean): string[] {
-		const excluded = new Set([
+	function nonPersistableNames(includePinned: boolean): Set<string> {
+		return new Set([
 			...SPINE_NAMES,
-			...config.alwaysActive,
+			...(includePinned ? config.alwaysActive : []),
 			...config.neverDefer,
 			...controller.configuredBlockedNames(),
 		]);
+	}
+
+	function persistablePromotions(excludeAsked: boolean): string[] {
+		const excluded = nonPersistableNames(true);
 
 		return controller
 			.promotedNames()
@@ -246,22 +250,23 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 				if (!config.enabled || revision !== sessionRevision) return;
 				const livePromoted = new Set(controller.promotedNames());
-				const excluded = new Set([...SPINE_NAMES, ...config.neverDefer, ...controller.configuredBlockedNames()]);
+				const excluded = nonPersistableNames(false);
 				candidates = candidates.filter((name) => livePromoted.has(name) && !excluded.has(name));
 
 				if (candidates.length === 0) return;
 			}
 
-			const added = addAlwaysActive(candidates);
+			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
 			config = loadConfig(undefined, { strict: true });
 			await Promise.resolve(controller.setConfig(config, { resetPromotions: false, clearSessionUnblocks: false }));
 
 			if (revision !== sessionRevision) return;
-			notify(
-				ctx,
-				added.length > 0 ? `pinned alwaysActive: ${added.join(", ")}` : `already pinned: ${candidates.join(", ")}`,
-				"info",
-			);
+
+			if (persisted.added.length > 0) {
+				notify(ctx, `pinned alwaysActive: ${persisted.added.join(", ")}`, "info");
+			} else if (persisted.alreadyPinned.length > 0) {
+				notify(ctx, `already pinned: ${persisted.alreadyPinned.join(", ")}`, "info");
+			}
 		} catch (error) {
 			if (revision !== sessionRevision) return;
 			notify(ctx, `deferred keep-promotion failed: ${errorMessage(error)}`, "error");

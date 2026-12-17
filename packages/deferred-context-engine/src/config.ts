@@ -344,4 +344,4 @@ export function blockedToolsCautionWarnings(config: Partial<Config>): string[] {
 	];
 }
 
-export { addAlwaysActive, removeBlockedTools } from "./config-store.ts";
+export { addAlwaysActive, persistAlwaysActive, removeBlockedTools } from "./config-store.ts";

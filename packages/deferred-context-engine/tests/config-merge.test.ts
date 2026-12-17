@@ -10,6 +10,7 @@ import {
 	loadConfig,
 	mergeConfig,
 	packageDefaults,
+	persistAlwaysActive,
 	removeBlockedTools,
 	stripBlockedConflicts,
 	stripDeferredProtectedConflicts,
@@ -121,6 +122,50 @@ describe("config store", () => {
 		expect(addAlwaysActive([])).toEqual([]);
 		expect(addAlwaysActive(["pin"])).toEqual([]);
 		expect(removeBlockedTools([])).toEqual({ removed: [], missing: [] });
+	});
+
+	it("enforces live on-disk policy under lock in addAlwaysActive and persistAlwaysActive", () => {
+		const file = path.join(directory, "live-policy.json");
+		vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", file);
+		fs.writeFileSync(
+			file,
+			JSON.stringify({
+				promotionLifetime: "persist",
+				blockedTools: ["weather"],
+				blockedPrefixes: ["secret_"],
+				alwaysActive: ["keep"],
+				neverDefer: ["keep", "goal_update"],
+			}),
+		);
+		expect(addAlwaysActive(["weather", "secret_key", "goal_update", "search_tools"], file)).toEqual([]);
+		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual(["keep"]);
+
+		expect(persistAlwaysActive(["weather", "keep", "fresh"], { configPath: file, requireLifetime: "persist" })).toEqual(
+			{
+				added: ["fresh"],
+				alreadyPinned: ["keep"],
+				skipped: ["weather"],
+			},
+		);
+		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual(["keep", "fresh"]);
+
+		expect(persistAlwaysActive(["fresh"])).toEqual({
+			added: [],
+			alreadyPinned: ["fresh"],
+			skipped: [],
+		});
+
+		fs.writeFileSync(file, JSON.stringify({ promotionLifetime: "session", alwaysActive: [] }));
+		expect(persistAlwaysActive(["later"], { configPath: file, requireLifetime: "persist" })).toEqual({
+			added: [],
+			alreadyPinned: [],
+			skipped: ["later"],
+		});
+		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual([]);
+
+		fs.writeFileSync(file, JSON.stringify({ enabled: false, promotionLifetime: "persist", alwaysActive: [] }));
+		expect(addAlwaysActive(["later"], file)).toEqual([]);
+		expect(JSON.parse(fs.readFileSync(file, "utf8")).alwaysActive).toEqual([]);
 	});
 
 	it("rethrows lock failures that are not contention", () => {
