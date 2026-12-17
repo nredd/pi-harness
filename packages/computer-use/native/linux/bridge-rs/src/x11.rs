@@ -232,53 +232,18 @@ fn windows_of(conn: &impl Connection, screen: usize) -> Result<Vec<WindowInfo>, 
 
 const TREE_MAX_DEPTH: usize = 4;
 const TREE_MAX_WINDOWS: usize = 512;
+const WM_STATE_WITHDRAWN: u32 = 0;
 
 /// Discover top-level ICCCM client windows by walking `query_tree` when an X server/WM
-/// (such as Weston XWayland under WSLg) omits `_NET_CLIENT_LIST*`.
+/// (such as Weston XWayland under WSLg) omits `_NET_CLIENT_LIST*`. Fails closed whenever
+/// traversal exceeds the bounded window or depth budget so a partial client list can never
+/// admit an unchecked blocked app.
 fn client_windows_from_tree(
     conn: &impl Connection,
     root: Window,
     wm_state: Atom,
 ) -> Result<Vec<Window>, ProtocolError> {
     client_windows_from_tree_bounded(conn, root, wm_state, TREE_MAX_DEPTH, TREE_MAX_WINDOWS)
-}
-
-struct TreeWalk<'a, C> {
-    conn: &'a C,
-    wm_state: Atom,
-    max_depth: usize,
-    max_windows: usize,
-    visited: usize,
-    clients: Vec<Window>,
-}
-
-impl<C: Connection> TreeWalk<'_, C> {
-    fn visit(&mut self, parent: Window, depth: usize) -> Result<(), ProtocolError> {
-        let tree = self
-            .conn
-            .query_tree(parent)
-            .map_err(xerr)?
-            .reply()
-            .map_err(xerr)?;
-        for child in tree.children {
-            if self.visited >= self.max_windows {
-                return Ok(());
-            }
-            self.visited += 1;
-            let state = self
-                .conn
-                .get_property(false, child, self.wm_state, AtomEnum::ANY, 0, 2)
-                .map_err(xerr)?
-                .reply()
-                .map_err(xerr)?;
-            if state.type_ != x11rb::NONE {
-                self.clients.push(child);
-            } else if depth + 1 < self.max_depth {
-                self.visit(child, depth + 1)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn client_windows_from_tree_bounded(
@@ -288,16 +253,48 @@ fn client_windows_from_tree_bounded(
     max_depth: usize,
     max_windows: usize,
 ) -> Result<Vec<Window>, ProtocolError> {
-    let mut walk = TreeWalk {
-        conn,
-        wm_state,
-        max_depth,
-        max_windows,
-        visited: 0,
-        clients: Vec::new(),
-    };
-    walk.visit(root, 0)?;
-    Ok(walk.clients)
+    let mut queue = std::collections::VecDeque::from([(root, 0usize)]);
+    let mut visited = 0usize;
+    let mut clients = Vec::new();
+    while let Some((parent, depth)) = queue.pop_front() {
+        let tree = conn
+            .query_tree(parent)
+            .map_err(xerr)?
+            .reply()
+            .map_err(xerr)?;
+        if depth >= max_depth {
+            if !tree.children.is_empty() {
+                return Err(err(
+                    "X11 window tree exceeded traversal depth limit",
+                    ErrorCode::InternalError,
+                ));
+            }
+            continue;
+        }
+        for child in tree.children {
+            if visited >= max_windows {
+                return Err(err(
+                    "X11 window tree exceeded traversal window limit",
+                    ErrorCode::InternalError,
+                ));
+            }
+            visited += 1;
+            let state = conn
+                .get_property(false, child, wm_state, AtomEnum::ANY, 0, 2)
+                .map_err(xerr)?
+                .reply()
+                .map_err(xerr)?;
+            if state.type_ != x11rb::NONE {
+                if state.value32().and_then(|mut values| values.next()) != Some(WM_STATE_WITHDRAWN)
+                {
+                    clients.push(child);
+                }
+            } else {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    Ok(clients)
 }
 
 /// Pair each root with its best-ranked X11 window of the same PID, title first, then
@@ -5270,7 +5267,7 @@ mod wire_tests {
         assert!(labels.iter().any(|l| l == "WM_STATE"), "{labels:?}");
         assert_eq!(
             listed.iter().map(|w| w.id).collect::<Vec<_>>(),
-            vec![0x402, 0x401]
+            vec![0x401, 0x402]
         );
         let vault = listed.iter().find(|w| w.id == 0x401).unwrap();
         assert_eq!(
@@ -5313,7 +5310,7 @@ mod wire_tests {
             (0x300, vec![0x301]),
             (0x301, vec![0x401]),
         ]);
-        // Max depth 2 stops before descending into `0x301` -> misses `0x401`, finds `0x402`.
+        // Max depth 2 stops at `0x301`, which still has child `0x401` -> fail closed.
         let (client, server) = UnixStream::pair().unwrap();
         let tree_depth = tree.clone();
         let served = std::thread::spawn(move || {
@@ -5322,12 +5319,26 @@ mod wire_tests {
         let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
         let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
         let wm_state = intern(&conn, "WM_STATE").unwrap();
-        let limited_depth = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 2, 32).unwrap();
+        let limited_depth = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 2, 32);
         drop(conn);
         served.join().unwrap();
-        assert_eq!(limited_depth, vec![0x402]);
+        assert_eq!(limited_depth.unwrap_err().code, ErrorCode::InternalError);
 
-        // Max windows 1 stops after the first visited child (`0x300` has no `WM_STATE`).
+        // An empty leaf container at max_depth has no unexamined descendants -> succeeds.
+        let leaf_tree = HashMap::from([(ROOT, vec![0x300, 0x402]), (0x300, vec![0x301])]);
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(server, windows(None), leaf_tree, Vec::new(), None)
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let leaf_listed = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 2, 32).unwrap();
+        drop(conn);
+        served.join().unwrap();
+        assert_eq!(leaf_listed, vec![0x402]);
+
+        // Max windows 1 stops before inspecting `0x402` -> fail closed.
         let (client, server) = UnixStream::pair().unwrap();
         let served = std::thread::spawn(move || {
             serve_with_tree(server, windows(None), tree, Vec::new(), None)
@@ -5335,9 +5346,30 @@ mod wire_tests {
         let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
         let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
         let wm_state = intern(&conn, "WM_STATE").unwrap();
-        let limited_count = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 4, 1).unwrap();
+        let limited_count = client_windows_from_tree_bounded(&conn, ROOT, wm_state, 4, 1);
         drop(conn);
         served.join().unwrap();
-        assert!(limited_count.is_empty());
+        assert_eq!(limited_count.unwrap_err().code, ErrorCode::InternalError);
+
+        // WithdrawnState (0) windows are omitted rather than listed.
+        let withdrawn_tree = HashMap::from([(ROOT, vec![0x402])]);
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || {
+            serve_with_tree(
+                server,
+                windows(None),
+                withdrawn_tree,
+                vec![("WM_STATE", Some((6, 32, words(&[0, 0]), 0)))],
+                None,
+            )
+        });
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let wm_state = intern(&conn, "WM_STATE").unwrap();
+        let withdrawn_listed =
+            client_windows_from_tree_bounded(&conn, ROOT, wm_state, 4, 32).unwrap();
+        drop(conn);
+        served.join().unwrap();
+        assert!(withdrawn_listed.is_empty());
     }
 }

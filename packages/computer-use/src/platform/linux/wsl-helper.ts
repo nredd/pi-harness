@@ -7,8 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
 import { assertPlatformArchitecture } from "../architecture.ts";
 import { replyLost } from "../reply-lost.ts";
-import type { PlatformDiagnostics } from "../types.ts";
-import type { WindowsHelperTransport } from "../windows/backend.ts";
+import type { ComputerUsePlatformBackend, PlatformDiagnostics } from "../types.ts";
+import { createWindowsBackend, type WindowsHelperTransport } from "../windows/backend.ts";
 import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
@@ -152,6 +152,11 @@ export class WslHelperClient implements WindowsHelperTransport {
 		if (signal?.aborted) throw new Error("Operation aborted.");
 	}
 
+	/** True when no shutdown, fault, refusal, or active request has dirtied this transport. */
+	isCleanIdle(): boolean {
+		return !this.lifetime.signal.aborted && this.queued === 0 && !this.reply && !this.compatibilityRefused;
+	}
+
 	/** Terminal after timeout/abort: no late response can authorize another request. */
 	dispose(): void {
 		this.lifetime.abort();
@@ -245,9 +250,10 @@ export class WslHelperClient implements WindowsHelperTransport {
 		this.check(options?.signal);
 		const readOnly = READ_ONLY_COMMANDS.has(cmd);
 		if (!readOnly && this.compatible && !this.hasEffectTimeBlocklist) throw new WslMutationUnavailableError();
-		const timeoutMs = options?.timeoutMs ?? 15_000;
-		if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS)
-			throw new Error(`WSL command timeout must be between 1 and ${MAX_TIMEOUT_MS}ms.`);
+		const rawTimeoutMs = options?.timeoutMs ?? 15_000;
+		if (!Number.isFinite(rawTimeoutMs) || rawTimeoutMs < 1)
+			throw new Error("WSL command timeout must be a positive finite number.");
+		const timeoutMs = Math.min(rawTimeoutMs, MAX_TIMEOUT_MS);
 		if (this.queued >= MAX_PENDING) throw new Error("WSL host helper queue is full.");
 		const id = randomUUID();
 		const requestArgs = readOnly ? args : { ...args, blockedApps: effectiveWindowsBlockedApps() };
@@ -399,4 +405,22 @@ export class WslHelperClient implements WindowsHelperTransport {
 		if (signal.aborted) throw new Error("Operation aborted; input lease retained.");
 		await rmdir(this.config.lock);
 	}
+}
+
+/**
+ * Build the WSL -> Windows platform backend so clean-idle session resets (`/new`, `/resume`,
+ * `/reload`) recycle the stdio helper cleanly while faulted or in-flight transports stay closed.
+ */
+export function createWslWindowsBackend(config: WslHostHelperConfig): ComputerUsePlatformBackend {
+	let client = new WslHelperClient(config);
+	const transport: WindowsHelperTransport = {
+		ensureInstalled: (signal) => client.ensureInstalled(signal),
+		command: (cmd, args, options) => client.command(cmd, args, options),
+		dispose() {
+			const cleanIdle = client.isCleanIdle();
+			client.dispose();
+			if (cleanIdle) client = new WslHelperClient(config);
+		},
+	};
+	return createWindowsBackend(transport);
 }

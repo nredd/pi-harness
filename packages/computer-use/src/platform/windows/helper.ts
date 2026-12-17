@@ -12,6 +12,7 @@ const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
+/** Commands that invoke effect-time blocklist checks and require Windows input capabilities. */
 export const WINDOWS_INPUT_COMMANDS = new Set([
 	"look",
 	"screenshot",
@@ -23,6 +24,7 @@ export const WINDOWS_INPUT_COMMANDS = new Set([
 
 /** Capability identifying helper-side effect-time executable blocking. */
 export const WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY = "effect-time-blocklist-v1";
+/** Capability identifying fail-closed live target admission before input or look capture. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
 
 /** Capability identifying read-only native session diagnostics. */

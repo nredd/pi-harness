@@ -99,7 +99,7 @@ pub fn admit_owners(
 }
 
 /// Require a foreground owner unless the foreground focus hint runs with no active foreground window.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[cfg(any(windows, test))]
 fn foreground_owner_required(allow_no_foreground: bool, foreground_hwnd: isize) -> bool {
     !allow_no_foreground || foreground_hwnd != 0
 }

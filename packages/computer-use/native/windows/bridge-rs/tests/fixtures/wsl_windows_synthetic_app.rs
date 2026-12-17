@@ -23,17 +23,15 @@ mod native {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetWindowTextLengthW, GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW,
         SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON,
-        CW_USEDEFAULT, ES_AUTOHSCROLL, HMENU, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT,
-        WM_PRINTCLIENT, WM_SYSCOMMAND, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
-        WS_TABSTOP, WS_VISIBLE,
+        ES_AUTOHSCROLL, HMENU, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+        WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_LBUTTONUP, WM_PAINT, WM_PRINTCLIENT,
+        WM_SYSCOMMAND, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     };
 
     const ID_APPLY_BUTTON: usize = 102;
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
     static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
-    static LABEL_HWND: AtomicIsize = AtomicIsize::new(0);
 
     unsafe fn set_text(hwnd: HWND, text: &str) {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
@@ -281,7 +279,7 @@ mod native {
             .expect("create status label");
             STATUS_HWND.store(status.0 as isize, Ordering::SeqCst);
 
-            let noninvokable = CreateWindowExW(
+            let _noninvokable = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("PiWslNoninvokableControl"),
                 w!("Awaiting assistive discovery"),
@@ -296,9 +294,7 @@ mod native {
                 None,
             )
             .expect("create noninvokable child");
-            LABEL_HWND.store(noninvokable.0 as isize, Ordering::SeqCst);
 
-            let _ = CW_USEDEFAULT;
             let _ = ShowWindow(root, SW_SHOW);
             tx.send(root.0 as isize).expect("publish root hwnd");
 

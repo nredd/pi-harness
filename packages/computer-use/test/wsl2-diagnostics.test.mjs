@@ -7,9 +7,14 @@ import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test, vi } from "vitest";
 import { effectiveWindowsBlockedApps, loadComputerUseConfig } from "../src/config.ts";
 import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
-import { platformBackendForRuntime } from "../src/platform/index.ts";
+import { platformBackendForRuntime, platformNameForRuntime } from "../src/platform/index.ts";
 import { wslProbe } from "../src/platform/linux/wsl.ts";
-import { bounded, WslHelperClient, wslHostHelperConfig } from "../src/platform/linux/wsl-helper.ts";
+import {
+	bounded,
+	createWslWindowsBackend,
+	WslHelperClient,
+	wslHostHelperConfig,
+} from "../src/platform/linux/wsl-helper.ts";
 import { createWindowsBackend } from "../src/platform/windows/backend.ts";
 
 const fsFault = vi.hoisted(() => ({ realpath: undefined, mkdir: undefined, lstat: undefined, rmdir: undefined }));
@@ -338,6 +343,10 @@ test("WSL host opt-in validates explicit identity and refuses CI without enablin
 	try {
 		assert.equal(wslHostHelperConfig(), undefined);
 		assert.equal(platformBackendForRuntime("linux").name, "linux");
+		assert.equal(platformNameForRuntime("linux"), "linux");
+		assert.equal(platformNameForRuntime("darwin"), "macos");
+		assert.equal(platformNameForRuntime("win32"), "windows");
+		assert.equal(platformNameForRuntime("freebsd"), "linux");
 		env = { PI_COMPUTER_USE_WSL_HOST: "1" };
 		assert.throws(() => wslHostHelperConfig(), /interactive WSL/);
 		env.WSL_DISTRO_NAME = "Synthetic";
@@ -360,6 +369,7 @@ test("WSL host opt-in validates explicit identity and refuses CI without enablin
 		assert.throws(() => wslHostHelperConfig(), /HOST_LOCK/);
 		env.PI_COMPUTER_USE_WSL_HOST_LOCK = "/mnt/c/Fixture/input-lock";
 		assert.equal(wslHostHelperConfig().sha256, "a".repeat(64));
+		assert.equal(platformNameForRuntime("linux"), "windows");
 		assert.equal(platformBackendForRuntime("linux").name, "windows");
 		env.CI = "1";
 		assert.throws(() => platformBackendForRuntime("linux"), /never a CI runner/);
@@ -462,9 +472,10 @@ test("WSL provenance refuses changed, linked and nonexecutable helpers before sp
 
 test("WSL bounds requests and deadlines before execution", async () => {
 	await withClient(async (client, config) => {
-		for (const timeoutMs of [0, -1, NaN, Infinity, 120001])
-			await assert.rejects(client.command("echo", {}, { timeoutMs }), /between 1 and 120000/);
+		for (const timeoutMs of [0, -1, NaN, Infinity])
+			await assert.rejects(client.command("echo", {}, { timeoutMs }), /positive finite number/);
 		assert.equal((await client.command("echo", {}, { timeoutMs: 33_000 })).cmd, "echo");
+		assert.equal((await client.command("echo", {}, { timeoutMs: 300_000 })).cmd, "echo");
 		await assert.rejects(client.command("echo", { text: "x".repeat(1024 * 1024) }), /request exceeded/);
 		await assert.rejects(client.command("echo", {}, { signal: AbortSignal.abort() }), /aborted/);
 		await mkdir(config.lock);
@@ -963,4 +974,26 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 		delete process.env.PI_TEST_WSL_ROOTS_FILE;
 		Object.assign(wslProbe, realProbe);
 	}
+});
+
+test("createWslWindowsBackend recycles clean-idle transports across shutdown while tainted ones stay closed", async () => {
+	const hangFocusSource = fixture.replace(
+		"if (r.cmd === 'hang') return;",
+		"if (r.cmd === 'hang' || r.cmd === 'focusWindow') return;",
+	);
+	await withClient(async (_client, config) => {
+		const backend = createWslWindowsBackend(config);
+		try {
+			await backend.ensureReady({}, { lastPermissionCheckAt: 0 });
+			assert.deepEqual(await backend.listRoots({}), []);
+			await backend.shutdown?.();
+			assert.deepEqual(await backend.listRoots({}), []);
+			await assert.rejects(backend.focusWindow({ pid: 7 }, AbortSignal.timeout(50)), /abort|reply lost/i);
+			await backend.shutdown?.();
+			await assert.rejects(backend.listRoots({}), /transport is closed/);
+		} finally {
+			await backend.shutdown?.();
+			await rm(config.lock, { recursive: true, force: true });
+		}
+	}, hangFocusSource);
 });

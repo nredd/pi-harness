@@ -539,6 +539,8 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         instance,
         windows_bridge::desktop::validated_bounds(root_hwnd, Some(instance.pid)),
     )?;
+    #[cfg(windows)]
+    input::admit_target(root_hwnd)?;
     let kind = root.get("kind").and_then(Value::as_str).unwrap_or("window");
     let is_outline_only = kind == "menu" || !include_image;
     #[cfg(not(windows))]
@@ -1214,6 +1216,8 @@ fn act_on_ref(
     // UIA delivery below resolves its element again and refuses it unless the window
     // is still the observed instance after that resolution.
     live_ref_target(&element, record.instance)?;
+    #[cfg(windows)]
+    input::admit_target(element.hwnd)?;
     match parsed.action.as_str() {
         "press" | "click" => match windows_bridge::uia::press(
             element.hwnd,
@@ -1338,6 +1342,8 @@ fn coordinate_fallback(
             },
             || {
                 validate()?; // Re-resolve immediately before any mutation.
+                #[cfg(windows)]
+                input::admit_target(element.hwnd)?;
                 if matches!(parsed.action.as_str(), "setText" | "typeText" | "keypress") {
                     windows_bridge::uia::focus_for_input(
                         element.hwnd,

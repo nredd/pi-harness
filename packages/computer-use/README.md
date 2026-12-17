@@ -253,10 +253,12 @@ runs those cases; portable negative-coordinate tests do not substitute for that 
 
 Windows helper verification is deferred. CI currently exercises Linux and macOS.
 
-Local Rust tests and Windows-target type checks are NOT Windows link/run proof. The full #673 matrix
-still needs an authorized interactive Windows/WSL2 owner: rich-app labels, non-invokable control input,
-image read-back, minimized/focus/layout changes, mixed DPI/negative origins, desktop/session/permission
-refusals, two actual Pi sessions and retained-lease recovery. No owner target or CI interop is activated.
+Local Rust unit tests and Windows-target cross-compiles are NOT Windows runtime proof. Single-monitor
+96 DPI WSL2 -> Windows synthetic acceptance (`test:wsl-windows-smoke` and `disposable_windows_fixture`)
+exercised unread labels, UIA and HID fallback controls, screenshot read-back, minimize/restore transitions,
+desktop/session/blocklist refusals, concurrent Pi session queueing, and retained-lease safety (`#1754`).
+Mixed-DPI and negative-origin multi-monitor desktop execution remains explicit `NOT RUN` unless an
+authorized interactive multi-monitor host runs those cases.
 
 ## Tools
 
@@ -1698,7 +1700,7 @@ AT-SPI semantic presses/clicks and editable-text replacement are attempted first
 
 ## Windows windows are missing under WSL2
 
-`find_roots` returns no roots, or `observe_ui` reports `No frontmost window was available. Running under WSL2: ...`, when the target is a Windows host app. The WSL2 guest cannot reach host windows; only Linux apps in the guest are visible. See [Run on Linux](./linux.mdx) and nredd/pi-harness#668.
+`find_roots` returns no roots, or `observe_ui` reports `No frontmost window was available. Running under WSL2: ...`, when the target is a Windows host app and opt-in host bridging is disabled. By default the WSL2 guest reaches only Linux/WSLg apps; to control Windows host apps over explicit stdio interop, configure `PI_COMPUTER_USE_WSL_HOST=1` per [Windows host control from WSL2](#windows-host-control-from-wsl2). See [Run on Linux](./linux.mdx) and nredd/pi-harness#668.
 
 ## Repair a missing macOS helper
 
