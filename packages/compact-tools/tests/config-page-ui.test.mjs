@@ -213,6 +213,25 @@ test("config page covers search hint, custom preview limit, regrouping, native h
 			},
 		});
 
+		// Cover minimal tool list (<= 20 items, enableSearch disabled).
+		const minimalTools = createDefaultConfig();
+		minimalTools.tools = { read: { mode: "compact" } };
+		setConfig(minimalTools);
+		await openConfigPage({
+			ui: {
+				async custom(factory) {
+					const page = factory(
+						{ requestRender() {} },
+						{ fg: (_color, text) => text, bold: (text) => text },
+						{},
+						() => {},
+					);
+					assert.ok(!page.render(80).some((line) => line.includes("输入过滤")));
+				},
+				notify: (...args) => notifications.push(args),
+			},
+		});
+
 		// Cover custom tool lookup and missing preset tool in presetOf when default matches preset.
 		const missingTool = createDefaultConfig();
 		delete missingTool.tools.read;

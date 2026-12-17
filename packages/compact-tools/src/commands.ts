@@ -86,6 +86,7 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 		const enabled = value === "on";
 		setGroupingEnabled(enabled);
 		regroupFromTranscript(ctx.sessionManager);
+		repaintRenderedRows();
 		notify(ctx, `分组已${enabled ? "开启" : "关闭"}（运行时生效；写盘请改 config.json）`);
 		return;
 	}

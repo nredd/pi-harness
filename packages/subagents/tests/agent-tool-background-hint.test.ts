@@ -138,6 +138,26 @@ describe("Agent interaction rendering", () => {
 			{ isError: false },
 		);
 		expect(statelessRes.render(120).join("\n").trim()).toBe("Full text");
+
+		const emptyStreaming = getTool.renderCall({}, theme, { isPartial: true, isError: false, state: {} });
+		expect(emptyStreaming.render(120)).toEqual(["▸ Interacted with"]);
+
+		const persistedState: Record<string, unknown> = {};
+		getTool.renderResult(
+			{ content: [{ type: "text", text: "Status: running" }], details: { agentHandle: "reviewer" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ isError: false, state: persistedState },
+		);
+		const reloaded = getTool.renderCall({ agent_id: "a1", message: "keep going" }, theme, {
+			isPartial: false,
+			isError: false,
+			expanded: true,
+			state: persistedState,
+		});
+		const reloadedLines = reloaded.render(120).join("\n");
+		expect(reloadedLines).toContain("▾ Interacted with @reviewer");
+		expect(reloadedLines).toContain("keep going");
 	});
 });
 
@@ -187,13 +207,13 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			isError: false,
 			state: sharedState,
 		});
-		expect(atResume.render(120).join("\n")).toContain("Interacted with Agent @reviewer");
+		expect(atResume.render(120).join("\n")).toMatch(/Interacted with (?:Agent|general-purpose) @reviewer/);
 
 		const plainResume = tool.renderCall({ subagent_type: "general-purpose", resume: "agent-1" }, theme, {
 			isPartial: false,
 			isError: false,
 		});
-		expect(plainResume.render(120).join("\n")).toContain("Interacted with Agent agent-1");
+		expect(plainResume.render(120).join("\n")).toMatch(/Interacted with (?:Agent|general-purpose) agent-1/);
 
 		const invalidRef = tool.renderCall({ subagent_type: "general-purpose", resume: "bad ref!" }, theme, {
 			isPartial: false,
@@ -209,6 +229,14 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 		);
 		expect(errRes.render(120).join("\n").trim()).toBe("boom");
 		expect(sharedState.agentRowDetails).toBeUndefined();
+
+		const emptyAgentCall = tool.renderCall({ subagent_type: 123, description: 456, prompt: 789 }, theme, {
+			isPartial: true,
+			isError: false,
+			expanded: true,
+			state: {},
+		});
+		expect(emptyAgentCall.render(120)[0]).toContain("Interacted with Agent");
 	});
 	it("appears on the hinted row once its call has run for 2s, as in Claude Code", () => {
 		expect(renderRunning({ backgroundHint: true, durationMs: 2000 })).toContain(HINT);

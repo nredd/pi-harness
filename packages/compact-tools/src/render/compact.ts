@@ -238,7 +238,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					typeof (result.details as { diff?: unknown } | undefined)?.diff === "string" && !hasDiffBody(text);
 				state.resultBase = rendered;
 				const inner =
-					base?.renderResult && text.trim() && !previewOwnsBody
+					!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
 						? new EmptyFallback(rendered, () => fallbackResult(result, theme, padX))
 						: rendered;
 				if (selfShell && base?.renderResult) {

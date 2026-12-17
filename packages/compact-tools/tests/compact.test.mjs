@@ -122,14 +122,45 @@ test("broken custom call and result renderers fall back to readable output", () 
 	assert.ok(plain(lines).some((line) => line.includes("useful output")));
 });
 
-test("subagent calls preserve their custom renderer by default", () => {
+test("custom-rendered harness tools preserve their custom renderer by default", () => {
 	const base = { renderCall: () => new Text("custom call", 0, 0), renderResult: () => new Text("custom result", 0, 0) };
-	for (const name of ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
+	for (const name of [
+		"Agent",
+		"get_subagent_result",
+		"steer_subagent",
+		"stop_subagent",
+		"SubagentWorkflow",
+		"search_tools",
+		"list_capabilities",
+		"promote_tools",
+		"todo",
+		"plan_mode_question",
+		"plan_mode_complete",
+		"web_search",
+		"fetch_content",
+		"get_search_content",
+	]) {
 		assert.equal(
 			resolver(name, () => base),
 			base,
 		);
 	}
+});
+
+test("renderShell: self tools skip EmptyFallback when expanded result is empty", () => {
+	const base = {
+		renderShell: "self",
+		renderCall: () => new Text("boxed call+result", 0, 0),
+		renderResult: () => new Text("", 0, 0),
+	};
+	const definition = resolver("custom-self-shell", () => base);
+	const lines = renderWith(
+		"custom-self-shell",
+		{ query: "example" },
+		{ content: [{ type: "text", text: "should not duplicate" }], details: {} },
+		{ definition, expanded: true },
+	);
+	assert.deepEqual(plain(lines), ["", "boxed call+result"]);
 });
 
 test("read collapses to one content row with range stats", () => {

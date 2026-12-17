@@ -226,6 +226,7 @@ import {
 	AgentResultView,
 	type AgentRowLive,
 	agentRowSummary,
+	formatInteractionIdentity,
 	keepRowTicking,
 	keepTicking,
 } from "./ui/agent-row.ts";
@@ -2605,15 +2606,19 @@ Terse command-style prompts produce shallow, generic work.
 			// wraps, so closing here would leave that padding untinted, and HTML export closes
 			// any open span per line anyway. No badge means no tint, so an uncolored agent
 			// renders exactly the line it always did.
-			const rowBackground = hasAgentBadge(args.subagent_type)
+			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
+			const rowBackground = hasAgentBadge(subagentType)
 				? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
 				: "";
-			const desc = args.description ?? "";
-			const name = renderAgentName(args.subagent_type, theme, {
+			const desc = typeof args.description === "string" ? args.description : "";
+			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: "toolTitle",
 				restoreBackground: rowBackground,
 				bold: true,
 			});
+			const requestedName = typeof args.name === "string" ? args.name : undefined;
+			const requestedResume = typeof args.resume === "string" ? args.resume : undefined;
+			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
 			// Stock Pi renders the call and result separately. Both components share
 			// state, so the call can display the live result on the same line.
 			const state = context.state as { agentRowDetails?: AgentDetails } | undefined;
@@ -2622,17 +2627,11 @@ Terse command-style prompts produce shallow, generic work.
 					const record = state?.agentRowDetails?.agentId
 						? agentRowLive.getRecord(state.agentRowDetails.agentId)
 						: undefined;
-					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? args.name;
-					const rawIdentity = handle ?? args.resume;
-					const clean = rawIdentity ? rawIdentity.replace(/^@/, "") : "";
-					const identity = rawIdentity
-						? /^[a-zA-Z0-9_-]+$/.test(clean)
-							? ` ${handle || rawIdentity.startsWith("@") ? "@" : ""}${clean}`
-							: " (invalid agent reference)"
-						: "";
+					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
+					const identity = formatInteractionIdentity(handle, requestedResume);
 					return `${rowBackground}${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
 				},
-				context.expanded ? args.prompt : undefined,
+				prompt,
 				theme,
 				state
 					? () =>
@@ -2808,6 +2807,7 @@ Terse command-style prompts produce shallow, generic work.
 				displayName,
 				description: params.description,
 				subagentType,
+				agentHandle: undefined as string | undefined,
 				modelName,
 				modelNote: modelNoteOf(undefined),
 				modelFallback: modelFallbackOf(undefined),
@@ -2836,6 +2836,7 @@ Terse command-style prompts produce shallow, generic work.
 					return rec
 						? {
 								...detailBase,
+								agentHandle: rec.alias ?? rec.handle,
 								modelNote: modelNoteOf(rec),
 								modelFallback: modelFallbackOf(rec),
 								modelTier: rec.modelTier,
@@ -2849,6 +2850,7 @@ Terse command-style prompts produce shallow, generic work.
 					displayName: getDisplayName(type),
 					description: rec.description,
 					subagentType: type,
+					agentHandle: rec.alias ?? rec.handle,
 					modelName: recModelName,
 					modelNote: modelNoteOf(rec),
 					modelFallback: modelFallbackOf(rec),
@@ -2987,6 +2989,7 @@ Terse command-style prompts produce shallow, generic work.
 					if (!reopened.ok) return errorResult(`${continued}${couldNotResume(`agent "${latest}"`, reopened.failure)}`);
 					// No `.output` line: like every non-tool spawn it writes none, and
 					// the session file it reopened is the full transcript.
+					const reopenedRecord = manager.getRecord(reopened.id);
 					return textResult(
 						`${continued}Agent resumed in background, reopening evicted agent ${latest}.\n` +
 							`Agent ID: ${reopened.id} (new; ${params.resume} also resolves to it)\n` +
@@ -2994,6 +2997,17 @@ Terse command-style prompts produce shallow, generic work.
 							`Session file: ${entry.sessionFile}\n` +
 							`\nYou will be notified when this agent completes.\n` +
 							`Use get_subagent_result to retrieve full results, or steer_subagent to send it messages.`,
+						{
+							...detailBaseFor(reopenedRecord),
+							displayName: getDisplayName(entry.type),
+							description: entry.description,
+							subagentType: entry.type,
+							toolUses: 0,
+							tokens: "",
+							durationMs: 0,
+							status: "background" as const,
+							agentId: reopened.id,
+						},
 					);
 				}
 				if (!isTopLevelAgent(existing)) {
@@ -3303,6 +3317,7 @@ Terse command-style prompts produce shallow, generic work.
 					// changes — "thinking…" would be a lie for an agent that has not
 					// started and may not for minutes.
 					status: "running",
+					agentId: fgId,
 					activity:
 						queuedAhead === undefined
 							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall)

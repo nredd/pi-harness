@@ -1,7 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type CommandHost, registerCommands } from "./commands.ts";
 import { loadConfig } from "./config.ts";
-import { type GroupingHost, hasRegisteredMembers, registerGroupingEvents, seedHistoricalGroups } from "./grouping.ts";
+import {
+	clearRenderedRows,
+	type GroupingHost,
+	hasRegisteredMembers,
+	registerGroupingEvents,
+	seedHistoricalGroups,
+} from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 
 /**
@@ -36,6 +42,15 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		// before or after this event, so never drop members that are still painted.
 		seedHistoricalGroups(ctx.sessionManager.buildContextEntries(), {
 			preserveMembers: hasRegisteredMembers(),
+		});
+	});
+
+	pi.on("session_compact", (_event, ctx) => {
+		// Compaction clears and recreates every ToolExecutionComponent in chat, so
+		// drop stale callbacks and re-seed only the kept post-compaction entries.
+		clearRenderedRows();
+		seedHistoricalGroups(ctx.sessionManager.buildContextEntries(), {
+			preserveMembers: false,
 		});
 	});
 }

@@ -40,6 +40,19 @@ export interface AgentRowLive {
 /** Statuses after which nothing about the run changes any more. */
 const TERMINAL = new Set(["completed", "steered", "aborted", "stopped", "error"]);
 
+/**
+ * Format the target suffix for `Interacted with <target>` rows.
+ * Preserves `@handle` prefixes for resolved handles and validates raw IDs
+ * or handles while safely ignoring missing or non-string streaming inputs.
+ */
+export function formatInteractionIdentity(resolvedHandle: string | undefined, rawRef: unknown): string {
+	const candidate = resolvedHandle ?? (typeof rawRef === "string" ? rawRef : undefined);
+	if (!candidate) return "";
+	const clean = candidate.replace(/^@/, "");
+	if (!/^[a-zA-Z0-9_-]+$/.test(clean)) return " (invalid agent reference)";
+	return ` ${resolvedHandle || candidate.startsWith("@") ? "@" : ""}${clean}`;
+}
+
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
@@ -258,7 +271,7 @@ export class AgentCallView implements Component {
 		const summary = this.summary?.();
 		const header = typeof this.header === "string" ? this.header : this.header();
 		const lines = [truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width)];
-		if (this.prompt) {
+		if (typeof this.prompt === "string" && this.prompt.length > 0) {
 			const wrapped = this.prompt
 				.split("\n")
 				.flatMap((line) => wrapTextWithAnsi(this.theme.fg("dim", `  ${line}`), width));

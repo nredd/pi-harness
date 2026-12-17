@@ -112,7 +112,7 @@ hermetic verification gate. Without that opt-in, `test:e2e` runs the scripted fa
 `npm run check` runs the package's Node and Bun suites through `../test-lib/src/run-vitest.ts`.
 The four session scenario
 files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tests/scenarios/worktree-isolation-e2e.test.ts`) run under
-both engines. They target stock Pi 1.9 via the shared test workspace’s `createHarness`
+both engines. They target stock Pi 1.10 via the shared test workspace’s `createHarness`
 and `createInteractiveHarness`/`@xterm/headless`, real child sessions and git, one injected extension
 clock, promise-held tools/streams and raw SGR mouse input. Homes, settings and provider credentials
 are fixtures; no installed pi or real-clock sleeps are needed. The shared faux runtime uses the host's real `withBeforeProviderRequest` facade.

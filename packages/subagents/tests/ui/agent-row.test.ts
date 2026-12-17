@@ -6,6 +6,7 @@ import {
 	AgentResultView,
 	type AgentRowLive,
 	agentRowSummary,
+	formatInteractionIdentity,
 	isRowLive,
 	keepRowTicking,
 	keepTicking,
@@ -309,5 +310,21 @@ describe("agentRowSummary without a record", () => {
 	it("leads the unclamped summary with the fallback flag", () => {
 		const details = makeDetails({ status: "completed", modelFallback: { input: "ghost", used: "anthropic/x" } });
 		expect(agentRowSummary(details, live(undefined), theme, NOW)).toMatch(/^✓ \[fallback\] done/);
+	});
+});
+
+describe("formatInteractionIdentity and AgentCallView streaming guards", () => {
+	it("formats resolved handles, raw references, invalid inputs, and empty streaming args", () => {
+		expect(formatInteractionIdentity("reviewer", "a1")).toBe(" @reviewer");
+		expect(formatInteractionIdentity(undefined, "@reviewer")).toBe(" @reviewer");
+		expect(formatInteractionIdentity(undefined, "a1")).toBe(" a1");
+		expect(formatInteractionIdentity(undefined, "bad ref")).toBe(" (invalid agent reference)");
+		expect(formatInteractionIdentity(undefined, {})).toBe("");
+		expect(formatInteractionIdentity(undefined, "")).toBe("");
+	});
+
+	it("ignores non-string prompts on AgentCallView", () => {
+		const view = new AgentCallView("▸ Interacted with Agent", 123 as never, theme);
+		expect(view.render(80)).toEqual(["▸ Interacted with Agent"]);
 	});
 });

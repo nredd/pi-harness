@@ -28,7 +28,7 @@ import { modelSelectionNote } from "./model-selection.ts";
 import { planSteerBlocked, planSteerRefusal } from "./plan-mode-children.ts";
 import { getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentRecord } from "./types.ts";
-import { AgentCallView } from "./ui/agent-row.ts";
+import { AgentCallView, formatInteractionIdentity } from "./ui/agent-row.ts";
 import { formatCost, formatDuration, getDisplayName } from "./ui/agent-widget.ts";
 import { getLifetimeCost, getSessionContextPercent } from "./usage.ts";
 import type { WorkflowTask } from "./workflow/task.ts";
@@ -97,12 +97,25 @@ export function createStopActions(
 
 interface InteractionState {
 	summary?: string;
+	agentHandle?: string;
 }
 
 interface InteractionRenderContext {
 	state: unknown;
 	expanded: boolean;
 	isError: boolean;
+}
+
+function refHandle(ref: AgentRef | undefined): string | undefined {
+	if (!ref) return undefined;
+	if (ref.state === "saved") {
+		const entry = ref.tombstone ?? ref.note;
+		return entry?.alias ?? entry?.handle;
+	}
+	if (ref.state === "live" || ref.state === "queued" || ref.state === "retained") {
+		return ref.record.alias ?? ref.record.handle;
+	}
+	return undefined;
 }
 
 function interactionResult(
@@ -120,6 +133,8 @@ function interactionResult(
 		const lines = text.split("\n");
 		const summary = lines.find((line) => line.includes("Status:")) ?? lines.find((line) => line.trim()) ?? "";
 		state.summary = `${context.isError ? "error: " : ""}${summary}`;
+		const detailsHandle = (result.details as { agentHandle?: unknown } | undefined)?.agentHandle;
+		if (typeof detailsHandle === "string") state.agentHandle = detailsHandle;
 	}
 	return new Text(options.expanded || !state ? text : "", 0, 0);
 }
@@ -167,25 +182,24 @@ export function registerControlTools(deps: ControlToolDeps): void {
 		stopActions: { stopAgent, describeStoppable },
 	} = deps;
 
+	function withHandle(res: AgentToolResult, agentHandle: string | undefined): AgentToolResult {
+		return agentHandle ? { ...res, details: { agentHandle } } : res;
+	}
+
 	function interactionCall(
-		args: { agent_id: string; message?: string },
+		args: { agent_id?: unknown; message?: unknown },
 		theme: Theme,
 		context: InteractionRenderContext,
 	): AgentCallView {
 		const state = context.state as InteractionState | undefined;
-		const ref = resolveSessionRef(args.agent_id, "process");
-		const record = ref.state === "live" || ref.state === "queued" || ref.state === "retained" ? ref.record : undefined;
-		const raw = record?.alias ?? record?.handle ?? args.agent_id;
-		const clean = raw.replace(/^@/, "");
-		const valid = /^[a-zA-Z0-9_-]+$/.test(clean);
-		const identity = valid
-			? record?.alias || record?.handle || raw.startsWith("@")
-				? `@${clean}`
-				: clean
-			: "(invalid agent reference)";
+		const rawAgentId = typeof args.agent_id === "string" ? args.agent_id : "";
+		const ref = rawAgentId ? resolveSessionRef(rawAgentId, "process") : undefined;
+		const handle = refHandle(ref) ?? state?.agentHandle;
+		const identity = formatInteractionIdentity(handle, rawAgentId);
+		const message = context.expanded && typeof args.message === "string" ? args.message : undefined;
 		return new AgentCallView(
-			`${context.expanded ? "▾" : "▸"} Interacted with ${identity}`,
-			context.expanded ? args.message : undefined,
+			`${context.expanded ? "▾" : "▸"} Interacted with${identity}`,
+			message,
 			theme,
 			state ? () => state.summary ?? "" : undefined,
 		);
@@ -229,7 +243,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					const diagnostic = agentNotFound(note.id, note, true);
 					if (note.fromSavedSession && (note.status === "running" || note.reopenRefusal))
 						return errorResult(diagnostic);
-					return textResult(diagnostic);
+					return withHandle(textResult(diagnostic), refHandle(ref));
 				}
 				// A workflow run or its child, a tombstone with no note, or nothing at all.
 				if (ref.state !== "live" && ref.state !== "queued" && ref.state !== "retained")
@@ -291,7 +305,7 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					}
 				}
 
-				return textResult(output);
+				return withHandle(textResult(output), record.alias ?? record.handle);
 			},
 		}),
 	);
@@ -365,10 +379,13 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					if (!record.pendingSteers) record.pendingSteers = [];
 					record.pendingSteers.push(params.message);
 					pi.events.emit("subagents:steered", { id: record.id, message: params.message });
-					return textResult(
-						ref.state === "queued"
-							? `Steering message queued for agent ${record.id} (status: queued). It will be delivered when the agent starts.`
-							: `Steering message queued for agent ${record.id}. It will be delivered once the session initializes.`,
+					return withHandle(
+						textResult(
+							ref.state === "queued"
+								? `Steering message queued for agent ${record.id} (status: queued). It will be delivered when the agent starts.`
+								: `Steering message queued for agent ${record.id}. It will be delivered once the session initializes.`,
+						),
+						record.alias ?? record.handle,
 					);
 				}
 
@@ -387,9 +404,12 @@ export function registerControlTools(deps: ControlToolDeps): void {
 					if (contextPercent !== null) stateParts.push(`context ${Math.round(contextPercent)}% full`);
 					if (record.compactionCount)
 						stateParts.push(`${record.compactionCount} compaction${record.compactionCount === 1 ? "" : "s"}`);
-					return textResult(
-						`Steering message sent to agent ${record.id}. The agent will process it after its current tool execution.\n` +
-							`Current state: ${stateParts.join(" · ")}`,
+					return withHandle(
+						textResult(
+							`Steering message sent to agent ${record.id}. The agent will process it after its current tool execution.\n` +
+								`Current state: ${stateParts.join(" · ")}`,
+						),
+						record.alias ?? record.handle,
 					);
 				} catch (err) {
 					return errorResult(`Failed to steer agent: ${errorMessage(err)}`);
@@ -465,13 +485,16 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				const statsParts = [`Tool uses: ${record.toolUses}`];
 				const tokens = formatLifetimeTokens(record);
 				if (tokens) statsParts.push(tokens);
-				return textResult(
-					`Agent ${record.id} stopped.\n` +
-						`Type: ${getDisplayName(record.type)} | Status: ${record.status} | ${statsParts.join(" | ")}\n` +
-						`Description: ${record.description}\n\n` +
-						(wasQueued
-							? "It was still queued, so it never started and no completion notice follows."
-							: "It starts no further tool call. One completion notice with its partial output follows."),
+				return withHandle(
+					textResult(
+						`Agent ${record.id} stopped.\n` +
+							`Type: ${getDisplayName(record.type)} | Status: ${record.status} | ${statsParts.join(" | ")}\n` +
+							`Description: ${record.description}\n\n` +
+							(wasQueued
+								? "It was still queued, so it never started and no completion notice follows."
+								: "It starts no further tool call. One completion notice with its partial output follows."),
+					),
+					record.alias ?? record.handle,
 				);
 			},
 		}),

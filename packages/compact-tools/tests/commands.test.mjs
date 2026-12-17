@@ -5,7 +5,7 @@ import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, test } from "vitest";
 import { handleCompactCommand, registerCommands } from "../src/commands.ts";
 import { createDefaultConfig, setConfig, setGroupingEnabled } from "../src/config.ts";
-import { memberOf, resetGrouping } from "../src/grouping.ts";
+import { memberOf, resetGrouping, trackRenderedRow } from "../src/grouping.ts";
 import { isGroupKind, resolvePolicy } from "../src/policy.ts";
 
 beforeEach(() => setConfig(createDefaultConfig()));
@@ -228,4 +228,12 @@ test("group on rebuilds existing history groups instead of dropping them", async
 	assert.ok(first?.group, "history member must join a group");
 	assert.equal(first.group, second?.group);
 	assert.equal(first.group.members.length, 2);
+
+	let repainted = 0;
+	trackRenderedRow("t1", () => {
+		repainted += 1;
+	});
+	setGroupingEnabled(false);
+	await handleCompactCommand("group on", ctx);
+	assert.equal(repainted, 1, "group toggle must repaint already-mounted standalone rows");
 });

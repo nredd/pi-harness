@@ -53,7 +53,22 @@ test("default policy keeps per-tool densities and grouping on", () => {
 	assert.equal(resolvePolicy("edit").density, "diff");
 	assert.equal(resolvePolicy("bash").density, "compact");
 	assert.equal(resolvePolicy("powershell").density, "compact");
-	for (const name of ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
+	for (const name of [
+		"Agent",
+		"get_subagent_result",
+		"steer_subagent",
+		"stop_subagent",
+		"SubagentWorkflow",
+		"search_tools",
+		"list_capabilities",
+		"promote_tools",
+		"todo",
+		"plan_mode_question",
+		"plan_mode_complete",
+		"web_search",
+		"fetch_content",
+		"get_search_content",
+	]) {
 		assert.equal(resolvePolicy(name).density, "native");
 	}
 	assert.equal(resolvePolicy("mystery").density, "preview");

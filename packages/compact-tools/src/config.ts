@@ -77,6 +77,16 @@ export const DEFAULT_TOOL_MODES = {
 	get_subagent_result: "native",
 	steer_subagent: "native",
 	stop_subagent: "native",
+	SubagentWorkflow: "native",
+	search_tools: "native",
+	list_capabilities: "native",
+	promote_tools: "native",
+	todo: "native",
+	plan_mode_question: "native",
+	plan_mode_complete: "native",
+	web_search: "native",
+	fetch_content: "native",
+	get_search_content: "native",
 } as const satisfies Record<string, DisplayMode>;
 
 export function createDefaultConfig(): CompactConfig {

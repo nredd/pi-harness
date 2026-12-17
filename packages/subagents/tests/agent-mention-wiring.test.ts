@@ -1324,6 +1324,19 @@ describe("resuming an evicted agent by name", () => {
 		expect(textOf(read)).toContain(`Agent "${id}"`);
 		expect(textOf(read)).toContain("evicted after");
 		expect(read.isError).not.toBe(true);
+		expect(read.details).toEqual({ agentHandle: "explore" });
+
+		const savedCall = tools.get("get_subagent_result").renderCall(
+			{ agent_id: id },
+			{ fg: (_c: string, s: string) => s, bold: (s: string) => s },
+			{
+				isPartial: false,
+				isError: false,
+				expanded: false,
+				state: {},
+			},
+		);
+		expect(savedCall.render(120).join("\n")).toContain("Interacted with @explore");
 
 		vi.mocked(runAgent).mockClear();
 		const steered = await tools
@@ -1331,6 +1344,8 @@ describe("resuming an evicted agent by name", () => {
 			.execute("tc", { agent_id: "explore", message: "hi" }, undefined, undefined, ctx());
 		await flush();
 		expect(textOf(steered)).toContain("Agent resumed in background");
+		expect((steered.details as { status?: string; agentHandle?: string } | undefined)?.status).toBe("background");
+		expect((steered.details as { agentHandle?: string } | undefined)?.agentHandle).toMatch(/^explore/);
 		expect(vi.mocked(runAgent)).toHaveBeenLastCalledWith(
 			expect.anything(),
 			"Explore",
