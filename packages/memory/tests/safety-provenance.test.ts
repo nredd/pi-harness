@@ -61,23 +61,45 @@ afterEach(() => {
 
 const readFile = (relPath: string) => fs.readFileSync(path.join(memory.dir, relPath), "utf-8");
 
+const joinParts = (...parts: string[]): string => parts.join("");
+
+const SYNTHETIC_SECRETS = {
+	pem: [
+		joinParts("-----BEGIN ", "RSA PRIVATE KEY-----"),
+		"MIIEowIBAAKCAQEAtest",
+		joinParts("-----END ", "RSA PRIVATE KEY-----"),
+	].join("\n"),
+	anthropicPrefix: joinParts("sk-ant-", "api03"),
+	anthropic: joinParts("sk-ant-", "api03-abcdefghijklmnop1234"),
+	openai: joinParts("sk-proj-", "abcdefghijklmnop123456"),
+	githubClassic: joinParts("ghp_", "1234567890abcdefghij123456"),
+	githubFineGrained: joinParts("github_pat_", "1234567890_abcdefghij1234"),
+	gitlab: joinParts("glpat-", "abcdefghijklmnop1234"),
+	slack: joinParts("xoxb-", "1234567890-abcdef"),
+	aws: joinParts("AKIA", "IOSFODNN7EXAMPLE"),
+	google: joinParts("AIza", "SyA1234567890abcdefghijklmnopqrstuv"),
+	jwt1: joinParts("eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "abc123def456ghi789"),
+	jwt2: joinParts("eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", ".", "xyz123def456ghi789"),
+	bearer: joinParts("supersecret", "bearertoken123"),
+	postgresUrl: joinParts("postgres://admin:", "s3cr3tP4ss", "@db.example.test:5432/app"),
+} as const;
+
 describe("redactSecrets", () => {
 	test("redacts high-confidence secrets across all supported patterns", () => {
-		const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----";
 		const sample = [
-			pem,
-			"anthropic=sk-ant-api03-abcdefghijklmnop1234",
-			"openai=sk-proj-abcdefghijklmnop123456",
-			"gh=ghp_1234567890abcdefghij123456",
-			"ghpat=github_pat_1234567890_abcdefghij1234",
-			"gitlab=glpat-abcdefghijklmnop1234",
-			"slack=xoxb-1234567890-abcdef",
-			"aws=AKIAIOSFODNN7EXAMPLE",
-			"google=AIzaSyA1234567890abcdefghijklmnopqrstuv",
-			"jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789",
-			"Authorization: Bearer supersecretbearertoken123",
-			"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.xyz123def456ghi789",
-			"postgres://admin:s3cr3tP4ss@db.example.test:5432/app",
+			SYNTHETIC_SECRETS.pem,
+			`anthropic=${SYNTHETIC_SECRETS.anthropic}`,
+			`openai=${SYNTHETIC_SECRETS.openai}`,
+			`gh=${SYNTHETIC_SECRETS.githubClassic}`,
+			`ghpat=${SYNTHETIC_SECRETS.githubFineGrained}`,
+			`gitlab=${SYNTHETIC_SECRETS.gitlab}`,
+			`slack=${SYNTHETIC_SECRETS.slack}`,
+			`aws=${SYNTHETIC_SECRETS.aws}`,
+			`google=${SYNTHETIC_SECRETS.google}`,
+			`jwt=${SYNTHETIC_SECRETS.jwt1}`,
+			`Authorization: Bearer ${SYNTHETIC_SECRETS.bearer}`,
+			`Authorization: Bearer ${SYNTHETIC_SECRETS.jwt2}`,
+			SYNTHETIC_SECRETS.postgresUrl,
 		].join("\n");
 
 		const res = redactSecrets(sample);
@@ -348,15 +370,15 @@ describe("memory_write safety, /memory quarantine CLI, bounded memory_consolidat
 	test("memory_write redacts secrets and quarantines prompt injections without writing to disk", async () => {
 		const redactedLt = await runTool(tools, "memory_write", {
 			target: "long_term",
-			content: "Use key sk-ant-api03-abcdefghijklmnop1234 for staging",
+			content: `Use key ${SYNTHETIC_SECRETS.anthropic} for staging`,
 		});
 		expect(redactedLt.text).toContain("(redacted 1 secret)");
 		expect(readFile("MEMORY.md")).toContain("[REDACTED:anthropic_key]");
-		expect(readFile("MEMORY.md")).not.toContain("sk-ant-api03");
+		expect(readFile("MEMORY.md")).not.toContain(SYNTHETIC_SECRETS.anthropicPrefix);
 
 		const redactedDaily = await runTool(tools, "memory_write", {
 			target: "daily",
-			content: "Two tokens: AKIAIOSFODNN7EXAMPLE and ghp_1234567890abcdefghij123456",
+			content: `Two tokens: ${SYNTHETIC_SECRETS.aws} and ${SYNTHETIC_SECRETS.githubClassic}`,
 		});
 		expect(redactedDaily.text).toContain("(redacted 2 secrets)");
 		expect(readFile(`daily/${todayStr()}.md`)).toContain("[REDACTED:aws_key]");
@@ -511,7 +533,7 @@ describe("memory_write safety, /memory quarantine CLI, bounded memory_consolidat
 		// Trust ceiling: requesting source="user" over agent entries caps to "agent", and secrets are redacted
 		const capped = await runTool(tools, "memory_consolidate", {
 			supersededEntryIds: [id1, id2],
-			mergedEntries: ["Consolidated DB facts with key sk-proj-abcdefghijklmnop123456"],
+			mergedEntries: [`Consolidated DB facts with key ${SYNTHETIC_SECRETS.openai}`],
 			source: "user",
 		});
 		expect(capped.result.isError).toBeUndefined();
