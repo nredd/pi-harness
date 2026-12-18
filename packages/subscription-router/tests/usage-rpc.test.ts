@@ -1043,47 +1043,53 @@ it("spends expiring weekly quota on cheap work, then balances again after reset"
 
 describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygiene", () => {
 	it("supports @<tier> admission shorthand and normalizes /router explain deep, @deep, and router/deep identically", async () => {
-		const profile: Profile = {
-			id: "deep",
-			name: "Router deep",
-			chain: [{ provider: "anthropic", id: "claude-opus-5-5" }],
-		};
-		const h = await harness(false, [profile]);
-		const notify = vi.fn();
-		const ctx = {
-			scopedModels: [],
-			ui: { notify },
-			modelRegistry: {
-				find: (provider: string, id: string) => ({ provider, id }),
-				hasConfiguredAuth: () => true,
-				getRegisteredProviderConfig: () => undefined,
-				getRegisteredNativeProvider: () => undefined,
-			},
-		} as unknown as ExtensionCommandContext;
-		await h.handlers.get("session_start")?.({}, ctx);
+		vi.useFakeTimers();
+		vi.setSystemTime(1_700_000_000_000);
+		try {
+			const profile: Profile = {
+				id: "deep",
+				name: "Router deep",
+				chain: [{ provider: "anthropic", id: "claude-opus-5-5" }],
+			};
+			const h = await harness(false, [profile]);
+			const notify = vi.fn();
+			const ctx = {
+				scopedModels: [],
+				ui: { notify },
+				modelRegistry: {
+					find: (provider: string, id: string) => ({ provider, id }),
+					hasConfiguredAuth: () => true,
+					getRegisteredProviderConfig: () => undefined,
+					getRegisteredNativeProvider: () => undefined,
+				},
+			} as unknown as ExtensionCommandContext;
+			await h.handlers.get("session_start")?.({}, ctx);
 
-		// `@deep` refreshes anthropic via `admitProviders` and resolves identically to `router/deep`.
-		expect(await h.admit({ model: "@deep", refresh: true })).toEqual({
-			success: true,
-			data: { ok: true, resolvedModel: "anthropic/claude-opus-5-5" },
-		});
-		expect(h.fetch).toHaveBeenCalledTimes(1);
+			// `@deep` refreshes anthropic via `admitProviders` and resolves identically to `router/deep`.
+			expect(await h.admit({ model: "@deep", refresh: true })).toEqual({
+				success: true,
+				data: { ok: true, resolvedModel: "anthropic/claude-opus-5-5" },
+			});
+			expect(h.fetch).toHaveBeenCalledTimes(1);
 
-		// `/router explain deep`, `@deep`, and `router/deep` all produce identical notifications.
-		await h.status(ctx, "explain deep");
-		await h.status(ctx, "explain @deep");
-		await h.status(ctx, "explain router/deep");
-		const [plain, atShorthand, prefixed] = notify.mock.calls.map(([msg]) => msg);
-		expect(atShorthand).toBe(plain);
-		expect(prefixed).toBe(plain);
-		expect(plain).toContain("Cached fresh-dispatch forecast router/deep -> anthropic/claude-opus-5-5");
+			// `/router explain deep`, `@deep`, and `router/deep` all produce identical notifications.
+			await h.status(ctx, "explain deep");
+			await h.status(ctx, "explain @deep");
+			await h.status(ctx, "explain router/deep");
+			const [plain, atShorthand, prefixed] = notify.mock.calls.map(([msg]) => msg);
+			expect(atShorthand).toBe(plain);
+			expect(prefixed).toBe(plain);
+			expect(plain).toContain("Cached fresh-dispatch forecast router/deep -> anthropic/claude-opus-5-5");
 
-		// Cold/warm terminal denial on `@deep` refuses admission.
-		h.tracker.deny("anthropic");
-		expect(await h.admit({ model: "@deep" })).toEqual({
-			success: true,
-			data: { ok: false, wait: false },
-		});
+			// Cold/warm terminal denial on `@deep` refuses admission.
+			h.tracker.deny("anthropic");
+			expect(await h.admit({ model: "@deep" })).toEqual({
+				success: true,
+				data: { ok: false, wait: false },
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("provides /router argument completions for subcommands, profiles, and --json", async () => {
