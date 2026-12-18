@@ -28,6 +28,7 @@ export interface WakeupOutboxOptions {
 	clock?: Clock;
 	coalesceMs?: number;
 	onNotice?: (notice: WakeupNotice) => void;
+	canDeliver?: (sessionId: string) => boolean;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
@@ -59,6 +60,7 @@ export class WakeupOutbox {
 	private readonly clock: Clock;
 	private readonly coalesceMs: number;
 	private readonly onNotice?: (notice: WakeupNotice) => void;
+	private readonly canDeliver?: (sessionId: string) => boolean;
 	private readonly queue: WakeupNotice[] = [];
 	private sessionId: string | undefined;
 	private inTurn = false;
@@ -72,6 +74,7 @@ export class WakeupOutbox {
 		this.clock = options.clock ?? realClock;
 		this.coalesceMs = options.coalesceMs ?? DEFAULT_WAKEUP_COALESCE_MS;
 		this.onNotice = options.onNotice;
+		this.canDeliver = options.canDeliver;
 	}
 
 	/** Bind the outbox to a session and begin listening on `pi-harness:wakeup:v1:enqueue`. */
@@ -135,6 +138,7 @@ export class WakeupOutbox {
 		this.timer = undefined;
 		if (this.queue.length === 0 || !this.sessionId) return;
 		const batch = this.queue.splice(0, this.queue.length);
+		if (this.canDeliver && !this.canDeliver(this.sessionId)) return;
 		const highPriority = batch.some((n) => n.priority === "high");
 		try {
 			this.pi.sendMessage(

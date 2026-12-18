@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { defaultConfig, type KitConfig } from "../../src/config.ts";
+import type { KitConfig } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { assistantLine } from "../fixtures/stats/fixtures.ts";
 
@@ -91,14 +91,16 @@ it("factory loads its config from the injected home", () => {
 });
 
 it("factory loads the injected SDK config", () => {
-	const config = {
-		monitor: defaultConfig().monitor,
+	const config: KitConfig = {
 		features: {
 			titles: false,
 			rules: false,
 			goal: false,
 			loop: false,
 			monitor: false,
+			tasks: false,
+			compaction: false,
+			ergonomics: false,
 			diff: false,
 			stats: false,
 			mon: false,
@@ -106,7 +108,7 @@ it("factory loads the injected SDK config", () => {
 		},
 	};
 	const current = probe();
-	createSessionKit({ config: config as KitConfig })(current.pi as never);
+	createSessionKit({ config })(current.pi as never);
 	expect([...current.handlers.keys()]).toEqual([]);
 	expect(current.commands).toEqual(new Map());
 });

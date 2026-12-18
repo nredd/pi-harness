@@ -11,9 +11,10 @@
 import type { ExtensionAPI, ExtensionContext, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { isChildSession, registerChildIdentity } from "../child.ts";
+import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import type { Clock } from "../clock.ts";
 import { TASKS_CHANGED_EVENT, TASKS_QUERY_EVENT, type TasksChangedPayload } from "../contracts.ts";
+import { isChildWakeAllowed, MONITOR_STOP_ALL_EVENT } from "../monitor/index.ts";
 import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
@@ -49,6 +50,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		onNotice: (notice) => {
 			engine?.cancelMatchingTimers(notice);
 		},
+		canDeliver: (sessionId) => !isChildSession(pi) || isChildWakeAllowed(pi, sessionId),
 	});
 
 	const teardown = async (): Promise<void> => {
@@ -111,6 +113,13 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		if (query.version !== 1 || typeof query.reply !== "function") return;
 		if (query.sessionId !== undefined && query.sessionId !== activeSessionId) return;
 		(query.reply as (state: TasksChangedPayload | undefined) => void)(engine.payload());
+	});
+
+	pi.events.on(MONITOR_STOP_ALL_EVENT, (raw) => {
+		if (!engine || !raw || typeof raw !== "object") return;
+		const { sessionId, register: registerWork } = raw as { sessionId?: unknown; register?: unknown };
+		if (sessionId !== activeSessionId || typeof registerWork !== "function") return;
+		(registerWork as (work: Promise<unknown>) => void)(engine.stopAll());
 	});
 
 	pi.registerTool({
@@ -284,7 +293,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		},
 	});
 
-	pi.registerTool({
+	registerParentTool(pi, {
 		name: "schedule",
 		label: "Schedule",
 		description:

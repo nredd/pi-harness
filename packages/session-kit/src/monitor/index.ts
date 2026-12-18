@@ -110,7 +110,7 @@ function queryChildStart(
 	return { ok: true, resolvedArgv: [...resolvedArgv] };
 }
 
-function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
+export function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
 	const replies: unknown[] = [];
 	pi.events.emit(MONITOR_CHILD_GATE_EVENT, {
 		version: MONITOR_CHILD_GATE_VERSION,
@@ -213,11 +213,11 @@ export function register(
 			root,
 			// The manager sends only wakes (match, `wake`, exit, timeout); passive output stays in its ring.
 			// Child runs must still be live (`isChildWakeAllowed`) so post-settle exits cannot start orphan turns.
-			// Route through the unified wakeup outbox when bound so monitor wakes coalesce and cancel matching
-			// schedule timers; fall back to `pi.sendMessage` only when no outbox claims the event.
+			// Emit notify-only on `pi-harness:wakeup:v1:enqueue` (no `handled`) so matching `schedule`
+			// `timerCondition` waits cancel early while `session-kit:monitor` retains its `customType` and
+			// `details` for `watchdog` `monitorMatch` observation.
 			send: (message) => {
 				if (child && !isChildWakeAllowed(pi, sessionId)) return;
-				let claimed = false;
 				const notice: WakeupNotice = {
 					version: 1,
 					sessionId,
@@ -226,18 +226,11 @@ export function register(
 					timestamp: now(),
 					content: message.text,
 				};
-				pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
-					notice,
-					handled: () => {
-						claimed = true;
-					},
-				});
-				if (!claimed) {
-					pi.sendMessage(
-						{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
-						{ triggerTurn: true, deliverAs: "followUp" },
-					);
-				}
+				pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
+				pi.sendMessage(
+					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
+					{ triggerTurn: true, deliverAs: "followUp" },
+				);
 			},
 			onChange: () => {
 				announce(m.running());

@@ -282,6 +282,14 @@ export class TaskEngine {
 			},
 		});
 
+		if (this.disposed) {
+			proc.terminate(this.killGraceMs);
+			await proc.exited;
+			removePidfile(this.sessionDir, id);
+			removeSessionDirIfEmpty(this.sessionDir);
+			throw new Error("Task engine is shutting down");
+		}
+
 		const matcher = params.wakePattern ? new BoundedMatcher(params.wakePattern, this.clock) : undefined;
 		const isDaemon = params.isDaemon === true;
 		task = {
@@ -702,6 +710,31 @@ export class TaskEngine {
 	publish(): void {
 		if (this.disposed) return;
 		this.opts.onPublish(this.payload());
+	}
+
+	/** Stop all running commands and schedules while keeping their snapshots readable (e.g. child settle teardown). */
+	async stopAll(): Promise<void> {
+		let changed = false;
+		for (const sched of this.schedules.values()) {
+			if (sched.status !== "running") continue;
+			sched.timer?.cancel();
+			sched.timer = undefined;
+			sched.endedAt = this.clock.now();
+			sched.status = "stopped";
+			sched.ring.push("Stopped by session teardown");
+			changed = true;
+		}
+		const running = [...this.commands.values()].filter((c) => c.status === "running" || c.status === "matched");
+		for (const cmd of running) {
+			cmd.stopRequested = true;
+			cmd.timeoutTimer?.cancel();
+			cmd.notifyTimer?.cancel();
+			cmd.proc.terminate(this.killGraceMs);
+			void cmd.matcher?.close();
+			changed = true;
+		}
+		await Promise.all(running.map((c) => c.done));
+		if (changed) this.publish();
 	}
 
 	/** Stop all owned commands and schedules and remove recovery pidfiles. Idempotent. */

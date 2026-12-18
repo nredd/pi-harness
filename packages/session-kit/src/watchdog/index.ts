@@ -33,7 +33,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
 	const shared = coordination(pi);
 	let state: WatchdogState | undefined;
-	shared.getWatchdog = () => state;
+	const getWatchdog = () => state;
+	shared.getWatchdog = getWatchdog;
 	let timer: TimerHandle | undefined;
 	let context: ExtensionContext | undefined;
 	let detach: (() => void)[] = [];
@@ -161,6 +162,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	const rearm = scheduled((_event: unknown, ctx: ExtensionContext): void => {
 		disarm();
 		context = ctx;
+		shared.getWatchdog = getWatchdog;
 		if (!isChildSession(pi)) attach();
 	});
 	pi.on("session_start", rearm);

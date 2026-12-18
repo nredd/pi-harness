@@ -124,8 +124,9 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		return on;
 	};
 
+	const getGoal = () => goal;
 	shared.reconcilePlanMode = guardPlanMode;
-	shared.getGoal = () => goal;
+	shared.getGoal = getGoal;
 
 	const rebuild = (ctx: ExtensionContext): void => {
 		lastCtx = ctx;
@@ -134,6 +135,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		tracker.dispose();
 		goal = undefined;
 		shared.goalActive = false;
+		shared.reconcilePlanMode = guardPlanMode;
+		shared.getGoal = getGoal;
 		if (isChildSession(pi)) return;
 		tracker.attach(pi.events);
 		goal = restoreGoal(ctx.sessionManager.getBranch());

@@ -500,4 +500,74 @@ describe("TaskEngine", () => {
 		expect(wakeups[1]?.timestamp).toBe(startMs + 120_000);
 		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("completed");
 	});
+
+	it("terminates and cleans up a command if dispose() races with spawnProcess()", async () => {
+		const root = makeTestTempDir("task-dispose-race-", onTestFinished);
+		const clock = new FakeClock();
+		let spawnedProc: FakeProcess | undefined;
+		let engine!: TaskEngine;
+		engine = new TaskEngine({
+			sessionId: "s-race",
+			root,
+			clock,
+			spawnProcess: async (_argv, opts) => {
+				const proc = new FakeProcess(7777, opts, clock.now());
+				spawnedProc = proc;
+				opts.onSpawn?.(proc);
+				await engine.dispose();
+				return proc;
+			},
+			onWakeup: () => {},
+			onPublish: () => {},
+		});
+
+		await expect(engine.startCommand({ command: "sleep 60", cwd: "/tmp" })).rejects.toThrow(
+			"Task engine is shutting down",
+		);
+		expect(spawnedProc).toBeDefined();
+		expect(engine.listSnapshots()).toEqual([]);
+	});
+
+	it("stopAll stops running commands and schedules while keeping snapshots readable", async () => {
+		const { engine, procs, clock } = setupEngine();
+		// One running schedule and one already-stopped schedule
+		const sRun = engine.createSchedule({ prompt: "still running", durationSeconds: 60 });
+		const sStopped = engine.createSchedule({ prompt: "already stopped", durationSeconds: 60 });
+		await engine.killTask(sStopped.id);
+
+		// One completed command, one plain running command, and one matched backgrounded command with timers
+		const cDone = await engine.startCommand({ command: "echo done", cwd: "/tmp" });
+		procs[0]?.exit(0, null);
+		await cDone.outcome;
+
+		const cPlain = await engine.startCommand({ command: "sleep 10", cwd: "/tmp", waitMsBeforeAsync: 500 });
+		clock.advance(500);
+		await cPlain.outcome;
+
+		const cMatched = await engine.startCommand({
+			command: "watch",
+			cwd: "/tmp",
+			waitMsBeforeAsync: 500,
+			timeoutSeconds: 60,
+			notificationTimeoutSeconds: 30,
+			wakePattern: "READY",
+		});
+		clock.advance(500);
+		await cMatched.outcome;
+		procs[2]?.emitStdout("READY\n");
+		await vi.waitFor(() => {
+			expect(engine.getSnapshot(cMatched.taskId)?.status).toBe("matched");
+		});
+
+		// First stopAll stops all running/matched work while keeping snapshots readable
+		await engine.stopAll();
+		expect(engine.getSnapshot(sRun.id)?.status).toBe("stopped");
+		expect(engine.getSnapshot(sStopped.id)?.status).toBe("stopped");
+		expect(engine.getSnapshot(cDone.taskId)?.status).toBe("completed");
+		expect(engine.getSnapshot(cPlain.taskId)?.status).toBe("stopped");
+		expect(engine.getSnapshot(cMatched.taskId)?.status).toBe("stopped");
+
+		// Second stopAll with nothing running is a no-op
+		await engine.stopAll();
+	});
 });

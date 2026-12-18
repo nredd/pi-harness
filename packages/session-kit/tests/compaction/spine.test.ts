@@ -131,7 +131,7 @@ describe("Orchestration Spine", () => {
 		expect((second.details as { extra: number }).extra).toBe(1);
 	});
 
-	it("handles minimal sections, empty fileOps, and malformed query replies", () => {
+	it("handles minimal sections, empty fileOps, and malformed query replies", async () => {
 		const { pi } = createRecordingPi();
 		const shared = coordination(pi);
 		shared.getGoal = () => ({
@@ -204,12 +204,28 @@ describe("Orchestration Spine", () => {
 			collectOrchestrationSpine(pi3, fakeCtx());
 		}
 
-		// Live getters registered by goal and watchdog modules
-		const { pi: piLive } = createRecordingPi();
-		registerGoal(piLive, defaultConfig());
-		registerWatchdog(piLive);
-		const liveSpine = collectOrchestrationSpine(piLive, fakeCtx());
+		// Live getters registered by goal and watchdog modules stay bound across session_shutdown -> session_start
+		const liveRec = createRecordingPi({
+			overrides: { getSessionName: () => undefined, getActiveTools: () => [], setActiveTools: () => {} },
+		});
+		registerGoal(liveRec.pi, defaultConfig());
+		registerWatchdog(liveRec.pi);
+		const liveCtx = {
+			...fakeCtx(),
+			ui: { setStatus: () => {}, notify: () => {} },
+		} as unknown as ExtensionContext;
+		const liveSpine = collectOrchestrationSpine(liveRec.pi, liveCtx);
 		expect(liveSpine.goal).toBeUndefined();
 		expect(liveSpine.watchdog).toBeUndefined();
+
+		for (const h of liveRec.handlers.get("session_start") ?? []) await h({}, liveCtx);
+		expect(coordination(liveRec.pi).getGoal).toBeTypeOf("function");
+		expect(coordination(liveRec.pi).getWatchdog).toBeTypeOf("function");
+		for (const h of liveRec.handlers.get("session_shutdown") ?? []) await h({}, liveCtx);
+		expect(coordination(liveRec.pi).getGoal).toBeUndefined();
+		expect(coordination(liveRec.pi).getWatchdog).toBeUndefined();
+		for (const h of liveRec.handlers.get("session_start") ?? []) await h({}, liveCtx);
+		expect(coordination(liveRec.pi).getGoal).toBeTypeOf("function");
+		expect(coordination(liveRec.pi).getWatchdog).toBeTypeOf("function");
 	});
 });

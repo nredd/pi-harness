@@ -110,6 +110,11 @@ function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProc
 		finish = resolve;
 	});
 
+	if (opts.pty) {
+		child.stdin?.on("error", () => {
+			// Ignore async EPIPE when the child closes stdin or exits during DRAIN_GRACE_MS.
+		});
+	}
 	child.stdout?.on("data", opts.onStdout);
 	child.stderr?.on("data", opts.onStderr);
 
@@ -152,7 +157,13 @@ function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProc
 		...(opts.pty
 			? {
 					writeStdin(data: string) {
-						if (!settled && child.stdin && !child.stdin.destroyed) {
+						if (
+							!settled &&
+							child.stdin &&
+							!child.stdin.destroyed &&
+							child.stdin.writable &&
+							!child.stdin.writableEnded
+						) {
 							child.stdin.write(data);
 						}
 					},
