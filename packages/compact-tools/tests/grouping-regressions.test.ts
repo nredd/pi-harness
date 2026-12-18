@@ -54,6 +54,7 @@ const readDefinition = harness.resolver("read", () => asRenderers(createReadTool
 const grepDefinition = harness.resolver("grep", () => asRenderers(createGrepToolDefinition(cwd)));
 harness.resolver("bash", () => asRenderers(createBashToolDefinition(cwd)));
 const mcpDefinition = harness.resolver("mcp__docs__search", () => asRenderers(createReadToolDefinition(cwd)));
+const codemodeDefinition = harness.resolver("codemode", () => asRenderers(createReadToolDefinition(cwd)));
 
 // The extension factory loads config.json; render tests must start from defaults.
 beforeEach(() => setConfig(createDefaultConfig()));
@@ -408,4 +409,72 @@ test("a restored call without a result shows its real target, not the streaming 
 	const line = plain(component.render(78))[1] ?? "";
 	assert.match(line, /^▸ read orphan\.ts$/);
 	assert.doesNotMatch(line, /…/);
+});
+
+test("group header folds trailing +K target counts into one combined suffix", async () => {
+	resetGrouping();
+	const combined = row(
+		"codemode",
+		"cm-1",
+		{ code: "tools.subscription_usage();\ntools.account_balance();" },
+		codemodeDefinition,
+		{ content: [{ type: "text", text: "ok" }], details: {} },
+	);
+	row("read", "cm-r1", { path: "a.ts" }, readDefinition);
+	row("read", "cm-r2", { path: "b.ts" }, readDefinition);
+	await tick();
+
+	const combinedLine = plain(combined.render(100))[1] ?? "";
+	assert.match(combinedLine, /subscription_usage \+3\b/);
+	assert.doesNotMatch(combinedLine, /\+1 \+2/);
+
+	resetGrouping();
+	const single = row(
+		"codemode",
+		"cm-single-1",
+		{ code: "tools.subscription_usage();\ntools.account_balance();" },
+		codemodeDefinition,
+		{ content: [{ type: "text", text: "ok" }], details: {} },
+	);
+	row("codemode", "cm-single-2", {}, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
+	await tick();
+
+	const singleLine = plain(single.render(100))[1] ?? "";
+	assert.match(singleLine, /subscription_usage \+1\b/);
+	assert.doesNotMatch(singleLine, /\+1 \+/);
+
+	resetGrouping();
+	const truncated = row(
+		"codemode",
+		"cm-long-1",
+		{ code: "tools.very_long_tool_name_exceeding_24_columns();\ntools.other_call();" },
+		codemodeDefinition,
+		{ content: [{ type: "text", text: "ok" }], details: {} },
+	);
+	row("read", "cm-long-2", { path: "a.ts" }, readDefinition);
+	await tick();
+
+	const truncatedLine = plain(truncated.render(100))[1] ?? "";
+	assert.match(truncatedLine, /very_long_tool_name_exc… \+2\b/);
+
+	resetGrouping();
+	const ordinarySingle = row("read", "ord-s1", { path: "same.ts" }, readDefinition);
+	row("read", "ord-s2", { path: "same.ts" }, readDefinition);
+	await tick();
+
+	const ordinarySingleLine = plain(ordinarySingle.render(100))[1] ?? "";
+	assert.match(ordinarySingleLine, /· same\.ts$/);
+	assert.doesNotMatch(ordinarySingleLine, /\+\d+/);
+
+	resetGrouping();
+	const ordinaryMulti = row("read", "ord-m1", { path: "first.ts" }, readDefinition);
+	row("read", "ord-m2", { path: "second.ts" }, readDefinition);
+	row("read", "ord-m3", { path: "third.ts" }, readDefinition);
+	await tick();
+
+	const ordinaryMultiLine = plain(ordinaryMulti.render(100))[1] ?? "";
+	assert.match(ordinaryMultiLine, /· first\.ts \+2$/);
 });
