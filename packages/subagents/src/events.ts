@@ -108,6 +108,11 @@ export interface WakeupEnqueuePayload {
 	handled?: () => void;
 }
 
+/** Return whether an external task status represents a still-live task (running or matched). */
+export function isLiveExternalTaskStatus(status: ExternalTaskStatus): boolean {
+	return status === "running" || status === "matched";
+}
+
 /** Validate an incoming `pi-harness:steps:v1` payload at the event-bus boundary. */
 export function isStepsSnapshot(value: unknown): value is StepsSnapshot {
 	if (!value || typeof value !== "object") return false;

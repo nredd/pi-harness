@@ -21,6 +21,7 @@ import {
  * versioned contract so the host never imports this package.
  */
 export const PLAN_MODE_STATE_QUERY = "pi-plan-mode:state-query";
+/** Channel extensions query for the live Plan-Execute mode, phase, plan, and `Re-plan if:` triggers. */
 export const PLAN_MODE_STATE_SNAPSHOT = "pi-plan-mode:state-snapshot";
 export const PLAN_MODE_STATE_VERSION = 1;
 
@@ -64,6 +65,7 @@ export interface PlanModeStateQuery {
 	reply: (state: PlanModeStateSnapshot) => void;
 }
 
+/** Live Plan-Execute state snapshot published to compaction spine and `/handoff` consumers. */
 export interface PlanModeLiveSnapshot {
 	active: boolean;
 	mode: "off" | "manual" | "auto";
@@ -73,6 +75,7 @@ export interface PlanModeLiveSnapshot {
 	replanTriggers?: readonly string[];
 }
 
+/** Synchronous `pi.events` query payload for {@link PLAN_MODE_STATE_SNAPSHOT}. */
 export interface PlanModeStateSnapshotQuery {
 	version: typeof PLAN_MODE_STATE_VERSION;
 	sessionId?: string;

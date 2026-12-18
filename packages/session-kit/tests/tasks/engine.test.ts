@@ -1,10 +1,11 @@
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { Clock } from "../../src/clock.ts";
 import type { TasksChangedPayload, WakeupNotice } from "../../src/contracts.ts";
 import { MonitorManager } from "../../src/monitor/manager.ts";
 import type { ExitInfo, MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
-import { TaskEngine } from "../../src/tasks/engine.ts";
+import { MAX_TIMEOUT_MS, TaskEngine } from "../../src/tasks/engine.ts";
 
 class FakeProcess implements MonitorProcess {
 	readonly pid: number;
@@ -367,5 +368,136 @@ describe("TaskEngine", () => {
 		await engine.dispose(); // idempotent
 		await expect(engine.startCommand({ command: "echo no", cwd: "/tmp" })).rejects.toThrow("shutting down");
 		expect(() => engine.createSchedule({ prompt: "no", durationSeconds: 1 })).toThrow("shutting down");
+	});
+
+	it("chunks >24.85-day timers and crons at MAX_TIMEOUT_MS without firing early", async () => {
+		const root = makeTestTempDir("task-chunk-", onTestFinished);
+		const startMs = new Date(2026, 0, 1, 0, 0, 0).getTime();
+		const baseClock = new FakeClock(startMs);
+		const recordedDelays: number[] = [];
+		const clock: Clock = {
+			now: () => baseClock.now(),
+			setTimeout: (fn, ms) => {
+				recordedDelays.push(ms);
+				return baseClock.setTimeout(fn, ms);
+			},
+			setInterval: (fn, ms) => baseClock.setInterval(fn, ms),
+		};
+		const wakeups: WakeupNotice[] = [];
+		const engine = new TaskEngine({
+			sessionId: "s-chunk",
+			root,
+			clock,
+			onWakeup: (n) => wakeups.push(n),
+			onPublish: () => {},
+		});
+		onTestFinished(async () => {
+			await engine.dispose();
+		});
+
+		// 30-day one-shot timer (> 24.85 days = 2_147_483_647 ms)
+		const thirtyDaysSec = 30 * 86_400;
+		const thirtyDaysMs = thirtyDaysSec * 1000;
+		const timerSnap = engine.createSchedule({ prompt: "monthly check", durationSeconds: thirtyDaysSec });
+		expect(recordedDelays[0]).toBe(MAX_TIMEOUT_MS);
+
+		baseClock.advance(MAX_TIMEOUT_MS);
+		expect(wakeups).toHaveLength(0);
+		expect(engine.getSnapshot(timerSnap.id)?.status).toBe("running");
+
+		const remainingTimerMs = thirtyDaysMs - MAX_TIMEOUT_MS;
+		expect(recordedDelays[1]).toBe(remainingTimerMs);
+		baseClock.advance(remainingTimerMs);
+		expect(wakeups).toHaveLength(1);
+		expect(wakeups[0]).toMatchObject({
+			senderId: timerSnap.id,
+			timestamp: startMs + thirtyDaysMs,
+			content: "monthly check",
+		});
+		expect(engine.getSnapshot(timerSnap.id)?.status).toBe("completed");
+
+		// Cron scheduled for April 1 00:00 (from Jan 31 00:00 = 60 days away, > 2 * MAX_TIMEOUT_MS)
+		recordedDelays.length = 0;
+		const targetApril1 = new Date(2026, 3, 1, 0, 0, 0).getTime();
+		const cronSnap = engine.createSchedule({
+			prompt: "april fools",
+			cronExpression: "0 0 1 4 *",
+			maxIterations: 1,
+		});
+		expect(recordedDelays[0]).toBe(MAX_TIMEOUT_MS);
+
+		baseClock.advance(MAX_TIMEOUT_MS);
+		expect(wakeups).toHaveLength(1);
+		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("running");
+
+		baseClock.advance(MAX_TIMEOUT_MS);
+		expect(wakeups).toHaveLength(1);
+		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("running");
+
+		baseClock.advance(targetApril1 - baseClock.now());
+		expect(wakeups).toHaveLength(2);
+		expect(wakeups[1]).toMatchObject({
+			senderId: cronSnap.id,
+			timestamp: targetApril1,
+			content: "april fools",
+		});
+		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("completed");
+		expect(recordedDelays.every((d) => d >= 1 && d <= MAX_TIMEOUT_MS)).toBe(true);
+	});
+
+	it("re-arms without double-firing when a cron timer wakes 1ms early", async () => {
+		const root = makeTestTempDir("task-early-wake-", onTestFinished);
+		const startMs = new Date(2026, 0, 1, 12, 0, 0).getTime();
+		const baseClock = new FakeClock(startMs);
+		let simulateEarlyOnce = true;
+		const clock: Clock = {
+			now: () => baseClock.now(),
+			setTimeout: (fn, ms) => {
+				if (simulateEarlyOnce && ms === 60_000) {
+					simulateEarlyOnce = false;
+					// Wake 1ms before the scheduled minute boundary.
+					return baseClock.setTimeout(fn, ms - 1);
+				}
+				return baseClock.setTimeout(fn, ms);
+			},
+			setInterval: (fn, ms) => baseClock.setInterval(fn, ms),
+		};
+		const wakeups: WakeupNotice[] = [];
+		const engine = new TaskEngine({
+			sessionId: "s-early-wake",
+			root,
+			clock,
+			onWakeup: (n) => wakeups.push(n),
+			onPublish: () => {},
+		});
+		onTestFinished(async () => {
+			await engine.dispose();
+		});
+
+		const cronSnap = engine.createSchedule({
+			prompt: "every minute",
+			cronExpression: "* * * * *",
+			maxIterations: 2,
+		});
+
+		// Advance to 12:00:59.999 (1ms early wake) -> must re-arm without firing
+		baseClock.advance(59_999);
+		expect(wakeups).toHaveLength(0);
+		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("running");
+
+		// Advance the final 1ms to 12:01:00.000 -> fires once for 12:01
+		baseClock.advance(1);
+		expect(wakeups).toHaveLength(1);
+		expect(wakeups[0]?.timestamp).toBe(startMs + 60_000);
+
+		// Advance 59_999ms to 12:01:59.999 -> must NOT double-fire during 12:01
+		baseClock.advance(59_999);
+		expect(wakeups).toHaveLength(1);
+
+		// Advance 1ms to 12:02:00.000 -> fires second run and completes
+		baseClock.advance(1);
+		expect(wakeups).toHaveLength(2);
+		expect(wakeups[1]?.timestamp).toBe(startMs + 120_000);
+		expect(engine.getSnapshot(cronSnap.id)?.status).toBe("completed");
 	});
 });

@@ -440,6 +440,79 @@ describe("deterministic materializer and manual-edit drift capture", () => {
 		expect(res2.state.dailyEntries.get("2026-06-07")).toBeUndefined();
 	});
 
+	test("preserves both local disk entries and peer journal entries on first sync with no .materialized.json", () => {
+		writeFile("MEMORY.md", "Local fact A");
+		writeFile("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] Local task\n");
+		writeFile("daily/2026-06-07.md", "Local daily A");
+
+		const peerOps: MemoryJournalOp[] = [
+			makeOp({
+				opId: "peer-lt-1",
+				writerId: "peer-laptop",
+				seq: 1,
+				ts: 100,
+				kind: "write_long_term",
+				entryId: "e-peer-b",
+				content: "Peer fact B",
+			}),
+			makeOp({
+				opId: "peer-sp-1",
+				writerId: "peer-laptop",
+				seq: 2,
+				ts: 110,
+				kind: "scratchpad_set",
+				entryId: undefined,
+				content: "# Scratchpad\n\n- [ ] Peer task\n",
+			}),
+			makeOp({
+				opId: "peer-daily-1",
+				writerId: "peer-laptop",
+				seq: 3,
+				ts: 120,
+				kind: "write_daily",
+				isoDate: "2026-06-07",
+				entryId: "d-peer-b",
+				content: "Peer daily B",
+			}),
+		];
+		writeFile("journal/peer-laptop.jsonl", `${peerOps.map((op) => JSON.stringify(op)).join("\n")}\n`);
+
+		const synced = syncAndMaterialize(memory.dir, "2026-06-07");
+		expect(synced.importedBaselineOps).toBe(0);
+		expect(synced.capturedDriftOps).toBe(2); // additive write_long_term + write_daily only
+		expect(readAllJournals(memory.dir).ops.some((op) => op.kind === "forget")).toBe(false);
+		expect(readFile("MEMORY.md")).toContain("Peer fact B");
+		expect(readFile("MEMORY.md")).toContain("Local fact A");
+		expect(readFile("daily/2026-06-07.md")).toContain("Peer daily B");
+		expect(readFile("daily/2026-06-07.md")).toContain("Local daily A");
+		expect(readFile("SCRATCHPAD.md")).toBe("# Scratchpad\n\n- [ ] Peer task\n");
+	});
+
+	test("captures local SCRATCHPAD.md on first sync with peer journal when peer has no scratchpad", () => {
+		writeFile("MEMORY.md", "Local fact A");
+		writeFile("SCRATCHPAD.md", "# Scratchpad\n\n- [ ] Local task\n");
+		writeFile("daily/2026-06-07.md", "Local daily A");
+
+		const peerOp = makeOp({
+			opId: "peer-lt-only",
+			writerId: "peer-desktop",
+			seq: 1,
+			ts: 100,
+			kind: "write_long_term",
+			entryId: "e-peer-only",
+			content: "Peer fact B",
+		});
+		writeFile("journal/peer-desktop.jsonl", `${JSON.stringify(peerOp)}\n`);
+
+		const synced = syncAndMaterialize(memory.dir, "2026-06-07");
+		expect(synced.capturedDriftOps).toBe(3); // additive write_long_term, scratchpad_set, write_daily
+		expect(readAllJournals(memory.dir).ops.some((op) => op.kind === "forget")).toBe(false);
+		expect(readFile("MEMORY.md")).toContain("Peer fact B");
+		expect(readFile("MEMORY.md")).toContain("Local fact A");
+		expect(readFile("daily/2026-06-07.md")).toBe("Local daily A");
+		expect(readFile("SCRATCHPAD.md")).toBe("# Scratchpad\n\n- [ ] Local task\n");
+	});
+
 	test("writeFileIfChanged skips creating empty files and skips identical writes", () => {
 		const target = path.join(memory.dir, "empty-check.md");
 		expect(writeFileIfChanged(target, "")).toBe(false);

@@ -25,7 +25,9 @@ export type PlanCompletionSource =
 	| "legacy_proposed_plan"
 	| typeof PLAN_EDIT_SOURCE;
 
+/** Plan execution mode: manual chooser (`manual`) or two-phase auto handoff (`auto`). */
 export type PlanExecutionMode = "manual" | "auto";
+/** Current phase within Plan-Execute mode (`idle`, `planning`, `executing`, or `review`). */
 export type PlanPhase = "idle" | "planning" | "executing" | "review";
 
 export interface ActiveImplementationPlan {

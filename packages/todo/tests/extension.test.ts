@@ -507,20 +507,18 @@ describe("registerSteps extension", () => {
 		mock.busEmit(SUBAGENT_FAILED_EVENT, { id: "agent-2", sessionId: "s1" });
 		mock.busEmit(SUBAGENT_FAILED_EVENT, null);
 
-		// External running task via pi-harness:tasks:v1:query suppresses reminder
-		let externalRunning = true;
+		// External running/matched task via pi-harness:tasks:v1:query suppresses reminder
+		let externalStatus: "running" | "matched" | "completed" = "running";
 		mock.busOn(TASKS_QUERY_EVENT, (data) => {
 			const payload = data as TasksQueryPayload;
-			payload.reply(
-				externalRunning
-					? { version: 1, sessionId: "s1", tasks: [{ status: "running" }] }
-					: { version: 1, sessionId: "s1", tasks: [{ status: "completed" }] },
-			);
+			payload.reply({ version: 1, sessionId: "s1", tasks: [{ status: externalStatus }] });
 		});
+		expect(mock.fireHook("agent_before_settle", makeSettleEvent([]), ctx)).toBeUndefined();
+		externalStatus = "matched";
 		expect(mock.fireHook("agent_before_settle", makeSettleEvent([]), ctx)).toBeUndefined();
 
 		// Also safe when a listener replies undefined
-		externalRunning = false;
+		externalStatus = "completed";
 		mock.busOn(TASKS_QUERY_EVENT, (data) => {
 			(data as TasksQueryPayload).reply(undefined);
 		});

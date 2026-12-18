@@ -19,7 +19,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity } from "../child.ts";
 import type { KitConfig } from "../config.ts";
-import { TASKS_CHANGED_EVENT, TASKS_QUERY_EVENT, type TasksChangedPayload } from "../contracts.ts";
+import {
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksChangedPayload,
+	WAKEUP_ENQUEUE_EVENT,
+	type WakeupNotice,
+} from "../contracts.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
@@ -152,7 +158,8 @@ export function register(
 ): void {
 	registerChildIdentity(pi);
 	const shared = coordination(pi);
-	const describe = (info: MonitorInfo): string => describeAt(info, runtime.clock?.now() ?? Date.now());
+	const now = (): number => runtime.clock?.now() ?? Date.now();
+	const describe = (info: MonitorInfo): string => describeAt(info, now());
 	let manager: MonitorManager | undefined;
 	// Monitors announced as started and not yet as stopped, by id, for the session `announcedFor`.
 	const announced = new Map<string, LifecyclePayload>();
@@ -206,12 +213,31 @@ export function register(
 			root,
 			// The manager sends only wakes (match, `wake`, exit, timeout); passive output stays in its ring.
 			// Child runs must still be live (`isChildWakeAllowed`) so post-settle exits cannot start orphan turns.
+			// Route through the unified wakeup outbox when bound so monitor wakes coalesce and cancel matching
+			// schedule timers; fall back to `pi.sendMessage` only when no outbox claims the event.
 			send: (message) => {
 				if (child && !isChildWakeAllowed(pi, sessionId)) return;
-				pi.sendMessage(
-					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
-					{ triggerTurn: true, deliverAs: "followUp" },
-				);
+				let claimed = false;
+				const notice: WakeupNotice = {
+					version: 1,
+					sessionId,
+					senderId: message.details.id,
+					kind: "monitor",
+					timestamp: now(),
+					content: message.text,
+				};
+				pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+					notice,
+					handled: () => {
+						claimed = true;
+					},
+				});
+				if (!claimed) {
+					pi.sendMessage(
+						{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				}
 			},
 			onChange: () => {
 				announce(m.running());

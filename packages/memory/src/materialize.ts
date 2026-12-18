@@ -365,6 +365,38 @@ function collectBaselineOps(memoryDir: string, todayIsoDate: string): NewJournal
 	return ops;
 }
 
+function collectBlockDriftOps(
+	diskContent: string | null,
+	expectedHash: string | undefined,
+	baseline: readonly MaterializedBlockRef[],
+	kind: "write_long_term" | "write_daily",
+	isoDate: string,
+): NewJournalOpInput[] {
+	const ops: NewJournalOpInput[] = [];
+	if (expectedHash !== undefined) {
+		const diskHash = diskContent !== null ? sha256Hex(diskContent) : null;
+		if (diskHash === expectedHash) return ops;
+		const { removedIds, addedBlocks } = diffBlocksAgainstEntries(
+			diskContent ? splitMarkdownBlocks(diskContent) : [],
+			baseline,
+		);
+		if (removedIds.length > 0) {
+			ops.push({ kind: "forget", isoDate, supersededEntryIds: removedIds });
+		}
+		for (const block of addedBlocks) {
+			ops.push({ kind, isoDate, entryId: randomUUID(), content: block });
+		}
+		return ops;
+	}
+
+	if (!diskContent?.trim()) return ops;
+	const { addedBlocks } = diffBlocksAgainstEntries(splitMarkdownBlocks(diskContent), baseline);
+	for (const block of addedBlocks) {
+		ops.push({ kind, isoDate, entryId: randomUUID(), content: block });
+	}
+	return ops;
+}
+
 function collectDriftOps(
 	memoryDir: string,
 	todayIsoDate: string,
@@ -374,69 +406,44 @@ function collectDriftOps(
 	const ops: NewJournalOpInput[] = [];
 
 	// Check MEMORY.md drift
-	const diskMemory = readTextSafe(path.join(memoryDir, "MEMORY.md"));
 	const expectedMemoryHash = manifest?.files["MEMORY.md"];
-	const diskMemoryHash = diskMemory !== null ? sha256Hex(diskMemory) : null;
-	const memoryDrifted =
-		expectedMemoryHash !== undefined
-			? diskMemoryHash !== expectedMemoryHash
-			: diskMemory !== null && diskMemory.trim().length > 0 && diskMemory !== renderEntries(preState.longTermEntries);
-
-	if (memoryDrifted) {
-		const baseline: MaterializedBlockRef[] =
-			manifest?.longTermBlocks ?? preState.longTermEntries.map((e) => ({ entryId: e.entryId, content: e.content }));
-		const { removedIds, addedBlocks } = diffBlocksAgainstEntries(
-			diskMemory ? splitMarkdownBlocks(diskMemory) : [],
-			baseline,
-		);
-		if (removedIds.length > 0) {
-			ops.push({ kind: "forget", isoDate: todayIsoDate, supersededEntryIds: removedIds });
-		}
-		for (const block of addedBlocks) {
-			ops.push({ kind: "write_long_term", isoDate: todayIsoDate, entryId: randomUUID(), content: block });
-		}
-	}
+	ops.push(
+		...collectBlockDriftOps(
+			readTextSafe(path.join(memoryDir, "MEMORY.md")),
+			expectedMemoryHash,
+			expectedMemoryHash !== undefined ? (manifest as MaterializedManifest).longTermBlocks : preState.longTermEntries,
+			"write_long_term",
+			todayIsoDate,
+		),
+	);
 
 	// Check SCRATCHPAD.md drift
 	const diskScratchpad = readTextSafe(path.join(memoryDir, "SCRATCHPAD.md"));
 	const expectedScratchpadHash = manifest?.files["SCRATCHPAD.md"];
-	const diskScratchpadHash = diskScratchpad !== null ? sha256Hex(diskScratchpad) : null;
-	const scratchpadDrifted =
-		expectedScratchpadHash !== undefined
-			? diskScratchpadHash !== expectedScratchpadHash
-			: diskScratchpad !== null && diskScratchpad.trim().length > 0 && diskScratchpad !== (preState.scratchpad ?? "");
-
-	if (scratchpadDrifted) {
-		ops.push({ kind: "scratchpad_set", isoDate: todayIsoDate, content: diskScratchpad ?? "" });
+	if (expectedScratchpadHash !== undefined) {
+		const diskScratchpadHash = diskScratchpad !== null ? sha256Hex(diskScratchpad) : null;
+		if (diskScratchpadHash !== expectedScratchpadHash) {
+			ops.push({ kind: "scratchpad_set", isoDate: todayIsoDate, content: diskScratchpad ?? "" });
+		}
+	} else if (diskScratchpad?.trim() && preState.scratchpad === null) {
+		ops.push({ kind: "scratchpad_set", isoDate: todayIsoDate, content: diskScratchpad });
 	}
 
 	// Check daily/*.md drift
 	const dailyDates = new Set<string>([...listDiskDailyDates(memoryDir), ...Object.keys(manifest?.dailyBlocks ?? {})]);
 	for (const date of [...dailyDates].sort()) {
 		const relPath = `daily/${date}.md`;
-		const diskDaily = readTextSafe(path.join(memoryDir, "daily", `${date}.md`));
 		const expectedDailyHash = manifest?.files[relPath];
-		const diskDailyHash = diskDaily !== null ? sha256Hex(diskDaily) : null;
 		const preEntries = preState.dailyEntries.get(date) ?? [];
-		const dailyDrifted =
-			expectedDailyHash !== undefined
-				? diskDailyHash !== expectedDailyHash
-				: diskDaily !== null && diskDaily.trim().length > 0 && diskDaily !== renderEntries(preEntries);
-
-		if (dailyDrifted) {
-			const baseline: MaterializedBlockRef[] =
-				manifest?.dailyBlocks[date] ?? preEntries.map((e) => ({ entryId: e.entryId, content: e.content }));
-			const { removedIds, addedBlocks } = diffBlocksAgainstEntries(
-				diskDaily ? splitMarkdownBlocks(diskDaily) : [],
-				baseline,
-			);
-			if (removedIds.length > 0) {
-				ops.push({ kind: "forget", isoDate: date, supersededEntryIds: removedIds });
-			}
-			for (const block of addedBlocks) {
-				ops.push({ kind: "write_daily", isoDate: date, entryId: randomUUID(), content: block });
-			}
-		}
+		ops.push(
+			...collectBlockDriftOps(
+				readTextSafe(path.join(memoryDir, "daily", `${date}.md`)),
+				expectedDailyHash,
+				manifest?.dailyBlocks[date] ?? preEntries,
+				"write_daily",
+				date,
+			),
+		);
 	}
 
 	return ops;

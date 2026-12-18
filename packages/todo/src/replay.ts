@@ -111,7 +111,7 @@ function readPlanMode(entries: readonly unknown[]): boolean | undefined {
 		if (!isRecord(message)) continue;
 		if (message.role !== "custom" || message.customType !== "plan-mode-transition") continue;
 		if (!isRecord(message.details) || message.details.version !== 1) continue;
-		if (message.details.mode === "plan") return true;
+		if (message.details.mode === "plan" || message.details.mode === "plan-auto") return true;
 		if (message.details.mode === "normal") return false;
 	}
 	return undefined;

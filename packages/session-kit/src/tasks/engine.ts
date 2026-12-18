@@ -136,6 +136,9 @@ interface ScheduleTask {
 
 const PREVIEW_LINES = 20;
 
+/** Maximum safe 32-bit signed `setTimeout` delay (~24.85 days); larger delays overflow to 1ms in Node/Bun. */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
 function commandToSnapshot(task: CommandTask): ExternalTaskSnapshot {
 	const summary =
 		task.status === "running" || task.status === "matched"
@@ -454,6 +457,8 @@ export class TaskEngine {
 			const id = `sched-${++this.schedCounter}`;
 			const title = prompt.slice(0, 60);
 			const ring = new RingBuffer();
+			const now = this.clock.now();
+			const targetMs = now + seconds * 1000;
 			const task: ScheduleTask = {
 				id,
 				title,
@@ -462,18 +467,17 @@ export class TaskEngine {
 				timerCondition: params.timerCondition ?? "never",
 				iterations: 0,
 				isDaemon: params.isDaemon === true,
-				startedAt: this.clock.now(),
-				nextRunAt: this.clock.now() + seconds * 1000,
+				startedAt: now,
+				nextRunAt: targetMs,
 				status: "running",
 				ring,
 			};
 			ring.push(`Timer armed for ${seconds}s`);
-			task.timer = this.clock.setTimeout(() => {
-				task.timer = undefined;
+			this.armScheduleAt(task, targetMs, (firedAt) => {
 				task.iterations += 1;
-				task.endedAt = this.clock.now();
+				task.endedAt = firedAt;
 				task.status = "completed";
-				task.ring.push(`Fired at ${new Date(task.endedAt).toISOString()}`);
+				task.ring.push(`Fired at ${new Date(firedAt).toISOString()}`);
 				this.publish();
 				this.opts.onWakeup({
 					version: 1,
@@ -481,10 +485,10 @@ export class TaskEngine {
 					senderId: task.id,
 					kind: "schedule",
 					priority: "high",
-					timestamp: task.endedAt,
+					timestamp: firedAt,
 					content: task.prompt,
 				});
-			}, seconds * 1000);
+			});
 			this.schedules.set(id, task);
 			this.publish();
 			return scheduleToSnapshot(task);
@@ -520,16 +524,26 @@ export class TaskEngine {
 		return scheduleToSnapshot(task);
 	}
 
-	private armCronTick(task: ScheduleTask, targetMs: number): void {
-		const delay = Math.max(1, targetMs - this.clock.now());
+	private armScheduleAt(task: ScheduleTask, targetMs: number, onFire: (firedAt: number) => void): void {
+		const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, targetMs - this.clock.now()));
 		task.nextRunAt = targetMs;
 		task.timer = this.clock.setTimeout(() => {
 			task.timer = undefined;
 			const firedAt = this.clock.now();
+			if (firedAt < targetMs) {
+				this.armScheduleAt(task, targetMs, onFire);
+				return;
+			}
+			onFire(firedAt);
+		}, delay);
+	}
+
+	private armCronTick(task: ScheduleTask, targetMs: number): void {
+		this.armScheduleAt(task, targetMs, (firedAt) => {
 			task.iterations += 1;
 			task.ring.push(`Run #${task.iterations} fired at ${new Date(firedAt).toISOString()}`);
 			const reachedMax = task.maxIterations !== undefined && task.iterations >= task.maxIterations;
-			const nextRun = reachedMax ? undefined : nextCronRun(task.cron as CronSchedule, firedAt);
+			const nextRun = reachedMax ? undefined : nextCronRun(task.cron as CronSchedule, Math.max(firedAt, targetMs));
 			if (nextRun === undefined) {
 				task.endedAt = firedAt;
 				task.nextRunAt = undefined;
@@ -547,7 +561,7 @@ export class TaskEngine {
 				timestamp: firedAt,
 				content: task.prompt,
 			});
-		}, delay);
+		});
 	}
 
 	/** Cancel any running one-shot timer whose `timerCondition` matches `notice`. */

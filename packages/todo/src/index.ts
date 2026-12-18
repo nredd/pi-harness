@@ -57,7 +57,7 @@ export const DEFAULT_PROMPT_GUIDELINES: readonly string[] = [
 /** Persisted hidden marker text expanded by the `context` hook on the follow-up request. */
 export const SETTLE_REMINDER_MARKER = "[steps] Active steps were still in_progress when this run tried to settle.";
 
-const RUNNING_TASK_STATUSES: ReadonlySet<string> = new Set(["running", "in_progress", "queued"]);
+const RUNNING_TASK_STATUSES: ReadonlySet<string> = new Set(["running", "matched", "in_progress", "queued"]);
 
 function isStaleCtxError(error: unknown): boolean {
 	return /stale after session replacement/.test(String(error));

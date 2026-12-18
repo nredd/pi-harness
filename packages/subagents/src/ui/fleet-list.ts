@@ -26,13 +26,14 @@ import { hasAgentBadge, renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent, markConsumed } from "../agent-manager.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { RunningDetached } from "../detached-results.ts";
-import type {
-	ExternalTaskControls,
-	ExternalTaskSnapshot,
-	ExternalTaskStatus,
-	StepItem,
-	StepsSnapshot,
-	TasksChangedPayload,
+import {
+	type ExternalTaskControls,
+	type ExternalTaskSnapshot,
+	type ExternalTaskStatus,
+	isLiveExternalTaskStatus,
+	type StepItem,
+	type StepsSnapshot,
+	type TasksChangedPayload,
 } from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
@@ -261,15 +262,13 @@ function workflowBucket(status: FleetWorkflow["status"]): StateBucket {
 
 /** The bucket an external task counts under in an overflow summary. */
 function externalTaskBucket(status: ExternalTaskStatus): StateBucket {
+	if (isLiveExternalTaskStatus(status)) return "running";
 	switch (status) {
-		case "running":
-			return "running";
-		case "matched":
 		case "completed":
 			return "done";
 		case "failed":
 			return "failed";
-		case "stopped":
+		default:
 			return "stopped";
 	}
 }
@@ -608,7 +607,7 @@ export class FleetList {
 		const { agents, workflows } = this.stopAll();
 		let tasks = 0;
 		for (const task of this.externalTasks()) {
-			if (task.status !== "running") continue;
+			if (!isLiveExternalTaskStatus(task.status)) continue;
 			const controls = this.externalTaskControls?.(task.id);
 			if (!controls) continue;
 			tasks++;
@@ -895,7 +894,7 @@ export class FleetList {
 		return this.externalTaskSnapshots
 			.filter(
 				(task) =>
-					task.status === "running" ||
+					isLiveExternalTaskStatus(task.status) ||
 					task.id === this.viewingTaskId ||
 					(task.endedAt != null && now - task.endedAt < FINISHED_LINGER_MS),
 			)
@@ -1068,12 +1067,12 @@ export class FleetList {
 			const taskId = entry.task.id;
 			this.viewingTaskId = taskId;
 			let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
+			let viewer: TaskOutputViewer | undefined;
 			void ui
 				.custom<undefined>(
 					(tui, theme, _keybindings, done) => {
 						overlayOptions = getConversationOverlayOptions(tui);
-						this.viewerClose = () => done(undefined);
-						return new TaskOutputViewer(
+						const taskViewer = new TaskOutputViewer(
 							tui,
 							() => this.externalTaskSnapshots.find((t) => t.id === taskId),
 							() => this.externalTaskControls?.(taskId),
@@ -1082,6 +1081,12 @@ export class FleetList {
 							(message, type) => this.ui?.notify(message, type),
 							this.clock,
 						);
+						viewer = taskViewer;
+						this.viewerClose = () => {
+							taskViewer.dispose();
+							done(undefined);
+						};
+						return taskViewer;
 					},
 					{
 						overlay: true,
@@ -1091,7 +1096,10 @@ export class FleetList {
 				.then(
 					() => this.clearViewer(),
 					() => this.clearViewer(),
-				);
+				)
+				.finally(() => {
+					viewer?.dispose();
+				});
 			return;
 		}
 		if (entry.kind === "workflow") {

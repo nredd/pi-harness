@@ -349,4 +349,61 @@ describe("TaskOutputViewer", () => {
 		expect(taskViewer.render(40).join("\n")).toContain("■ stopped");
 		taskViewer.dispose();
 	});
+
+	it("keeps polling and accepts PTY input (i) and stop (k) for matched external tasks", async () => {
+		const clock = new FakeClock();
+		const tui = makeTui();
+		const done = vi.fn();
+		const notify = vi.fn();
+		const sendInput = vi.fn();
+		const stop = vi.fn();
+		let task = makeTask({ kind: "monitor", title: "watch deploy", status: "matched", hasPty: true });
+		let lines = ["ready"];
+		const controls: ExternalTaskControls = {
+			readOutput: () => ({ lines, status: task.status, summary: "pattern matched" }),
+			sendInput,
+			stop,
+		};
+
+		const viewer = new TaskOutputViewer(
+			tui,
+			() => task,
+			() => controls,
+			theme,
+			done,
+			notify,
+			clock,
+		);
+
+		const rendered = viewer.render(80).join("\n");
+		expect(rendered).toContain("✓ matched");
+		expect(rendered).toContain("i send input");
+		expect(rendered).toContain("k stop");
+
+		// Polling continues while status is "matched".
+		lines = ["ready", "more output"];
+		clock.tickIntervals();
+		expect(clock.intervals[0]?.cancelled).toBe(false);
+		expect(viewer.render(80).join("\n")).toContain("more output");
+
+		// PTY input works while matched.
+		viewer.handleInput("i");
+		expect(viewer.render(80).join("\n")).toContain("stdin>");
+		viewer.handleInput("c");
+		viewer.handleInput("\r");
+		await Promise.resolve();
+		expect(sendInput).toHaveBeenCalledWith("c\n");
+
+		// Stop (k) works while matched.
+		viewer.handleInput("k");
+		await Promise.resolve();
+		expect(stop).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledWith('Stopped "watch deploy".', "info");
+
+		// Once settled to stopped, polling stops.
+		task = makeTask({ kind: "monitor", title: "watch deploy", status: "stopped", hasPty: true });
+		clock.tickIntervals();
+		expect(clock.intervals[0]?.cancelled).toBe(true);
+		viewer.dispose();
+	});
 });

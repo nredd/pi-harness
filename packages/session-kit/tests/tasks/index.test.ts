@@ -12,9 +12,10 @@ import {
 	TASKS_QUERY_EVENT,
 	type TasksChangedPayload,
 } from "../../src/contracts.ts";
-import { register as registerMonitor } from "../../src/monitor/index.ts";
+import { MESSAGE_TYPE, register as registerMonitor } from "../../src/monitor/index.ts";
 import type { ExitInfo, MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
+import { WAKEUP_MESSAGE_TYPE } from "../../src/tasks/wakeup-outbox.ts";
 
 class StubProcess implements MonitorProcess {
 	readonly pid: number;
@@ -388,5 +389,89 @@ describe("tasks extension module", () => {
 		registerTasks(defRec.pi);
 		for (const h of defRec.handlers.get("session_start") ?? []) await h({}, host.ctx);
 		for (const h of defRec.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+	});
+
+	it("routes monitor wakeups through WakeupOutbox to cancel matching schedule timers and coalesce bursts, with standalone fallback", async () => {
+		const host = makeHost();
+		registerMonitor(host.pi, defaultConfig(), host.root, { clock: host.clock, spawnMonitor: host.spawnProcess });
+		registerTasks(host.pi, {
+			monitorRoot: host.root,
+			clock: host.clock,
+			coalesceMs: 100,
+			spawnProcess: host.spawnProcess,
+		});
+		for (const h of host.rec.handlers.get("session_start") ?? []) await h({}, host.ctx);
+
+		const monitorStart = host.rec.tools.get("monitor_start");
+		const schedule = host.rec.tools.get("schedule");
+		const manage = host.rec.tools.get("manage_task");
+
+		await schedule?.execute(
+			"s1",
+			{ prompt: "wait any", durationSeconds: 60, timerCondition: "any" },
+			undefined,
+			undefined,
+			host.ctx,
+		);
+		await schedule?.execute(
+			"s2",
+			{ prompt: "wait m1", durationSeconds: 60, timerCondition: "m1" },
+			undefined,
+			undefined,
+			host.ctx,
+		);
+		await schedule?.execute(
+			"s3",
+			{ prompt: "wait never", durationSeconds: 60, timerCondition: "never" },
+			undefined,
+			undefined,
+			host.ctx,
+		);
+
+		await monitorStart?.execute("m1", { argv: ["tail"], name: "mon1", wake: true }, undefined, undefined, host.ctx);
+		await monitorStart?.execute("m2", { argv: ["tail"], name: "mon2", wake: true }, undefined, undefined, host.ctx);
+
+		// Emit monitor wakes while in-turn so WakeupOutbox coalesces both into one follow-up
+		for (const h of host.rec.handlers.get("turn_start") ?? []) await h({}, host.ctx);
+		host.procs[0]?.stdout("alpha\n");
+		host.procs[1]?.stdout("beta\n");
+		host.clock.advance(2_000);
+
+		expect(host.rec.sentMessages).toHaveLength(0);
+
+		// Timer conditions matching "any" and "m1" were cancelled; "never" remains running
+		const listRes = await manage?.execute("l1", { action: "list" }, undefined, undefined, host.ctx);
+		const tasks = (listRes?.details as { tasks?: Array<{ id: string; status: string }> } | undefined)?.tasks ?? [];
+		expect(tasks.find((t) => t.id === "sched-1")?.status).toBe("stopped");
+		expect(tasks.find((t) => t.id === "sched-2")?.status).toBe("stopped");
+		expect(tasks.find((t) => t.id === "sched-3")?.status).toBe("running");
+
+		// Turn boundary flushes one coalesced WakeupOutbox message containing both monitors
+		for (const h of host.rec.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+		expect(host.rec.sentMessages).toHaveLength(1);
+		const sent = host.rec.sentMessages[0];
+		expect(sent?.message.customType).toBe(WAKEUP_MESSAGE_TYPE);
+		expect(sent?.message.content).toContain("sender=m1 kind=monitor");
+		expect(sent?.message.content).toContain("sender=m2 kind=monitor");
+		expect(sent?.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+
+		for (const h of host.rec.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+
+		// Standalone monitor (no WakeupOutbox listener) falls back to pi.sendMessage with MESSAGE_TYPE
+		const standalone = makeHost();
+		registerMonitor(standalone.pi, defaultConfig(), standalone.root, {
+			clock: standalone.clock,
+			spawnMonitor: standalone.spawnProcess,
+		});
+		for (const h of standalone.rec.handlers.get("session_start") ?? []) await h({}, standalone.ctx);
+		await standalone.rec.tools
+			.get("monitor_start")
+			?.execute("sm1", { argv: ["tail"], name: "solo", wake: true }, undefined, undefined, standalone.ctx);
+		standalone.procs[0]?.stdout("hello\n");
+		standalone.clock.advance(2_000);
+		expect(standalone.rec.sentMessages).toHaveLength(1);
+		expect(standalone.rec.sentMessages[0]?.message.customType).toBe(MESSAGE_TYPE);
+		expect(standalone.rec.sentMessages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+		for (const h of standalone.rec.handlers.get("session_shutdown") ?? []) await h({}, standalone.ctx);
 	});
 });

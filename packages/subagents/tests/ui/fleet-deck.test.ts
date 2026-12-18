@@ -10,6 +10,7 @@ import { type OutboxMessage, tryForwardWakeup } from "../../src/completion-outbo
 import {
 	type ExternalTaskControls,
 	type ExternalTaskSnapshot,
+	isLiveExternalTaskStatus,
 	isStepsSnapshot,
 	isTasksChangedPayload,
 	STEPS_CHANGED_EVENT,
@@ -44,14 +45,24 @@ const theme = {
 
 class ManualClock implements Clock {
 	t = 10_000;
+	intervals: Array<{ fn: () => void; ms: number; cancelled: boolean; unrefed: boolean }> = [];
 	now(): number {
 		return this.t;
 	}
 	setTimeout(_fn: () => void, _ms: number): TimerHandle {
 		return { cancel() {} };
 	}
-	setInterval(_fn: () => void, _ms: number): TimerHandle {
-		return { cancel() {} };
+	setInterval(fn: () => void, ms: number): TimerHandle {
+		const entry = { fn, ms, cancelled: false, unrefed: false };
+		this.intervals.push(entry);
+		return {
+			cancel() {
+				entry.cancelled = true;
+			},
+			unref() {
+				entry.unrefed = true;
+			},
+		};
 	}
 }
 
@@ -165,6 +176,12 @@ describe("event contract boundary guards", () => {
 		expect(isTasksChangedPayload({ version: 2, sessionId: "s", tasks: [], getControls: () => undefined })).toBe(false);
 		expect(isTasksChangedPayload({ version: 1, sessionId: "s", tasks: [], getControls: "no" })).toBe(false);
 		expect(isTasksChangedPayload({ version: 1, sessionId: "s", tasks: [], getControls: () => undefined })).toBe(true);
+
+		expect(isLiveExternalTaskStatus("running")).toBe(true);
+		expect(isLiveExternalTaskStatus("matched")).toBe(true);
+		expect(isLiveExternalTaskStatus("completed")).toBe(false);
+		expect(isLiveExternalTaskStatus("failed")).toBe(false);
+		expect(isLiveExternalTaskStatus("stopped")).toBe(false);
 	});
 });
 
@@ -514,6 +531,137 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		);
 		h2.fleet.dispose();
 		expect(stepsDisposeDone).toHaveBeenCalledWith(undefined);
+	});
+
+	it("keeps matched external tasks live in Fleet Deck, buckets them as running, and stops them on ctrl+shift+k", () => {
+		const h = createFleetHarness();
+		const stopMatched = vi.fn();
+		const matchedTask = makeTask("mon-matched", {
+			kind: "monitor",
+			title: "watch logs",
+			status: "matched",
+			startedAt: 1_000,
+		});
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [matchedTask],
+			getControls: (id) =>
+				id === "mon-matched"
+					? {
+							readOutput: () => ({ lines: ["MATCHED"], status: "matched", summary: "pattern hit" }),
+							stop: stopMatched,
+						}
+					: undefined,
+		});
+		h.fleet.update();
+
+		// Remains visible well past the 4s finished linger window because "matched" is live.
+		h.clock.t = 60_000;
+		h.fleet.update();
+		const collapsed = h.render(140)!;
+		expect(collapsed[0]).toContain("1 monitor");
+
+		// Expanding shows the matched monitor row.
+		h.sendKey("\x1b[B");
+		expect(h.render(120)!.join("\n")).toContain("watch logs");
+
+		// Overflow counts a matched task under the live "running" bucket, not "done".
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [
+				makeTask("s1", { status: "stopped", startedAt: 1_000, endedAt: 59_000 }),
+				makeTask("s2", { status: "stopped", startedAt: 2_000, endedAt: 59_000 }),
+				makeTask("s3", { status: "stopped", startedAt: 3_000, endedAt: 59_000 }),
+				makeTask("s4", { status: "stopped", startedAt: 4_000, endedAt: 59_000 }),
+				makeTask("s5", { status: "stopped", startedAt: 5_000, endedAt: 59_000 }),
+				makeTask("m-overflow", { kind: "monitor", title: "watch logs", status: "matched", startedAt: 6_000 }),
+			],
+			getControls: (id) =>
+				id === "m-overflow"
+					? {
+							readOutput: () => ({ lines: ["MATCHED"], status: "matched", summary: "pattern hit" }),
+							stop: stopMatched,
+						}
+					: undefined,
+		});
+		h.fleet.update();
+		const overflowed = h.render(120)!.join("\n");
+		expect(overflowed).toContain("↓ 2 more: 1 running, 1 stopped");
+		expect(overflowed).not.toContain("done");
+
+		// Double-press ctrl+shift+k stops the matched task.
+		h.sendKey("\x1b[75;6u");
+		h.sendKey("\x1b[75;6u");
+		expect(stopMatched).toHaveBeenCalledTimes(1);
+		expect(h.notify).toHaveBeenLastCalledWith("Stopped 0 agent(s), 0 workflow(s), and 1 task(s).", "info");
+		h.fleet.dispose();
+	});
+
+	it("clears TaskOutputViewer pollTimer on FleetList.dispose() and external overlay close", async () => {
+		const h = createFleetHarness();
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [makeTask("cmd-live", { title: "live cmd", status: "running", startedAt: 1_000 })],
+			getControls: () => ({
+				readOutput: () => ({ lines: ["out"], status: "running", summary: "running" }),
+				stop: vi.fn(),
+			}),
+		});
+		h.fleet.update();
+
+		// Open TaskOutputViewer for cmd-live.
+		h.sendKey("\x1b[B"); // main
+		h.sendKey("\x1b[B"); // cmd-live
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(1);
+		const disposeDone = vi.fn();
+		h.customCalls[0]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			disposeDone,
+		);
+		const pollTimer1 = h.clock.intervals.find((i) => i.ms === 250);
+		expect(pollTimer1).toBeDefined();
+		expect(pollTimer1?.unrefed).toBe(true);
+		expect(pollTimer1?.cancelled).toBe(false);
+
+		// Disposing FleetList immediately cancels the viewer's pollTimer.
+		h.fleet.dispose();
+		expect(disposeDone).toHaveBeenCalledWith(undefined);
+		expect(pollTimer1?.cancelled).toBe(true);
+
+		// External overlay close (promise resolves without invoking viewerClose) also cancels pollTimer.
+		const h2 = createFleetHarness();
+		h2.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s2",
+			tasks: [makeTask("cmd-ext", { title: "ext cmd", status: "running", startedAt: 1_000 })],
+			getControls: () => ({
+				readOutput: () => ({ lines: ["out"], status: "running", summary: "running" }),
+				stop: vi.fn(),
+			}),
+		});
+		h2.fleet.update();
+		h2.sendKey("\x1b[B");
+		h2.sendKey("\x1b[B");
+		h2.sendKey("\r");
+		h2.customCalls[0]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			vi.fn(),
+		);
+		const pollTimer2 = h2.clock.intervals.find((i) => i.ms === 250);
+		expect(pollTimer2?.cancelled).toBe(false);
+		h2.customCalls[0]!.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(pollTimer2?.cancelled).toBe(true);
+		h2.fleet.dispose();
 	});
 });
 

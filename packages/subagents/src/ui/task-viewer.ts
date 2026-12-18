@@ -14,12 +14,13 @@ import {
 } from "@earendil-works/pi-tui";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
-import type {
-	ExternalTaskControls,
-	ExternalTaskSnapshot,
-	ExternalTaskStatus,
-	StepItem,
-	StepStatus,
+import {
+	type ExternalTaskControls,
+	type ExternalTaskSnapshot,
+	type ExternalTaskStatus,
+	isLiveExternalTaskStatus,
+	type StepItem,
+	type StepStatus,
 } from "../events.ts";
 import type { Theme } from "./agent-widget.ts";
 import { VIEWPORT_HEIGHT_PCT } from "./conversation-viewer.ts";
@@ -238,8 +239,9 @@ export class TaskOutputViewer implements Component {
 		this.pollTimer = this.clock.setInterval(() => {
 			const status = this.readSnapshot().status;
 			this.tui.requestRender();
-			if (status !== "running") this.stopPolling();
+			if (!isLiveExternalTaskStatus(status)) this.stopPolling();
 		}, LIVE_POLL_MS);
+		this.pollTimer.unref?.();
 	}
 
 	private stopPolling(): void {
@@ -273,7 +275,7 @@ export class TaskOutputViewer implements Component {
 	}
 
 	private canSendInput(task: ExternalTaskSnapshot | undefined, status: ExternalTaskStatus): boolean {
-		return Boolean(task?.hasPty && status === "running" && this.getControls()?.sendInput);
+		return Boolean(task?.hasPty && isLiveExternalTaskStatus(status) && this.getControls()?.sendInput);
 	}
 
 	/** Handle scrolling, stop (`k`), PTY input (`i`), and dismissal (`Esc` / `q`). */
@@ -319,7 +321,7 @@ export class TaskOutputViewer implements Component {
 		const snap = this.readSnapshot();
 		if (matchesKey(data, "k")) {
 			const controls = this.getControls();
-			if (controls && snap.status === "running") {
+			if (controls && isLiveExternalTaskStatus(snap.status)) {
 				const title = snap.task?.title ?? "task";
 				void Promise.resolve(controls.stop()).then(
 					() => {
@@ -387,7 +389,7 @@ export class TaskOutputViewer implements Component {
 
 		const footerParts = ["↑↓ scroll"];
 		if (this.canSendInput(task, status)) footerParts.push("i send input");
-		if (status === "running" && this.getControls()) footerParts.push("k stop");
+		if (isLiveExternalTaskStatus(status) && this.getControls()) footerParts.push("k stop");
 		footerParts.push("esc/q close");
 		const footer = this.theme.fg("dim", this.inputMode ? "enter send · esc cancel" : footerParts.join(" · "));
 

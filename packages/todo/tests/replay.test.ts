@@ -143,6 +143,12 @@ describe("isPlanModeActive", () => {
 		).toBe(true);
 		expect(
 			isPlanModeActive(
+				[],
+				[{ role: "custom", customType: "plan-mode-transition", details: { version: 1, mode: "plan-auto" } }],
+			),
+		).toBe(true);
+		expect(
+			isPlanModeActive(
 				[
 					{
 						type: "message",

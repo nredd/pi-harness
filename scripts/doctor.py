@@ -37,7 +37,7 @@ AUTO_TIERS = (
 )
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
 COMPACT_LANGUAGES = frozenset({"en", "zh-CN"})
-COMPACT_VERBOSITIES = frozenset({"low", "medium", "high", "quiet", "balanced", "verbose"})
+COMPACT_VERBOSITIES = frozenset({"low", "medium", "high"})
 COMPACT_MODES = frozenset({"compact", "preview", "diff", "native", "line", "count", "stat", "generic"})
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")

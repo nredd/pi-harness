@@ -2,11 +2,14 @@ import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown } from "@earendil-works/pi-tui";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
+/** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
 export const EXIT_PLAN_MODE_TOOL_NAME = "exit_plan_mode";
+/** Tool name for executor-initiated `[plan review]` re-entry into Plan mode. */
 export const REQUEST_PLAN_REVIEW_TOOL_NAME = "request_plan_review";
 export const PLAN_MODE_COMPLETE_VERSION = 1;
 export const PLAN_MODE_MAX_CHARS = 50_000;
 
+/** JSON Schema for {@link REQUEST_PLAN_REVIEW_TOOL_NAME} parameters. */
 export const REQUEST_PLAN_REVIEW_PARAMS = {
 	type: "object",
 	additionalProperties: false,
