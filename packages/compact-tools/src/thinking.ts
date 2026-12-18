@@ -29,7 +29,8 @@ export interface ThinkingHost {
 }
 
 const REDACTED_MARKER = "[Reasoning redacted]";
-const FENCE_LINE = /^\s*(`{3,}|~{3,})/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
+const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
 const BARE_HEADING = /^\*\*([^*\n]+?)\*\*$/;
 const LEADING_HEADING = /^\*\*([^*\n]+?)\*\*\n([\s\S]+)$/;
 const INLINE_HEADING = /^\*\*([^*\n]+?)\*\*/;
@@ -40,7 +41,8 @@ function stripInlineMarkdown(text: string): string {
 		text
 			.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/, "")
 			.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-			.replace(/[*_`~]/g, ""),
+			.replace(/[*`~]/g, "")
+			.replace(/(^|[^\w])_+([^\n]+?)_+(?=$|[^\w])/g, "$1$2"),
 	);
 }
 
@@ -170,23 +172,30 @@ type ThinkingPart = { heading: string; body?: string } | { heading?: undefined; 
 function splitMarkdownSections(normalized: string): string[] {
 	const sections: string[] = [];
 	let current: string[] = [];
-	let fenceChar: string | undefined;
+	let fence: { char: string; length: number } | undefined;
 
 	for (const line of normalized.split("\n")) {
-		const fenceMatch = FENCE_LINE.exec(line);
-		if (fenceMatch) {
-			const marker = (fenceMatch[1] as string)[0];
-			if (fenceChar === undefined) fenceChar = marker;
-			else if (fenceChar === marker) fenceChar = undefined;
-			current.push(line);
-			continue;
-		}
-		if (fenceChar === undefined && line.trim() === "") {
-			if (current.length > 0) {
-				sections.push(current.join("\n"));
-				current = [];
+		if (fence === undefined) {
+			const openMatch = FENCE_OPEN.exec(line);
+			if (openMatch) {
+				const run = openMatch[1] as string;
+				fence = { char: run[0] as string, length: run.length };
+				current.push(line);
+				continue;
 			}
-			continue;
+			if (line.trim() === "") {
+				if (current.length > 0) {
+					sections.push(current.join("\n"));
+					current = [];
+				}
+				continue;
+			}
+		} else {
+			const closeMatch = FENCE_CLOSE.exec(line);
+			if (closeMatch) {
+				const run = closeMatch[1] as string;
+				if (run[0] === fence.char && run.length >= fence.length) fence = undefined;
+			}
 		}
 		current.push(line);
 	}

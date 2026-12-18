@@ -65,6 +65,10 @@ test("extractThinkingHeadline prefers latest **Heading**, strips markdown, skips
 		"Checking docs in src/config.ts.",
 	);
 	assert.equal(
+		extractThinkingHeadline("Check `get_subagent_result` in test_doctor.py with _italic_ and __bold__."),
+		"Check get_subagent_result in test_doctor.py with italic and bold.",
+	);
+	assert.equal(
 		extractThinkingHeadline("- First bullet without punctuation\nsecond line"),
 		"First bullet without punctuation",
 	);
@@ -252,15 +256,23 @@ test("compactThinkingMarkdown respects mode and verbosity while preserving mediu
 		"**Step 1**\n\n**Step 2**\nBody text",
 	);
 	const fenced =
-		"**Example**\n\n\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n~~~\n```\n\n~~~md\n**inside**\n~~~";
+		"**Example**\n\n\n````md\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n```\n\n**bold inside outer fence**\n~~~\n````\n\n~~~md\n**inside**\n~~~";
 	assert.equal(
 		compactThinkingMarkdown(fenced, mdCtx),
-		"**Example**\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n~~~\n```\n\n~~~md\n**inside**\n~~~",
+		"**Example**\n````md\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n```\n\n**bold inside outer fence**\n~~~\n````\n\n~~~md\n**inside**\n~~~",
 	);
 
-	// Low verbosity collapses parts into one compact line.
+	// Low verbosity collapses parts into one compact line while preserving snake_case identifiers.
 	const lowCfg = createDefaultConfig();
 	lowCfg.verbosity = "low";
+	assert.equal(
+		compactThinkingMarkdown(
+			"**Inspecting `get_subagent_result`**\n\nVerify `test_doctor.py` with _italic_ and __bold__ text.",
+			mdCtx,
+			lowCfg,
+		),
+		"**Inspecting `get_subagent_result`** — Verify test_doctor.py with italic and bold text.",
+	);
 	assert.equal(
 		compactThinkingMarkdown(headingWithBody, mdCtx, lowCfg),
 		"**Inspecting config** — Check src/config.ts for defaults. · **Updating docs** — Document thinking mode.",
