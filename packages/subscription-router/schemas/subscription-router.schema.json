@@ -65,13 +65,23 @@
 				"scope": { "enum": ["provider", "model"] },
 				"limits": {},
 				"durationMinutes": { "$ref": "#/definitions/positive" },
+				"durationHours": { "$ref": "#/definitions/positive" },
 				"resetRule": { "$ref": "#/definitions/calendarReset" }
 			},
 			"allOf": [
 				{
 					"if": { "properties": { "kind": { "const": "rolling" } } },
-					"then": { "required": ["durationMinutes"], "not": { "required": ["resetRule"] } },
-					"else": { "required": ["resetRule"], "not": { "required": ["durationMinutes"] } }
+					"then": {
+						"oneOf": [
+							{ "required": ["durationMinutes"], "not": { "required": ["durationHours"] } },
+							{ "required": ["durationHours"], "not": { "required": ["durationMinutes"] } }
+						],
+						"not": { "required": ["resetRule"] }
+					},
+					"else": {
+						"required": ["resetRule"],
+						"not": { "anyOf": [{ "required": ["durationMinutes"] }, { "required": ["durationHours"] }] }
+					}
 				},
 				{
 					"if": { "properties": { "scope": { "const": "provider" } } },
@@ -99,8 +109,11 @@
 					"pattern": "^(?!(?!(?:UTC|GMT)$)[A-Za-z]{2,5}$)[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$",
 					"description": "Named IANA time zone. The loader also checks the name against Intl."
 				},
-				"every": { "const": "day" }
-			}
+				"every": { "enum": ["day", "week"] },
+				"dayOfWeek": { "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] }
+			},
+			"if": { "properties": { "every": { "const": "day" } } },
+			"then": { "not": { "required": ["dayOfWeek"] } }
 		},
 		"remaining": {
 			"type": "object",
@@ -145,6 +158,18 @@
 						"kind": { "const": "remaining-balanced" },
 						"switchMargin": { "type": "number", "minimum": 0, "maximum": 1 },
 						"stickiness": { "enum": ["none", "continuation"] }
+					}
+				},
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["version", "kind"],
+					"properties": {
+						"version": { "const": 1 },
+						"kind": { "const": "diversity-balanced" },
+						"switchMargin": { "type": "number", "minimum": 0, "maximum": 1 },
+						"stickiness": { "enum": ["none", "continuation", "session"] },
+						"halfLifeMinutes": { "$ref": "#/definitions/positive" }
 					}
 				},
 				{

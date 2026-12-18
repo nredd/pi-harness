@@ -10,6 +10,7 @@
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
+import type { DiversityQueue } from "./diversity.ts";
 import { type AllowanceCooldown, PROVIDER_DENIED, type ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseAdmitRef, refKey, sameModel } from "./model-ref.ts";
@@ -50,8 +51,10 @@ export function hasPartialOutput(message: Pick<AssistantMessage, "content">): bo
 export interface RouteEnv {
 	/** The physical model for a chain entry, or undefined when unknown or without credentials. */
 	resolve(entry: ChainEntry): Model<Api> | undefined;
-	/** True when `model` uses an active subscription OAuth credential on a provider without a quota collector. */
-	isUnmeasuredSubscription?(model: Model<Api>): boolean;
+	/** True when `model` uses an active subscription OAuth credential. */
+	isSubscriptionOAuth?(model: Model<Api>): boolean;
+	/** Canonical quota group for `model`; defaults to `model.provider`. */
+	quotaGroup?(model: Model<Api>): string;
 }
 
 /** The slice of `UsageService` routing depends on. */
@@ -101,7 +104,7 @@ export interface Candidate {
 export interface RouteDecision {
 	at: number;
 	profile: string;
-	strategy: "ordered" | "balanced" | "strict-priority" | "remaining-balanced" | "lexicographic";
+	strategy: "ordered" | "balanced" | "strict-priority" | "remaining-balanced" | "diversity-balanced" | "lexicographic";
 	/** Opt-in v1 trace; absent from every legacy decision. */
 	version?: 1;
 	evaluation?: PolicyEvaluation;
@@ -182,6 +185,7 @@ export class Router {
 		/** Called once per scored pick (not sticky continuations or same-model retries). */
 		private readonly onDecision?: (decision: RouteDecision) => void,
 		private readonly cooldowns?: AllowanceCooldown,
+		private readonly diversity?: DiversityQueue,
 	) {}
 
 	/** Latch a terminal denial before any more requests can reach this provider. */
@@ -194,10 +198,15 @@ export class Router {
 	/** Why `model` is blocked, or undefined when it is eligible. */
 	blockedBy(model: ModelRef, env?: RouteEnv): { reason: string; resetAt?: number } | undefined {
 		if (this.tracker.isDenied(model.provider)) return { reason: PROVIDER_DENIED };
-		const cooldown = this.cooldowns?.blocking(model.provider, this.now());
-		const resolved = cooldown ? env?.resolve(model) : undefined;
-		const active = resolved && env?.isUnmeasuredSubscription?.(resolved) === true ? cooldown : undefined;
-		const rejection = this.quotaFilters(model, active).find(({ result }) => result.outcome === "reject")?.result;
+		let cooldown: { resetAt?: number } | undefined;
+		if (this.cooldowns) {
+			const resolved = env?.resolve(model);
+			if (resolved && env?.isSubscriptionOAuth?.(resolved) === true) {
+				const group = env.quotaGroup?.(resolved) ?? model.provider;
+				cooldown = this.cooldowns.blocking(group, this.now());
+			}
+		}
+		const rejection = this.quotaFilters(model, cooldown).find(({ result }) => result.outcome === "reject")?.result;
 		return rejection?.outcome === "reject" ? { reason: rejection.reason, resetAt: rejection.recheckAt } : undefined;
 	}
 
@@ -292,8 +301,10 @@ export class Router {
 				continue;
 			}
 			// Preserve historical resolve -> tracker -> usage -> peek ordering and each dependency's clock.
-			const unmeasuredSub = env.isUnmeasuredSubscription?.(model) === true;
-			const cooldown = unmeasuredSub ? this.cooldowns?.blocking(model.provider, this.now()) : undefined;
+			const group = env.quotaGroup?.(model) ?? model.provider;
+			if (env.quotaGroup) member.quotaGroup = group;
+			const subOAuth = env.isSubscriptionOAuth?.(model) === true;
+			const cooldown = subOAuth ? this.cooldowns?.blocking(group, this.now()) : undefined;
 			filters.push(...this.quotaFilters(model, cooldown));
 			const rejection = filters.find(({ result }) => result.outcome === "reject")?.result;
 			if (rejection?.outcome === "reject")
@@ -301,7 +312,6 @@ export class Router {
 			else {
 				const snapshot = profile.policy ? member.snapshot : this.usage.peek?.(model.provider);
 				member.snapshot = snapshot;
-				if (unmeasuredSub) member.unmeasuredSubscription = true;
 				candidates.push({
 					entry,
 					model,
@@ -313,8 +323,15 @@ export class Router {
 		for (const member of members) {
 			member.fresh = member.snapshot ? isFreshReading(member.snapshot, now) : false;
 		}
-		const evaluation = evaluatePolicy(compilePolicy(profile), members, now, {
+		const compiled = compilePolicy(profile);
+		const diversity =
+			context.diversity ??
+			(compiled.by[0]?.metric === "diversity-headroom"
+				? this.diversity?.snapshot(now, compiled.halfLifeMs)
+				: undefined);
+		const evaluation = evaluatePolicy(compiled, members, now, {
 			...context,
+			...(diversity ? { diversity } : {}),
 			previous: incumbent ? refKey(incumbent) : context.previous,
 		});
 		for (const candidate of candidates) {
@@ -337,14 +354,12 @@ export class Router {
 		const members = picked.evaluation.members.map((row) => {
 			const ref = profile.chain[row.index] as ChainEntry;
 			const snapshot = this.tracker.isDenied(ref.provider) ? undefined : this.usage.peek?.(ref.provider);
-			const candidate = picked.ok ? picked.candidates.find((item) => item.entry === ref) : undefined;
 			return {
 				ref,
 				index: row.index,
 				filters: row.filters,
 				snapshot,
 				fresh: snapshot ? isFreshReading(snapshot, picked.evaluation.at) : false,
-				...(candidate && env.isUnmeasuredSubscription?.(candidate.model) ? { unmeasuredSubscription: true } : {}),
 			};
 		});
 		return {
@@ -433,6 +448,15 @@ export class Router {
 			profile.policy ? { reason, previous: previous ? refKey(previous.model) : undefined } : { reason: "user" },
 		);
 		if (!picked.ok) throw new ChainExhaustedError(profile.id, picked.blocked, picked.resetAt);
+		if (this.diversity && reason !== "continuation") {
+			const group = env.quotaGroup?.(picked.model) ?? picked.entry.provider;
+			const halfLifeMs = compilePolicy(profile).halfLifeMs;
+			if (!previous || !sameModel(picked.entry, previous.model)) {
+				this.diversity.record(group, picked.evaluation.at, halfLifeMs);
+			} else {
+				this.diversity.touch(group, picked.evaluation.at, halfLifeMs);
+			}
+		}
 		if (profile.policy) this.recordPolicy(profile.id, profile.policy.kind, reason, picked.evaluation, onDecision);
 		else
 			onDecision?.({

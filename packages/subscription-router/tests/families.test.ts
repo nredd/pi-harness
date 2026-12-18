@@ -60,7 +60,14 @@ it("derives eight version-independent subscription tiers in provider order", () 
 		],
 	});
 	const profiles = automaticProfiles([]);
-	expect(profiles.every((p) => p.strategy === "balanced")).toBe(true);
+	expect(
+		profiles.every(
+			(p) =>
+				p.policy?.kind === "diversity-balanced" &&
+				p.policy.switchMargin === 0.2 &&
+				p.policy.stickiness === "continuation",
+		),
+	).toBe(true);
 	expect(profiles.every((p) => p.exhaustion?.policy === "wait")).toBe(true);
 });
 
@@ -154,4 +161,61 @@ it("resolves Pi 1.10.0 frontier releases, ranking gpt-6.3-astra above gpt-6.2-as
 			"openai-codex/gpt-6.3-astra",
 		]);
 	}
+});
+
+it("discovers github-copilot models and deduplicates same-group subscription OAuth entries while keeping API keys", () => {
+	const models = [
+		{ provider: "openai-codex", id: "gpt-6.1-terra", api: "fixture" },
+		{ provider: "openai", id: "gpt-6.1-terra", api: "fixture" },
+		{ provider: "github-copilot", id: "claude-sonnet-5-5", api: "fixture" },
+	];
+	// When both openai-codex and openai use subscription OAuth, they share the "chatgpt" quotaGroup and deduplicate.
+	const subProfiles = automaticProfiles([]);
+	resolveFamilies(subProfiles, {
+		getAvailable: () => models,
+		isUsingOAuth: () => true,
+		getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+	} as unknown as ExtensionContext["modelRegistry"]);
+	expect(subProfiles.find((p) => p.id === "default")?.chain.map((e) => `${e.provider}/${e.id}`)).toEqual([
+		"openai-codex/gpt-6.1-terra",
+		"github-copilot/claude-sonnet-5-5",
+	]);
+
+	// When openai uses an API key (not OAuth), it stays separate from openai-codex as a metered fallback.
+	const mixedProfiles = automaticProfiles([]);
+	resolveFamilies(mixedProfiles, {
+		getAvailable: () => models,
+		isUsingOAuth: (m: { provider: string }) => m.provider === "openai-codex" || m.provider === "github-copilot",
+		getProvider: (id: string) =>
+			id === "openai-codex" || id === "github-copilot" ? { auth: { oauth: { isSubscription: true } } } : undefined,
+	} as unknown as ExtensionContext["modelRegistry"]);
+	expect(mixedProfiles.find((p) => p.id === "default")?.chain.map((e) => `${e.provider}/${e.id}`)).toEqual([
+		"openai-codex/gpt-6.1-terra",
+		"openai/gpt-6.1-terra",
+		"github-copilot/claude-sonnet-5-5",
+	]);
+
+	// Unknown providers in providerOrder are safely skipped.
+	const unknownProfiles = automaticProfiles([]);
+	resolveFamilies(unknownProfiles, { getAvailable: () => models } as unknown as ExtensionContext["modelRegistry"], [
+		"unknown-vendor",
+		"openai-codex",
+	]);
+	expect(unknownProfiles.find((p) => p.id === "default")?.chain.map((e) => e.provider)).toEqual(["openai-codex"]);
+
+	// Multi-vendor github-copilot honors vendor preference order rather than comparing version numbers across vendors.
+	const copilotProfiles = automaticProfiles([]);
+	resolveFamilies(
+		copilotProfiles,
+		{
+			getAvailable: () => [
+				{ provider: "github-copilot", id: "claude-sonnet-4-6", api: "fixture" },
+				{ provider: "github-copilot", id: "gpt-9.1-terra", api: "fixture" },
+			],
+		} as unknown as ExtensionContext["modelRegistry"],
+		["github-copilot"],
+	);
+	expect(copilotProfiles.find((p) => p.id === "default")?.chain).toEqual([
+		{ provider: "github-copilot", id: "claude-sonnet-4-6" },
+	]);
 });

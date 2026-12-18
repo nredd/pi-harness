@@ -41,10 +41,14 @@ describe("scoreQuota", () => {
 	it("takes its freshness observation from the caller, with no wall-clock default", () => {
 		const unlimited = snapshot([], { credits: { available: true, unlimited: true } });
 		// @ts-expect-error the observation is a required argument
-		expect(observedScore(model, unlimited, NOW).kind).not.toBe("unlimited");
-		expect(observedScore(model, unlimited, NOW, true)).toEqual({ kind: "unlimited" });
-		expect(observedScore(model, { ...unlimited, expiresAt: NOW - 1 }, NOW, true)).toEqual({ kind: "unlimited" });
-		expect(observedScore(model, unlimited, NOW, false).kind).not.toBe("unlimited");
+		expect(observedScore(model, unlimited, NOW).kind).toBe("fallback");
+		expect(observedScore(model, unlimited, NOW, true)).toEqual({ kind: "measured", score: 1, window: "unlimited" });
+		expect(observedScore(model, { ...unlimited, expiresAt: NOW - 1 }, NOW, true)).toEqual({
+			kind: "measured",
+			score: 1,
+			window: "unlimited",
+		});
+		expect(observedScore(model, unlimited, NOW, false).kind).toBe("fallback");
 	});
 	it("uses the minimum of short and weekly windows, without mutating input", () => {
 		const data = snapshot([window(), window(90, { name: "weekly", durationMs: 2000, resetAt: NOW + 2000 })]);
@@ -101,11 +105,26 @@ describe("scoreQuota", () => {
 		expect(scoreQuota(model, snapshot([]), NOW).kind).toBe("fallback");
 		expect(scoreQuota(model, snapshot([window(Number.NaN)]), NOW).kind).toBe("fallback");
 		expect(scoreQuota(model, snapshot([], { credits: { available: true, unlimited: true } }), NOW)).toEqual({
-			kind: "unlimited",
+			kind: "measured",
+			score: 1,
+			window: "unlimited",
+		});
+		// Credits are display-only when windows exist: they never bypass window scoring.
+		expect(
+			scoreQuota(model, snapshot([window(80)], { credits: { available: true, unlimited: true } }), NOW),
+		).toMatchObject({
+			kind: "measured",
+			score: expect.closeTo(0.4),
+			window: "short",
 		});
 		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting test");
+		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "inferred" })).toBe(
+			"~score 0.500, limiting 5h (estimated)",
+		);
+		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "observed" })).toBe(
+			"score 0.500, limiting 5h (local)",
+		);
 		expect(formatScore(fallback)).toBe("fallback: usage missing");
-		expect(formatScore({ kind: "unlimited" })).toBe("unlimited");
 	});
 });
 
@@ -185,7 +204,7 @@ describe("selectCandidate", () => {
 		expect(selectCandidate([measured(1e-20), measured(2e-20)], "balanced", 0)).toBe(1);
 		expect(selectCandidate([measured(0), measured(1e-20)], "balanced", 0)).toBe(1);
 	});
-	it("does not let stale unlimited outrank fresh measured and preserves fresh unlimited incumbent", () => {
+	it("scores empty fresh unlimited at neutral 1.0 instead of outranking higher measured headroom", () => {
 		const staleUnlimited = scoreQuota(
 			model,
 			snapshot([], { status: "stale", credits: { available: true, unlimited: true } }),
@@ -193,13 +212,12 @@ describe("selectCandidate", () => {
 		);
 		const freshUnlimited = scoreQuota(model, snapshot([], { credits: { available: true, unlimited: true } }), NOW);
 		expect(selectCandidate([staleUnlimited, measured(0.01)], "balanced", 0)).toBe(1);
-		expect(selectCandidate([freshUnlimited, measured(20)], "balanced", 0)).toBe(0);
+		expect(selectCandidate([freshUnlimited, measured(2)], "balanced", 0)).toBe(1);
+		expect(selectCandidate([freshUnlimited, measured(0.5)], "balanced", 0)).toBe(0);
 	});
-	it("promotes fallback to measured to unlimited and retains all-fallback incumbent", () => {
+	it("promotes fallback to measured and retains all-fallback incumbent", () => {
 		expect(selectCandidate([fallback, fallback, fallback], "balanced", 2)).toBe(2);
 		expect(selectCandidate([fallback, measured(0.01)], "balanced", 0)).toBe(1);
-		expect(selectCandidate([measured(100), { kind: "unlimited" }], "balanced", 0)).toBe(1);
-		expect(selectCandidate([{ kind: "unlimited" }, { kind: "unlimited" }], "balanced", 1)).toBe(1);
 		expect(selectCandidate([measured(0.5), fallback], "balanced", -1)).toBe(0);
 	});
 });

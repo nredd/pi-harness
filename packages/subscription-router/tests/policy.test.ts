@@ -295,6 +295,7 @@ it("positive margin promotes knowledge and retains unlimited/all-unknown incumbe
 it("scores every entry point from the caller's captured freshness, never from wall expiry", () => {
 	const unlimited = () => {
 		const m = member(0, 10);
+		snapshot(m).windows = [];
 		snapshot(m).credits = { available: true, unlimited: true };
 		return m;
 	};
@@ -302,15 +303,15 @@ it("scores every entry point from the caller's captured freshness, never from wa
 	snapshot(expired).expiresAt = NOW - 1; // wall-expired, but the caller observed it fresh
 	// @ts-expect-error the observation is a required member field
 	const unobserved: PolicyMember = { ...unlimited(), fresh: undefined }; // wall-fresh, never observed
-	for (const [observed, expected] of [
-		[expired, "unlimited"],
-		[unobserved, "measured"],
-		[{ ...unlimited(), fresh: false }, "measured"],
+	for (const [observed, expectedLegacy, expectedMetric] of [
+		[expired, "measured", "measured"],
+		[unobserved, "fallback", "unknown"],
+		[{ ...unlimited(), fresh: false }, "fallback", "unknown"],
 	] as const) {
 		const row = evaluate(remaining, [observed]).members[0];
-		expect(row?.legacyScore.kind).toBe(expected);
-		expect(row?.metric?.kind).toBe(expected);
-		expect(observedMetric(observed, "binding", NOW).kind).toBe(expected);
+		expect(row?.legacyScore.kind).toBe(expectedLegacy);
+		expect(row?.metric?.kind).toBe(expectedMetric);
+		expect(observedMetric(observed, "binding", NOW).kind).toBe(expectedMetric);
 	}
 });
 
@@ -332,9 +333,18 @@ it("remaining trust, applicability, expiry and named selectors disclose rather t
 	snapshot(m).retrievedAt = NOW + 1000;
 	snapshot(m).status = "available";
 	snapshot(m).credits = { available: true, unlimited: true };
-	expect(remainingMetric(m, "binding", NOW)).toEqual({ kind: "unlimited" });
+	expect(remainingMetric(m, "binding", NOW)).toMatchObject({ kind: "measured", value: 0.6 });
 	snapshot(m).expiresAt = NOW;
 	expect(remainingMetric(m, "binding", NOW)).toMatchObject({ kind: "measured" });
+	snapshot(m).expiresAt = NOW + 1000;
+	const emptyUnlimited = member(0);
+	snapshot(emptyUnlimited).windows = [];
+	snapshot(emptyUnlimited).credits = { available: true, unlimited: true };
+	expect(remainingMetric(emptyUnlimited, "binding", NOW)).toEqual({
+		kind: "measured",
+		value: 1,
+		limiters: ["unlimited"],
+	});
 	delete snapshot(m).credits;
 	expect(remainingMetric(m, { name: "absent" }, NOW)).toMatchObject({ kind: "unknown" });
 	expect(remainingMetric(m, { name: "weekly" }, NOW)).toMatchObject({ kind: "measured", value: 0.6 });
@@ -372,7 +382,7 @@ it("remaining trust, applicability, expiry and named selectors disclose rather t
 	for (const metric of [
 		remainingMetric(m, "binding", NOW),
 		remainingMetric(m, { name: "absent" }, NOW),
-		{ kind: "unlimited" } as const,
+		{ kind: "measured" as const, value: 0.5, limiters: ["5h"], basis: "inferred" as const },
 	])
 		expect(metricScore(metric)).toHaveProperty("kind");
 });

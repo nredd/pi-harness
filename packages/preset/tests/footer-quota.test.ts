@@ -160,7 +160,7 @@ class Handlers extends Map<string, (data: unknown) => void> {
 
 function fakeEnv() {
 	const handlers = new Handlers();
-	const emitted: { ch: string; data: { requestId: string; refresh: boolean } }[] = [];
+	const emitted: { ch: string; data: { requestId: string; refresh: boolean; version?: number } }[] = [];
 	const timers: { ms: number; live: boolean; fn: () => void }[] = [];
 	let intervals = 0;
 	let changes = 0;
@@ -173,7 +173,11 @@ function fakeEnv() {
 			assert.ok(data && typeof data === "object" && "requestId" in data && "refresh" in data);
 			assert.ok(typeof data.requestId === "string");
 			assert.ok(typeof data.refresh === "boolean");
-			emitted.push({ ch, data: { requestId: data.requestId, refresh: data.refresh } });
+			const version = "version" in data && typeof data.version === "number" ? data.version : undefined;
+			emitted.push({
+				ch,
+				data: { requestId: data.requestId, refresh: data.refresh, ...(version !== undefined ? { version } : {}) },
+			});
 		},
 	};
 	let n = 0;
@@ -393,6 +397,7 @@ test("poller: request shape and unique ids across pollers (default newId)", () =
 	assert.match(present(x), /^[0-9a-f-]{36}$/);
 	assert.equal(present(env.emitted[0]).ch, "router:rpc:usage");
 	assert.equal(present(env.emitted[0]).data.refresh, true);
+	assert.equal(present(env.emitted[0]).data.version, 2);
 	a.dispose();
 	b.dispose();
 });
@@ -2076,6 +2081,52 @@ test("a compact block keeps the expiry day when it lifts on another day", () => 
 		footer.formatQuotaRow(projected([view("A", { marks: [mark(until, "inferred")] })]), "compact", plain, fixed);
 	assert.equal(row(CLOCK + hour), "Left: A provider blocked->13:00 inf");
 	assert.equal(row(CLOCK + 25 * hour), "Left: A provider blocked->Jan 11 13:00 inf");
+});
+
+test("chooseWindows accepts observed and inferred basis, prefers reported on durationMs selectors, and marks inferred spans", () => {
+	const hourMs = 3_600_000;
+	const reportedAndObserved = projected([
+		view("dual", {
+			display: { full: "Dual", compact: "D", footer: { show: [{ durationMs: hourMs }] } },
+			snapshot: snap(
+				"dual",
+				[
+					{ name: "obs", scope: "provider", usedPercent: 80, durationMs: hourMs, basis: "observed" },
+					{ name: "rep", scope: "provider", usedPercent: 30, durationMs: hourMs, basis: "reported" },
+				],
+				{ expiresAt: CLOCK + hour },
+			),
+		}),
+	]);
+	assert.equal(footer.formatQuotaRow(reportedAndObserved, "compact", plain, fixed), "Left: D 1h 70%");
+
+	const observedOnly = projected([
+		view("obs", {
+			display: { full: "Obs", compact: "O", footer: { show: [{ durationMs: hourMs }] } },
+			snapshot: snap(
+				"obs",
+				[{ name: "local", scope: "provider", usedPercent: 40, durationMs: hourMs, basis: "observed" }],
+				{ expiresAt: CLOCK + hour },
+			),
+		}),
+	]);
+	assert.equal(footer.formatQuotaRow(observedOnly, "compact", plain, fixed), "Left: O 1h 60%");
+
+	const inferredNoSpanSource = projected([
+		view("ultra", {
+			display: { full: "Google AI Ultra", compact: "Ultra" },
+			snapshot: snap(
+				"ultra",
+				[{ name: "5h", scope: "provider", usedPercent: 25, durationMs: 5 * hourMs, basis: "inferred" }],
+				{ expiresAt: CLOCK + hour },
+			),
+		}),
+	]);
+	assert.equal(footer.formatQuotaRow(inferredNoSpanSource, "compact", plain, fixed), "Left: Ultra 5h~ 75%");
+	assert.equal(
+		footer.formatQuotaRow(inferredNoSpanSource, "full", plain, fixed),
+		"Quota left: Google AI Ultra 5h 75% (span inferred)",
+	);
 });
 
 test("v1 replies without views omit antigravity snapshots unless an active block exists", () => {

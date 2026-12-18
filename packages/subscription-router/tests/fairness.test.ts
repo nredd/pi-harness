@@ -22,10 +22,11 @@ describe("normalized quota fairness (not request equality)", () => {
 				})),
 			] as Model<Api>[];
 			resolveFamilies([profile], { getAvailable: () => catalog });
-			expect(profile.strategy).toBe("balanced");
+			expect(profile.policy?.kind).toBe("diversity-balanced");
 			expect(profile.chain.map((entry) => entry.provider)).toEqual(["anthropic", "openai-codex", "openai"]);
 
 			const sim = new FairnessSimulation([100, 100, 100]);
+			delete sim.profile.strategy;
 			Object.assign(sim.profile, profile);
 			sim.usage.snapshots.clear();
 			const hour = 3_600_000;
