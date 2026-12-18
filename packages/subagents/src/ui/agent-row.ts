@@ -7,7 +7,7 @@
  */
 
 import { pathToFileURL } from "node:url";
-import { type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Box, type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -24,6 +24,37 @@ import {
 	type Theme,
 } from "./agent-widget.ts";
 import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
+
+/** Pi row background color token for a tool render state. */
+export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
+
+/** Resolve the Pi row background token for a tool render context. */
+export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolean }): AgentRowBgToken {
+	return context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
+}
+
+/**
+ * Horizontal-only self-rendered shell for `Agent` tool rows (`paddingY: 0`):
+ * applies `outputPad` horizontal padding and paints the full-width row background
+ * tint without adding blank top/bottom padding lines. Clamps rendered lines to
+ * `width` so narrow viewports (`width < outputPad * 2 + 1`) never overflow Pi's
+ * viewport width invariant.
+ */
+export class AgentRowShell extends Box {
+	private readonly padX: number;
+
+	constructor(inner: Component, outputPad: number, paint?: (line: string) => string) {
+		const padX = Math.max(0, outputPad);
+		super(padX, 0, paint);
+		this.padX = padX;
+		this.addChild(inner);
+	}
+
+	override render(width: number): readonly string[] {
+		const lines = super.render(width);
+		return width < this.padX * 2 + 1 ? lines.map((line) => truncateToWidth(line, width, "")) : lines;
+	}
+}
 
 /** Lines of the result shown when expanded; the rest is one `get_subagent_result` away. */
 const EXPANDED_RESULT_LINES = 50;

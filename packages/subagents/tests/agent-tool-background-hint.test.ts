@@ -23,6 +23,7 @@ function agentTool(name = "Agent") {
 
 const theme = {
 	fg: (_color: string, text: string) => text,
+	bg: (_color: string, text: string) => text,
 	bold: (text: string) => text,
 } as any;
 
@@ -229,14 +230,22 @@ describe("Agent interaction rendering", () => {
 });
 
 describe("Agent tool — ctrl+b hint on a running foreground call", () => {
-	it("renders a single live summary row through stock Pi and retains expanded output", () => {
+	it("renders a 1-line self-shelled collapsed bar through stock Pi and retains expanded and error output", () => {
 		initTheme("dark", false);
+		const tool = agentTool();
+		expect(tool.renderShell).toBe("self");
+
 		const component = new ToolExecutionComponent(
 			"Agent",
 			"row",
-			{ subagent_type: "general-purpose", description: "Review change", name: "reviewer" },
+			{
+				subagent_type: "general-purpose",
+				description: "Review change",
+				name: "reviewer",
+				prompt: "inspect the diff",
+			},
 			{},
-			agentTool(),
+			tool,
 			{ requestRender: () => {} } as never,
 			process.cwd(),
 		);
@@ -249,6 +258,9 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 					displayName: "Agent",
 					description: "Review change",
 					subagentType: "general-purpose",
+					modelName: "opus 4.6",
+					tags: ["thinking: high"],
+					outputFile: "/tmp/t/agent-row.output",
 					toolUses: 0,
 					tokens: "",
 					status: "completed",
@@ -258,13 +270,59 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
-		const collapsed = component.render(120).map(stripTerminalSequences).join("\n");
-		expect(collapsed).toContain("Interacted with");
-		expect(collapsed).toContain("@reviewer");
-		expect(collapsed).toContain("done");
-		expect(collapsed).not.toContain("the full report");
+		// Host adds 1 transparent spacer above the tool row; the self-shelled Agent bar itself is 1 line tall.
+		const collapsedRaw = component.render(120);
+		expect(collapsedRaw).toHaveLength(2);
+		expect(collapsedRaw[0]).toBe("");
+		const collapsedPlain = stripTerminalSequences(collapsedRaw[1]!);
+		expect(collapsedPlain.startsWith(" ▸ Interacted with")).toBe(true);
+		expect(collapsedPlain).toContain("@reviewer");
+		expect(collapsedPlain).toContain("done");
+		expect(collapsedPlain).not.toContain("the full report");
+
+		// Horizontal outputPad changes indentation without adding vertical padding lines.
+		component.setOutputPad(3);
+		const paddedRaw = component.render(120);
+		expect(paddedRaw).toHaveLength(2);
+		expect(stripTerminalSequences(paddedRaw[1]!).startsWith("   ▸ Interacted with")).toBe(true);
+		component.setOutputPad(1);
+
+		// Expanded view shows prompt, metadata tags, transcript link, and result without blank padding rows.
 		component.setExpanded(true);
-		expect(component.render(120).map(stripTerminalSequences).join("\n")).toContain("the full report");
+		const expandedLines = component.render(120).slice(1).map(stripTerminalSequences);
+		expect(expandedLines.every((line) => line.trim().length > 0)).toBe(true);
+		const expandedText = expandedLines.join("\n");
+		expect(expandedText).toContain("inspect the diff");
+		expect(expandedText).toContain("opus 4.6");
+		expect(expandedText).toContain("transcript ↗");
+		expect(expandedText).toContain("the full report");
+
+		// Error and queued results render cleanly with the same horizontal outputPad and zero blank padding rows.
+		component.setExpanded(false);
+		component.updateResult(
+			{
+				isError: true,
+				content: [{ type: "text", text: "pre-execution failure" }],
+				details: {},
+			},
+			false,
+		);
+		const errorLines = component.render(120).slice(1).map(stripTerminalSequences);
+		expect(errorLines).toHaveLength(2);
+		expect(errorLines[0]!.startsWith(" ▸ Interacted with")).toBe(true);
+		expect(errorLines[1]!.startsWith(" pre-execution failure")).toBe(true);
+
+		component.updateResult(
+			{
+				isError: false,
+				content: [{ type: "text", text: "queued behind limit" }],
+				details: { status: "queued" },
+			},
+			false,
+		);
+		const queuedLines = component.render(120).slice(1).map(stripTerminalSequences);
+		expect(queuedLines).toHaveLength(2);
+		expect(queuedLines[1]!.startsWith(" queued behind limit")).toBe(true);
 	});
 	it("normalizes @resume handles, rejects invalid references, and clears shared summary on error", () => {
 		const tool = agentTool();

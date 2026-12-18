@@ -24,6 +24,7 @@ const config: AgentConfig = {
 
 const theme = {
 	fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+	bg: (color: string, text: string) => `<${color}>${text}\u001b[49m`,
 	bold: (text: string) => `*${text}*`,
 	getBgAnsi: (color: string) => `<${color}>`,
 	getColorMode: () => "truecolor" as const,
@@ -91,17 +92,18 @@ describe("custom agent color runtime surfaces", () => {
 
 			expect(output).toContain(DISPLAY_NAME);
 			expect(output).toContain(PURPLE_BACKGROUND);
-			// The row tint is opened by the line itself and restored after the badge, so the
-			// line reads the same whether or not the caller paints one (HTML export does not).
+			// The self-shelled row tint is opened at the start of the bar, restored right after
+			// the badge, and closed only once at the end of the full-width padded line.
 			expect(output.indexOf("<toolSuccessBg>")).toBeLessThan(output.indexOf(PURPLE_BACKGROUND));
-			expect(output.split("<toolSuccessBg>")).toHaveLength(3); // opened once, restored after the badge
-			// Left open on purpose: Box pads to width and then wraps, so a reset here would
-			// leave the padding untinted. Nothing after the badge may close the background.
-			expect(output).not.toContain("\u001b[49m");
+			expect(output.split("<toolSuccessBg>")).toHaveLength(3); // opened once by shell, restored after badge
+			expect(output.endsWith("\u001b[49m")).toBe(true);
+			expect(output.slice(0, -"\u001b[49m".length)).not.toContain("\u001b[49m");
 			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
 			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
 			// /export HTML snapshots invoke renderCall with executionStarted=true, argsComplete=true,
-			// isPartial=true, lastComponent=undefined. Settled exported headers must not paint toolPendingBg (#1782).
+			// isPartial=true, lastComponent=undefined. Settled exported headers and results must not
+			// paint ANSI row backgrounds (#1782, #1809).
+			const exportState: Record<string, unknown> = {};
 			const exported = tool
 				.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {
 					isPartial: true,
@@ -109,12 +111,35 @@ describe("custom agent color runtime surfaces", () => {
 					executionStarted: true,
 					argsComplete: true,
 					lastComponent: undefined,
+					state: exportState,
 				})
 				.render(120)
 				.join("\n");
 			expect(exported).toContain(PURPLE_BACKGROUND);
 			expect(exported).not.toContain("<toolPendingBg>");
 			expect(exported).toContain("\u001b[49m");
+			const exportedResult = tool
+				.renderResult(
+					{
+						content: [{ type: "text", text: "done report" }],
+						details: {
+							displayName: DISPLAY_NAME,
+							description: "Review this change",
+							subagentType: TYPE,
+							toolUses: 1,
+							tokens: "1.0k token",
+							durationMs: 1000,
+							status: "completed",
+						},
+					},
+					{ expanded: false, isPartial: false },
+					theme,
+					{ isError: false, state: exportState },
+				)
+				.render(120)
+				.join("\n");
+			expect(exportedResult).toContain("done");
+			expect(exportedResult).not.toContain("<toolSuccessBg>");
 			// Expanded, the call also shows the prompt beneath the header.
 			const expanded = tool
 				.renderCall({ subagent_type: TYPE, description: "Review", prompt: "check the diff" }, theme, {
@@ -139,11 +164,26 @@ describe("custom agent color runtime surfaces", () => {
 			expect(missingType).toContain("<toolTitle>*Agent*</toolTitle>");
 			expect(missingType).not.toContain(PURPLE_BACKGROUND);
 
-			// An agent without a color must render the pre-badge line byte for byte:
-			// no badge, and no row background of our own for HTML export to pick up.
+			// An agent without a color renders with the shell's row tint in TUI mode
+			// and without any row background during /export HTML snapshots.
 			registerAgents(new Map([[TYPE, { ...config, color: undefined }]]));
 			const uncolored = render({ isPartial: false, isError: false });
-			expect(uncolored.trimEnd()).toBe(
+			expect(uncolored).toContain("<toolSuccessBg>");
+			expect(uncolored).toContain(
+				`▸ Interacted with <toolTitle>*${DISPLAY_NAME}*</toolTitle>  <muted>Review this change</muted>`,
+			);
+			const uncoloredExport = tool
+				.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {
+					isPartial: true,
+					isError: false,
+					executionStarted: true,
+					argsComplete: true,
+					lastComponent: undefined,
+				})
+				.render(120)
+				.join("\n");
+			expect(uncoloredExport).not.toContain("<toolPendingBg>");
+			expect(uncoloredExport.trimEnd()).toBe(
 				`▸ Interacted with <toolTitle>*${DISPLAY_NAME}*</toolTitle>  <muted>Review this change</muted>`,
 			);
 		} finally {

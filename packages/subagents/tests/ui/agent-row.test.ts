@@ -1,3 +1,4 @@
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -5,6 +6,8 @@ import {
 	AgentCallView,
 	AgentResultView,
 	type AgentRowLive,
+	AgentRowShell,
+	agentRowBgToken,
 	agentRowSummary,
 	formatInteractionIdentity,
 	isRowLive,
@@ -326,5 +329,34 @@ describe("formatInteractionIdentity and AgentCallView streaming guards", () => {
 	it("ignores non-string prompts on AgentCallView", () => {
 		const view = new AgentCallView("▸ Interacted with Agent", 123 as never, theme);
 		expect(view.render(80)).toEqual(["▸ Interacted with Agent"]);
+	});
+});
+
+describe("AgentRowShell and agentRowBgToken", () => {
+	it("selects the Pi row background token for partial, error, and success states", () => {
+		expect(agentRowBgToken({ isPartial: true, isError: true })).toBe("toolPendingBg");
+		expect(agentRowBgToken({ isPartial: false, isError: true })).toBe("toolErrorBg");
+		expect(agentRowBgToken({ isPartial: false, isError: false })).toBe("toolSuccessBg");
+		expect(agentRowBgToken({})).toBe("toolSuccessBg");
+	});
+
+	it("paints full-width horizontal outputPad bars with zero vertical padding rows", () => {
+		const inner = new AgentCallView("▸ Interacted with Agent", undefined, theme);
+		const shell = new AgentRowShell(inner, 2, (line) => `<bg>${line}</bg>`);
+		const lines = shell.render(30);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toBe(`<bg>  ▸ Interacted with Agent     </bg>`);
+	});
+
+	it("supports unpainted shells, empty children, negative outputPad, and narrow viewports", () => {
+		const empty = new AgentRowShell({ render: () => [], invalidate: () => {} }, 1, (line) => `<bg>${line}</bg>`);
+		expect(empty.render(40)).toEqual([]);
+
+		const unpainted = new AgentRowShell(new AgentCallView("hi", undefined, theme), -2);
+		expect(unpainted.render(5)).toEqual(["hi   "]);
+
+		const narrow = new AgentRowShell(new AgentCallView("abcdef", undefined, theme), 1, (line) => line);
+		expect(narrow.render(2)).toHaveLength(1);
+		expect(visibleWidth(narrow.render(1)[0]!)).toBeLessThanOrEqual(1);
 	});
 });
