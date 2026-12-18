@@ -689,6 +689,53 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		turnEnd(b);
 		expect(sentContents(b)).toHaveLength(2);
 	});
+
+	it("drops same-turn consumed spawns from the turn group so siblings are not stalled for 30s", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		const idA = agentIdOf(await spawn(b, b.parentCtx, "consumed-early"));
+		await spawn(b, b.parentCtx, "sibling");
+		runs.settle("consumed-early");
+		await vi.advanceTimersByTimeAsync(0);
+
+		// Reading A in the same turn marks it consumed and drops it from turnGroupSpawns.
+		await b.tools.get("get_subagent_result").execute("read-a", { agent_id: idA }, undefined, undefined, b.parentCtx);
+		turnEnd(b);
+
+		// Sibling is now the sole remaining spawn: it delivers immediately without a 30s group wait.
+		runs.settle("sibling");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("sibling done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("drops same-turn queued-stopped spawns from the turn group without emitting a spurious notice", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart", maxConcurrent: 1 });
+		await spawn(b, b.parentCtx, "running-first");
+		const queuedId = agentIdOf(await spawn(b, b.parentCtx, "queued-second"));
+
+		// Stop the queued agent in the same turn before turn_end.
+		await b.tools.get("stop_subagent").execute("stop-q", { agent_id: queuedId }, undefined, undefined, b.parentCtx);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		// The running agent delivers immediately when it finishes (not held waiting for the stopped queued sibling).
+		runs.settle("running-first");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("running-first done");
+		expect(sent[0]).not.toContain("queued-second");
+	});
 });
 
 describe("router:outcome forwarding", () => {

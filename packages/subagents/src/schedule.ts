@@ -23,6 +23,7 @@ import { normalizeMaxTurns } from "./agent-runner.ts";
 import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
+import { notifyScopeWarning } from "./model-scope.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
 import {
 	type AdmissionOptions,
@@ -687,10 +688,7 @@ export class SubagentScheduler {
 			this.emit({ type: "error", jobId: job.id, error: selection });
 			return undefined;
 		}
-		if (selection.scopeWarning && !this.warnedScopeMessages.has(selection.scopeWarning)) {
-			this.warnedScopeMessages.add(selection.scopeWarning);
-			ctx.ui.notify(selection.scopeWarning, "warning");
-		}
+		notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		return selection;
 	}
 

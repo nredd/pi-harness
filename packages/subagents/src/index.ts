@@ -148,7 +148,7 @@ import {
 import { runMentionClone } from "./mention-clone.ts";
 import { explainModel, modelConfigurationWarnings } from "./model-explanation.ts";
 import { type ModelFallback, setAgentModels, setModelAliases, setModelScopeProvider } from "./model-resolver.ts";
-import { isScopeModelsEnabled, setScopeModelsEnabled } from "./model-scope.ts";
+import { isScopeModelsEnabled, notifyScopeWarning, setScopeModelsEnabled } from "./model-scope.ts";
 import {
 	admitModelSelection,
 	describeSelection,
@@ -1377,6 +1377,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		clock,
 		options.homeDir,
 		(record) => {
+			dropFromTurnGroup(record.id);
 			// Stopped before it ever started: no result and no notice, but a listener that heard
 			// `subagents:created` must still see it end. Same payload as a settled stop.
 			if (!isTopLevelAgent(record) || detachedSessionFile !== undefined) return;
@@ -1417,11 +1418,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
 	const warnedScopeMessages = new Set<string>();
 	manager.warnedScopeMessages = warnedScopeMessages;
-	function notifyScopeWarning(ctx: ExtensionContext, warning: string | undefined): void {
-		if (!warning || warnedScopeMessages.has(warning)) return;
-		warnedScopeMessages.add(warning);
-		ctx.ui.notify(warning, "warning");
-	}
 
 	// A live survivor of an orphaned manager keeps its handle: reusing it would make a lifecycle listener
 	// that keys by handle read this manager's newer agent and the survivor as one.
@@ -1466,6 +1462,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	/** Mark a settled result read: its completion notice is not sent, and its failure badge clears. */
 	function markRead(record: AgentRecord): void {
+		dropFromTurnGroup(record.id);
 		markConsumed(record, clock.now());
 		fleet.acknowledgeFailure(record.id);
 		outbox.cancel(record.id);
@@ -2404,6 +2401,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		}
 	}
 
+	/** Remove `id` from `turnGroupSpawns` when it was consumed or aborted before starting. */
+	function dropFromTurnGroup(id: string) {
+		const idx = turnGroupSpawns.indexOf(id);
+		if (idx !== -1) turnGroupSpawns.splice(idx, 1);
+	}
+
 	/**
 	 * Release a turn-deferred completion for `id` before a same-turn resume overwrites
 	 * its settled result, and drop `id` from `turnGroupSpawns` so it is not duplicated.
@@ -2416,7 +2419,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (record?.completedAt != null && !record.resultConsumed) sendIndividualNudge(record);
 	}
 
-	/** Register the ending turn's `group` spawns, two or more, as one group. */
+	/** Register the ending turn's `group` and `smart` spawns, two or more, as one group. */
 	function registerTurnGroup() {
 		const ids = turnGroupSpawns;
 		turnGroupSpawns = [];
@@ -2969,7 +2972,7 @@ Terse command-style prompts produce shallow, generic work.
 			const model = selection?.model;
 			const modelFallback = selection?.fallback;
 
-			notifyScopeWarning(ctx, selection?.scopeWarning);
+			notifyScopeWarning(ctx, selection?.scopeWarning, warnedScopeMessages);
 
 			const thinking = resolvedConfig.thinking;
 			const inheritContext = resolvedConfig.inheritContext;
@@ -5055,10 +5058,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					id: "joinMode",
 					label: "Join mode",
 					description:
-						"smart = single spawns report immediately, multi-spawn turns batch into one wakeup; group = one notification per turn's batch",
-					// `async` is an older name for `smart`; settings files may still hold it.
-					currentValue: getDefaultJoinMode() === "group" ? "group" : "smart",
-					values: ["smart", "group"],
+						"smart = single spawns report immediately, multi-spawn turns batch into one wakeup; group = batch every turn; async = always individual",
+					currentValue: getDefaultJoinMode(),
+					values: ["smart", "group", "async"],
 				},
 				{
 					id: "backgroundByDefault",

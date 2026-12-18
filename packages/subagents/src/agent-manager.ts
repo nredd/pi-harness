@@ -41,6 +41,7 @@ import {
 	isVirtualModel,
 	type ModelFallback,
 } from "./model-resolver.ts";
+import { notifyScopeWarning } from "./model-scope.ts";
 import {
 	admitModelSelection,
 	describeSelection,
@@ -940,10 +941,7 @@ export class AgentManager {
 				agentLabel: getAgentConfig(type)?.displayName,
 			});
 		if (typeof selection === "string") throw new Error(selection);
-		if (selection.scopeWarning && !options.modelSelection && !this.warnedScopeMessages.has(selection.scopeWarning)) {
-			this.warnedScopeMessages.add(selection.scopeWarning);
-			ctx.ui.notify(selection.scopeWarning, "warning");
-		}
+		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		options = { ...options, model: selection.model, modelSelection: selection };
 
 		const id = randomUUID().slice(0, 17);

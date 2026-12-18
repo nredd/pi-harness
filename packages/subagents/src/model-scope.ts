@@ -35,6 +35,17 @@ export function activeModelScope(
 	return resolveEnabledModels(readEnabledModels(cwd, homeDir), modelRegistry, cwd, homeDir);
 }
 
+/** Emit a `scopeWarning` toast at most once per unique message in `warned`. */
+export function notifyScopeWarning(
+	ctx: { ui: { notify(message: string, level: "warning"): void } },
+	warning: string | undefined,
+	warned: Set<string>,
+): void {
+	if (!warning || warned.has(warning)) return;
+	warned.add(warning);
+	ctx.ui.notify(warning, "warning");
+}
+
 export type ModelScopeVerdict =
 	/** In scope, or nothing to validate against (feature off / no allowlist). */
 	| { kind: "ok" }
