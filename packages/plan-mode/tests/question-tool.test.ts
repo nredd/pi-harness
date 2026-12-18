@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
 import { test } from "vitest";
 import planMode, { normalizePlanModeQuestionParams } from "../src/plan-mode.ts";
@@ -16,6 +17,7 @@ import {
 	REPROPOSAL_CONFIRMATION_OPTIONS,
 	REPROPOSAL_CONFIRMATION_QUESTION,
 	renderPlanModeQuestion,
+	renderPlanModeQuestionCall,
 } from "../src/question-tool.ts";
 import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
 
@@ -72,9 +74,17 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 
 	const collapsed = planModeQuestionCollapsedText(result);
 	assert.equal(collapsed, "Scope \u2192 Small \u00b7 Tests \u2192 Run the linter too");
-	assert.deepEqual(renderPlanModeQuestion(result, { expanded: false }).render(80), [collapsed]);
+	assert.deepEqual(
+		renderPlanModeQuestion(result, { expanded: false })
+			.render(80)
+			.map((line) => line.trim()),
+		[collapsed],
+	);
 
-	const expanded = renderPlanModeQuestion(result, { expanded: true }).render(80).join("\n");
+	const expanded = renderPlanModeQuestion(result, { expanded: true })
+		.render(80)
+		.map((line) => line.trimEnd())
+		.join("\n");
 	assert.equal(expanded, planModeQuestionExpandedText(result));
 	assert.doesNotMatch(expanded, /\{/);
 	assert.match(expanded, /Scope: How broad\?/);
@@ -82,6 +92,107 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	assert.match(expanded, /\u25cb Broad -- Include cleanup\./);
 	assert.match(expanded, /\u25cf \(custom\) Run the linter too/);
 	assert.match(expanded, /note: Only the linter, skip the full suite\./);
+
+	// Interactive renderShell: "self" 1-line row, expanded Q&A, error bg, and export snapshot.
+	const mock = createPlanPi();
+	planMode(mock.pi);
+	const questionTool = [...mock.tools.values()].find((candidate) => candidate.name === "plan_mode_question");
+	assert.equal(questionTool?.renderShell, "self");
+	type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+	const theme = {
+		fg: (_token: string, text: string) => text,
+		bg: (token: string, text: string) => `[${token}]${text}[/${token}]`,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	const makeContext = (overrides: Partial<ToolRenderContext> = {}): ToolRenderContext => ({
+		args: {},
+		toolCallId: "q-1",
+		invalidate: () => {},
+		lastComponent: undefined,
+		state: {},
+		cwd: "/tmp",
+		executionStarted: false,
+		argsComplete: false,
+		isPartial: false,
+		expanded: false,
+		showImages: false,
+		isError: false,
+		durationMs: undefined,
+		outputPad: 0,
+		keyText: () => "",
+		keyHint: () => "",
+		...overrides,
+	});
+
+	// Partial call shows headers on 1 shaded line with toolPendingBg.
+	const partialState = {};
+	const partialCall = renderPlanModeQuestionCall(
+		{ questions },
+		theme,
+		makeContext({ state: partialState, isPartial: true, outputPad: 1 }),
+	);
+	const partialLines = partialCall.render(80);
+	assert.equal(partialLines.length, 1);
+	assert.match(partialLines[0] ?? "", /^\[toolPendingBg\] ▸ plan question · Scope, Tests/);
+	partialCall.invalidate();
+
+	// Empty-header call without theme or with theme renders `▸ plan question`.
+	assert.equal((renderPlanModeQuestionCall({}).render(80)[0] ?? "").trim(), "▸ plan question");
+	assert.match(
+		renderPlanModeQuestionCall({}, theme, makeContext({ state: {}, isError: true })).render(80)[0] ?? "",
+		/^\[toolErrorBg\]▸ plan question\s+\[\/toolErrorBg\]$/,
+	);
+
+	// Settled collapsed call + result: 1 shaded line with answer summary, zero result duplication.
+	const settledState = {};
+	const settledCtx = makeContext({ state: settledState, outputPad: 1 });
+	const settledCall = renderPlanModeQuestionCall({ questions }, theme, settledCtx);
+	const settledRes = renderPlanModeQuestion(result, { expanded: false }, theme, settledCtx);
+	assert.deepEqual(settledRes.render(80), []);
+	settledRes.invalidate();
+	const settledLines = settledCall.render(80);
+	assert.equal(settledLines.length, 1);
+	assert.match(
+		settledLines[0] ?? "",
+		/^\[toolSuccessBg\] ▸ plan question · Scope → Small · Tests → Run the linter too/,
+	);
+
+	// Settled expanded: ▾ header + full Q&A lines, paddingY: 0.
+	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });
+	const expandedCallLines = renderPlanModeQuestionCall({ questions }, theme, expandedCtx).render(80);
+	const expandedBodyLines = renderPlanModeQuestion(result, { expanded: true }, theme, expandedCtx).render(80);
+	assert.equal(expandedCallLines.length, 1);
+	assert.match(
+		expandedCallLines[0] ?? "",
+		/^\[toolSuccessBg\] ▾ plan question · Scope → Small · Tests → Run the linter too/,
+	);
+	assert.ok(expandedBodyLines.length > 1);
+	assert.match(expandedBodyLines[0] ?? "", /^\[toolSuccessBg\] Scope: How broad\?/);
+
+	// Export snapshot: no toolPendingBg on call, collapsed result renders cleanly.
+	const exportState = {};
+	const exportCallLines = renderPlanModeQuestionCall(
+		{ questions },
+		theme,
+		makeContext({
+			state: exportState,
+			executionStarted: true,
+			argsComplete: true,
+			isPartial: true,
+			lastComponent: undefined,
+		}),
+	).render(80);
+	assert.equal(exportCallLines.length, 1);
+	assert.doesNotMatch(exportCallLines[0] ?? "", /toolPendingBg/);
+	assert.equal((exportCallLines[0] ?? "").trim(), "▸ plan question · Scope, Tests");
+	const exportCollapsed = renderPlanModeQuestion(
+		result,
+		{ expanded: false },
+		theme,
+		makeContext({ state: exportState, executionStarted: true, argsComplete: true }),
+	).render(80);
+	assert.equal(exportCollapsed.length, 1);
+	assert.equal((exportCollapsed[0] ?? "").trim(), collapsed);
 });
 
 test("plan_mode_question collapses a cancelled question to `cancelled (reason)`", () => {
@@ -133,7 +244,12 @@ test("plan_mode_question renderCall lists the headers", () => {
 	planMode(tool.pi);
 	const registered = [...tool.tools.values()].find((candidate) => candidate.name === "plan_mode_question");
 	const renderCall = registered?.renderCall as unknown as (args: unknown) => { render(width: number): string[] };
-	assert.deepEqual(renderCall({ questions }).render(80), ["plan question \u00b7 Scope, Tests"]);
+	assert.deepEqual(
+		renderCall({ questions })
+			.render(80)
+			.map((line) => line.trim()),
+		["\u25b8 plan question \u00b7 Scope, Tests"],
+	);
 });
 
 test("normalizePlanModeQuestionParams validates question shape without changing schema", () => {

@@ -1,5 +1,5 @@
-import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { type Component, Markdown } from "@earendil-works/pi-tui";
+import { getMarkdownTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Box, type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -88,10 +88,67 @@ export function planModeCompleted(plan: string) {
 	};
 }
 
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+
 type PlanModeCompletionRenderResult = {
 	content: Array<{ type: string; text?: string }>;
 	details?: unknown;
 };
+
+interface PlanCompletionRowState {
+	hasCall?: boolean;
+	exportSnapshot?: boolean;
+	result?: PlanModeCompletionRenderResult;
+}
+
+const COMPLETION_ROW_STATE = Symbol("plan-mode-completion-row");
+const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
+
+function completionRowState(context?: ToolRenderContext): PlanCompletionRowState | undefined {
+	if (!context?.state) return undefined;
+	const bag = context.state as Record<symbol, PlanCompletionRowState | undefined>;
+	let state = bag[COMPLETION_ROW_STATE];
+	if (!state) {
+		state = {};
+		bag[COMPLETION_ROW_STATE] = state;
+	}
+	return state;
+}
+
+function isExportSnapshot(context?: ToolRenderContext): boolean {
+	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
+}
+
+function rowPaint(
+	exportSnapshot: boolean,
+	theme?: Theme,
+	context?: ToolRenderContext,
+): ((text: string) => string) | undefined {
+	if (!theme || !context || exportSnapshot) return undefined;
+	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
+	return (text: string) => theme.bg(token, text);
+}
+
+function shadedBox(child: Component, exportSnapshot: boolean, theme?: Theme, context?: ToolRenderContext): Component {
+	const box = new Box(context?.outputPad ?? 0, 0, rowPaint(exportSnapshot, theme, context));
+	box.addChild(child);
+	return box;
+}
+
+function singleLineComponent(line: () => string): Component {
+	return {
+		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
+		invalidate() {},
+	};
+}
+
+function formatCompletionHeader(title: string, expanded: boolean, theme?: Theme): string {
+	const glyph = expanded ? "\u25be" : "\u25b8";
+	if (!theme) return `${glyph} plan proposed \u00b7 ${title}`;
+	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
+	const label = theme.fg("toolTitle", theme.bold("plan proposed"));
+	return `${arrow} ${label}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", title)}`;
+}
 
 export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResult) {
 	const content = result.content
@@ -116,24 +173,63 @@ export function planTitle(plan: unknown): string {
 	return title || "plan";
 }
 
-/** `renderCall`: the plan title, so the collapsed row's first segment is meaningful. */
-export function renderPlanModeCompletionCall(args: unknown): Component {
-	return { render: () => [planTitle(isRecord(args) ? args.plan : undefined)], invalidate() {} };
+/**
+ * `renderCall` (`renderShell: "self"`): renders one shaded row with `paddingY: 0`:
+ * `▸ plan proposed · <planTitle>` collapsed, `▾ plan proposed · <planTitle>` expanded.
+ */
+export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
+	const state = completionRowState(context);
+	const exportSnapshot = isExportSnapshot(context);
+	if (state) {
+		state.hasCall = true;
+		if (exportSnapshot) state.exportSnapshot = true;
+	}
+	const expanded = Boolean(context?.expanded);
+	const header = singleLineComponent(() => {
+		const rawPlan =
+			isRecord(args) && typeof args.plan === "string" ? args.plan : planFromCompletionDetails(state?.result?.details);
+		return formatCompletionHeader(planTitle(rawPlan), expanded, theme);
+	});
+	return shadedBox(header, Boolean(state?.exportSnapshot), theme, context);
 }
 
 /**
- * `renderResult`: `plan proposed` collapsed, the full plan expanded. Stock core renders
- * the result on a separate row after the title from `renderCall`.
+ * `renderResult` (`renderShell: "self"`): in TUI collapsed mode, returns an empty component so the
+ * row stays 1 line without duplicating the call header; expanded renders the full Markdown plan
+ * inside a horizontal-only shaded `Box(outputPad, 0, paint)`.
  */
-export function renderPlanModeCompletion(result: PlanModeCompletionRenderResult, options?: { expanded?: boolean }) {
-	if (options?.expanded) return new Markdown(planModeCompletionMarkdown(result), 0, 0, getMarkdownTheme());
+export function renderPlanModeCompletion(
+	result: PlanModeCompletionRenderResult,
+	options?: { expanded?: boolean },
+	theme?: Theme,
+	context?: ToolRenderContext,
+): Component {
+	const state = completionRowState(context);
+	if (state) state.result = result;
+	const expanded = Boolean(options?.expanded);
+	if (!expanded && state?.hasCall && !state.exportSnapshot) {
+		return EMPTY_COMPONENT;
+	}
+	if (expanded) {
+		return shadedBox(
+			new Markdown(planModeCompletionMarkdown(result), 0, 0, getMarkdownTheme()),
+			Boolean(state?.exportSnapshot),
+			theme,
+			context,
+		);
+	}
 	const plan = planFromCompletionDetails(result.details);
 	const line = plan
-		? "plan proposed"
+		? `plan proposed \u00b7 ${planTitle(plan)}`
 		: (planModeCompletionMarkdown(result)
 				.split("\n")
 				.find((text) => text.trim()) ?? "plan");
-	return { render: () => [line], invalidate() {} } satisfies Component;
+	return shadedBox(
+		singleLineComponent(() => line),
+		Boolean(state?.exportSnapshot),
+		theme,
+		context,
+	);
 }
 
 type NormalizePlanReviewResult = { ok: true; reason: string; summary: string } | { ok: false; error: string };

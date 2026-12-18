@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { initTheme } from "@earendil-works/pi-coding-agent";
+import { stripVTControlCharacters } from "node:util";
+import { initTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
 import {
 	normalizePlanModeCompletion,
@@ -13,7 +14,39 @@ import {
 import planMode from "../src/plan-mode.ts";
 import { createPlanPi } from "./fixtures/support.ts";
 
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+
 const PLAN = "Intro line\n\n## Ship the thing\n\n- step one\n- step two";
+
+function makeTheme(): Theme {
+	return {
+		fg: (_token: string, text: string) => text,
+		bg: (token: string, text: string) => `[${token}]${text}[/${token}]`,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+}
+
+function makeContext(overrides: Partial<ToolRenderContext> = {}): ToolRenderContext {
+	return {
+		args: {},
+		toolCallId: "call-1",
+		invalidate: () => {},
+		lastComponent: undefined,
+		state: {},
+		cwd: "/tmp",
+		executionStarted: false,
+		argsComplete: false,
+		isPartial: false,
+		expanded: false,
+		showImages: false,
+		isError: false,
+		durationMs: undefined,
+		outputPad: 0,
+		keyText: () => "",
+		keyHint: () => "",
+		...overrides,
+	};
+}
 
 test("completion normalization rejects malformed, empty, and oversized plans", () => {
 	assert.deepEqual(normalizePlanModeCompletion({}), { ok: false, error: "plan must be a string" });
@@ -43,24 +76,85 @@ test("planTitle prefers the first heading, then the first line", () => {
 	assert.equal(planTitle(undefined), "plan");
 });
 
-test("plan_mode_complete renderCall is the title and the collapsed result leads with the summary", () => {
+test("plan_mode_complete and exit_plan_mode register renderShell self with 1-line collapsed and expanded Markdown rows", () => {
 	initTheme("dark");
 	const mock = createPlanPi();
 	planMode(mock.pi);
-	const tool = [...mock.tools.values()].find((candidate) => candidate.name === "plan_mode_complete");
-	const renderCall = tool?.renderCall as (args: unknown) => { render(width: number): string[]; invalidate(): void };
-	const titledCall = renderCall({ plan: PLAN });
-	assert.deepEqual(titledCall.render(80), ["Ship the thing"]);
-	titledCall.invalidate();
-	assert.deepEqual(renderCall({}).render(80), ["plan"]);
-
+	for (const name of ["plan_mode_complete", "exit_plan_mode"]) {
+		const tool = [...mock.tools.values()].find((candidate) => candidate.name === name);
+		assert.equal(tool?.renderShell, "self", name);
+	}
+	const theme = makeTheme();
+	const state = {};
 	const result = planModeCompleted(PLAN);
-	const collapsed = renderPlanModeCompletion(result, { expanded: false });
-	assert.deepEqual(collapsed.render(80), ["plan proposed"]);
-	collapsed.invalidate();
+
+	// Partial call paints toolPendingBg with 1 line and zero vertical padding.
+	const partialCall = renderPlanModeCompletionCall(
+		{ plan: PLAN },
+		theme,
+		makeContext({ state, isPartial: true, outputPad: 1 }),
+	);
+	const partialLines = partialCall.render(80);
+	assert.equal(partialLines.length, 1);
+	assert.match(partialLines[0] ?? "", /^\[toolPendingBg\] ▸ plan proposed · Ship the thing/);
+	partialCall.invalidate();
+
+	// Settled collapsed call + result: 1 shaded line total, zero duplicated result row.
+	const settledState = {};
+	const callCtx = makeContext({ state: settledState, isPartial: false, outputPad: 1 });
+	const callComp = renderPlanModeCompletionCall({ plan: PLAN }, theme, callCtx);
+	const resComp = renderPlanModeCompletion(result, { expanded: false }, theme, callCtx);
+	assert.deepEqual(resComp.render(80), []);
+	resComp.invalidate();
+	const collapsedLines = callComp.render(80);
+	assert.equal(collapsedLines.length, 1);
+	assert.match(collapsedLines[0] ?? "", /^\[toolSuccessBg\] ▸ plan proposed · Ship the thing/);
+
+	// Error call paints toolErrorBg and falls back to result details when args.plan is missing.
+	const errorState = {};
+	const errorCtx = makeContext({ state: errorState, isError: true });
+	const errorCall = renderPlanModeCompletionCall({}, theme, errorCtx);
+	renderPlanModeCompletion(result, { expanded: false }, theme, errorCtx);
+	assert.match(errorCall.render(80)[0] ?? "", /^\[toolErrorBg\]▸ plan proposed · Ship the thing/);
+
+	// Expanded: ▾ header + full Markdown plan body, both shaded with paddingY: 0.
+	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });
+	const expandedCall = renderPlanModeCompletionCall({ plan: PLAN }, theme, expandedCtx).render(80);
+	const expandedBody = renderPlanModeCompletion(result, { expanded: true }, theme, expandedCtx).render(80);
+	assert.equal(expandedCall.length, 1);
+	assert.match(expandedCall[0] ?? "", /^\[toolSuccessBg\] ▾ plan proposed · Ship the thing/);
+	const bodyText = stripVTControlCharacters(expandedBody.join("\n"));
+	assert.match(bodyText, /Proposed Plan/);
+	assert.match(bodyText, /Ship the thing/);
+	assert.match(bodyText, /step one/);
+	assert.match(bodyText, /step two/);
+
+	// Export snapshot (executionStarted && argsComplete && isPartial && !lastComponent):
+	// never paints toolPendingBg and still renders collapsed + expanded results.
+	const exportState = {};
+	const exportCallCtx = makeContext({
+		state: exportState,
+		executionStarted: true,
+		argsComplete: true,
+		isPartial: true,
+		lastComponent: undefined,
+	});
+	const exportCallLines = renderPlanModeCompletionCall({ plan: PLAN }, theme, exportCallCtx).render(80);
+	assert.equal(exportCallLines.length, 1);
+	assert.doesNotMatch(exportCallLines[0] ?? "", /toolPendingBg/);
+	assert.equal((exportCallLines[0] ?? "").trim(), "▸ plan proposed · Ship the thing");
+	const exportCollapsed = renderPlanModeCompletion(
+		result,
+		{ expanded: false },
+		theme,
+		makeContext({ state: exportState, executionStarted: true, argsComplete: true }),
+	).render(80);
+	assert.equal(exportCollapsed.length, 1);
+	assert.equal((exportCollapsed[0] ?? "").trim(), "plan proposed · Ship the thing");
+	assert.doesNotMatch(exportCollapsed[0] ?? "", /toolSuccessBg/);
 });
 
-test("plan_mode_complete renderers recover legacy text and details", () => {
+test("plan_mode_complete renderers recover legacy text and details without theme/context", () => {
 	initTheme("dark");
 	const expanded = renderPlanModeCompletion(planModeCompleted(PLAN), { expanded: true }).render(80).join("\n");
 	assert.match(expanded, /Proposed Plan/);
@@ -70,11 +164,26 @@ test("plan_mode_complete renderers recover legacy text and details", () => {
 
 	const legacy = { content: [{ type: "text", text: "\nLegacy plan\n" }] };
 	assert.equal(planModeCompletionMarkdown(legacy), "Legacy plan");
-	assert.deepEqual(renderPlanModeCompletion(legacy, { expanded: false }).render(80), ["Legacy plan"]);
+	assert.deepEqual(
+		renderPlanModeCompletion(legacy, { expanded: false })
+			.render(80)
+			.map((line) => line.trim()),
+		["Legacy plan"],
+	);
 	assert.equal(
 		planModeCompletionMarkdown({ content: [], details: planModeCompleted("# Details").details }),
 		"**Proposed Plan**\n\n# Details",
 	);
-	assert.deepEqual(renderPlanModeCompletion({ content: [] }, { expanded: false }).render(80), ["plan"]);
-	assert.deepEqual(renderPlanModeCompletionCall(null).render(80), ["plan"]);
+	assert.deepEqual(
+		renderPlanModeCompletion({ content: [] }, { expanded: false })
+			.render(80)
+			.map((line) => line.trim()),
+		["plan"],
+	);
+	assert.deepEqual(
+		renderPlanModeCompletionCall(null)
+			.render(80)
+			.map((line) => line.trim()),
+		["▸ plan proposed · plan"],
+	);
 });

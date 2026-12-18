@@ -404,6 +404,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		description:
 			"Ask one to three structured questions only when the latest effective Plan contract explicitly says /plan mode is active. Tool visibility alone does not activate Plan mode. Never call for ordinary planning requests, the writing-plans skill, roadmaps, checklists, or plan-file work.",
 		parameters: PLAN_MODE_QUESTION_PARAMS,
+		renderShell: "self",
 		renderCall: renderPlanModeQuestionCall,
 		renderResult: renderPlanModeQuestion,
 		async execute(_toolCallId, params: unknown, _signal, _onUpdate, ctx) {
@@ -462,6 +463,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		description:
 			"Submit a decision-ready plan only when the latest effective Plan contract explicitly says /plan mode is active, and call it alone as the final action. Tool visibility alone does not activate Plan mode. Never call for ordinary planning requests, the writing-plans skill, roadmaps, checklists, or plan-file work.",
 		parameters: PLAN_MODE_COMPLETE_PARAMS,
+		renderShell: "self",
 		renderCall: renderPlanModeCompletionCall,
 		renderResult: renderPlanModeCompletion,
 		async execute(_toolCallId, params: unknown, _signal, _onUpdate, ctx) {
@@ -483,6 +485,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		description:
 			"Submit the plan and transition out of read-only planning. In /plan auto mode this approves the plan, restores the executor model, and starts execution automatically; in manual /plan mode it opens the ready-plan chooser.",
 		parameters: PLAN_MODE_COMPLETE_PARAMS,
+		renderShell: "self",
 		renderCall: renderPlanModeCompletionCall,
 		renderResult: renderPlanModeCompletion,
 		async execute(_toolCallId, params: unknown, _signal, _onUpdate, ctx) {
