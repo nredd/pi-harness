@@ -2,8 +2,30 @@ import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown } from "@earendil-works/pi-tui";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
+export const EXIT_PLAN_MODE_TOOL_NAME = "exit_plan_mode";
+export const REQUEST_PLAN_REVIEW_TOOL_NAME = "request_plan_review";
 export const PLAN_MODE_COMPLETE_VERSION = 1;
 export const PLAN_MODE_MAX_CHARS = 50_000;
+
+export const REQUEST_PLAN_REVIEW_PARAMS = {
+	type: "object",
+	additionalProperties: false,
+	required: ["reason", "summary"],
+	properties: {
+		reason: {
+			type: "string",
+			minLength: 1,
+			maxLength: 2000,
+			description: "Why the plan needs review or adjustment.",
+		},
+		summary: {
+			type: "string",
+			minLength: 1,
+			maxLength: PLAN_MODE_MAX_CHARS,
+			description: "Summary of progress, findings, blockers, or replan trigger encountered.",
+		},
+	},
+} as const;
 
 export type PlanModeCompletionDetails = {
 	version: typeof PLAN_MODE_COMPLETE_VERSION;
@@ -109,6 +131,60 @@ export function renderPlanModeCompletion(result: PlanModeCompletionRenderResult,
 				.split("\n")
 				.find((text) => text.trim()) ?? "plan");
 	return { render: () => [line], invalidate() {} } satisfies Component;
+}
+
+type NormalizePlanReviewResult = { ok: true; reason: string; summary: string } | { ok: false; error: string };
+
+/** Validate `request_plan_review` parameters. */
+export function normalizePlanReviewRequest(input: unknown): NormalizePlanReviewResult {
+	if (!isRecord(input) || typeof input.reason !== "string" || typeof input.summary !== "string") {
+		return { ok: false, error: "reason and summary must be strings" };
+	}
+	const reason = input.reason.trim();
+	const summary = input.summary.trim();
+	if (!reason) return { ok: false, error: "reason must not be empty" };
+	if (!summary) return { ok: false, error: "summary must not be empty" };
+	return { ok: true, reason, summary };
+}
+
+/**
+ * Extract `Re-plan if:` trigger bullets from a Markdown plan.
+ * Supports both inline `Re-plan if: <trigger>` and a `Re-plan if:` heading/label followed by bullets.
+ */
+export function extractReplanTriggers(plan: string): string[] {
+	const lines = plan.split(/\r?\n/u);
+	const triggers: string[] = [];
+	let collecting = false;
+	for (const rawLine of lines) {
+		const line = rawLine.trim();
+		if (!collecting) {
+			const match = /^(?:#{1,6}\s+)?(?:\*\*)?re-?plan\s+if\s*:(?:\*\*)?(?:\s*(.+))?$/iu.exec(line);
+			if (!match) continue;
+			collecting = true;
+			const inline = match[1]?.trim();
+			if (inline) triggers.push(inline);
+			continue;
+		}
+		if (!line) {
+			if (triggers.length > 0) break;
+			continue;
+		}
+		const bullet = /^(?:[-*+]|\d+[.)])\s+(.+)$/u.exec(line);
+		if (!bullet?.[1]) break;
+		triggers.push(bullet[1].trim());
+	}
+	return triggers;
+}
+
+/** Build the `[plan review]` framing injected when the executor calls `request_plan_review`. */
+export function formatPlanReviewPrompt(reason: string, summary: string): string {
+	return `[plan review]
+Reason: ${reason}
+
+Executor summary:
+${summary}
+
+Review the executor's report in read-only planning mode, revise the plan or ask the user if needed, and call exit_plan_mode when ready to resume execution.`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

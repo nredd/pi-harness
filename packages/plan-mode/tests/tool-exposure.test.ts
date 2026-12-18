@@ -243,7 +243,7 @@ test("withdrawn callable registrations fail closed even with stale active declar
 });
 
 test("nested calls retain mutation and limited-shell checks", async () => {
-	const names = ["edit", "write", "update_plan", "bash", "powershell"];
+	const names = ["edit", "write", "update_steps", "bash", "powershell"];
 	const f = await fixture(
 		names.map((name) => ({ ...extensionTool(name), exposure: "codemode" }) as ToolInfo),
 		[],
@@ -251,7 +251,7 @@ test("nested calls retain mutation and limited-shell checks", async () => {
 	);
 	try {
 		await f.resolve();
-		for (const name of ["edit", "write", "update_plan"]) assert.equal((await f.call(name, true))?.block, true);
+		for (const name of ["edit", "write", "update_steps"]) assert.equal((await f.call(name, true))?.block, true);
 		assert.equal(await f.call("bash", true, { command: "git status --short" }), undefined);
 		assert.equal((await f.call("bash", true, { command: "touch file" }))?.block, true);
 		assert.equal(await f.call("powershell", true, { command: "Get-Location" }), undefined);

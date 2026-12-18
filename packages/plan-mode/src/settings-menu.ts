@@ -1,6 +1,10 @@
 import type { ExtensionContext, ToolInfo } from "@earendil-works/pi-coding-agent";
 import { defineMenu, type RunMenuResult, runMenu, sanitizeTerminalText } from "@narumitw/pi-tui-kit";
-import { PLAN_MODE_COMPLETE_TOOL_NAME } from "./completion-tool.ts";
+import {
+	EXIT_PLAN_MODE_TOOL_NAME,
+	PLAN_MODE_COMPLETE_TOOL_NAME,
+	REQUEST_PLAN_REVIEW_TOOL_NAME,
+} from "./completion-tool.ts";
 import {
 	type AvailableImplementationModel,
 	findAvailableImplementationModel,
@@ -29,9 +33,8 @@ import {
 	type UpdatePlanModeSettingsOptions,
 	updatePlanModeSettings,
 } from "./settings.ts";
-import { planModeToolAvailability } from "./tool-availability.ts";
 import { canSelectToolInPlanMode } from "./tool-policy.ts";
-import { defaultPlanModeToolNames, planModeToolSelection } from "./tool-selection.ts";
+import { defaultPlanModeToolNames, isAvailableForPlanSelection, planModeToolSelection } from "./tool-selection.ts";
 
 type SettingsMenuState =
 	| { kind: "valid"; settings: PlanModeSettings; notice?: string }
@@ -76,7 +79,11 @@ export async function showPlanModeSettings(
 	const updateSettings = options.updateSettings ?? updatePlanModeSettings;
 	const activeToolNames = new Set(options.activeToolNames ?? options.tools.map((tool) => tool.name));
 	const tools = options.tools.filter(
-		(tool) => tool.name !== PLAN_MODE_QUESTION_TOOL_NAME && tool.name !== PLAN_MODE_COMPLETE_TOOL_NAME,
+		(tool) =>
+			tool.name !== PLAN_MODE_QUESTION_TOOL_NAME &&
+			tool.name !== PLAN_MODE_COMPLETE_TOOL_NAME &&
+			tool.name !== EXIT_PLAN_MODE_TOOL_NAME &&
+			tool.name !== REQUEST_PLAN_REVIEW_TOOL_NAME,
 	);
 	const toolItemIds = new Map(tools.map((tool, index) => [tool.name, `plan-settings-tool:${index}`]));
 	const toolsByItemId = new Map(tools.map((tool) => [toolItemIds.get(tool.name) as string, tool]));
@@ -372,11 +379,7 @@ export async function showPlanModeSettings(
 			},
 			"toggle-tool": async ({ ctx: actionCtx, state, itemId, selected, signal }) => {
 				const tool = toolsByItemId.get(itemId);
-				if (
-					!tool ||
-					planModeToolAvailability(tool, activeToolNames) !== "available" ||
-					!canSelectToolInPlanMode(tool)
-				) {
+				if (!tool || !isAvailableForPlanSelection(tool, activeToolNames) || !canSelectToolInPlanMode(tool)) {
 					return { kind: "rejected" };
 				}
 				const names = explicitToolNames(tools, state.settings.defaultPlanTools);

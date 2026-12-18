@@ -36,6 +36,9 @@ AUTO_TIERS = (
     "review-coherence",
 )
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
+COMPACT_LANGUAGES = frozenset({"en", "zh-CN"})
+COMPACT_VERBOSITIES = frozenset({"low", "medium", "high", "quiet", "balanced", "verbose"})
+COMPACT_MODES = frozenset({"compact", "preview", "diff", "native", "line", "count", "stat", "generic"})
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -314,6 +317,42 @@ def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) 
     return len(MEMORY)
 
 
+def compact_tools(agent: Path, enabled: set[str]) -> int:
+    """Validate `pi-compact-tools.json` when `compact-tools` is enabled and the file exists.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+        enabled (set[str]): Enabled checkout package names.
+
+    Returns:
+        int: Count of verified compact-tools configs (1 when verified, 0 when skipped).
+
+    Raises:
+        Finding: When `pi-compact-tools.json` has invalid fields or values.
+    """
+    if "compact-tools" not in enabled:
+        return 0
+    path = agent / "pi-compact-tools.json"
+    if not path.exists(follow_symlinks=False):
+        return 0
+    cfg = document(path)
+    if "language" in cfg:
+        require(cfg["language"] in COMPACT_LANGUAGES, "invalid compact-tools language")
+    if "verbosity" in cfg:
+        require(cfg["verbosity"] in COMPACT_VERBOSITIES, "invalid compact-tools verbosity")
+    if "default" in cfg:
+        default_cfg = cfg["default"]
+        require(isinstance(default_cfg, dict), "invalid compact-tools default section")
+        if "mode" in default_cfg:
+            require(default_cfg["mode"] in COMPACT_MODES, "invalid compact-tools default mode")
+    if "grouping" in cfg:
+        grouping = cfg["grouping"]
+        require(isinstance(grouping, dict), "invalid compact-tools grouping section")
+        if "enabled" in grouping:
+            require(isinstance(grouping["enabled"], bool), "invalid compact-tools grouping enabled flag")
+    return 1
+
+
 def run_doctor(
     agent: Path,
     *,
@@ -371,6 +410,7 @@ def run_doctor(
         required=strict and "subagents" in enabled,
     )
     check("memory-pins", lambda: memory(agent, enabled, env))
+    check("compact-tools", lambda: compact_tools(agent, enabled))
     return rows
 
 

@@ -95,9 +95,13 @@
 			"fetch_content",
 			"source_check",
 			"get_search_content",
-			"todo",
+			"update_steps",
+			"manage_task",
+			"schedule",
 			"plan_mode_question",
 			"plan_mode_complete",
+			"exit_plan_mode",
+			"request_plan_review",
 			"Agent",
 			"get_subagent_result",
 			"steer_subagent",
@@ -142,7 +146,9 @@
 			"steer_subagent",
 			"memory_read",
 			"memory_search",
-			"memory_status"
+			"memory_status",
+			"exit_plan_mode",
+			"manage_task"
 		],
 		"implementationPlanRetention": "clear-after-first-run"
 	},
@@ -163,5 +169,11 @@
 		"loop": { "enabled": true },
 		"monitor": { "enabled": true },
 		"diff": { "enabled": true }
+	},
+	"compactTools": {
+		"language": "en",
+		"verbosity": "medium",
+		"default": { "mode": "compact" },
+		"grouping": { "enabled": true }
 	}
 }

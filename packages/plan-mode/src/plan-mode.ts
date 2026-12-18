@@ -12,19 +12,28 @@ import type {
 import { Type } from "typebox";
 import {
 	answerPlanModeStateQueries,
+	answerPlanModeStateSnapshots,
 	BLOCKED_MUTATING_TOOLS,
 	blockedShellCallReason,
 	createChildToolPolicy,
 	PLAN_MODE_STATE_VERSION,
+	type PlanModeLiveSnapshot,
 	SUBAGENT_SPAWN_TOOLS,
 	subagentGateInstalled,
 } from "./child-policy.ts";
 import { completePlanArguments } from "./command.ts";
 import {
+	EXIT_PLAN_MODE_TOOL_NAME,
+	extractReplanTriggers,
+	formatPlanReviewPrompt,
 	normalizePlanModeCompletion,
+	normalizePlanReviewRequest,
 	PLAN_MODE_COMPLETE_PARAMS,
 	PLAN_MODE_COMPLETE_TOOL_NAME,
 	planModeCompleted,
+	planTitle,
+	REQUEST_PLAN_REVIEW_PARAMS,
+	REQUEST_PLAN_REVIEW_TOOL_NAME,
 	renderPlanModeCompletion,
 	renderPlanModeCompletionCall,
 } from "./completion-tool.ts";
@@ -102,17 +111,20 @@ import {
 import {
 	type ImplementationRuntimeSelection,
 	type PlanCompletionSource,
+	type PlanExecutionMode,
 	type PlanModeState,
 	type PlanModeWorkflowToolPolicy,
+	type PlanPhase,
 	type RestoredEnabledPlanModeState,
 	type RestoredPlanModeState,
 	restorePlanModeState,
 } from "./state.ts";
 import { planModeToolAvailability } from "./tool-availability.ts";
-import { canSelectToolInPlanMode, classifyPlanModeTool, isPlanWebTool } from "./tool-policy.ts";
+import { canSelectToolInPlanMode, classifyPlanModeTool } from "./tool-policy.ts";
 import {
 	compareTools,
 	filterAvailableSelectedToolNames,
+	isAvailableForPlanSelection,
 	planModeToolSelection,
 	snapshotPlanModeSelectedNames,
 } from "./tool-selection.ts";
@@ -305,6 +317,36 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		};
 	});
 
+	answerPlanModeStateSnapshots(pi, (querySessionId): PlanModeLiveSnapshot | undefined => {
+		const sessionId = (currentSession as ExtensionContext["sessionManager"] | undefined)?.getSessionId();
+		if (querySessionId !== undefined && sessionId !== undefined && querySessionId !== sessionId) {
+			return undefined;
+		}
+		const plan = state.enabled ? state.latestPlan : (state.activeImplementation?.plan ?? state.savedPlan?.plan);
+		const title = plan ? planTitle(plan) : undefined;
+		const replanTriggers = state.replanTriggers?.length ? state.replanTriggers : undefined;
+		const extras = {
+			...(title ? { planTitle: title } : {}),
+			...(plan ? { plan } : {}),
+			...(replanTriggers ? { replanTriggers } : {}),
+		};
+		if (state.enabled) {
+			return {
+				active: true,
+				mode: state.executionMode ?? "manual",
+				phase: state.phase === "review" ? "review" : "planning",
+				...extras,
+			};
+		}
+		if (state.executionMode === "auto" && state.phase === "executing") {
+			return { active: true, mode: "auto", phase: "executing", ...extras };
+		}
+		if (state.activeImplementation) {
+			return { active: true, mode: state.executionMode ?? "manual", phase: "executing", ...extras };
+		}
+		return { active: false, mode: "off", phase: "idle", ...extras };
+	});
+
 	pi.registerMessageRenderer(PLAN_MESSAGE_TYPE, renderPlanMessage);
 
 	pi.registerTool({
@@ -383,6 +425,52 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 			acceptCompletedPlan(parsed.plan, PLAN_MODE_COMPLETE_TOOL_NAME, ctx);
 			return planModeCompleted(parsed.plan);
+		},
+	});
+
+	pi.registerTool({
+		name: EXIT_PLAN_MODE_TOOL_NAME,
+		label: "Exit plan mode",
+		description:
+			"Submit the plan and transition out of read-only planning. In /plan auto mode this approves the plan, restores the executor model, and starts execution automatically; in manual /plan mode it opens the ready-plan chooser.",
+		parameters: PLAN_MODE_COMPLETE_PARAMS,
+		renderCall: renderPlanModeCompletionCall,
+		renderResult: renderPlanModeCompletion,
+		async execute(_toolCallId, params: unknown, _signal, _onUpdate, ctx) {
+			if (!state.enabled || !workflowMutex.isOwner(workflowOwner)) {
+				throw new Error("exit_plan_mode is only available while Plan mode is active");
+			}
+			if (state.reproposalReview === "required") throw new Error(DECLINE_GATE_ERROR);
+			const parsed = normalizePlanModeCompletion(params);
+			if (!parsed.ok) throw new Error(parsed.error);
+
+			if (state.executionMode === "auto") {
+				beginAutoExecution(parsed.plan, ctx);
+				return planModeCompleted(parsed.plan);
+			}
+			acceptCompletedPlan(parsed.plan, PLAN_MODE_COMPLETE_TOOL_NAME, ctx);
+			return planModeCompleted(parsed.plan);
+		},
+	});
+
+	pi.registerTool({
+		name: REQUEST_PLAN_REVIEW_TOOL_NAME,
+		label: "Request plan review",
+		description:
+			"During /plan auto execution, switch back to the planner model in read-only review mode and inject a [plan review] report when a replan trigger or blocker is hit.",
+		parameters: REQUEST_PLAN_REVIEW_PARAMS,
+		async execute(_toolCallId, params: unknown, _signal, _onUpdate, ctx) {
+			if (state.enabled || state.executionMode !== "auto" || state.phase !== "executing") {
+				throw new Error("request_plan_review is only available during auto-plan execution");
+			}
+			const parsed = normalizePlanReviewRequest(params);
+			if (!parsed.ok) throw new Error(parsed.error);
+			reenterAutoPlanReview(parsed.reason, parsed.summary, ctx);
+			return {
+				content: [{ type: "text" as const, text: `[plan review] Returning to planning mode: ${parsed.reason}` }],
+				details: { reason: parsed.reason, summary: parsed.summary },
+				terminate: true,
+			};
 		},
 	});
 
@@ -481,6 +569,19 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			}
 			if (enterPlanMode(ctx)) {
 				ctx.ui.notify("Plan mode enabled. I will explore and plan, but not modify files.", "info");
+			}
+			return;
+		}
+		const autoMatch = /^auto(?:\s+([\s\S]+))?$/iu.exec(prompt);
+		if (autoMatch) {
+			if (savedPlanBlocksNewWorkflow(ctx, state.savedPlan !== undefined && !state.enabled)) return;
+			const autoPrompt = autoMatch[1]?.trim();
+			if (autoPrompt) {
+				enterPlanModeWithPrompt(autoPrompt, ctx, "auto");
+			} else if (state.enabled && state.executionMode === "auto") {
+				ctx.ui.notify("Auto Plan mode is already active.", "info");
+			} else if (enterPlanMode(ctx, state, { executionMode: "auto", phase: "planning" })) {
+				ctx.ui.notify("Auto Plan mode enabled. I will plan first, then execute automatically.", "info");
 			}
 			return;
 		}
@@ -814,8 +915,17 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (event.toolName === "plan_mode_enter" && state.enabled) {
 			return { block: true, reason: modelEntryBlocked() };
 		}
+		if (event.toolName === REQUEST_PLAN_REVIEW_TOOL_NAME) {
+			if (!state.enabled && state.executionMode === "auto" && state.phase === "executing") return;
+			return {
+				block: true,
+				reason: "request_plan_review is only available during auto-plan execution.",
+			};
+		}
 		const requiredHelper =
-			event.toolName === PLAN_MODE_QUESTION_TOOL_NAME || event.toolName === PLAN_MODE_COMPLETE_TOOL_NAME;
+			event.toolName === PLAN_MODE_QUESTION_TOOL_NAME ||
+			event.toolName === PLAN_MODE_COMPLETE_TOOL_NAME ||
+			event.toolName === EXIT_PLAN_MODE_TOOL_NAME;
 		if (!state.enabled) {
 			if (!requiredHelper) return;
 			return {
@@ -833,8 +943,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return {
 				block: true,
 				reason:
-					event.toolName === "update_plan"
-						? "Plan mode blocks update_plan because it tracks execution progress rather than conversational planning."
+					event.toolName === "update_steps"
+						? "Plan mode blocks update_steps because it tracks execution progress rather than conversational planning."
 						: `Plan mode blocks mutating tool '${event.toolName}'.`,
 			};
 		}
@@ -920,9 +1030,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		resolvePendingWorkflowToolPolicy(ctx);
 		const result = implementationRetention.transformContext(event.messages, state);
 		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
+		const expectedContract: PlanModeContract = state.enabled
+			? state.executionMode === "auto"
+				? "plan-auto"
+				: "plan"
+			: "normal";
 		const messages =
 			state.enabled || modeContractsRelevant
-				? reconcileModeContract(result.messages, state.enabled ? "plan" : "normal")
+				? reconcileModeContract(result.messages, expectedContract)
 				: result.messages;
 		const withDecline =
 			state.enabled && state.reproposalReview === "required"
@@ -942,6 +1057,15 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		refreshStateForFirstPrompt(ctx);
 		// A reply typed while a plan awaits action declines it; the extension's own prompts do not.
 		if (event.source !== "extension") recordPlanDecline();
+		// A new user message during `/plan auto` execution re-enters read-only planning on the planner model.
+		if (
+			event.source !== "extension" &&
+			!state.enabled &&
+			state.executionMode === "auto" &&
+			state.phase === "executing"
+		) {
+			enterPlanMode(ctx, state, { executionMode: "auto", phase: "planning", skipIdleCheck: true });
+		}
 		const waitsForRuntimeAdmission =
 			activeImplementationRuntimeApplication?.sessionManager === ctx.sessionManager ||
 			pendingRuntimeAdmissionSession === ctx.sessionManager;
@@ -1080,18 +1204,25 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 	});
 
-	function enterPlanMode(ctx: ExtensionContext, candidate: ToolSelection = state) {
-		if (!state.enabled && !allowModeTransition(ctx, "start Plan mode")) return false;
+	function enterPlanMode(
+		ctx: ExtensionContext,
+		candidate: ToolSelection = state,
+		options: { executionMode?: PlanExecutionMode; phase?: PlanPhase; skipIdleCheck?: boolean } = {},
+	) {
+		if (!options.skipIdleCheck && !state.enabled && !allowModeTransition(ctx, "start Plan mode")) return false;
 		bindWorkflowSessionIfNeeded(ctx);
 		if (state.enabled) return workflowMutex.isOwner(workflowOwner);
 		const owner = workflowMutex.acquire();
 		if (!owner) return reportWorkflowBusy(ctx);
 		workflowOwner = owner;
 
+		const executionMode: PlanExecutionMode = options.executionMode ?? "manual";
+		const phase: PlanPhase | undefined = options.phase;
+		const contractMode: PlanModeContract = executionMode === "auto" ? "plan-auto" : "plan";
 		const previousState = state;
 		try {
 			assertPlanModeHelperToolsAvailable(safeGetActiveTools());
-			if (!publishModeContract("plan", ctx)) {
+			if (!publishModeContract(contractMode, ctx)) {
 				releaseWorkflowOwner();
 				return false;
 			}
@@ -1113,11 +1244,13 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				selectedToolNames: candidate.selectedToolNames,
 				selectedToolKeys: candidate.selectedToolKeys,
 				workflowToolPolicy: selectedWorkflowToolPolicy(false, candidate),
+				executionMode,
+				phase,
 			};
 			beginWorkflowToolPolicy(state.workflowToolPolicy);
 			applyPlanThinkingLevel();
 			persistState();
-			planModelSwitch.start(ctx);
+			planModelSwitch.start(ctx, false, executionMode === "auto" ? "@deep" : undefined);
 			updateUi(ctx);
 			return true;
 		} catch (error: unknown) {
@@ -1126,19 +1259,70 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 	}
 
-	function enterPlanModeWithPrompt(prompt: string, ctx: ExtensionContext) {
+	function enterPlanModeWithPrompt(prompt: string, ctx: ExtensionContext, executionMode: PlanExecutionMode = "manual") {
 		const previousState = state;
 		const previousOwner = workflowOwner;
 		const wasEnabled = state.enabled;
-		if (!enterPlanMode(ctx)) return;
+		const options = executionMode === "auto" ? { executionMode: "auto" as const, phase: "planning" as const } : {};
+		if (!enterPlanMode(ctx, state, options)) return;
 		if (!wasEnabled) {
-			ctx.ui.notify("Plan mode enabled. I will explore and plan, but not modify files.", "info");
+			ctx.ui.notify(
+				executionMode === "auto"
+					? "Auto Plan mode enabled. I will plan first, then execute automatically."
+					: "Plan mode enabled. I will explore and plan, but not modify files.",
+				"info",
+			);
 		} else {
 			recordPlanDecline();
 		}
 		if (sendPlanModeUserMessage(prompt, ctx)) return;
 		if (wasEnabled) return;
 		rollbackNewActivation(previousState, ctx, previousOwner);
+	}
+
+	function beginAutoExecution(plan: string, ctx: ExtensionContext) {
+		const replanTriggers = extractReplanTriggers(plan);
+		const retention = configuredImplementationPlanRetention(settings);
+		publishModeContract("normal", ctx);
+		advanceWorkflowGeneration();
+		readyPresentationIntent = undefined;
+		workflowAllowedToolNames = undefined;
+		state = {
+			...state,
+			enabled: false,
+			latestPlan: undefined,
+			latestPlanSource: undefined,
+			awaitingAction: false,
+			...DECLINE_RESET,
+			savedPlan: undefined,
+			pendingImplementationRuntime: undefined,
+			executionMode: "auto",
+			phase: "executing",
+			replanTriggers: replanTriggers.length > 0 ? replanTriggers : undefined,
+			activeImplementation: {
+				id: randomUUID(),
+				plan,
+				source: EXIT_PLAN_MODE_TOOL_NAME,
+				startedAt: Date.now(),
+				retention,
+			},
+			workflowToolPolicy: undefined,
+			manualThinkingLevel: undefined,
+		};
+		planModelSwitch.restore(ctx);
+		state = { ...state, manualThinkingLevel: undefined };
+		planApprovals.record(ctx, plan);
+		persistState();
+		updateUi(ctx);
+		releaseWorkflowOwner();
+		sendPlanModeUserMessage(formatImplementationHandoff(plan), ctx);
+	}
+
+	function reenterAutoPlanReview(reason: string, summary: string, ctx: ExtensionContext) {
+		if (!enterPlanMode(ctx, state, { executionMode: "auto", phase: "review", skipIdleCheck: true })) {
+			throw new Error("Unable to enter plan review mode.");
+		}
+		sendPlanModeUserMessage(formatPlanReviewPrompt(reason, summary), ctx);
 	}
 
 	function exitPlanMode(ctx: ExtensionContext) {
@@ -1163,6 +1347,9 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			pendingImplementationRuntime: undefined,
 			workflowToolPolicy: undefined,
 			manualThinkingLevel: undefined,
+			executionMode: undefined,
+			phase: undefined,
+			replanTriggers: undefined,
 		};
 		if (wasEnabled) {
 			planModelSwitch.restore(ctx);
@@ -1194,7 +1381,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return true;
 		} catch (error: unknown) {
 			const detail = errorText(error);
-			const notification = `Unable to publish the ${mode === "plan" ? "Plan" : "Normal"} mode contract: ${detail}`;
+			const notification = `Unable to publish the ${mode === "normal" ? "Normal" : "Plan"} mode contract: ${detail}`;
 			if (!ctx.hasUI) throw new Error(notification, { cause: error });
 			ctx.ui.notify(notification, "error");
 			return false;
@@ -1433,6 +1620,9 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			pendingImplementationRuntime: undefined,
 			workflowToolPolicy: undefined,
 			manualThinkingLevel: undefined,
+			executionMode: undefined,
+			phase: undefined,
+			replanTriggers: undefined,
 		};
 		planModelSwitch.restore(ctx);
 		state = { ...state, manualThinkingLevel: undefined };
@@ -1514,6 +1704,9 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 					},
 			workflowToolPolicy: undefined,
 			manualThinkingLevel: undefined,
+			executionMode: undefined,
+			phase: undefined,
+			replanTriggers: undefined,
 		};
 		if (wasEnabled) {
 			planModelSwitch.restore(ctx);
@@ -1598,7 +1791,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				const allowed = tools
 					.filter(
 						(tool) =>
-							planModeToolAvailability(tool, activeToolNames) === "available" &&
+							isAvailableForPlanSelection(tool, activeToolNames) &&
 							selectedNames.has(tool.name) &&
 							canSelectToolInPlanMode(tool),
 					)
@@ -1875,6 +2068,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				(tool) =>
 					tool.name !== PLAN_MODE_QUESTION_TOOL_NAME &&
 					tool.name !== PLAN_MODE_COMPLETE_TOOL_NAME &&
+					tool.name !== EXIT_PLAN_MODE_TOOL_NAME &&
+					tool.name !== REQUEST_PLAN_REVIEW_TOOL_NAME &&
 					tool.name !== "plan_mode_enter",
 			)
 			.sort(compareTools);
@@ -1885,10 +2080,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		// pi-web-access starts its tools inactive behind `web_enable` on models with mid-conversation
 		// tool changes, so the by-name web tools are admitted at freeze time while inactive. The
 		// execution hook still refuses a call until the tool is active.
-		return selectableTools().filter((tool) => {
-			const availability = planModeToolAvailability(tool, activeNames);
-			return availability === "available" || (availability === "inactive" && isPlanWebTool(tool));
-		});
+		return selectableTools().filter((tool) => isAvailableForPlanSelection(tool, activeNames));
 	}
 
 	function safeGetAllTools() {
@@ -2346,7 +2538,7 @@ export {
 	modeContractContent,
 	reconcileModeContract,
 } from "./mode-contract.ts";
-export { buildPlanModePrompt } from "./prompt.ts";
+export { buildAutoPlanModePrompt, buildPlanModePrompt } from "./prompt.ts";
 export { normalizePlanModeQuestionParams } from "./question-tool.ts";
 export { withRequiredPlanModeTools } from "./required-tools.ts";
 export { normalizePlanModeSettings, readPlanModeSettings } from "./settings.ts";

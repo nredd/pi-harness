@@ -5,10 +5,21 @@ import {
 	classifyPlanModeTool,
 	isBuiltinTool,
 	isDefaultAdmittedExtensionTool,
+	isPlanManageTaskTool,
+	isPlanSessionKitBashTool,
 	isPlanSshExecTool,
 	isPlanWebTool,
 	SAFE_BUILTIN_PLAN_TOOLS,
 } from "./tool-policy.ts";
+
+/**
+ * Whether `tool` can be selected for a Plan workflow right now. Inactive trusted web tools count
+ * as available at selection/freeze time because `web_enable` activates them mid-session.
+ */
+export function isAvailableForPlanSelection(tool: ToolInfo, activeNames: ReadonlySet<string>): boolean {
+	const availability = planModeToolAvailability(tool, activeNames);
+	return availability === "available" || (availability === "inactive" && isPlanWebTool(tool));
+}
 
 export function toolNameFromLegacyKey(key: string, tools: ToolInfo[]) {
 	const directName = tools.find((tool) => tool.name === key)?.name;
@@ -29,15 +40,17 @@ export function toolPolicyLabel(tool: ToolInfo) {
 	if (policy === "read-only") {
 		if (isBuiltinTool(tool)) return "built-in read-only";
 		if (isPlanSshExecTool(tool)) return "read-only (gated ssh_exec)";
+		if (isPlanManageTaskTool(tool)) return "read-only (gated manage_task)";
 		return isPlanWebTool(tool) ? "read-only (trusted web)" : "read-only (annotated)";
 	}
-	if (policy === "limited") return "built-in limited";
+	if (policy === "limited") return isPlanSessionKitBashTool(tool) ? "limited (session-kit)" : "built-in limited";
 	if (policy === "blocked") return tool.sourceInfo?.source ? "built-in blocked" : "policy metadata unavailable";
 	return `user opt-in: ${toolSourceLabel(tool)}`;
 }
 
 export function planModeToolSelection(tool: ToolInfo, activeNames: ReadonlySet<string>, retained: boolean) {
-	const availability = planModeToolAvailability(tool, activeNames);
+	const rawAvailability = planModeToolAvailability(tool, activeNames);
+	const availability = rawAvailability === "inactive" && isPlanWebTool(tool) ? "available" : rawAvailability;
 	const policyBlocked = !canSelectToolInPlanMode(tool);
 	let unavailable: string | undefined;
 	switch (availability) {
@@ -96,7 +109,7 @@ export function filterAvailableSelectedToolNames(
 ) {
 	const availableNames = new Set(
 		tools
-			.filter((tool) => canSelectToolInPlanMode(tool) && planModeToolAvailability(tool, activeNames) === "available")
+			.filter((tool) => canSelectToolInPlanMode(tool) && isAvailableForPlanSelection(tool, activeNames))
 			.map((tool) => tool.name),
 	);
 	return unique(names.filter((name) => availableNames.has(name)));
@@ -116,7 +129,11 @@ export function defaultPlanModeToolNames(tools: ToolInfo[], configuredNames: str
 	const admitted = tools.filter(isDefaultAdmittedExtensionTool).map((tool) => tool.name);
 	if (configuredNames !== undefined) return unique([...configuredNames, ...admitted]);
 	return unique([
-		...tools.filter((tool) => isBuiltinTool(tool) && SAFE_BUILTIN_PLAN_TOOLS.has(tool.name)).map((tool) => tool.name),
+		...tools
+			.filter(
+				(tool) => (isBuiltinTool(tool) && SAFE_BUILTIN_PLAN_TOOLS.has(tool.name)) || isPlanSessionKitBashTool(tool),
+			)
+			.map((tool) => tool.name),
 		...admitted,
 	]);
 }

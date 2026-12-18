@@ -53,7 +53,7 @@ test("all checkout extensions coexist in one stock Pi session", async ({ onTestF
 		"session-kit": "monitor_start",
 		subagents: "Agent",
 		"subscription-router": "subscription_usage",
-		todo: "todo",
+		todo: "update_steps",
 		"web-access": "fetch_content",
 	};
 	// Use the same package directory settings as a dotfiles install, including for child discovery.

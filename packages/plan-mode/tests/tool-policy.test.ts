@@ -659,9 +659,9 @@ const isSafeCommandWithPolicy = isSafeCommand as unknown as (
 	safeSubcommands?: TestSafeSubcommands,
 ) => boolean;
 
-test("active Plan mode blocks update_plan and blocked built-ins at the tool hook", async () => {
+test("active Plan mode blocks update_steps and blocked built-ins at the tool hook", async () => {
 	const mock = createPlanPi({
-		activeTools: ["read", "bash", "update_plan", "danger"],
+		activeTools: ["read", "bash", "update_steps", "danger"],
 		allTools: [builtinTool("read"), builtinTool("bash"), builtinTool("danger"), extensionTool("edit")],
 	});
 	planMode(mock.pi);
@@ -674,13 +674,13 @@ test("active Plan mode blocks update_plan and blocked built-ins at the tool hook
 		reason: "plan_mode_complete is only available while Plan mode is active.",
 	});
 	await mock.commands.get("plan")?.handler("start", context.ctx);
-	const blocked = await hook?.({ toolName: "update_plan", input: {} }, context.ctx);
+	const blocked = await hook?.({ toolName: "update_steps", input: {} }, context.ctx);
 	const blockedBuiltin = await hook?.({ toolName: "danger", input: {} }, context.ctx);
 	const allowed = await hook?.({ toolName: "read", input: {} }, context.ctx);
 	const optedInExtension = await hook?.({ toolName: "edit", input: {} }, context.ctx);
 	assert.deepEqual(blocked, {
 		block: true,
-		reason: "Plan mode blocks update_plan because it tracks execution progress rather than conversational planning.",
+		reason: "Plan mode blocks update_steps because it tracks execution progress rather than conversational planning.",
 	});
 	assert.deepEqual(blockedBuiltin, {
 		block: true,
