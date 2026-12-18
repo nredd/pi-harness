@@ -4,23 +4,31 @@ import {
 	describeConfig,
 	getConfig,
 	isPresetName,
+	isVerbosity,
 	loadConfig,
 	PRESET_NAMES,
 	setConfig,
 	setGroupingEnabled,
+	setVerbosity,
+	VERBOSITY_LEVELS,
 } from "./config.ts";
 import { nativeModeChanged, nativeModeHint, openConfigPage } from "./config-page.ts";
 import { regroupFromTranscript, repaintRenderedRows, type TranscriptSource } from "./grouping.ts";
 
+/** Subset of Pi's extension UI context used by `/compact-tools` commands. */
 export type CommandUi = Pick<ExtensionUIContext, "notify" | "custom">;
 
+/** Command execution context passed to `/compact-tools` handlers. */
 export interface CommandContext {
+	/** Notification and custom UI surface. */
 	ui: CommandUi;
 	/** Present in real TUI commands; lets a regrouping command rebuild history at once. */
 	sessionManager?: TranscriptSource;
 }
 
+/** Minimal host interface required to register the `/compact-tools` command. */
 export interface CommandHost {
+	/** Register a slash command on the Pi extension host. */
 	registerCommand(
 		name: string,
 		options: {
@@ -39,11 +47,12 @@ function notify(ctx: CommandContext, message: string, type: "info" | "warning" |
 
 function usage(): string {
 	return [
-		"用法: /compact-tools [config|show|reload|group on|off|preset quiet|balanced|verbose]",
-		"配置: <agentDir>/extensions/pi-compact-tools/config.json",
+		"Usage: /compact-tools [config|show|reload|group on|off|verbosity low|medium|high|preset quiet|balanced|verbose]",
+		"Config: $PI_COMPACT_TOOLS_CONFIG or <agentDir>/pi-compact-tools.json",
 	].join("\n");
 }
 
+/** Handle a `/compact-tools` slash command invocation. */
 export async function handleCompactCommand(args: string, ctx: CommandContext): Promise<void> {
 	const trimmed = args.trim();
 	if (!trimmed) {
@@ -68,12 +77,16 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 		const before = getConfig();
 		const result = loadConfig();
 		const nativeChanged = nativeModeChanged(before, result.config);
-		if (JSON.stringify(before.grouping) !== JSON.stringify(result.config.grouping))
+		if (
+			JSON.stringify(before.grouping) !== JSON.stringify(result.config.grouping) ||
+			before.verbosity !== result.config.verbosity
+		) {
 			regroupFromTranscript(ctx.sessionManager);
+		}
 		if (!nativeChanged) repaintRenderedRows();
 		const suffix = result.warning ? `\n⚠ ${result.warning}` : "";
 		const native = nativeChanged ? `\n⚠ ${nativeModeHint(result.config.language)}` : "";
-		notify(ctx, `已重载配置：${result.path}${suffix}${native}`, result.warning || native ? "warning" : "info");
+		notify(ctx, `Reloaded config: ${result.path}${suffix}${native}`, result.warning || native ? "warning" : "info");
 		return;
 	}
 
@@ -87,7 +100,23 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 		setGroupingEnabled(enabled);
 		regroupFromTranscript(ctx.sessionManager);
 		repaintRenderedRows();
-		notify(ctx, `分组已${enabled ? "开启" : "关闭"}（运行时生效；写盘请改 config.json）`);
+		notify(ctx, `Grouping ${enabled ? "enabled" : "disabled"} (runtime only; edit config to persist)`);
+		return;
+	}
+
+	if (command === "verbosity") {
+		const level = tokens[1];
+		if (!level || !isVerbosity(level)) {
+			notify(ctx, usage(), "warning");
+			return;
+		}
+		const before = getConfig();
+		const next = setVerbosity(level);
+		const nativeChanged = nativeModeChanged(before, next);
+		regroupFromTranscript(ctx.sessionManager);
+		if (!nativeChanged) repaintRenderedRows();
+		const native = nativeChanged ? `\n⚠ ${nativeModeHint(next.language)}` : "";
+		notify(ctx, `Verbosity set to ${level} (runtime only)${native}`, native ? "warning" : "info");
 		return;
 	}
 
@@ -97,18 +126,24 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 			notify(ctx, usage(), "warning");
 			return;
 		}
-		setConfig(applyPresetConfig(getConfig(), name));
-		repaintRenderedRows();
-		notify(ctx, `已套用 preset: ${name}（运行时生效）`);
+		const before = getConfig();
+		const next = applyPresetConfig(before, name);
+		setConfig(next);
+		const nativeChanged = nativeModeChanged(before, next);
+		if (before.verbosity !== next.verbosity) regroupFromTranscript(ctx.sessionManager);
+		if (!nativeChanged) repaintRenderedRows();
+		const native = nativeChanged ? `\n⚠ ${nativeModeHint(next.language)}` : "";
+		notify(ctx, `Applied preset: ${name} (runtime only)${native}`, native ? "warning" : "info");
 		return;
 	}
 
 	notify(ctx, usage(), "warning");
 }
 
+/** Register the `/compact-tools` command and argument completions on `pi`. */
 export function registerCommands(pi: CommandHost): void {
 	pi.registerCommand(COMMAND, {
-		description: "打开 pi-compact-tools 配置页，或查看/重载配置、切换分组与预设",
+		description: "Open pi-compact-tools settings or inspect/reload config, grouping, verbosity and presets",
 		getArgumentCompletions(prefix) {
 			const values = [
 				"config",
@@ -116,6 +151,7 @@ export function registerCommands(pi: CommandHost): void {
 				"reload",
 				"group on",
 				"group off",
+				...VERBOSITY_LEVELS.map((level) => `verbosity ${level}`),
 				...PRESET_NAMES.map((name) => `preset ${name}`),
 			];
 			const filtered = values.filter((value) => value.startsWith(prefix));

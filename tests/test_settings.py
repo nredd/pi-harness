@@ -1507,6 +1507,43 @@ def test_plan_reader_limit_preserves_existing_tool_restrictions(agent: Path) -> 
     assert before == {p: p.read_bytes() for p in agent.iterdir()}
 
 
+def test_compact_tools_defaults_override_and_legacy_migration(agent: Path) -> None:
+    legacy = agent / settings.LEGACY_COMPACT_TOOLS
+    legacy.parent.mkdir(parents=True)
+    put(legacy, {"language": "zh-CN", "default": {"mode": "preview"}})
+    assert configure(agent) == 0
+    compact = get(agent / "pi-compact-tools.json")
+    assert compact == {
+        "language": "zh-CN",
+        "verbosity": "medium",
+        "default": {"mode": "preview"},
+        "grouping": {"enabled": True},
+    }
+    saved_opts = get(agent / "settings.json")["piHarness"]["compactTools"]
+    assert saved_opts == {"language": "zh-CN", "default": {"mode": "preview"}}
+
+    # Subsequent apply with canonical pi-compact-tools.json present does not re-read legacy.
+    put(legacy, {"language": "en", "verbosity": "low"})
+    put(
+        agent / "settings.json",
+        get(agent / "settings.json") | {"piHarness": {"compactTools": {"verbosity": "high"}}},
+    )
+    assert configure(agent) == 0
+    assert get(agent / "pi-compact-tools.json")["verbosity"] == "high"
+    assert get(agent / "pi-compact-tools.json")["language"] == "en"
+
+
+def test_compact_tools_canonical_takes_precedence_over_legacy_on_first_apply(agent: Path) -> None:
+    legacy = agent / settings.LEGACY_COMPACT_TOOLS
+    legacy.parent.mkdir(parents=True)
+    put(legacy, {"language": "zh-CN"})
+    put(agent / "pi-compact-tools.json", {"verbosity": "low"})
+    assert configure(agent) == 0
+    compact = get(agent / "pi-compact-tools.json")
+    assert compact["language"] == "en"
+    assert compact["verbosity"] == "low"
+
+
 def test_keybindings_preserve_schema_overrides_and_idempotency(agent: Path) -> None:
     defaults = get(settings.PRESET)["keybindings"]
     assert configure(agent) == 0

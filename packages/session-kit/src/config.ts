@@ -9,73 +9,47 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentDir } from "./agent-dir.ts";
 
-export const FEATURES = ["titles", "rules", "goal", "loop", "monitor", "diff", "stats", "mon", "watchdog"] as const;
+export const FEATURES = [
+	"titles",
+	"rules",
+	"goal",
+	"loop",
+	"monitor",
+	"tasks",
+	"compaction",
+	"ergonomics",
+	"diff",
+	"stats",
+	"mon",
+	"watchdog",
+] as const;
 export type Feature = (typeof FEATURES)[number];
+
+/** Configuration for the long-running compaction engine. */
+export interface CompactionConfig {
+	/** Optional explicit compaction model (`provider/id` or `@<tier>`). */
+	model?: string;
+	/** Idle delay in ms after `agent_end` before starting pre-TTL pre-compaction (`0` disables). */
+	idlePrecompactMs: number;
+	/** Context usage percent threshold (`1..100`) for idle pre-compaction. */
+	idleThresholdPercent: number;
+	/** Minimum net token savings required before running background or idle pre-compaction. */
+	minNetSavingsTokens: number;
+}
+
+/** Default compaction engine settings. */
+export const DEFAULT_COMPACTION_CONFIG: Readonly<CompactionConfig> = {
+	idlePrecompactMs: 25 * 60_000,
+	idleThresholdPercent: 50,
+	minNetSavingsTokens: 4_000,
+};
 
 export interface KitConfig {
 	features: Record<Feature, boolean>;
 	/** Explicit auto-title model selection; malformed values intentionally fail closed. */
 	titleModel?: string;
-	monitor: MonitorWidgetConfig;
-}
-
-/** `monitor.*` widget settings, mirroring rpiv-todo's `collapseKey` / `maxWidgetLines`. */
-export interface MonitorWidgetConfig {
-	/** Key spec that collapses/expands the widget, or `"off"` for no binding. */
-	collapseKey: string;
-	/** Content-row budget including the heading, excluding the trailing spacer; floor `MIN_WIDGET_LINES`. */
-	maxWidgetLines: number;
-}
-
-export const DEFAULT_COLLAPSE_KEY = "ctrl+shift+m";
-export const COLLAPSE_KEY_OFF = "off";
-export const DEFAULT_MAX_WIDGET_LINES = 12;
-/** Heading + two edge hints + one row: below this a scrolled window shows nothing. */
-export const MIN_WIDGET_LINES = 4;
-
-// Named keys accepted by pi-tui's `matchesKey`; lowercase spellings are canonical.
-const SPECIAL_KEYS = new Set([
-	"escape",
-	"esc",
-	"enter",
-	"return",
-	"tab",
-	"space",
-	"backspace",
-	"delete",
-	"insert",
-	"clear",
-	"home",
-	"end",
-	"pageup",
-	"pagedown",
-	"up",
-	"down",
-	"left",
-	"right",
-	...Array.from({ length: 12 }, (_, i) => `f${i + 1}`),
-]);
-const MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
-
-/**
- * Strict pi-tui KeyId grammar: distinct modifiers, then one printable char or a named key.
- * Loose checks are not enough: pi-tui takes the LAST `+` part as the key and ignores unknown
- * parts, so a typo like `ctr+]` would silently bind every bare `]`.
- */
-export function isValidKeySpec(spec: string): boolean {
-	if (!spec || spec.startsWith("+") || spec.endsWith("+") || spec.includes("++")) return false;
-	const split = spec.lastIndexOf("+");
-	const base = spec.slice(split + 1);
-	const modifiers = split < 0 ? [] : spec.slice(0, split).split("+");
-	if (modifiers.length !== new Set(modifiers).size || !modifiers.every((m) => MODIFIERS.has(m))) return false;
-	return base.length === 1 ? /[a-z0-9_\-!@#$%^&*()|~`'":;,./<>?[\]{}=\\]/.test(base) : SPECIAL_KEYS.has(base);
-}
-
-/** Trim and lowercase; `"off"` disables, anything missing or invalid falls back to the default. */
-export function resolveCollapseKey(raw: unknown): string {
-	const key = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-	if (key === COLLAPSE_KEY_OFF) return COLLAPSE_KEY_OFF;
-	return isValidKeySpec(key) ? key : DEFAULT_COLLAPSE_KEY;
+	/** Long-running compaction engine settings. */
+	compaction: CompactionConfig;
 }
 
 /** An explicit `directory` wins; otherwise the agent directory under `homeDir` (or the native home). */
@@ -86,7 +60,7 @@ export function configPath(directory?: string, homeDir?: string): string {
 export function defaultConfig(): KitConfig {
 	return {
 		features: Object.fromEntries(FEATURES.map((f) => [f, true])) as Record<Feature, boolean>,
-		monitor: { collapseKey: DEFAULT_COLLAPSE_KEY, maxWidgetLines: DEFAULT_MAX_WIDGET_LINES },
+		compaction: { ...DEFAULT_COMPACTION_CONFIG },
 	};
 }
 
@@ -102,18 +76,36 @@ export function parseConfig(raw: unknown): KitConfig {
 			if (typeof enabled === "boolean") config.features[feature] = enabled;
 		}
 	}
-	const monitor = doc.monitor;
-	if (typeof monitor === "object" && monitor !== null) {
-		const section = monitor as Record<string, unknown>;
-		config.monitor.collapseKey = resolveCollapseKey(section.collapseKey);
-		const lines = section.maxWidgetLines;
-		if (typeof lines === "number" && Number.isInteger(lines) && lines >= MIN_WIDGET_LINES)
-			config.monitor.maxWidgetLines = lines;
-	}
 	const titles = doc.titles;
 	if (typeof titles === "object" && titles !== null) {
 		const model = (titles as Record<string, unknown>).model;
 		if (typeof model === "string") config.titleModel = model;
+	}
+	const compaction = doc.compaction;
+	if (typeof compaction === "object" && compaction !== null) {
+		const c = compaction as Record<string, unknown>;
+		if (typeof c.model === "string") {
+			const trimmed = c.model.trim();
+			if (trimmed.length > 0) config.compaction.model = trimmed;
+		}
+		if (typeof c.idlePrecompactMs === "number" && Number.isInteger(c.idlePrecompactMs) && c.idlePrecompactMs >= 0) {
+			config.compaction.idlePrecompactMs = c.idlePrecompactMs;
+		}
+		if (
+			typeof c.idleThresholdPercent === "number" &&
+			Number.isFinite(c.idleThresholdPercent) &&
+			c.idleThresholdPercent >= 1 &&
+			c.idleThresholdPercent <= 100
+		) {
+			config.compaction.idleThresholdPercent = c.idleThresholdPercent;
+		}
+		if (
+			typeof c.minNetSavingsTokens === "number" &&
+			Number.isInteger(c.minNetSavingsTokens) &&
+			c.minNetSavingsTokens >= 0
+		) {
+			config.compaction.minNetSavingsTokens = c.minNetSavingsTokens;
+		}
 	}
 	return config;
 }

@@ -1,6 +1,6 @@
 # pi-memory
 
-Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported to stock Pi 1.9.0. The upstream MIT license is retained in `LICENSE`.
+Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported to stock Pi 1.10.0. The upstream MIT license is retained in `LICENSE`.
 
 ## Lineage
 
@@ -12,9 +12,10 @@ Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported t
 ## Differences from upstream
 
 - Package layout follows nredd/pi-harness#860: `src/`, `tests/` (non-test files in `tests/fixtures/`), `changes/`; upstream build config, `bun.lock`, `biome.json`, postinstall script and CI workflows are dropped
-- Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.9.0 requires
-- `before_agent_start` reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`), so per-turn search works for custom-message runs too
-- Exit summaries authenticate with `modelRegistry.getApiKeyAndHeaders` and forward the provider headers; the old `getApiKey` / `getApiKeyForProvider` feature detection is gone
+- Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.10.0 requires
+- Adds a local, transport-agnostic multi-writer append-only op journal (`journal/<writerId>.jsonl`), deterministic materializer with `.materialized.json` SHA-256 tracking and manual `$EDITOR` drift capture, provenance (`user`/`agent`/`inferred`), deterministic secret redaction and prompt-injection quarantine (`quarantine/`, `.hygiene.json`), bounded `memory_consolidate` with tombstone collision checks and trust-ceiling enforcement, and the `/memory` command
+- `before_agent_start` writes `event.systemPromptOptions.sections.memory` (preserving sibling sections such as `subscription_usage` and Pi 1.10.0 section diffs) with an untrusted-data directive, falling back to `{ systemPrompt }` only when `systemPromptOptions.sections` is absent, and reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`)
+- Exit summaries support `router/*` and `@<tier>` virtual models via `modelRegistry.streamSimple`, fail-open `router:rpc:admit` preflight, `router:outcome` emission, and `pi.appendUsage({ kind: "memory_exit_summary", ... })`, while physical models authenticate with `modelRegistry.getApiKeyAndHeaders`
 - Vitest exercises memory operations in disposable directories on Node and Bun. The package tests need no provider credentials.
 - Run `make -C packages/memory check` for the package tests and `make check-packages` for external consumers.
 
@@ -60,9 +61,9 @@ pi install npm:pi-memory
 pi install ./pi-memory
 ```
 
-That's it — the six core tools (`memory_write`, `memory_forget`, `memory_restore`,
-`memory_read`, `scratchpad`, `memory_status`) work immediately with no other setup.
-Search is opt-in below.
+That's it — the seven core tools (`memory_write`, `memory_forget`, `memory_restore`,
+`memory_consolidate`, `memory_read`, `scratchpad`, `memory_status`) and the `/memory`
+command work immediately with no other setup. Search is opt-in below.
 
 ### Optional: enable search with qmd
 
@@ -98,11 +99,22 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 |------|-------------|
 | `memory_write` | Write to MEMORY.md (long-term) or daily log |
 | `memory_forget` | Delete matching entries and create a durable recovery record |
-| `memory_restore` | Restore a deletion using the recovery ID returned by `memory_forget` |
-| `memory_read` | Read any memory file or list daily logs |
+| `memory_restore` | Restore a deletion or consolidation retirement using its recovery ID |
+| `memory_consolidate` | Retire superseded `MEMORY.md` entry IDs (obtained via `memory_read({ target: "long_term", includeIds: true })`, with recovery) and write merged curated entries with `maxEntries`/growth bounds, secret redaction, injection quarantine, tombstone collision checks, and provenance trust-ceiling enforcement |
+| `memory_read` | Read any memory file (pass `includeIds: true` with `target: "long_term"` to include `[entryId: <id> | source=<source>]` headers) or list daily logs |
 | `scratchpad` | Add/done/undo/clear/list checklist items |
 | `memory_search` | Search across all memory files (requires qmd) |
-| `memory_status` | Health check: where files live, qmd/collection/embeddings state, active config |
+| `memory_status` | Health check: files, journal/materializer state, hygiene & safety counters, qmd/collection/embeddings state, active config |
+
+### `/memory` command
+
+- `/memory` or `/memory status` — sync journals and show writer ID, local op count, peer journal count, skipped lines, and materializer state
+- `/memory entries` — list active `MEMORY.md` entries with their `entryId`s and provenance `source`
+- `/memory sync` — capture manual edits, replay all `journal/*.jsonl` files, and materialize changed markdown files
+- `/memory consolidate` — list active `MEMORY.md` entry IDs ready to pass to `memory_consolidate`
+- `/memory quarantine` — list suspicious writes held in `quarantine/`
+- `/memory promote <id>` — CLI-only human approval: promote a quarantined entry into the journal with `source: "user"`
+- `/memory refuse <id>` — CLI-only refusal: delete a quarantined entry and record its text as a collision tombstone in `.hygiene.json`
 
 ### memory_search modes
 
@@ -118,15 +130,32 @@ If the first search doesn't find what you need, try rephrasing or switching mode
 
 ```
 ~/.pi/agent/memory/
-  MEMORY.md              # Curated long-term memory
-  SCRATCHPAD.md           # Checklist of things to fix/remember
+  .writer-id             # Stable local writer UUID (mode 0600, never written to markdown)
+  .materialized.json     # SHA-256 digests and block index of the last materialized files
+  .hygiene.json          # Local safety counters and refused quarantine tombstones (mode 0600)
+  MEMORY.md              # Materialized curated long-term memory
+  SCRATCHPAD.md          # Materialized checklist of things to fix/remember
   daily/
-    2026-02-15.md         # Daily append-only log
+    2026-02-15.md        # Materialized daily log
     2026-02-14.md
     ...
+  journal/
+    <writer-id>.jsonl    # Append-only immutable op journal (local + drop-in peer journals)
+  quarantine/
+    <quarantine-id>.json # Suspicious writes held for CLI /memory promote or /memory refuse (mode 0600)
   recovery/
-    <recovery-id>.json    # Complete payload and restore state for a memory_forget deletion
+    <recovery-id>.json   # Complete payload and restore state for memory_forget / memory_consolidate
 ```
+
+### Append-only op journal and deterministic materializer
+
+Every mutation (`memory_write`, `memory_forget`, `memory_restore`, `scratchpad`, `memory_consolidate`, session handoffs, and exit summaries) appends an immutable JSONL operation to `journal/<writerId>.jsonl`. On `session_start` and before reads/writes, the materializer:
+
+1. **First-run baseline import**: if existing `MEMORY.md`, `SCRATCHPAD.md`, or `daily/*.md` files exist with no `journal/*.jsonl` yet, imports all existing entries losslessly into the local journal.
+2. **Manual `$EDITOR` drift capture**: compares on-disk markdown SHA-256 digests against `.materialized.json`; if edited outside pi, diffs against the last materialized blocks and appends synthetic local ops.
+3. **Deterministic multi-journal replay**: reads all `journal/*.jsonl` files (safely skipping malformed or truncated lines and counting them for `memory_status`), sorts ops by `(ts, writerId, seq, opId)`, replays tombstones/restores/consolidations, and atomically writes markdown files only when bytes change (triggering background `qmd update` + `qmd embed` only on actual byte changes).
+
+Any external sync mechanism can drop peer `<writerId>.jsonl` files into `journal/` without touching markdown files directly; the local materializer combines them conflict-free.
 
 ## How it works
 
@@ -213,7 +242,7 @@ This ensures in-progress context survives compaction and is visible in the next 
 | `PI_MEMORY_NO_SEARCH` | `1` | unset | Disable selective injection in `per-turn` mode (no effect in `stable` mode) |
 | `PI_MEMORY_SUMMARIZE_TRANSITIONS` | `1`, `true`, `yes`, `on` | unset | Also write exit summaries during lifecycle transitions (`/reload`, `/new`, `/resume`, `/fork`). By default these transitions skip summaries for speed. |
 | `PI_MEMORY_EXIT_SUMMARY` | `0`, `off`, `false`, `no` to disable | unset (enabled) | Disable the exit summary on real quit (Ctrl+D, `/quit`, session end). Quitting then does no LLM call and no `qmd update`, so it is instant; explicit `memory_write` during sessions is unaffected. |
-| `PI_MEMORY_EXIT_SUMMARY_MODEL` | `provider/model-id` | unset (session model) | Model used to write the exit summary, e.g. a cheaper/faster one. Unresolvable specs fall back to the session model with a warning. |
+| `PI_MEMORY_EXIT_SUMMARY_MODEL` | `provider/model-id` or `@<tier>` | unset (session model) | Model used to write the exit summary, e.g. a cheaper/faster one or `@fast` (`router/fast` virtual model). Unresolvable specs fall back to the session model with a warning. |
 | `PI_MEMORY_EXIT_SUMMARY_REASONING_EFFORT` | `minimal`/`low`/`medium`/`high`/`xhigh`/`max`/`none`/`off` | `low` | Reasoning effort for the exit-summary LLM call. Some providers reject certain values (e.g. Baseten GLM-5.2 only accepts `high`/`max`/`none` and returns HTTP 400 for `low`, silently breaking exit summaries). Set this to a value your `PI_MEMORY_EXIT_SUMMARY_MODEL` accepts. Use `off` to omit the parameter and let the provider apply its own default. |
 | `PI_MEMORY_EXIT_SUMMARY_TIMEOUT_MS` | positive integer (milliseconds) | `10000` | Self-imposed timeout for exit-summary generation on quit. Pi awaits shutdown handlers with no timeout, so a hanging provider would otherwise block quitting indefinitely. On expiry nothing is persisted. |
 

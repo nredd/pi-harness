@@ -39,6 +39,23 @@ AUTO_TIERS = (
     "review-coherence",
 )
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
+COMPACT_LANGUAGES = frozenset({"en", "zh-CN"})
+COMPACT_VERBOSITIES = frozenset({"low", "medium", "high"})
+COMPACT_MODES = frozenset({"compact", "preview", "diff", "native", "line", "count", "stat", "generic"})
+SESSION_KIT_SECTIONS = (
+    "titles",
+    "rules",
+    "goal",
+    "loop",
+    "monitor",
+    "tasks",
+    "compaction",
+    "ergonomics",
+    "diff",
+    "stats",
+    "mon",
+    "watchdog",
+)
 RETIRED = ("npm:@nredd/pi-", "npm:@vanillagreen/pi-tool-renderer", "git:github.com/nredd/pi-")
 MODEL = re.compile(r"[^/\s]+/\S+")
 ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
@@ -408,6 +425,100 @@ def wsl_computer_use(agent: Path, enabled: set[str]) -> tuple[int, str]:
     )
 
 
+def compact_tools(agent: Path, enabled: set[str]) -> int:
+    """Validate `pi-compact-tools.json` when `compact-tools` is enabled and the file exists.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+        enabled (set[str]): Enabled checkout package names.
+
+    Returns:
+        int: Count of verified compact-tools configs (1 when verified, 0 when skipped).
+
+    Raises:
+        Finding: When `pi-compact-tools.json` has invalid fields or values.
+    """
+    if "compact-tools" not in enabled:
+        return 0
+    path = agent / "pi-compact-tools.json"
+    if not path.exists(follow_symlinks=False):
+        return 0
+    cfg = document(path)
+    if "language" in cfg:
+        require(cfg["language"] in COMPACT_LANGUAGES, "invalid compact-tools language")
+    if "verbosity" in cfg:
+        require(cfg["verbosity"] in COMPACT_VERBOSITIES, "invalid compact-tools verbosity")
+    if "default" in cfg:
+        default_cfg = cfg["default"]
+        require(isinstance(default_cfg, dict), "invalid compact-tools default section")
+        if "mode" in default_cfg:
+            require(default_cfg["mode"] in COMPACT_MODES, "invalid compact-tools default mode")
+    if "grouping" in cfg:
+        grouping = cfg["grouping"]
+        require(isinstance(grouping, dict), "invalid compact-tools grouping section")
+        if "enabled" in grouping:
+            require(isinstance(grouping["enabled"], bool), "invalid compact-tools grouping enabled flag")
+    return 1
+
+
+def is_non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def is_session_kit_model(value: object) -> bool:
+    return isinstance(value, str) and bool(
+        MODEL.fullmatch(value) or (value.startswith("@") and ID.fullmatch(value[1:]))
+    )
+
+
+def session_kit(agent_dir: Path) -> int:
+    """Validate `pi-session-kit.json` when present.
+
+    Parameters:
+        agent_dir (Path): Global Pi agent directory.
+
+    Returns:
+        int: 1 when verified, 0 when the file is absent.
+
+    Raises:
+        Finding: When `pi-session-kit.json` has invalid sections or values.
+    """
+    path = agent_dir / "pi-session-kit.json"
+    if not path.exists(follow_symlinks=False):
+        return 0
+    cfg = document(path)
+    for section in SESSION_KIT_SECTIONS:
+        if section in cfg:
+            value = cfg[section]
+            require(isinstance(value, dict), "invalid session-kit section")
+            if "enabled" in value:
+                require(isinstance(value["enabled"], bool), "invalid session-kit enabled flag")
+    for section in ("titles", "compaction"):
+        if section in cfg and "model" in cfg[section]:
+            require(is_session_kit_model(cfg[section]["model"]), "invalid session-kit model")
+    if "compaction" in cfg:
+        compaction = cfg["compaction"]
+        if "idlePrecompactMs" in compaction:
+            require(
+                is_non_negative_int(compaction["idlePrecompactMs"]),
+                "invalid session-kit idlePrecompactMs",
+            )
+        if "idleThresholdPercent" in compaction:
+            threshold = compaction["idleThresholdPercent"]
+            require(
+                isinstance(threshold, int | float)
+                and not isinstance(threshold, bool)
+                and 1 <= threshold <= 100,
+                "invalid session-kit idleThresholdPercent",
+            )
+        if "minNetSavingsTokens" in compaction:
+            require(
+                is_non_negative_int(compaction["minNetSavingsTokens"]),
+                "invalid session-kit minNetSavingsTokens",
+            )
+    return 1
+
+
 def run_doctor(
     agent: Path,
     *,
@@ -474,6 +585,8 @@ def run_doctor(
     )
     check("memory-pins", lambda: memory(agent, enabled, env))
     check("wsl-computer-use", lambda: wsl_computer_use(agent, enabled))
+    check("compact-tools", lambda: compact_tools(agent, enabled))
+    check("session-kit", lambda: session_kit(agent))
     return rows
 
 

@@ -32,7 +32,7 @@ The workspace and the published example both use that entry.
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
-filters and otherwise still discovers this package's thirteen agents. This disables *all* packaged
+filters and otherwise still discovers this package's fourteen agents. This disables *all* packaged
 agents, not local/global/project agents. If you need other packaged agents, use pi-subagents'
 `packageAgents` allowlist naming only those packages, excluding `pi-preset`. Do not claim that
 `skills: []` or `extensions` alone filters agents. Local agent precedence is not an exclusion.
@@ -195,7 +195,7 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
 
 ## Contents
 
-- `agents/`: `Explore`, `Plan`, `architect`, `critic`, `debugger`, `general-purpose`,
+- `agents/`: `Explore`, `Plan`, `architect`, `critic`, `debugger`, `general-purpose`, `memory-sleep`,
   `orchestrator`, `principal-investigator`, `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned `@nredd/pi-subagents`; Pi itself ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; keeps `/orchestrator` autocomplete and delegates to the single-sourced `skills/orchestrator/SKILL.md` (`pi-session-kit`'s watchdog transforms `/orchestrator <args>` to `/skill:orchestrator <args>` and arms on both)
@@ -214,7 +214,11 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   dispatch `general-purpose` workers that run nested `review-*` and `critic` subagents.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
-  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
+  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there
+  (including `update_steps`, `manage_task`, `schedule`, `exit_plan_mode`, and `request_plan_review`).
+  `compactTools` supplies the default `pi-compact-tools.json` settings (`language: "en"`,
+  `verbosity: "medium"`, compact default mode, grouping enabled), and `planMode.defaultPlanTools`
+  admits `exit_plan_mode` and read-only `manage_task` alongside `/plan auto` workflows.
   Default keybindings (`tui.altScreen.previousPrompt`, `tui.altScreen.nextPrompt`, `app.message.dequeue`)
   merge into `keybindings.json` only when missing, preserving user overrides and `$schema`.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
@@ -240,7 +244,7 @@ themes.
 Declared in `package.json` under `piPreset.externalResources`, enforced by tests:
 
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
-  `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`; and `pi-web-access`, used by `Explore`, `Plan`, `architect`, `critic`,
+  `researcher`, `review-coherence`, `review-spec`, `review-standards`, `verifier`; `pi-memory` (`@nredd/pi-memory`), used by `memory-sleep`; and `pi-web-access`, used by `Explore`, `Plan`, `architect`, `critic`,
   `researcher`, `review-spec`, `review-standards` and `verifier`
 
 Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The pinned
@@ -251,7 +255,7 @@ scoped selector.
 
 ## Agent command limits
 
-`Explore`, `Plan`, `researcher`, `architect`, `critic`, `review-standards`, `review-spec` and `review-coherence` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` can run existing tests via `js_test`/`py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations, `principal-investigator` for experimental verification of findings, `orchestrator` for delegated fleet coordination, or `verifier` for gates. There is no per-call tool-override flag.
+`Explore`, `Plan`, `researcher`, `architect`, `critic`, `memory-sleep`, `review-standards`, `review-spec` and `review-coherence` have no shell/SSH and cannot run commands. Their descriptions say so in the first sentence, which survives pi-subagents compact listings. `critic` can run existing tests via `js_test`/`py_test`/`cargo_test`, not arbitrary shell commands. Each prompt requires a FIRST-turn explanation before tool calls when requested commands are unavailable, then a handoff to the caller or a shell-capable agent. Use `general-purpose`/`debugger` for command investigations, `principal-investigator` for experimental verification of findings, `orchestrator` for delegated fleet coordination, or `verifier` for gates. There is no per-call tool-override flag.
 
 Grant changes in `0.5.0`: `architect` gained the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
@@ -286,6 +290,7 @@ pins what a real child is offered.
 | `review-standards` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
 | `review-spec` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
 | `review-coherence` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no | no | no |
+| `memory-sleep` | `read` (+ `pi-memory` reads: `memory_read`, `memory_search`, `memory_status`) | none | none | no | no | no |
 | `Explore`, `Plan` | `read`, `grep`, `find`, `ls` | none | none | yes | no | no |
 
 The eight `gh_*` tools are `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`,

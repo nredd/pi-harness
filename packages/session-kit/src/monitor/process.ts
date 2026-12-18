@@ -27,10 +27,14 @@ export interface MonitorProcess {
 	terminate(graceMs?: number): void;
 	/** SIGKILL the group right now, synchronously. Safe from a `process.on("exit")` handler. */
 	killNow(): void;
+	/** Write interactive input to stdin when spawned with `pty: true`. */
+	writeStdin?(data: string): void;
 }
 
 export interface SpawnOptions {
 	cwd: string;
+	/** Open stdin as a writable pipe for interactive input (`manage_task` `send_input`). */
+	pty?: boolean;
 	/**
 	 * Called synchronously with the started process, after the runtime confirmed exec and before
 	 * control returns to the event loop. Must not throw; a throw kills the group and rejects. A custom
@@ -70,7 +74,7 @@ export function spawnMonitor(argv: readonly string[], opts: SpawnOptions): Promi
 	return new Promise((resolve, reject) => {
 		const child: ChildProcess = spawn(cmd, args, {
 			cwd: opts.cwd,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: [opts.pty ? "pipe" : "ignore", "pipe", "pipe"],
 			detached: true,
 		});
 		const pid = child.pid;
@@ -106,6 +110,11 @@ function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProc
 		finish = resolve;
 	});
 
+	if (opts.pty) {
+		child.stdin?.on("error", () => {
+			// Ignore async EPIPE when the child closes stdin or exits during DRAIN_GRACE_MS.
+		});
+	}
 	child.stdout?.on("data", opts.onStdout);
 	child.stderr?.on("data", opts.onStderr);
 
@@ -113,6 +122,7 @@ function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProc
 		if (settled) return;
 		settled = true;
 		for (const t of [termTimer, hardTimer, drainTimer]) if (t) clearTimeout(t);
+		child.stdin?.destroy();
 		child.stdout?.destroy();
 		child.stderr?.destroy();
 		// The leader is gone; sweep any grandchildren it left in the group.
@@ -144,5 +154,20 @@ function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProc
 		killNow() {
 			signalGroup(pid, "SIGKILL");
 		},
+		...(opts.pty
+			? {
+					writeStdin(data: string) {
+						if (
+							!settled &&
+							child.stdin &&
+							!child.stdin.destroyed &&
+							child.stdin.writable &&
+							!child.stdin.writableEnded
+						) {
+							child.stdin.write(data);
+						}
+					},
+				}
+			: {}),
 	};
 }

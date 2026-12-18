@@ -145,6 +145,37 @@ function isTrustedExtensionTool(tool: ToolInfo) {
 /** The typed remote-shell tool Plan mode re-validates like `ssh <host> <command>`. */
 export const SSH_EXEC_TOOL_NAME = "ssh_exec";
 
+/** The background-task manager tool Plan mode gates to read-only inspection actions. */
+export const MANAGE_TASK_TOOL_NAME = "manage_task";
+
+function isSessionKitSource(sourceInfo: NonNullable<ToolInfo["sourceInfo"]>): boolean {
+	const source = sourceInfo.source;
+	const path = sourceInfo.path;
+	return (
+		source.includes("pi-session-kit") ||
+		/(?:^|[\\/])packages[\\/]session-kit(?:[\\/]|$)/u.test(source) ||
+		(typeof path === "string" &&
+			(/(?:^|[\\/])packages[\\/]session-kit(?:[\\/]|$)/u.test(path) ||
+				/(?:^|[\\/])@nredd[\\/]pi-session-kit(?:[\\/]|$)/u.test(path)))
+	);
+}
+
+/**
+ * Trusted `@nredd/pi-session-kit` override of `bash`. Treated identically to built-in `bash` for
+ * shell-command validation, while additionally refusing `isDaemon: true` and `pty: true` in Plan mode.
+ */
+export function isPlanSessionKitBashTool(tool: ToolInfo) {
+	return tool.name === "bash" && isTrustedExtensionTool(tool) && isSessionKitSource(tool.sourceInfo);
+}
+
+/**
+ * `manage_task` is admitted from trusted extensions by name and gated at execution to read-only
+ * `list` and `status` actions (`send_input` and `kill` are refused in Plan mode).
+ */
+export function isPlanManageTaskTool(tool: ToolInfo) {
+	return tool.name === MANAGE_TASK_TOOL_NAME && isTrustedExtensionTool(tool);
+}
+
 /**
  * A trusted extension tool declaring `readOnlyHint: true`. The hint means no direct edits, not no
  * side effects: Plan is not a sandbox, and an admitted tool may run repo code (`build.rs`,
@@ -194,11 +225,12 @@ export function isPlanWebTool(tool: ToolInfo) {
 
 /** The single default-admission decision for extension tools: Plan mode's list and labels both use it. */
 export function isDefaultAdmittedExtensionTool(tool: ToolInfo) {
-	return isAnnotatedReadOnlyTool(tool) || isPlanSshExecTool(tool) || isPlanWebTool(tool);
+	return isAnnotatedReadOnlyTool(tool) || isPlanSshExecTool(tool) || isPlanWebTool(tool) || isPlanManageTaskTool(tool);
 }
 
 export function classifyPlanModeTool(tool: ToolInfo): PlanModeToolPolicy {
 	if (!tool.sourceInfo?.source) return "blocked";
+	if (isPlanSessionKitBashTool(tool)) return "limited";
 	if (isDefaultAdmittedExtensionTool(tool)) return "read-only";
 	if (!isBuiltinTool(tool)) return "user-opt-in";
 	if (BLOCKED_BUILTIN_TOOLS.has(tool.name)) return "blocked";
@@ -213,6 +245,29 @@ export function canSelectToolInPlanMode(tool: ToolInfo) {
 export function readCommand(input: unknown) {
 	const command = input as { command?: unknown } | undefined;
 	return typeof command?.command === "string" ? command.command : "";
+}
+
+/** Returns why a `bash` call's async/PTY options are rejected in Plan mode, or `undefined` when allowed. */
+export function findBlockedBashOptions(input: unknown): string | undefined {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+	const call = input as { isDaemon?: unknown; pty?: unknown };
+	if (call.isDaemon === true) return "isDaemon: true is not allowed in Plan mode";
+	if (call.pty === true) return "pty: true is not allowed in Plan mode";
+	return undefined;
+}
+
+/**
+ * Returns why a `manage_task` call is rejected in Plan mode, or `undefined` when allowed.
+ * Only read-only `list` and `status` actions are permitted; `send_input`, `kill`, and unknown actions fail closed.
+ */
+export function findBlockedManageTaskCall(input: unknown): string | undefined {
+	if (typeof input !== "object" || input === null || Array.isArray(input)) return "input is not an object";
+	const action = (input as { action?: unknown }).action;
+	if (action === "list" || action === "status") return undefined;
+	if (typeof action === "string" && action.trim()) {
+		return `action '${action}' is not allowed in Plan mode; only 'list' and 'status' are allowed`;
+	}
+	return "action must be 'list' or 'status' in Plan mode";
 }
 
 /** Where a shell command runs and which directories it may reach; omitted values keep the defaults. */
@@ -967,32 +1022,74 @@ function isSafeSshSegment(
 	return findBlockedRemoteCommand(words.join(" "), safeSubcommands, platform) === undefined;
 }
 
-const CURL_FORBIDDEN_LONG = [
-	"--output",
-	"--remote-name",
-	"--remote-name-all",
-	"--remote-header-name",
-	"--output-dir",
-	"--create-dirs",
-	"--data",
-	"--form",
-	"--upload-file",
-	"--json",
-	"--config",
-	"--dump-header",
-	"--cookie-jar",
-	"--trace",
-	"--libcurl",
-	"--stderr",
-	"--netrc-file",
-	"--next",
-];
-/** Short options that write files, send bodies, upload, or load a config file. */
-const CURL_FORBIDDEN_SHORT = new Set(["o", "O", "J", "d", "F", "T", "K", "D", "c"]);
-const CURL_VALUE_SHORT = new Set(["A", "b", "e", "E", "H", "m", "u", "w", "x", "y", "Y", "z", "r", "C", "Q", "t"]);
+const CURL_ALLOWED_BOOL_SHORT = new Set(["s", "S", "L", "f", "i", "I", "v", "k", "4", "6", "G", "g", "N", "q", "0"]);
+const CURL_ALLOWED_VALUE_SHORT = new Set(["H", "A", "e", "m", "r", "u", "b", "x", "w", "X"]);
+const CURL_ALLOWED_BOOL_LONG = new Set([
+	"--silent",
+	"--show-error",
+	"--location",
+	"--fail",
+	"--fail-with-body",
+	"--include",
+	"--head",
+	"--verbose",
+	"--insecure",
+	"--ipv4",
+	"--ipv6",
+	"--get",
+	"--globoff",
+	"--no-buffer",
+	"--compressed",
+	"--http1.0",
+	"--http1.1",
+	"--http2",
+	"--no-progress-meter",
+	"--raw",
+	"--tlsv1.2",
+	"--tlsv1.3",
+]);
+const CURL_ALLOWED_VALUE_LONG = new Set([
+	"--header",
+	"--user-agent",
+	"--referer",
+	"--max-time",
+	"--connect-timeout",
+	"--range",
+	"--user",
+	"--cookie",
+	"--proxy",
+	"--resolve",
+	"--connect-to",
+	"--max-redirs",
+	"--retry",
+	"--retry-delay",
+	"--retry-max-time",
+	"--limit-rate",
+	"--interface",
+	"--dns-servers",
+	"--cacert",
+	"--capath",
+	"--request",
+	"--write-out",
+	"--url",
+]);
 
-/** GET only, no output files, bodies, uploads, or config files. */
+function isSafeCurlHttpUrl(value: string): boolean {
+	return /^https?:\/\/\S+$/iu.test(value);
+}
+
+function isSafeCurlWriteOut(value: string): boolean {
+	return !/%output\{/iu.test(value);
+}
+
+/**
+ * Exact-name option allowlist for `curl`: GET only, http(s) URLs only, no abbreviations,
+ * no `--expand-*`, `--variable`, `--next`/`-:`, `--config`/`-K`, upload/data/output flags,
+ * unknown flags, or `-w`/`--write-out` `%output{`.
+ */
 function isSafeCurlArguments(args: string[]) {
+	let urlCount = 0;
+	let optionsEnded = false;
 	let index = 0;
 	const takeNext = () => {
 		index += 1;
@@ -1000,34 +1097,52 @@ function isSafeCurlArguments(args: string[]) {
 	};
 	for (; index < args.length; index += 1) {
 		const argument = args[index]!;
-		const name = argument.split("=", 1)[0]!;
-		// curl accepts unambiguous abbreviations of long options, so match prefixes too.
-		if (argument.startsWith("--") && name.length >= 5 && "--request".startsWith(name)) {
-			const method = argument.includes("=") ? argument.slice(argument.indexOf("=") + 1) : takeNext();
-			if (method?.toUpperCase() !== "GET") return false;
-		} else if (argument.startsWith("--")) {
-			if (CURL_FORBIDDEN_LONG.some((forbidden) => forbidden.startsWith(name) || name.startsWith(`${forbidden}-`))) {
-				return false;
+		if (optionsEnded) {
+			if (!isSafeCurlHttpUrl(argument)) return false;
+			urlCount += 1;
+			continue;
+		}
+		if (argument === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (argument.startsWith("--")) {
+			const eq = argument.indexOf("=");
+			const name = eq >= 0 ? argument.slice(0, eq) : argument;
+			if (CURL_ALLOWED_BOOL_LONG.has(name)) {
+				if (eq >= 0) return false;
+				continue;
 			}
-		} else if (argument.startsWith("-") && argument.length > 1) {
+			if (!CURL_ALLOWED_VALUE_LONG.has(name)) return false;
+			const value = eq >= 0 ? argument.slice(eq + 1) : takeNext();
+			if (value === undefined) return false;
+			if (name === "--request" && value.toUpperCase() !== "GET") return false;
+			if (name === "--write-out" && !isSafeCurlWriteOut(value)) return false;
+			if (name === "--url") {
+				if (!isSafeCurlHttpUrl(value)) return false;
+				urlCount += 1;
+			}
+			continue;
+		}
+		if (argument.startsWith("-")) {
+			if (argument.length === 1) return false;
 			for (let position = 1; position < argument.length; position += 1) {
 				const flag = argument.charAt(position);
-				if (CURL_FORBIDDEN_SHORT.has(flag)) return false;
-				if (flag === "X") {
-					const attached = argument.slice(position + 1);
-					const method = attached || takeNext();
-					if (method?.toUpperCase() !== "GET") return false;
-					break;
-				}
-				// The rest of the cluster (or the next word) is this option's value.
-				if (CURL_VALUE_SHORT.has(flag)) {
-					if (position === argument.length - 1) index += 1;
-					break;
-				}
+				if (CURL_ALLOWED_BOOL_SHORT.has(flag)) continue;
+				if (!CURL_ALLOWED_VALUE_SHORT.has(flag)) return false;
+				const attached = argument.slice(position + 1);
+				const value = attached || takeNext();
+				if (value === undefined) return false;
+				if (flag === "X" && value.toUpperCase() !== "GET") return false;
+				if (flag === "w" && !isSafeCurlWriteOut(value)) return false;
+				break;
 			}
+			continue;
 		}
+		if (!isSafeCurlHttpUrl(argument)) return false;
+		urlCount += 1;
 	}
-	return true;
+	return urlCount > 0;
 }
 
 /** `gh api` is GET only: no `-X`/`--method` other than GET, no body flags, no `graphql`. */

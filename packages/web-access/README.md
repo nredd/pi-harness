@@ -1,6 +1,6 @@
 # Pi Web Access
 
-Maintained in `nredd/pi-harness/packages/web-access` as `@nredd/pi-web-access`, ported to stock Pi 1.9.0. The upstream MIT license is retained in `LICENSE`.
+Maintained in `nredd/pi-harness/packages/web-access` as `@nredd/pi-web-access`, ported to stock Pi 1.10.0. The upstream MIT license is retained in `LICENSE`.
 
 ## Lineage
 

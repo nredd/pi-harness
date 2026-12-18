@@ -100,6 +100,21 @@ describe("custom agent color runtime surfaces", () => {
 			expect(output).not.toContain("\u001b[49m");
 			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
 			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
+			// /export HTML snapshots invoke renderCall with executionStarted=true, argsComplete=true,
+			// isPartial=true, lastComponent=undefined. Settled exported headers must not paint toolPendingBg (#1782).
+			const exported = tool
+				.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {
+					isPartial: true,
+					isError: false,
+					executionStarted: true,
+					argsComplete: true,
+					lastComponent: undefined,
+				})
+				.render(120)
+				.join("\n");
+			expect(exported).toContain(PURPLE_BACKGROUND);
+			expect(exported).not.toContain("<toolPendingBg>");
+			expect(exported).toContain("\u001b[49m");
 			// Expanded, the call also shows the prompt beneath the header.
 			const expanded = tool
 				.renderCall({ subagent_type: TYPE, description: "Review", prompt: "check the diff" }, theme, {

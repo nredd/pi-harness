@@ -85,6 +85,14 @@
           "selectorForm": "short-name"
         },
         {
+          "name": "pi-memory",
+          "requiredBy": [
+            "agents/memory-sleep.md"
+          ],
+          "package": "@nredd/pi-memory",
+          "selectorForm": "short-name"
+        },
+        {
           "name": "pi-web-access",
           "requiredBy": [
             "agents/Explore.md",

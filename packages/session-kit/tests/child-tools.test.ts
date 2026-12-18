@@ -1,20 +1,24 @@
 /** Registry-level child isolation keeps parent-only goal/watchdog tools hidden while allowing child monitors. */
-import { describe, expect, it } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { CHILD_ENTRY, isChildSession } from "../src/child.ts";
 import { register as registerGoal } from "../src/goal/index.ts";
 import { register as registerMonitor } from "../src/monitor/index.ts";
+import { register as registerTasks } from "../src/tasks/index.ts";
 import { register as registerWatchdog } from "../src/watchdog/index.ts";
 import { CONFIG, createGoalHost } from "./fixtures/goal-host.ts";
 import { TOOL_NAMES } from "./fixtures/monitor/helpers.ts";
 
-const PARENT_ONLY = ["goal_update", "orchestrator_checkpoint"];
+const PARENT_ONLY = ["goal_update", "orchestrator_checkpoint", "schedule"];
 
 describe("parent-only capabilities and child monitors", () => {
 	it("withdraws parent-only declarations before child tool scoping while leaving monitor tools callable", async () => {
+		const root = makeTestTempDir("child-tools-", onTestFinished);
 		const fake = createGoalHost();
 		registerGoal(fake.pi, CONFIG);
 		registerWatchdog(fake.pi);
-		registerMonitor(fake.pi, CONFIG);
+		registerMonitor(fake.pi, CONFIG, root);
+		registerTasks(fake.pi, { monitorRoot: root });
 		// Names are unavailable during factory loading; pi-subagents names before binding.
 		fake.state.sessionName = "general-purpose#deadbeef";
 		await fake.emit("session_start");
@@ -45,10 +49,12 @@ describe("parent-only capabilities and child monitors", () => {
 	});
 
 	it("restores renamed child identity before goal/watchdog/monitor rebuilds after reload", async () => {
+		const root = makeTestTempDir("child-tools-reload-", onTestFinished);
 		const child = createGoalHost({ sessionName: "general-purpose#deadbeef" });
 		registerGoal(child.pi, CONFIG);
 		registerWatchdog(child.pi);
-		registerMonitor(child.pi, CONFIG);
+		registerMonitor(child.pi, CONFIG, root);
+		registerTasks(child.pi, { monitorRoot: root });
 		await child.emit("session_start");
 		expect(child.entries.filter((entry) => entry.customType === CHILD_ENTRY)).toHaveLength(1);
 		child.state.sessionName = "renamed child";
@@ -56,7 +62,8 @@ describe("parent-only capabilities and child monitors", () => {
 		const reloaded = createGoalHost({ sessionName: child.state.sessionName, entries: child.entries });
 		registerGoal(reloaded.pi, CONFIG);
 		registerWatchdog(reloaded.pi);
-		registerMonitor(reloaded.pi, CONFIG);
+		registerMonitor(reloaded.pi, CONFIG, root);
+		registerTasks(reloaded.pi, { monitorRoot: root });
 		await reloaded.emit("session_start");
 		expect(isChildSession(reloaded.pi)).toBe(true);
 		expect(reloaded.commands.has("goal")).toBe(false);

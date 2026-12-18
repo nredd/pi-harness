@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
+import { withBlockedUiContext } from "./blocked-ui.ts";
 
 export const PLAN_MODE_QUESTION_TOOL_NAME = "plan_mode_question";
 export const MAX_PLAN_MODE_RESPONSE_LENGTH = 4_000;
@@ -231,7 +232,7 @@ export async function askPlanModeQuestions(
 			label: displayText(option.label, `Option ${optionIndex + 1}`, sanitizeTerminalText),
 		})),
 	}));
-	const result = await runQuestionnaire(ctx, {
+	const result = await runQuestionnaire(withBlockedUiContext(ctx, "question", "Plan question"), {
 		questions: runnerQuestions,
 		allowNotes: true,
 		maxTextLength: MAX_PLAN_MODE_RESPONSE_LENGTH,

@@ -1,0 +1,153 @@
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
+import { WAKEUP_ENQUEUE_EVENT, type WakeupNotice } from "../../src/contracts.ts";
+import { formatWakeupBatch, WAKEUP_MESSAGE_TYPE, WakeupOutbox } from "../../src/tasks/wakeup-outbox.ts";
+
+function makeNotice(overrides: Partial<WakeupNotice> = {}): WakeupNotice {
+	return {
+		version: 1,
+		sessionId: "s1",
+		senderId: "cmd-1",
+		kind: "command",
+		timestamp: Date.UTC(2026, 0, 1, 12, 0, 0),
+		content: "finished",
+		...overrides,
+	};
+}
+
+describe("WakeupOutbox", () => {
+	it("acknowledges handled synchronously on pi-harness:wakeup:v1:enqueue and coalesces idle bursts", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const clock = new FakeClock();
+		const seen: WakeupNotice[] = [];
+		const outbox = new WakeupOutbox(
+			{ events: pi.events, sendMessage },
+			{ clock, coalesceMs: 100, onNotice: (n) => seen.push(n) },
+		);
+
+		outbox.bind("s1");
+		const handled1 = vi.fn();
+		const handled2 = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			notice: makeNotice({ senderId: "cmd-1", content: "one" }),
+			handled: handled1,
+		});
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			notice: makeNotice({ senderId: "sched-1", kind: "schedule", priority: "high", content: "two" }),
+			handled: handled2,
+		});
+		expect(handled1).toHaveBeenCalledTimes(1);
+		expect(handled2).toHaveBeenCalledTimes(1);
+		expect(seen).toHaveLength(2);
+		expect(outbox.pendingCount).toBe(2);
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		// Notify-only wakeup (no `handled` callback) triggers `onNotice` without queuing a duplicate message.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			notice: makeNotice({ senderId: "agent-9", kind: "subagent", content: "subagent done" }),
+		});
+		expect(seen).toHaveLength(3);
+		expect(seen[2]?.senderId).toBe("agent-9");
+		expect(outbox.pendingCount).toBe(2);
+
+		clock.advance(100);
+		expect(outbox.pendingCount).toBe(0);
+		expect(sendMessage).toHaveBeenCalledTimes(1);
+		const [msg, opts] = sendMessage.mock.calls[0] as [
+			{ customType: string; content: string; details: { count: number; priority: string } },
+			{ triggerTurn: boolean; deliverAs: string },
+		];
+		expect(msg.customType).toBe(WAKEUP_MESSAGE_TYPE);
+		expect(msg.content).toContain("[Message] sender=cmd-1 kind=command priority=normal");
+		expect(msg.content).toContain("[Message] sender=sched-1 kind=schedule priority=high");
+		expect(msg.details.count).toBe(2);
+		expect(msg.details.priority).toBe("high");
+		expect(opts).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+	});
+
+	it("holds burst wakeups during an active turn and flushes once at the turn boundary", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const clock = new FakeClock();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { clock, coalesceMs: 50 });
+
+		outbox.bind("s1");
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ senderId: "a", content: "first" }));
+		outbox.enqueue(makeNotice({ senderId: "b", content: "second" }));
+		clock.advance(500);
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledTimes(1);
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("flushes immediately when coalesceMs <= 0 and ignores malformed/wrong-session notices", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0 });
+		outbox.bind("s1");
+
+		const ignoredHandled = vi.fn();
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, null);
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: null, handled: ignoredHandled });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { version: 2 }, handled: ignoredHandled });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ kind: "bogus" as never }), handled: ignoredHandled });
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ sessionId: "other" }), handled: ignoredHandled });
+		expect(ignoredHandled).not.toHaveBeenCalled();
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		outbox.enqueue(makeNotice({ sessionId: "other" }));
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		outbox.enqueue(makeNotice({ kind: "monitor", content: "mon" }));
+		outbox.enqueue(makeNotice({ kind: "subagent", content: "sub" }));
+		expect(sendMessage).toHaveBeenCalledTimes(2);
+
+		// Default options constructor
+		const defaultOutbox = new WakeupOutbox({ events: pi.events, sendMessage });
+		expect(defaultOutbox.pendingCount).toBe(0);
+
+		// Swallow sendMessage errors cleanly.
+		sendMessage.mockImplementationOnce(() => {
+			throw new Error("session closed");
+		});
+		outbox.enqueue(makeNotice({ content: "throws" }));
+		expect(outbox.pendingCount).toBe(0);
+
+		outbox.flush(); // no-op when empty
+		outbox.unbind();
+		outbox.enqueue(makeNotice({ content: "after unbind" }));
+		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("formats batch text deterministically", () => {
+		const formatted = formatWakeupBatch([makeNotice({ content: "hello" })]);
+		expect(formatted).toBe(
+			"[Message] sender=cmd-1 kind=command priority=normal timestamp=2026-01-01T12:00:00.000Z\nhello",
+		);
+	});
+
+	it("cancels an armed idle coalescing timer when a turn starts and flushes all notices at turn end", () => {
+		const clock = new FakeClock();
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { clock, coalesceMs: 100 });
+		outbox.bind("s1");
+
+		outbox.enqueue(makeNotice({ senderId: "cmd-1", content: "idle-before-turn" }));
+		clock.advance(50);
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ senderId: "cmd-2", content: "during-turn" }));
+		clock.advance(200);
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledTimes(1);
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("idle-before-turn");
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("during-turn");
+	});
+});

@@ -6,6 +6,9 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 `pi-stats-export schedule install` (see [usage sync](#usage-sync-and-scheduling)). Closing Pi stops active work.
 
 - [Install and configure](#install-and-config)
+- [Tasks, `bash`, `manage_task`, `schedule` and wakeup outbox](#tasks-and-wakeup-outbox)
+- [Long-running compaction engine](#long-running-compaction-engine)
+- [Session ergonomics (`/btw` and `/handoff`)](#session-ergonomics)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
 - [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
@@ -64,7 +67,16 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "rules": { "enabled": true },
   "goal": { "enabled": true },
   "loop": { "enabled": true },
-  "monitor": { "enabled": true, "collapseKey": "ctrl+shift+m", "maxWidgetLines": 12 },
+  "monitor": { "enabled": true },
+  "tasks": { "enabled": true },
+  "compaction": {
+    "enabled": true,
+    "model": "@fast",
+    "idlePrecompactMs": 1500000,
+    "idleThresholdPercent": 50,
+    "minNetSavingsTokens": 4000
+  },
+  "ergonomics": { "enabled": true },
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
@@ -87,6 +99,30 @@ after matching/ingestion; native pipe events need not await them. A custom `spaw
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
+
+## Tasks and wakeup outbox
+
+Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
+
+- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
+- `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
+- `/tasks [id | stop <id>]`: emits `pi-harness:ui:v1:open` in interactive TUI sessions (falling back to `ctx.ui.notify` when unclaimed or headless) and stops tasks via `/tasks stop <id>`.
+- `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
+- Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up.
+- Publishes all tasks exclusively over `pi-harness:tasks:v1:changed` and answers `pi-harness:tasks:v1:query` (replacing the old `aboveEditor` `session-kit:monitors` widget).
+
+## Long-running compaction engine
+
+The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction:
+
+- KV-cache-aligned stale tool-output micro-compaction (`context` hook): counts both `user` and `assistant` turns (so long autonomous single-prompt tool loops compact stale outputs) and advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns) when newly aged net savings reach `MIN_MICRO_SAVINGS_CHARS` (`4000` chars), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
+- Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
+- Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
+
+## Session ergonomics
+
+- `/btw <question>`: runs one tool-free model call (including `pi-virtual` models) against the current session context, reports `router:outcome` and `pi.appendUsage({ kind: "btw", ... })`, and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
+- `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (including `pi-virtual` models, reporting `router:outcome` and `pi.appendUsage({ kind: "handoff", ... })`, with deterministic offline fallback), opens an editable confirmation overlay with OSC 7501 `blocked` status (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
 ## Orchestrator watchdog
 
@@ -205,23 +241,6 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   possibly reused group, so its record is kept, not signalled. Within that window a later-born member
   in a reused group is indistinguishable; the dead leader, matching group and session, and no prior
   members bound that case, they do not exclude it.
-- Widget: while any monitor runs, a Todos/subagents-style panel sits above the editor. Heading
-  `▾ ● Monitors (2 running · 1 failed · 1 done)`; one row per retained monitor (running monitors
-  plus up to ten finished ones) with a bullet by state (green running, yellow matched, red
-  failed = non-zero exit, signal or timeout, dim exited/stopped), the name and last line truncated,
-  and `elapsed · N lines` flush right. It is display only: the quiet rules above are unchanged, and
-  a repaint never adds anything to the transcript or model context. Clicking the heading or
-  pressing `monitor.collapseKey` collapses it to the heading plus a `ctrl+shift+m to expand` hint
-  (`▸`). `monitor.maxWidgetLines` caps content rows (heading included, default 12, integer >= 4,
-  else the default), excluding the one trailing spacer row. It is a constant-height window:
-  `↑ N more` / `↓ N more` take a row each, so it never resizes while you scroll with the mouse
-  wheel. Pi's tool-output expansion shows every row.
-  `collapseKey` takes the same grammar as rpiv-todo's `collapseKey` (trimmed, lowercased; distinct
-  `ctrl`/`shift`/`alt`/`super` modifiers plus one printable key or a named key; `"off"` removes the
-  binding; anything else falls back to the default). It is bound once per runtime, so a change needs
-  `/reload`. The default `ctrl+shift+m` is unused by pi core, Todos (`ctrl+shift+t`), subagents and
-  Plan mode (no default key). Like Todos' key it needs a terminal with the kitty keyboard protocol.
-  There is no `collapseOnResume`: monitors never survive a resume, so there is nothing to collapse.
 - Plan mode admits only `monitor_read`; start and stop are mutating tools. Ordinary tool hooks apply
   to the tool call, but a custom argv tool does not automatically inherit Bash-specific policies.
 

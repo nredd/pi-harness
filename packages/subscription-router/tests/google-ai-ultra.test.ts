@@ -278,6 +278,27 @@ describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
 		defaultClockCooldown.record("google-ai-ultra", Date.now());
 		expect(defaultClockCooldown.blocking("google-ai-ultra", Date.now())).toEqual({});
 	});
+
+	it("lists active cooldowns in sorted provider order and prunes expired entries", () => {
+		let monotonic = 0;
+		const cooldown = new AllowanceCooldown(() => monotonic);
+		cooldown.record("z-provider", T0, T0 + 2 * HOUR);
+		cooldown.record("a-provider", T0);
+		cooldown.record("m-provider", T0, T0 + 10 * MINUTE);
+
+		expect(cooldown.active(T0)).toEqual([
+			{ provider: "a-provider" },
+			{ provider: "m-provider", resetAt: T0 + 10 * MINUTE },
+			{ provider: "z-provider", resetAt: T0 + 2 * HOUR },
+		]);
+
+		monotonic += 10 * MINUTE;
+		expect(cooldown.active(T0 + 10 * MINUTE)).toEqual([
+			{ provider: "a-provider" },
+			{ provider: "z-provider", resetAt: T0 + 2 * HOUR },
+		]);
+		expect(cooldown.blocking("m-provider", T0 + 10 * MINUTE)).toBeUndefined();
+	});
 });
 
 describe("router integration with google-ai-ultra", () => {
@@ -528,7 +549,9 @@ describe("router integration with google-ai-ultra", () => {
 		} as unknown as ExtensionCommandContext;
 		await commands.get("router")?.handler("reset", commandCtx);
 		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
-		expect(notifications).toEqual(["subscription-router: cleared LOCAL provider denials; provider state unchanged"]);
+		expect(notifications).toEqual([
+			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+		]);
 
 		// Portable `router:rpc:admit` prefers google-ai-ultra and fails over to anthropic during cooldown.
 		const admitPortable = (requestId: string) =>

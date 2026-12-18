@@ -11,6 +11,7 @@ import {
 	formatBytes,
 	formatDuration,
 	lineCount,
+	recordOf,
 	sanitizeLabel,
 	sanitizeText,
 	textLines,
@@ -19,15 +20,24 @@ import {
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
 
+/** Visual styling category for a collapsed preview row. */
 export type PreviewKind = "normal" | "diff" | "error" | "success" | "muted";
 
+/** Structured one-line title and optional preview summary for a tool call. */
 export interface Summary {
+	/** Registered tool name. */
 	toolName: string;
+	/** Primary target label (file path, command, query, or identifier). */
 	target: string;
+	/** Optional compact metrics or running status shown after `·`. */
 	stats?: string;
+	/** Optional single-line preview body. */
 	preview?: string;
+	/** Optional multi-line preview body (used for `edit` diff previews). */
 	previewLines?: string[];
+	/** Visual palette applied to preview rows. */
 	previewKind?: PreviewKind;
+	/** Call outcome status. */
 	status?: "success" | "error" | "pending";
 }
 
@@ -42,8 +52,8 @@ interface SummarizeInput {
 	historical?: boolean;
 }
 
-function recordOf(args: unknown): Record<string, unknown> {
-	return args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+function objectOf(value: unknown): Record<string, unknown> {
+	return recordOf(value) ?? {};
 }
 
 function stringField(value: unknown): string | undefined {
@@ -52,6 +62,26 @@ function stringField(value: unknown): string | undefined {
 
 function numeric(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function firstText(record: Record<string, unknown>, keys: readonly string[]): string {
+	for (const key of keys) {
+		const value = record[key];
+		if (typeof value === "string") {
+			const clean = sanitizeLabel(value);
+			if (clean) return clean;
+		}
+		if (typeof value === "number" && Number.isFinite(value)) return String(value);
+	}
+	return "";
+}
+
+function stringList(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return value
+		.filter((item): item is string => typeof item === "string")
+		.map(sanitizeLabel)
+		.filter(Boolean);
 }
 
 /** Counts are computed from their own copy: `previewMaxChars` is a preview budget. */
@@ -134,10 +164,7 @@ interface ResultLimitMarkers {
 }
 
 function resultLimitMarkers(details: Record<string, unknown>, toolName: string): ResultLimitMarkers {
-	const truncation =
-		details.truncation && typeof details.truncation === "object"
-			? (details.truncation as Record<string, unknown>)
-			: undefined;
+	const truncation = recordOf(details.truncation);
 	const limit =
 		numeric(details.matchLimitReached) ?? numeric(details.resultLimitReached) ?? numeric(details.entryLimitReached);
 	return {
@@ -151,12 +178,12 @@ function plural(count: number, one: string, many: string): string {
 }
 
 function pathOf(args: unknown, cwd: string): string {
-	const record = recordOf(args);
+	const record = objectOf(args);
 	return displayPath(record.file_path ?? record.path, cwd);
 }
 
 function searchScopeOf(args: unknown, cwd: string): string {
-	const value = recordOf(args).path;
+	const value = objectOf(args).path;
 	if (typeof value !== "string" || value.trim().length === 0) return "";
 	const path = value.trim();
 	if (path === ".") return "";
@@ -312,17 +339,14 @@ function readStats(
 	headerLine: string | undefined,
 	lines: readonly string[],
 ): string | undefined {
-	const record = recordOf(args);
+	const record = objectOf(args);
 	const offset = numeric(record.offset);
 	const header = parseReadHeader(headerLine);
 	const notice = parseReadNotice(lines);
 	// A header line is metadata, not file content; counting it would shift ranges.
 	const body = header ? lines.slice(1) : lines;
 	const content = contentLinesOf(body);
-	const truncation =
-		details.truncation && typeof details.truncation === "object"
-			? (details.truncation as Record<string, unknown>)
-			: undefined;
+	const truncation = recordOf(details.truncation);
 	const total = notice?.total ?? header?.total ?? numeric(truncation?.totalLines);
 	// An empty file still has a meaningful count: one row saying `0 lines` beats a
 	// blank title. A file made only of blank lines stays uncounted because the
@@ -358,7 +382,7 @@ function readContentLines(lines: readonly string[]): string[] {
 }
 
 function editStats(args: unknown, state: RowState, lines: readonly string[]): string | undefined {
-	const details = (state.result?.details ?? {}) as Record<string, unknown>;
+	const details = objectOf(state.result?.details);
 	// Pi's edit details carry exact counts when it records them; prefer them over
 	// re-parsing the rendered diff, which can disagree with the real change size.
 	const added = numeric(details.added);
@@ -386,7 +410,7 @@ function editStats(args: unknown, state: RowState, lines: readonly string[]): st
 }
 
 function editCount(args: unknown): number {
-	const record = recordOf(args);
+	const record = objectOf(args);
 	if (Array.isArray(record.edits)) return record.edits.length;
 	return typeof record.oldText === "string" && typeof record.newText === "string" ? 1 : 0;
 }
@@ -435,19 +459,18 @@ function bashPreview(lines: readonly string[], running: boolean): string | undef
 function editPreview(args: unknown, state: RowState, lines: readonly string[], width: number): string | undefined {
 	const fromResult = firstDiffLine(lines);
 	if (fromResult) return fromResult;
-	const details = (state.result?.details ?? {}) as Record<string, unknown>;
+	const details = objectOf(state.result?.details);
 	if (typeof details.diff === "string") {
 		const fromDetails = firstDiffLine(sanitizeText(details.diff).split(/\r?\n/));
 		if (fromDetails) return fromDetails;
 	}
 	const fromBase = firstDiffLine(renderedLines(state.callBase, width));
 	if (fromBase) return fromBase;
-	const record = recordOf(args);
+	const record = objectOf(args);
 	const edits = Array.isArray(record.edits) ? record.edits : [];
 	if (edits.length === 0) return undefined;
-	const first = edits[0];
-	if (first && typeof first === "object") {
-		const edit = first as Record<string, unknown>;
+	const edit = recordOf(edits[0]);
+	if (edit) {
 		// Pi 1.10 uses oldText/newText; older transcripts used from/text.
 		const from = stringField(edit.oldText) ?? stringField(edit.from);
 		const text = stringField(edit.newText) ?? stringField(edit.text);
@@ -469,7 +492,7 @@ function editDiffPreview(
 ): string[] | undefined {
 	const candidates: string[][] = [];
 	candidates.push(diffPreviewLines(lines));
-	const details = (state.result?.details ?? {}) as Record<string, unknown>;
+	const details = objectOf(state.result?.details);
 	if (typeof details.diff === "string") candidates.push(diffPreviewLines(sanitizeText(details.diff).split(/\r?\n/)));
 	candidates.push(diffPreviewLines(renderedLines(state.callBase, width)));
 	for (const candidate of candidates) {
@@ -480,24 +503,268 @@ function editDiffPreview(
 }
 
 function writeStats(args: unknown): string | undefined {
-	const content = recordOf(args).content;
+	const content = objectOf(args).content;
 	if (typeof content !== "string") return undefined;
 	const lines = lineCount(content);
 	return `+${lines} ${plural(lines, "line", "lines")} · ${formatBytes(Buffer.byteLength(content, "utf8"))}`;
 }
 
+function summarizeSteps(record: Record<string, unknown>): string {
+	const steps = Array.isArray(record.steps) ? record.steps.map(recordOf).filter((step) => step !== undefined) : [];
+	if (steps.length === 0) return "0 steps";
+	const isDone = (step: Record<string, unknown>): boolean => step.status === "completed" || step.status === "done";
+	const done = steps.filter(isDone).length;
+	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => !isDone(step));
+	const activeTitle = active ? firstText(active, ["title", "content", "label"]) : "";
+	const progress = `${done}/${steps.length} done`;
+	return activeTitle ? `${progress} · ${activeTitle}` : progress;
+}
+
+function listTarget(items: readonly string[]): string {
+	const [first] = items;
+	if (first === undefined) return "";
+	return items.length === 1 ? first : `${first} +${items.length - 1}`;
+}
+
+function harnessTarget(toolName: string, record: Record<string, unknown>, cwd: string): string | undefined {
+	switch (toolName) {
+		case "update_steps":
+			return "steps";
+		case "manage_task":
+			return [firstText(record, ["action", "Action"]), firstText(record, ["taskId", "TaskId", "id"])]
+				.filter(Boolean)
+				.join(" ");
+		case "schedule": {
+			const cron = firstText(record, ["cronExpression", "CronExpression", "cron"]);
+			if (cron) return `every ${cron}`;
+			const seconds = numeric(record.durationSeconds) ?? numeric(record.DurationSeconds);
+			if (seconds !== undefined) return `in ${seconds}s`;
+			return firstText(record, ["prompt", "Prompt"]);
+		}
+		case "monitor_start":
+			return firstText(record, ["label", "command", "name", "id"]);
+		case "monitor_read":
+		case "monitor_stop":
+			return firstText(record, ["id", "monitorId", "name"]);
+		case "goal_update":
+			return firstText(record, ["title", "goal", "summary"]);
+		case "orchestrator_checkpoint":
+			return firstText(record, ["phase", "summary", "note", "label"]);
+		case "git_status":
+			return displayPath(record.path, cwd);
+		case "git_diff":
+			return firstText(record, ["ref", "range", "base"]) || displayPath(record.path, cwd);
+		case "git_log":
+		case "git_show":
+			return firstText(record, ["rev", "commit", "ref", "range"]) || displayPath(record.path, cwd);
+		case "git_commit":
+			return firstText(record, ["message"]);
+		case "ssh_exec":
+			return [firstText(record, ["host", "target"]), firstText(record, ["command"])].filter(Boolean).join(": ");
+		case "ssh_pull":
+			return [firstText(record, ["host", "target"]), firstText(record, ["remotePath", "remote", "path"])]
+				.filter(Boolean)
+				.join(": ");
+		case "ssh_push":
+			return [firstText(record, ["host", "target"]), firstText(record, ["localPath", "local", "path"])]
+				.filter(Boolean)
+				.join(": ");
+		case "resource_snapshot":
+			return firstText(record, ["host", "target"]) || "local";
+		case "memory_write":
+			return firstText(record, ["title", "key", "topic", "id"]);
+		case "memory_read":
+		case "memory_forget":
+		case "memory_restore":
+			return firstText(record, ["id", "key", "path"]);
+		case "memory_search": {
+			const query = firstText(record, ["query"]);
+			return query ? quoted(query) : "";
+		}
+		case "memory_status":
+			return "";
+		case "memory_consolidate":
+			return firstText(record, ["scope", "topic"]);
+		case "scratchpad":
+			return [firstText(record, ["action"]), firstText(record, ["key", "name", "title"])].filter(Boolean).join(" ");
+		case "web_search": {
+			const query = firstText(record, ["query"]);
+			if (query) return quoted(query);
+			const queries = stringList(record.queries);
+			return queries.length > 0 ? quoted(listTarget(queries)) : "";
+		}
+		case "fetch_content":
+			return firstText(record, ["url"]) || listTarget(stringList(record.urls));
+		case "get_search_content": {
+			const id = firstText(record, ["responseId"]);
+			const find = firstText(record, ["findText", "query", "url"]);
+			return [id, find ? quoted(find) : ""].filter(Boolean).join(" ");
+		}
+		case "source_check":
+			return firstText(record, ["url", "claim", "query"]);
+		case "search_tools": {
+			const query = firstText(record, ["query"]);
+			return query ? quoted(query) : "";
+		}
+		case "list_capabilities":
+			return firstText(record, ["filter", "kind", "state"]);
+		case "promote_tools":
+		case "demote_tools":
+			return listTarget(stringList(record.names));
+		case "subscription_usage":
+			return firstText(record, ["provider"]);
+	}
+	if (toolName.startsWith("git_worktree_")) {
+		return firstText(record, ["branch", "name"]) || displayPath(record.path, cwd);
+	}
+	if (toolName.startsWith("gh_")) {
+		const num = firstText(record, ["number", "pr", "issue", "runId", "run"]);
+		if (num) return `#${num}`;
+		return firstText(record, ["endpoint", "path", "repo"]);
+	}
+	if (toolName.startsWith("cargo_")) {
+		return (
+			[firstText(record, ["package"]), firstText(record, ["test", "filter", "crate", "bin", "example"])]
+				.filter(Boolean)
+				.join(" ") || listTarget(stringList(record.crates))
+		);
+	}
+	if (toolName.startsWith("py_")) {
+		return firstText(record, ["path", "target", "command"]) || listTarget(stringList(record.paths));
+	}
+	return undefined;
+}
+
+function lineCountStats(lines: readonly string[], singular: string, pluralWord: string): string {
+	const count = contentLinesOf(lines).filter(isCountableLine).length;
+	return `${capCount(count)} ${plural(count, singular, pluralWord)}`;
+}
+
+function harnessStats(
+	toolName: string,
+	record: Record<string, unknown>,
+	details: Record<string, unknown>,
+	lines: readonly string[],
+	running: boolean,
+): string | undefined {
+	switch (toolName) {
+		case "update_steps":
+			return summarizeSteps(record);
+		case "manage_task":
+			return running ? "managing…" : "done";
+		case "schedule":
+			return running ? "scheduling…" : "scheduled";
+		case "monitor_start":
+			return running ? "starting…" : "started";
+		case "monitor_read":
+			return running ? "reading…" : lineCountStats(lines, "line", "lines");
+		case "monitor_stop":
+			return running ? "stopping…" : "stopped";
+		case "goal_update":
+			return running ? "updating…" : firstText(record, ["status"]) || "updated";
+		case "orchestrator_checkpoint":
+			return running ? "saving…" : firstText(record, ["status"]) || "saved";
+		case "git_status":
+			return running ? "checking…" : lineCountStats(lines, "line", "lines");
+		case "git_diff": {
+			if (running) return "diffing…";
+			const counts = countDiff(lines.join("\n"));
+			return counts.added || counts.removed ? `+${counts.added} -${counts.removed}` : "no diff";
+		}
+		case "git_log":
+			return running ? "loading…" : lineCountStats(lines, "commit", "commits");
+		case "git_show":
+			return running ? "loading…" : lineCountStats(lines, "line", "lines");
+		case "git_commit":
+			return running ? "committing…" : "committed";
+		case "ssh_exec":
+			return running ? "running…" : "done";
+		case "ssh_pull":
+			return running ? "pulling…" : "pulled";
+		case "ssh_push":
+			return running ? "pushing…" : "pushed";
+		case "resource_snapshot":
+			return running ? "sampling…" : "captured";
+		case "memory_write":
+			return running ? "saving…" : "saved";
+		case "memory_read":
+			return running ? "reading…" : lineCountStats(lines, "line", "lines");
+		case "memory_search":
+			return running ? "searching…" : lineCountStats(lines, "result", "results");
+		case "memory_forget":
+			return running ? "removing…" : "forgotten";
+		case "memory_restore":
+			return running ? "restoring…" : "restored";
+		case "memory_status":
+			return running ? "checking…" : "ready";
+		case "memory_consolidate":
+			return running ? "consolidating…" : "consolidated";
+		case "scratchpad":
+			return running ? "updating…" : "done";
+		case "web_search":
+			return running ? "searching…" : lineCountStats(lines, "line", "lines");
+		case "fetch_content":
+			return running ? "fetching…" : lineCountStats(lines, "line", "lines");
+		case "get_search_content":
+			return running ? "reading…" : lineCountStats(lines, "line", "lines");
+		case "source_check":
+			return running ? "checking…" : "checked";
+		case "search_tools": {
+			if (running) return "searching…";
+			const matches = Array.isArray(details.matches) ? details.matches.length : undefined;
+			return matches !== undefined
+				? `${capCount(matches)} ${plural(matches, "match", "matches")}`
+				: lineCountStats(lines, "line", "lines");
+		}
+		case "list_capabilities": {
+			if (running) return "listing…";
+			const count = numeric(details.count);
+			return count !== undefined
+				? `${capCount(count)} ${plural(count, "item", "items")}`
+				: lineCountStats(lines, "item", "items");
+		}
+		case "promote_tools": {
+			if (running) return "promoting…";
+			const count = stringList(record.names).length;
+			return `${count} promoted`;
+		}
+		case "demote_tools": {
+			if (running) return "demoting…";
+			const count = stringList(record.names).length;
+			return `${count} demoted`;
+		}
+		case "subscription_usage":
+			return running ? "checking…" : "loaded";
+	}
+	if (toolName.startsWith("git_worktree_")) {
+		if (running) return "running…";
+		return toolName === "git_worktree_list" ? lineCountStats(lines, "worktree", "worktrees") : "done";
+	}
+	if (toolName.startsWith("gh_")) {
+		if (running) return "fetching…";
+		if (toolName === "gh_pr_diff") {
+			const counts = countDiff(lines.join("\n"));
+			return counts.added || counts.removed ? `+${counts.added} -${counts.removed}` : "no diff";
+		}
+		return lineCountStats(lines, "line", "lines");
+	}
+	if (toolName.startsWith("cargo_") || toolName.startsWith("py_")) {
+		return running ? "running…" : "passed";
+	}
+	return undefined;
+}
+
+/** Extract the compact primary target label for a tool call. */
 export function targetOf(toolName: string, args: unknown, cwd: string): string {
-	const record = recordOf(args);
+	const record = objectOf(args);
 	switch (toolName) {
 		case "read":
 		case "write":
 		case "edit":
 			return pathOf(args, cwd);
 		case "bash":
-		case "powershell": {
-			const command = sanitizeLabel(record.command);
-			return command || "";
-		}
+		case "powershell":
+			return sanitizeLabel(record.toolSummary) || sanitizeLabel(record.command) || "";
 		case "grep":
 		case "find": {
 			const pattern = sanitizeLabel(record.pattern);
@@ -508,19 +775,22 @@ export function targetOf(toolName: string, args: unknown, cwd: string): string {
 		case "ls":
 			return displayPath(record.path, cwd) || ".";
 		default: {
+			const harness = harnessTarget(toolName, record, cwd);
+			if (harness !== undefined) return harness;
 			const value = firstStringArg(args);
 			return value ? sanitizeLabel(value) : "";
 		}
 	}
 }
 
+/** Build a compact {@link Summary} for a tool call's current arguments and result state. */
 export function buildSummary(input: SummarizeInput): Summary {
 	const { toolName, args, state, context, width, policy } = input;
 	const result = state.result;
 	const limit = getConfig().previewMaxChars;
 	const text = result ? textOf(result, limit) : "";
 	const lines = result ? textLines(result, limit) : [];
-	const resultDetails = (result?.details ?? {}) as Record<string, unknown>;
+	const resultDetails = objectOf(result?.details);
 	const limitMarkers = resultLimitMarkers(resultDetails, toolName);
 	// Once a result exists, its own partial flag is authoritative: a captured render
 	// context may still say "partial" from the previous frame.
@@ -613,7 +883,8 @@ export function buildSummary(input: SummarizeInput): Summary {
 				input.historical === true || state.startedAt === undefined ? undefined : Date.now() - state.startedAt;
 			const duration = formatDuration(context.durationMs ?? elapsed);
 			if (running) {
-				stats = duration ? `running ${duration}` : "running…";
+				const base = duration ? `running ${duration}` : "running…";
+				stats = resultDetails.canBackground === true ? `${base} · ctrl+b bg` : base;
 				previewKind = "muted";
 			} else {
 				stats = duration;
@@ -638,12 +909,13 @@ export function buildSummary(input: SummarizeInput): Summary {
 		case "write": {
 			stats = running ? "writing…" : writeStats(args);
 			if (wantsPreview) {
-				const content = recordOf(args).content;
+				const content = objectOf(args).content;
 				preview = typeof content === "string" ? content.split(/\r?\n/)[0] : lines[0];
 			}
 			break;
 		}
 		default: {
+			stats = harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
 			preview =
 				lines[0] ??
@@ -677,6 +949,17 @@ function fitTarget(toolName: string, target: string, width: number): string {
 	return shell || search ? truncateMiddle(target, width) : truncateToWidth(target, width, "…", false);
 }
 
+function renderTitle(theme: Theme, summary: Summary, width: number, mark: string, statsText: string): string {
+	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
+	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
+	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
+	const target = fitTarget(summary.toolName, summary.target, targetWidth);
+	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");
+	const clipped = truncateToWidth(head, headWidth, "…", false);
+	return statsText ? truncateToWidth(`${clipped}${statsText}`, width, "…", false) : clipped;
+}
+
+/** Render a standalone tool row's single-line title with marker, target, and optional stats. */
 export function renderTitleLine(
 	theme: Theme,
 	summary: Summary,
@@ -687,17 +970,13 @@ export function renderTitleLine(
 	const statusMark = summary.status === "success" ? theme.fg("success", "✓") : "";
 	const statsBody = [statusMark, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
 	const statsText = statsBody && width >= 50 ? ` ${theme.fg("muted", "· ")}${statsBody}` : "";
-	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
-	const name = `${marker(theme, expanded, error, summary.status)} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
-	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
-	const target = fitTarget(summary.toolName, summary.target, targetWidth);
-	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");
-	const clipped = truncateToWidth(head, headWidth, "…", false);
-	return statsText ? truncateToWidth(`${clipped}${statsText}`, width, "…", false) : clipped;
+	return renderTitle(theme, summary, width, marker(theme, expanded, error, summary.status), statsText);
 }
 
+/** Completion status of a single member row inside an expanded group card. */
 export type MemberStatus = "success" | "error" | "pending";
 
+/** Render a grouped member's single-line title inside an expanded activity card. */
 export function renderMemberTitle(theme: Theme, summary: Summary, width: number, status: MemberStatus): string {
 	const mark =
 		status === "error"
@@ -706,13 +985,7 @@ export function renderMemberTitle(theme: Theme, summary: Summary, width: number,
 				? theme.fg("success", "✓")
 				: theme.fg("dim", "▸");
 	const statsText = summary.stats && width >= 50 ? ` ${theme.fg("muted", `· ${summary.stats}`)}` : "";
-	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
-	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
-	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
-	const target = fitTarget(summary.toolName, summary.target, targetWidth);
-	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");
-	if (!statsText) return truncateToWidth(head, width, "…", false);
-	return truncateToWidth(`${truncateToWidth(head, headWidth, "…", false)}${statsText}`, width, "…", false);
+	return renderTitle(theme, summary, width, mark, statsText);
 }
 
 /**
@@ -742,6 +1015,7 @@ function renderPreviewText(theme: Theme, summary: Summary, text: string, width: 
 	return truncateToWidth(painted, width, "…", false);
 }
 
+/** Render the optional preview lines beneath a collapsed tool title. */
 export function renderPreviewLines(theme: Theme, summary: Summary, width: number): string[] {
 	const texts = summary.previewLines ?? (summary.preview ? [summary.preview] : []);
 	return texts

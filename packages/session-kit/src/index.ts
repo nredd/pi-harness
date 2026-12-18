@@ -6,8 +6,10 @@
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { resolveAgentDir } from "./agent-dir.ts";
 import type { Clock } from "./clock.ts";
+import { register as registerCompaction } from "./compaction/index.ts";
 import { configPath, type Feature, type KitConfig, loadConfig } from "./config.ts";
 import { register as registerDiff } from "./diff/index.ts";
+import { register as registerErgonomics } from "./ergonomics/index.ts";
 import { register as registerGoal } from "./goal/index.ts";
 import { register as registerLoop } from "./loop/index.ts";
 import { registerMon } from "./mon/index.ts";
@@ -16,6 +18,7 @@ import { register as registerMonitor } from "./monitor/index.ts";
 import type { MonitorProcess, SpawnOptions } from "./monitor/process.ts";
 import { register as registerRules } from "./rules/index.ts";
 import { register as registerStats } from "./stats/index.ts";
+import { register as registerTasks } from "./tasks/index.ts";
 import { register as registerTitles } from "./titles/index.ts";
 import { register as registerWatchdog } from "./watchdog/index.ts";
 
@@ -44,6 +47,10 @@ const MODULES: Record<Feature, Register> = {
 	loop: (pi, config, options) => registerLoop(pi, config, options.clock),
 	monitor: (pi, config, options) =>
 		registerMonitor(pi, config, options.monitorRoot, { clock: options.clock, spawnMonitor: options.spawnMonitor }),
+	tasks: (pi, _config, options) =>
+		registerTasks(pi, { monitorRoot: options.monitorRoot, clock: options.clock, spawnProcess: options.spawnMonitor }),
+	compaction: (pi, config, options) => registerCompaction(pi, { compaction: config.compaction, clock: options.clock }),
+	ergonomics: (pi) => registerErgonomics(pi),
 	diff: registerDiff,
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),

@@ -88,12 +88,13 @@ import {
 } from "./agent-types.ts";
 import { inChildSessionContext } from "./child-context.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { CompletionOutbox } from "./completion-outbox.ts";
+import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import {
 	type DetachedResult,
+	type DetachedUsage,
 	drainDetached,
 	listAllRunningDetached,
 	listRunningDetached,
@@ -105,12 +106,22 @@ import {
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	isStepsSnapshot,
+	isTasksChangedPayload,
+	isUiOpenPayload,
+	STEPS_CHANGED_EVENT,
+	STEPS_QUERY_EVENT,
+	type StepsSnapshot,
 	SUBAGENT_ANNOUNCE_SURVIVORS_EVENT,
 	SUBAGENT_COMPLETED_EVENT,
 	SUBAGENT_CREATED_EVENT,
 	SUBAGENT_FAILED_EVENT,
 	SUBAGENT_OTHER_SESSION_SURVIVOR_EVENT,
 	SUBAGENT_STARTED_EVENT,
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksChangedPayload,
+	UI_OPEN_EVENT,
 } from "./events.ts";
 import { GroupJoinManager } from "./group-join.ts";
 import { resolveAgentDir } from "./home-paths.ts";
@@ -250,7 +261,7 @@ import {
 	getConversationOverlayOptions,
 	type ViewerBackgroundAction,
 } from "./ui/conversation-viewer.ts";
-import { FleetList, type FleetUICtx, type FleetWorkflow } from "./ui/fleet-list.ts";
+import { FleetList, type FleetScheduledAgent, type FleetUICtx, type FleetWorkflow } from "./ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "./ui/fleet-state.ts";
 import { renderNotification } from "./ui/notification-view.ts";
 import { showSchedulesMenu } from "./ui/schedule-menu.ts";
@@ -258,11 +269,14 @@ import { selectItem } from "./ui/select-item.ts";
 import { renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
+	addUsage,
+	cloneUsage,
 	getLifetimeCost,
 	getLifetimeTotal,
 	getSessionContextPercent,
 	type LifetimeUsage,
 	PendingUsagePool,
+	subtractUsage,
 	toReportedUsage,
 } from "./usage.ts";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.ts";
@@ -748,6 +762,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// the result (get_subagent_result, rpc consume) cancels it before it is sent.
 	const outbox = new CompletionOutbox(
 		(message) => {
+			tryForwardWakeup(
+				(channel, payload) => pi.events.emit(channel, payload),
+				message,
+				currentCtx?.sessionManager?.getSessionId?.() ?? "",
+				clock.now(),
+			);
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
@@ -1061,11 +1081,43 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			: SUBAGENT_COMPLETED_EVENT;
 	}
 
+	function usageModelIdentity(record: AgentRecord): { provider: string; model: string } {
+		const modelId = record.invocation?.modelId;
+		if (!modelId) return { provider: "unknown", model: "unknown" };
+		const slash = modelId.indexOf("/");
+		return { provider: modelId.slice(0, slash), model: modelId.slice(slash + 1) };
+	}
+
+	function takeUnreportedUsage(record: AgentRecord): DetachedUsage | undefined {
+		const delta = subtractUsage(record.lifetimeUsage, record.reportedUsage);
+		if (!delta || delta.totalTokens <= 0) return undefined;
+		record.reportedUsage = cloneUsage(record.lifetimeUsage);
+		const { provider, model } = usageModelIdentity(record);
+		return {
+			provider,
+			model,
+			usage: delta,
+			note: `${record.type} (${record.id})`,
+		};
+	}
+
+	function appendOutOfBandUsage(entry: DetachedUsage | undefined): void {
+		if (!reportUsage || !entry || typeof pi.appendUsage !== "function") return;
+		pi.appendUsage({
+			kind: "subagent",
+			provider: entry.provider,
+			model: entry.model,
+			usage: entry.usage,
+			note: entry.note,
+		});
+	}
+
 	function spoolDetachedResult(sessionFile: string, record: AgentRecord) {
 		if (record.resultConsumed) return;
 		const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 		try {
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
+			const usage = takeUnreportedUsage(record);
 			spoolDetached(sessionFile, {
 				id: record.id,
 				content: notice.render().text + footer,
@@ -1078,6 +1130,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					data: survivorEventData(buildEventData(record)),
 				},
 				...(notice.parts ? { notice: { ...notice.parts, footer } } : {}),
+				...(usage ? { usage } : {}),
 			});
 		} catch {
 			/* spool unwritable: the transcript file still has the result */
@@ -1129,6 +1182,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				fleet.ingestFailure(result.record);
 				fleet.update();
 			}
+			appendOutOfBandUsage(result.usage);
 			const details = result.details as NotificationDetails;
 			// Re-clipped here, so it shares the budget of whatever lands with it. Its
 			// record lives in the orphaned manager, so nothing is marked read.
@@ -1168,6 +1222,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				spoolDetachedResult(detachedSessionFile, record);
 				return;
 			}
+
+			if (reportUsage) appendOutOfBandUsage(takeUnreportedUsage(record));
 
 			if (!record.resultConsumed) fleet.ingestFailure(record);
 			// Emit lifecycle event based on terminal status
@@ -1238,11 +1294,21 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			});
 		},
 		(record, usage) => {
-			// Every assistant message from every agent — nested included, exactly once.
-			// Parked here until a tool result can carry it back to the parent session;
-			// see `PendingUsagePool`. Skipped entirely when the feature is off, so no
-			// pool grows in a session that will never drain it.
-			if (reportUsage) pendingUsage.add(usage);
+			// Partition strictly by blocking state: synchronous foreground runs
+			// (and their nested children) report once via `AgentToolResult.usage`;
+			// non-blocking runs (background, scheduled, ctrl+b handoff, detached)
+			// report their unreported delta once via `pi.appendUsage()` on settle.
+			if (reportUsage) {
+				let target = record;
+				while (target.parentAgentId) {
+					target = manager.getRecord(target.parentAgentId) as AgentRecord;
+				}
+				if (target.blocking || target.inlineResume) {
+					pendingUsage.add(usage);
+					if (!target.reportedUsage) target.reportedUsage = { input: 0, output: 0, cacheWrite: 0 };
+					addUsage(target.reportedUsage, usage);
+				}
+			}
 			// The same message, live, for anyone keeping their own ledger — a footer
 			// that breaks spend down by agent type and thinking level, say. This is the
 			// one place every agent's spend passes through, which is why it is emitted
@@ -1382,6 +1448,32 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// --- Cross-extension RPC via pi.events ---
 	let currentCtx: ExtensionContext | undefined;
 	let unwatchFleetSchedules: (() => void) | undefined;
+	let unwatchExternalSteps: (() => void) | undefined;
+	let unwatchExternalTasks: (() => void) | undefined;
+	let unwatchUiOpen: (() => void) | undefined;
+
+	function syncExternalDeck(ctx: ExtensionContext): void {
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		let stepsReply: StepsSnapshot | undefined;
+		pi.events.emit(STEPS_QUERY_EVENT, {
+			version: 1,
+			sessionId,
+			reply: (snapshot: StepsSnapshot | undefined) => {
+				stepsReply = snapshot;
+			},
+		});
+		fleet.setSteps(isStepsSnapshot(stepsReply) ? stepsReply : undefined);
+
+		let tasksReply: TasksChangedPayload | undefined;
+		pi.events.emit(TASKS_QUERY_EVENT, {
+			version: 1,
+			sessionId,
+			reply: (state: TasksChangedPayload | undefined) => {
+				tasksReply = state;
+			},
+		});
+		fleet.setExternalTasks(isTasksChangedPayload(tasksReply) ? tasksReply : undefined);
+	}
 	// RPC handlers + the `subagents:ready` broadcast are wired on `session_start`
 	// (a bound lifecycle event), not at factory time. pi runs every extension
 	// factory before the `extensions:` filter and only fires lifecycle events for
@@ -1503,7 +1595,30 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			fleet.setUICtx(ctx.ui as any);
 			watchHandoffKey(ctx.ui);
 			unwatchFleetSchedules ??= pi.events.on("subagents:scheduled", () => fleet.update());
+			unwatchExternalSteps ??= pi.events.on(STEPS_CHANGED_EVENT, (payload) => {
+				if (!isStepsSnapshot(payload)) return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				fleet.setSteps(payload);
+				fleet.update();
+			});
+			unwatchExternalTasks ??= pi.events.on(TASKS_CHANGED_EVENT, (payload) => {
+				if (!isTasksChangedPayload(payload)) return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				fleet.setExternalTasks(payload);
+				fleet.update();
+			});
+			unwatchUiOpen ??= pi.events.on(UI_OPEN_EVENT, (payload) => {
+				if (!isUiOpenPayload(payload)) return;
+				if (currentCtx?.mode === "rpc") return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				const opened = payload.target === "steps" ? fleet.openStepsOverlay() : fleet.openTaskOverlay(payload.taskId);
+				if (opened) payload.handled?.();
+			});
 		}
+		syncExternalDeck(ctx);
 		manager.clearCompleted(true);
 		const sessionFile = ctx.sessionManager?.getSessionFile?.();
 		if (sessionFile) {
@@ -1901,6 +2016,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		fleet.dispose();
 		unwatchFleetSchedules?.();
 		unwatchFleetSchedules = undefined;
+		unwatchExternalSteps?.();
+		unwatchExternalSteps = undefined;
+		unwatchExternalTasks?.();
+		unwatchExternalTasks = undefined;
+		unwatchUiOpen?.();
+		unwatchUiOpen = undefined;
 		unsubHandoffKey?.();
 		unsubHandoffKey = undefined;
 		handoffKeyUi = undefined;
@@ -2057,6 +2178,25 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	fleet.setParkedSource(
 		() => scheduler.list().filter((job) => job.enabled && job.quotaParked && job.lastStatus !== "running").length,
 	);
+	fleet.setScheduledSource(
+		() =>
+			scheduler
+				.list()
+				.filter((job) => job.enabled && !job.quotaParked)
+				.map(
+					(job): FleetScheduledAgent => ({
+						id: job.id,
+						name: job.name,
+						schedule: job.schedule,
+						subagentType: job.subagent_type,
+						nextRun: scheduler.getNextRun(job.id),
+						quotaParked: job.quotaParked,
+						lastStatus: job.lastStatus,
+						runCount: job.runCount,
+					}),
+				),
+		() => showSchedulesMenu(currentCtx as unknown as ExtensionCommandContext, scheduler),
+	);
 	const stopActions = createStopActions(
 		manager,
 		() => currentCtx,
@@ -2075,6 +2215,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 	pi.on("session_tree", (_event, ctx) => {
 		restoreFleetDisclosure(ctx);
+		syncExternalDeck(ctx);
+		fleet.update();
+	});
+	pi.on("session_compact", (_event, ctx) => {
+		syncExternalDeck(ctx);
 		fleet.update();
 	});
 	/** What the Agent tool row reads at render time, so its summary stays live. */
@@ -2614,14 +2759,18 @@ Terse command-style prompts produce shallow, generic work.
 			// wraps, so closing here would leave that padding untinted, and HTML export closes
 			// any open span per line anyway. No badge means no tint, so an uncolored agent
 			// renders exactly the line it always did.
+			const isExportSnapshot = Boolean(
+				context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent,
+			);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const rowBackground = hasAgentBadge(subagentType)
-				? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
-				: "";
+			const rowBackground =
+				hasAgentBadge(subagentType) && !isExportSnapshot
+					? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
+					: "";
 			const desc = typeof args.description === "string" ? args.description : "";
 			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: "toolTitle",
-				restoreBackground: rowBackground,
+				restoreBackground: rowBackground || undefined,
 				bold: true,
 			});
 			const requestedName = typeof args.name === "string" ? args.name : undefined;

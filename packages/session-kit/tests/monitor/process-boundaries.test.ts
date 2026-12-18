@@ -164,3 +164,49 @@ it("terminates once, hard-resolves past a held pipe, and ignores the leader's la
 	expect(await monitor.exited).toEqual({ exitCode: null, signal: null });
 	expect(vi.getTimerCount()).toBe(0);
 });
+
+it("absorbs async EPIPE errors on pty stdin and ignores writes after stdin ends or is missing", async () => {
+	class PtyChild extends Child {
+		readonly stdin = new PassThrough();
+	}
+	const child = new PtyChild();
+	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+	vi.spyOn(process, "kill").mockReturnValue(true);
+	const written: string[] = [];
+	child.stdin.on("data", (chunk: Buffer) => written.push(chunk.toString("utf8")));
+
+	const monitor = await spawnMonitor(["fixture"], {
+		cwd: "/fixture",
+		pty: true,
+		onStdout: vi.fn(),
+		onStderr: vi.fn(),
+	});
+	// Async EPIPE error on stdin must not throw uncaught.
+	expect(() => child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).not.toThrow();
+	monitor.writeStdin?.("ok\n");
+	expect(written.join("")).toBe("ok\n");
+
+	// Ending stdin makes writableEnded true while not yet destroyed.
+	child.stdin.end();
+	expect(() => monitor.writeStdin?.("ignored-after-end\n")).not.toThrow();
+	expect(written.join("")).toBe("ok\n");
+
+	child.exitCode = 0;
+	child.emit("close", 0, null);
+	expect(await monitor.exited).toEqual({ exitCode: 0, signal: null });
+
+	// Also cover pty: true when child.stdin is null.
+	const noStdinChild = new Child();
+	Object.defineProperty(noStdinChild, "stdin", { value: null });
+	vi.mocked(spawn).mockReturnValueOnce(noStdinChild as unknown as ChildProcess);
+	const monitor2 = await spawnMonitor(["fixture"], {
+		cwd: "/fixture",
+		pty: true,
+		onStdout: vi.fn(),
+		onStderr: vi.fn(),
+	});
+	expect(() => monitor2.writeStdin?.("ignored-no-stdin\n")).not.toThrow();
+	noStdinChild.exitCode = 0;
+	noStdinChild.emit("close", 0, null);
+	expect(await monitor2.exited).toEqual({ exitCode: 0, signal: null });
+});

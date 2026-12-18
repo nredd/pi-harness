@@ -27,6 +27,7 @@ PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
 PINS = ("alwaysActive", "neverDefer", "activeSkills", "activeSkillDirs")
 PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
+LEGACY_COMPACT_TOOLS = Path("extensions/pi-compact-tools/config.json")
 LEGACY_KEYBINDINGS = {"dequeue": "app.message.dequeue"}
 
 
@@ -335,6 +336,21 @@ def custom_values(current: dict, defaults: dict) -> dict:
     return result
 
 
+def read_compact_tools(agent: Path) -> dict:
+    """Read canonical or legacy compact-tools preferences without following symlinks.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+
+    Returns:
+        dict: Parsed compact-tools configuration object, or an empty dict when absent.
+    """
+    canonical = agent / "pi-compact-tools.json"
+    if canonical.exists(follow_symlinks=False):
+        return existing(canonical)
+    return existing(agent / LEGACY_COMPACT_TOOLS)
+
+
 def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     """Import personal overrides once. Explicit global choices take precedence."""
     sub = existing(agent / "subagents.json")
@@ -365,6 +381,7 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
         ("deferredTools", flags, defaults["deferredTools"]),
         ("webSearch", choices, defaults["webSearch"]),
         ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
+        ("compactTools", read_compact_tools(agent), defaults["compactTools"]),
     ):
         if extra := custom_values(current, generated):
             options = settings.setdefault("piHarness", {})
@@ -534,6 +551,23 @@ def wsl_computer_use_state(
     return (computer_use is True or active_wsl), None
 
 
+def _resolve_wsl_computer_use(
+    agent: Path,
+    options: dict,
+    previous: dict,
+    state: dict,
+    *,
+    enterprise: Path | None,
+    wsl_host: dict | None,
+) -> tuple[bool, dict | None]:
+    """Validate `piHarness.computerUse` and compute `wsl_host` state/config updates."""
+    computer_use = options.get("computerUse")
+    require(computer_use is None or isinstance(computer_use, bool), "invalid computerUse preference")
+    park_wsl = bool(enterprise and computer_use is None and wsl_host is None)
+    effective_cu = False if park_wsl else computer_use
+    return wsl_computer_use_state(agent, previous, state, wsl_host, computer_use=effective_cu, park=park_wsl)
+
+
 def render(
     agent: Path, access: dict, enterprise: Path | None, *, wsl_host: dict | None = None
 ) -> tuple[dict, list, list]:
@@ -563,12 +597,8 @@ def render(
     )
     require(names(settings.get("enabledModels", [])), "invalid enabledModels list")
     options = settings.get("piHarness", {})
-    computer_use = options.get("computerUse")
-    require(computer_use is None or isinstance(computer_use, bool), "invalid computerUse preference")
-    park_wsl = bool(enterprise and computer_use is None and wsl_host is None)
-    effective_cu = False if park_wsl else computer_use
-    enable_cu, cu_file = wsl_computer_use_state(
-        agent, previous, state, wsl_host, computer_use=effective_cu, park=park_wsl
+    enable_cu, cu_file = _resolve_wsl_computer_use(
+        agent, options, previous, state, enterprise=enterprise, wsl_host=wsl_host
     )
     if enable_cu:
         specs = [
@@ -605,6 +635,7 @@ def render(
     )
     files["pi-plan-mode.json"] = merge(merge(defaults["planMode"], access), options.get("planMode", {}))
     files["pi-session-kit.json"] = merge(defaults["sessionKit"], options.get("sessionKit", {}))
+    files["pi-compact-tools.json"] = merge(defaults["compactTools"], options.get("compactTools", {}))
     files["keybindings.json"] = keybindings(existing(agent / "keybindings.json"), defaults["keybindings"])
     titles = files["pi-session-kit.json"]["titles"]
     # Unconfigured Session Kit titles try personal providers, even outside the work model scope.

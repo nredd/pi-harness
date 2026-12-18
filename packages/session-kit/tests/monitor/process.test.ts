@@ -38,4 +38,27 @@ describe("spawnMonitor", () => {
 		monitor.killNow();
 		await expect(monitor.exited).resolves.toMatchObject({ signal: "SIGKILL" });
 	});
+
+	it("opens a writable stdin pipe when pty is true and ignores writes after exit", async () => {
+		const stdout: string[] = [];
+		const monitor = await spawnMonitor(
+			[
+				process.execPath,
+				"-e",
+				'process.stdin.setEncoding("utf8"); process.stdin.on("data", (d) => { process.stdout.write("echo:" + d); process.exit(0); });',
+			],
+			{
+				cwd: process.cwd(),
+				pty: true,
+				onStdout: (chunk) => {
+					stdout.push(chunk.toString("utf8"));
+				},
+				onStderr: () => {},
+			},
+		);
+		monitor.writeStdin?.("hello\n");
+		await expect(monitor.exited).resolves.toEqual({ exitCode: 0, signal: null });
+		expect(stdout.join("")).toBe("echo:hello\n");
+		monitor.writeStdin?.("after-exit\n");
+	});
 });

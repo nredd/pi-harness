@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { defineMenu, runMenu, sanitizeTerminalText } from "@narumitw/pi-tui-kit";
+import { withBlockedUiContext } from "./blocked-ui.ts";
 import {
 	type AvailableImplementationModel,
 	findAvailableImplementationModel,
@@ -135,7 +136,7 @@ export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuO
 			},
 		},
 	});
-	await runMenu(ctx, menu, {
+	await runMenu(withBlockedUiContext(ctx, "permission", "Plan action required"), menu, {
 		getState: () => undefined,
 		signal: options.signal,
 		isCurrent: options.isCurrent,
@@ -279,7 +280,7 @@ async function runReadyPlanMenu(
 			},
 		},
 	});
-	await runMenu(ctx, menu, {
+	await runMenu(withBlockedUiContext(ctx, "permission", "Plan action required"), menu, {
 		getState: () => undefined,
 		signal: options.signal,
 		isCurrent: options.isCurrent,
