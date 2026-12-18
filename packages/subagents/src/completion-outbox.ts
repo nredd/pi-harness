@@ -19,6 +19,7 @@
  */
 
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import { WAKEUP_ENQUEUE_EVENT, type WakeupNotice } from "./events.ts";
 import type { NotificationDetails } from "./types.ts";
 
 /** How long an idle parent's notification is held before it is sent. */
@@ -206,4 +207,33 @@ function combine(messages: OutboxMessage[]): OutboxMessage {
 		...(delivered.length > 0 ? { delivered } : {}),
 		...(noticed.length > 0 ? { noticed } : {}),
 	};
+}
+
+/**
+ * Offer a subagent completion notice to `session-kit` via `pi-harness:wakeup:v1:enqueue`.
+ * Returns `true` when a listener invokes `handled()`, transferring delivery ownership.
+ */
+export function tryForwardWakeup(
+	emit: (channel: string, payload: unknown) => void,
+	message: OutboxMessage,
+	sessionId: string,
+	timestamp: number,
+): boolean {
+	let handedOff = false;
+	const notice: WakeupNotice = {
+		version: 1,
+		sessionId,
+		senderId: message.details.id,
+		kind: "subagent",
+		priority: message.details.status === "error" || message.details.status === "aborted" ? "high" : "normal",
+		timestamp,
+		content: message.content,
+	};
+	emit(WAKEUP_ENQUEUE_EVENT, {
+		notice,
+		handled: () => {
+			handedOff = true;
+		},
+	});
+	return handedOff;
 }
