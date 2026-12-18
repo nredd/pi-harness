@@ -154,14 +154,17 @@ export function subtractUsage(lifetime: LifetimeUsage, reported?: LifetimeUsage)
 	const cacheRead = Math.max(0, (lifetime.cacheRead ?? 0) - (reported.cacheRead ?? 0));
 	const cost = Math.max(0, (lifetime.cost ?? 0) - (reported.cost ?? 0));
 	const unpricedCalls = Math.max(0, unpricedCount(lifetime) - unpricedCount(reported));
-	const pricedCalls = Math.max(0, (lifetime.pricedCalls ?? 0) - (reported.pricedCalls ?? 0));
+	const deltaPricedCalls = Math.max(
+		0,
+		(lifetime.pricedCalls ?? pricedCalls(lifetime)) - (reported.pricedCalls ?? pricedCalls(reported)),
+	);
 	return toReportedUsage({
 		input,
 		output,
 		cacheWrite,
 		...(cacheRead > 0 ? { cacheRead } : {}),
 		...(cost > 0 ? { cost } : {}),
-		...(unpricedCalls > 0 ? { unpriced: true as const, unpricedCalls, pricedCalls } : {}),
+		...(unpricedCalls > 0 ? { unpriced: true as const, unpricedCalls, pricedCalls: deltaPricedCalls } : {}),
 	});
 }
 

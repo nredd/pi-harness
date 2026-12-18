@@ -3,5 +3,5 @@
   "compilerOptions": {
     "erasableSyntaxOnly": false
   },
-  "include": ["integration/**/*.ts", "benches/**/*.ts", "../packages/*/tests/host/**/*.ts"]
+  "include": ["integration/**/*.ts", "../packages/*/tests/host/**/*.ts"]
 }

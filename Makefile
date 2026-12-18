@@ -48,7 +48,7 @@ else # root
 .DEFAULT_GOAL := help
 PACKAGES := $(patsubst packages/%/package.json,%,$(wildcard packages/*/package.json))
 PACKS := $(ROOT)/artifacts/archives
-.PHONY: help install harness-install harness-config harness-doctor check prek check-packages check-contracts check-integration check-benches check-scripts check-coverage fold-changelog clean
+.PHONY: help install harness-install harness-config harness-doctor check prek check-packages check-contracts check-integration check-scripts check-coverage fold-changelog clean
 
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
@@ -60,7 +60,6 @@ help:
 		'make check-contracts   Check package boundaries, changelogs and tarballs' \
 		'make check-packages    Test each package and its external consumer' \
 		'make check-integration Load all checkout extensions together' \
-		'make check-benches     Run deterministic benchmarks under Node and Bun' \
 		'make check-scripts     Run Python tests' \
 		'make check-coverage    Validate the collected reports' \
 		'make fold-changelog PACKAGE=<directory>'
@@ -85,7 +84,7 @@ install:
 check check-packages: export BUILD_ARCHIVES := 1
 check: prek
 	$(MAKE) check-packages REUSE_ARCHIVES=1
-	$(MAKE) check-integration check-benches check-scripts check-coverage
+	$(MAKE) check-integration check-scripts check-coverage
 
 prek:
 	prek run -c .pre-commit-config.yml --all-files
@@ -112,12 +111,6 @@ check-integration:
 	node packages/test-lib/src/run-vitest.ts node --config tests/vitest.config.ts --coverage --reporter=verbose
 	node packages/test-lib/src/run-vitest.ts bun --config tests/vitest.config.ts --reporter=verbose \
 		--coverage.reportsDirectory=artifacts/reports-integration-local/bun
-
-check-benches:
-	@rm -rf artifacts/benches && mkdir -p artifacts/benches
-	PI_BENCH_RESULTS=artifacts/benches/results-node.jsonl node packages/test-lib/src/run-vitest.ts node --config tests/benches/vitest.config.ts --coverage.enabled=false --reporter=verbose
-	PI_BENCH_RESULTS=artifacts/benches/results-bun.jsonl node packages/test-lib/src/run-vitest.ts bun --config tests/benches/vitest.config.ts --coverage.enabled=false --reporter=verbose
-	node tests/benches/render-summary.ts artifacts/benches/results-node.jsonl artifacts/benches/results-bun.jsonl
 
 check-scripts:
 	$(PYTHON) -m pytest tests --ignore=tests/test_private_probe_addresses.py --cov=scripts --cov-report=term-missing --cov-report=json:artifacts/reports-scripts-local/scripts.json

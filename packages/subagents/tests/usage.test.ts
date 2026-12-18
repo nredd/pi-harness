@@ -306,4 +306,27 @@ describe("cloneUsage & subtractUsage", () => {
 			cost: { unpriced: true, unpricedCalls: 1, pricedCalls: 0 },
 		});
 	});
+
+	it("does not over-count pricedCalls when a priced foreground run hands off and then hits an unpriced call", () => {
+		const lifetime: LifetimeUsage = { input: 40, output: 10, cacheWrite: 0, cost: 0.004 };
+		const reported = cloneUsage(lifetime);
+		addUsage(lifetime, { input: 20, output: 5, cacheWrite: 0, unpriced: true });
+		expect(subtractUsage(lifetime, reported)).toEqual({
+			input: 20,
+			output: 5,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 25,
+			cost: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				total: 0,
+				unpriced: true,
+				unpricedCalls: 1,
+				pricedCalls: 0,
+			},
+		});
+	});
 });

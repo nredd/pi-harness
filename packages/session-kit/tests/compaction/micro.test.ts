@@ -52,7 +52,9 @@ describe("MicroCompactor", () => {
 
 		// Turn 1..3 tool results compacted (preserves non-text image block); turn 4+ untouched
 		const firstTool = compacted1?.[1] as { content: { type: string; text?: string }[] };
-		expect(firstTool.content[0]?.text).toContain("[compacted tool output: read (");
+		const stubText = firstTool.content[0]?.text ?? "";
+		expect(stubText).toContain("[compacted tool output: read (");
+		expect((STALE_CHAR_THRESHOLD + 50 - stubText.length) / (STALE_CHAR_THRESHOLD + 50)).toBeGreaterThanOrEqual(0.7);
 		expect(firstTool.content[1]?.type).toBe("image");
 		const fifthTool = compacted1?.[9] as { content: { type: string; text?: string }[] };
 		expect(fifthTool.content[0]?.text).not.toContain("[compacted tool output:");
