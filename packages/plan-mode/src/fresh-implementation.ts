@@ -55,7 +55,7 @@ export function formatAutoImplementationHandoff(plan: string, replanTriggers?: r
 		replanTriggers && replanTriggers.length > 0
 			? `\n\nRe-plan if:\n${replanTriggers.map((trigger) => `- ${trigger}`).join("\n")}`
 			: "";
-	return `Plan mode is now disabled. Full tool access is restored. Implement this approved plan now.\n\nIf you hit a blocker or any Re-plan if: condition is triggered, stop and call request_plan_review({ reason, summary }) to return to read-only planning.${triggerSection}\n\n${plan}`;
+	return `Plan mode is now disabled. Full tool access is restored. Implement this approved plan now.\n\nHandle ordinary local CLI retries, minor syntax/flag fixes, and routine test iterations directly without re-planning. Only stop and call request_plan_review({ reason, summary }) if a spec or architectural assumption is invalidated, scope must change, or a Re-plan if: condition is triggered.${triggerSection}\n\n${plan}`;
 }
 
 export function formatHistoryImplementationPrompt() {

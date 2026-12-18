@@ -299,7 +299,7 @@ test("session resume restores active Plan state and required tools", async () =>
 		});
 		await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 		assert.equal(context.statuses.get("plan-mode"), "plan ready");
-		assert.deepEqual(mock.pi.getActiveTools(), ["read", "write", "plan_mode_question", "plan_mode_complete"]);
+		assert.deepEqual(mock.pi.getActiveTools(), ["read", "plan_mode_question", "plan_mode_complete"]);
 		await mock.handlers.get("session_shutdown")?.[0]?.({}, context.ctx);
 		assert.deepEqual(mock.pi.getActiveTools(), ["read", "write", "plan_mode_question", "plan_mode_complete"]);
 	} finally {
@@ -615,19 +615,20 @@ test("Plan lifecycle enters with a prompt and hands a valid plan to implementati
 	});
 	await mock.commands.get("plan")?.handler("design it", context.ctx);
 	assert.deepEqual(mock.sentUserMessages[0], { content: "design it", options: undefined });
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "custom", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 
 	await mock.handlers.get("agent_end")?.[0]?.(
 		{ messages: [{ role: "assistant", content: "<proposed_plan>\n# Ship it\n</proposed_plan>" }] },
 		context.ctx,
 	);
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "custom", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "custom", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 	assert.equal(mock.sentUserMessages.at(-1)?.content, "design it", "completion does not force an action modal");
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "custom", "plan_mode_question", "plan_mode_complete"]);
 	assert.equal(mock.sentUserMessages.at(-1)?.content, "Implement the plan.");
 	assert.equal(context.statuses.get("plan-mode"), undefined);
 });
@@ -786,7 +787,7 @@ test("busy active Plan exits fail observably without releasing tools in every co
 		} else {
 			await assert.rejects(async () => command.handler("exit", context.ctx), /run is active.*retry/i);
 		}
-		assert.deepEqual(mock.pi.getActiveTools(), ["read", "write", "plan_mode_question", "plan_mode_complete"]);
+		assert.deepEqual(mock.pi.getActiveTools(), ["read", "plan_mode_question", "plan_mode_complete"]);
 		assert.equal(mock.entries.length, entriesAfterStart);
 		assert.equal(context.statuses.get("plan-mode"), "plan active");
 	}

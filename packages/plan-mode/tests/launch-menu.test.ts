@@ -13,6 +13,8 @@ import { nativeTool } from "./fixtures/tool-exposure-support.ts";
 const REQUIRED_PLAN_TOOLS = ["plan_mode_question", "plan_mode_complete"];
 const STARTUP_TOOLS = ["read", "write", "custom", ...REQUIRED_PLAN_TOOLS];
 const STABLE_TOOLS = STARTUP_TOOLS;
+const PLAN_DEFAULT_TOOLS = ["read", ...REQUIRED_PLAN_TOOLS];
+const PLAN_CUSTOM_TOOLS = ["read", "custom", ...REQUIRED_PLAN_TOOLS];
 
 async function settleWithin<T>(promise: Promise<T>, label: string): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,7 +104,7 @@ test("customized plan-mode shortcut from settings toggles Plan mode", async () =
 	assert.equal(mock.shortcuts.has("ctrl+alt+p"), false);
 
 	await toggle.handler(context.ctx);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 
 	await toggle.handler(context.ctx);
@@ -132,12 +134,12 @@ test("customized plan-mode shortcut rejects mode changes during an active run", 
 
 	idle = true;
 	await toggle.handler(context.ctx);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	const entriesAfterStart = mock.entries.length;
 
 	idle = false;
 	await toggle.handler(context.ctx);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(mock.entries.length, entriesAfterStart);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 	assert.match(context.notifications.at(-1)?.message ?? "", /run is active.*retry/i);
@@ -153,7 +155,7 @@ test("customized plan-mode shortcut from settings supports ctrl+alt+p", async ()
 	const toggle = mock.shortcuts.get("ctrl+alt+p");
 	assert.ok(toggle, "custom shortcut should be registered");
 	toggle.handler(context.ctx);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 
 	toggle.handler(context.ctx);
@@ -245,7 +247,7 @@ test("the launch menu starts Plan mode only after explicit confirmation", async 
 	tui.press("tui.select.confirm");
 	await running;
 
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(mock.sentUserMessages.length, 0);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 });
@@ -278,7 +280,7 @@ test("launch tool choices remain draft-only until Done starts Plan mode", async 
 	tui.press("tui.select.confirm");
 	await settleWithin(running, "launch menu completion");
 
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_CUSTOM_TOOLS);
 	assert.equal(mock.sentUserMessages.length, 0);
 });
 
@@ -343,7 +345,7 @@ test("inactive bare /plan adapts the launch menu to RPC", async () => {
 		"Settings",
 		"How Plan mode works",
 	]);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(mock.sentUserMessages.length, 0);
 });
 
@@ -365,7 +367,7 @@ test("RPC stages tool changes until the explicit start action", async () => {
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
 	rpc.assertConsumed();
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_CUSTOM_TOOLS);
 	assert.equal(mock.sentUserMessages.length, 0);
 });
 
@@ -517,7 +519,7 @@ test("/plan tools reuses the pre-start draft and cancellation has no side effect
 		}
 		await settleWithin(running, `${ending} /plan tools completion`);
 
-		assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+		assert.deepEqual(mock.pi.getActiveTools(), ending === "done" ? PLAN_DEFAULT_TOOLS : STABLE_TOOLS);
 		assert.equal(context.statuses.get("plan-mode"), ending === "done" ? "plan active" : undefined);
 		assert.equal(mock.entries.length > 0, ending === "done");
 	}
@@ -557,7 +559,10 @@ test("RPC launch admits selected native direct and callable tools without activa
 			),
 			undefined,
 		);
-		assert.deepEqual(mock.pi.getActiveTools(), active);
+		assert.deepEqual(
+			mock.pi.getActiveTools(),
+			active.filter((name) => name !== "secret"),
+		);
 	} finally {
 		await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "exit" }, context.ctx);
 	}
@@ -577,7 +582,7 @@ test("/plan tools compatibility shortcut stages directly in RPC", async () => {
 	await mock.commands.get("plan")?.handler("tools", context.ctx);
 	rpc.assertConsumed();
 	assert.match(rpc.dialogs[0]?.title ?? "", /Choose Plan policy allowlist/);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 });
 
 test("active Plan mode locks Settings and /plan tools", async () => {
@@ -597,7 +602,7 @@ test("active Plan mode locks Settings and /plan tools", async () => {
 	await mock.commands.get("plan")?.handler("tools", context.ctx);
 
 	assert.match(context.notifications.at(-1)?.message ?? "", /before starting|locked/i);
-	assert.deepEqual(mock.pi.getActiveTools(), STABLE_TOOLS);
+	assert.deepEqual(mock.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 	assert.equal(mock.entries.length, beforeEntries);
 });
 
@@ -628,7 +633,7 @@ test("/plan start is deterministic and bare /plan rejects non-interactive modes"
 		const started = launchFixture();
 		const startedContext = createPlanContext({ mode, hasUI: false });
 		await started.commands.get("plan")?.handler("start", startedContext.ctx);
-		assert.deepEqual(started.pi.getActiveTools(), STABLE_TOOLS);
+		assert.deepEqual(started.pi.getActiveTools(), PLAN_DEFAULT_TOOLS);
 		assert.equal(started.sentUserMessages.length, 0);
 	}
 });

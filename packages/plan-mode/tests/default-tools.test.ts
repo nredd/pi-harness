@@ -25,7 +25,7 @@ async function callTool(
 	return mock.handlers.get("tool_call")?.[0]?.({ toolName, input }, context.ctx);
 }
 
-test("Plan lifecycle never mutates the stable helper-tool envelope", async () => {
+test("Plan lifecycle narrows active tools during Plan mode and restores the pre-Plan envelope on exit", async () => {
 	const baseline = ["read", "bash", "edit", "write", "custom", ...HELPERS];
 	const mock = createPlanPi({
 		activeTools: ["read", "bash", "edit", "write", "custom"],
@@ -48,12 +48,14 @@ test("Plan lifecycle never mutates the stable helper-tool envelope", async () =>
 
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
 	await mock.commands.get("plan")?.handler("start", context.ctx);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", ...HELPERS]);
 	await mock.commands.get("plan")?.handler("exit", context.ctx);
+	assert.deepEqual(mock.pi.getActiveTools(), baseline);
 	await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "quit" }, context.ctx);
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "reload" }, context.ctx);
 
 	assert.deepEqual(mock.pi.getActiveTools(), baseline);
-	assert.deepEqual(writes, []);
+	assert.deepEqual(writes, [["read", "bash", ...HELPERS], baseline]);
 });
 
 test("watched retired visibility is ignored while remaining settings still reload", async () => {
@@ -95,7 +97,6 @@ test("configured Plan tools are an allowlist over active tools, not an activatio
 	await withAgentDir(async (agentDir) => {
 		const settingsPath = join(agentDir, "pi-plan-mode.json");
 		await writeFile(settingsPath, JSON.stringify({ defaultPlanTools: ["bash", "custom", "write", "missing"] }));
-		const baseline = ["read", "write", ...HELPERS];
 		const mock = createPlanPi({
 			activeTools: ["read", "write"],
 			allTools: [builtinTool("read"), builtinTool("bash"), builtinTool("write"), extensionTool("custom")],
@@ -103,7 +104,7 @@ test("configured Plan tools are an allowlist over active tools, not an activatio
 		planMode(mock.pi);
 		const context = await start(mock);
 
-		assert.deepEqual(mock.pi.getActiveTools(), baseline);
+		assert.deepEqual(mock.pi.getActiveTools(), [...HELPERS]);
 		for (const name of ["read", "bash", "custom", "write", "missing"]) {
 			const result = (await callTool(mock, context, name)) as { block?: boolean } | undefined;
 			assert.equal(result?.block, true, name);
@@ -116,7 +117,6 @@ test("configured Plan tools are an allowlist over active tools, not an activatio
 });
 
 test("active PowerShell is an automatic safe built-in without changing tool schemas", async () => {
-	const baseline = ["read", "powershell", "write", ...HELPERS];
 	const mock = createPlanPi({
 		activeTools: ["read", "powershell", "write"],
 		allTools: [builtinTool("read"), builtinTool("powershell"), builtinTool("write")],
@@ -132,7 +132,7 @@ test("active PowerShell is an automatic safe built-in without changing tool sche
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 
-	assert.deepEqual(mock.pi.getActiveTools(), baseline);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "powershell", ...HELPERS]);
 	assert.equal(await callTool(mock, context, "powershell", { command: "Get-ChildItem -Force" }), undefined);
 	assert.equal(
 		(
@@ -145,7 +145,6 @@ test("active PowerShell is an automatic safe built-in without changing tool sche
 });
 
 test("active selected custom tools execute while deselected and mutating tools fail closed", async () => {
-	const baseline = ["read", "bash", "write", "custom", ...HELPERS];
 	const mock = createPlanPi({
 		activeTools: ["read", "bash", "write", "custom"],
 		allTools: [builtinTool("read"), builtinTool("bash"), builtinTool("write"), extensionTool("custom")],
@@ -158,7 +157,7 @@ test("active selected custom tools execute while deselected and mutating tools f
 	});
 	const context = await start(mock);
 
-	assert.deepEqual(mock.pi.getActiveTools(), baseline);
+	assert.deepEqual(mock.pi.getActiveTools(), ["bash", "custom", ...HELPERS]);
 	assert.equal(await callTool(mock, context, "custom"), undefined);
 	assert.equal(await callTool(mock, context, "bash", { command: "git status --short" }), undefined);
 	for (const name of ["read", "write", "update_plan"]) {
@@ -184,7 +183,7 @@ test("automatic and explicit-empty policy defaults remain distinct without chang
 			}),
 		});
 		const context = await start(mock);
-		assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "write", ...HELPERS]);
+		assert.deepEqual(mock.pi.getActiveTools(), [...allowed, ...HELPERS]);
 		for (const name of ["read", "bash"]) {
 			const result = (await callTool(mock, context, name, name === "bash" ? { command: "git status --short" } : {})) as
 				| { block?: boolean }
@@ -232,7 +231,7 @@ test("branch-restored selections constrain policy while helpers remain model-vis
 	});
 	await mock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, context.ctx);
 
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "write", ...HELPERS]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", ...HELPERS]);
 	assert.equal(await callTool(mock, context, "read"), undefined);
 	assert.equal(((await callTool(mock, context, "bash", { command: "pwd" })) as { block?: boolean }).block, true);
 });

@@ -252,7 +252,7 @@ test("implementation transition rejects a busy run before committing and succeed
 	idle = false;
 	await mock.commands.get("plan")?.handler("implement", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "edit", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "plan_mode_question", "plan_mode_complete"]);
 	assert.equal(mock.entries.length, entriesBeforeBusyAttempt);
 	assert.equal(mock.sentUserMessages.length, 0);
 	assert.match(context.notifications.at(-1)?.message ?? "", /run is active.*retry/i);
@@ -307,7 +307,7 @@ test("failed implementation delivery restores ready state without retained imple
 
 	await mock.commands.get("plan")?.handler("implement", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "custom", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "plan_mode_question", "plan_mode_complete"]);
 	const restored = latestState(mock.entries);
 	assert.equal(restored?.latestPlan, PLAN);
 	assert.equal(restored?.activeImplementation, undefined);

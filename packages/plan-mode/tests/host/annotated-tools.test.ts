@@ -182,10 +182,13 @@ describe("Plan consumes stack annotations", () => {
 		]);
 		for (const result of results) {
 			expect(result.isError, result.text).toBe(true);
-			expect(result.text).toContain("Plan mode blocks");
-			expect(result.text).toContain(
-				result.name === "ssh_exec" ? "blocks ssh_exec calls" : "not selected by the Plan policy",
-			);
+			if (result.name === "ssh_exec") {
+				expect(result.text).toContain("Plan mode blocks");
+				expect(result.text).toContain("blocks ssh_exec calls");
+			} else {
+				expect(h.session.getActiveToolNames()).not.toContain(result.name);
+				expect(result.text).toContain(`Tool ${result.name} not found`);
+			}
 		}
 		expect(readFileSync(join(h.cwd, "README.md"), "utf8")).toBe("MUST NOT CHANGE\n");
 		expect(git(h.cwd, "rev-parse", "HEAD")).toBe(head);
@@ -214,7 +217,8 @@ describe("Plan consumes stack annotations", () => {
 		expect(result.text).toBe('Agent not found: "nope". It may have been cleaned up.');
 		for (const blocked of [spawn, workflow, steer]) {
 			expect(blocked.isError, blocked.name).toBe(true);
-			expect(blocked.text, blocked.name).toContain("Plan mode blocks");
+			expect(h.session.getActiveToolNames()).not.toContain(blocked.name);
+			expect(blocked.text, blocked.name).toContain(`Tool ${blocked.name} not found`);
 		}
 	});
 
@@ -292,8 +296,8 @@ describe("Plan consumes stack annotations", () => {
 			]);
 			for (const result of blockedResults) {
 				expect(result.isError, result.name).toBe(true);
-				expect(result.text, result.name).toContain("Plan mode blocks");
-				expect(result.text, result.name).toContain("not selected by the Plan policy");
+				expect(h.session.getActiveToolNames()).not.toContain(result.name);
+				expect(result.text, result.name).toContain(`Tool ${result.name} not found`);
 			}
 		} finally {
 			listRootsSpy.mockRestore();
@@ -327,7 +331,8 @@ describe("Plan consumes stack annotations", () => {
 		expect(read.text).toContain("before-plan");
 		for (const blocked of [start, stop]) {
 			expect(blocked.isError).toBe(true);
-			expect(blocked.text.toLowerCase()).toContain("plan mode");
+			expect(h.session.getActiveToolNames()).not.toContain(blocked.name);
+			expect(blocked.text).toContain(`Tool ${blocked.name} not found`);
 		}
 		expect(processes.calls).toHaveLength(1);
 		expect(processes.last.alive).toBe(true);

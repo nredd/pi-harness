@@ -4,6 +4,7 @@ import {
 	canSelectToolInPlanMode,
 	classifyPlanModeTool,
 	isBuiltinTool,
+	isBuiltinToolSearchTool,
 	isDefaultAdmittedExtensionTool,
 	isPlanManageTaskTool,
 	isPlanSessionKitBashTool,
@@ -38,7 +39,7 @@ export function compareTools(left: ToolInfo, right: ToolInfo) {
 export function toolPolicyLabel(tool: ToolInfo) {
 	const policy = classifyPlanModeTool(tool);
 	if (policy === "read-only") {
-		if (isBuiltinTool(tool)) return "built-in read-only";
+		if (isBuiltinTool(tool) || isBuiltinToolSearchTool(tool)) return "built-in read-only";
 		if (isPlanSshExecTool(tool)) return "read-only (gated ssh_exec)";
 		if (isPlanManageTaskTool(tool)) return "read-only (gated manage_task)";
 		return isPlanWebTool(tool) ? "read-only (trusted web)" : "read-only (annotated)";
@@ -126,7 +127,9 @@ export function filterAvailableSelectedToolNames(
  * mutating tools otherwise stay unannotated.
  */
 export function defaultPlanModeToolNames(tools: ToolInfo[], configuredNames: string[] | undefined) {
-	const admitted = tools.filter(isDefaultAdmittedExtensionTool).map((tool) => tool.name);
+	const admitted = tools
+		.filter((tool) => isDefaultAdmittedExtensionTool(tool) || isBuiltinToolSearchTool(tool))
+		.map((tool) => tool.name);
 	if (configuredNames !== undefined) return unique([...configuredNames, ...admitted]);
 	return unique([
 		...tools

@@ -164,14 +164,15 @@ test("native MCP calls use Plan's opt-in policy through the real nested tool pip
 		]);
 		const transcript = JSON.stringify(session.agent.state.messages);
 		assert.match(transcript, /not selected by the Plan policy/);
-		assert.match(transcript, /blocks mutating tool/);
+		assert.match(transcript, /tools\.write does not exist/);
 		assert.match(transcript, /blocks bash commands outside/);
 		await assert.rejects(access(join(root, "forbidden.txt")));
 		assert.doesNotMatch(transcript, /fixture:unselected|fixture:hidden/);
 		assert.match(transcript, /Loaded 1 tool/);
-		// Pi's explicitly selected tool_search declares a tool, but Plan's frozen policy
-		// still denies it; this external transition is not a Plan-owned activation.
-		assert.deepEqual(session.getActiveToolNames(), [...active, "mcp__fixture__unselected"]);
+		// Plan narrowed active tools to the admitted set + helpers, and tool_search declared
+		// mcp__fixture__unselected on top; Plan's frozen policy still denies calling it.
+		assert.ok(!session.getActiveToolNames().includes("write"));
+		assert.ok(session.getActiveToolNames().includes("mcp__fixture__unselected"));
 		assert.deepEqual(errors, []);
 	} finally {
 		try {

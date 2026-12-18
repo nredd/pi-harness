@@ -5,8 +5,12 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import planMode from "../src/plan-mode.ts";
 import {
+	AUTO_HANDOFF_MESSAGE_TYPE,
+	AUTO_REVIEW_MESSAGE_TYPE,
 	PLAN_MESSAGE_TYPE,
 	planMessageParts,
+	renderAutoHandoffMessage,
+	renderAutoReviewMessage,
 	renderPlanMessage,
 	renderPlanModeWidget,
 	sanitizePlanModeWidgetLine,
@@ -209,10 +213,106 @@ test("the proposed-plan renderer collapses to `Title · heading` and expands to 
 	assert.match(expanded, /step two/u);
 });
 
-test("plan mode registers the proposed-plan message renderer", () => {
+test("plan mode registers the proposed-plan and auto-transition message renderers", () => {
 	const mock = createPlanPi();
 	planMode(mock.pi);
 	assert.equal(mock.messageRenderers.get(PLAN_MESSAGE_TYPE), renderPlanMessage);
+	assert.equal(mock.messageRenderers.get(AUTO_HANDOFF_MESSAGE_TYPE), renderAutoHandoffMessage);
+	assert.equal(mock.messageRenderers.get(AUTO_REVIEW_MESSAGE_TYPE), renderAutoReviewMessage);
+});
+
+test("auto-handoff and auto-review renderers collapse to 1-line pills and expand to full Markdown", () => {
+	const liveTheme = {
+		fg: (role: string, text: string) => `[${role}]${text}[/${role}]`,
+		bold: (text: string) => `[b]${text}[/b]`,
+	} as unknown as Theme;
+	const options = { expanded: false, outputPad: 1, keyText, keyHint };
+
+	const handoffWithTitle = renderAutoHandoffMessage(
+		planMessage({
+			customType: AUTO_HANDOFF_MESSAGE_TYPE,
+			content: "Plan mode is now disabled.\n\n# Ship feature",
+			details: { generation: 2, title: "Ship feature", plan: "# Ship feature" },
+		}),
+		options,
+		liveTheme,
+	);
+	handoffWithTitle.invalidate();
+	assert.deepEqual(handoffWithTitle.render(120), [
+		"[accent]Executing approved plan[/accent][muted] · [/muted]Ship feature",
+	]);
+
+	const handoffFromPlan = renderAutoHandoffMessage(
+		planMessage({
+			customType: AUTO_HANDOFF_MESSAGE_TYPE,
+			content: "Body",
+			details: { generation: 2, plan: "# Derived Heading\n\nDetails" },
+		}),
+		options,
+		liveTheme,
+	);
+	assert.deepEqual(handoffFromPlan.render(120), [
+		"[accent]Executing approved plan[/accent][muted] · [/muted]Derived Heading",
+	]);
+
+	const handoffGeneric = renderAutoHandoffMessage(
+		planMessage({ customType: AUTO_HANDOFF_MESSAGE_TYPE, content: "Body", details: undefined }),
+		options,
+		liveTheme,
+	);
+	assert.deepEqual(handoffGeneric.render(120), ["[accent]Executing approved plan[/accent]"]);
+
+	const reviewWithDetails = renderAutoReviewMessage(
+		planMessage({
+			customType: AUTO_REVIEW_MESSAGE_TYPE,
+			content: "[plan review]\nReason: API mismatch\n\nExecutor summary:\nDetails",
+			details: { generation: 3, reason: "API mismatch", summary: "Details" },
+		}),
+		options,
+		liveTheme,
+	);
+	reviewWithDetails.invalidate();
+	assert.deepEqual(reviewWithDetails.render(120), ["[warning]Plan review[/warning][muted] · [/muted]API mismatch"]);
+
+	const reviewFromContent = renderAutoReviewMessage(
+		planMessage({
+			customType: AUTO_REVIEW_MESSAGE_TYPE,
+			content: [{ type: "text", text: "[plan review]\nReason: Schema drift\n\nSummary" }],
+			details: undefined,
+		}),
+		options,
+		liveTheme,
+	);
+	assert.deepEqual(reviewFromContent.render(120), ["[warning]Plan review[/warning][muted] · [/muted]Schema drift"]);
+
+	const reviewNoReason = renderAutoReviewMessage(
+		planMessage({ customType: AUTO_REVIEW_MESSAGE_TYPE, content: "Unstructured review", details: {} }),
+		options,
+		liveTheme,
+	);
+	assert.deepEqual(reviewNoReason.render(120), ["[warning]Plan review[/warning]"]);
+
+	initTheme("dark");
+	const expandedHandoff = renderAutoHandoffMessage(
+		planMessage({ customType: AUTO_HANDOFF_MESSAGE_TYPE, content: "# Ship feature\n\n- step 1" }),
+		{ ...options, expanded: true, outputPad: 0 },
+		liveTheme,
+	)
+		.render(80)
+		.map(stripTerminalSequences)
+		.join("\n");
+	assert.match(expandedHandoff, /Ship feature/u);
+	assert.match(expandedHandoff, /step 1/u);
+
+	const expandedReview = renderAutoReviewMessage(
+		planMessage({ customType: AUTO_REVIEW_MESSAGE_TYPE, content: "[plan review]\nReason: Blocker" }),
+		{ ...options, expanded: true, outputPad: 0 },
+		liveTheme,
+	)
+		.render(80)
+		.map(stripTerminalSequences)
+		.join("\n");
+	assert.match(expandedReview, /Blocker/u);
 });
 
 test("a failed plan message reports the detail of any thrown value", () => {

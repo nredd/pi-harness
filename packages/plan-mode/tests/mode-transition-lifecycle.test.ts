@@ -123,7 +123,7 @@ test("manual tree navigation restores branch-owned mode state without changing t
 	await tree({}, context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 	assert.equal(mock.thinkingLevel, "medium");
-	assert.deepEqual(mock.pi.getActiveTools(), BASELINE);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 
 	branch.splice(
 		0,

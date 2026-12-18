@@ -14,6 +14,10 @@ const STATUS_KEY = "plan-mode";
 
 /** `customType` of the transcript message that shows a proposed, saved, or active plan. */
 export const PLAN_MESSAGE_TYPE = "proposed-plan";
+/** `customType` of the steering message that hands off an approved `/plan auto` plan to execution. */
+export const AUTO_HANDOFF_MESSAGE_TYPE = "plan-mode-auto-handoff";
+/** `customType` of the steering message that re-enters `/plan auto` read-only review mode. */
+export const AUTO_REVIEW_MESSAGE_TYPE = "plan-mode-auto-review";
 export const PLAN_MESSAGE_VERSION = 1;
 
 type PlanMessage = Parameters<MessageRenderer>[0];
@@ -24,6 +28,21 @@ export type PlanMessageDetails = {
 	title: string;
 	plan: string;
 };
+
+/** Structured details attached to {@link AUTO_HANDOFF_MESSAGE_TYPE} messages. */
+export interface AutoHandoffMessageDetails {
+	generation: number;
+	plan: string;
+	title?: string;
+	replanTriggers?: readonly string[];
+}
+
+/** Structured details attached to {@link AUTO_REVIEW_MESSAGE_TYPE} messages. */
+export interface AutoReviewMessageDetails {
+	generation: number;
+	reason: string;
+	summary: string;
+}
 const PLAN_WIDGET_KEY = "plan-mode-plan";
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
@@ -121,13 +140,7 @@ export function planMessageParts(message: Pick<PlanMessage, "content" | "details
 	) {
 		return { version: PLAN_MESSAGE_VERSION, title: details.title, plan: details.plan };
 	}
-	const text =
-		typeof message.content === "string"
-			? message.content
-			: message.content
-					.filter((block): block is TextBlock => block.type === "text")
-					.map((block) => block.text)
-					.join("\n");
+	const text = messageText(message.content);
 	const match = /^\*\*(?<title>[^*\n]+)\*\*\n+(?<plan>[\s\S]*)$/u.exec(text.trim());
 	if (match?.groups) {
 		return { version: PLAN_MESSAGE_VERSION, title: match.groups.title!.trim(), plan: match.groups.plan!.trim() };
@@ -146,6 +159,58 @@ export function renderPlanMessage(message: PlanMessage, options: MessageRenderOp
 	const heading = planTitle(plan);
 	const line = `${theme.bold(title)}${heading === "plan" ? "" : `${theme.fg("muted", " · ")}${heading}`}`;
 	return { render: () => [line], invalidate() {} };
+}
+
+/**
+ * Message renderer for `plan-mode-auto-handoff`. Collapsed shows a compact 1-line pill
+ * (`Executing approved plan · <title>`); expanded renders the full handoff Markdown.
+ */
+export function renderAutoHandoffMessage(message: PlanMessage, options: MessageRenderOptions, theme: Theme): Component {
+	if (options.expanded) {
+		return new Markdown(messageText(message.content), options.outputPad, 0, getMarkdownTheme());
+	}
+	const details = message.details;
+	const rawTitle =
+		isRecord(details) && typeof details.title === "string" && details.title.trim()
+			? details.title.trim()
+			: isRecord(details) && typeof details.plan === "string"
+				? planTitle(details.plan)
+				: "plan";
+	const heading = sanitizePlanModeWidgetLine(rawTitle).trim();
+	const line =
+		heading && heading !== "plan"
+			? `${theme.fg("accent", "Executing approved plan")}${theme.fg("muted", " · ")}${heading}`
+			: theme.fg("accent", "Executing approved plan");
+	return { render: (width: number) => [truncateToWidth(line, Math.max(1, width))], invalidate() {} };
+}
+
+/**
+ * Message renderer for `plan-mode-auto-review`. Collapsed shows a compact 1-line pill
+ * (`Plan review · <reason>`); expanded renders the full `[plan review]` Markdown.
+ */
+export function renderAutoReviewMessage(message: PlanMessage, options: MessageRenderOptions, theme: Theme): Component {
+	if (options.expanded) {
+		return new Markdown(messageText(message.content), options.outputPad, 0, getMarkdownTheme());
+	}
+	const details = message.details;
+	const rawReason =
+		isRecord(details) && typeof details.reason === "string" && details.reason.trim()
+			? details.reason.trim()
+			: (/^Reason:\s*(.+)$/mu.exec(messageText(message.content))?.[1]?.trim() ?? "");
+	const reason = sanitizePlanModeWidgetLine(rawReason).trim();
+	const line = reason
+		? `${theme.fg("warning", "Plan review")}${theme.fg("muted", " · ")}${reason}`
+		: theme.fg("warning", "Plan review");
+	return { render: (width: number) => [truncateToWidth(line, Math.max(1, width))], invalidate() {} };
+}
+
+function messageText(content: PlanMessage["content"]): string {
+	return typeof content === "string"
+		? content
+		: content
+				.filter((block): block is TextBlock => block.type === "text")
+				.map((block) => block.text)
+				.join("\n");
 }
 
 export function planModeStatusText(state: PlanModeState, toolSummary: () => string) {

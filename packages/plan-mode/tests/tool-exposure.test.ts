@@ -41,11 +41,10 @@ async function fixture(tools: ToolInfo[], activeTools: string[], selected?: stri
 	return { mock, context, resolve, call, close };
 }
 
-test("native extension registrations require opt-in without becoming blocked core tools", () => {
+test("native extension registrations require opt-in without becoming blocked core tools, while built-in tool_search is read-only", () => {
 	for (const tool of [
 		nativeTool("mcp__docs__read", "direct"),
 		nativeTool("codemode", "model-only", "codemode"),
-		nativeTool("tool_search", "model-only", "tool_search"),
 		nativeTool("read_mcp_resource", "codemode"),
 		nativeTool("research", "deferred", "research-owner"),
 		nativeTool("read", "direct", "read-override"),
@@ -53,6 +52,10 @@ test("native extension registrations require opt-in without becoming blocked cor
 		assert.equal(classifyPlanModeTool(tool), "user-opt-in", tool.name);
 		assert.deepEqual(defaultPlanModeToolNames([tool], undefined), [], tool.name);
 	}
+	const toolSearch = nativeTool("tool_search", "model-only", "tool_search");
+	assert.equal(classifyPlanModeTool(toolSearch), "read-only");
+	assert.deepEqual(defaultPlanModeToolNames([toolSearch], undefined), ["tool_search"]);
+	assert.deepEqual(defaultPlanModeToolNames([toolSearch], ["read"]), ["read", "tool_search"]);
 	for (const tool of [builtinTool("danger"), nativeTool("danger", "direct", "danger")]) {
 		assert.equal(classifyPlanModeTool(tool as ToolInfo), "blocked");
 	}
