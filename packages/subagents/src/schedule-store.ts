@@ -243,10 +243,10 @@ export class ScheduleStore {
 	}
 
 	/**
-	 * Atomically verify under the store lock that `id` still exists on `schedule`
-	 * with `runOwner.claimId === claimId`, apply `patch`, and return the updated job.
-	 * Returns `undefined` without mutating the store if the job was removed, edited,
-	 * or its claim was superseded.
+	 * Atomically verify under the store lock that `id` still exists, is enabled, and
+	 * stays on `schedule` with `runOwner.claimId === claimId`, apply `patch`, and return
+	 * the updated job. Returns `undefined` without mutating the store if the job was
+	 * removed, disabled, edited, or its claim was superseded.
 	 */
 	commitClaim(
 		id: string,
@@ -257,7 +257,7 @@ export class ScheduleStore {
 		if (!this.jobs.has(id)) return undefined;
 		return this.withLock(() => {
 			const existing = this.jobs.get(id);
-			if (!existing || existing.schedule !== schedule || existing.runOwner?.claimId !== claimId) {
+			if (!existing?.enabled || existing.schedule !== schedule || existing.runOwner?.claimId !== claimId) {
 				return undefined;
 			}
 			const updated = { ...existing, ...patch };

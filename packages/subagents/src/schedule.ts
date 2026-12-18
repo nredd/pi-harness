@@ -346,12 +346,25 @@ export class SubagentScheduler {
 	updateJob(id: string, patch: Partial<ScheduledSubagent>, timing?: ParkTiming): ScheduledSubagent | undefined {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
-		const updated = store.update(id, (job) =>
-			patch.schedule !== undefined && patch.schedule !== job.schedule ? { ...patch, lastSlot: undefined } : patch,
-		);
+		let scheduleChanged = false;
+		const updated = store.update(id, (job) => {
+			if (patch.schedule !== undefined && patch.schedule !== job.schedule) {
+				scheduleChanged = true;
+				return { ...patch, lastSlot: undefined };
+			}
+			return patch;
+		});
 		if (!updated) return undefined;
 		this.unscheduleJob(id);
-		if (updated.enabled) this.scheduleJob(updated, timing ?? this.carriedTiming(updated));
+		if (updated.enabled) {
+			const nextTiming =
+				timing ??
+				this.carriedTiming(updated) ??
+				(scheduleChanged && updated.quotaParked
+					? { kind: "wait", waitMs: new Date(updated.schedule).getTime() - this.clock.now() }
+					: undefined);
+			this.scheduleJob(updated, nextTiming);
+		}
 		this.emit({ type: "updated", job: updated });
 		return updated;
 	}
@@ -726,6 +739,13 @@ export class SubagentScheduler {
 	): void {
 		const { store, pi, ctx } = session;
 		const refresh = revalidate !== undefined;
+		const rollbackClaim = (fires: number): void => {
+			store.update(id, (fresh) =>
+				fresh.lastStatus === "running" && fresh.runOwner?.claimId === claimId
+					? { lastStatus: prior, lastSlot: undefined, ...(fires === 0 ? { runOwner: undefined } : {}) }
+					: {},
+			);
+		};
 		const failClaim = (error: string): void => {
 			const { fires } = releaseFire(store, id, token);
 			const updated = store.commitClaim(id, claimId, job.schedule, {
@@ -734,7 +754,10 @@ export class SubagentScheduler {
 				lastStatus: "error",
 				...(fires === 0 ? { runOwner: undefined } : {}),
 			});
-			if (!updated) return;
+			if (!updated) {
+				rollbackClaim(fires);
+				return;
+			}
 			this.parkBudgets.delete(id);
 			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
 			this.emit({ type: "error", jobId: id, error });
@@ -756,7 +779,7 @@ export class SubagentScheduler {
 			}
 			const park = plan ?? (revalidate?.floored ? this.savedFloor(job) : undefined);
 			if (park) {
-				this.repark(store, job, park, token, claimId);
+				this.repark(store, job, park, token, claimId, rollbackClaim);
 				return;
 			}
 			const updated = store.commitClaim(
@@ -766,7 +789,7 @@ export class SubagentScheduler {
 				job.scheduleType === "once" ? { enabled: false } : {},
 			);
 			if (!updated) {
-				releaseFire(store, id, token);
+				rollbackClaim(releaseFire(store, id, token).fires);
 				return;
 			}
 			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
@@ -797,11 +820,7 @@ export class SubagentScheduler {
 				const { fires } = releaseFire(store, id, token);
 				if (this.pendingRuns.get(id)?.token !== controller) return;
 				this.pendingRuns.delete(id);
-				store.update(id, (fresh) =>
-					fresh.lastStatus === "running" && fresh.runOwner?.claimId === claimId
-						? { lastStatus: prior, lastSlot: undefined, ...(fires === 0 ? { runOwner: undefined } : {}) }
-						: {},
-				);
+				rollbackClaim(fires);
 			},
 			{ once: true },
 		);
@@ -839,9 +858,16 @@ export class SubagentScheduler {
 
 	/**
 	 * Re-arm a quota-parked one-shot at `plan` instead of starting it, only if
-	 * this fire still owns the claim on the unchanged schedule.
+	 * this fire still owns the claim on the unchanged, still-enabled schedule.
 	 */
-	private repark(store: ScheduleStore, job: ScheduledSubagent, plan: ParkPlan, token: string, claimId: string): void {
+	private repark(
+		store: ScheduleStore,
+		job: ScheduledSubagent,
+		plan: ParkPlan,
+		token: string,
+		claimId: string,
+		onLoss: (fires: number) => void,
+	): void {
 		const updated = store.commitClaim(job.id, claimId, job.schedule, {
 			enabled: true,
 			schedule: new Date(plan.startAt).toISOString(),
@@ -850,8 +876,11 @@ export class SubagentScheduler {
 			runOwner: undefined,
 			quotaParked: true,
 		});
-		releaseFire(store, job.id, token);
-		if (!updated) return;
+		const { fires } = releaseFire(store, job.id, token);
+		if (!updated) {
+			onLoss(fires);
+			return;
+		}
 		this.unscheduleJob(job.id);
 		this.scheduleJob(updated, { kind: "wait", waitMs: plan.waitMs });
 		this.emit({ type: "updated", job: updated });

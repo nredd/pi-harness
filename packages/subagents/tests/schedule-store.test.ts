@@ -288,6 +288,12 @@ describe("run claims", () => {
 		// Mismatched schedule
 		expect(store.commitClaim("j", "tok-1", "5m", { enabled: false })).toBeUndefined();
 		expect(store.get("j")?.enabled).toBe(true);
+		// Disabled job
+		other.reload();
+		other.update("j", { enabled: false });
+		expect(store.commitClaim("j", "tok-1", "1m", { enabled: true })).toBeUndefined();
+		expect(store.get("j")?.enabled).toBe(false);
+		other.update("j", { enabled: true });
 		// Mismatched claimId
 		expect(store.commitClaim("j", "tok-2", "1m", { enabled: false })).toBeUndefined();
 		expect(store.get("j")?.enabled).toBe(true);
