@@ -49,7 +49,7 @@ offline settings writer with an explicit destination before switching the launch
 make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
 ```
 
-[One preset](packages/preset/settings/defaults.json) supplies stock settings, package filters,
+[One preset](packages/preset/settings/defaults.json) supplies stock settings, keybindings, package filters,
 agent roles and the defaults for Plan, deferred tools, Session Kit and Web Access.
 `LINK` is the stable checkout path that dotfiles will select. Omit it to use the installed
 directory directly. Keep the previous install available for open sessions.
@@ -114,8 +114,8 @@ A failed check exits 1. Add `--strict` only for installations with model tiers. 
 settings keys, selected checkout extensions and, when subagents is enabled, model tiers
 verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
-selected package paths and filters, enterprise manifest, router startup order, tier references
-and deferred memory tools. The `model-tiers` count covers global bindings that survived
+keybindings, selected package paths and filters, enterprise manifest, router startup order,
+tier references and deferred memory tools. The `model-tiers` count covers global bindings that survived
 any overlay and router tier declarations they enable. It counts each name once.
 Static model availability requires an actual dispatch, so it receives
 a warning. The subagents extension resolves agent definitions and inherited models at runtime.

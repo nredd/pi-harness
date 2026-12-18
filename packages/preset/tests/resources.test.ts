@@ -1352,11 +1352,19 @@ test("license texts are the pinned upstream copies and the root license is not c
 
 test("checkout defaults leave providers, models, credentials and machine policy to the user", () => {
 	const defaults = readJson<Record<string, Json>>("settings/defaults.json");
-	const { settings, subagents, personal, planMode } = defaults;
-	assert.ok(settings && subagents && personal && planMode);
+	const { settings, keybindings, subagents, personal, planMode } = defaults;
+	assert.ok(settings && keybindings && subagents && personal && planMode);
 	const schema = piSchema("settings");
 	assert.ok(Schema.Compile(schema).Check(settings));
 	for (const key of Object.keys(settings)) assert.ok(key in (schema.properties as Json), key);
+	const keybindingsSchema = piSchema("keybindings");
+	assert.ok(Schema.Compile(keybindingsSchema).Check(keybindings));
+	for (const key of Object.keys(keybindings)) assert.ok(key in (keybindingsSchema.properties as Json), key);
+	assert.deepEqual(keybindings, {
+		"tui.altScreen.previousPrompt": ["ctrl+shift+up", "ctrl+up", "alt+up"],
+		"tui.altScreen.nextPrompt": ["ctrl+shift+down", "ctrl+down", "alt+down"],
+		"app.message.dequeue": "alt+k",
+	});
 	assert.equal(settings.theme, "belafonte-day/tokyonight-storm");
 	assert.ok(!("defaultProvider" in settings));
 	assert.ok(!("defaultModel" in settings));

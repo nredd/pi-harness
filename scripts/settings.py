@@ -3,6 +3,7 @@
 References:
     https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md
     https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md
+    https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md
     https://github.com/nredd/pi-harness/issues/1763
 """
 
@@ -26,6 +27,7 @@ PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
 PINS = ("alwaysActive", "neverDefer", "activeSkills", "activeSkillDirs")
 PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
+LEGACY_KEYBINDINGS = {"dequeue": "app.message.dequeue"}
 
 
 # One-time matches for previously generated profiles and scope. Only exact matches are
@@ -125,6 +127,27 @@ def providers(current: dict, additions: dict, prior: dict, state: dict) -> dict:
 def names(items: list) -> bool:
     """A pin or search preference must be a list of nonempty names."""
     return isinstance(items, list) and all(isinstance(name, str) and name.strip() for name in items)
+
+
+def keybindings(current: dict, defaults: dict) -> dict:
+    """Merge missing preset keybinding defaults without shadowing legacy aliases or overrides.
+
+    Parameters:
+        current (dict): Existing user `keybindings.json` entries.
+        defaults (dict): Default keybindings from the preset.
+
+    Returns:
+        dict: Merged `keybindings.json` mapping.
+
+    Raises:
+        Finding: A legacy alias conflicts with a preset default.
+    """
+    for key, target in LEGACY_KEYBINDINGS.items():
+        require(
+            key not in defaults and (key not in current or target not in defaults),
+            "conflicting legacy keybinding",
+        )
+    return current | {key: value for key, value in defaults.items() if key not in current}
 
 
 def native(section: str, current: dict, previous: dict, state: dict, options: dict) -> dict:
@@ -494,6 +517,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     )
     files["pi-plan-mode.json"] = merge(merge(defaults["planMode"], access), options.get("planMode", {}))
     files["pi-session-kit.json"] = merge(defaults["sessionKit"], options.get("sessionKit", {}))
+    files["keybindings.json"] = keybindings(existing(agent / "keybindings.json"), defaults["keybindings"])
     titles = files["pi-session-kit.json"]["titles"]
     # Unconfigured Session Kit titles try personal providers, even outside the work model scope.
     if enterprise and not isinstance(titles.get("model"), str):
