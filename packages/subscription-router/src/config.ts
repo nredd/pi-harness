@@ -58,6 +58,11 @@ export interface Profile {
 	exhaustion?: Exhaustion;
 }
 
+/** Days of the week for weekly calendar resets. */
+export const DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
+
+export type DayOfWeek = (typeof DAYS_OF_WEEK)[number];
+
 /** Locally declared quota, not a collector reading. An absent limit is unknown. */
 export type WindowConfig = { name: string; unit: "requests" | "tokens" | "usd" } & (
 	| { scope: "model"; limits?: Readonly<Record<string, number>> }
@@ -65,8 +70,24 @@ export type WindowConfig = { name: string; unit: "requests" | "tokens" | "usd" }
 ) &
 	(
 		| { kind: "rolling"; durationMinutes: number }
-		| { kind: "calendar"; resetRule: { at: string; timeZone: string; every: "day" } }
+		| { kind: "calendar"; resetRule: { at: string; timeZone: string; every: "day" | "week"; dayOfWeek?: DayOfWeek } }
 	);
+
+/**
+ * Resolve the canonical quota group for a provider: explicit `providers.<id>.quotaGroup`,
+ * else `"chatgpt"` for `openai-codex` and subscription-OAuth `openai`, else `provider`.
+ */
+export function resolveQuotaGroup(
+	provider: string,
+	declarations: Readonly<Record<string, ProviderConfig>> = {},
+	subscriptionOAuthProviders?: ReadonlySet<string>,
+): string {
+	const declared = declarations[provider]?.quotaGroup;
+	if (declared) return declared;
+	if (provider === "openai-codex") return "chatgpt";
+	if (provider === "openai" && subscriptionOAuthProviders?.has("openai")) return "chatgpt";
+	return provider;
+}
 
 /** Provider IDs and collector IDs are data, not a built-in list or module paths. */
 export interface ProviderConfig {
@@ -121,7 +142,7 @@ function oneOf(value: unknown, choices: readonly string[], where: string): void 
 }
 
 function validateReset(raw: unknown, where: string): void {
-	const { at, timeZone, every } = object(raw, where, ["at", "timeZone", "every"]);
+	const { at, timeZone, every, dayOfWeek } = object(raw, where, ["at", "timeZone", "every", "dayOfWeek"]);
 	textField(at, RESET_TIME, `${where}.at`, "24-hour HH:MM");
 	textField(timeZone, ZONE_NAME, `${where}.timeZone`, "an IANA time zone name");
 	try {
@@ -129,30 +150,46 @@ function validateReset(raw: unknown, where: string): void {
 	} catch {
 		throw new Error(`${where}.timeZone: unknown IANA time zone ${JSON.stringify(timeZone)}`);
 	}
-	oneOf(every, ["day"], `${where}.every`);
+	oneOf(every, ["day", "week"], `${where}.every`);
+	if (every === "day" && dayOfWeek !== undefined) {
+		throw new Error(`${where}.dayOfWeek: only allowed when every is week`);
+	}
+	if (dayOfWeek !== undefined) oneOf(dayOfWeek, DAYS_OF_WEEK, `${where}.dayOfWeek`);
 }
 
 function parseWindow(raw: unknown, where: string): WindowConfig {
 	const window = object(raw, where);
-	const { name, kind, unit, scope, limits, durationMinutes, resetRule } = window;
+	const { name, kind, unit, scope, limits, durationMinutes, durationHours, resetRule } = window;
 	oneOf(kind, ["rolling", "calendar"], `${where}.kind`);
-	object(window, where, [
-		"name",
-		"kind",
-		"unit",
-		"scope",
-		"limits",
-		kind === "calendar" ? "resetRule" : "durationMinutes",
-	]);
+	object(
+		window,
+		where,
+		kind === "calendar"
+			? ["name", "kind", "unit", "scope", "limits", "resetRule"]
+			: ["name", "kind", "unit", "scope", "limits", "durationMinutes", "durationHours"],
+	);
 	textField(name, NON_BLANK, `${where}.name`, "a non-blank string");
 	oneOf(unit, ["requests", "tokens", "usd"], `${where}.unit`);
 	oneOf(scope, ["model", "provider"], `${where}.scope`);
-	if (kind === "calendar") validateReset(resetRule, `${where}.resetRule`);
-	else positive(durationMinutes, `${where}.durationMinutes`);
-	if (limits === undefined) return window as WindowConfig;
+	let normalized = window;
+	if (kind === "calendar") {
+		validateReset(resetRule, `${where}.resetRule`);
+	} else {
+		if (durationMinutes !== undefined && durationHours !== undefined) {
+			throw new Error(`${where}: durationMinutes and durationHours are mutually exclusive`);
+		}
+		if (durationHours !== undefined) {
+			positive(durationHours, `${where}.durationHours`);
+			const { durationHours: _drop, ...rest } = window;
+			normalized = { ...rest, durationMinutes: durationHours * 60 };
+		} else {
+			positive(durationMinutes, `${where}.durationMinutes`);
+		}
+	}
+	if (limits === undefined) return normalized as WindowConfig;
 	if (scope === "provider") {
 		positive(limits, `${where}.limits`);
-		return window as WindowConfig;
+		return normalized as WindowConfig;
 	}
 	const byModel: Record<string, number> = Object.create(null);
 	for (const [id, limit] of Object.entries(object(limits, `${where}.limits`))) {
@@ -160,7 +197,7 @@ function parseWindow(raw: unknown, where: string): WindowConfig {
 		positive(limit, `${where}.limits[${JSON.stringify(id)}]`);
 		byModel[id] = limit;
 	}
-	return { ...(window as WindowConfig), scope: "model", limits: byModel };
+	return { ...(normalized as WindowConfig), scope: "model", limits: byModel };
 }
 
 function parseProvider(raw: unknown, where: string): ProviderConfig {

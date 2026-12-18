@@ -24,7 +24,7 @@ import {
 	transferredTo,
 } from "./collectors.ts";
 
-import type { ProviderConfig } from "./config.ts";
+import { type DayOfWeek, type ProviderConfig, resolveQuotaGroup } from "./config.ts";
 import { PROVIDER_BLOCKED } from "./failure.ts";
 
 export { parseAnthropic, parseCodex } from "./builtin-collectors.ts";
@@ -91,7 +91,7 @@ export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanS
 	/** Absent on legacy windows. */
 	kind?: "rolling" | "calendar";
 	/** For calendar windows only; `at` is local HH:mm in `timeZone`. */
-	resetRule?: { at: string; timeZone: string; every: "day" | "week" };
+	resetRule?: { at: string; timeZone: string; every: "day" | "week"; dayOfWeek?: DayOfWeek };
 	/** Display and evidence only; never read by scoring. */
 	quantity?: Quantity;
 	/** Absent means reported. */
@@ -126,7 +126,7 @@ export interface UsageSnapshot<SpanSource extends UsageSpanSource = CollectedSpa
 	meters?: UsageMeter[];
 	pools?: CreditPool[];
 	access?: "subscription" | "metered";
-	/** Paid credits. Only `unlimited` affects decisions; a balance never bypasses a window. */
+	/** Paid credits, display-only; never bypasses a quota window. */
 	credits?: { available: boolean; unlimited: boolean; balance?: string };
 	retrievedAt: number;
 	expiresAt: number;
@@ -278,6 +278,7 @@ interface CollectorBinding {
 export class UsageService {
 	private readonly collectors = new Map<string, CollectorBinding>();
 	private providers: Readonly<Record<string, ProviderConfig>> = {};
+	private subscriptionOAuthProviders: ReadonlySet<string> = new Set();
 	/** Aliased providers whose authorized registration retired. Only `configureCollectors` re-authorizes. */
 	private readonly revoked = new Set<string>();
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
@@ -324,6 +325,21 @@ export class UsageService {
 		for (const { unbind } of stale) unbind.abort();
 	}
 
+	/** Track which providers currently use subscription OAuth so same-group peers (e.g. `openai` OAuth -> `openai-codex`) share collector snapshots. */
+	setSubscriptionOAuthProviders(providers: ReadonlySet<string>): void {
+		this.subscriptionOAuthProviders = providers;
+	}
+
+	/** Resolve a collectorless provider to a collected peer in the same `quotaGroup` (e.g. `openai` OAuth -> `openai-codex`). */
+	private collectorPeer(provider: string): string {
+		if (registrationFor(collectorIdFor(provider, this.providers))) return provider;
+		const group = resolveQuotaGroup(provider, this.providers, this.subscriptionOAuthProviders);
+		if (group === "chatgpt" && registrationFor(collectorIdFor("openai-codex", this.providers))) {
+			return "openai-codex";
+		}
+		return provider;
+	}
+
 	/**
 	 * Current usage for `provider`: cached while younger than five minutes, else a
 	 * network read (see `UsageGetOptions` for `fresh` and `force`). During failure
@@ -331,6 +347,8 @@ export class UsageService {
 	 * or an `error` snapshot when there is none. Never rejects.
 	 */
 	async get(ctx: RegistryContext, provider: string, options: UsageGetOptions = {}): Promise<UsageSnapshot> {
+		const target = this.collectorPeer(provider);
+		if (target !== provider) return this.get(ctx, target, options);
 		const now = this.transport.now();
 		if (options.signal?.aborted) return errorSnapshot(provider, "error", now, "Usage request was cancelled.");
 		const collector = this.currentCollector(provider);
@@ -463,6 +481,8 @@ export class UsageService {
 
 	/** Cached snapshot without any network read; expired data is reported `stale`. */
 	peek(provider: string): UsageSnapshot | undefined {
+		const target = this.collectorPeer(provider);
+		if (target !== provider) return this.peek(target);
 		this.currentCollector(provider);
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
@@ -477,12 +497,12 @@ export class UsageService {
 	 * when a matching window is exhausted in fresh data, or in stale data whose
 	 * known reset is still ahead (staleness cannot refill a window early). Stale
 	 * data with an unknown or past reset, missing data, and failed reads fail open.
-	 * An unlimited plan never blocks; a credit balance never bypasses a window.
+	 * Credits are display-only and never bypass a quota window.
 	 */
 	decisionFor(model: ModelRef, snapshot = this.peek(model.provider)): UsageDecision {
 		if (!snapshot || (snapshot.status !== "available" && snapshot.status !== "stale")) return { block: false };
 		const registration = this.evidence.get(snapshot);
-		if (registration?.signal.aborted || snapshot.credits?.unlimited === true) return { block: false };
+		if (registration?.signal.aborted) return { block: false };
 		const now = this.transport.now();
 		const freshUntil = snapshot[READING_FRESHNESS]?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.

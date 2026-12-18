@@ -1,0 +1,426 @@
+import { EventEmitter } from "node:events";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionCommandContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
+import { type Profile, resolveQuotaGroup } from "../src/config.ts";
+import {
+	DEFAULT_HALF_LIFE_MS,
+	DiversityQueue,
+	dampedHeadroom,
+	diversityScore,
+	WARM_SESSION_MS,
+} from "../src/diversity.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
+import { createSubscriptionRouter } from "../src/index.ts";
+import { compilePolicy, evaluatePolicy, type PolicyMember, remainingMetric } from "../src/policy.ts";
+import { type RouteEnv, Router } from "../src/router.ts";
+import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+
+const T0 = 1_800_000_000_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const modelOf = (provider: string, id: string): Model<Api> => ({ provider, id, api: "test" }) as unknown as Model<Api>;
+
+function snap(provider: string, usedPercent: number, overrides: Partial<UsageSnapshot> = {}): UsageSnapshot {
+	return {
+		provider,
+		status: "available",
+		retrievedAt: T0,
+		expiresAt: T0 + 300_000,
+		windows: [{ name: "5h", scope: "provider", usedPercent, resetAt: T0 + 5 * HOUR, durationMs: 5 * HOUR }],
+		...overrides,
+	};
+}
+
+describe("diversity math and DiversityQueue", () => {
+	it("computes dampedHeadroom, idle growth in [1, 2], zero-quota preservation, and exponential heat decay", () => {
+		expect(dampedHeadroom(0, 0.5)).toBe(0);
+		expect(dampedHeadroom(-0.1, 0.5)).toBe(0);
+		expect(dampedHeadroom(0.5, 1)).toBeCloseTo(0.5);
+		expect(dampedHeadroom(0.5, 0.01)).toBeCloseTo(10); // clamped at 0.05
+
+		expect(diversityScore(0, undefined, T0)).toBe(0);
+		expect(diversityScore(1, undefined, T0)).toBeCloseTo(2); // never routed -> A = 2, h = 0
+		expect(diversityScore(1, { heat: 1, lastRoutedAt: T0 }, T0)).toBeCloseTo(0.5); // A = 1, h = 1 -> 1 / 2
+		expect(diversityScore(1, { heat: 0, lastRoutedAt: T0 - DEFAULT_HALF_LIFE_MS }, T0)).toBeCloseTo(1.5);
+
+		let now = T0;
+		const queue = new DiversityQueue(() => now);
+		expect(queue.heatAt("a")).toBe(0);
+		expect(queue.lastRoutedAt("a")).toBeUndefined();
+		queue.record("a");
+		expect(queue.heatAt("a")).toBeCloseTo(1);
+		expect(queue.lastRoutedAt("a")).toBe(T0);
+		now += DEFAULT_HALF_LIFE_MS;
+		expect(queue.heatAt("a")).toBeCloseTo(0.5);
+		queue.record("a");
+		expect(queue.heatAt("a")).toBeCloseTo(1.5);
+		expect(queue.snapshot().get("a")?.seq).toBe(2);
+		queue.clear();
+		expect(queue.heatAt("a")).toBe(0);
+		expect(queue.snapshot().size).toBe(0);
+	});
+});
+
+describe("diversity-balanced policy and KV-cache stickiness", () => {
+	const profile: Profile = {
+		id: "div",
+		name: "Diversity",
+		policy: {
+			version: 1,
+			kind: "diversity-balanced",
+			switchMargin: 0.2,
+			stickiness: "continuation",
+			halfLifeMinutes: 5,
+		},
+		chain: [
+			{ provider: "a", id: "m1" },
+			{ provider: "b", id: "m2" },
+		],
+	};
+
+	it("spreads fresh sessions across healthy peers, stays KV-cache sticky on continuation and warm user turns, and keeps pick/explain read-only", async () => {
+		let now = T0;
+		const diversity = new DiversityQueue(() => now);
+		const snapshots = new Map<string, UsageSnapshot>([
+			["a", snap("a", 20)],
+			["b", snap("b", 20)],
+		]);
+		const router = new Router(
+			{ decisionFor: () => ({ block: false }), peek: (p) => snapshots.get(p) },
+			new ProviderDenialLatch(),
+			() => now,
+			undefined,
+			undefined,
+			diversity,
+		);
+		const env: RouteEnv = { resolve: (e) => modelOf(e.provider, e.id), quotaGroup: (m) => m.provider };
+		const req = (reason: ModelRouteRequest["reason"], previous?: Model<Api>): ModelRouteRequest => ({
+			model: modelOf("router", "div"),
+			reason,
+			thinkingLevel: "medium",
+			messages: [],
+			...(previous ? { previous: { model: previous } } : {}),
+		});
+
+		// pick and explain are strictly read-only.
+		expect(router.pick(profile, env).ok).toBe(true);
+		expect(router.explain(profile, env).chosen).toBe("a/m1");
+		expect(diversity.heatAt("a", now)).toBe(0);
+
+		// Fresh session 1 -> a, records heat on a.
+		const r1 = await router.route(profile, req("user"), env);
+		expect(r1.model.provider).toBe("a");
+		expect(diversity.heatAt("a", now)).toBe(1);
+
+		// Fresh session 2 (parallel fan-out) -> b because a has heat!
+		const r2 = await router.route(profile, req("user"), env);
+		expect(r2.model.provider).toBe("b");
+		expect(diversity.heatAt("b", now)).toBe(1);
+
+		// Mid-run continuation stays sticky on a WITHOUT mutating diversity heat.
+		const heatBefore = diversity.heatAt("a", now);
+		const cont = await router.route(profile, req("continuation", r1.model), env);
+		expect(cont.model.provider).toBe("a");
+		expect(diversity.heatAt("a", now)).toBe(heatBefore);
+
+		// Warm active-session user turn (< 5m since last route) compares unpenalized headroom with switchMargin -> stays on a!
+		now += MINUTE;
+		diversity.record("a", now); // give a extra heat; warm session should still NOT thrash KV cache!
+		const warm = await router.route(profile, req("user", r1.model), env);
+		expect(warm.model.provider).toBe("a");
+
+		// When challenger b's unpenalized headroom beats a by >20%, warm user turn switches to b.
+		snapshots.set("a", snap("a", 80, { retrievedAt: now, expiresAt: now + 300_000 }));
+		snapshots.set("b", snap("b", 10, { retrievedAt: now, expiresAt: now + 300_000 }));
+		const switched = await router.route(profile, req("user", r1.model), env);
+		expect(switched.model.provider).toBe("b");
+
+		// Cold session (>= 5m since last route) uses diversity score + switchMargin.
+		now += WARM_SESSION_MS + MINUTE;
+		snapshots.set("a", snap("a", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
+		snapshots.set("b", snap("b", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
+		const coldKeep = await router.route(profile, req("user", switched.model), env);
+		expect(coldKeep.model.provider).toBe("b");
+	});
+
+	it("handles session stickiness, missing/stale/invalid/model-scoped/unlimited-empty snapshots in diversity-balanced", () => {
+		const sessionProfile: Profile = {
+			id: "sess",
+			name: "Sess",
+			policy: { version: 1, kind: "diversity-balanced", stickiness: "session" },
+			chain: [
+				{ provider: "a", id: "sonnet" },
+				{ provider: "b", id: "opus" },
+			],
+		};
+		const members: PolicyMember[] = [
+			{ ref: { provider: "a", id: "sonnet" }, index: 0, filters: [], fresh: true, snapshot: snap("a", 10) },
+			{ ref: { provider: "b", id: "opus" }, index: 1, filters: [], fresh: true, snapshot: snap("b", 90) },
+		];
+		const sticky = evaluatePolicy(compilePolicy(sessionProfile), members, T0, {
+			reason: "user",
+			previous: "b/opus",
+		});
+		expect(sticky.chosen).toBe("b/opus");
+		expect(sticky.override).toBe("sticky");
+
+		const edgeMembers: PolicyMember[] = [
+			{ ref: { provider: "missing", id: "x" }, index: 0, filters: [], fresh: false },
+			{
+				ref: { provider: "err", id: "x" },
+				index: 1,
+				filters: [],
+				fresh: false,
+				snapshot: { provider: "err", status: "error", windows: [], retrievedAt: T0, expiresAt: T0 },
+			},
+			{
+				ref: { provider: "stale", id: "x" },
+				index: 2,
+				filters: [],
+				fresh: false,
+				snapshot: snap("stale", 10, { status: "stale", retrievedAt: T0 - HOUR, expiresAt: T0 }),
+			},
+			{
+				ref: { provider: "empty", id: "x" },
+				index: 3,
+				filters: [],
+				fresh: true,
+				snapshot: snap("empty", 10, {
+					windows: [
+						{ name: "other-family", scope: "model", families: ["opus"], usedPercent: 10 },
+						{ name: "past", scope: "provider", usedPercent: 10, resetAt: T0 - 1 },
+						{ name: "bad", scope: "provider", usedPercent: Number.NaN },
+					],
+				}),
+			},
+			{
+				ref: { provider: "unlim", id: "x" },
+				index: 4,
+				filters: [],
+				fresh: true,
+				snapshot: snap("unlim", 0, { windows: [], credits: { available: true, unlimited: true } }),
+			},
+		];
+		const evaluated = evaluatePolicy(compilePolicy(profile), edgeMembers, T0, { reason: "user" });
+		expect(evaluated.chosen).toBe("unlim/x");
+
+		// Default stickiness on diversity-balanced is "continuation" and remainingMetric preserves observed basis.
+		const defaultDiv = compilePolicy({
+			id: "d",
+			name: "d",
+			policy: { version: 1, kind: "diversity-balanced" },
+			chain: [{ provider: "a", id: "sonnet" }],
+		});
+		expect(defaultDiv.stickiness).toBe("continuation");
+		expect(
+			remainingMetric(
+				{
+					ref: { provider: "a", id: "sonnet" },
+					index: 0,
+					filters: [],
+					fresh: true,
+					snapshot: snap("a", 25, {
+						windows: [{ name: "1h", scope: "provider", usedPercent: 25, basis: "observed" }],
+					}),
+				},
+				"binding",
+				T0,
+			),
+		).toEqual({ kind: "measured", value: 0.75, limiters: ["1h"], basis: "observed" });
+
+		// Router without env.quotaGroup falls back to entry.provider when recording diversity heat.
+		const fallbackDiv = new DiversityQueue(() => T0);
+		const plainRouter = new Router(
+			{ decisionFor: () => ({ block: false }), peek: (p) => snap(p, 10) },
+			new ProviderDenialLatch(),
+			() => T0,
+			undefined,
+			undefined,
+			fallbackDiv,
+		);
+		void plainRouter.route(
+			profile,
+			{ model: modelOf("router", "div"), reason: "user", thinkingLevel: "medium", messages: [] },
+			{ resolve: (e) => modelOf(e.provider, e.id) },
+		);
+		expect(fallbackDiv.heatAt("a", T0)).toBe(1);
+	});
+});
+
+describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and outcome deduplication", () => {
+	it("resolves chatgpt quotaGroup for openai-codex and subscription OAuth openai while keeping API key separate", async () => {
+		expect(resolveQuotaGroup("openai-codex")).toBe("chatgpt");
+		expect(resolveQuotaGroup("openai", {}, new Set(["openai"]))).toBe("chatgpt");
+		expect(resolveQuotaGroup("openai", {}, new Set())).toBe("openai");
+		expect(resolveQuotaGroup("openai", { openai: { quotaGroup: "custom" } }, new Set(["openai"]))).toBe("custom");
+
+		const fetch = vi.fn(async () =>
+			Response.json({
+				rate_limit: { secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: T0 + HOUR } },
+			}),
+		);
+		const usage = new UsageService({ fetch, now: () => T0, getAccessToken: async () => "token" });
+		usage.setSubscriptionOAuthProviders(new Set(["openai", "openai-codex"]));
+		const snapshot = await usage.get({} as never, "openai");
+		expect(snapshot.provider).toBe("openai-codex");
+		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(35);
+		expect(fetch).toHaveBeenCalledTimes(1);
+
+		// Without subscription OAuth, openai does not share openai-codex's snapshot.
+		usage.setSubscriptionOAuthProviders(new Set(["openai-codex"]));
+		expect(usage.peek("openai")).toBeUndefined();
+	});
+
+	it("serves v2 deduplicated views over router:rpc:usage and deduplicates message_end + router:outcome via messageRef", async () => {
+		const now = T0;
+		const emitter = new EventEmitter();
+		const ledger = new VirtualUsageLedger(undefined, () => now);
+		const usage = new UsageService({
+			now: () => now,
+			getAccessToken: async () => "token",
+			fetch: async () =>
+				Response.json({
+					rate_limit: { secondary_window: { used_percent: 25, limit_window_seconds: 604800, reset_at: now + HOUR } },
+				}),
+		});
+		const recording = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
+		await createSubscriptionRouter({
+			config: {
+				ok: true,
+				auto: true,
+				profiles: [],
+				providers: {
+					"openai-codex": { label: { full: "Codex Custom", compact: "Cdx" } },
+					"google-ai-ultra": { label: { full: "Google Ultra Custom", compact: "GUC" } },
+					custom: {
+						windows: [
+							{ name: "1h", kind: "rolling", durationMinutes: 60, unit: "requests", scope: "provider", limits: 10 },
+							{ name: "meter-1h", kind: "rolling", durationMinutes: 60, unit: "tokens", scope: "provider" },
+						],
+					},
+				},
+			},
+			usage,
+			virtualUsage: ledger,
+			now: () => now,
+		})({
+			...recording.pi,
+			events: {
+				on: (ch, fn) => {
+					emitter.on(ch, fn);
+					return () => void emitter.off(ch, fn);
+				},
+				emit: (ch, data) => void emitter.emit(ch, data),
+			},
+		});
+
+		const models = [
+			modelOf("openai-codex", "gpt-6.1-terra"),
+			modelOf("openai", "gpt-6.1-terra"),
+			modelOf("google-ai-ultra", "gemini-4-neon"),
+			modelOf("custom", "m1"),
+		];
+		const ctx = {
+			scopedModels: [],
+			ui: { notify: vi.fn() },
+			modelRegistry: {
+				getAvailable: () => models,
+				find: (p: string, id: string) => models.find((m) => m.provider === p && m.id === id),
+				hasConfiguredAuth: () => true,
+				isUsingOAuth: (m: Model<Api>) => m.provider !== "custom",
+				getProvider: (p: string) => (p !== "custom" ? { auth: { oauth: { isSubscription: true } } } : undefined),
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+			},
+		} as unknown as ExtensionCommandContext;
+
+		await recording.handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
+		await usage.get(ctx, "openai-codex");
+
+		// Record one turn via message_end and duplicate it via router:outcome with the same messageRef -> counted once!
+		const msg = {
+			...fauxAssistantMessage("ok"),
+			provider: "custom",
+			model: "m1",
+			usage: {
+				input: 100,
+				output: 50,
+				cacheRead: 500,
+				cacheWrite: 0,
+				totalTokens: 650,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 },
+			},
+			timestamp: now,
+		};
+		await recording.handlers.get("message_end")?.[0]?.({ type: "message_end", message: msg }, ctx);
+		emitter.emit("router:outcome", {
+			provider: "custom",
+			model: "m1",
+			stopReason: "stop",
+			usage: msg.usage,
+			timestamp: now,
+			messageRef: msg,
+		});
+		const customSnap = ledger.snapshotFor({
+			provider: "custom",
+			quotaGroup: "custom",
+			declaredWindows: [
+				{ name: "1h", kind: "rolling", durationMinutes: 60, unit: "requests", scope: "provider", limits: 10 },
+			],
+			now,
+		});
+		expect(customSnap?.windows[0]?.usedPercent).toBe(10); // 1 of 10, not 2 of 10!
+
+		// v1 RPC returns { snapshots } only; v2 RPC returns { version: 2, snapshots, views } deduplicated by quotaGroup.
+		const rpc = (params: Record<string, unknown>) =>
+			new Promise<{
+				success: boolean;
+				data: {
+					version?: number;
+					snapshots: UsageSnapshot[];
+					views?: { provider: string; display: { full: string }; pools?: UsageSnapshot["pools"] }[];
+				};
+			}>((resolve) => {
+				const requestId = `req-${Math.random()}`;
+				emitter.once(`router:rpc:usage:reply:${requestId}`, resolve);
+				emitter.emit("router:rpc:usage", { requestId, ...params });
+			});
+
+		const v1 = await rpc({});
+		expect(v1.data.version).toBeUndefined();
+		expect(v1.data.views).toBeUndefined();
+
+		const v2 = await rpc({ version: 2 });
+		expect(v2.data.version).toBe(2);
+		const viewProviders = v2.data.views?.map((v) => v.provider) ?? [];
+		expect(viewProviders).toContain("openai-codex");
+		expect(viewProviders).not.toContain("openai"); // deduplicated into chatgpt group with openai-codex
+		expect(viewProviders).toContain("google-ai-ultra");
+		expect(viewProviders).toContain("custom");
+		expect(v2.data.views?.find((v) => v.provider === "openai-codex")?.display.full).toBe("Codex Custom");
+		expect(v2.data.views?.find((v) => v.provider === "google-ai-ultra")?.display.full).toBe("Google Ultra Custom");
+
+		// Calling v2 RPC before openai-codex is cached exercises groupHasCollector for openai OAuth.
+		usage.invalidate("openai-codex");
+		const v2Cold = await rpc({ version: 2 });
+		expect(v2Cold.data.views?.some((v) => v.provider === "openai")).toBe(false);
+
+		// v2 RPC forwards pools when a collector snapshot includes them.
+		const poolSnap: UsageSnapshot = {
+			provider: "anthropic",
+			status: "available",
+			windows: [{ name: "five_hour", scope: "provider", usedPercent: 10 }],
+			pools: [{ name: "extra", unit: "usd", role: "overage", balance: 5 }],
+			retrievedAt: now,
+			expiresAt: now + 60_000,
+		};
+		vi.spyOn(usage, "peek").mockImplementation((p) => (p === "anthropic" ? poolSnap : undefined));
+		const v2Pool = await rpc({ version: 2 });
+		expect(v2Pool.data.views?.find((v) => v.provider === "anthropic")?.pools).toEqual(poolSnap.pools);
+	});
+});

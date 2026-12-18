@@ -221,7 +221,9 @@ function selectorLabel(selector: Selector): WindowLabel {
 
 function chooseWindows(raw: unknown, display: Display, legacy: boolean): PercentCell[] {
 	const windows = buckets(raw).filter(
-		({ raw, families }) => (raw.basis === undefined || raw.basis === "reported") && (!legacy || families.length === 0),
+		({ raw, families }) =>
+			(raw.basis === undefined || raw.basis === "reported" || raw.basis === "observed" || raw.basis === "inferred") &&
+			(!legacy || families.length === 0),
 	);
 	const reading = (
 		{ raw, label, families }: (typeof windows)[number],
@@ -232,6 +234,7 @@ function chooseWindows(raw: unknown, display: Display, legacy: boolean): Percent
 		...override,
 		// Only legacy rows name an unknown span `quota`; generic rows keep the bucket's own name.
 		...(legacy && label.span === "assumed" && { name: "quota" }),
+		...(raw.basis === "inferred" && label.span === undefined && { span: "inferred" as const }),
 		kind: "percent",
 		key,
 		families,
@@ -246,14 +249,18 @@ function chooseWindows(raw: unknown, display: Display, legacy: boolean): Percent
 	return show.flatMap((selector, i) => {
 		const chosenLabel = selectorLabel(selector);
 		const key = JSON.stringify(selector);
+		const isReported = (entry: Record<string, unknown>) => entry.basis === undefined || entry.basis === "reported";
 		let matches = windows.filter(({ raw }) =>
 			"name" in selector
 				? raw.name === selector.name
 				: raw.spanSource === undefined && (legacy || raw.durationMs === undefined)
 					? // A snapshot without span provenance predates spans: its `7d` bucket is the weekly one.
 						raw.name === "7d" && (legacy || selector.durationMs === WEEK_MS)
-					: !spanOf(raw) && raw.durationMs === selector.durationMs,
+					: !spanOf(raw) && isReported(raw) && raw.durationMs === selector.durationMs,
 		);
+		if (!matches.length && "durationMs" in selector) {
+			matches = windows.filter(({ raw }) => !spanOf(raw) && !isReported(raw) && raw.durationMs === selector.durationMs);
+		}
 		if (legacy) matches = "name" in selector ? matches.slice(-1) : matches.slice(0, 1);
 		const matched = matches.length > 0;
 		if (!matched && "durationMs" in selector) {
@@ -1039,7 +1046,7 @@ export function createQuotaPoller(deps: PollerDeps): QuotaPoller {
 		});
 		token.timer = setT(() => settle(token, undefined), REPLY_TIMEOUT_MS);
 		try {
-			deps.events.emit(USAGE_CHANNEL, { requestId, refresh: true });
+			deps.events.emit(USAGE_CHANNEL, { requestId, refresh: true, version: 2 });
 		} catch {
 			settle(token, undefined);
 		}

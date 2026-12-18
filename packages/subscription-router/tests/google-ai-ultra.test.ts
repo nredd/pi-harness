@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_COLLECTORS } from "../src/builtin-collectors.ts";
 import { collectedProviders, collectorFor } from "../src/collectors.ts";
 import { type Profile, parseConfigDocument } from "../src/config.ts";
+import { DiversityQueue } from "../src/diversity.ts";
 import { AllowanceCooldown, DEFAULT_ALLOWANCE_COOLDOWN_MS, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
 import { automaticProfiles, resolveFamilies } from "../src/families.ts";
@@ -16,6 +17,7 @@ import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainin
 import { type RouteEnv, Router } from "../src/router.ts";
 import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
+import { DEFAULT_VIRTUAL_WINDOWS, VirtualUsageLedger } from "../src/virtual-usage.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -29,10 +31,13 @@ const GOOGLE_API = { provider: "google", id: "gemini-4-neon" };
 const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
 	({ provider: entry.provider, id: entry.id, api: "test" }) as unknown as Model<Api>;
 
-const measured = (score: number): QuotaScore => ({ kind: "measured", score, window: "5h" });
+const measured = (score: number, basis?: "observed" | "inferred"): QuotaScore => ({
+	kind: "measured",
+	score,
+	window: "5h",
+	...(basis ? { basis } : {}),
+});
 const fallback: QuotaScore = { kind: "fallback", reason: "usage missing" };
-const unmeasuredSub: QuotaScore = { kind: "unmeasured-subscription" };
-const unlimited: QuotaScore = { kind: "unlimited" };
 
 const ULTRA_MONTHLY_LIMIT =
 	"429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect";
@@ -88,38 +93,41 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		expect(byId.review).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-sonnet-5-5"]);
 	});
 
-	it("ranks unlimited > unmeasured subscription > measured > fallback without promoting paid API keys", () => {
-		expect(scoreQuota(ULTRA_NEON, undefined, T0, false, true)).toEqual(unmeasuredSub);
-		expect(
-			scoreQuota(
-				ULTRA_NEON,
-				{ provider: "google-ai-ultra", status: "unavailable", windows: [], retrievedAt: T0, expiresAt: T0 },
-				T0,
-				false,
-				true,
-			),
-		).toEqual(unmeasuredSub);
-		expect(scoreQuota(GOOGLE_API, undefined, T0, false, false)).toEqual(fallback);
-		expect(formatScore(unmeasuredSub)).toBe("unmeasured subscription (preferred)");
+	it("ranks collector and virtually-tracked subscriptions on one measured scale above paid API fallback", () => {
+		const ledger = new VirtualUsageLedger(undefined, () => T0);
+		const ultraSnap = ledger.snapshotFor({
+			provider: "google-ai-ultra",
+			quotaGroup: "google-ai-ultra",
+			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			now: T0,
+		});
+		const ultraScore = scoreQuota(ULTRA_NEON, ultraSnap as UsageSnapshot, T0, true);
+		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "inferred" });
+		expect(scoreQuota(GOOGLE_API, undefined, T0, false)).toEqual(fallback);
+		expect(formatScore(ultraScore)).toContain("~score 1.000");
+		expect(formatScore(ultraScore)).toContain("(estimated)");
 
-		// Prefers unmeasured subscription over measured, even when measured came earlier in chain.
-		expect(selectCandidate([measured(0.95), unmeasuredSub, fallback], "balanced")).toBe(1);
-		// Fresh unlimited still beats unmeasured subscription.
-		expect(selectCandidate([unmeasuredSub, unlimited, measured(0.95)], "balanced")).toBe(1);
-		// Paid API keys (fallback) remain behind measured subscriptions.
-		expect(selectCandidate([fallback, measured(0.5)], "balanced")).toBe(1);
-		// Incumbent on unmeasured subscription stays sticky on tie, yields only to unlimited.
-		expect(selectCandidate([unmeasuredSub, unmeasuredSub], "balanced", 1)).toBe(1);
-		expect(selectCandidate([unlimited, unmeasuredSub], "balanced", 1)).toBe(0);
+		// Collector-backed measured peer with higher headroom beats virtual subscription; no monopoly.
+		expect(selectCandidate([measured(0.5, "inferred"), measured(0.95), fallback], "balanced")).toBe(1);
+		// Virtual subscription with higher headroom beats busier collector peer, and both beat paid API fallback.
+		expect(selectCandidate([measured(0.3), measured(0.9, "inferred"), fallback], "balanced")).toBe(1);
+		expect(selectCandidate([fallback, measured(0.5, "inferred")], "balanced")).toBe(1);
 	});
 
-	it("applies the same unmeasured-subscription ranking in policy v1", () => {
+	it("applies the same unified measured scale in policy v1 without unmeasured monopoly", () => {
+		const ledger = new VirtualUsageLedger(undefined, () => T0);
+		const ultraSnap = ledger.snapshotFor({
+			provider: "google-ai-ultra",
+			quotaGroup: "google-ai-ultra",
+			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			now: T0,
+		}) as UsageSnapshot;
 		const ultraMember: PolicyMember = {
 			ref: ULTRA_NEON,
 			index: 0,
 			filters: [{ name: "registered-authenticated", result: { outcome: "pass" } }],
-			fresh: false,
-			unmeasuredSubscription: true,
+			snapshot: ultraSnap,
+			fresh: true,
 		};
 		const sonnetMember: PolicyMember = {
 			ref: SONNET,
@@ -139,31 +147,19 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			index: 2,
 			filters: [{ name: "registered-authenticated", result: { outcome: "pass" } }],
 			fresh: false,
-			unmeasuredSubscription: false,
 		};
-		expect(remainingMetric(ultraMember, "binding", T0)).toEqual({ kind: "unmeasured-subscription" });
-		expect(
-			remainingMetric(
-				{
-					...ultraMember,
-					snapshot: {
-						provider: "google-ai-ultra",
-						status: "unavailable",
-						windows: [],
-						retrievedAt: T0,
-						expiresAt: T0,
-					},
-				},
-				"binding",
-				T0,
-			),
-		).toEqual({ kind: "unmeasured-subscription" });
-		expect(remainingMetric({ ...ultraMember, snapshot: sonnetMember.snapshot, fresh: true }, "binding", T0)).toEqual({
+		expect(remainingMetric(ultraMember, "binding", T0)).toEqual({
 			kind: "measured",
-			value: 0.9,
-			limiters: ["weekly"],
+			value: 1,
+			limiters: ["5h", "30d"],
+			basis: "inferred",
 		});
-		expect(metricScore({ kind: "unmeasured-subscription" })).toEqual({ kind: "unmeasured-subscription" });
+		expect(metricScore(remainingMetric(ultraMember, "binding", T0))).toEqual({
+			kind: "measured",
+			score: 1,
+			window: "5h,30d",
+			basis: "inferred",
+		});
 		expect(remainingMetric(apiMember, "binding", T0)).toEqual({ kind: "unknown", reason: "usage missing" });
 
 		const profile: Profile = {
@@ -177,23 +173,13 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			{ ...ultraMember, index: 1 },
 			{ ...apiMember, index: 2 },
 		];
+		// Incumbent sonnet (0.9) is within 20% of ultra (1.0), so hysteresis keeps sonnet!
 		const evaluated = evaluatePolicy(compilePolicy(profile), ordered, T0, {
 			reason: "user",
 			previous: refKey(SONNET),
 		});
-		expect(evaluated.chosen).toBe(refKey(ULTRA_NEON));
-
-		// Incumbent unmeasured-subscription stays sticky on user prompt against another unmeasured-subscription.
-		const tied = [
-			{ ...ultraMember, index: 0 },
-			{ ...ultraMember, ref: { provider: "openai", id: "gpt-6" }, index: 1 },
-		];
-		const kept = evaluatePolicy(compilePolicy(profile), tied, T0, {
-			reason: "user",
-			previous: "openai/gpt-6",
-		});
-		expect(kept.chosen).toBe("openai/gpt-6");
-		expect(kept.override).toBe("hysteresis");
+		expect(evaluated.chosen).toBe(refKey(SONNET));
+		expect(evaluated.override).toBe("hysteresis");
 	});
 });
 
@@ -211,6 +197,9 @@ describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
 		["429 You've reached your monthly allowance. Resets in 2d.", T0 + 2 * DAY],
 		["429 You've reached today's allowance. Resets in 6h.", T0 + 6 * HOUR],
 		["429 Daily quota exceeded. Resets in 6h.", T0 + 6 * HOUR],
+		["429 Weekly usage limit reached. Resets in 3d.", T0 + 3 * DAY],
+		["429 You've reached your 5-hour limit. Resets in 2h.", T0 + 2 * HOUR],
+		["429 Session limit exceeded. Resets in 45m.", T0 + 45 * MINUTE],
 		[
 			'Google Interactions API error (429): {"error":{"code":429,"message":"Monthly quota exceeded. Resets in 30m."}}',
 			T0 + 30 * MINUTE,
@@ -308,10 +297,11 @@ describe("router integration with google-ai-ultra", () => {
 		cleanupHarness = undefined;
 	});
 
-	it("prefers google-ai-ultra in balanced and v1 explain, fails over on cooldown, and routes paid API keys after measured", async () => {
+	it("competes google-ai-ultra via virtual usage in balanced and v1 explain, fails over on cooldown, and routes paid API keys after measured", async () => {
 		let now = T0;
 		let monotonic = 0;
 		const cooldowns = new AllowanceCooldown(() => monotonic);
+		const ledger = new VirtualUsageLedger(undefined, () => now);
 		const snapshots = new Map<string, UsageSnapshot>([
 			[
 				"anthropic",
@@ -320,14 +310,23 @@ describe("router integration with google-ai-ultra", () => {
 					status: "available",
 					retrievedAt: now,
 					expiresAt: now + 300_000,
-					windows: [{ name: "seven_day", scope: "provider", usedPercent: 10, resetAt: now + HOUR, durationMs: HOUR }],
+					windows: [{ name: "seven_day", scope: "provider", usedPercent: 50, resetAt: now + HOUR, durationMs: HOUR }],
 				},
 			],
 		]);
 		const router = new Router(
 			{
 				decisionFor: () => ({ block: false }),
-				peek: (provider) => snapshots.get(provider),
+				peek: (provider) =>
+					snapshots.get(provider) ??
+					(provider === "google-ai-ultra"
+						? (ledger.snapshotFor({
+								provider,
+								quotaGroup: provider,
+								defaultWindows: DEFAULT_VIRTUAL_WINDOWS[provider],
+								now,
+							}) as UsageSnapshot)
+						: undefined),
 			},
 			new ProviderDenialLatch(),
 			() => now,
@@ -342,7 +341,7 @@ describe("router integration with google-ai-ultra", () => {
 		};
 		const env: RouteEnv = {
 			resolve: modelOf,
-			isUnmeasuredSubscription: (model) => model.provider === "google-ai-ultra",
+			isSubscriptionOAuth: (model) => model.provider === "google-ai-ultra",
 		};
 		const request: ModelRouteRequest = {
 			model: { provider: "router", id: "default", api: "pi-virtual" } as Model<Api>,
@@ -351,7 +350,7 @@ describe("router integration with google-ai-ultra", () => {
 			messages: [],
 		};
 
-		// Prefers unmeasured google-ai-ultra over measured anthropic (even though anthropic is earlier in chain).
+		// Unused google-ai-ultra (1.0) outscores 50%-used anthropic (0.5), even though anthropic is earlier in chain.
 		expect((await router.route(profile, request, env)).model.provider).toBe("google-ai-ultra");
 		expect(router.explain(profile, env).chosen).toBe(refKey(ULTRA_NEON));
 		expect(router.admit("router/default", new Map([[profile.id, profile]]), env)).toEqual({
@@ -373,7 +372,7 @@ describe("router integration with google-ai-ultra", () => {
 		});
 
 		// Changing the provider to API-key authentication must not apply a subscription cooldown.
-		const apiEnv: RouteEnv = { resolve: modelOf, isUnmeasuredSubscription: () => false };
+		const apiEnv: RouteEnv = { resolve: modelOf, isSubscriptionOAuth: () => false };
 		expect(router.admit("google-ai-ultra/gemini-4-neon", new Map(), apiEnv)).toEqual({
 			ok: true,
 			resolvedModel: "google-ai-ultra/gemini-4-neon",
@@ -439,7 +438,7 @@ describe("router integration with google-ai-ultra", () => {
 			now: () => now,
 			getAccessToken: async () => "synthetic",
 			fetch: async () =>
-				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + HOUR).toISOString() } }),
+				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + 7 * DAY).toISOString() } }),
 		});
 		const tiers = vi.fn();
 		const harness = await createHarness({
@@ -553,7 +552,7 @@ describe("router integration with google-ai-ultra", () => {
 			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
 		]);
 
-		// Portable `router:rpc:admit` prefers google-ai-ultra and fails over to anthropic during cooldown.
+		// Portable `router:rpc:admit` spreads across healthy providers via diversity heat and fails over during cooldown.
 		const admitPortable = (requestId: string) =>
 			new Promise<unknown>((resolve) => {
 				emitter.once(`router:rpc:admit:reply:${requestId}`, resolve);
@@ -580,12 +579,20 @@ describe("router integration with google-ai-ultra", () => {
 			success: true,
 			data: { ok: true, resolvedModel: "google-ai-ultra/gemini-4-neon" },
 		});
+		// Second portable admission fans out to anthropic because google-ai-ultra carries dispatch heat.
+		expect(await admitPortable("portable-second")).toEqual({
+			success: true,
+			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },
+		});
 		cooldowns.record("google-ai-ultra", now, now + HOUR);
 		expect(await admitPortable("portable-during")).toEqual({
 			success: true,
 			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },
 		});
 		cooldowns.clear();
+		const diversity = new DiversityQueue(() => now);
+		diversity.record("google-ai-ultra", now);
+		expect(diversity.heatAt("google-ai-ultra", now)).toBe(1);
 
 		// Collected providers and transient 429s do not record allowance cooldowns; non-error completions clear them.
 		await handlers.get("message_end")?.[0]?.(

@@ -11,7 +11,7 @@ import type { ChainEntry, Profile } from "../src/config.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { formatDecision, type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
-import { selectCandidate } from "../src/selection.ts";
+import { type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { type UsageDecision, UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { ExhaustionTracker as LegacyTracker } from "./fixtures/legacy-oracle/exhaustion.ts";
 import {
@@ -127,7 +127,7 @@ function input(random: Generator): Input {
 			retrievedAt: NOW - random.choose([-1000, 0, 300_000, 899_999, 900_000, 900_001, 3_600_000]),
 			expiresAt: NOW + random.choose([-1, 0, 1, 300_000]),
 			windows: Array.from({ length: random.integer(6) }, (_, index) => window(random, index)),
-			credits: random.integer(4) === 0 ? { available: true, unlimited: random.integer(2) === 0 } : undefined,
+			credits: random.integer(4) === 0 ? { available: true, unlimited: false } : undefined,
 		};
 	}
 	return {
@@ -334,9 +334,8 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 		);
 		expect(h.currentCalls, label).toEqual(h.oracleCalls);
 		expect(state, label).toEqual(before);
-		const scores: LegacyQuotaScore[] = Array.from({ length: random.integer(8) }, () =>
-			random.choose<LegacyQuotaScore>([
-				{ kind: "unlimited" },
+		const scores: QuotaScore[] = Array.from({ length: random.integer(8) }, () =>
+			random.choose<QuotaScore>([
 				{ kind: "fallback", reason: "synthetic unknown" },
 				{
 					kind: "measured",
@@ -348,7 +347,7 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 		);
 		const incumbent = random.choose([undefined, -1, random.integer(8)]);
 		expect(selectCandidate(scores, state.profile.strategy, incumbent), label).toBe(
-			legacySelectCandidate(scores, state.profile.strategy, incumbent),
+			legacySelectCandidate(scores as LegacyQuotaScore[], state.profile.strategy, incumbent),
 		);
 	}
 	expect(mixedKnowledge).toBeGreaterThan(100);
@@ -356,3 +355,43 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 	expect([...reasons].sort()).toEqual(["continuation", "direct", "user"]);
 	expect([...strategies].sort()).toEqual(["balanced", "omitted", "ordered"]);
 }, 30_000);
+
+it("credits.unlimited no longer outranks measured windows or bypasses exhausted windows (#1794)", () => {
+	const model = { provider: "a", id: "sonnet" };
+	const usage = new UsageService({
+		now: () => NOW,
+		fetch: async () => {
+			throw new Error("no network");
+		},
+		getAccessToken: async () => undefined,
+	});
+	const exhaustedUnlimited: UsageSnapshot = {
+		provider: "a",
+		status: "available",
+		retrievedAt: NOW,
+		expiresAt: NOW + 60_000,
+		windows: [{ name: "5h", scope: "provider", usedPercent: 100, resetAt: NOW + 60_000, durationMs: 300_000 }],
+		credits: { available: true, unlimited: true },
+	};
+	expect(usage.decisionFor(model, exhaustedUnlimited).block).toBe(true);
+	const lowWindowUnlimited: UsageSnapshot = {
+		...exhaustedUnlimited,
+		windows: [{ name: "5h", scope: "provider", usedPercent: 90, resetAt: NOW + 300_000, durationMs: 300_000 }],
+	};
+	const healthyMeasured: UsageSnapshot = {
+		provider: "b",
+		status: "available",
+		retrievedAt: NOW,
+		expiresAt: NOW + 60_000,
+		windows: [{ name: "5h", scope: "provider", usedPercent: 10, resetAt: NOW + 300_000, durationMs: 300_000 }],
+	};
+	const lowScore = scoreQuota(model, lowWindowUnlimited, NOW, true);
+	const healthyScore = scoreQuota({ provider: "b", id: "terra" }, healthyMeasured, NOW, true);
+	expect(selectCandidate([lowScore, healthyScore], "balanced")).toBe(1);
+	const emptyUnlimited: UsageSnapshot = { ...exhaustedUnlimited, windows: [] };
+	expect(scoreQuota(model, emptyUnlimited, NOW, true)).toEqual({
+		kind: "measured",
+		score: 1,
+		window: "unlimited",
+	});
+});

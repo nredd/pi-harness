@@ -431,21 +431,30 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
           {
             "model": "a/sonnet",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.30000000000000004,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "b/terra",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.8,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "c/third",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.7,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           }
@@ -454,7 +463,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: unlimited, data 0m old\\n    b/terra: unlimited, data 0m old\\n    c/third: unlimited, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -503,21 +512,30 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
           {
             "model": "a/sonnet",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.30000000000000004,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "b/terra",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.8,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "c/third",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.7,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           }
@@ -526,7 +544,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: unlimited, data 0m old\\n    b/terra: unlimited, data 0m old\\n    c/third: unlimited, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1505,21 +1523,30 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
           {
             "model": "a/sonnet",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.30000000000000004,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "b/terra",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.8,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "c/third",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.7,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           }
@@ -1528,7 +1555,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: unlimited, data 0m old\\n    b/terra: unlimited, data 0m old\\n    c/third: unlimited, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -1579,21 +1606,30 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
           {
             "model": "a/sonnet",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.30000000000000004,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "b/terra",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.8,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "c/third",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.7,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           }
@@ -1602,7 +1638,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: unlimited, data 0m old\\n    b/terra: unlimited, data 0m old\\n    c/third: unlimited, data 0m old"
+      "2030-01-01T00:00:00Z router/golden direct -> a/sonnet (ordered)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
@@ -2521,21 +2557,30 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
           {
             "model": "a/sonnet",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.30000000000000004,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "b/terra",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.8,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           },
           {
             "model": "c/third",
             "quota": {
-              "kind": "unlimited"
+              "kind": "measured",
+              "score": 0.7,
+              "window": "weekly",
+              "roundoff": 8.881784197001252e-16
             },
             "ageMs": 0
           }
@@ -2544,12 +2589,12 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
       }
     ],
     "text": [
-      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: unlimited, data 0m old\\n    b/terra: unlimited, data 0m old\\n    c/third: unlimited, data 0m old"
+      "2030-01-01T00:00:00Z router/golden user -> b/terra (balanced)\\n    a/sonnet: score 0.300, limiting weekly, data 0m old\\n    b/terra: score 0.800, limiting weekly, data 0m old\\n    c/third: score 0.700, limiting weekly, data 0m old"
     ],
     "reads": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "a/sonnet"
+      "resolvedModel": "b/terra"
     }
   },
   {
@@ -2589,7 +2634,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "reads": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "a/sonnet"
+      "resolvedModel": "b/terra"
     }
   },
   {
@@ -2629,7 +2674,7 @@ exports[`preserves legacy routes, diagnostics, errors and admissions byte for by
     "reads": [],
     "admission": {
       "ok": true,
-      "resolvedModel": "a/sonnet"
+      "resolvedModel": "b/terra"
     }
   },
   {

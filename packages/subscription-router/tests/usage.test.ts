@@ -64,9 +64,10 @@ describe("UsageService", () => {
 		const other = await import("../src/usage.ts");
 		clock.now += 10 * MINUTE;
 		expect(other.isFreshReading(snapshot, clock.now)).toBe(true);
+		snapshot.windows = [];
 		snapshot.credits = { available: true, unlimited: true };
-		expect(scoreQuota(SONNET, snapshot, clock.now)).toEqual({ kind: "unlimited" });
-		expect(observedScore(SONNET, snapshot, clock.now, false).kind).not.toBe("unlimited");
+		expect(scoreQuota(SONNET, snapshot, clock.now)).toEqual({ kind: "measured", score: 1, window: "unlimited" });
+		expect(observedScore(SONNET, snapshot, clock.now, false).kind).toBe("fallback");
 		elapsed = 5 * MINUTE;
 		expect(other.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
@@ -185,15 +186,20 @@ describe("UsageService", () => {
 			chain: [SONNET],
 			policy: { version: 1, kind: "remaining-balanced" },
 		} as never;
+		snapshot.windows = [];
 		const row = policyB.evaluatePolicy(
 			policyB.compilePolicy(profile),
 			[{ ref: SONNET, index: 0, filters: [], snapshot, fresh }],
 			clock.now,
 			{ reason: "user" },
 		).members[0];
-		expect(row?.legacyScore).toEqual({ kind: "unlimited" });
-		expect(row?.metric).toEqual({ kind: "unlimited" });
-		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({ kind: "unlimited" });
+		expect(row?.legacyScore).toEqual({ kind: "measured", score: 1, window: "unlimited" });
+		expect(row?.metric).toEqual({ kind: "measured", value: 1, limiters: ["unlimited"] });
+		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({
+			kind: "measured",
+			score: 1,
+			window: "unlimited",
+		});
 		elapsed = 5 * MINUTE;
 		expect(usageB.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
@@ -743,7 +749,7 @@ describe("UsageService", () => {
 		expect(decision.block).toBe(true);
 	});
 
-	it("never blocks an unlimited Codex plan", async () => {
+	it("blocks an exhausted Codex window even when credits.unlimited is true", async () => {
 		const { service } = harness([
 			{
 				body: {
@@ -753,7 +759,7 @@ describe("UsageService", () => {
 			},
 		]);
 		await service.get(ctx, "openai-codex");
-		expect(service.decisionFor({ provider: "openai-codex", id: "gpt-5-codex" }).block).toBe(false);
+		expect(service.decisionFor({ provider: "openai-codex", id: "gpt-5-codex" }).block).toBe(true);
 	});
 
 	it.each(["openrouter", "__proto__", "constructor", "toString"])(

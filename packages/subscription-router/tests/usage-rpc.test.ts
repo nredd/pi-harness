@@ -1036,8 +1036,12 @@ it("spends expiring weekly quota on cheap work, then balances again after reset"
 	};
 	const hour = 60 * MINUTE;
 	expect(await pick(0)).toBe("anthropic"); // 70% left over a week beats 10% over half a week.
-	expect(await pick(week / 2 - hour)).toBe("openai-codex"); // Only one hour left to use 10%.
+	h.advance(week / 2 - hour);
+	vi.setSystemTime(Date.now() + week / 2 - hour);
+	await h.usage.get(ctx, "anthropic");
+	await h.usage.get(ctx, "openai-codex");
 	expect((await h.admit({ model: "router/cheap" })).data).toMatchObject({ resolvedModel: "openai-codex/gpt-7-luna" });
+	expect(await pick(0)).toBe("openai-codex"); // Only one hour left to use 10%.
 	expect(await pick(hour)).toBe("anthropic"); // 70% over half a week beats 100% over a week.
 });
 

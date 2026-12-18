@@ -23,8 +23,10 @@ import {
 	type Profile,
 	type ProviderConfig,
 	ROUTER_PROVIDER,
+	resolveQuotaGroup,
 	THINKING_LEVELS,
 } from "./config.ts";
+import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies } from "./families.ts";
@@ -32,8 +34,16 @@ import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
-import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
+import {
+	collectorIdFor,
+	type RegistryContext,
+	UsageService,
+	type UsageSnapshot,
+	type UsageSpanSource,
+} from "./usage.ts";
+import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
+import { billableTokens, DEFAULT_VIRTUAL_WINDOWS, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -64,7 +74,12 @@ const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
 export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
+	Partial<
+		Pick<
+			UsageService,
+			"invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard" | "setSubscriptionOAuthProviders"
+		>
+	>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -72,6 +87,8 @@ export interface SubscriptionRouterOptions {
 	usage: RouterUsage;
 	tracker?: ProviderDenialLatch;
 	cooldowns?: AllowanceCooldown;
+	virtualUsage?: VirtualUsageLedger;
+	diversity?: DiversityQueue;
 	now?: () => number;
 }
 
@@ -79,6 +96,9 @@ interface Shared {
 	usage: RouterUsage;
 	tracker: ProviderDenialLatch;
 	cooldowns: AllowanceCooldown;
+	virtualUsage: VirtualUsageLedger;
+	diversity: DiversityQueue;
+	observedMessages: WeakSet<object>;
 	view?: ViewStore;
 }
 
@@ -111,6 +131,13 @@ function sessionDecisions(manager: object | undefined): SessionDecisions {
 	return state;
 }
 
+const DEFAULT_VIRTUAL_DISPLAY: Readonly<Record<string, ProviderDisplay>> = Object.freeze({
+	"google-ai-ultra": { full: "Google AI Ultra", compact: "Ultra" },
+	xai: { full: "xAI", compact: "xAI" },
+	"github-copilot": { full: "GitHub Copilot", compact: "Copilot" },
+	openai: { full: "OpenAI", compact: "OAI" },
+});
+
 function shared(): Shared {
 	const host = globalThis as typeof globalThis & { [SHARED_KEY]?: Partial<Shared> };
 	if (!host[SHARED_KEY]) {
@@ -118,23 +145,59 @@ function shared(): Shared {
 		const agentDir = getAgentDir();
 		const tracker = new ProviderDenialLatch(join(agentDir, "router-state", "provider-denials"));
 		const cooldowns = new AllowanceCooldown();
-		host[SHARED_KEY] = { usage, tracker, cooldowns, view: bindViewStore(agentDir, usage) };
+		const virtualUsage = new VirtualUsageLedger(new FileVirtualUsageStore(agentDir));
+		const diversity = new DiversityQueue();
+		const observedMessages = new WeakSet<object>();
+		host[SHARED_KEY] = {
+			usage,
+			tracker,
+			cooldowns,
+			virtualUsage,
+			diversity,
+			observedMessages,
+			view: bindViewStore(agentDir, usage),
+		};
 	}
 	host[SHARED_KEY].cooldowns ??= new AllowanceCooldown();
+	host[SHARED_KEY].virtualUsage ??= new VirtualUsageLedger(new FileVirtualUsageStore(getAgentDir()));
+	host[SHARED_KEY].diversity ??= new DiversityQueue();
+	host[SHARED_KEY].observedMessages ??= new WeakSet<object>();
 	return host[SHARED_KEY] as Shared;
+}
+
+function subscriptionOAuthSet(ctx: RegistryContext | undefined): Set<string> {
+	const result = new Set<string>();
+	if (!ctx?.modelRegistry?.getAvailable) return result;
+	for (const model of ctx.modelRegistry.getAvailable()) {
+		if (
+			ctx.modelRegistry.isUsingOAuth?.(model) === true &&
+			ctx.modelRegistry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
+		) {
+			result.add(model.provider);
+		}
+	}
+	return result;
+}
+
+function isModelSubscriptionOAuth(ctx: RegistryContext, model: { provider: string }): boolean {
+	return (
+		ctx.modelRegistry?.isUsingOAuth?.(model as never) === true &&
+		ctx.modelRegistry?.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
+	);
 }
 
 /** `RouteEnv` backed by the model registry. Retries never confirm evidence here (cuts R2-R4), so it has no `refresh`. */
 function routeEnv(ctx: RegistryContext, declarations: Readonly<Record<string, ProviderConfig>>): RouteEnv {
 	return {
 		resolve: (entry: ChainEntry) => {
-			const model = ctx.modelRegistry.find(entry.provider, entry.id);
+			const model = ctx.modelRegistry?.find?.(entry.provider, entry.id);
 			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
 		},
-		isUnmeasuredSubscription: (model) =>
-			collectorFor(collectorIdFor(model.provider, declarations)) === undefined &&
-			ctx.modelRegistry.isUsingOAuth?.(model) === true &&
-			ctx.modelRegistry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true,
+		isSubscriptionOAuth: (model) => isModelSubscriptionOAuth(ctx, model),
+		quotaGroup: (model) => {
+			const subOAuth = isModelSubscriptionOAuth(ctx, model) ? new Set([model.provider]) : undefined;
+			return resolveQuotaGroup(model.provider, declarations, subOAuth);
+		},
 	};
 }
 
@@ -226,9 +289,41 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					usage: options.usage,
 					tracker: options.tracker ?? new ProviderDenialLatch(),
 					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
+					virtualUsage: options.virtualUsage ?? new VirtualUsageLedger(undefined, now),
+					diversity: options.diversity ?? new DiversityQueue(now),
+					observedMessages: new WeakSet<object>(),
 				}
 			: shared();
-		const { usage: cache, tracker, cooldowns } = state;
+		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
+		const config = options?.config ?? (await loadConfig(getAgentDir()));
+		const declarations = (config.ok ? config.providers : undefined) ?? {};
+		const autoEnabled = config.ok && config.auto === true;
+		let registry: RegistryContext | undefined;
+
+		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean => {
+			if (collectorFor(collectorIdFor(provider, declarations)) !== undefined) return true;
+			const group = resolveQuotaGroup(provider, declarations, subOAuth);
+			return group === "chatgpt" && collectorFor(collectorIdFor("openai-codex", declarations)) !== undefined;
+		};
+
+		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
+			const subOAuth = subscriptionOAuthSet(registry);
+			const group = resolveQuotaGroup(provider, declarations, subOAuth);
+			const declaredWindows = declarations[provider]?.windows;
+			const useDefaults =
+				autoEnabled &&
+				declaredWindows === undefined &&
+				subOAuth.has(provider) &&
+				!groupHasCollector(provider, subOAuth);
+			return virtualUsage.snapshotFor({
+				provider,
+				quotaGroup: group,
+				declaredWindows,
+				defaultWindows: useDefaults ? DEFAULT_VIRTUAL_WINDOWS[provider] : undefined,
+				now: now(),
+			});
+		};
+
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
 		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch.
 		const usage: RouterUsage = {
@@ -246,13 +341,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					expiresAt: at,
 				});
 			},
-			peek: (provider) => (tracker.isDenied(provider) ? undefined : cache.peek(provider)),
-			decisionFor: (...args) => cache.decisionFor(...args),
+			peek: (provider) => {
+				if (tracker.isDenied(provider)) return undefined;
+				return cache.peek(provider) ?? (virtualSnapshotFor(provider) as UsageSnapshot | undefined);
+			},
+			decisionFor: (model, snapshot) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider)),
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
 			configureCollectors: cache.configureCollectors?.bind(cache),
 			stopReads: cache.stopReads?.bind(cache),
+			setSubscriptionOAuthProviders: cache.setSubscriptionOAuthProviders?.bind(cache),
 		};
 		const registrantState: SessionDecisions = { recent: [], persisted: new Map() };
 		/**
@@ -285,8 +384,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		/** Cores with request-owned routing log to the requester, never to a possibly disposed registrant. */
 		const recordFor = (requester: Required<RequesterContext>, decision: RouteDecision): void =>
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
-		const router = new Router(usage, tracker, now, record, cooldowns);
-		const config = options?.config ?? (await loadConfig(getAgentDir()));
+		const router = new Router(usage, tracker, now, record, cooldowns, diversity);
 		const explicit = config.ok ? config.profiles : [];
 		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
 		const profiles = [...explicit, ...automatic];
@@ -294,8 +392,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		let lastBroadcastTiersJson: string | undefined;
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
-		function refreshFamilies({ modelRegistry }: RegistryContext): void {
-			if (config.ok && automatic.length) resolveFamilies(automatic, modelRegistry, config.providerOrder);
+		function refreshFamilies(ctx: RegistryContext): void {
+			usage.setSubscriptionOAuthProviders?.(subscriptionOAuthSet(ctx));
+			if (config.ok && automatic.length)
+				resolveFamilies(automatic, ctx.modelRegistry, config.providerOrder, declarations);
 		}
 		function refreshTiers(ctx: RegistryContext, forceEmit = false): void {
 			refreshFamilies(ctx);
@@ -325,15 +425,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				pi.events.emit("router:tiers", tiers);
 			}
 		}
-		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		usage.configureCollectors?.(declarations);
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
-		/**
-		 * Child sessions share their parent's model runtime and each re-registers `router/*` into it,
-		 * so a registered route can outlive this session and serve its siblings and parent. Its
-		 * extension ctx dies with this session; the registry fronts the shared runtime and does not.
-		 */
-		let registry: RegistryContext | undefined;
 
 		for (const profile of profiles) {
 			compilePolicy(profile);
@@ -404,35 +497,78 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		const observeOutcome = (
-			message: { provider: string; model: string; stopReason: string; errorMessage?: string },
+			message: {
+				provider: string;
+				model: string;
+				stopReason: string;
+				errorMessage?: string;
+				usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
+				timestamp?: number;
+				messageRef?: object;
+			},
 			ctx: RegistryContext,
 		): boolean | undefined => {
 			if (message.stopReason === "aborted") return undefined;
+			if (message.stopReason === "error" && isProviderDenied(message.errorMessage)) {
+				return router.denyProvider(message.provider);
+			}
+			if (message.messageRef) {
+				if (state.observedMessages.has(message.messageRef)) return undefined;
+				state.observedMessages.add(message.messageRef);
+			}
+			const env = routeEnv(ctx, declarations);
+			const resolved = env.resolve({ provider: message.provider, id: message.model });
+			const subOAuth = resolved && env.isSubscriptionOAuth?.(resolved) === true;
+			const group = resolveQuotaGroup(
+				message.provider,
+				declarations,
+				subOAuth ? new Set([message.provider]) : undefined,
+			);
+			const hasDeclaredWindows = declarations[message.provider]?.windows !== undefined;
 			if (message.stopReason === "error") {
-				if (isProviderDenied(message.errorMessage)) return router.denyProvider(message.provider);
-				if (collectorFor(collectorIdFor(message.provider, declarations)) === undefined) {
+				if (!groupHasCollector(message.provider, subOAuth ? new Set([message.provider]) : new Set())) {
 					const observedAt = now();
 					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
-					if (exhaustion) {
-						const env = routeEnv(ctx, declarations);
-						const model = env.resolve({ provider: message.provider, id: message.model });
-						if (model && env.isUnmeasuredSubscription?.(model)) {
-							cooldowns.record(message.provider, observedAt, exhaustion.resetAt);
-						}
+					if (exhaustion && (subOAuth || hasDeclaredWindows)) {
+						cooldowns.record(group, observedAt, exhaustion.resetAt);
+						virtualUsage.clamp(group, observedAt, exhaustion.resetAt);
 					}
 				}
 				return undefined;
 			}
-			const env = routeEnv(ctx, declarations);
-			const model = env.resolve({ provider: message.provider, id: message.model });
-			if (model && env.isUnmeasuredSubscription?.(model)) cooldowns.clear(message.provider);
+			if (subOAuth || hasDeclaredWindows) {
+				cooldowns.clear(group);
+				virtualUsage.clearClamp(group);
+			}
+			const at =
+				typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
+			const rawCost = message.usage?.cost?.total;
+			virtualUsage.record({
+				quotaGroup: group,
+				modelId: message.model,
+				at,
+				requests: 1,
+				tokens: billableTokens(message.usage),
+				usd: typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0,
+			});
 			return undefined;
 		};
 
 		pi.on("message_end", (event, ctx) => {
 			const { message } = event;
 			if (message.role !== "assistant") return;
-			const deniedFirst = observeOutcome(message, ctx);
+			const deniedFirst = observeOutcome(
+				{
+					provider: message.provider,
+					model: message.model,
+					stopReason: message.stopReason,
+					errorMessage: message.errorMessage,
+					usage: message.usage,
+					timestamp: message.timestamp,
+					messageRef: message,
+				},
+				ctx,
+			);
 			if (deniedFirst !== undefined) {
 				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
 				return { message: { ...message, errorMessage: deniedFirst ? PROVIDER_DENIED : "Provider request stopped." } };
@@ -444,12 +580,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const event = raw as Record<string, unknown>;
 			if (typeof event.provider !== "string" || typeof event.model !== "string" || typeof event.stopReason !== "string")
 				return;
+			const rawUsage =
+				event.usage && typeof event.usage === "object" && !Array.isArray(event.usage)
+					? (event.usage as {
+							input?: number;
+							output?: number;
+							cacheRead?: number;
+							cacheWrite?: number;
+							cost?: { total?: number };
+						})
+					: undefined;
 			observeOutcome(
 				{
 					provider: event.provider,
 					model: event.model,
 					stopReason: event.stopReason,
 					errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : undefined,
+					usage: rawUsage,
+					timestamp: typeof event.timestamp === "number" ? event.timestamp : undefined,
+					messageRef: event.messageRef && typeof event.messageRef === "object" ? event.messageRef : undefined,
 				},
 				registry,
 			);
@@ -540,6 +689,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (action === "reset") {
 					tracker.clear();
 					cooldowns.clear();
+					virtualUsage.clearClamp();
+					diversity.clear();
 					ctx.ui.notify(
 						"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
 						"info",
@@ -617,22 +768,68 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				await Promise.all(admitProviders(ref, pool, declarations).map((provider) => usage.get(ctx, provider)));
 			}
 			const admission = router.admit(ref, pool, routeEnv(ctx, declarations));
-			if (admission.ok || admission.resetAt === undefined) return admission;
+			if (admission.ok) {
+				if (params.portable === true && admission.resolvedModel) {
+					const resolved = parseAdmitRef(admission.resolvedModel) as { provider: string; id: string };
+					const subOAuth = subscriptionOAuthSet(ctx);
+					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
+					diversity.record(group, now());
+				}
+				return admission;
+			}
+			if (admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});
 
 		const rpcProviders = () => [...new Set([...collectedProviders(), ...Object.keys(declarations)])];
+		const displayForProvider = (provider: string): ProviderDisplay => {
+			const declared = declarations[provider]?.label;
+			const collectorDisplay = collectorFor(collectorIdFor(provider, declarations))?.display;
+			if (declared) return { ...declared, ...(collectorDisplay?.footer ? { footer: collectorDisplay.footer } : {}) };
+			return collectorDisplay ?? DEFAULT_VIRTUAL_DISPLAY[provider] ?? { full: provider, compact: provider };
+		};
 		handleRpc(pi, RPC_USAGE, async (params) => {
 			const ctx = registry;
 			if (params.refresh === true && ctx) {
 				await Promise.all(rpcProviders().map((provider) => usage.get(ctx, provider)));
 			}
-			return {
-				snapshots: rpcProviders().flatMap((provider) => {
-					const snapshot = usage.peek(provider);
-					return snapshot ? [snapshot] : [];
-				}),
-			};
+			const snapshots = rpcProviders().flatMap((provider) => {
+				const snapshot = usage.peek(provider);
+				return snapshot ? [snapshot] : [];
+			});
+			if (params.version !== 2) return { snapshots };
+			const subOAuth = subscriptionOAuthSet(ctx);
+			const candidateProviders = [
+				...new Set([
+					...collectedProviders(),
+					...Object.keys(declarations),
+					...subOAuth,
+					...profiles.flatMap((profile) => profile.chain.map((entry) => entry.provider)),
+				]),
+			];
+			const seenGroups = new Set<string>();
+			const views: {
+				provider: string;
+				display: ProviderDisplay;
+				snapshot: UsageSnapshot<UsageSpanSource>;
+				meters?: UsageSnapshot<UsageSpanSource>["meters"];
+				pools?: UsageSnapshot<UsageSpanSource>["pools"];
+			}[] = [];
+			for (const provider of candidateProviders) {
+				const group = resolveQuotaGroup(provider, declarations, subOAuth);
+				if (seenGroups.has(group)) continue;
+				const snapshot = usage.peek(provider);
+				if (!snapshot) continue;
+				seenGroups.add(group);
+				views.push({
+					provider,
+					display: displayForProvider(provider),
+					snapshot,
+					...(snapshot.meters ? { meters: snapshot.meters } : {}),
+					...(snapshot.pools ? { pools: snapshot.pools } : {}),
+				});
+			}
+			return { version: 2 as const, snapshots, views };
 		});
 	};
 }

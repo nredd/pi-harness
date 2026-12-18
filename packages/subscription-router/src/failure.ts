@@ -15,10 +15,10 @@ const SERVICE_DENIAL =
 const TEMPORARY_DENIAL =
 	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|later|shortly|soon|expires?|(?:seconds?|minutes?|hours?|days?))\b/i;
 const ALLOWANCE_EXHAUSTION =
-	/\b(?:reached (?:your monthly|today's) [^\n]*?(?:allowance|limit)|monthly google ai ultra allowance reached|(?:monthly|daily) (?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|day))\b/i;
+	/\b(?:reached (?:your (?:monthly|weekly|daily|session|\d+[- ]hours?|five[- ]hour)|today's) [^\n]*?(?:allowance|limit|quota)|monthly google ai ultra allowance reached|(?:monthly|weekly|daily|session|\d+[- ]hours?|five[- ]hour) (?:usage )?(?:quota|allowance|limit) (?:reached|exceeded|exhausted)|(?:tokens|requests|usage|allowance) per (?:month|week|day))\b/i;
 const PER_MINUTE_LIMIT = /\b(?:per minute|requests per minute|tokens per minute|rpm|tpm)\b/i;
 const MODEL_NOT_ON_PLAN =
-	/\bnot available on the .+? plan\b|\blimit:\s*0\s+(?:requests|tokens|usage|allowance) per (?:day|month)\b/i;
+	/\bnot available on the .+? plan\b|\blimit:\s*0\s+(?:requests|tokens|usage|allowance) per (?:day|week|month)\b/i;
 const RESET_IN = /\bresets in (?:(\d+)d(?:\s+(\d+)h)?|(\d+)h(?:\s+(\d+)m)?|(\d+)m)\b/i;
 const MIN_RESET_MS = 60_000;
 const MAX_RESET_MS = 31 * 24 * 60 * 60_000;

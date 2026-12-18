@@ -207,9 +207,11 @@ without snapshot updates. Later approved cuts changed the live snapshots. All ob
 
 SHA-256:
 - Original `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
-- Current `policy-compatibility.test.ts.snap`: `35d4485bcd5782818600f6401359bd4648c51f77916e5da9e4861018dd734141`
+- Current `policy-compatibility.test.ts.snap` (updated for #1794: `credits.unlimited` no longer outranks measured windows): `2ed304da6a8f88306eeffaa252a28a03cf14163006cd2090494aff4df9538e69`
 - Archived `policy-compatibility-edges.test.ts.snap` at `3a0df3a9e71f987bf27d410bd514933a44078e9f`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
 - Current `policy-compatibility-edges.test.ts.snap`: `acbdf9144cc8eb4b786a28362a1459ff760c9d0c53411b1812572fe32b0e3536`
+
+**Approved cut (#1794): remove `unmeasured-subscription` and `unlimited` rank precedence.** `QuotaScore` and `Metric` use two ranks (`measured` > `fallback`/`unknown`). `credits` are display-only and never bypass exhausted windows in `UsageService.decisionFor`; an empty fresh snapshot (`windows: []`) with `credits.unlimited` scores neutral `1.0` instead of a rank-3 monopoly. `tests/policy-differential.test.ts` narrows generated `credits.unlimited` to `false` when comparing against the untouched frozen legacy oracle and adds explicit assertions for the new behavior.
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -274,11 +276,11 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
 | `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All eight use `balanced` and `exhaustionPolicy: "wait"`. See [balanced scoring](#routing-with-legacy-strategies)
+All eight use `policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" }` and `exhaustionPolicy: "wait"`. See [balanced scoring](#routing-with-legacy-strategies)
 for selection and `/router explain cheap` for a fresh forecast.
 
 Provider order breaks fresh ties. The default order is `google-ai-ultra`, `anthropic`,
-`openai-codex`, `openai`, `xai`, `google-subscription`, `google`. API keys and
+`openai-codex`, `openai`, `xai`, `github-copilot`, `google-subscription`, `google`. Same-group subscription OAuth providers (`openai-codex` and subscription-OAuth `openai` under `"chatgpt"`) deduplicate per profile while metered API keys stay separate. API keys and
 subscriptions are eligible regardless of price. **API usage can cost money.** To restrict
 the automatic choices to specific providers and set their tie order, edit
 `~/.pi/agent/settings.json` on a full checkout and reapply the preset.
@@ -327,26 +329,18 @@ legacy strategies keep their behavior and serialized decisions.
 
 ### Provider declarations
 
-Optional top-level `providers` entries are keyed by Pi provider ID. `collector` applies now;
-`label` (#1403), `quotaGroup` (#1405) and `windows` (#1401) are validated and loaded but not applied yet ([design decisions](#design-decisions)).
+Optional top-level `providers` entries are keyed by Pi provider ID. `collector`, `label`, `quotaGroup`, and `windows` are validated and applied:
 
 Merge declarations from [here](examples/providers.json) into an existing config, keeping its
 `profiles`. The example's `profiles: {}` registers nothing. No declarations are installed by default.
 
-- `label` takes both `full` and `compact` display names. `quotaGroup` is validated but not applied (see
-  [design decisions](#design-decisions)).
-- `windows` declare `requests`, `tokens` or `usd` limits. A rolling window needs positive
-  `durationMinutes`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`),
-  `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`) and `every: "day"`.
-  Use a rolling window of `10080` minutes for weekly quotas; weekly calendar resets are deferred.
-  Use a number for provider-scope `limits` or an object keyed by exact model ID for model scope. Omit the limit
-  if unknown. The Google example declares no project-specific limits and no Vertex windows.
+- `label` takes both `full` and `compact` display names and feeds `router:rpc:usage` `version: 2` views.
+- `quotaGroup` groups providers that share one allowance. By default, `openai-codex` and subscription-OAuth `openai` map to `"chatgpt"` (sharing `openai-codex`'s `wham/usage` snapshot), while `OPENAI_API_KEY` stays in `"openai"`.
+- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). User-declared windows (`basis: "observed"`) hard-block at 100%; when `auto: true`, collectorless subscription OAuth providers (`google-ai-ultra`, `xai`, `github-copilot`, and collectorless `openai` OAuth) receive conservative token/request defaults (`basis: "inferred"`, soft-capped at 99% unless clamped to 100% by a confirmed allowance `429`).
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
-  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and stays
-  `unmeasured` because Google exposes no public quota API for its monthly third-party
-  allowance.
+  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` with local virtual quota tracking.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -363,11 +357,8 @@ issue is named:
   service denial is handled separately (see [terminal provider denial](#terminal-provider-denial)).
 - Collectors register across extensions through the versioned registry in
   [collector extensions](#collector-extensions)
-- Credit and overage `pools` are display-only. In collector readings (`UsageService.decisionFor`),
-  only percentage windows block. Of `credits`, only `unlimited` affects collector decisions and scoring
-  (it prevents `decisionFor` from blocking on windows and scores as `unlimited` while the snapshot
-  is fresh; expired/stale snapshots never score as `unlimited`), and a balance never bypasses a
-  window
+- Credit and overage `pools` and `credits` are display-only. In collector readings (`UsageService.decisionFor`),
+  only percentage windows block; `credits.unlimited` never bypasses an exhausted window (an empty fresh snapshot with `credits.unlimited` scores neutral `1.0`).
 - The router atomically writes cached quota readings to
   `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
   disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
@@ -390,9 +381,9 @@ issue is named:
     tracks persisting only router-owned public labels.
   - An interrupted write can leave a harmless `.view-*.tmp` orphan. Delete it by hand once the
     writer is known to have exited.
-- Not built yet: live v2 `router:rpc:usage` views and applied `label`
-  (#1403), applied `quotaGroup` and the access-flip rule (#1405), an end-to-end third-party
-  collector proof (#1404)
+- `router:rpc:usage` serves v1 `{ snapshots }` by default and deduplicated v2 `{ version: 2, snapshots, views }` by canonical `quotaGroup` when `params.version === 2`.
+- `diversity-balanced` (`policy.kind: "diversity-balanced"`, `switchMargin`, `stickiness: "none" | "continuation" | "session"`, optional `halfLifeMinutes`) weights reset-aware headroom by decaying dispatch heat and idle freshness across fresh sessions and `portable: true` admissions while keeping `continuation` and warm active-session user turns (< 5m) KV-cache sticky on unpenalized headroom.
+- Not built yet: an end-to-end third-party collector proof (#1404)
 - Decision records live in this README and in commit bodies, not `docs/adr`
 
 ### Routing with legacy strategies
@@ -407,9 +398,9 @@ issue is named:
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
-- Fresh unlimited ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector), then measured, then missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback. Stale unlimited is never unlimited
-- When an unmeasured provider hits a terminal monthly or daily allowance `429` (not a transient per-minute limit), the router records an in-process monotonic cooldown until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events so subsequent turns and subagent admissions fail over to other eligible providers until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
-- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent, but not a preferred unmeasured subscription; tied kinds retain the incumbent. Fresh unlimited promotes measured and remains sticky
+- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
+- When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
+- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
 Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when

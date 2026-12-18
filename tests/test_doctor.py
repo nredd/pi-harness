@@ -470,6 +470,63 @@ def test_router_calendar_uses_installed_time_zones(home: Path, zone: str, status
     assert rows["router-startup"] == rows["model-tiers"] == status
 
 
+def test_router_weekly_calendar_and_diversity_policy(home: Path) -> None:
+    cfg = {
+        "profiles": {
+            "work": {
+                "policy": {
+                    "version": 1,
+                    "kind": "diversity-balanced",
+                    "switchMargin": 0.2,
+                    "stickiness": "continuation",
+                    "halfLifeMinutes": 5,
+                },
+                "chain": [{"model": "test/model"}],
+            }
+        },
+        "providers": {
+            "test": {
+                "windows": [
+                    {
+                        "name": "weekly",
+                        "kind": "calendar",
+                        "unit": "requests",
+                        "scope": "provider",
+                        "limits": 500,
+                        "resetRule": {
+                            "every": "week",
+                            "dayOfWeek": "sunday",
+                            "at": "00:00",
+                            "timeZone": "UTC",
+                        },
+                    },
+                    {
+                        "name": "5h",
+                        "kind": "rolling",
+                        "unit": "tokens",
+                        "scope": "provider",
+                        "durationHours": 5,
+                        "limits": 1000,
+                    },
+                ]
+            }
+        },
+    }
+    write(home / "subscription-router.json", cfg)
+    rows = checks(home, strict=True)
+    assert rows["router-startup"] == rows["model-tiers"] == "pass"
+
+    bad = json.loads((home / "subscription-router.json").read_text())
+    bad["providers"]["test"]["windows"][0]["resetRule"] = {
+        "every": "day",
+        "dayOfWeek": "monday",
+        "at": "00:00",
+        "timeZone": "UTC",
+    }
+    write(home / "subscription-router.json", bad)
+    assert checks(home, strict=True)["router-startup"] == "fail"
+
+
 def test_config_preflight_uses_its_staged_pins(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PI_DEFERRED_TOOLS_CONFIG", str(home / "different.json"))
     assert checks(home)["memory-pins"] == "fail"

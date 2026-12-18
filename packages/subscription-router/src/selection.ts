@@ -5,9 +5,14 @@ import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 /** A score is diagnostic only: it never blocks quota or refreshes usage. */
 export type QuotaScore =
-	| { kind: "unlimited" }
-	| { kind: "unmeasured-subscription" }
-	| { kind: "measured"; score: number; window: string; roundoff?: number; stale?: number }
+	| {
+			kind: "measured";
+			score: number;
+			window: string;
+			roundoff?: number;
+			stale?: number;
+			basis?: "observed" | "inferred";
+	  }
 	| { kind: "fallback"; reason: string };
 
 type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
@@ -18,32 +23,14 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
  * routing never reads the network, so a just-expired read is a far better
  * signal than "unknown". Without this a new child whose first route races the
  * background refresh always saw its peers as fallback and picked chain[0].
- * Reduced trust means: marked `stale` in the score and decision log, and never
- * unlimited. It is not discounted numerically, which would re-bias the ranking.
+ * Reduced trust means: marked `stale` in the score and decision log. It is not
+ * discounted numerically, which would re-bias the ranking.
  */
 export const STALE_GRACE_MS = 15 * 60_000;
 
-/** Whether `snapshot` leaves an unmeasured subscription with no collector data to score. */
-export function isUnmeasuredSubscriptionSnapshot(
-	unmeasuredSubscription: boolean | undefined,
-	snapshot: UsageSnapshot | undefined,
-): boolean {
-	return Boolean(unmeasuredSubscription && (!snapshot || snapshot.status === "unavailable"));
-}
-
-/** Precedence rank shared by legacy balanced selection and v1 policies: unlimited > unmeasured-subscription > measured > fallback/unknown. */
+/** Precedence rank shared by legacy balanced selection and v1 policies: measured > fallback/unknown. */
 export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
-	switch (kind) {
-		case "unlimited":
-			return 3;
-		case "unmeasured-subscription":
-			return 2;
-		case "measured":
-			return 1;
-		case "fallback":
-		case "unknown":
-			return 0;
-	}
+	return kind === "measured" ? 1 : 0;
 }
 
 /**
@@ -56,11 +43,7 @@ export function scoreQuota(
 	snapshot: UsageSnapshot | undefined,
 	now: number,
 	fresh: boolean,
-	unmeasuredSubscription = false,
 ): QuotaScore {
-	if (isUnmeasuredSubscriptionSnapshot(unmeasuredSubscription, snapshot)) {
-		return { kind: "unmeasured-subscription" };
-	}
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale") {
 		return { kind: "fallback", reason: `usage ${snapshot.status}` };
@@ -68,7 +51,6 @@ export function scoreQuota(
 	const age = Math.max(0, now - snapshot.retrievedAt);
 	const expired = !fresh;
 	if (expired && age > STALE_GRACE_MS) return { kind: "fallback", reason: "usage stale" };
-	if (!expired && snapshot.credits?.unlimited) return { kind: "unlimited" };
 	let limiting: MeasuredScore | undefined;
 	for (const window of snapshot.windows) {
 		if (window.scope === "model" && !window.families?.some((family) => modelMatchesFamily(model.id, family))) continue;
@@ -85,14 +67,27 @@ export function scoreQuota(
 				: 1;
 		const score = (1 - Math.min(window.usedPercent, 100) / 100) / timeLeft;
 		// Subtracting utilization from one has absolute error even when remaining quota is tiny.
-		if (!limiting || score < limiting.score)
-			limiting = { kind: "measured", score, window: window.name, roundoff: (Number.EPSILON * 4) / timeLeft };
+		if (!limiting || score < limiting.score) {
+			const basis = window.basis === "observed" || window.basis === "inferred" ? window.basis : undefined;
+			limiting = {
+				kind: "measured",
+				score,
+				window: window.name,
+				roundoff: (Number.EPSILON * 4) / timeLeft,
+				...(basis ? { basis } : {}),
+			};
+		}
 	}
-	if (!limiting) return { kind: "fallback", reason: "no applicable active windows" };
+	if (!limiting) {
+		if (!expired && snapshot.credits?.unlimited) {
+			return { kind: "measured", score: 1, window: "unlimited" };
+		}
+		return { kind: "fallback", reason: "no applicable active windows" };
+	}
 	return expired ? { ...limiting, stale: age } : limiting;
 }
 
-/** Strict ordering: unlimited, unmeasured subscription, measured, fallback; equal values retain chain order. */
+/** Strict ordering: measured, fallback; equal values retain chain order. */
 function better(a: QuotaScore, b: QuotaScore): boolean {
 	const diff = quotaKindRank(a.kind) - quotaKindRank(b.kind);
 	if (diff !== 0) return diff > 0;
@@ -137,8 +132,8 @@ export function selectCandidate(
 /** Human-readable status, deliberately never injected into the prompt. */
 export function formatScore(score: QuotaScore): string {
 	if (score.kind === "fallback") return `fallback: ${score.reason}`;
-	if (score.kind === "unlimited") return "unlimited";
-	if (score.kind === "unmeasured-subscription") return "unmeasured subscription (preferred)";
+	const prefix = score.basis === "inferred" ? "~" : "";
+	const basis = score.basis === "inferred" ? " (estimated)" : score.basis === "observed" ? " (local)" : "";
 	const stale = score.stale === undefined ? "" : `, stale ${Math.floor(score.stale / 60_000)}m`;
-	return `score ${score.score.toFixed(3)}, limiting ${score.window}${stale}`;
+	return `${prefix}score ${score.score.toFixed(3)}, limiting ${score.window}${basis}${stale}`;
 }

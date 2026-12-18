@@ -153,9 +153,26 @@ it.each([
 		"providers.p.windows[0].resetRule.timeZone:",
 	],
 	[
-		{ p: { windows: [{ ...calendar, resetRule: { ...resetRule, every: "week" } }] } },
+		{ p: { windows: [{ ...calendar, resetRule: { ...resetRule, every: "month" } }] } },
 		"providers.p.windows[0].resetRule.every:",
 	],
+	[
+		{ p: { windows: [{ ...calendar, resetRule: { ...resetRule, every: "day", dayOfWeek: "monday" } }] } },
+		"providers.p.windows[0].resetRule.dayOfWeek:",
+	],
+	[
+		{ p: { windows: [{ ...calendar, resetRule: { ...resetRule, every: "week", dayOfWeek: "funday" } }] } },
+		"providers.p.windows[0].resetRule.dayOfWeek:",
+	],
+	[
+		{ p: { windows: [{ ...rolling, durationHours: 5 }] } },
+		"providers.p.windows[0]: durationMinutes and durationHours are mutually exclusive",
+	],
+	[
+		{ p: { windows: [{ name: "roll", kind: "rolling", unit: "usd", scope: "provider", durationHours: 0 }] } },
+		"providers.p.windows[0].durationHours:",
+	],
+	[{ p: { windows: [{ ...calendar, durationHours: 5 }] } }, "providers.p.windows[0].durationHours: unknown key"],
 	[
 		{ p: { windows: [{ ...calendar, resetRule: { ...resetRule, typo: 0 } }] } },
 		"providers.p.windows[0].resetRule.typo: unknown key",
@@ -267,4 +284,64 @@ it.each([
 	expect(Check(schema, input)).toBe(valid);
 	if (valid) expect(parseConfigDocument(input)).toMatchObject({ profiles: expect.any(Array) });
 	else expect(() => parseConfigDocument(input)).toThrow();
+});
+
+it("accepts durationHours, weekly calendarReset, and diversity-balanced policy in both validators", () => {
+	const document = {
+		profiles: {
+			div: {
+				policy: {
+					version: 1,
+					kind: "diversity-balanced",
+					switchMargin: 0.2,
+					stickiness: "session",
+					halfLifeMinutes: 5,
+				},
+				chain: [{ model: "p/a" }],
+			},
+		},
+		providers: {
+			p: {
+				windows: [
+					{ name: "5h", kind: "rolling", durationHours: 5, unit: "tokens", scope: "provider", limits: 1000 },
+					{
+						name: "weekly",
+						kind: "calendar",
+						resetRule: { at: "00:00", timeZone: "UTC", every: "week", dayOfWeek: "sunday" },
+						unit: "requests",
+						scope: "provider",
+						limits: 500,
+					},
+					{
+						name: "weekly-default",
+						kind: "calendar",
+						resetRule: { at: "00:00", timeZone: "UTC", every: "week" },
+						unit: "requests",
+						scope: "provider",
+					},
+				],
+			},
+		},
+	};
+	expect(Check(schema, document)).toBe(true);
+	const parsed = parseConfigDocument(document);
+	expect(parsed.providers?.p?.windows?.[0]).toEqual({
+		name: "5h",
+		kind: "rolling",
+		durationMinutes: 300,
+		unit: "tokens",
+		scope: "provider",
+		limits: 1000,
+	});
+	for (const badPolicy of [
+		{ version: 1, kind: "diversity-balanced", halfLifeMinutes: 0 },
+		{ version: 1, kind: "diversity-balanced", stickiness: "invalid" },
+		{ version: 1, kind: "diversity-balanced", by: [] },
+		{ version: 1, kind: "remaining-balanced", halfLifeMinutes: 5 },
+		{ version: 1, kind: "remaining-balanced", stickiness: "session" },
+	]) {
+		const badDoc = { profiles: { test: { policy: badPolicy, chain: [{ model: "p/a" }] } } };
+		expect(Check(schema, badDoc)).toBe(false);
+		expect(() => parseConfig(badDoc)).toThrow();
+	}
 });

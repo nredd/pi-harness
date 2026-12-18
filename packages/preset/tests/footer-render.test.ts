@@ -101,6 +101,7 @@ it("default clock polls on cadence and disposal cancels native timers", async ()
 		expect(f.emit).toHaveBeenLastCalledWith("router:rpc:usage", {
 			requestId: expect.any(String),
 			refresh: true,
+			version: 2,
 		});
 		expect(vi.getTimerCount()).toBe(2); // Reply deadline and cadence.
 		f.reply()?.({
