@@ -477,4 +477,44 @@ test("group header folds trailing +K target counts into one combined suffix", as
 
 	const ordinaryMultiLine = plain(ordinaryMulti.render(100))[1] ?? "";
 	assert.match(ordinaryMultiLine, /· first\.ts \+2$/);
+
+	// Trailing +0 and leading-zero suffixes (+01) are left untouched.
+	resetGrouping();
+	const zeroSuffix = row("codemode", "cm-z1", { code: "// foo +0" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
+	row("codemode", "cm-z2", {}, codemodeDefinition, { content: [{ type: "text", text: "ok" }], details: {} });
+	await tick();
+	assert.match(plain(zeroSuffix.render(100))[1] ?? "", /· foo \+0$/);
+
+	resetGrouping();
+	const leadingZero = row("codemode", "cm-lz1", { code: "// foo +01" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
+	row("read", "cm-lz2", { path: "a.ts" }, readDefinition);
+	await tick();
+	assert.match(plain(leadingZero.render(100))[1] ?? "", /· foo \+01 \+1$/);
+
+	// Oversized / unsafe trailing integers are not folded into Infinity or lossy numbers.
+	resetGrouping();
+	const unsafeParsed = row("codemode", "cm-big1", { code: "// foo +99999999999999999999" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
+	row("read", "cm-big2", { path: "a.ts" }, readDefinition);
+	await tick();
+	const unsafeParsedLine = plain(unsafeParsed.render(100))[1] ?? "";
+	assert.match(unsafeParsedLine, /· foo \+999999999999999999… \+1$/);
+	assert.doesNotMatch(unsafeParsedLine, /Infinity|e\+/i);
+
+	resetGrouping();
+	const unsafeSum = row("codemode", "cm-max1", { code: "// foo +9007199254740991" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
+	row("read", "cm-max2", { path: "a.ts" }, readDefinition);
+	await tick();
+	assert.match(plain(unsafeSum.render(100))[1] ?? "", /· foo \+9007199254740991 \+1$/);
 });

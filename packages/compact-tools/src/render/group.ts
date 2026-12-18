@@ -12,7 +12,7 @@ import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
-const TRAILING_COUNT_RE = /^(.+?)\s+\+(\d+)$/;
+const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
 
 function groupMembers(group: ToolGroup): GroupMember[] {
 	return group.members.filter((member) => !member.detached);
@@ -256,11 +256,16 @@ function groupTitle(
 	const targets = groupTargets(members);
 	const firstTarget = targets[0];
 	if (firstTarget !== undefined && width >= 70) {
+		const rest = targets.length - 1;
 		const match = TRAILING_COUNT_RE.exec(firstTarget);
-		const base = match?.[1] ?? firstTarget;
-		const trailing = match ? Number(match[2]) : 0;
+		const parsed = match ? Number(match[2]) : 0;
+		let base = firstTarget;
+		let extra = rest;
+		if (match !== null && Number.isSafeInteger(parsed) && Number.isSafeInteger(parsed + rest)) {
+			base = match[1] as string;
+			extra = parsed + rest;
+		}
 		const first = truncateToWidth(base, 24, "…", false);
-		const extra = trailing + (targets.length - 1);
 		const label = extra > 0 ? `${first} +${extra}` : first;
 		parts.push(theme.fg("muted", label));
 	}
