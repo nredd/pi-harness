@@ -26,6 +26,7 @@ PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
 PINS = ("alwaysActive", "neverDefer", "activeSkills")
 PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
+LEGACY_COMPACT_TOOLS = Path("extensions/pi-compact-tools/config.json")
 
 
 # One-time matches for previously generated profiles and scope. Only exact matches are
@@ -312,6 +313,21 @@ def custom_values(current: dict, defaults: dict) -> dict:
     return result
 
 
+def read_compact_tools(agent: Path) -> dict:
+    """Read canonical or legacy compact-tools preferences without following symlinks.
+
+    Parameters:
+        agent (Path): Global Pi agent directory.
+
+    Returns:
+        dict: Parsed compact-tools configuration object, or an empty dict when absent.
+    """
+    canonical = agent / "pi-compact-tools.json"
+    if canonical.exists(follow_symlinks=False):
+        return existing(canonical)
+    return existing(agent / LEGACY_COMPACT_TOOLS)
+
+
 def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
     """Import personal overrides once. Explicit global choices take precedence."""
     sub = existing(agent / "subagents.json")
@@ -342,6 +358,7 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
         ("deferredTools", flags, defaults["deferredTools"]),
         ("webSearch", choices, defaults["webSearch"]),
         ("sessionKit", existing(agent / "pi-session-kit.json"), defaults["sessionKit"]),
+        ("compactTools", read_compact_tools(agent), defaults["compactTools"]),
     ):
         if extra := custom_values(current, generated):
             options = settings.setdefault("piHarness", {})
@@ -494,6 +511,7 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     )
     files["pi-plan-mode.json"] = merge(merge(defaults["planMode"], access), options.get("planMode", {}))
     files["pi-session-kit.json"] = merge(defaults["sessionKit"], options.get("sessionKit", {}))
+    files["pi-compact-tools.json"] = merge(defaults["compactTools"], options.get("compactTools", {}))
     titles = files["pi-session-kit.json"]["titles"]
     # Unconfigured Session Kit titles try personal providers, even outside the work model scope.
     if enterprise and not isinstance(titles.get("model"), str):

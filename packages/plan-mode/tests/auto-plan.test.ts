@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import type { ToolCallEventResult } from "@earendil-works/pi-coding-agent";
+import { test } from "vitest";
+import { PLAN_MODE_STATE_SNAPSHOT, type PlanModeLiveSnapshot } from "../src/child-policy.ts";
+import {
+	EXIT_PLAN_MODE_TOOL_NAME,
+	extractReplanTriggers,
+	formatPlanReviewPrompt,
+	normalizePlanReviewRequest,
+	REQUEST_PLAN_REVIEW_TOOL_NAME,
+} from "../src/completion-tool.ts";
+import { createModeContractMessage, modeContractContent, modeContractFromMessage } from "../src/mode-contract.ts";
+import { PLAN_APPROVED_EVENT, type PlanApprovedPayload } from "../src/plan-approval.ts";
+import planMode, { buildAutoPlanModePrompt } from "../src/plan-mode.ts";
+import { restorePlanModeState } from "../src/state.ts";
+import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
+
+type ToolCallHook = (...args: unknown[]) => Promise<ToolCallEventResult | undefined>;
+
+function querySnapshot(
+	bus: ReturnType<typeof createPlanPi>["bus"],
+	sessionId?: string,
+): PlanModeLiveSnapshot | undefined {
+	let reply: PlanModeLiveSnapshot | undefined;
+	bus.emit(PLAN_MODE_STATE_SNAPSHOT, {
+		version: 1,
+		...(sessionId !== undefined ? { sessionId } : {}),
+		reply: (snap: PlanModeLiveSnapshot | undefined) => {
+			reply = snap;
+		},
+	});
+	return reply;
+}
+
+test("extractReplanTriggers parses inline, heading, bullet, and numbered triggers", () => {
+	assert.deepEqual(extractReplanTriggers("# Plan\n\nJust do it."), []);
+	assert.deepEqual(
+		extractReplanTriggers(
+			"# Plan\n\n## Re-plan if:\n\n- Tests fail unexpectedly\n* API changed\n1. Schema differs\n\n## Next\n- ignored",
+		),
+		["Tests fail unexpectedly", "API changed", "Schema differs"],
+	);
+	assert.deepEqual(extractReplanTriggers("Re-plan if: single condition\n\nMore text"), ["single condition"]);
+	assert.deepEqual(extractReplanTriggers("Re-plan if:\n- item one\nplain line"), ["item one"]);
+});
+
+test("normalizePlanReviewRequest validates reason and summary", () => {
+	assert.deepEqual(normalizePlanReviewRequest({ reason: "  drift ", summary: " found X " }), {
+		ok: true,
+		reason: "drift",
+		summary: "found X",
+	});
+	assert.equal(normalizePlanReviewRequest(null).ok, false);
+	assert.equal(normalizePlanReviewRequest({ reason: "", summary: "x" }).ok, false);
+	assert.equal(normalizePlanReviewRequest({ reason: "x", summary: "  " }).ok, false);
+	assert.match(formatPlanReviewPrompt("blocker", "tests red"), /\[plan review\]/);
+});
+
+test("plan-auto mode contract and prompt round-trip cleanly", () => {
+	const prompt = buildAutoPlanModePrompt();
+	assert.match(prompt, /exit_plan_mode/);
+	assert.match(prompt, /Re-plan if:/);
+	assert.match(prompt, /request_plan_review/);
+	const msg = createModeContractMessage("plan-auto");
+	assert.equal(msg.content, modeContractContent("plan-auto"));
+	assert.equal(modeContractFromMessage(msg), "plan-auto");
+});
+
+test("restorePlanModeState restores auto executionMode, phase, replanTriggers, and exit_plan_mode source", () => {
+	const planning = restorePlanModeState(
+		[
+			{
+				type: "custom",
+				customType: "plan-mode-state",
+				data: {
+					enabled: true,
+					executionMode: "auto",
+					phase: "review",
+					replanTriggers: ["API changed"],
+				},
+			},
+		],
+		"plan-mode-state",
+	);
+	assert.equal(planning.enabled, true);
+	assert.equal(planning.executionMode, "auto");
+	assert.equal(planning.phase, "review");
+	assert.deepEqual(planning.replanTriggers, ["API changed"]);
+
+	const executing = restorePlanModeState(
+		[
+			{
+				type: "custom",
+				customType: "plan-mode-state",
+				data: {
+					enabled: false,
+					executionMode: "auto",
+					phase: "executing",
+					replanTriggers: ["Schema differs"],
+					activeImplementation: {
+						id: "run-1",
+						plan: "# Fix\n\nDo it.",
+						source: EXIT_PLAN_MODE_TOOL_NAME,
+						startedAt: 100,
+						retention: "keep",
+					},
+				},
+			},
+		],
+		"plan-mode-state",
+	);
+	assert.equal(executing.enabled, false);
+	assert.equal(executing.executionMode, "auto");
+	assert.equal(executing.phase, "executing");
+	assert.equal(executing.activeImplementation?.source, EXIT_PLAN_MODE_TOOL_NAME);
+
+	const defaultAutoPlanning = restorePlanModeState(
+		[{ type: "custom", customType: "plan-mode-state", data: { enabled: true, executionMode: "auto" } }],
+		"plan-mode-state",
+	);
+	assert.equal(defaultAutoPlanning.phase, "planning");
+});
+
+test("/plan auto full two-phase lifecycle: plan -> exit_plan_mode -> execute -> request_plan_review -> user replan -> exit", async () => {
+	const defaultModel = { provider: "router", id: "default" };
+	const deepModel = { provider: "router", id: "deep" };
+	let currentModel = defaultModel;
+	const selectedModels: Array<{ provider: string; id: string }> = [];
+	const approvals: PlanApprovedPayload[] = [];
+	const catalogue = [defaultModel, deepModel];
+
+	const mock = createPlanPi({
+		activeTools: ["read", "bash", "update_steps"],
+		allTools: [builtinTool("read"), builtinTool("bash"), extensionTool("update_steps")],
+	});
+	mock.pi.setModel = async (model) => {
+		currentModel = { provider: model.provider, id: model.id };
+		selectedModels.push(currentModel);
+		return true;
+	};
+	mock.bus.on(PLAN_APPROVED_EVENT, (payload) => approvals.push(payload as PlanApprovedPayload));
+
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const context = createPlanContext({
+		hasUI: true,
+		modelRegistry: {
+			find: (provider: string, id: string) => catalogue.find((m) => m.provider === provider && m.id === id),
+			getApiKeyAndHeaders: async () => ({ ok: true }),
+			getAvailable: () => catalogue,
+		},
+	});
+	Object.defineProperty(context.ctx, "model", { get: () => currentModel, configurable: true });
+	const hook = mock.handlers.get("tool_call")?.[0] as ToolCallHook | undefined;
+	const inputHook = mock.handlers.get("input")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
+	const beforeAgentStart = mock.handlers.get("before_agent_start")?.[0];
+	assert.ok(hook && inputHook && contextHook && beforeAgentStart);
+
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+
+	// Off state snapshot + mismatched sessionId + invalid query ignored.
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+	assert.equal(querySnapshot(mock.bus, "other-session"), undefined);
+	mock.bus.emit(PLAN_MODE_STATE_SNAPSHOT, { version: 2, reply: () => assert.fail("wrong version") });
+
+	// request_plan_review is blocked while off.
+	assert.equal((await hook({ toolName: REQUEST_PLAN_REVIEW_TOOL_NAME, input: {} }, context.ctx))?.block, true);
+	const reviewTool = mock.tools.get(REQUEST_PLAN_REVIEW_TOOL_NAME);
+	const exitTool = mock.tools.get(EXIT_PLAN_MODE_TOOL_NAME);
+	assert.ok(reviewTool && exitTool);
+	await assert.rejects(() => reviewTool.execute("1", { reason: "r", summary: "s" }, undefined, undefined, context.ctx));
+	await assert.rejects(() => exitTool.execute("1", { plan: "# P" }, undefined, undefined, context.ctx));
+
+	// Start /plan auto with a prompt.
+	await mock.commands.get("plan")?.handler("auto Build feature X", context.ctx);
+	await beforeAgentStart({ prompt: "Build feature X" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), deepModel);
+	assert.equal(mock.sentUserMessages.at(-1)?.content, "Build feature X");
+	assert.deepEqual(querySnapshot(mock.bus), { active: true, mode: "auto", phase: "planning" });
+
+	// Calling /plan auto again while already active notifies without resetting.
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+	assert.ok(context.notifications.some((n) => n.message.includes("Auto Plan mode is already active")));
+
+	// During planning: update_steps and request_plan_review are blocked, exit_plan_mode is allowed.
+	assert.equal((await hook({ toolName: "update_steps", input: {} }, context.ctx))?.block, true);
+	assert.equal((await hook({ toolName: REQUEST_PLAN_REVIEW_TOOL_NAME, input: {} }, context.ctx))?.block, true);
+	assert.equal(await hook({ toolName: EXIT_PLAN_MODE_TOOL_NAME, input: { plan: "# P" } }, context.ctx), undefined);
+
+	// context_with_system reconciles plan-auto contract.
+	const ctxResult = (await contextHook({ messages: [] }, context.ctx)) as { messages: unknown[] };
+	assert.equal(modeContractFromMessage(ctxResult.messages[0]), "plan-auto");
+
+	// exit_plan_mode in auto mode approves plan, restores executor model, enters executing phase, and sends handoff.
+	const planText = "# Build Feature X\n\nImplement X.\n\n## Re-plan if:\n- Existing tests fail\n- API mismatch";
+	const exitResult = await exitTool.execute("2", { plan: planText }, undefined, undefined, context.ctx);
+	assert.equal(exitResult.terminate, true);
+	await beforeAgentStart({ prompt: "execute" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), defaultModel);
+	assert.equal(approvals.length, 1);
+	assert.equal(approvals[0]?.plan, planText);
+	assert.deepEqual(querySnapshot(mock.bus), {
+		active: true,
+		mode: "auto",
+		phase: "executing",
+		planTitle: "Build Feature X",
+		plan: planText,
+		replanTriggers: ["Existing tests fail", "API mismatch"],
+	});
+	// update_steps and request_plan_review are admitted during execution!
+	assert.equal(await hook({ toolName: "update_steps", input: {} }, context.ctx), undefined);
+	assert.equal(
+		await hook({ toolName: REQUEST_PLAN_REVIEW_TOOL_NAME, input: { reason: "r", summary: "s" } }, context.ctx),
+		undefined,
+	);
+
+	// request_plan_review validates input, then switches back to @deep in phase: "review" with [plan review] prompt.
+	await assert.rejects(() => reviewTool.execute("3", { reason: "", summary: "s" }, undefined, undefined, context.ctx));
+	const reviewResult = await reviewTool.execute(
+		"4",
+		{ reason: "API mismatch", summary: "Endpoint returns v2 payload" },
+		undefined,
+		undefined,
+		context.ctx,
+	);
+	assert.equal(reviewResult.terminate, true);
+	await beforeAgentStart({ prompt: "review" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), deepModel);
+	assert.match(String(mock.sentUserMessages.at(-1)?.content), /\[plan review\]/);
+	assert.match(String(mock.sentUserMessages.at(-1)?.content), /API mismatch/);
+	assert.deepEqual(querySnapshot(mock.bus)?.phase, "review");
+
+	// Exit review back to execution, then send a new user message via input hook -> re-enters planning on @deep!
+	await exitTool.execute("5", { plan: "# Revised Plan\n\nAdapt to v2." }, undefined, undefined, context.ctx);
+	await beforeAgentStart({ prompt: "execute revised" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), defaultModel);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+
+	// Extension-sourced input does NOT re-enter planning.
+	await inputHook({ text: "internal", source: "extension" }, context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+
+	// Real user input re-enters planning on @deep.
+	await inputHook({ text: "Also handle v3", source: "interactive" }, context.ctx);
+	await beforeAgentStart({ prompt: "Also handle v3" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), deepModel);
+	assert.equal(querySnapshot(mock.bus)?.phase, "planning");
+
+	// When enterPlanMode fails during request_plan_review (e.g. helpers removed), it throws cleanly.
+	await exitTool.execute("6", { plan: "# Plan 3\n\nContinue." }, undefined, undefined, context.ctx);
+	mock.pi.setActiveTools(["read"]);
+	await assert.rejects(
+		() => reviewTool.execute("7", { reason: "blocked", summary: "details" }, undefined, undefined, context.ctx),
+		/Unable to enter plan review mode/,
+	);
+	mock.pi.setActiveTools(["read", "bash", "update_steps"]);
+
+	// /plan exit leaves auto mode completely.
+	await mock.commands.get("plan")?.handler("exit", context.ctx);
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+});
+
+test("/plan auto without prompt and exit_plan_mode in manual mode", async () => {
+	const mock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(mock.pi, {
+		readSettings: async () => ({
+			kind: "loaded" as const,
+			settings: { thinkingLevel: "inherit" as const, implementationPlanRetention: "keep" as const },
+		}),
+	});
+	const context = createPlanContext({ hasUI: true });
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+
+	// /plan auto without prompt enables auto planning without sending a user message.
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+	assert.equal(mock.sentUserMessages.length, 0);
+	assert.equal(querySnapshot(mock.bus)?.mode, "auto");
+	await mock.commands.get("plan")?.handler("exit", context.ctx);
+
+	// In manual mode, exit_plan_mode behaves like plan_mode_complete.
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	assert.deepEqual(querySnapshot(mock.bus), { active: true, mode: "manual", phase: "planning" });
+	const exitTool = mock.tools.get(EXIT_PLAN_MODE_TOOL_NAME);
+	assert.ok(exitTool);
+	await assert.rejects(() => exitTool.execute("1", { plan: "" }, undefined, undefined, context.ctx));
+	const res = await exitTool.execute("2", { plan: "# Manual Plan\n\nStep 1." }, undefined, undefined, context.ctx);
+	assert.equal(res.terminate, true);
+	assert.equal(querySnapshot(mock.bus)?.planTitle, "Manual Plan");
+
+	// Decline gate blocks exit_plan_mode too.
+	await mock.handlers.get("input")?.[0]?.({ text: "change it", source: "interactive" }, context.ctx);
+	await assert.rejects(() => exitTool.execute("3", { plan: "# Retry" }, undefined, undefined, context.ctx));
+
+	// Implement transitions snapshot to manual executing.
+	await mock.commands.get("plan")?.handler("implement", context.ctx);
+	assert.deepEqual(querySnapshot(mock.bus), {
+		active: true,
+		mode: "manual",
+		phase: "executing",
+		planTitle: "Manual Plan",
+		plan: "# Manual Plan\n\nStep 1.",
+	});
+});
+
+test("/plan auto respects saved-plan guard, busy guard, and legacy restored snapshot", async () => {
+	// Saved plan blocks /plan auto.
+	const mock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const context = createPlanContext({
+		hasUI: true,
+		sessionManager: {
+			getSessionId: () => "saved-session",
+			getBranch: () => [
+				{
+					type: "custom",
+					customType: "plan-mode-state",
+					data: {
+						enabled: false,
+						savedPlan: { plan: "# Saved\n\nWait.", source: "plan_mode_complete" },
+					},
+				},
+			],
+		},
+	});
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, context.ctx);
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.active, false);
+
+	// Busy session blocks /plan auto without notifying enabled.
+	const busyMock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(busyMock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const busyCtx = createPlanContext({ hasUI: true, isIdle: () => false });
+	await busyMock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, busyCtx.ctx);
+	await busyMock.commands.get("plan")?.handler("auto", busyCtx.ctx);
+	assert.equal(querySnapshot(busyMock.bus)?.active, false);
+
+	// Legacy enabled state without executionMode defaults to manual in state-snapshot.
+	const legacyMock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(legacyMock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const legacyCtx = createPlanContext({
+		hasUI: true,
+		sessionManager: {
+			getSessionId: () => "legacy-session",
+			getBranch: () => [{ type: "custom", customType: "plan-mode-state", data: { enabled: true } }],
+		},
+	});
+	await legacyMock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, legacyCtx.ctx);
+	assert.deepEqual(querySnapshot(legacyMock.bus), { active: true, mode: "manual", phase: "planning" });
+});

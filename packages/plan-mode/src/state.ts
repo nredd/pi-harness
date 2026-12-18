@@ -1,4 +1,5 @@
 import {
+	EXIT_PLAN_MODE_TOOL_NAME,
 	normalizePlanModeCompletion,
 	PLAN_MODE_COMPLETE_TOOL_NAME,
 	planFromCompletionDetails,
@@ -20,8 +21,12 @@ export {
 
 export type PlanCompletionSource =
 	| typeof PLAN_MODE_COMPLETE_TOOL_NAME
+	| typeof EXIT_PLAN_MODE_TOOL_NAME
 	| "legacy_proposed_plan"
 	| typeof PLAN_EDIT_SOURCE;
+
+export type PlanExecutionMode = "manual" | "auto";
+export type PlanPhase = "idle" | "planning" | "executing" | "review";
 
 export interface ActiveImplementationPlan {
 	id: string;
@@ -83,6 +88,12 @@ interface PlanModeStateBase {
 	planModelSwitch?: PlanModelSwitch;
 	/** Start fresh switched this source back to the pre-Plan model; resuming the Plan re-applies the Plan model. */
 	resumePlanModel?: true;
+	/** Execution mode for the current Plan workflow (`"manual"` for `/plan`, `"auto"` for `/plan auto`). */
+	executionMode?: PlanExecutionMode;
+	/** Current phase in two-phase `/plan auto` workflows. */
+	phase?: PlanPhase;
+	/** Re-plan trigger bullets extracted from the latest approved plan's `Re-plan if:` section. */
+	replanTriggers?: string[];
 }
 
 /** Plan is off: there is no workflow tool policy to enforce. */
@@ -144,6 +155,10 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 	const pendingImplementationRuntime = enabled
 		? undefined
 		: normalizePendingImplementationRuntime(entry.data.pendingImplementationRuntime);
+	const executionMode = normalizeExecutionMode(entry.data.executionMode);
+	const phase = normalizePhase(entry.data.phase, enabled, executionMode);
+	const replanTriggers =
+		enabled || activeImplementation || executionMode === "auto" ? stringArray(entry.data.replanTriggers) : undefined;
 	const base: PlanModeStateBase = {
 		latestPlan,
 		latestPlanSource: enabled
@@ -170,6 +185,9 @@ export function restorePlanModeState(entries: unknown[], stateEntryType: string)
 		manualThinkingLevel: enabled ? fixedThinkingLevel(entry.data.manualThinkingLevel) : undefined,
 		planModelSwitch: enabled ? normalizePlanModelSwitch(entry.data.planModelSwitch) : undefined,
 		resumePlanModel: enabled && entry.data.resumePlanModel === true ? true : undefined,
+		...(executionMode ? { executionMode } : {}),
+		...(phase ? { phase } : {}),
+		...(replanTriggers && replanTriggers.length > 0 ? { replanTriggers } : {}),
 	};
 	return enabled
 		? { ...base, enabled, workflowToolPolicy: normalizeWorkflowToolPolicy(entry.data.workflowToolPolicy) }
@@ -291,9 +309,26 @@ function latestCompletionPlan(entries: SessionEntry[]) {
 }
 
 function planCompletionSource(value: unknown): PlanCompletionSource | undefined {
-	return value === PLAN_MODE_COMPLETE_TOOL_NAME || value === "legacy_proposed_plan" || value === PLAN_EDIT_SOURCE
+	return value === PLAN_MODE_COMPLETE_TOOL_NAME ||
+		value === EXIT_PLAN_MODE_TOOL_NAME ||
+		value === "legacy_proposed_plan" ||
+		value === PLAN_EDIT_SOURCE
 		? value
 		: undefined;
+}
+
+function normalizeExecutionMode(value: unknown): PlanExecutionMode | undefined {
+	return value === "auto" || value === "manual" ? value : undefined;
+}
+
+function normalizePhase(
+	value: unknown,
+	enabled: boolean,
+	executionMode: PlanExecutionMode | undefined,
+): PlanPhase | undefined {
+	if (enabled) return value === "review" ? "review" : executionMode === "auto" ? "planning" : undefined;
+	if (executionMode === "auto" && value === "executing") return "executing";
+	return undefined;
 }
 
 function fixedThinkingLevel(value: unknown): PlanModeFixedThinkingLevel | undefined {

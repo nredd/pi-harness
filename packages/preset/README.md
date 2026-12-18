@@ -214,7 +214,11 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   dispatch `general-purpose` workers that run nested `review-*` and `critic` subagents.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
-  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
+  All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there
+  (including `update_steps`, `manage_task`, `schedule`, `exit_plan_mode`, and `request_plan_review`).
+  `compactTools` supplies the default `pi-compact-tools.json` settings (`language: "en"`,
+  `verbosity: "medium"`, compact default mode, grouping enabled), and `planMode.defaultPlanTools`
+  admits `exit_plan_mode` and read-only `manage_task` alongside `/plan auto` workflows.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
 
 Not included: global instructions (`AGENTS.md`), LAN, hardware, account, or credential details,

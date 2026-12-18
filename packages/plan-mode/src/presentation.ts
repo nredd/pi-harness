@@ -184,9 +184,15 @@ function publishPlanModeWidget(ctx: ExtensionContext, lines: readonly string[] |
 function formatStatus(state: PlanModeState, ctx: ExtensionContext) {
 	let text: string | undefined;
 	if (state.enabled) {
-		text = state.awaitingAction || state.latestPlan ? "plan ready" : "plan active";
+		if (state.executionMode === "auto") {
+			text = state.phase === "review" ? "plan review" : "plan auto";
+		} else {
+			text = state.awaitingAction || state.latestPlan ? "plan ready" : "plan active";
+		}
 	} else if (state.savedPlan) {
 		text = "plan saved";
+	} else if (state.executionMode === "auto" && state.phase === "executing") {
+		text = "plan executing";
 	} else if (state.activeImplementation) {
 		text = "plan implementing";
 	}

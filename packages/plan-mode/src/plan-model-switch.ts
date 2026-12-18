@@ -26,8 +26,9 @@ export interface PlanModelSwitchController {
 	/**
 	 * Queue the configured Plan model switch; Plan still starts on the current model if it fails.
 	 * `reapplyThinking` re-applies Plan thinking first, after a queued restore reset it.
+	 * `fallbackTier` provides a default tier (e.g. `"deep"` in `/plan auto`) when `planModel` is unset.
 	 */
-	start(ctx: ExtensionContext, reapplyThinking?: boolean): void;
+	start(ctx: ExtensionContext, reapplyThinking?: boolean, fallbackTier?: PlanModelTier): void;
 	/** Restore thinking and, unless `/model` replaced it during Plan, the model a Plan start switched from. */
 	restore(ctx: ExtensionContext): void;
 	/** Like opusplan, Start fresh's "same as plan" implements on the model Plan started from, not on the tier. */
@@ -64,7 +65,7 @@ export function createPlanModelSwitch(deps: PlanModelSwitchDependencies): PlanMo
 		transition = transition.then(next);
 	}
 
-	function start(ctx: ExtensionContext, reapplyThinking = false) {
+	function start(ctx: ExtensionContext, reapplyThinking = false, fallbackTier?: PlanModelTier) {
 		const startEpoch = ++epoch;
 		if (reapplyThinking) {
 			enqueue(async () => {
@@ -73,7 +74,7 @@ export function createPlanModelSwitch(deps: PlanModelSwitchDependencies): PlanMo
 				deps.persistState();
 			});
 		}
-		const tier = deps.getSettings().planModel;
+		const tier = deps.getSettings().planModel ?? fallbackTier;
 		if (tier) enqueue(() => applyPlanModel(ctx, tier, startEpoch));
 	}
 

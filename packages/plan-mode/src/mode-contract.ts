@@ -1,14 +1,15 @@
 import { createHash } from "node:crypto";
-import { buildPlanModePrompt } from "./prompt.ts";
+import { buildAutoPlanModePrompt, buildPlanModePrompt } from "./prompt.ts";
 
 export const MODE_CONTRACT_MESSAGE_TYPE = "plan-mode-transition";
 export const MODE_CONTRACT_VERSION = 1;
-export type PlanModeContract = "plan" | "normal";
+export type PlanModeContract = "plan" | "plan-auto" | "normal";
 
 // Accept only the exact previous v1 contract, not arbitrary marker-prefixed prose.
 // This preserves retained prefixes when upgrading the native-tool policy wording.
 const PRE_NATIVE_MCP_PLAN_CONTRACT_SHA256 = "9d1dcbca0a8641ad639e54a843d1938bae14b5dab81c826e21a03fa525355f59";
 const PLAN_CONTRACT_MARKER = `[PI PLAN MODE CONTRACT v${MODE_CONTRACT_VERSION}: PLAN]`;
+const PLAN_AUTO_CONTRACT_MARKER = `[PI PLAN MODE CONTRACT v${MODE_CONTRACT_VERSION}: PLAN-AUTO]`;
 const NORMAL_CONTRACT_MARKER = `[PI PLAN MODE CONTRACT v${MODE_CONTRACT_VERSION}: NORMAL]`;
 const NORMAL_CONTRACT = `${NORMAL_CONTRACT_MARKER}
 Plan Mode is no longer active.
@@ -24,7 +25,9 @@ interface ContractMessage {
 }
 
 export function modeContractContent(mode: PlanModeContract) {
-	return mode === "plan" ? `${PLAN_CONTRACT_MARKER}\n${buildPlanModePrompt()}` : NORMAL_CONTRACT;
+	if (mode === "plan") return `${PLAN_CONTRACT_MARKER}\n${buildPlanModePrompt()}`;
+	if (mode === "plan-auto") return `${PLAN_AUTO_CONTRACT_MARKER}\n${buildAutoPlanModePrompt()}`;
+	return NORMAL_CONTRACT;
 }
 
 export function createModeContractMessage(mode: PlanModeContract, timestamp = Date.now()) {
@@ -42,6 +45,7 @@ export function modeContractFromMessage(message: unknown): PlanModeContract | un
 	const candidate = unwrapMessage(message);
 	if (candidate.customType !== MODE_CONTRACT_MESSAGE_TYPE) return undefined;
 	if (candidate.content === modeContractContent("plan")) return "plan";
+	if (candidate.content === modeContractContent("plan-auto")) return "plan-auto";
 	if (candidate.content === modeContractContent("normal")) return "normal";
 	if (
 		typeof candidate.content === "string" &&

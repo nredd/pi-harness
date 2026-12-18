@@ -25,7 +25,7 @@ test("plan-mode registers question tools, command, and safety hooks without a CL
 	assert.equal(mock.flags.has("plan"), false);
 	assert.deepEqual(
 		[...mock.tools.values()].map((tool) => tool.name),
-		["plan_mode_question", "plan_mode_complete", "plan_mode_enter"],
+		["plan_mode_question", "plan_mode_complete", "exit_plan_mode", "request_plan_review", "plan_mode_enter"],
 	);
 	assert.ok(mock.commands.has("plan"));
 	assert.equal(typeof mock.commands.get("plan")?.getArgumentCompletions, "function");
@@ -183,7 +183,7 @@ test("plan_mode_question is registered with a renderResult so answers never dump
 test("completePlanArguments suggests management tokens only", () => {
 	assert.deepEqual(
 		completePlanArguments("")?.map((item) => item.label),
-		["start", "show", "finalize", "implement", "save", "settings", "export", "exit", "off", "tools"],
+		["start", "auto", "show", "finalize", "implement", "save", "settings", "export", "exit", "off", "tools"],
 	);
 	assert.deepEqual(
 		completePlanArguments("to")?.map((item) => item.value),

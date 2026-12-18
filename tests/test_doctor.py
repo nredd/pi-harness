@@ -107,6 +107,7 @@ def test_installed_checkout_is_read_only(
         "router-startup": "pass",
         "model-tiers": "pass",
         "memory-pins": "pass",
+        "compact-tools": "skip",
     }
     assert snapshot() == before
     monkeypatch.setenv("PI_CODING_AGENT_DIR", home.as_uri())
@@ -482,3 +483,43 @@ def test_explicit_profile_needs_no_copy_of_its_chain_in_subagents(home: Path) ->
     config = {"modelResolution": {"routerTiers": True}, "agentModels": {"*": "@work"}}
     write(home / "subagents.json", config)
     assert checks(home, strict=True)["model-tiers"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({}, 1),
+        (
+            {
+                "language": "en",
+                "verbosity": "medium",
+                "default": {"mode": "compact"},
+                "grouping": {"enabled": True},
+            },
+            1,
+        ),
+        ({"default": {}, "grouping": {}}, 1),
+    ],
+)
+def test_compact_tools_doctor_accepts_valid_configs(home: Path, payload: dict, expected: int) -> None:
+    assert doctor.compact_tools(home, set()) == 0
+    assert doctor.compact_tools(home, {"compact-tools"}) == 0
+    write(home / "pi-compact-tools.json", payload)
+    assert doctor.compact_tools(home, {"compact-tools"}) == expected
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"language": "fr"}, "invalid compact-tools language"),
+        ({"verbosity": "extreme"}, "invalid compact-tools verbosity"),
+        ({"default": "compact"}, "invalid compact-tools default section"),
+        ({"default": {"mode": "bogus"}}, "invalid compact-tools default mode"),
+        ({"grouping": True}, "invalid compact-tools grouping section"),
+        ({"grouping": {"enabled": "yes"}}, "invalid compact-tools grouping enabled flag"),
+    ],
+)
+def test_compact_tools_doctor_rejects_invalid_configs(home: Path, payload: dict, reason: str) -> None:
+    write(home / "pi-compact-tools.json", payload)
+    with pytest.raises(doctor.Finding, match=reason):
+        doctor.compact_tools(home, {"compact-tools"})
