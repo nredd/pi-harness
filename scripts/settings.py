@@ -511,7 +511,10 @@ def wsl_computer_use_state(
     current = existing(cu_path)
     if computer_use is False:
         restored = _restore_managed_wsl_host(current, previous)
-        if park:
+        keep_parked = previous["wslHost"].get("parked") and (
+            current.get("wsl_host") == previous["wslHost"].get("prior")
+        )
+        if park and (restored or keep_parked):
             state["wslHost"] = {**previous["wslHost"], "parked": True}
         return False, (current if restored else None)
     if descriptor is not None:
@@ -527,7 +530,7 @@ def wsl_computer_use_state(
     raw_host = current.get("wsl_host")
     active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
     if active_wsl and raw_host == previous["wslHost"].get("managed"):
-        state["wslHost"] = previous["wslHost"]
+        state["wslHost"] = {"prior": previous["wslHost"].get("prior"), "managed": raw_host}
     return (computer_use is True or active_wsl), None
 
 
@@ -672,9 +675,7 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
             limit = 64 * 1024 if name == "pi-plan-mode.json" else doctor.LIMIT
             require((stage / name).stat().st_size <= limit, "generated file exceeds the read limit")
         watched = files.keys() | {"enterprise.local.json", "personal.local.json"}
-        if "extensions/pi-computer-use.json" in files or (
-            not ext_dir.is_symlink() and cu_path.exists(follow_symlinks=False)
-        ):
+        if "extensions/pi-computer-use.json" in files or ext_dir in before:
             watched.update({"extensions", "extensions/pi-computer-use.json"})
         if agent / STATE not in before:
             watched.add("subscription-router.json")

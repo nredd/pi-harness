@@ -1878,10 +1878,19 @@ def test_wsl_host_enterprise_park_and_restore(
         "packages"
     ]
     assert "wsl_host" not in get(cu_cfg)
+    # Repeated enterprise run keeps wslHost parked; returning to personal restores it.
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
     (agent / "enterprise.local.json").unlink()
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
     assert "~/current/packages/computer-use" in get(agent / "settings.json")["packages"]
     assert get(cu_cfg)["wsl_host"] == first_desc
+    # Manual deletion of wsl_host before enterprise toggle must not resurrect managed wsl_host.
+    put(cu_cfg, {"blocked_apps": ["Custom.exe"]})
+    put(agent / "enterprise.local.json", enterprise_doc)
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    (agent / "enterprise.local.json").unlink()
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert "wsl_host" not in get(cu_cfg)
     put(cu_cfg, {"blocked_apps": ["Custom.exe"], "wsl_host": manual_host})
     put(agent / "enterprise.local.json", enterprise_doc)
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
