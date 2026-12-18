@@ -17,6 +17,7 @@ vi.mock("../src/agent-runner.ts", async () => {
 	return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
+import { join } from "node:path";
 import { resumeAgent, runAgent } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import { drainDetached } from "../src/detached-results.ts";
@@ -56,11 +57,11 @@ const spawn = (tools: Map<string, any>, toolCallId: string | undefined) =>
 describe("reporting subagent usage back to the parent session", () => {
 	let hermetic: Hermetic;
 
-	function boot(settings: Record<string, unknown>) {
+	function boot(settings: Record<string, unknown>, overrides?: Parameters<typeof bootPi>[1]) {
 		hermetic = hermeticDir({ settings });
-		const { pi, tools, lifecycle } = bootPi();
-		subagentsExtension(pi);
-		return { pi, tools, lifecycle };
+		const booted = bootPi({}, overrides);
+		subagentsExtension(booted.pi);
+		return booted;
 	}
 
 	beforeEach(() => {
@@ -75,11 +76,12 @@ describe("reporting subagent usage back to the parent session", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("attaches a complete pi Usage to the tool result", async () => {
-		const { tools } = boot({ reportUsage: true });
+	it("attaches a complete pi Usage to the tool result and never calls pi.appendUsage for blocking runs", async () => {
+		const { tools, recording } = boot({ reportUsage: true });
 		runSpending({ input: 100, output: 50, cacheWrite: 10, cacheRead: 900, cost: 0.0123 });
 
 		const result = await spawn(tools, "tc-1");
+		await flush();
 
 		// Every field pi's `addUsageToTotals` touches must exist: it reads
 		// `usage.cost.total` with no guard, so a partial object throws inside pi.
@@ -94,6 +96,7 @@ describe("reporting subagent usage back to the parent session", () => {
 			totalTokens: 1060,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0123 },
 		});
+		expect(recording.usages).toHaveLength(0);
 	});
 
 	it("reports each message's spend exactly once", async () => {
@@ -200,14 +203,15 @@ describe("reporting subagent usage back to the parent session", () => {
 		expect(result.usage.cost.total).toBe(0);
 	});
 
-	it("reports what a background resume spends, on the next call", async () => {
-		// Resuming detached is the default since #237, and it runs through a
-		// different manager path again — one whose result is an ID, not the spend.
-		// The next tool call is what has to carry it.
-		const { pi, tools } = boot({ reportUsage: true });
+	it("reports what a background resume spends once via pi.appendUsage without double-counting", async () => {
+		// Resuming detached settles out-of-band, so its spend goes through
+		// `pi.appendUsage()` once on completion and never piggybacks on tool results.
+		const { pi, tools, recording } = boot({ reportUsage: true });
 		runSpending({ input: 100, output: 50, cacheWrite: 0, cost: 0.01 });
-		await spawn(tools, "tc-1");
+		const first = await spawn(tools, "tc-1");
 		await flush();
+		expect(first.usage.totalTokens).toBe(150);
+		expect(recording.usages).toHaveLength(0);
 		const id = pi.events.emit.mock.calls.find((c: any[]) => c[0] === "subagents:completed")?.[1]?.id;
 
 		vi.mocked(resumeAgent).mockImplementation(async (_session: any, _prompt: any, opts: any) => {
@@ -228,13 +232,276 @@ describe("reporting subagent usage back to the parent session", () => {
 		runSpendingNothing();
 		const next = await spawn(tools, "tc-3");
 
-		// Which of the two carries it depends on how fast the detached run
-		// finishes, so the invariant is that it is reported once and in full —
-		// not that it lands on a particular call.
-		const reported = [started.usage, next.usage].filter(Boolean);
-		expect(reported).toHaveLength(1);
-		expect(reported[0].cost.total).toBe(0.002);
-		expect(reported[0].totalTokens).toBe(10);
+		expect(started.usage).toBeUndefined();
+		expect(next.usage).toBeUndefined();
+		expect(recording.usages).toHaveLength(1);
+		expect(recording.usages[0]).toMatchObject({
+			kind: "subagent",
+			note: `general-purpose (${id})`,
+			usage: {
+				input: 7,
+				output: 3,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 10,
+			},
+		});
+		expect(recording.usages[0]?.usage.cost.total).toBeCloseTo(0.002, 10);
+	});
+
+	describe("out-of-band pi.appendUsage() reporting", () => {
+		it("reports a background run once via pi.appendUsage and never on tool results", async () => {
+			const { pi, tools, recording } = boot({ reportUsage: true });
+			vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+				const session = { dispose: vi.fn(), messages: [], model: { provider: "anthropic", id: "claude-sonnet-4" } };
+				opts.onSessionCreated?.(session);
+				opts.onAssistantUsage?.(
+					{ input: 120, output: 30, cacheWrite: 5, cacheRead: 400, cost: 0.015 },
+					{ provider: "anthropic", model: "claude-sonnet-4" },
+				);
+				return { responseText: "done", session: session as any, aborted: false, steered: false };
+			});
+
+			const launched = await tools
+				.get("Agent")
+				.execute(
+					"tc-bg-1",
+					{ prompt: "bg", description: "bg task", subagent_type: "general-purpose", run_in_background: true },
+					undefined,
+					undefined,
+					ctx(),
+				);
+			await flush();
+			runSpendingNothing();
+			const followUp = await spawn(tools, "tc-bg-2");
+
+			expect(launched.usage).toBeUndefined();
+			expect(followUp.usage).toBeUndefined();
+			const id = pi.events.emit.mock.calls.find((c: any[]) => c[0] === "subagents:completed")?.[1]?.id;
+			expect(recording.usages).toEqual([
+				{
+					kind: "subagent",
+					provider: "anthropic",
+					model: "claude-sonnet-4",
+					usage: {
+						input: 120,
+						output: 30,
+						cacheRead: 400,
+						cacheWrite: 5,
+						totalTokens: 555,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.015 },
+					},
+					note: `general-purpose (${id})`,
+				},
+			]);
+		});
+
+		it("reports only the unreported delta via pi.appendUsage when a foreground run is promoted via ctrl+b", async () => {
+			const { pi, tools, lifecycle, recording } = boot({ reportUsage: true });
+			const listeners: Array<(data: string) => { consume?: boolean } | undefined> = [];
+			const ui = {
+				setStatus: vi.fn(),
+				setWidget: vi.fn(),
+				notify: vi.fn(),
+				addAutocompleteProvider: vi.fn(),
+				onTerminalInput: vi.fn((handler: (data: string) => { consume?: boolean } | undefined) => {
+					listeners.push(handler);
+					return () => {
+						const idx = listeners.indexOf(handler);
+						if (idx >= 0) listeners.splice(idx, 1);
+					};
+				}),
+			};
+			await lifecycle.get("tool_execution_start")?.({}, ctx({ ui }));
+
+			let releaseRun!: () => void;
+			let emitUsage!: (u: any, msg?: any) => void;
+			const runStarted = new Promise<void>((resolve) => {
+				vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+					const session = {
+						dispose: vi.fn(),
+						subscribe: vi.fn(() => () => {}),
+						messages: [],
+						model: { provider: "openai", id: "gpt-5" },
+					};
+					opts.onSessionCreated?.(session);
+					emitUsage = (u, msg) => opts.onAssistantUsage?.(u, msg);
+					// Spend before ctrl+b (while blocking === true)
+					emitUsage({ input: 40, output: 10, cacheWrite: 0, cost: 0.004 });
+					resolve();
+					await new Promise<void>((r) => {
+						releaseRun = r;
+					});
+					// Spend after ctrl+b (while blocking === false)
+					emitUsage({ input: 60, output: 15, cacheWrite: 5, cost: 0.006 });
+					return { responseText: "finished in bg", session: session as any, aborted: false, steered: false };
+				});
+			});
+
+			const fgPromise = tools
+				.get("Agent")
+				.execute(
+					"tc-fg-handoff",
+					{ prompt: "go", description: "spend", subagent_type: "general-purpose", run_in_background: false },
+					undefined,
+					undefined,
+					ctx({ ui }),
+				);
+			await Promise.race([
+				runStarted,
+				fgPromise.then((r: unknown) => {
+					throw new Error(`fgPromise settled before runStarted: ${JSON.stringify(r)}`);
+				}),
+			]);
+			await flush();
+
+			// Promote live foreground run to background via ctrl+b terminal input
+			expect(listeners.some((l) => l("\x02")?.consume === true)).toBe(true);
+
+			const handedOff = await fgPromise;
+			// Pre-handoff spend rode on the foreground tool result; nothing in appendUsage yet.
+			expect(handedOff.usage).toEqual({
+				input: 40,
+				output: 10,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 50,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.004 },
+			});
+			expect(recording.usages).toHaveLength(0);
+
+			// Now finish the backgrounded run
+			releaseRun();
+			await flush();
+
+			const id = pi.events.emit.mock.calls.find((c: any[]) => c[0] === "subagents:completed")?.[1]?.id;
+			expect(recording.usages).toHaveLength(1);
+			expect(recording.usages[0]).toMatchObject({
+				kind: "subagent",
+				provider: "openai",
+				model: "gpt-5",
+				note: `general-purpose (${id})`,
+				usage: {
+					input: 60,
+					output: 15,
+					cacheRead: 0,
+					cacheWrite: 5,
+					totalTokens: 80,
+				},
+			});
+			expect(recording.usages[0]?.usage.cost.total).toBeCloseTo(0.006, 10);
+
+			// Subsequent tool call does not double-count
+			runSpendingNothing();
+			expect((await spawn(tools, "tc-after-handoff")).usage).toBeUndefined();
+		});
+
+		it("delivers unreported usage delta via pi.appendUsage for a detached survivor after reload", async () => {
+			const first = boot({ reportUsage: true });
+			const sessionFile = join(hermetic.dir, "parent.jsonl");
+			const sessionCtx = () =>
+				ctx({
+					sessionManager: {
+						getSessionId: () => "parent-session",
+						getSessionFile: () => sessionFile,
+						getEntries: () => [],
+						getBranch: () => [],
+						getHeader: () => undefined,
+					},
+				});
+			await first.lifecycle.get("session_start")?.({ type: "session_start" }, sessionCtx());
+
+			let releaseSurvivor!: () => void;
+			const started = new Promise<void>((resolve) => {
+				vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+					resolve();
+					await new Promise<void>((r) => {
+						releaseSurvivor = r;
+					});
+					opts.onAssistantUsage?.({ input: 88, output: 12, cacheWrite: 0, cost: 0.009 });
+					return {
+						responseText: "survived",
+						session: { dispose: vi.fn(), messages: [] } as any,
+						aborted: false,
+						steered: false,
+					};
+				});
+			});
+
+			await first.tools
+				.get("Agent")
+				.execute(
+					"tc-det-1",
+					{ prompt: "survive", description: "detached", subagent_type: "general-purpose", run_in_background: true },
+					undefined,
+					undefined,
+					sessionCtx(),
+				);
+			await started;
+
+			// Reload: first extension instance shuts down, leaving the running agent detached.
+			await first.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "reload" }, sessionCtx());
+			expect(first.recording.usages).toHaveLength(0);
+
+			// Survivor finishes while orphaned -> spools result + unreported usage delta.
+			releaseSurvivor();
+			await flush();
+			expect(first.recording.usages).toHaveLength(0);
+
+			// New extension instance boots on the same sessionFile -> drains spool and calls pi.appendUsage once.
+			const second = bootPi();
+			subagentsExtension(second.pi);
+			await second.lifecycle.get("session_start")?.({ type: "session_start" }, sessionCtx());
+			await flush();
+
+			expect(second.recording.usages).toHaveLength(1);
+			expect(second.recording.usages[0]).toMatchObject({
+				kind: "subagent",
+				provider: "unknown",
+				model: "unknown",
+				usage: {
+					input: 88,
+					output: 12,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 100,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.009 },
+				},
+			});
+			// Spool is empty on a third reload -> zero double-counting.
+			expect(drainDetached(sessionFile)).toEqual([]);
+			await second.lifecycle.get("session_shutdown")?.({ type: "session_shutdown", reason: "quit" }, sessionCtx());
+		});
+
+		it("skips pi.appendUsage when reportUsage is off or host lacks appendUsage", async () => {
+			const off = boot({ reportUsage: false });
+			runSpending({ input: 50, output: 20, cacheWrite: 0, cost: 0.005 });
+			await off.tools
+				.get("Agent")
+				.execute(
+					"tc-off",
+					{ prompt: "bg", description: "bg off", subagent_type: "general-purpose", run_in_background: true },
+					undefined,
+					undefined,
+					ctx(),
+				);
+			await flush();
+			expect(off.recording.usages).toHaveLength(0);
+
+			const noApi = boot({ reportUsage: true }, { overrides: { appendUsage: undefined as any } });
+			runSpending({ input: 50, output: 20, cacheWrite: 0, cost: 0.005 });
+			await noApi.tools
+				.get("Agent")
+				.execute(
+					"tc-no-api",
+					{ prompt: "bg", description: "bg no api", subagent_type: "general-purpose", run_in_background: true },
+					undefined,
+					undefined,
+					ctx(),
+				);
+			await flush();
+			expect(noApi.recording.usages).toHaveLength(0);
+		});
 	});
 
 	it("counts a nested child's spend once, on the top-level agent's report", async () => {

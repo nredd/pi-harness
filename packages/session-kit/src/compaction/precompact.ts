@@ -17,7 +17,12 @@ import {
 	type FileOperations,
 	findCutPoint,
 	type SessionEntry,
+	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
+import { type Clock, realClock, type TimerHandle } from "../clock.ts";
+import { DEFAULT_COMPACTION_CONFIG } from "../config.ts";
+import { emitRouterOutcome, queryRouterAdmit, type RouterEventBus } from "../router-admit.ts";
+import { parseTierOrModelRef } from "../titles/logic.ts";
 
 type AgentMessage = Parameters<typeof estimateTokens>[0];
 
@@ -133,6 +138,58 @@ export function prepareLocalCompaction(
 	};
 }
 
+/** Options for {@link defaultCompactRunner}. */
+export interface DefaultCompactRunnerOptions {
+	/** Optional configured compaction model (`provider/id` or `@<tier>`). */
+	compactionModel?: string;
+	/** Optional event bus for emitting `router:outcome` on physical compaction calls. */
+	events?: RouterEventBus;
+}
+
+/** Options for constructing {@link PrecompactManager}. */
+export interface PrecompactManagerOptions {
+	/** Optional configured compaction model (`provider/id` or `@<tier>`). */
+	compactionModel?: string;
+	/** Optional event bus for router admission preflight. */
+	events?: RouterEventBus;
+	/** Clock used for pre-TTL idle pre-compaction timers. Defaults to {@link realClock}. */
+	clock?: Clock;
+	/** Minimum net token savings required before running background or idle pre-compaction. */
+	minNetSavingsTokens?: number;
+	/** Callback invoked when a completed pre-compaction result with usage is discarded unconsumed. */
+	onDiscardedUsage?: (record: UsageRecord) => void;
+}
+
+/** Options for {@link PrecompactManager.maybeStart}. */
+export interface MaybeStartOptions {
+	/** Context usage percent threshold override (used by idle pre-compaction). */
+	thresholdPercent?: number;
+}
+
+/** Resolve the compaction target model from `compactionModel` (if available & authorized), falling back to `ctx.model`. */
+export function resolveCompactionModel(ctx: ExtensionContext, compactionModel?: string): ExtensionContext["model"] {
+	if (compactionModel) {
+		const ref = parseTierOrModelRef(compactionModel);
+		if (ref) {
+			const found = ctx.modelRegistry.find(ref.provider, ref.id);
+			if (found && (found.api === "pi-virtual" || ctx.modelRegistry.hasConfiguredAuth(found))) {
+				return found;
+			}
+		}
+	}
+	return ctx.model;
+}
+
+/** Whether compacting `tokensBefore` down to `keepRecentTokens` yields enough net savings. */
+export function hasSufficientNetSavings(
+	tokensBefore: number,
+	keepRecentTokens: number,
+	minNetSavingsTokens: number,
+): boolean {
+	if (tokensBefore <= 0 || minNetSavingsTokens <= 0) return true;
+	return tokensBefore - keepRecentTokens >= minNetSavingsTokens + Math.ceil(keepRecentTokens * 0.15);
+}
+
 /** Default compaction runner backed by Pi's `compact()` and `ctx.modelRegistry`. */
 export async function defaultCompactRunner(
 	preparation: LocalCompactionPreparation,
@@ -140,9 +197,37 @@ export async function defaultCompactRunner(
 	signal: AbortSignal,
 	customInstructions?: string,
 	compactImpl: typeof compact = compact,
+	options?: DefaultCompactRunnerOptions,
 ): Promise<CompactionResult | undefined> {
-	const model = ctx.model;
+	const model = resolveCompactionModel(ctx, options?.compactionModel);
 	if (!model) return undefined;
+	const events = options?.events;
+	const makeStreamFn = (): Parameters<typeof compact>[7] => (m, context, streamOpts) => {
+		const stream = ctx.modelRegistry.streamSimple(m, context, streamOpts);
+		if (events) {
+			void stream.result().then(
+				(msg) => emitRouterOutcome(events, msg),
+				() => {},
+			);
+		}
+		return stream;
+	};
+	if (model.api === "pi-virtual") {
+		return compactImpl(
+			preparation,
+			model,
+			undefined,
+			undefined,
+			customInstructions,
+			signal,
+			ctx.thinkingLevel,
+			makeStreamFn(),
+			undefined,
+			undefined,
+			undefined,
+			ctx.sessionManager.getSessionId(),
+		);
+	}
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (!auth.ok) return undefined;
 	const headers = auth.headers
@@ -150,6 +235,7 @@ export async function defaultCompactRunner(
 				Object.entries(auth.headers).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
 			)
 		: undefined;
+	const streamFn = events && typeof ctx.modelRegistry.streamSimple === "function" ? makeStreamFn() : undefined;
 	return compactImpl(
 		preparation,
 		model,
@@ -158,7 +244,7 @@ export async function defaultCompactRunner(
 		customInstructions,
 		signal,
 		ctx.thinkingLevel,
-		undefined,
+		streamFn,
 		undefined,
 		undefined,
 		undefined,
@@ -184,19 +270,63 @@ function isAnchorWithinWindow(
 	return tokensFromAnchor <= Math.floor(keepRecentTokens * 1.5);
 }
 
+interface CachedReadyResult {
+	sessionId: string;
+	firstKeptEntryId: string;
+	result: CompactionResult;
+	provider?: string;
+	model?: string;
+}
+
 /** Per-session cache managing background pre-compaction keyed by `(sessionId, firstKeptEntryId)`. */
 export class PrecompactManager {
-	private ready: { sessionId: string; firstKeptEntryId: string; result: CompactionResult } | undefined;
-	private inFlightKey: string | undefined;
+	private ready: CachedReadyResult | undefined;
 	private inFlightSessionId: string | undefined;
 	private inFlightAbort: AbortController | undefined;
 	private inFlightPromise: Promise<void> | undefined;
+	private idleTimer: TimerHandle | undefined;
+	private readonly clock: Clock;
+	private readonly compactionModel: string | undefined;
+	private readonly events: RouterEventBus | undefined;
+	private readonly minNetSavingsTokens: number;
+	private readonly onDiscardedUsage: ((record: UsageRecord) => void) | undefined;
 
-	constructor(private readonly runCompact: CompactRunner = defaultCompactRunner) {}
+	constructor(
+		private readonly runCompact: CompactRunner = defaultCompactRunner,
+		options: PrecompactManagerOptions = {},
+	) {
+		this.clock = options.clock ?? realClock;
+		this.compactionModel = options.compactionModel;
+		this.events = options.events;
+		this.minNetSavingsTokens = options.minNetSavingsTokens ?? DEFAULT_COMPACTION_CONFIG.minNetSavingsTokens;
+		this.onDiscardedUsage = options.onDiscardedUsage;
+	}
+
+	private discardReady(): void {
+		const prev = this.ready;
+		this.ready = undefined;
+		if (!prev?.result.usage || !prev.provider || !prev.model || !this.onDiscardedUsage) return;
+		this.onDiscardedUsage({
+			kind: "precompact_discarded",
+			provider: prev.provider,
+			model: prev.model,
+			usage: prev.result.usage,
+			note: "evicted unconsumed pre-compaction",
+		});
+	}
 
 	/** Trigger background pre-compaction if usage crossed threshold and this session has no fresh/in-flight pass. */
-	maybeStart(ctx: ExtensionContext, settings: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS): boolean {
-		if (!shouldPrecompact(ctx.getContextUsage(), settings.reserveTokens)) return false;
+	maybeStart(
+		ctx: ExtensionContext,
+		settings: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS,
+		options?: MaybeStartOptions,
+	): boolean {
+		const usage = ctx.getContextUsage();
+		const meetsThreshold =
+			options?.thresholdPercent !== undefined
+				? usage !== undefined && usage.percent !== null && usage.percent >= options.thresholdPercent
+				: shouldPrecompact(usage, settings.reserveTokens);
+		if (!meetsThreshold) return false;
 		const sessionId = ctx.sessionManager.getSessionId();
 		if (this.inFlightPromise && this.inFlightSessionId === sessionId) return false;
 		const branch = ctx.sessionManager.getBranch();
@@ -209,32 +339,67 @@ export class PrecompactManager {
 		}
 		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
-		const key = `${sessionId}:${preparation.firstKeptEntryId}`;
-
+		if (!hasSufficientNetSavings(preparation.tokensBefore, settings.keepRecentTokens, this.minNetSavingsTokens)) {
+			return false;
+		}
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();
-		this.inFlightKey = key;
 		this.inFlightSessionId = sessionId;
 		this.inFlightAbort = controller;
-		this.inFlightPromise = this.runCompact(preparation, ctx, controller.signal)
-			.then((result) => {
-				if (controller.signal.aborted || this.inFlightKey !== key) return;
-				if (result) {
-					this.ready = { sessionId, firstKeptEntryId: preparation.firstKeptEntryId, result };
-				}
-			})
+		this.inFlightPromise = (async () => {
+			const targetModel = resolveCompactionModel(ctx, this.compactionModel);
+			if (this.events && targetModel) {
+				const admit = await queryRouterAdmit(this.events, `${targetModel.provider}/${targetModel.id}`);
+				if (!admit.ok || controller.signal.aborted || this.inFlightAbort !== controller) return;
+			}
+			const result = await this.runCompact(preparation, ctx, controller.signal);
+			if (controller.signal.aborted || this.inFlightAbort !== controller) return;
+			if (result) {
+				this.discardReady();
+				this.ready = {
+					sessionId,
+					firstKeptEntryId: preparation.firstKeptEntryId,
+					result,
+					provider: targetModel?.provider,
+					model: targetModel?.id,
+				};
+			}
+		})()
 			.catch(() => {
 				// Background pre-compaction is best-effort; stock compaction remains the fallback.
 			})
 			.finally(() => {
-				if (this.inFlightKey === key) {
-					this.inFlightKey = undefined;
+				if (this.inFlightAbort === controller) {
 					this.inFlightSessionId = undefined;
 					this.inFlightAbort = undefined;
 					this.inFlightPromise = undefined;
 				}
 			});
 		return true;
+	}
+
+	/** Schedule a pre-TTL idle pre-compaction pass if idle delay is enabled and context usage meets threshold. */
+	scheduleIdle(
+		ctx: ExtensionContext,
+		settings: ResolvedCompactionSettings,
+		idlePrecompactMs: number,
+		idleThresholdPercent: number,
+	): boolean {
+		this.cancelIdle();
+		if (idlePrecompactMs <= 0) return false;
+		const usage = ctx.getContextUsage();
+		if (!usage || usage.percent === null || usage.percent < idleThresholdPercent) return false;
+		this.idleTimer = this.clock.setTimeout(() => {
+			this.idleTimer = undefined;
+			this.maybeStart(ctx, settings, { thresholdPercent: idleThresholdPercent });
+		}, idlePrecompactMs);
+		return true;
+	}
+
+	/** Cancel any armed pre-TTL idle pre-compaction timer. */
+	cancelIdle(): void {
+		this.idleTimer?.cancel();
+		this.idleTimer = undefined;
 	}
 
 	/** Wait for any active background pre-compaction to settle (for deterministic tests). */
@@ -245,7 +410,7 @@ export class PrecompactManager {
 	/**
 	 * Consume and return a fresh pre-compacted result for `(sessionId, firstKeptEntryId)`,
 	 * or an anchored cached result whose `firstKeptEntryId` remains within `1.5 * keepRecentTokens`
-	 * of the branch tip.
+	 * of the branch tip. Stale cached results for the same session are evicted and reported as discarded.
 	 */
 	takeReady(
 		sessionId: string,
@@ -263,16 +428,17 @@ export class PrecompactManager {
 			this.ready = undefined;
 			return { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId };
 		}
+		this.discardReady();
 		return undefined;
 	}
 
-	/** Abort any in-flight pre-compaction and clear cached results. */
+	/** Abort any in-flight pre-compaction, cancel idle timers, and discard cached results. */
 	reset(): void {
+		this.cancelIdle();
 		this.inFlightAbort?.abort();
 		this.inFlightAbort = undefined;
-		this.inFlightKey = undefined;
 		this.inFlightSessionId = undefined;
 		this.inFlightPromise = undefined;
-		this.ready = undefined;
+		this.discardReady();
 	}
 }

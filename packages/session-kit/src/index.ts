@@ -49,7 +49,7 @@ const MODULES: Record<Feature, Register> = {
 		registerMonitor(pi, config, options.monitorRoot, { clock: options.clock, spawnMonitor: options.spawnMonitor }),
 	tasks: (pi, _config, options) =>
 		registerTasks(pi, { monitorRoot: options.monitorRoot, clock: options.clock, spawnProcess: options.spawnMonitor }),
-	compaction: (pi) => registerCompaction(pi),
+	compaction: (pi, config, options) => registerCompaction(pi, { compaction: config.compaction, clock: options.clock }),
 	ergonomics: (pi) => registerErgonomics(pi),
 	diff: registerDiff,
 	stats: (pi, config, options) => registerStats(pi, config, options),

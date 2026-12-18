@@ -10,9 +10,23 @@ function makeHandoffHost(
 	options: {
 		hasUI?: boolean;
 		hasModel?: boolean;
+		modelApi?: string;
 		hasAuth?: boolean;
 		streamError?: boolean;
-		streamResponse?: { stopReason: string; content: { type: string; text: string }[] };
+		streamResponse?: {
+			provider?: string;
+			model?: string;
+			stopReason: string;
+			content: { type: string; text: string }[];
+			usage?: {
+				input: number;
+				output: number;
+				cacheRead: number;
+				cacheWrite: number;
+				totalTokens: number;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+			};
+		};
 		overlayKeys?: string[];
 		editedText?: string;
 		newSessionCancelled?: boolean;
@@ -59,7 +73,10 @@ function makeHandoffHost(
 	);
 
 	const custom = vi.fn(
-		async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+		async (
+			factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown,
+			_opts?: Record<string, unknown>,
+		) => {
 			let resolved: unknown;
 			const comp = factory(
 				{ requestRender: vi.fn() },
@@ -139,7 +156,10 @@ function makeHandoffHost(
 
 	const ctx = {
 		hasUI: options.hasUI ?? true,
-		model: options.hasModel === false ? undefined : { provider: "test", id: "m1" },
+		model:
+			options.hasModel === false
+				? undefined
+				: { provider: "test", id: "m1", ...(options.modelApi ? { api: options.modelApi } : {}) },
 		modelRegistry: {
 			hasConfiguredAuth: () => options.hasAuth ?? true,
 			streamSimple,
@@ -301,5 +321,57 @@ describe("/handoff", () => {
 		registerErgonomics(allTerminal.pi);
 		await allTerminal.rec.commands.get("handoff")?.handler("", allTerminal.ctx);
 		expect(allTerminal.customEntries).toHaveLength(0);
+	});
+
+	it("allows virtual models without auth, reports router:outcome + appendUsage, and sets OSC 7501 blocked on confirm overlay", async () => {
+		const usage = {
+			input: 40,
+			output: 20,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 60,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const host = makeHandoffHost({
+			modelApi: "pi-virtual",
+			hasAuth: false,
+			streamResponse: {
+				provider: "openai-codex",
+				model: "gpt-6-luna",
+				stopReason: "stop",
+				content: [{ type: "text", text: "# Virtual Handoff" }],
+				usage,
+			},
+		});
+		const admits: unknown[] = [];
+		const outcomes: unknown[] = [];
+		host.pi.events.on("router:rpc:admit", (p) => admits.push(p));
+		host.pi.events.on("router:outcome", (p) => outcomes.push(p));
+		registerErgonomics(host.pi);
+
+		await host.rec.commands.get("handoff")?.handler("", host.ctx);
+		expect(admits).toHaveLength(0);
+		expect(outcomes).toEqual([{ provider: "openai-codex", model: "gpt-6-luna", stopReason: "stop" }]);
+		expect(host.rec.usages).toEqual([{ kind: "handoff", provider: "openai-codex", model: "gpt-6-luna", usage }]);
+		expect(host.custom.mock.calls[0]?.[1]).toEqual({
+			overlay: true,
+			blocked: { kind: "permission", message: "Confirm session handoff" },
+		});
+
+		// Fallback to ctx.model when response omits provider/model, and works when pi omits appendUsage
+		const fallbackHost = makeHandoffHost({
+			hasUI: false,
+			streamResponse: { stopReason: "stop", content: [{ type: "text", text: "# Fallback Handoff" }], usage },
+		});
+		registerErgonomics(fallbackHost.pi);
+		await fallbackHost.rec.commands.get("handoff")?.handler("", fallbackHost.ctx);
+		expect(fallbackHost.rec.usages).toEqual([{ kind: "handoff", provider: "test", model: "m1", usage }]);
+
+		const drafted = await draftHandoffBrief(
+			{ events: fallbackHost.pi.events, getSessionName: () => "S" },
+			fallbackHost.ctx,
+			"",
+		);
+		expect(drafted.synthesized).toBe(true);
 	});
 });

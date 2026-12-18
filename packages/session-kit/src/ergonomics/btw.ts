@@ -10,6 +10,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
+import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
 import { TextOverlayComponent } from "./overlay.ts";
 
@@ -24,10 +25,14 @@ const BTW_TIMEOUT_MS = 30_000;
 const MAX_CONTEXT_MESSAGES = 40;
 
 /** Execute a single tool-free side-question model call against the current session context. */
-export async function askSideQuestion(ctx: ExtensionContext, question: string): Promise<string> {
+export async function askSideQuestion(
+	ctx: ExtensionContext,
+	question: string,
+	pi?: Pick<ExtensionAPI, "events"> & Partial<Pick<ExtensionAPI, "appendUsage">>,
+): Promise<string> {
 	const model = ctx.model;
 	if (!model) throw new Error("No active model configured for /btw.");
-	if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
+	if (model.api !== "pi-virtual" && !ctx.modelRegistry.hasConfiguredAuth(model)) {
 		throw new Error(`No configured credentials for ${model.provider}/${model.id}.`);
 	}
 	const branch = ctx.sessionManager.getBranch();
@@ -47,6 +52,15 @@ export async function askSideQuestion(ctx: ExtensionContext, question: string): 
 		{ maxTokens: BTW_MAX_TOKENS, signal: AbortSignal.timeout(BTW_TIMEOUT_MS) },
 	);
 	const response = await stream.result();
+	emitRouterOutcome(pi?.events, response);
+	if (response.usage && typeof pi?.appendUsage === "function") {
+		pi.appendUsage({
+			kind: "btw",
+			provider: response.provider || model.provider,
+			model: response.model || model.id,
+			usage: response.usage,
+		});
+	}
 	if (response.stopReason === "error" || response.stopReason === "aborted") {
 		throw new Error(response.errorMessage || `Model returned ${response.stopReason}.`);
 	}
@@ -67,7 +81,7 @@ export function registerBtw(pi: ExtensionAPI): void {
 			}
 			let answer: string;
 			try {
-				answer = await askSideQuestion(ctx, question);
+				answer = await askSideQuestion(ctx, question, pi);
 			} catch (error) {
 				ctx.ui.notify(`/btw failed: ${(error as Error).message}`, "error");
 				return;

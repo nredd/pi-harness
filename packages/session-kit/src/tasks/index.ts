@@ -25,7 +25,7 @@ import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
 import { coordination } from "../shared.ts";
-import { TaskEngine } from "./engine.ts";
+import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
 import { WakeupOutbox } from "./wakeup-outbox.ts";
 
@@ -90,6 +90,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			spawnProcess: runtime.spawnProcess,
 			onWakeup: (notice) => outbox.enqueue(notice),
 			onPublish: (payload) => pi.events.emit(TASKS_CHANGED_EVENT, payload),
+			onPersistSchedules: (state) => pi.appendEntry(SCHEDULE_STATE_ENTRY_TYPE, state),
 		});
 		engine = next;
 		shared.attachMonitorManager = (mgr) => next.attachMonitorManager(mgr);
@@ -99,6 +100,15 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		} else {
 			next.publish();
 		}
+		const persisted = readPersistedSchedules(ctx.sessionManager.getBranch());
+		if (persisted.length > 0) {
+			next.restoreSchedules(persisted);
+		}
+	});
+
+	pi.on("session_tree", (_event, ctx: ExtensionContext) => {
+		if (!engine) return;
+		engine.restoreSchedules(readPersistedSchedules(ctx.sessionManager.getBranch()));
 	});
 
 	pi.on("session_shutdown", teardown);

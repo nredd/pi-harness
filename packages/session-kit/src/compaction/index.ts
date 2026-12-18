@@ -6,6 +6,8 @@
  */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Clock } from "../clock.ts";
+import { type CompactionConfig, DEFAULT_COMPACTION_CONFIG } from "../config.ts";
 import { MicroCompactor } from "./micro.ts";
 import {
 	type CompactRunner,
@@ -18,15 +20,30 @@ import { collectOrchestrationSpine, enrichCompactionResult } from "./spine.ts";
 /** Injectable options for the compaction extension module. */
 export interface CompactionModuleOptions {
 	settings?: ResolvedCompactionSettings;
+	compaction?: CompactionConfig;
+	clock?: Clock;
 	runCompact?: CompactRunner;
 }
 
-/** Register KV-cache micro-compaction, background pre-compaction, and Orchestration Spine enrichment. */
+/** Register KV-cache micro-compaction, background/idle pre-compaction, and Orchestration Spine enrichment. */
 export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}): void {
 	const settings = options.settings ?? DEFAULT_COMPACTION_SETTINGS;
-	const runCompact = options.runCompact ?? defaultCompactRunner;
+	const compactionConfig = options.compaction ?? DEFAULT_COMPACTION_CONFIG;
+	const runCompact: CompactRunner =
+		options.runCompact ??
+		((preparation, ctx, signal, customInstructions) =>
+			defaultCompactRunner(preparation, ctx, signal, customInstructions, undefined, {
+				compactionModel: compactionConfig.model,
+				events: pi.events,
+			}));
 	const micro = new MicroCompactor();
-	const precompact = new PrecompactManager(runCompact);
+	const precompact = new PrecompactManager(runCompact, {
+		compactionModel: compactionConfig.model,
+		events: pi.events,
+		clock: options.clock,
+		minNetSavingsTokens: compactionConfig.minNetSavingsTokens,
+		onDiscardedUsage: (record) => pi.appendUsage(record),
+	});
 
 	const resetAll = (): void => {
 		micro.reset();
@@ -45,6 +62,14 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 
 	pi.on("turn_end", (_event, ctx) => {
 		precompact.maybeStart(ctx, settings);
+	});
+
+	pi.on("agent_start", () => {
+		precompact.cancelIdle();
+	});
+
+	pi.on("agent_end", (_event, ctx) => {
+		precompact.scheduleIdle(ctx, settings, compactionConfig.idlePrecompactMs, compactionConfig.idleThresholdPercent);
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {

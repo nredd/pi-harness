@@ -6,6 +6,7 @@ type AgentMessage = Parameters<typeof estimateTokens>[0];
 import {
 	CHECKPOINT_BYTE_THRESHOLD,
 	CHECKPOINT_TURN_STEP,
+	MIN_MICRO_SAVINGS_CHARS,
 	MicroCompactor,
 	RECENT_TURNS_KEPT,
 	STALE_CHAR_THRESHOLD,
@@ -75,11 +76,26 @@ describe("MicroCompactor", () => {
 		expect((compacted?.[1] as { content: string } | undefined)?.content).toContain("[compacted tool output: read");
 	});
 
-	it("returns undefined when checkpoint advances over turns with no bulky tool outputs", () => {
+	it("skips advancing checkpoint when net savings are below MIN_MICRO_SAVINGS_CHARS and supports custom minSavingsChars", () => {
 		const micro = new MicroCompactor();
+		expect(MIN_MICRO_SAVINGS_CHARS).toBe(4_000);
 		const tiny = buildTurns(RECENT_TURNS_KEPT + CHECKPOINT_TURN_STEP, 50);
 		expect(micro.apply(tiny)).toBeUndefined();
-		expect(micro.boundary).toBe(CHECKPOINT_TURN_STEP);
+		expect(micro.boundary).toBe(0);
+
+		// A single 2500-char tool output saves ~2450 chars (< 4000) -> does not advance boundary
+		const singleBulky: AgentMessage[] = [
+			{ role: "user", content: "u0", timestamp: 0 } as unknown as AgentMessage,
+			{ role: "toolResult", toolName: "read", content: "x".repeat(2_500), timestamp: 1 } as unknown as AgentMessage,
+			...buildTurns(RECENT_TURNS_KEPT + CHECKPOINT_TURN_STEP, 10),
+		];
+		expect(micro.apply(singleBulky)).toBeUndefined();
+		expect(micro.boundary).toBe(0);
+
+		// With minSavingsChars: 0, checkpoint advances even with no bulky tool outputs and returns undefined
+		const permissive = new MicroCompactor({ minSavingsChars: 0 });
+		expect(permissive.apply(tiny)).toBeUndefined();
+		expect(permissive.boundary).toBe(CHECKPOINT_TURN_STEP);
 	});
 
 	it("handles unnamed tools, non-array content, and non-string text blocks cleanly", () => {
@@ -91,7 +107,7 @@ describe("MicroCompactor", () => {
 				role: "toolResult",
 				content: [
 					{ type: "text", text: 42 },
-					{ type: "text", text: "z".repeat(2500) },
+					{ type: "text", text: "z".repeat(4_500) },
 				],
 				timestamp: 2,
 			} as unknown as AgentMessage,

@@ -32,6 +32,74 @@ import { createMonitorControls, monitorToTaskSnapshot } from "../monitor/snapsho
 import { LineSplitter } from "../monitor/splitter.ts";
 import { type CronSchedule, nextCronRun, parseCron } from "./cron.ts";
 
+/** Session entry customType storing durable active schedule state for reload recovery. */
+export const SCHEDULE_STATE_ENTRY_TYPE = "session-kit:schedules:v1";
+
+/** Serialized active schedule stored in {@link SCHEDULE_STATE_ENTRY_TYPE}. */
+export interface PersistedSchedule {
+	id: string;
+	title: string;
+	kind: "timer" | "cron";
+	prompt: string;
+	cronExpression?: string;
+	fireAtMs?: number;
+	maxIterations?: number;
+	iterations: number;
+	timerCondition?: string;
+	isDaemon?: boolean;
+}
+
+/** Payload persisted in {@link SCHEDULE_STATE_ENTRY_TYPE} session entries. */
+export interface PersistedScheduleState {
+	version: 1;
+	schedules: PersistedSchedule[];
+}
+
+/** Extract the latest valid persisted schedule snapshot from a session branch. */
+export function readPersistedSchedules(branch: readonly unknown[]): PersistedSchedule[] {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i] as { type?: unknown; customType?: unknown; data?: unknown } | undefined;
+		if (entry?.type !== "custom" || entry.customType !== SCHEDULE_STATE_ENTRY_TYPE) continue;
+		if (typeof entry.data !== "object" || entry.data === null) return [];
+		const data = entry.data as { version?: unknown; schedules?: unknown };
+		if (data.version !== 1 || !Array.isArray(data.schedules)) return [];
+		const out: PersistedSchedule[] = [];
+		for (const raw of data.schedules) {
+			if (typeof raw !== "object" || raw === null) continue;
+			const item = raw as Record<string, unknown>;
+			if (
+				typeof item.id !== "string" ||
+				!item.id ||
+				typeof item.title !== "string" ||
+				typeof item.prompt !== "string" ||
+				!item.prompt ||
+				(item.kind !== "timer" && item.kind !== "cron") ||
+				typeof item.iterations !== "number" ||
+				!Number.isInteger(item.iterations) ||
+				item.iterations < 0
+			) {
+				continue;
+			}
+			out.push({
+				id: item.id,
+				title: item.title,
+				kind: item.kind,
+				prompt: item.prompt,
+				...(typeof item.cronExpression === "string" ? { cronExpression: item.cronExpression } : {}),
+				...(typeof item.fireAtMs === "number" && Number.isFinite(item.fireAtMs) ? { fireAtMs: item.fireAtMs } : {}),
+				...(typeof item.maxIterations === "number" && Number.isInteger(item.maxIterations) && item.maxIterations >= 1
+					? { maxIterations: item.maxIterations }
+					: {}),
+				iterations: item.iterations,
+				...(typeof item.timerCondition === "string" ? { timerCondition: item.timerCondition } : {}),
+				...(item.isDaemon === true ? { isDaemon: true } : {}),
+			});
+		}
+		return out;
+	}
+	return [];
+}
+
 /** Options for constructing a {@link TaskEngine}. */
 export interface TaskEngineOptions {
 	sessionId: string;
@@ -42,6 +110,7 @@ export interface TaskEngineOptions {
 	spawnProcess?: typeof spawnMonitor;
 	onWakeup: (notice: WakeupNotice) => void;
 	onPublish: (payload: TasksChangedPayload) => void;
+	onPersistSchedules?: (state: PersistedScheduleState) => void;
 }
 
 /** Parameters accepted by {@link TaskEngine.startCommand}. */
@@ -501,24 +570,10 @@ export class TaskEngine {
 				ring,
 			};
 			ring.push(`Timer armed for ${seconds}s`);
-			this.armScheduleAt(task, targetMs, (firedAt) => {
-				task.iterations += 1;
-				task.endedAt = firedAt;
-				task.status = "completed";
-				task.ring.push(`Fired at ${new Date(firedAt).toISOString()}`);
-				this.publish();
-				this.opts.onWakeup({
-					version: 1,
-					sessionId: this.opts.sessionId,
-					senderId: task.id,
-					kind: "schedule",
-					priority: "high",
-					timestamp: firedAt,
-					content: task.prompt,
-				});
-			});
+			this.armTimerTask(task, targetMs);
 			this.schedules.set(id, task);
 			this.publish();
+			this.persistSchedules();
 			return scheduleToSnapshot(task);
 		}
 
@@ -549,7 +604,50 @@ export class TaskEngine {
 		this.armCronTick(task, firstRun);
 		this.schedules.set(id, task);
 		this.publish();
+		this.persistSchedules();
 		return scheduleToSnapshot(task);
+	}
+
+	private persistSchedules(): void {
+		if (this.disposed || !this.opts.onPersistSchedules) return;
+		const schedules: PersistedSchedule[] = [];
+		for (const task of this.schedules.values()) {
+			if (task.status !== "running") continue;
+			schedules.push({
+				id: task.id,
+				title: task.title,
+				kind: task.kind,
+				prompt: task.prompt,
+				...(task.cron ? { cronExpression: task.cron.source } : {}),
+				fireAtMs: task.nextRunAt,
+				...(task.maxIterations !== undefined ? { maxIterations: task.maxIterations } : {}),
+				iterations: task.iterations,
+				...(task.timerCondition !== undefined ? { timerCondition: task.timerCondition } : {}),
+				...(task.isDaemon ? { isDaemon: true } : {}),
+			});
+		}
+		this.opts.onPersistSchedules({ version: 1, schedules });
+	}
+
+	private armTimerTask(task: ScheduleTask, targetMs: number): void {
+		this.armScheduleAt(task, targetMs, (firedAt) => {
+			task.iterations += 1;
+			task.endedAt = firedAt;
+			task.nextRunAt = undefined;
+			task.status = "completed";
+			task.ring.push(`Fired at ${new Date(firedAt).toISOString()}`);
+			this.publish();
+			this.persistSchedules();
+			this.opts.onWakeup({
+				version: 1,
+				sessionId: this.opts.sessionId,
+				senderId: task.id,
+				kind: "schedule",
+				priority: "high",
+				timestamp: firedAt,
+				content: task.prompt,
+			});
+		});
 	}
 
 	private armScheduleAt(task: ScheduleTask, targetMs: number, onFire: (firedAt: number) => void): void {
@@ -580,6 +678,7 @@ export class TaskEngine {
 				this.armCronTick(task, nextRun);
 			}
 			this.publish();
+			this.persistSchedules();
 			this.opts.onWakeup({
 				version: 1,
 				sessionId: this.opts.sessionId,
@@ -590,6 +689,129 @@ export class TaskEngine {
 				content: task.prompt,
 			});
 		});
+	}
+
+	/**
+	 * Restore persisted schedules on session reload or branch navigation.
+	 *
+	 * Overdue one-shot timers enqueue one immediate wakeup and complete without re-arming.
+	 * Future one-shot timers re-arm for their remaining delay. Overdue cron schedules enqueue
+	 * at most one catch-up wakeup and, if `maxIterations` has not been reached, arm for the
+	 * next strictly future slot after `clock.now()`.
+	 */
+	restoreSchedules(persisted: readonly PersistedSchedule[]): void {
+		for (const existing of this.schedules.values()) {
+			existing.timer?.cancel();
+			existing.timer = undefined;
+		}
+		this.schedules.clear();
+
+		const now = this.clock.now();
+		let maxId = this.schedCounter;
+		let mutated = false;
+		const wakeups: WakeupNotice[] = [];
+
+		for (const item of persisted) {
+			const match = /^sched-(\d+)$/.exec(item.id);
+			if (match) maxId = Math.max(maxId, Number(match[1]));
+
+			if (item.kind === "timer") {
+				if (item.fireAtMs === undefined) continue;
+				const ring = new RingBuffer();
+				const task: ScheduleTask = {
+					id: item.id,
+					title: item.title,
+					prompt: item.prompt,
+					kind: "timer",
+					timerCondition: item.timerCondition ?? "never",
+					iterations: item.iterations,
+					isDaemon: item.isDaemon === true,
+					startedAt: now,
+					nextRunAt: item.fireAtMs,
+					status: "running",
+					ring,
+				};
+				if (item.fireAtMs <= now) {
+					task.iterations += 1;
+					task.endedAt = now;
+					task.nextRunAt = undefined;
+					task.status = "completed";
+					ring.push(`Fired overdue on restore at ${new Date(now).toISOString()}`);
+					mutated = true;
+					wakeups.push({
+						version: 1,
+						sessionId: this.opts.sessionId,
+						senderId: task.id,
+						kind: "schedule",
+						priority: "high",
+						timestamp: now,
+						content: task.prompt,
+					});
+				} else {
+					ring.push(`Restored timer; fires at ${new Date(item.fireAtMs).toISOString()}`);
+					this.armTimerTask(task, item.fireAtMs);
+				}
+				this.schedules.set(task.id, task);
+				continue;
+			}
+
+			if (!item.cronExpression) continue;
+			let cron: CronSchedule;
+			try {
+				cron = parseCron(item.cronExpression);
+			} catch {
+				continue;
+			}
+			const ring = new RingBuffer();
+			const task: ScheduleTask = {
+				id: item.id,
+				title: item.title,
+				prompt: item.prompt,
+				kind: "cron",
+				cron,
+				maxIterations: item.maxIterations,
+				iterations: item.iterations,
+				isDaemon: item.isDaemon === true,
+				startedAt: now,
+				status: "running",
+				ring,
+			};
+			if (item.fireAtMs !== undefined && item.fireAtMs <= now) {
+				task.iterations += 1;
+				ring.push(`Catch-up run #${task.iterations} fired on restore at ${new Date(now).toISOString()}`);
+				mutated = true;
+				const reachedMax = task.maxIterations !== undefined && task.iterations >= task.maxIterations;
+				const nextRun = reachedMax ? undefined : nextCronRun(cron, now);
+				if (nextRun === undefined) {
+					task.endedAt = now;
+					task.nextRunAt = undefined;
+					task.status = "completed";
+				} else {
+					this.armCronTick(task, nextRun);
+				}
+				this.schedules.set(task.id, task);
+				wakeups.push({
+					version: 1,
+					sessionId: this.opts.sessionId,
+					senderId: task.id,
+					kind: "schedule",
+					priority: "normal",
+					timestamp: now,
+					content: task.prompt,
+				});
+			} else {
+				const nextRun = item.fireAtMs ?? nextCronRun(cron, now);
+				if (nextRun === undefined) continue;
+				ring.push(`Restored cron "${cron.source}"; next run ${new Date(nextRun).toISOString()}`);
+				this.armCronTick(task, nextRun);
+				this.schedules.set(task.id, task);
+			}
+		}
+
+		this.schedCounter = maxId;
+		this.publish();
+		if (mutated) this.persistSchedules();
+		for (const notice of wakeups) this.opts.onWakeup(notice);
 	}
 
 	/** Cancel any running one-shot timer whose `timerCondition` matches `notice`. */
@@ -609,7 +831,10 @@ export class TaskEngine {
 				cancelled.push(task.id);
 			}
 		}
-		if (cancelled.length > 0) this.publish();
+		if (cancelled.length > 0) {
+			this.publish();
+			this.persistSchedules();
+		}
 		return cancelled;
 	}
 
@@ -703,6 +928,7 @@ export class TaskEngine {
 				sched.status = "stopped";
 				sched.ring.push("Stopped by user");
 				this.publish();
+				this.persistSchedules();
 			}
 			return scheduleToSnapshot(sched);
 		}

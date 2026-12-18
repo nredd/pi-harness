@@ -1,14 +1,30 @@
 import type { ExtensionCommandContext, Theme } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
+import { askSideQuestion } from "../../src/ergonomics/btw.ts";
 import { register as registerErgonomics } from "../../src/ergonomics/index.ts";
 
 function makeBtwHost(
 	options: {
 		hasUI?: boolean;
 		hasModel?: boolean;
+		modelApi?: string;
 		hasAuth?: boolean;
-		response?: { stopReason: string; content: { type: string; text: string }[]; errorMessage?: string };
+		response?: {
+			provider?: string;
+			model?: string;
+			stopReason: string;
+			content: { type: string; text: string }[];
+			errorMessage?: string;
+			usage?: {
+				input: number;
+				output: number;
+				cacheRead: number;
+				cacheWrite: number;
+				totalTokens: number;
+				cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
+			};
+		};
 		sessionName?: string;
 	} = {},
 ) {
@@ -23,7 +39,10 @@ function makeBtwHost(
 
 	const notify = vi.fn();
 	const custom = vi.fn(
-		async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+		async (
+			factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown,
+			_opts?: Record<string, unknown>,
+		) => {
 			let resolved: unknown;
 			const comp = factory(
 				{ requestRender: vi.fn() },
@@ -51,7 +70,10 @@ function makeBtwHost(
 	const ctx = {
 		hasUI: options.hasUI ?? true,
 		isIdle: () => false, // works while streaming!
-		model: options.hasModel === false ? undefined : { provider: "test", id: "m1" },
+		model:
+			options.hasModel === false
+				? undefined
+				: { provider: "test", id: "m1", ...(options.modelApi ? { api: options.modelApi } : {}) },
 		modelRegistry: {
 			hasConfiguredAuth: () => options.hasAuth ?? true,
 			streamSimple,
@@ -129,5 +151,51 @@ describe("/btw", () => {
 		registerErgonomics(rpc.pi);
 		await rpc.rec.commands.get("btw")?.handler("rpc question", rpc.ctx);
 		expect(rpc.notify).toHaveBeenCalledWith("Side answer text", "info");
+	});
+
+	it("allows virtual models without auth, emits router:outcome, records appendUsage, and does not set blocked or gate on admit", async () => {
+		const usage = {
+			input: 20,
+			output: 10,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 30,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const host = makeBtwHost({
+			modelApi: "pi-virtual",
+			hasAuth: false,
+			response: {
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				stopReason: "stop",
+				content: [{ type: "text", text: "Virtual answer" }],
+				usage,
+			},
+		});
+		const admits: unknown[] = [];
+		const outcomes: unknown[] = [];
+		host.pi.events.on("router:rpc:admit", (p) => admits.push(p));
+		host.pi.events.on("router:outcome", (p) => outcomes.push(p));
+		registerErgonomics(host.pi);
+
+		await host.rec.commands.get("btw")?.handler("virtual question", host.ctx);
+		expect(admits).toHaveLength(0);
+		expect(outcomes).toEqual([{ provider: "anthropic", model: "claude-sonnet-4-6", stopReason: "stop" }]);
+		expect(host.rec.usages).toEqual([{ kind: "btw", provider: "anthropic", model: "claude-sonnet-4-6", usage }]);
+		// /btw MUST NOT set blocked on ctx.ui.custom
+		const customOpts = host.custom.mock.calls[0]?.[1] as Record<string, unknown> | undefined;
+		expect(customOpts).toEqual({ overlay: true });
+		expect(customOpts?.blocked).toBeUndefined();
+
+		// Response without provider/model falls back to ctx.model; calling askSideQuestion without pi works too
+		const fallbackHost = makeBtwHost({
+			hasUI: false,
+			response: { stopReason: "stop", content: [{ type: "text", text: "Fallback" }], usage },
+		});
+		registerErgonomics(fallbackHost.pi);
+		await fallbackHost.rec.commands.get("btw")?.handler("q", fallbackHost.ctx);
+		expect(fallbackHost.rec.usages).toEqual([{ kind: "btw", provider: "test", model: "m1", usage }]);
+		expect(await askSideQuestion(fallbackHost.ctx, "direct")).toBe("Fallback");
 	});
 });

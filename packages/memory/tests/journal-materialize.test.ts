@@ -609,11 +609,12 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		expect(restored.text).toContain("Restored 2 entries");
 		expect(readFile("MEMORY.md")).toContain("Prefer pnpm over npm");
 
-		// Singular consolidation with pre-stamped entry
+		// Singular consolidation with pre-stamped entry (expanding 1 -> 2 requires force=true)
 		const mergedId = consolidated.result.details.mergedEntryIds[0] as string;
 		const single = await runTool(tools, "memory_consolidate", {
 			supersededEntryIds: [mergedId],
 			mergedEntries: ["<!-- 2026-06-07 12:00:00 [abcd1234] -->\nPre-stamped entry 1", "Plain entry 2"],
+			force: true,
 		});
 		expect(single.text).toContain("Consolidated 1 entry into 2 curated entries");
 		expect(readFile("MEMORY.md")).toContain("Pre-stamped entry 1");
@@ -668,7 +669,9 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		expect(await handleMemoryCommand("entries", headlessCtx)).toBe("MEMORY.md has no active entries.");
 		expect(await handleMemoryCommand("consolidate", headlessCtx)).toBe("No active MEMORY.md entries to consolidate.");
 		expect(await handleMemoryCommand("sync", headlessCtx)).toContain("changed=none");
-		expect(await handleMemoryCommand("unknown", uiCtx)).toBe("Usage: /memory [status|entries|sync|consolidate]");
+		expect(await handleMemoryCommand("unknown", uiCtx)).toBe(
+			"Usage: /memory [status|entries|sync|consolidate|quarantine|promote <id>|refuse <id>]",
+		);
 
 		// Write one entry and test singular consolidate + entries
 		await runTool(tools, "memory_write", { target: "long_term", content: "Entry alpha" });
@@ -686,7 +689,7 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		});
 		writeFile("journal/peer-cmd.jsonl", `${JSON.stringify(peerOp)}\n`);
 		expect(await handleMemoryCommand("status", headlessCtx)).toContain("materializer=updated");
-		expect(await handleMemoryCommand("entries", headlessCtx)).toContain("[e-peer-cmd]");
+		expect(await handleMemoryCommand("entries", headlessCtx)).toContain("[e-peer-cmd | source=agent]");
 		expect(await handleMemoryCommand("consolidate", headlessCtx)).toContain("2 MEMORY.md entries.");
 
 		const peerOp2 = makeOp({
@@ -765,9 +768,9 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		const id2 = w2.result.details.entryId as string;
 
 		const readWithIds = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
-		expect(readWithIds.text).toContain(`[entryId: ${id1}]`);
+		expect(readWithIds.text).toContain(`[entryId: ${id1} | source=agent]`);
 		expect(readWithIds.text).toContain("Use Biome for formatting");
-		expect(readWithIds.text).toContain(`[entryId: ${id2}]`);
+		expect(readWithIds.text).toContain(`[entryId: ${id2} | source=agent]`);
 		expect(readWithIds.text).toContain("Use Biome for linting");
 		expect(readWithIds.result.details.entryIds).toEqual([id1, id2]);
 

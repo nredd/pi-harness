@@ -176,7 +176,14 @@ test("re-proposal confirmation mode supplies canonical UI choices", () => {
 test("the Kit runner preserves domain fields, notes, raw answers, and duplicate domain ids", async () => {
 	const duplicateIds = questions.map((question) => ({ ...question, id: "decision" }));
 	const tui = createTuiHarness({ width: 60, rows: 30 });
-	const context = createPlanContext({ mode: "tui", hasUI: true, custom: tui.custom });
+	const context = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		custom: (factory: Parameters<typeof tui.custom>[0], opts?: unknown) => {
+			assert.deepEqual(opts, { blocked: { kind: "question", message: "Plan question" } });
+			return tui.custom(factory);
+		},
+	});
 	const running = askPlanModeQuestions(duplicateIds, context.ctx);
 	await tui.waitForOpen();
 	tui.setFocused(true);
@@ -350,7 +357,10 @@ test("owner abort closes the Kit interaction without publishing answers", async 
 	const context = createPlanContext({
 		mode: "tui",
 		hasUI: true,
-		custom: tui.custom,
+		custom: (factory: Parameters<typeof tui.custom>[0], opts?: unknown) => {
+			assert.deepEqual(opts, { blocked: { kind: "question", message: "Plan question" } });
+			return tui.custom(factory);
+		},
 		signal: controller.signal,
 	});
 	const running = askPlanModeQuestions(questions, context.ctx);

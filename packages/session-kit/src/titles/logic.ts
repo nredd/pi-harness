@@ -14,11 +14,19 @@ export interface ModelRef {
 	id: string;
 }
 
+const TIER_SHORTHAND_RE = /^@[a-z0-9][a-z0-9._-]*$/u;
+
 /** Parse `provider/id`; the id may itself contain slashes. */
 export function parseModelRef(ref: string): ModelRef | undefined {
 	const slash = ref.indexOf("/");
 	if (slash <= 0 || slash === ref.length - 1) return undefined;
 	return { provider: ref.slice(0, slash), id: ref.slice(slash + 1) };
+}
+
+/** Parse `@<tier>` as `{ provider: "router", id: "<tier>" }`, else delegate to {@link parseModelRef}. */
+export function parseTierOrModelRef(ref: string): ModelRef | undefined {
+	if (TIER_SHORTHAND_RE.test(ref)) return { provider: "router", id: ref.slice(1) };
+	return parseModelRef(ref);
 }
 
 /** Logical model name -> `provider/id` candidates, lower-cased keys. */
@@ -83,7 +91,7 @@ export function modelCandidates(titleModel?: string, aliases: ModelAliases = {})
 	const seen = new Set<string>();
 	const out: ModelRef[] = [];
 	for (const ref of refs) {
-		const parsed = parseModelRef(ref);
+		const parsed = parseTierOrModelRef(ref);
 		if (!parsed) continue;
 		const key = `${parsed.provider}/${parsed.id}`;
 		if (seen.has(key)) continue;

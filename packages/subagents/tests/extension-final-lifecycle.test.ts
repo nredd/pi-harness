@@ -654,7 +654,9 @@ describe("index scheduler and file errors", () => {
 		const path = resolveStorePath(env.dir, "index-final-parent");
 		expect(new ScheduleStore(path).list()).toMatchObject([{ name: "private schedule" }, { name: "bounded schedule" }]);
 		await bound.boot.commands.get("agents").handler("", bound.context);
-		expect(confirm).toHaveBeenCalledWith(expect.stringContaining("private schedule"), expect.any(String));
+		expect(confirm).toHaveBeenCalledWith(expect.stringContaining("private schedule"), expect.any(String), {
+			blockedKind: "permission",
+		});
 		expect(new ScheduleStore(path).list()).toMatchObject([{ name: "bounded schedule" }]);
 		expect(provider.state.callCount).toBe(0);
 	});

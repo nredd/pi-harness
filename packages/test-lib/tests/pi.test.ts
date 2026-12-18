@@ -92,6 +92,21 @@ describe("createRecordingPi", () => {
 		rec.pi.registerMessageRenderer("m", (() => undefined) as never);
 		rec.pi.registerEntryRenderer("e", (() => undefined) as never);
 		rec.pi.appendEntry("custom", { n: 1 });
+		const usage = {
+			kind: "subagent",
+			provider: "anthropic",
+			model: "claude-sonnet-5-5",
+			usage: {
+				input: 10,
+				output: 5,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 15,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			note: "worker",
+		};
+		rec.pi.appendUsage(usage);
 		rec.pi.sendMessage({ customType: "x", content: "c", display: true });
 		rec.pi.sendUserMessage("hi", { deliverAs: "steer" });
 		expect(rec.commands.get("c")?.handler).toBe(handler);
@@ -99,6 +114,7 @@ describe("createRecordingPi", () => {
 		expect(rec.messageRenderers.has("m")).toBe(true);
 		expect(rec.entryRenderers.has("e")).toBe(true);
 		expect(rec.entries).toEqual([{ customType: "custom", data: { n: 1 } }]);
+		expect(rec.usages).toEqual([usage]);
 		expect(rec.sentMessages).toHaveLength(1);
 		expect(rec.sentUserMessages).toEqual([{ content: "hi", options: { deliverAs: "steer" } }]);
 		expect(rec.pi.getSessionName()).toBe("n");

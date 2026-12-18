@@ -44,6 +44,39 @@ describe("parseConfig", () => {
 		expect(parseConfig({ titles: { model: 5 } }).titleModel).toBeUndefined();
 		expect(parseConfig({ titles: null }).titleModel).toBeUndefined();
 	});
+	it("parses valid compaction settings and ignores invalid or out-of-range values", () => {
+		const valid = parseConfig({
+			compaction: {
+				model: "  @fast  ",
+				idlePrecompactMs: 0,
+				idleThresholdPercent: 75,
+				minNetSavingsTokens: 1_500,
+			},
+		});
+		expect(valid.compaction).toEqual({
+			model: "@fast",
+			idlePrecompactMs: 0,
+			idleThresholdPercent: 75,
+			minNetSavingsTokens: 1_500,
+		});
+
+		const invalid = parseConfig({
+			compaction: {
+				model: "   ",
+				idlePrecompactMs: -1,
+				idleThresholdPercent: 0,
+				minNetSavingsTokens: 1.5,
+			},
+		});
+		expect(invalid.compaction).toEqual(defaultConfig().compaction);
+
+		expect(
+			parseConfig({
+				compaction: { model: 42, idlePrecompactMs: 1.5, idleThresholdPercent: 101, minNetSavingsTokens: -1 },
+			}).compaction,
+		).toEqual(defaultConfig().compaction);
+		expect(parseConfig({ compaction: null }).compaction).toEqual(defaultConfig().compaction);
+	});
 	it("loads the default path only under the explicitly disposable agent directory", () => {
 		const dir = makeTestTempDir("kit-default-config-", onTestFinished);
 		vi.stubEnv("PI_CODING_AGENT_DIR", dir);

@@ -8,7 +8,14 @@ import { createPlanContext } from "./fixtures/support.ts";
 
 test("Plan questions honor the public custom editor factory without changing the main editor", async () => {
 	const tui = createTuiHarness();
-	const ctx = createPlanContext({ mode: "tui", hasUI: true, custom: tui.custom }).ctx as ExtensionContext;
+	const ctx = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		custom: (factory: Parameters<typeof tui.custom>[0], opts?: unknown) => {
+			assert.deepEqual(opts, { blocked: { kind: "question", message: "Plan question" } });
+			return tui.custom(factory);
+		},
+	}).ctx as ExtensionContext;
 	let editor: EditorComponent | undefined;
 	ctx.ui.getEditorComponent = () => (host, theme) => {
 		editor = new Editor(host, theme);

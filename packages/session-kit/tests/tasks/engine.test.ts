@@ -5,7 +5,13 @@ import type { Clock } from "../../src/clock.ts";
 import type { TasksChangedPayload, WakeupNotice } from "../../src/contracts.ts";
 import { MonitorManager } from "../../src/monitor/manager.ts";
 import type { ExitInfo, MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
-import { MAX_TIMEOUT_MS, TaskEngine } from "../../src/tasks/engine.ts";
+import {
+	MAX_TIMEOUT_MS,
+	type PersistedScheduleState,
+	readPersistedSchedules,
+	SCHEDULE_STATE_ENTRY_TYPE,
+	TaskEngine,
+} from "../../src/tasks/engine.ts";
 
 class FakeProcess implements MonitorProcess {
 	readonly pid: number;
@@ -678,5 +684,210 @@ describe("TaskEngine", () => {
 		procs[1]?.emitStdout("after-bg\n");
 		expect(bgProgress).toEqual(["before-bg"]);
 		procs[1]?.exit(0);
+	});
+
+	it("persists active schedules and restores overdue/future timers and cron schedules cleanly", async () => {
+		const root = makeTestTempDir("task-persist-", onTestFinished);
+		const startMs = Date.UTC(2026, 0, 1, 12, 0, 0);
+		const clock = new FakeClock(startMs);
+		const wakeups: WakeupNotice[] = [];
+		const persistedStates: PersistedScheduleState[] = [];
+		const engine = new TaskEngine({
+			sessionId: "s-persist",
+			root,
+			clock,
+			onWakeup: (n) => wakeups.push(n),
+			onPublish: () => {},
+			onPersistSchedules: (state) => persistedStates.push(state),
+		});
+		onTestFinished(async () => {
+			await engine.dispose();
+		});
+
+		// Create timer + cron -> persisted
+		const t1 = engine.createSchedule({
+			prompt: "one-shot",
+			durationSeconds: 30,
+			timerCondition: "any",
+			isDaemon: true,
+		});
+		const c1 = engine.createSchedule({ prompt: "every-min", cronExpression: "* * * * *", maxIterations: 2 });
+		expect(persistedStates.at(-1)?.schedules).toHaveLength(2);
+
+		// Cancel timer via timerCondition -> persisted without t1
+		engine.cancelMatchingTimers({
+			version: 1,
+			sessionId: "s-persist",
+			senderId: "cmd-1",
+			kind: "command",
+			priority: "normal",
+			timestamp: clock.now(),
+			content: "done",
+		});
+		expect(persistedStates.at(-1)?.schedules.map((s) => s.id)).toEqual([c1.id]);
+
+		// Cron fires once -> persisted with iterations: 1; kill removes it
+		clock.advance(60_000);
+		expect(persistedStates.at(-1)?.schedules[0]?.iterations).toBe(1);
+		await engine.killTask(c1.id);
+		expect(persistedStates.at(-1)?.schedules).toEqual([]);
+
+		// readPersistedSchedules validates entries and picks latest
+		expect(readPersistedSchedules([])).toEqual([]);
+		expect(readPersistedSchedules([{ type: "custom", customType: SCHEDULE_STATE_ENTRY_TYPE, data: null }])).toEqual([]);
+		expect(
+			readPersistedSchedules([
+				{ type: "custom", customType: SCHEDULE_STATE_ENTRY_TYPE, data: { version: 2, schedules: [] } },
+			]),
+		).toEqual([]);
+		const parsed = readPersistedSchedules([
+			{ type: "message", message: { role: "user", content: "hi" } },
+			{
+				type: "custom",
+				customType: SCHEDULE_STATE_ENTRY_TYPE,
+				data: {
+					version: 1,
+					schedules: [
+						null,
+						{ id: "", title: "bad", kind: "timer", prompt: "x", iterations: 0 },
+						{
+							id: "sched-5",
+							title: "ok",
+							kind: "timer",
+							prompt: "p",
+							fireAtMs: startMs + 5000,
+							iterations: 0,
+							timerCondition: "any",
+							isDaemon: true,
+						},
+						{
+							id: "sched-6",
+							title: "c",
+							kind: "cron",
+							prompt: "cp",
+							cronExpression: "* * * * *",
+							maxIterations: 2,
+							iterations: 1,
+						},
+					],
+				},
+			},
+		]);
+		expect(parsed).toHaveLength(2);
+		expect(parsed[0]).toMatchObject({ id: "sched-5", timerCondition: "any", isDaemon: true });
+		expect(parsed[1]).toMatchObject({ id: "sched-6", maxIterations: 2, iterations: 1 });
+
+		// restoreSchedules: overdue timer, future timer, overdue cron (1 catch-up + re-arm), overdue cron reaching maxIterations,
+		// future cron (with fireAtMs and without fireAtMs), and malformed items skipped
+		const now = clock.now();
+		wakeups.length = 0;
+		persistedStates.length = 0;
+		engine.restoreSchedules([
+			// Existing active timer gets cleared first; test malformed items skipped
+			{ id: "sched-bad-1", title: "no-fire", kind: "timer", prompt: "x", iterations: 0 },
+			{ id: "sched-bad-2", title: "no-cron", kind: "cron", prompt: "x", iterations: 0 },
+			{ id: "sched-bad-3", title: "bad-cron", kind: "cron", prompt: "x", cronExpression: "bad", iterations: 0 },
+			{ id: "sched-bad-4", title: "feb-30", kind: "cron", prompt: "x", cronExpression: "0 0 30 2 *", iterations: 0 },
+			// Overdue one-shot timer -> 1 immediate wakeup, completed, not re-armed
+			{
+				id: "sched-10",
+				title: "overdue-t",
+				kind: "timer",
+				prompt: "overdue timer",
+				fireAtMs: now - 5_000,
+				iterations: 0,
+			},
+			// Future one-shot timer -> re-armed for 10s
+			{
+				id: "sched-11",
+				title: "future-t",
+				kind: "timer",
+				prompt: "future timer",
+				fireAtMs: now + 10_000,
+				iterations: 0,
+			},
+			// Overdue cron (missed 3 minutes, maxIterations: 5) -> AT MOST ONE catch-up wakeup, re-armed for next future slot
+			{
+				id: "sched-12",
+				title: "overdue-c",
+				kind: "cron",
+				prompt: "overdue cron",
+				cronExpression: "* * * * *",
+				fireAtMs: now - 180_000,
+				maxIterations: 5,
+				iterations: 1,
+			},
+			// Overdue cron hitting maxIterations on catch-up -> 1 wakeup, completed
+			{
+				id: "sched-13",
+				title: "overdue-c-max",
+				kind: "cron",
+				prompt: "final cron",
+				cronExpression: "* * * * *",
+				fireAtMs: now - 60_000,
+				maxIterations: 2,
+				iterations: 1,
+			},
+			// Future cron with explicit fireAtMs
+			{
+				id: "sched-14",
+				title: "future-c",
+				kind: "cron",
+				prompt: "future cron",
+				cronExpression: "* * * * *",
+				fireAtMs: now + 60_000,
+				iterations: 0,
+			},
+			// Future cron without fireAtMs (computes nextCronRun)
+			{
+				id: "sched-15",
+				title: "future-c-nofire",
+				kind: "cron",
+				prompt: "future cron no fire",
+				cronExpression: "* * * * *",
+				iterations: 0,
+			},
+		]);
+
+		// Immediate wakeups: overdue timer (sched-10) + 1 catch-up for sched-12 + 1 final catch-up for sched-13
+		expect(wakeups.map((w) => w.senderId)).toEqual(["sched-10", "sched-12", "sched-13"]);
+		expect(engine.getSnapshot("sched-10")?.status).toBe("completed");
+		expect(engine.getSnapshot("sched-11")?.status).toBe("running");
+		expect(engine.getSnapshot("sched-12")?.status).toBe("running");
+		expect(engine.getSnapshot("sched-13")?.status).toBe("completed");
+		expect(engine.getSnapshot("sched-14")?.status).toBe("running");
+		expect(engine.getSnapshot("sched-15")?.status).toBe("running");
+		// Persisted state was updated after overdue mutations (only running schedules remain)
+		expect(persistedStates.at(-1)?.schedules.map((s) => s.id)).toEqual([
+			"sched-11",
+			"sched-12",
+			"sched-14",
+			"sched-15",
+		]);
+
+		// New schedule after restore gets id > sched-15 (no collision)
+		const fresh = engine.createSchedule({ prompt: "after restore", durationSeconds: 5 });
+		expect(fresh.id).toBe("sched-16");
+
+		// Future restored timer (sched-11) fires after 10s
+		clock.advance(10_000);
+		expect(wakeups.some((w) => w.senderId === "sched-11")).toBe(true);
+		expect(engine.getSnapshot("sched-11")?.status).toBe("completed");
+
+		// Calling restoreSchedules again clears existing active timers (and when no mutations occur, does not re-persist)
+		const persistCountBefore = persistedStates.length;
+		engine.restoreSchedules([
+			{
+				id: "custom-id",
+				title: "future-only",
+				kind: "timer",
+				prompt: "later",
+				fireAtMs: clock.now() + 30_000,
+				iterations: 0,
+			},
+		]);
+		expect(persistedStates).toHaveLength(persistCountBefore);
+		expect(engine.listSnapshots().map((s) => s.id)).toEqual(["custom-id"]);
+		expect(t1.id).toBe("sched-1");
 	});
 });

@@ -15,6 +15,7 @@ import {
 import { isChildSession } from "../child.ts";
 import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
 import { collectOrchestrationSpine, formatOrchestrationSpine, type OrchestrationSpine } from "../compaction/spine.ts";
+import { emitRouterOutcome } from "../router-admit.ts";
 import { contentText } from "../titles/logic.ts";
 import { type OverlayAction, TextOverlayComponent } from "./overlay.ts";
 
@@ -83,7 +84,7 @@ export function ensureProvenance(brief: string, provenance: HandoffProvenance): 
 
 /** Draft a handoff brief using the Orchestration Spine + model synthesis, falling back offline. */
 export async function draftHandoffBrief(
-	pi: Pick<ExtensionAPI, "events" | "getSessionName">,
+	pi: Pick<ExtensionAPI, "events" | "getSessionName"> & Partial<Pick<ExtensionAPI, "appendUsage">>,
 	ctx: ExtensionContext,
 	focus: string,
 ): Promise<{ brief: string; provenance: HandoffProvenance; spine: OrchestrationSpine; synthesized: boolean }> {
@@ -100,7 +101,7 @@ export async function draftHandoffBrief(
 	const fallback = buildOfflineBrief(spine, focus, provenance, recentSummary);
 
 	const model = ctx.model;
-	if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+	if (!model || (model.api !== "pi-virtual" && !ctx.modelRegistry.hasConfiguredAuth(model))) {
 		return { brief: fallback, provenance, spine, synthesized: false };
 	}
 
@@ -124,6 +125,15 @@ export async function draftHandoffBrief(
 			{ maxTokens: HANDOFF_MAX_TOKENS, signal: AbortSignal.timeout(HANDOFF_TIMEOUT_MS) },
 		);
 		const response = await stream.result();
+		emitRouterOutcome(pi.events, response);
+		if (response.usage && typeof pi.appendUsage === "function") {
+			pi.appendUsage({
+				kind: "handoff",
+				provider: response.provider || model.provider,
+				model: response.model || model.id,
+				usage: response.usage,
+			});
+		}
 		if (response.stopReason === "error" || response.stopReason === "aborted") {
 			return { brief: fallback, provenance, spine, synthesized: false };
 		}
@@ -151,7 +161,7 @@ async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief:
 					onDone: done,
 				});
 			},
-			{ overlay: true },
+			{ overlay: true, blocked: { kind: "permission", message: "Confirm session handoff" } },
 		);
 		if (!mounted) return current;
 		if (action === "confirm") return current;

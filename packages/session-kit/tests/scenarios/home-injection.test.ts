@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import type { KitConfig } from "../../src/config.ts";
+import { DEFAULT_COMPACTION_CONFIG, type KitConfig } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { assistantLine } from "../fixtures/stats/fixtures.ts";
 
@@ -92,6 +92,7 @@ it("factory loads its config from the injected home", () => {
 
 it("factory loads the injected SDK config", () => {
 	const config: KitConfig = {
+		compaction: { ...DEFAULT_COMPACTION_CONFIG },
 		features: {
 			titles: false,
 			rules: false,

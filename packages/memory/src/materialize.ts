@@ -16,6 +16,7 @@ import {
 	hasJournalFiles,
 	type JournalReadResult,
 	type MemoryJournalOp,
+	type MemorySource,
 	type NewJournalOpInput,
 	readAllJournals,
 } from "./journal.ts";
@@ -26,6 +27,7 @@ export interface MaterializedEntry {
 	content: string;
 	target: "long_term" | "daily";
 	isoDate?: string;
+	source: MemorySource;
 }
 
 /** Snapshot of entry IDs and contents recorded in `.materialized.json` for drift diffing. */
@@ -49,6 +51,7 @@ export interface MaterializedState {
 	dailyEntries: Map<string, MaterializedEntry[]>;
 	scratchpad: string | null;
 	tombstonedIds: Set<string>;
+	forgottenContents: string[];
 }
 
 /** Result returned by `materializeJournals` and `syncAndMaterialize`. */
@@ -195,6 +198,7 @@ export function readMaterializedManifest(memoryDir: string): MaterializedManifes
 export function replayJournalOps(ops: readonly MemoryJournalOp[]): MaterializedState {
 	const entriesById = new Map<string, { entry: MaterializedEntry; order: number; active: boolean }>();
 	const tombstonedIds = new Set<string>();
+	const forgottenIds = new Set<string>();
 	let orderCounter = 0;
 	let scratchpad: string | null = null;
 
@@ -213,6 +217,7 @@ export function replayJournalOps(ops: readonly MemoryJournalOp[]): MaterializedS
 			active: true,
 		});
 		tombstonedIds.delete(entry.entryId);
+		forgottenIds.delete(entry.entryId);
 	};
 
 	const targetIdsOf = (op: MemoryJournalOp): string[] => [
@@ -221,24 +226,27 @@ export function replayJournalOps(ops: readonly MemoryJournalOp[]): MaterializedS
 	];
 
 	for (const op of ops) {
+		const source: MemorySource = op.source ?? "agent";
 		if (op.kind === "write_long_term") {
 			for (const id of op.supersededEntryIds ?? []) {
 				tombstone(id);
 			}
 			if (op.entryId && op.content !== undefined) {
-				upsertEntry({ entryId: op.entryId, content: op.content, target: "long_term" });
+				upsertEntry({ entryId: op.entryId, content: op.content, target: "long_term", source });
 			}
 		} else if (op.kind === "write_daily") {
 			if (op.entryId && op.content !== undefined) {
-				upsertEntry({ entryId: op.entryId, content: op.content, target: "daily", isoDate: op.isoDate });
+				upsertEntry({ entryId: op.entryId, content: op.content, target: "daily", isoDate: op.isoDate, source });
 			}
 		} else if (op.kind === "forget") {
 			for (const id of targetIdsOf(op)) {
 				tombstone(id);
+				forgottenIds.add(id);
 			}
 		} else if (op.kind === "restore") {
 			for (const id of targetIdsOf(op)) {
 				tombstonedIds.delete(id);
+				forgottenIds.delete(id);
 				const existing = entriesById.get(id);
 				if (existing) {
 					existing.active = true;
@@ -255,10 +263,10 @@ export function replayJournalOps(ops: readonly MemoryJournalOp[]): MaterializedS
 			}
 			if (op.mergedEntries) {
 				for (const merged of op.mergedEntries) {
-					upsertEntry({ entryId: merged.entryId, content: merged.content, target: "long_term" });
+					upsertEntry({ entryId: merged.entryId, content: merged.content, target: "long_term", source });
 				}
 			} else if (op.entryId && op.content !== undefined) {
-				upsertEntry({ entryId: op.entryId, content: op.content, target: "long_term" });
+				upsertEntry({ entryId: op.entryId, content: op.content, target: "long_term", source });
 			}
 		}
 	}
@@ -281,7 +289,13 @@ export function replayJournalOps(ops: readonly MemoryJournalOp[]): MaterializedS
 		}
 	}
 
-	return { longTermEntries, dailyEntries, scratchpad, tombstonedIds };
+	const forgottenContents: string[] = [];
+	for (const id of forgottenIds) {
+		const record = entriesById.get(id);
+		if (record) forgottenContents.push(record.entry.content);
+	}
+
+	return { longTermEntries, dailyEntries, scratchpad, tombstonedIds, forgottenContents };
 }
 
 /** Render materialized long-term entries into byte-deterministic `MEMORY.md` text. */
@@ -384,7 +398,7 @@ function collectBlockDriftOps(
 			ops.push({ kind: "forget", isoDate, supersededEntryIds: removedIds });
 		}
 		for (const block of addedBlocks) {
-			ops.push({ kind, isoDate, entryId: randomUUID(), content: block });
+			ops.push({ kind, isoDate, entryId: randomUUID(), content: block, source: "user" });
 		}
 		return ops;
 	}
@@ -392,7 +406,7 @@ function collectBlockDriftOps(
 	if (!diskContent?.trim()) return ops;
 	const { addedBlocks } = diffBlocksAgainstEntries(splitMarkdownBlocks(diskContent), baseline);
 	for (const block of addedBlocks) {
-		ops.push({ kind, isoDate, entryId: randomUUID(), content: block });
+		ops.push({ kind, isoDate, entryId: randomUUID(), content: block, source: "user" });
 	}
 	return ops;
 }
@@ -479,6 +493,7 @@ export function materializeJournals(
 				dailyEntries: new Map(),
 				scratchpad: null,
 				tombstonedIds: new Set(),
+				forgottenContents: [],
 			},
 			journal,
 			manifest: null,

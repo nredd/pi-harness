@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
 	addUsage,
+	cloneUsage,
 	getLifetimeCost,
 	getLifetimeTotal,
 	getSessionContextPercent,
 	getSessionTokens,
+	type LifetimeUsage,
 	PendingUsagePool,
+	subtractUsage,
 	toReportedUsage,
 } from "../src/usage.ts";
 
@@ -228,6 +231,79 @@ describe("toReportedUsage", () => {
 		expect(toReportedUsage({ input: 3, output: 4, cacheWrite: 1 })).toMatchObject({
 			cacheRead: 0,
 			totalTokens: 8,
+		});
+	});
+});
+
+describe("cloneUsage & subtractUsage", () => {
+	it("clones a lifetime usage object without aliasing", () => {
+		const orig: LifetimeUsage = { input: 10, output: 5, cacheWrite: 2, cacheRead: 100, cost: 0.01 };
+		const copy = cloneUsage(orig);
+		expect(copy).toEqual(orig);
+		copy.input = 999;
+		expect(orig.input).toBe(10);
+	});
+
+	it("returns full reported usage when nothing was previously reported", () => {
+		expect(subtractUsage({ input: 10, output: 5, cacheWrite: 1, cacheRead: 20, cost: 0.02 })).toEqual({
+			input: 10,
+			output: 5,
+			cacheRead: 20,
+			cacheWrite: 1,
+			totalTokens: 36,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.02 },
+		});
+	});
+
+	it("returns undefined when lifetime matches reported", () => {
+		const u: LifetimeUsage = { input: 10, output: 5, cacheWrite: 1, cacheRead: 20, cost: 0.02 };
+		expect(subtractUsage(u, cloneUsage(u))).toBeUndefined();
+	});
+
+	it("computes the exact delta including cacheRead, cost, and unpriced call counts", () => {
+		const reported: LifetimeUsage = {
+			input: 10,
+			output: 5,
+			cacheWrite: 0,
+			unpriced: true,
+		};
+		const lifetime: LifetimeUsage = {
+			input: 25,
+			output: 12,
+			cacheWrite: 3,
+			cacheRead: 50,
+			cost: 0.015,
+			unpriced: true,
+			unpricedCalls: 2,
+			pricedCalls: 1,
+		};
+		expect(subtractUsage(lifetime, reported)).toEqual({
+			input: 15,
+			output: 7,
+			cacheRead: 50,
+			cacheWrite: 3,
+			totalTokens: 75,
+			cost: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				total: 0.015,
+				unpriced: true,
+				unpricedCalls: 1,
+				pricedCalls: 1,
+			},
+		});
+	});
+
+	it("handles optional fields omitted on both sides and unpriced without unpricedCalls", () => {
+		const delta = subtractUsage(
+			{ input: 5, output: 2, cacheWrite: 0, unpriced: true },
+			{ input: 5, output: 2, cacheWrite: 0 },
+		);
+		expect(delta).toMatchObject({
+			totalTokens: 0,
+			cost: { unpriced: true, unpricedCalls: 1, pricedCalls: 0 },
 		});
 	});
 });

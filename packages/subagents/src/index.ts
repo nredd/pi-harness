@@ -94,6 +94,7 @@ import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import {
 	type DetachedResult,
+	type DetachedUsage,
 	drainDetached,
 	listAllRunningDetached,
 	listRunningDetached,
@@ -268,11 +269,14 @@ import { selectItem } from "./ui/select-item.ts";
 import { renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
+	addUsage,
+	cloneUsage,
 	getLifetimeCost,
 	getLifetimeTotal,
 	getSessionContextPercent,
 	type LifetimeUsage,
 	PendingUsagePool,
+	subtractUsage,
 	toReportedUsage,
 } from "./usage.ts";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.ts";
@@ -1077,11 +1081,43 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			: SUBAGENT_COMPLETED_EVENT;
 	}
 
+	function usageModelIdentity(record: AgentRecord): { provider: string; model: string } {
+		const modelId = record.invocation?.modelId;
+		if (!modelId) return { provider: "unknown", model: "unknown" };
+		const slash = modelId.indexOf("/");
+		return { provider: modelId.slice(0, slash), model: modelId.slice(slash + 1) };
+	}
+
+	function takeUnreportedUsage(record: AgentRecord): DetachedUsage | undefined {
+		const delta = subtractUsage(record.lifetimeUsage, record.reportedUsage);
+		if (!delta || delta.totalTokens <= 0) return undefined;
+		record.reportedUsage = cloneUsage(record.lifetimeUsage);
+		const { provider, model } = usageModelIdentity(record);
+		return {
+			provider,
+			model,
+			usage: delta,
+			note: `${record.type} (${record.id})`,
+		};
+	}
+
+	function appendOutOfBandUsage(entry: DetachedUsage | undefined): void {
+		if (!reportUsage || !entry || typeof pi.appendUsage !== "function") return;
+		pi.appendUsage({
+			kind: "subagent",
+			provider: entry.provider,
+			model: entry.model,
+			usage: entry.usage,
+			note: entry.note,
+		});
+	}
+
 	function spoolDetachedResult(sessionFile: string, record: AgentRecord) {
 		if (record.resultConsumed) return;
 		const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 		try {
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
+			const usage = takeUnreportedUsage(record);
 			spoolDetached(sessionFile, {
 				id: record.id,
 				content: notice.render().text + footer,
@@ -1094,6 +1130,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					data: survivorEventData(buildEventData(record)),
 				},
 				...(notice.parts ? { notice: { ...notice.parts, footer } } : {}),
+				...(usage ? { usage } : {}),
 			});
 		} catch {
 			/* spool unwritable: the transcript file still has the result */
@@ -1145,6 +1182,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				fleet.ingestFailure(result.record);
 				fleet.update();
 			}
+			appendOutOfBandUsage(result.usage);
 			const details = result.details as NotificationDetails;
 			// Re-clipped here, so it shares the budget of whatever lands with it. Its
 			// record lives in the orphaned manager, so nothing is marked read.
@@ -1184,6 +1222,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				spoolDetachedResult(detachedSessionFile, record);
 				return;
 			}
+
+			if (reportUsage) appendOutOfBandUsage(takeUnreportedUsage(record));
 
 			if (!record.resultConsumed) fleet.ingestFailure(record);
 			// Emit lifecycle event based on terminal status
@@ -1254,11 +1294,21 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			});
 		},
 		(record, usage) => {
-			// Every assistant message from every agent — nested included, exactly once.
-			// Parked here until a tool result can carry it back to the parent session;
-			// see `PendingUsagePool`. Skipped entirely when the feature is off, so no
-			// pool grows in a session that will never drain it.
-			if (reportUsage) pendingUsage.add(usage);
+			// Partition strictly by blocking state: synchronous foreground runs
+			// (and their nested children) report once via `AgentToolResult.usage`;
+			// non-blocking runs (background, scheduled, ctrl+b handoff, detached)
+			// report their unreported delta once via `pi.appendUsage()` on settle.
+			if (reportUsage) {
+				let target = record;
+				while (target.parentAgentId) {
+					target = manager.getRecord(target.parentAgentId) as AgentRecord;
+				}
+				if (target.blocking || target.inlineResume) {
+					pendingUsage.add(usage);
+					if (!target.reportedUsage) target.reportedUsage = { input: 0, output: 0, cacheWrite: 0 };
+					addUsage(target.reportedUsage, usage);
+				}
+			}
 			// The same message, live, for anyone keeping their own ledger — a footer
 			// that breaks spend down by agent type and thinking level, say. This is the
 			// one place every agent's spend passes through, which is why it is emitted

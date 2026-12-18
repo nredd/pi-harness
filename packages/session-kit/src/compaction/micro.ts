@@ -22,6 +22,15 @@ export const CHECKPOINT_TURN_STEP = 4;
 /** Byte threshold of eligible bulky tool results that triggers an earlier checkpoint advance. */
 export const CHECKPOINT_BYTE_THRESHOLD = 32_768;
 
+/** Minimum total net character savings required before committing a micro-compaction checkpoint advance. */
+export const MIN_MICRO_SAVINGS_CHARS = 4_000;
+
+/** Construction options for {@link MicroCompactor}. */
+export interface MicroCompactorOptions {
+	/** Minimum net character savings across newly aged candidates before advancing the checkpoint. */
+	minSavingsChars?: number;
+}
+
 interface ToolResultLike {
 	role?: string;
 	toolName?: string;
@@ -49,30 +58,46 @@ function textStats(content: unknown): { chars: number; lines: number; hasText: b
 	return { chars, lines, hasText };
 }
 
-function compactToolResultMessage(message: AgentMessage): AgentMessage | undefined {
+interface CompactedToolResult {
+	message: AgentMessage;
+	originalChars: number;
+	savings: number;
+}
+
+function compactToolResultMessage(message: AgentMessage): CompactedToolResult | undefined {
 	const msg = message as ToolResultLike;
 	if (msg.role !== "toolResult") return undefined;
 	const stats = textStats(msg.content);
 	if (!stats.hasText || stats.chars <= STALE_CHAR_THRESHOLD) return undefined;
 	const toolName = typeof msg.toolName === "string" && msg.toolName ? msg.toolName : "tool";
 	const stub = `[compacted tool output: ${toolName} (${stats.chars} chars, ${stats.lines} lines)]`;
+	const savings = stats.chars - stub.length;
 	if (typeof msg.content === "string") {
-		return { ...message, content: stub } as AgentMessage;
+		return { message: { ...message, content: stub } as AgentMessage, originalChars: stats.chars, savings };
 	}
 	const blocks = msg.content as readonly unknown[];
 	const nonText = blocks.filter(
 		(block) => !(typeof block === "object" && block !== null && (block as { type?: unknown }).type === "text"),
 	);
 	return {
-		...message,
-		content: [{ type: "text", text: stub }, ...nonText],
-	} as AgentMessage;
+		message: {
+			...message,
+			content: [{ type: "text", text: stub }, ...nonText],
+		} as AgentMessage,
+		originalChars: stats.chars,
+		savings,
+	};
 }
 
 /** Per-session stepped checkpoint tracker for stale tool-output micro-compaction. */
 export class MicroCompactor {
 	private checkpointTurn = 0;
 	private lastAdvanceTurn = 0;
+	private readonly minSavingsChars: number;
+
+	constructor(options: MicroCompactorOptions = {}) {
+		this.minSavingsChars = options.minSavingsChars ?? MIN_MICRO_SAVINGS_CHARS;
+	}
 
 	/** Current frozen checkpoint turn boundary. */
 	get boundary(): number {
@@ -101,17 +126,18 @@ export class MicroCompactor {
 		const eligibleEndTurn = Math.max(0, currentTurn - RECENT_TURNS_KEPT);
 		if (eligibleEndTurn > this.checkpointTurn) {
 			let eligibleBytes = 0;
+			let netSavings = 0;
 			for (let i = 0; i < messages.length; i++) {
 				const turn = turns[i] as number;
 				if (turn < this.checkpointTurn || turn >= eligibleEndTurn) continue;
-				const msg = messages[i] as ToolResultLike;
-				if (msg.role !== "toolResult") continue;
-				const stats = textStats(msg.content);
-				if (stats.chars > STALE_CHAR_THRESHOLD) eligibleBytes += stats.chars;
+				const compacted = compactToolResultMessage(messages[i] as AgentMessage);
+				if (!compacted) continue;
+				eligibleBytes += compacted.originalChars;
+				netSavings += compacted.savings;
 			}
 			if (
-				eligibleEndTurn - this.lastAdvanceTurn >= CHECKPOINT_TURN_STEP ||
-				eligibleBytes >= CHECKPOINT_BYTE_THRESHOLD
+				netSavings >= this.minSavingsChars &&
+				(eligibleEndTurn - this.lastAdvanceTurn >= CHECKPOINT_TURN_STEP || eligibleBytes >= CHECKPOINT_BYTE_THRESHOLD)
 			) {
 				this.checkpointTurn = eligibleEndTurn;
 				this.lastAdvanceTurn = eligibleEndTurn;
@@ -127,7 +153,7 @@ export class MicroCompactor {
 			if ((turns[i] as number) < this.checkpointTurn) {
 				const compacted = compactToolResultMessage(msg);
 				if (compacted) {
-					next[i] = compacted;
+					next[i] = compacted.message;
 					changed = true;
 					continue;
 				}

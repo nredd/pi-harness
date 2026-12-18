@@ -47,6 +47,10 @@ const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 		required: [...READS, ...GIT_READS],
 		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
 	},
+	"memory-sleep": {
+		required: ["read", "memory_read", "memory_search", "memory_status"],
+		forbidden: ["memory_write", "scratchpad", ...MUTATIONS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB],
+	},
 	architect: { required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: MUTATIONS },
 	critic: {
 		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "js_test", "py_test", "cargo_test"],
@@ -144,6 +148,7 @@ it.each([
 	"Plan",
 	"architect",
 	"critic",
+	"memory-sleep",
 	"researcher",
 	"review-coherence",
 	"review-spec",

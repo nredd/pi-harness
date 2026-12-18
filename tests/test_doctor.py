@@ -135,6 +135,7 @@ def test_installed_checkout_is_read_only(
         "model-tiers": "pass",
         "memory-pins": "pass",
         "compact-tools": "skip",
+        "session-kit": "skip",
     }
     assert snapshot() == before
     monkeypatch.setenv("PI_CODING_AGENT_DIR", home.as_uri())
@@ -643,3 +644,72 @@ def test_custom_schema_flag_keeps_pi_keybindings_schema(
     assert rows["keybindings"] == "pass"
     write(home / "keybindings.json", {"app.message.dequeue": "alt+K"})
     assert doctor.main(["--agent-dir", str(home), "--schema", str(custom), "--json"]) == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {
+            "titles": {"enabled": True, "model": "router/cheap"},
+            "rules": {"enabled": True},
+            "goal": {"enabled": False},
+            "loop": {"enabled": True},
+            "monitor": {"enabled": True},
+            "tasks": {"enabled": True},
+            "compaction": {
+                "enabled": True,
+                "model": "@cheap",
+                "idlePrecompactMs": 0,
+                "idleThresholdPercent": 72.5,
+                "minNetSavingsTokens": 500,
+            },
+            "ergonomics": {"enabled": True},
+            "diff": {"enabled": True},
+            "stats": {"enabled": False},
+            "mon": {"enabled": False},
+            "watchdog": {"enabled": True},
+        },
+        {"titles": {}, "compaction": {"idleThresholdPercent": 100}},
+    ],
+)
+def test_session_kit_doctor_accepts_valid_configs(home: Path, payload: dict) -> None:
+    assert doctor.session_kit(home) == 0
+    assert checks(home)["session-kit"] == "skip"
+    write(home / "pi-session-kit.json", payload)
+    assert doctor.session_kit(home) == 1
+    assert checks(home)["session-kit"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"titles": "on"}, "invalid session-kit section"),
+        ({"watchdog": []}, "invalid session-kit section"),
+        ({"diff": {"enabled": "yes"}}, "invalid session-kit enabled flag"),
+        ({"titles": {"model": ""}}, "invalid session-kit model"),
+        ({"titles": {"model": "no-provider"}}, "invalid session-kit model"),
+        ({"titles": {"model": "@bad tier"}}, "invalid session-kit model"),
+        ({"compaction": {"model": 123}}, "invalid session-kit model"),
+        ({"compaction": {"idlePrecompactMs": -1}}, "invalid session-kit idlePrecompactMs"),
+        ({"compaction": {"idlePrecompactMs": True}}, "invalid session-kit idlePrecompactMs"),
+        ({"compaction": {"idlePrecompactMs": 1.5}}, "invalid session-kit idlePrecompactMs"),
+        ({"compaction": {"idleThresholdPercent": 0}}, "invalid session-kit idleThresholdPercent"),
+        ({"compaction": {"idleThresholdPercent": 101}}, "invalid session-kit idleThresholdPercent"),
+        ({"compaction": {"idleThresholdPercent": True}}, "invalid session-kit idleThresholdPercent"),
+        ({"compaction": {"idleThresholdPercent": "50"}}, "invalid session-kit idleThresholdPercent"),
+        ({"compaction": {"minNetSavingsTokens": -5}}, "invalid session-kit minNetSavingsTokens"),
+        ({"compaction": {"minNetSavingsTokens": False}}, "invalid session-kit minNetSavingsTokens"),
+    ],
+)
+def test_session_kit_doctor_rejects_invalid_configs(home: Path, payload: dict, reason: str) -> None:
+    write(home / "pi-session-kit.json", payload)
+    with pytest.raises(doctor.Finding, match=reason):
+        doctor.session_kit(home)
+    assert checks(home)["session-kit"] == "fail"
+
+
+@pytest.mark.parametrize("raw", ['{"bad"', '["not-an-object"]'])
+def test_session_kit_doctor_rejects_malformed_or_non_object_json(home: Path, raw: str) -> None:
+    (home / "pi-session-kit.json").write_text(raw)
+    assert checks(home)["session-kit"] == "fail"

@@ -71,6 +71,7 @@
 			"debugger": "@routed-deep",
 			"general-purpose": "@routed-default",
 			"Explore": "@cheap",
+			"memory-sleep": "@cheap",
 			"orchestrator": "@routed-deep",
 			"principal-investigator": "@routed-deep",
 			"review-coherence": "@review-coherence",

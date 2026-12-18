@@ -541,6 +541,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				confirmed = await ctx.ui.confirm("Enter Plan mode?", notice, {
 					signal: signal ? AbortSignal.any([signal, lifecycle.signal]) : lifecycle.signal,
 					timeout: 10_000,
+					blockedKind: "permission",
 				});
 			} catch (error: unknown) {
 				if (pendingModelEntry === intent) pendingModelEntry = undefined;

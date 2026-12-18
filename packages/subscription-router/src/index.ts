@@ -28,9 +28,9 @@ import {
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies } from "./families.ts";
-import { parseRef, refKey } from "./model-ref.ts";
+import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
-import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -50,6 +50,8 @@ const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decision
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const EVENT_OUTCOME = "router:outcome";
+const EVENT_SUBAGENTS_READY = "subagents:ready";
+const ROUTER_SUBCOMMANDS = ["status", "explain", "refresh", "reset"] as const;
 const PROMPT_SECTION = "subscription_usage";
 const USAGE_GUIDANCE =
 	"- Treat usage as decision support. Prefer cheaper models for bounded reconnaissance when capacity is low.";
@@ -143,16 +145,21 @@ function collectedOnly(providers: Iterable<string>, declarations: Readonly<Recor
 	);
 }
 
+/** All providers relevant to this session: chains, scoped models and the selection. */
+function allSessionProviders(ctx: ExtensionContext, profiles: readonly Profile[]): Set<string> {
+	const providers = new Set<string>(profiles.flatMap((profile) => profile.chain.map((entry) => entry.provider)));
+	for (const { model } of ctx.scopedModels) providers.add(model.provider);
+	if (ctx.model) providers.add(ctx.model.provider);
+	return providers;
+}
+
 /** Collected providers relevant to this session: chains, scoped models and the selection. */
 function sessionProviders(
 	ctx: ExtensionContext,
 	profiles: readonly Profile[],
 	declarations: Readonly<Record<string, ProviderConfig>>,
 ): string[] {
-	const providers = new Set<string>(profiles.flatMap((profile) => profile.chain.map((entry) => entry.provider)));
-	for (const { model } of ctx.scopedModels) providers.add(model.provider);
-	if (ctx.model) providers.add(ctx.model.provider);
-	return collectedOnly(providers, declarations);
+	return collectedOnly(allSessionProviders(ctx, profiles), declarations);
 }
 
 /** Name the usage tool only when this session can call it or discover it through tool search. */
@@ -167,13 +174,13 @@ type AdmitReply = Admission & {
 	waitMs?: number;
 };
 
-/** Collected providers that can affect admission for `ref` ("provider/id" or "router/<profile>"). */
+/** Collected providers that can affect admission for `ref` ("provider/id", "router/<profile>", or "@<profile>"). */
 function admitProviders(
 	ref: string,
 	profiles: ReadonlyMap<string, Profile>,
 	declarations: Readonly<Record<string, ProviderConfig>>,
 ): string[] {
-	const parsed = parseRef(ref);
+	const parsed = parseAdmitRef(ref);
 	if (!parsed) return [];
 	const raw =
 		parsed.provider === ROUTER_PROVIDER
@@ -284,12 +291,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const automatic = config.ok && config.auto ? automaticProfiles(explicit) : [];
 		const profiles = [...explicit, ...automatic];
 		const portable = new Map<string, Profile>();
+		let lastBroadcastTiersJson: string | undefined;
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies({ modelRegistry }: RegistryContext): void {
 			if (config.ok && automatic.length) resolveFamilies(automatic, modelRegistry, config.providerOrder);
 		}
-		function refreshTiers(ctx: RegistryContext): void {
+		function refreshTiers(ctx: RegistryContext, forceEmit = false): void {
 			refreshFamilies(ctx);
 			const { modelRegistry } = ctx;
 			if (!modelRegistry?.getRegisteredProviderConfig || !modelRegistry.getRegisteredNativeProvider) return;
@@ -311,7 +319,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
 				}),
 			);
-			pi.events.emit("router:tiers", tiers);
+			const serialized = JSON.stringify(tiers);
+			if (forceEmit || serialized !== lastBroadcastTiersJson) {
+				lastBroadcastTiersJson = serialized;
+				pi.events.emit("router:tiers", tiers);
+			}
 		}
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		usage.configureCollectors?.(declarations);
@@ -353,7 +365,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.on("session_start", (_event, ctx) => {
 			registry = { modelRegistry: ctx.modelRegistry };
-			refreshTiers(registry);
+			refreshTiers(registry, true);
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
@@ -363,6 +375,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			}
 			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));
 			void state.view?.schedule();
+		});
+
+		const resetSessionState = (_event: unknown, ctx: ExtensionContext): void => {
+			registrantState.persisted.clear();
+			sessionDecisions(ctx.sessionManager).persisted.clear();
+			refreshTiers(ctx);
+		};
+		pi.on("session_tree", resetSessionState);
+		pi.on("session_compact", resetSessionState);
+
+		pi.events.on(EVENT_SUBAGENTS_READY, () => {
+			if (registry) refreshTiers(registry, true);
 		});
 
 		// Cached data only: a slow usage endpoint must not delay the turn. Coarse
@@ -463,16 +487,41 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.registerCommand("router", {
-			description: "Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials",
+			description:
+				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials and cooldowns",
+			getArgumentCompletions: (argumentPrefix) => {
+				const firstSpace = argumentPrefix.indexOf(" ");
+				if (firstSpace === -1) {
+					const matches = ROUTER_SUBCOMMANDS.filter((cmd) => cmd.startsWith(argumentPrefix)).map((cmd) => ({
+						value: cmd,
+						label: cmd,
+					}));
+					return matches.length > 0 ? matches : null;
+				}
+				if (argumentPrefix.slice(0, firstSpace) !== "explain") return null;
+				const rest = argumentPrefix.slice(firstSpace + 1);
+				const secondSpace = rest.indexOf(" ");
+				if (secondSpace === -1) {
+					const matches = profiles
+						.filter((profile) => profile.id.startsWith(rest))
+						.map((profile) => ({ value: `explain ${profile.id}`, label: profile.id, description: profile.name }));
+					return matches.length > 0 ? matches : null;
+				}
+				const id = rest.slice(0, secondSpace);
+				const flagPrefix = rest.slice(secondSpace + 1);
+				if (!profileById.has(id) || !"--json".startsWith(flagPrefix)) return null;
+				return [{ value: `explain ${id} --json`, label: "--json" }];
+			},
 			handler: async (args, ctx) => {
 				refreshTiers(ctx);
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
-					const [, id, ...flags] = action.split(/\s+/);
-					if (!id || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
+					const [, rawId, ...flags] = action.split(/\s+/);
+					if (!rawId || flags.length > 1 || (flags.length === 1 && flags[0] !== "--json")) {
 						ctx.ui.notify("subscription-router: expected explain <profile> [--json]", "error");
 						return;
 					}
+					const id = rawId.replace(/^(?:@|router\/)/, "");
 					const profile = profileById.get(id);
 					if (!profile) {
 						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
@@ -491,11 +540,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (action === "reset") {
 					tracker.clear();
 					cooldowns.clear();
-					ctx.ui.notify("subscription-router: cleared LOCAL provider denials; provider state unchanged", "info");
+					ctx.ui.notify(
+						"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+						"info",
+					);
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
-					ctx.ui.notify(`subscription-router: unknown action "${action}" (status, refresh, reset)`, "error");
+					ctx.ui.notify(
+						`subscription-router: unknown action "${action}" (status, explain <profile> [--json], refresh, reset)`,
+						"error",
+					);
 					return;
 				}
 				const providers = sessionProviders(ctx, profiles, declarations);
@@ -508,6 +563,22 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							});
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				const deniedProviders = [...allSessionProviders(ctx, profiles)]
+					.sort()
+					.filter((provider) => tracker.isDenied(provider));
+				if (deniedProviders.length > 0) {
+					lines.push(`denied providers: ${deniedProviders.join(", ")}`);
+				}
+				const activeCooldowns = cooldowns.active(now());
+				if (activeCooldowns.length > 0) {
+					lines.push(
+						"active cooldowns:",
+						...activeCooldowns.map(
+							({ provider, resetAt }) =>
+								`  ${provider}: ${resetAt === undefined ? "default cooldown" : `until ${isoSeconds(resetAt)}`}`,
+						),
+					);
+				}
 				for (const profile of profiles) {
 					if (!profile.chain.length) {
 						lines.push(`router/${profile.id}: no available model matches this tier`);

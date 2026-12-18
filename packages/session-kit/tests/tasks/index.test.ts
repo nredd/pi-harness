@@ -22,6 +22,7 @@ import {
 	register as registerMonitor,
 } from "../../src/monitor/index.ts";
 import type { ExitInfo, MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
+import { SCHEDULE_STATE_ENTRY_TYPE } from "../../src/tasks/engine.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
 import { WAKEUP_MESSAGE_TYPE } from "../../src/tasks/wakeup-outbox.ts";
 
@@ -766,6 +767,67 @@ describe("tasks extension module", () => {
 		procs[1]?.exit(null, "SIGKILL");
 		await run2;
 		expect(updates2).toHaveLength(1); // only early-banner from spawn; no extra empty update
+
+		for (const h of rec.handlers.get("session_shutdown") ?? []) await h({}, ctx);
+	});
+
+	it("persists schedules via pi.appendEntry and restores them on session_start and session_tree", async () => {
+		const root = makeTestTempDir("tasks-restore-", onTestFinished);
+		const startMs = Date.UTC(2026, 0, 1, 12, 0, 0);
+		const clock = new FakeClock(startMs);
+		const branch: unknown[] = [
+			{
+				type: "custom",
+				customType: SCHEDULE_STATE_ENTRY_TYPE,
+				data: {
+					version: 1,
+					schedules: [
+						{
+							id: "sched-1",
+							title: "restored timer",
+							kind: "timer",
+							prompt: "check deploy",
+							fireAtMs: startMs + 5_000,
+							iterations: 0,
+						},
+					],
+				},
+			},
+		];
+		const rec = createRecordingPi({
+			overrides: { getSessionName: () => undefined },
+		});
+		registerTasks(rec.pi, { monitorRoot: root, clock, coalesceMs: 0 });
+
+		const ctx = {
+			cwd: "/tmp",
+			hasUI: false,
+			sessionManager: {
+				getSessionId: () => "sess-restore",
+				getBranch: () => branch,
+			},
+			ui: { notify: vi.fn(), onTerminalInput: () => () => {} },
+		} as unknown as ExtensionToolContext;
+
+		// session_tree before session_start is a safe no-op
+		for (const h of rec.handlers.get("session_tree") ?? []) await h({}, ctx);
+
+		// session_start restores persisted schedule from branch
+		for (const h of rec.handlers.get("session_start") ?? []) await h({}, ctx);
+		const manage = rec.tools.get("manage_task");
+		const list1 = await manage?.execute("l1", { action: "list" }, undefined, undefined, ctx);
+		expect(list1?.content[0]).toMatchObject({ text: expect.stringContaining("sched-1") });
+
+		// Creating a new schedule persists via pi.appendEntry
+		const schedule = rec.tools.get("schedule");
+		await schedule?.execute("s2", { prompt: "second timer", durationSeconds: 20 }, undefined, undefined, ctx);
+		expect(rec.entries.some((e) => e.customType === SCHEDULE_STATE_ENTRY_TYPE)).toBe(true);
+
+		// session_tree to a branch with no schedules clears active schedules
+		branch.length = 0;
+		for (const h of rec.handlers.get("session_tree") ?? []) await h({}, ctx);
+		const list2 = await manage?.execute("l2", { action: "list" }, undefined, undefined, ctx);
+		expect(list2?.content[0]).toMatchObject({ text: "No tasks." });
 
 		for (const h of rec.handlers.get("session_shutdown") ?? []) await h({}, ctx);
 	});

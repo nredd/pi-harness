@@ -11,11 +11,19 @@ export function refKey(model: ModelRef): string {
 	return `${model.provider}/${model.id}`;
 }
 
+const AT_TIER_REF = /^@[a-z0-9][a-z0-9._-]*$/u;
+
 /** Split `"provider/id"`; undefined when either side is empty. The id may contain `/`. */
 export function parseRef(ref: string): ModelRef | undefined {
 	const slash = ref.indexOf("/");
 	if (slash <= 0 || slash === ref.length - 1) return undefined;
 	return { provider: ref.slice(0, slash), id: ref.slice(slash + 1) };
+}
+
+/** Parse `"@<tier>"` shorthand as `router/<tier>`, otherwise fall back to `parseRef`. */
+export function parseAdmitRef(ref: string): ModelRef | undefined {
+	if (AT_TIER_REF.test(ref)) return { provider: "router", id: ref.slice(1) };
+	return parseRef(ref);
 }
 
 /** Whether two refs name the same model. */

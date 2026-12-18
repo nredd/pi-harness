@@ -1,14 +1,18 @@
-import type { CompactionResult, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { CompactionResult, ExtensionContext, SessionEntry, UsageRecord } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import { register as registerCompaction } from "../../src/compaction/index.ts";
 import {
 	defaultCompactRunner,
 	extractFileOpsFromMessages,
+	hasSufficientNetSavings,
 	PrecompactManager,
 	prepareLocalCompaction,
+	resolveCompactionModel,
 	shouldPrecompact,
 } from "../../src/compaction/precompact.ts";
+import { DEFAULT_COMPACTION_CONFIG } from "../../src/config.ts";
 
 function makeEntries(turns = 6): SessionEntry[] {
 	const entries: SessionEntry[] = [];
@@ -252,7 +256,11 @@ describe("precompact and compaction extension", () => {
 		);
 
 		const rec = createRecordingPi();
-		registerCompaction(rec.pi, { settings, runCompact });
+		registerCompaction(rec.pi, {
+			settings,
+			compaction: { ...DEFAULT_COMPACTION_CONFIG, minNetSavingsTokens: 0 },
+			runCompact,
+		});
 
 		const ctx = makeCtx(entries, 80_000, 100_000);
 		for (const h of rec.handlers.get("turn_end") ?? []) await h({}, ctx);
@@ -339,9 +347,12 @@ describe("precompact and compaction extension", () => {
 		const defaultMgr = new PrecompactManager();
 		expect(defaultMgr.maybeStart(makeCtx([], 80_000, 100_000))).toBe(false);
 
-		const failing = new PrecompactManager(async () => {
-			throw new Error("network down");
-		});
+		const failing = new PrecompactManager(
+			async () => {
+				throw new Error("network down");
+			},
+			{ minNetSavingsTokens: 0 },
+		);
 		expect(failing.maybeStart(makeCtx(entries, 10_000, 100_000), settings)).toBe(false);
 		expect(failing.maybeStart(makeCtx(entries, 80_000, 100_000), settings)).toBe(true);
 		await failing.waitForIdle();
@@ -355,6 +366,7 @@ describe("precompact and compaction extension", () => {
 				new Promise<CompactionResult | undefined>((resolve) => {
 					resolvePending = resolve;
 				}),
+			{ minNetSavingsTokens: 0 },
 		);
 		expect(slow.maybeStart(makeCtx(entries, 80_000, 100_000), settings)).toBe(true);
 		slow.reset();
@@ -362,7 +374,7 @@ describe("precompact and compaction extension", () => {
 		await Promise.resolve();
 		expect(slow.takeReady("sess-1", "x")).toBeUndefined();
 
-		const undefRunner = new PrecompactManager(async () => undefined);
+		const undefRunner = new PrecompactManager(async () => undefined, { minNetSavingsTokens: 0 });
 		expect(undefRunner.maybeStart(makeCtx(entries, 80_000, 100_000), settings)).toBe(true);
 		await undefRunner.waitForIdle();
 	});
@@ -381,7 +393,7 @@ describe("precompact and compaction extension", () => {
 					resolvers.push({ resolve, signal });
 				}),
 		);
-		const mgr = new PrecompactManager(runCompact);
+		const mgr = new PrecompactManager(runCompact, { minNetSavingsTokens: 0 });
 		expect(mgr.maybeStart(makeCtx(baseEntries, 80_000, 100_000, "sess-1"), settings)).toBe(true);
 		// Append another turn in the same session -> must NOT abort or restart
 		const extendedEntries = makeEntries(7);
@@ -415,12 +427,39 @@ describe("precompact and compaction extension", () => {
 		expect(mgr.maybeStart(makeCtx(smallDeltaEntries, 90_000, 100_000, "sess-2"), settings)).toBe(false);
 		expect(runCompact).toHaveBeenCalledTimes(2);
 
-		// Wrong sessionId -> miss
+		// Wrong sessionId -> miss (does not evict sess-2)
 		expect(mgr.takeReady("sess-1", "other-cut", smallDeltaEntries, settings.keepRecentTokens)).toBeUndefined();
+
+		// Anchored cache hit when within 1.5x keepRecentTokens (preserves cached firstKeptEntryId!)
+		const anchored = mgr.takeReady("sess-2", "different-cut-id", smallDeltaEntries, settings.keepRecentTokens);
+		expect(anchored).toEqual({
+			summary: "ready-sess-2",
+			firstKeptEntryId: basePrep.firstKeptEntryId,
+			tokensBefore: basePrep.tokensBefore,
+		});
+		// Consumed on hit
+		expect(
+			mgr.takeReady("sess-2", basePrep.firstKeptEntryId, smallDeltaEntries, settings.keepRecentTokens),
+		).toBeUndefined();
+
+		// Stale misses evict ready entry cleanly
+		const makeReady = async () => {
+			const m = new PrecompactManager(
+				async () => ({
+					summary: "ready-sess-2",
+					firstKeptEntryId: basePrep.firstKeptEntryId,
+					tokensBefore: basePrep.tokensBefore,
+				}),
+				{ minNetSavingsTokens: 0 },
+			);
+			m.maybeStart(makeCtx(baseEntries, 80_000, 100_000, "sess-2"), settings);
+			await m.waitForIdle();
+			return m;
+		};
 		// Different cutPoint without pathEntries -> miss
-		expect(mgr.takeReady("sess-2", "other-cut")).toBeUndefined();
+		expect((await makeReady()).takeReady("sess-2", "other-cut")).toBeUndefined();
 		// Missing anchor in pathEntries -> miss
-		expect(mgr.takeReady("sess-2", "other-cut", [], settings.keepRecentTokens)).toBeUndefined();
+		expect((await makeReady()).takeReady("sess-2", "other-cut", [], settings.keepRecentTokens)).toBeUndefined();
 		// Anchor at/before a previous compaction entry -> miss
 		const afterCompaction: SessionEntry[] = [
 			...baseEntries,
@@ -434,7 +473,9 @@ describe("precompact and compaction extension", () => {
 				tokensBefore: 1000,
 			} as unknown as SessionEntry,
 		];
-		expect(mgr.takeReady("sess-2", "other-cut", afterCompaction, settings.keepRecentTokens)).toBeUndefined();
+		expect(
+			(await makeReady()).takeReady("sess-2", "other-cut", afterCompaction, settings.keepRecentTokens),
+		).toBeUndefined();
 		// Delta exceeding 1.5x keepRecentTokens -> miss
 		const hugeDeltaEntries: SessionEntry[] = [
 			...baseEntries,
@@ -446,18 +487,8 @@ describe("precompact and compaction extension", () => {
 				message: { role: "user", content: "z".repeat(4_000), timestamp: 3000 },
 			} as unknown as SessionEntry,
 		];
-		expect(mgr.takeReady("sess-2", "other-cut", hugeDeltaEntries, settings.keepRecentTokens)).toBeUndefined();
-
-		// Anchored cache hit when within 1.5x keepRecentTokens (preserves cached firstKeptEntryId!)
-		const anchored = mgr.takeReady("sess-2", "different-cut-id", smallDeltaEntries, settings.keepRecentTokens);
-		expect(anchored).toEqual({
-			summary: "ready-sess-2",
-			firstKeptEntryId: basePrep.firstKeptEntryId,
-			tokensBefore: basePrep.tokensBefore,
-		});
-		// Consumed on hit
 		expect(
-			mgr.takeReady("sess-2", basePrep.firstKeptEntryId, smallDeltaEntries, settings.keepRecentTokens),
+			(await makeReady()).takeReady("sess-2", "other-cut", hugeDeltaEntries, settings.keepRecentTokens),
 		).toBeUndefined();
 
 		// Exported extractFileOpsFromMessages works directly
@@ -487,14 +518,18 @@ describe("precompact and compaction extension", () => {
 			tokensBefore: prep.tokensBefore,
 		}));
 		const rec = createRecordingPi();
-		registerCompaction(rec.pi, { settings, runCompact });
+		registerCompaction(rec.pi, {
+			settings,
+			compaction: { ...DEFAULT_COMPACTION_CONFIG, minNetSavingsTokens: 0 },
+			runCompact,
+		});
 
 		const ctx = makeCtx(baseEntries, 80_000, 100_000, "sess-prep");
 		for (const h of rec.handlers.get("turn_end") ?? []) await h({}, ctx);
 		await vi.waitFor(() => expect(runCompact).toHaveBeenCalledTimes(1));
 
 		const beforeHook = rec.handlers.get("session_before_compact")?.[0];
-		// Tiny event.preparation.settings.keepRecentTokens (10) causes anchored miss -> fresh runCompact
+		// Tiny event.preparation.settings.keepRecentTokens (10) causes anchored miss (evicts stale) -> fresh runCompact
 		const missRes = (await beforeHook?.(
 			{
 				preparation: {
@@ -510,7 +545,9 @@ describe("precompact and compaction extension", () => {
 		expect(missRes?.compaction).toBeDefined();
 		expect(runCompact).toHaveBeenCalledTimes(2);
 
-		// Omitted event.preparation.settings falls back to module settings.keepRecentTokens and preserves tokensBefore
+		// Re-populate background pre-compaction, then test omitted event.preparation.settings fallback + tokensBefore preservation
+		for (const h of rec.handlers.get("turn_end") ?? []) await h({}, ctx);
+		await vi.waitFor(() => expect(runCompact).toHaveBeenCalledTimes(3));
 		const hitRes = (await beforeHook?.(
 			{
 				preparation: {
@@ -525,6 +562,314 @@ describe("precompact and compaction extension", () => {
 		)) as { compaction?: CompactionResult } | undefined;
 		expect(hitRes?.compaction?.tokensBefore).toBe(88_888);
 		expect(hitRes?.compaction?.firstKeptEntryId).toBe(basePrep.firstKeptEntryId);
-		expect(runCompact).toHaveBeenCalledTimes(2);
+		expect(runCompact).toHaveBeenCalledTimes(3);
+	});
+
+	it("resolves compaction.model (@<tier> and provider/id), fixes pi-virtual compaction streamFn, and emits router:outcome", async () => {
+		const entries = makeEntries(6);
+		const prep = prepareLocalCompaction(entries, { enabled: true, reserveTokens: 1000, keepRecentTokens: 250 });
+		if (!prep) throw new Error("expected preparation");
+		const fallbackModel = { provider: "anthropic", id: "claude-sonnet-4-6" };
+		const virtualModel = { provider: "router", id: "fast", api: "pi-virtual" };
+		const authedPhysical = { provider: "openai-codex", id: "gpt-6-luna" };
+		const unauthedPhysical = { provider: "work", id: "locked" };
+
+		const getApiKeyAndHeaders = vi.fn(async () => ({ ok: true as const, apiKey: "k" }));
+		const streamResult = vi.fn(async () => ({
+			provider: "openai-codex",
+			model: "gpt-6-luna",
+			stopReason: "stop",
+		}));
+		const streamSimple = vi.fn(() => ({ result: streamResult }));
+		const ctx = {
+			...makeCtx(entries),
+			model: fallbackModel,
+			modelRegistry: {
+				find: (provider: string, id: string) => {
+					if (provider === "router" && id === "fast") return virtualModel;
+					if (provider === "openai-codex" && id === "gpt-6-luna") return authedPhysical;
+					if (provider === "work" && id === "locked") return unauthedPhysical;
+					return undefined;
+				},
+				hasConfiguredAuth: (m: { provider: string; id: string }) => m.provider === "openai-codex",
+				getApiKeyAndHeaders,
+				streamSimple,
+			},
+		} as unknown as ExtensionContext;
+
+		expect(resolveCompactionModel(ctx, "@fast")).toBe(virtualModel);
+		expect(resolveCompactionModel(ctx, "openai-codex/gpt-6-luna")).toBe(authedPhysical);
+		expect(resolveCompactionModel(ctx, "work/locked")).toBe(fallbackModel);
+		expect(resolveCompactionModel(ctx, "invalid-ref")).toBe(fallbackModel);
+		expect(resolveCompactionModel(ctx, "missing/model")).toBe(fallbackModel);
+
+		// Virtual model: skips getApiKeyAndHeaders, passes apiKey=undefined, headers=undefined, and wrapped streamFn
+		const rec = createRecordingPi();
+		const outcomes: unknown[] = [];
+		rec.pi.events.on("router:outcome", (p) => outcomes.push(p));
+		const compactSpy = vi.fn(
+			async (
+				_p: unknown,
+				m: unknown,
+				apiKey: unknown,
+				headers: unknown,
+				_ci: unknown,
+				_sig: unknown,
+				_tl: unknown,
+				streamFn?: (model: unknown, context: unknown, opts: unknown) => unknown,
+			) => {
+				expect(apiKey).toBeUndefined();
+				expect(headers).toBeUndefined();
+				expect(streamFn).toBeTypeOf("function");
+				streamFn?.(m, { messages: [] }, {});
+				return { summary: "virtual-ok", firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: 100 };
+			},
+		);
+		const vRes = await defaultCompactRunner(prep, ctx, new AbortController().signal, undefined, compactSpy as never, {
+			compactionModel: "@fast",
+			events: rec.pi.events,
+		});
+		expect(vRes?.summary).toBe("virtual-ok");
+		expect(getApiKeyAndHeaders).not.toHaveBeenCalled();
+		await vi.waitFor(() =>
+			expect(outcomes).toEqual([{ provider: "openai-codex", model: "gpt-6-luna", stopReason: "stop" }]),
+		);
+
+		// Virtual model without events + rejected stream.result() swallowed cleanly
+		streamResult.mockRejectedValueOnce(new Error("stream boom"));
+		await defaultCompactRunner(prep, ctx, new AbortController().signal, undefined, compactSpy as never, {
+			compactionModel: "@fast",
+			events: rec.pi.events,
+		});
+		await defaultCompactRunner(prep, ctx, new AbortController().signal, undefined, compactSpy as never, {
+			compactionModel: "@fast",
+		});
+
+		// Physical model with events & streamSimple wraps streamFn
+		const physCompactSpy = vi.fn(
+			async (
+				_p: unknown,
+				m: unknown,
+				apiKey: unknown,
+				_headers: unknown,
+				_ci: unknown,
+				_sig: unknown,
+				_tl: unknown,
+				streamFn?: (model: unknown, context: unknown, opts: unknown) => unknown,
+			) => {
+				expect(apiKey).toBe("k");
+				expect(streamFn).toBeTypeOf("function");
+				streamFn?.(m, { messages: [] }, {});
+				return { summary: "phys-ok", firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: 100 };
+			},
+		);
+		const pRes = await defaultCompactRunner(
+			prep,
+			ctx,
+			new AbortController().signal,
+			undefined,
+			physCompactSpy as never,
+			{ compactionModel: "openai-codex/gpt-6-luna", events: rec.pi.events },
+		);
+		expect(pRes?.summary).toBe("phys-ok");
+		expect(getApiKeyAndHeaders).toHaveBeenCalledTimes(1);
+	});
+
+	it("enforces minNetSavingsTokens, router admit preflight, discard-only appendUsage, and pre-TTL idle pre-compaction", async () => {
+		expect(hasSufficientNetSavings(0, 1000, 4000)).toBe(true);
+		expect(hasSufficientNetSavings(1000, 500, 0)).toBe(true);
+		// 5000 - 1000 = 4000 < 4000 + ceil(150) = 4150 -> false
+		expect(hasSufficientNetSavings(5_000, 1_000, 4_000)).toBe(false);
+		expect(hasSufficientNetSavings(5_150, 1_000, 4_000)).toBe(true);
+
+		const entries = makeEntries(6);
+		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 250 };
+		const prep = prepareLocalCompaction(entries, settings);
+		if (!prep) throw new Error("expected preparation");
+		const usage = {
+			input: 100,
+			output: 50,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 150,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+
+		// Default minNetSavingsTokens (4000) skips small branch (~1200 tokens)
+		const runDefault = vi.fn(async () => ({
+			summary: "s",
+			firstKeptEntryId: prep.firstKeptEntryId,
+			tokensBefore: prep.tokensBefore,
+			usage,
+		}));
+		const guarded = new PrecompactManager(runDefault);
+		expect(guarded.maybeStart(makeCtx(entries, 80_000, 100_000), settings)).toBe(false);
+		expect(runDefault).not.toHaveBeenCalled();
+
+		// Router admit preflight: denied skips runCompact; aborted during preflight skips runCompact; allowed runs
+		const rec = createRecordingPi();
+		let admitOk = false;
+		let holdAdmit: (() => void) | undefined;
+		rec.pi.events.on("router:rpc:admit", (raw) => {
+			const req = raw as { requestId: string };
+			const reply = () =>
+				rec.pi.events.emit(`router:rpc:admit:reply:${req.requestId}`, { success: true, data: { ok: admitOk } });
+			if (holdAdmit) {
+				const prev = holdAdmit;
+				holdAdmit = () => {
+					prev();
+					reply();
+				};
+				return;
+			}
+			reply();
+		});
+		const modelCtx = {
+			...makeCtx(entries, 80_000, 100_000),
+			model: { provider: "anthropic", id: "claude-haiku-5-5" },
+		} as unknown as ExtensionContext;
+
+		const discarded: UsageRecord[] = [];
+		const runAdmitted = vi.fn(async () => ({
+			summary: "cached",
+			firstKeptEntryId: prep.firstKeptEntryId,
+			tokensBefore: prep.tokensBefore,
+			usage,
+		}));
+		const mgr = new PrecompactManager(runAdmitted, {
+			events: rec.pi.events,
+			minNetSavingsTokens: 0,
+			onDiscardedUsage: (r) => discarded.push(r),
+		});
+		// Denied -> skips runCompact
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		expect(runAdmitted).not.toHaveBeenCalled();
+
+		// Aborted during preflight -> skips runCompact
+		admitOk = true;
+		holdAdmit = () => {};
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		mgr.reset();
+		holdAdmit();
+		holdAdmit = undefined;
+		await mgr.waitForIdle();
+		expect(runAdmitted).not.toHaveBeenCalled();
+
+		// Allowed -> runs and caches; exact takeReady consumes WITHOUT calling onDiscardedUsage
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		expect(runAdmitted).toHaveBeenCalledTimes(1);
+		expect(mgr.takeReady("sess-1", prep.firstKeptEntryId)).toBeDefined();
+		expect(discarded).toHaveLength(0);
+
+		// Stale-evicted on takeReady -> calls onDiscardedUsage once
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		expect(mgr.takeReady("sess-1", "stale-cut", [], settings.keepRecentTokens)).toBeUndefined();
+		expect(discarded).toEqual([
+			{
+				kind: "precompact_discarded",
+				provider: "anthropic",
+				model: "claude-haiku-5-5",
+				usage,
+				note: "evicted unconsumed pre-compaction",
+			},
+		]);
+
+		// Dropped on reset() -> calls onDiscardedUsage
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		mgr.reset();
+		expect(discarded).toHaveLength(2);
+
+		// Replaced by newer pre-compaction (different session) -> evicts previous ready and calls onDiscardedUsage
+		expect(mgr.maybeStart(modelCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		const otherSessionCtx = {
+			...makeCtx(entries, 80_000, 100_000, "sess-other"),
+			model: { provider: "anthropic", id: "claude-haiku-5-5" },
+		} as unknown as ExtensionContext;
+		expect(mgr.maybeStart(otherSessionCtx, settings)).toBe(true);
+		await mgr.waitForIdle();
+		expect(discarded).toHaveLength(3);
+
+		// Pre-TTL idle pre-compaction via registerCompaction + FakeClock
+		const clock = new FakeClock(1_000);
+		const idleRec = createRecordingPi();
+		const idleRunner = vi.fn(async () => ({
+			summary: "idle-cached",
+			firstKeptEntryId: prep.firstKeptEntryId,
+			tokensBefore: prep.tokensBefore,
+			usage,
+		}));
+		registerCompaction(idleRec.pi, {
+			settings,
+			compaction: {
+				idlePrecompactMs: 60_000,
+				idleThresholdPercent: 50,
+				minNetSavingsTokens: 0,
+			},
+			clock,
+			runCompact: idleRunner,
+		});
+
+		// Below threshold (40%) -> does not schedule
+		const lowCtx = {
+			...makeCtx(entries, 40_000, 100_000),
+			model: { provider: "anthropic", id: "claude-haiku-5-5" },
+		} as unknown as ExtensionContext;
+		for (const h of idleRec.handlers.get("agent_end") ?? []) await h({}, lowCtx);
+		clock.advance(60_000);
+		expect(idleRunner).not.toHaveBeenCalled();
+
+		// Above idle threshold (55%) -> schedules; agent_start cancels it before firing
+		const midCtx = {
+			...makeCtx(entries, 55_000, 100_000),
+			model: { provider: "anthropic", id: "claude-haiku-5-5" },
+		} as unknown as ExtensionContext;
+		for (const h of idleRec.handlers.get("agent_end") ?? []) await h({}, midCtx);
+		for (const h of idleRec.handlers.get("agent_start") ?? []) await h({}, midCtx);
+		clock.advance(60_000);
+		expect(idleRunner).not.toHaveBeenCalled();
+
+		// Schedules again and fires after idlePrecompactMs
+		for (const h of idleRec.handlers.get("agent_end") ?? []) await h({}, midCtx);
+		clock.advance(60_000);
+		await vi.waitFor(() => expect(idleRunner).toHaveBeenCalledTimes(1));
+
+		// Reset on session_shutdown reports discarded usage via pi.appendUsage
+		for (const h of idleRec.handlers.get("session_shutdown") ?? []) await h({}, midCtx);
+		expect(idleRec.usages).toEqual([
+			{
+				kind: "precompact_discarded",
+				provider: "anthropic",
+				model: "claude-haiku-5-5",
+				usage,
+				note: "evicted unconsumed pre-compaction",
+			},
+		]);
+
+		// idlePrecompactMs === 0 disables idle pre-compaction; null/undefined usage skips
+		const disabledMgr = new PrecompactManager(idleRunner, { clock, minNetSavingsTokens: 0 });
+		expect(disabledMgr.scheduleIdle(midCtx, settings, 0, 50)).toBe(false);
+		expect(disabledMgr.scheduleIdle(makeCtx(entries, null, 100_000), settings, 1000, 50)).toBe(false);
+		expect(disabledMgr.maybeStart(makeCtx(entries, null, 100_000), settings, { thresholdPercent: 50 })).toBe(false);
+
+		// Default compaction runner wired inside registerCompaction (invoked on session_before_compact)
+		const wiredRec = createRecordingPi();
+		registerCompaction(wiredRec.pi);
+		const wiredBefore = wiredRec.handlers.get("session_before_compact")?.[0];
+		expect(
+			await wiredBefore?.(
+				{
+					preparation: prep,
+					branchEntries: entries,
+					customInstructions: "force-default-runner",
+					signal: new AbortController().signal,
+				},
+				makeCtx(entries),
+			),
+		).toBeUndefined();
 	});
 });

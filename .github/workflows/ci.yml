@@ -195,6 +195,22 @@ jobs:
             ${{ runner.temp }}/harness/artifacts/reports-integration-local/*/lcov.info
           if-no-files-found: error
 
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - *npm
+      - name: Install workspace dependencies
+        run: npm ci --ignore-scripts
+      - name: Build workspace packages
+        run: npm run build
+      - name: Run deterministic benchmarks (Node and Bun)
+        run: make check-benches
+
   scripts:
     name: Scripts
     runs-on: ubuntu-24.04

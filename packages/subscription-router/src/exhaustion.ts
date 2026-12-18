@@ -50,6 +50,16 @@ export class AllowanceCooldown {
 		return entry.hasReset ? { resetAt: projected } : {};
 	}
 
+	/** Active cooldowns at `now` in deterministic provider order, pruning expired entries. */
+	active(now: number): { provider: string; resetAt?: number }[] {
+		const active: { provider: string; resetAt?: number }[] = [];
+		for (const provider of [...this.entries.keys()].sort()) {
+			const blocking = this.blocking(provider, now);
+			if (blocking) active.push({ provider, ...blocking });
+		}
+		return active;
+	}
+
 	/** Clear cooldown state for one provider, or for every provider on `/router reset`. */
 	clear(provider?: string): void {
 		if (provider !== undefined) this.entries.delete(provider);

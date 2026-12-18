@@ -1,5 +1,6 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../src/config.ts";
@@ -242,5 +243,90 @@ describe("titles agent_end", () => {
 		await t.end();
 		expect(t.streamSimple).toHaveBeenCalledTimes(1);
 		expect(t.setSessionName).toHaveBeenCalledWith("Fix Login Bug");
+	});
+
+	it("supports @<tier> virtual models without auth, router admit fallback, router:outcome, and appendUsage", async () => {
+		const rec = createRecordingPi({
+			overrides: {
+				getSessionName: () => undefined,
+			},
+		});
+		const setSessionName = vi.fn();
+		rec.pi.setSessionName = setSessionName;
+		const outcomes: unknown[] = [];
+		rec.pi.events.on("router:outcome", (payload) => outcomes.push(payload));
+		rec.pi.events.on("router:rpc:admit", (raw) => {
+			const req = raw as { requestId: string; model: string };
+			rec.pi.events.emit(`router:rpc:admit:reply:${req.requestId}`, {
+				success: true,
+				data: { ok: req.model !== "anthropic/claude-haiku-5-5" },
+			});
+		});
+
+		const usage = {
+			input: 10,
+			output: 5,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 15,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const streamSimple = vi.fn((..._args: unknown[]) => ({
+			result: async () => ({
+				provider: "openai-codex",
+				model: "gpt-6-luna",
+				stopReason: "stop",
+				content: [{ type: "text", text: "Admitted Fallback Title" }],
+				usage,
+			}),
+		}));
+		const ctx = {
+			mode: "tui",
+			sessionManager: {
+				getSessionFile: () => "/tmp/s.jsonl",
+				getBranch: () => [USER_ENTRY, ASSISTANT_ENTRY],
+			},
+			modelRegistry: {
+				find: (provider: string, id: string) =>
+					provider === "anthropic" || provider === "openai-codex" ? { provider, id } : undefined,
+				hasConfiguredAuth: () => true,
+				streamSimple,
+			},
+		};
+		register(rec.pi, defaultConfig());
+		for (const h of rec.handlers.get("agent_end") ?? []) await h({ messages: [] }, ctx as never);
+		expect(streamSimple.mock.calls[0]?.[0]).toMatchObject({ provider: "openai-codex", id: "gpt-6-luna" });
+		expect(setSessionName).toHaveBeenCalledWith("Admitted Fallback Title");
+		expect(outcomes).toEqual([{ provider: "openai-codex", model: "gpt-6-luna", stopReason: "stop" }]);
+		expect(rec.usages).toEqual([{ kind: "title", provider: "openai-codex", model: "gpt-6-luna", usage }]);
+
+		// Virtual model (@fast -> router/fast) without auth + fallback to model.provider/model.id when response omits them
+		const recVirtual = createRecordingPi({ overrides: { getSessionName: () => undefined } });
+		const setVirtualName = vi.fn();
+		recVirtual.pi.setSessionName = setVirtualName;
+		const virtualStream = vi.fn(() => ({
+			result: async () => ({
+				stopReason: "stop",
+				content: [{ type: "text", text: "Virtual Tier Title" }],
+				usage,
+			}),
+		}));
+		const virtualCtx = {
+			mode: "tui",
+			sessionManager: {
+				getSessionFile: () => "/tmp/s.jsonl",
+				getBranch: () => [USER_ENTRY, ASSISTANT_ENTRY],
+			},
+			modelRegistry: {
+				find: (provider: string, id: string) =>
+					provider === "router" && id === "fast" ? { provider, id, api: "pi-virtual" } : undefined,
+				hasConfiguredAuth: () => false,
+				streamSimple: virtualStream,
+			},
+		};
+		register(recVirtual.pi, { ...defaultConfig(), titleModel: "@fast" });
+		for (const h of recVirtual.handlers.get("agent_end") ?? []) await h({ messages: [] }, virtualCtx as never);
+		expect(setVirtualName).toHaveBeenCalledWith("Virtual Tier Title");
+		expect(recVirtual.usages).toEqual([{ kind: "title", provider: "router", model: "fast", usage }]);
 	});
 });

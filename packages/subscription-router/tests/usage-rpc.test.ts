@@ -3,8 +3,9 @@ import { type ExtensionCommandContext, type ExtensionContext, SessionManager } f
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ConfigResult, loadConfig, type Profile } from "../src/config.ts";
-import { PROVIDER_DENIED, ProviderDenialLatch } from "../src/exhaustion.ts";
-import subscriptionRouter from "../src/index.ts";
+import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "../src/exhaustion.ts";
+import subscriptionRouter, { createSubscriptionRouter } from "../src/index.ts";
+import { isoSeconds } from "../src/router.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 
 vi.mock("../src/config.ts", async (original) => ({
@@ -796,7 +797,7 @@ describe("router usage RPC", () => {
 		await h.status(ctx, "reset");
 		await h.status(ctx, "invalid");
 		expect(vi.mocked(ctx.ui.notify)).toHaveBeenLastCalledWith(
-			expect.stringContaining('unknown action "invalid"'),
+			'subscription-router: unknown action "invalid" (status, explain <profile> [--json], refresh, reset)',
 			"error",
 		);
 	});
@@ -1038,4 +1039,213 @@ it("spends expiring weekly quota on cheap work, then balances again after reset"
 	expect(await pick(week / 2 - hour)).toBe("openai-codex"); // Only one hour left to use 10%.
 	expect((await h.admit({ model: "router/cheap" })).data).toMatchObject({ resolvedModel: "openai-codex/gpt-7-luna" });
 	expect(await pick(hour)).toBe("anthropic"); // 70% over half a week beats 100% over a week.
+});
+
+describe("@<tier> shorthand, /router UX, cooldown visibility and lifecycle hygiene", () => {
+	it("supports @<tier> admission shorthand and normalizes /router explain deep, @deep, and router/deep identically", async () => {
+		const profile: Profile = {
+			id: "deep",
+			name: "Router deep",
+			chain: [{ provider: "anthropic", id: "claude-opus-5-5" }],
+		};
+		const h = await harness(false, [profile]);
+		const notify = vi.fn();
+		const ctx = {
+			scopedModels: [],
+			ui: { notify },
+			modelRegistry: {
+				find: (provider: string, id: string) => ({ provider, id }),
+				hasConfiguredAuth: () => true,
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+			},
+		} as unknown as ExtensionCommandContext;
+		await h.handlers.get("session_start")?.({}, ctx);
+
+		// `@deep` refreshes anthropic via `admitProviders` and resolves identically to `router/deep`.
+		expect(await h.admit({ model: "@deep", refresh: true })).toEqual({
+			success: true,
+			data: { ok: true, resolvedModel: "anthropic/claude-opus-5-5" },
+		});
+		expect(h.fetch).toHaveBeenCalledTimes(1);
+
+		// `/router explain deep`, `@deep`, and `router/deep` all produce identical notifications.
+		await h.status(ctx, "explain deep");
+		await h.status(ctx, "explain @deep");
+		await h.status(ctx, "explain router/deep");
+		const [plain, atShorthand, prefixed] = notify.mock.calls.map(([msg]) => msg);
+		expect(atShorthand).toBe(plain);
+		expect(prefixed).toBe(plain);
+		expect(plain).toContain("Cached fresh-dispatch forecast router/deep -> anthropic/claude-opus-5-5");
+
+		// Cold/warm terminal denial on `@deep` refuses admission.
+		h.tracker.deny("anthropic");
+		expect(await h.admit({ model: "@deep" })).toEqual({
+			success: true,
+			data: { ok: false, wait: false },
+		});
+	});
+
+	it("provides /router argument completions for subcommands, profiles, and --json", async () => {
+		const profiles: Profile[] = [
+			{ id: "cheap", name: "Router cheap", chain: [{ provider: "anthropic", id: "claude-haiku-5-5" }] },
+			{ id: "deep", name: "Router deep", chain: [{ provider: "anthropic", id: "claude-opus-5-5" }] },
+		];
+		const h = await harness(false, profiles);
+		const command = vi.mocked(h.pi.registerCommand).mock.calls.find(([name]) => name === "router")?.[1];
+		if (!command?.getArgumentCompletions) throw new Error("router command completions missing");
+
+		expect(command.getArgumentCompletions("")).toEqual([
+			{ value: "status", label: "status" },
+			{ value: "explain", label: "explain" },
+			{ value: "refresh", label: "refresh" },
+			{ value: "reset", label: "reset" },
+		]);
+		expect(command.getArgumentCompletions("ex")).toEqual([{ value: "explain", label: "explain" }]);
+		expect(command.getArgumentCompletions("zzz")).toBeNull();
+		expect(command.getArgumentCompletions("status ")).toBeNull();
+
+		expect(command.getArgumentCompletions("explain ")).toEqual([
+			{ value: "explain cheap", label: "cheap", description: "Router cheap" },
+			{ value: "explain deep", label: "deep", description: "Router deep" },
+		]);
+		expect(command.getArgumentCompletions("explain d")).toEqual([
+			{ value: "explain deep", label: "deep", description: "Router deep" },
+		]);
+		expect(command.getArgumentCompletions("explain unknown")).toBeNull();
+
+		expect(command.getArgumentCompletions("explain deep ")).toEqual([
+			{ value: "explain deep --json", label: "--json" },
+		]);
+		expect(command.getArgumentCompletions("explain deep --j")).toEqual([
+			{ value: "explain deep --json", label: "--json" },
+		]);
+		expect(command.getArgumentCompletions("explain deep --bad")).toBeNull();
+		expect(command.getArgumentCompletions("explain missing ")).toBeNull();
+	});
+
+	it("surfaces active local provider denials and allowance cooldowns in /router status", async () => {
+		const now = T0;
+		const tracker = new ProviderDenialLatch();
+		const cooldowns = new AllowanceCooldown(() => 0);
+		const usage = new UsageService({
+			fetch: async () => new Response("{}", { status: 200 }),
+			now: () => now,
+			monotonicNow: () => 0,
+			getAccessToken: async () => "fake-token",
+		});
+		const events = new EventEmitter();
+		const { pi, commands } = createRecordingPi({
+			overrides: {
+				registerVirtualModel: vi.fn(),
+				events: {
+					on: (name, fn) => {
+						events.on(name, fn);
+						return () => void events.off(name, fn);
+					},
+					emit: (name, data) => void events.emit(name, data),
+				},
+			},
+		});
+		const profile: Profile = {
+			id: "default",
+			name: "Default",
+			chain: [
+				{ provider: "google-ai-ultra", id: "gemini-4-neon" },
+				{ provider: "anthropic", id: "claude-sonnet-5-5" },
+			],
+		};
+		await createSubscriptionRouter({
+			config: { ok: true, profiles: [profile] },
+			usage,
+			tracker,
+			cooldowns,
+			now: () => now,
+		})(pi);
+
+		tracker.deny("anthropic");
+		cooldowns.record("google-ai-ultra", now, now + 60 * MINUTE);
+		cooldowns.record("xai", now);
+
+		const notify = vi.fn();
+		const ctx = {
+			scopedModels: [],
+			ui: { notify },
+			modelRegistry: {
+				find: (provider: string, id: string) => ({ provider, id }),
+				hasConfiguredAuth: () => true,
+			},
+		} as unknown as ExtensionCommandContext;
+		await commands.get("router")?.handler("status", ctx);
+
+		const text = notify.mock.calls.at(-1)?.[0] as string;
+		expect(text).toContain("denied providers: anthropic");
+		expect(text).toContain("active cooldowns:");
+		expect(text).toContain(`  google-ai-ultra: until ${isoSeconds(now + 60 * MINUTE)}`);
+		expect(text).toContain("  xai: default cooldown");
+	});
+
+	it("deduplicates router:tiers broadcasts, force-emits on session_start and subagents:ready, and resets persisted state on session_tree and session_compact", async () => {
+		const profile: Profile = {
+			id: "default",
+			name: "Default",
+			chain: [{ provider: "anthropic", id: "claude-sonnet-5-5" }],
+		};
+		const h = await harness(false, [profile]);
+		const tiers = vi.fn();
+		h.events.on("router:tiers", tiers);
+
+		// `subagents:ready` before `session_start` does nothing while `registry` is unset.
+		h.events.emit("subagents:ready", {});
+		expect(tiers).not.toHaveBeenCalled();
+
+		const sessionManager = SessionManager.inMemory();
+		const appendEntry = vi.fn();
+		const ctx = {
+			sessionManager,
+			scopedModels: [],
+			ui: { notify: vi.fn() },
+			modelRegistry: {
+				find: (provider: string, id: string) => ({ provider, id }),
+				hasConfiguredAuth: () => true,
+				getRegisteredProviderConfig: () => false,
+				getRegisteredNativeProvider: () => false,
+			},
+		} as unknown as ExtensionCommandContext;
+
+		// `session_start` force-emits once.
+		await h.handlers.get("session_start")?.({}, ctx);
+		expect(tiers).toHaveBeenCalledTimes(1);
+
+		// Unchanged `before_agent_start` does not re-emit duplicate tiers.
+		await h.handlers.get("before_agent_start")?.({ systemPromptOptions: { sections: {}, selectedTools: [] } }, ctx);
+		expect(tiers).toHaveBeenCalledTimes(1);
+
+		// `subagents:ready` after `session_start` force-emits even when tiers are unchanged.
+		h.events.emit("subagents:ready", {});
+		expect(tiers).toHaveBeenCalledTimes(2);
+
+		// `session_start` again force-emits even when tiers are unchanged.
+		await h.handlers.get("session_start")?.({}, ctx);
+		expect(tiers).toHaveBeenCalledTimes(3);
+
+		// Route once -> persists `router:decision`; second identical route is deduplicated.
+		const route = vi.mocked(h.pi.registerVirtualModel).mock.calls.find(([r]) => r.id === "default")?.[0];
+		if (!route) throw new Error("missing default route");
+		const req = { reason: "user", thinkingLevel: "off", messages: [] } as never;
+		const reqCtx = { ...ctx, session: ctx, appendEntry } as never;
+		await route.route(req, reqCtx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(1);
+
+		// `session_tree` clears persisted deduplication state so the next pick persists again.
+		await h.handlers.get("session_tree")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(2);
+
+		// `session_compact` clears persisted deduplication state as well.
+		await h.handlers.get("session_compact")?.({}, ctx);
+		await route.route(req, reqCtx);
+		expect(appendEntry).toHaveBeenCalledTimes(3);
+	});
 });

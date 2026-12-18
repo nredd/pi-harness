@@ -10,6 +10,9 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+/** Provenance source of a memory entry, ordered by trust (`inferred < agent < user`). */
+export type MemorySource = "user" | "agent" | "inferred";
+
 /** Supported operation kinds recorded in the append-only memory journal. */
 export type MemoryJournalOpKind =
 	| "write_long_term"
@@ -39,6 +42,7 @@ export interface MemoryJournalOp {
 	content?: string;
 	mergedEntries?: ConsolidatedEntry[];
 	recoveryId?: string;
+	source?: MemorySource;
 }
 
 /** Input payload for appending a new operation to the local writer journal. */
@@ -51,6 +55,7 @@ export interface NewJournalOpInput {
 	content?: string;
 	mergedEntries?: ConsolidatedEntry[];
 	recoveryId?: string;
+	source?: MemorySource;
 }
 
 /** Summary and deterministically sorted operations read from all journal files. */
@@ -75,6 +80,13 @@ const VALID_OP_KINDS = new Set<string>([
 	"scratchpad_set",
 	"consolidate",
 ]);
+
+const VALID_MEMORY_SOURCES = new Set<string>(["user", "agent", "inferred"]);
+
+/** Runtime type guard for `MemorySource`. */
+export function isMemorySource(value: unknown): value is MemorySource {
+	return typeof value === "string" && VALID_MEMORY_SOURCES.has(value);
+}
 
 /** Return the `<memoryDir>/journal` directory path. */
 export function getJournalDir(memoryDir: string): string {
@@ -169,6 +181,7 @@ export function isMemoryJournalOp(value: unknown): value is MemoryJournalOp {
 	if (op.content !== undefined && typeof op.content !== "string") return false;
 	if (op.mergedEntries !== undefined && !isConsolidatedEntryArray(op.mergedEntries)) return false;
 	if (op.recoveryId !== undefined && (typeof op.recoveryId !== "string" || op.recoveryId.length === 0)) return false;
+	if (op.source !== undefined && !isMemorySource(op.source)) return false;
 	return true;
 }
 
@@ -312,6 +325,7 @@ export function appendJournalOps(
 			...(input.content !== undefined ? { content: input.content } : {}),
 			...(input.mergedEntries !== undefined ? { mergedEntries: input.mergedEntries } : {}),
 			...(input.recoveryId !== undefined ? { recoveryId: input.recoveryId } : {}),
+			...(input.source !== undefined ? { source: input.source } : {}),
 		};
 		created.push(op);
 		lines.push(JSON.stringify(op));
