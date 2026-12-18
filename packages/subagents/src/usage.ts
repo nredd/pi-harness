@@ -155,7 +155,7 @@ export function subtractUsage(lifetime: LifetimeUsage, reported?: LifetimeUsage)
 	const cost = Math.max(0, (lifetime.cost ?? 0) - (reported.cost ?? 0));
 	const unpricedCalls = Math.max(0, unpricedCount(lifetime) - unpricedCount(reported));
 	const deltaPricedCalls = Math.max(
-		0,
+		cost > 0 ? 1 : 0,
 		(lifetime.pricedCalls ?? pricedCalls(lifetime)) - (reported.pricedCalls ?? pricedCalls(reported)),
 	);
 	return toReportedUsage({
