@@ -12,11 +12,12 @@ import {
 	modelFallbackTo,
 	resolveModel,
 } from "./model-resolver.ts";
-import { checkModelScope } from "./model-scope.ts";
+import { activeModelScope, checkModelScope } from "./model-scope.ts";
 import {
 	exactTierModel,
 	getModelResolution,
 	isTierName,
+	orderTierRefs,
 	parseTierBinding,
 	resolveTier,
 	type TierBinding,
@@ -90,6 +91,8 @@ export interface ModelSelection {
 	tierAdmitted?: boolean;
 	/** Startup-only parent floor if credentials/profile disappear between preflight and admission. */
 	tierParent?: Model<Api>;
+	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
+	tierScope?: Set<string>;
 }
 
 /** Inputs in dispatch precedence order, including shadowed defaults; blank strings are unset. */
@@ -151,7 +154,7 @@ export interface ModelSelectionRequest {
 }
 
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
-function prepareModelSelection(request: ModelSelectionRequest): ModelSelection | string {
+function prepareModelSelection(request: ModelSelectionRequest, allowed?: ReadonlySet<string>): ModelSelection | string {
 	const input = modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
 	let selection: ModelSelection = { ...input, model: request.parentModel, outcome: "inherited" };
 	if (input.requested) {
@@ -160,7 +163,7 @@ function prepareModelSelection(request: ModelSelectionRequest): ModelSelection |
 		const binding = modelInputBinding(input, request.agentType);
 		if (requested.startsWith("@") || legacy) {
 			const tier = requested.startsWith("@") ? requested.slice(1) : requested;
-			const refs = binding?.kind === "routed" ? [binding.profile] : (binding?.members ?? []);
+			const refs = binding?.kind === "routed" ? [binding.profile] : orderTierRefs(binding?.members ?? [], allowed);
 			const model = refs.map((ref) => exactTierModel(ref, request.registry)).find(Boolean);
 			if (!binding || !model) {
 				const outcome: TierOutcome = binding ? { kind: "unavailable", tier, tried: refs } : { kind: "unmapped", tier };
@@ -213,8 +216,10 @@ function prepareModelSelection(request: ModelSelectionRequest): ModelSelection |
  * through admitModelSelection; an already-open resume keeps its existing selection.
  */
 export function selectModel(request: ModelSelectionRequest): ModelSelection | string {
-	const selection = prepareModelSelection(request);
+	const allowed = activeModelScope(request.cwd, request.registry, request.homeDir);
+	const selection = prepareModelSelection(request, allowed);
 	if (typeof selection === "string") return selection;
+	if (allowed && selection.tierBinding) selection.tierScope = allowed;
 	const scope = checkModelScope({
 		model: selection.model,
 		cwd: request.cwd,
@@ -223,6 +228,8 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 		agentLabel: request.agentLabel ?? request.agentType,
 		modelInput: selection.requested,
 		homeDir: request.homeDir,
+		tier: selection.requested?.trim().startsWith("@") ? selection.tierBinding?.tier : undefined,
+		allowed,
 	});
 	if (scope.kind === "error") return scope.message;
 	if (scope.kind === "warn") selection.scopeWarning = scope.message;
@@ -315,8 +322,10 @@ export async function admitModelSelection(
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
 		registry,
 		binding: selection.tierBinding,
+		allowed: selection.tierScope,
 		admit: (ref, portable) => admissionOutcome(events, ref, { ...options, portable }),
 	});
+	delete selection.tierScope;
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;
 	if (selection.tier.kind === "exhausted") return selection.tier.block;

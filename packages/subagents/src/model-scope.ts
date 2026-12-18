@@ -25,6 +25,16 @@ export function setScopeModelsEnabled(enabled: boolean): void {
 	scopeModelsEnabled = enabled;
 }
 
+/** Resolved `enabledModels` allowlist when `scopeModels` is enabled; undefined when off or empty. */
+export function activeModelScope(
+	cwd: string,
+	modelRegistry: ModelRegistryRef,
+	homeDir?: string,
+): Set<string> | undefined {
+	if (!scopeModelsEnabled) return undefined;
+	return resolveEnabledModels(readEnabledModels(cwd, homeDir), modelRegistry, cwd, homeDir);
+}
+
 export type ModelScopeVerdict =
 	/** In scope, or nothing to validate against (feature off / no allowlist). */
 	| { kind: "ok" }
@@ -53,12 +63,23 @@ export function checkModelScope(args: {
 	agentLabel: string;
 	/** The raw `model:` input, when there was one. */
 	modelInput?: string;
+	/** Tier name when `model` was resolved from `@<tier>` (authorizes via `router/<tier>`). */
+	tier?: string;
+	/** Pre-resolved enabledModels allowlist, when the caller already computed it. */
+	allowed?: Set<string>;
 }): ModelScopeVerdict {
-	const { model, cwd, modelRegistry, callerSupplied, agentLabel, modelInput } = args;
+	const { model, cwd, modelRegistry, callerSupplied, agentLabel, modelInput, tier } = args;
 	if (!scopeModelsEnabled || !model) return { kind: "ok" };
 
-	const allowed = resolveEnabledModels(readEnabledModels(cwd, args.homeDir), modelRegistry, cwd, args.homeDir);
-	if (!allowed || isModelInScope(model, allowed)) return { kind: "ok" };
+	const allowed =
+		args.allowed ?? resolveEnabledModels(readEnabledModels(cwd, args.homeDir), modelRegistry, cwd, args.homeDir);
+	if (
+		!allowed ||
+		isModelInScope(model, allowed) ||
+		(tier !== undefined && isModelInScope({ provider: "router", id: tier }, allowed))
+	) {
+		return { kind: "ok" };
+	}
 
 	if (callerSupplied) {
 		const list = [...allowed]

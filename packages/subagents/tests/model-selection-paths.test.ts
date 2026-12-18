@@ -2049,3 +2049,79 @@ describe("schedule and quota-park results claim no resolved identity", () => {
 		expect(result.content[0].text).not.toContain("Resolved model:");
 	});
 });
+
+describe("per-session scopeWarning deduplication", () => {
+	it("emits each scopeWarning once per session across Agent, AgentManager, and scheduler, and resets on session_start", async () => {
+		writeFileSync(join(sandbox.dir, ".pi", "settings.json"), JSON.stringify({ enabledModels: [ref("parent")] }));
+		setScopeModelsEnabled(true);
+		setAgentModels({ scout: ref("typed") });
+		const expectedWarning = `Agent "Scout Label" using out-of-scope model "${ref("typed")}"`;
+
+		context.ui.notify.mockClear();
+		await invoke("Agent");
+		await invoke("Agent");
+		await invoke("Agent");
+		await invoke("RPC");
+
+		const warnings = () => context.ui.notify.mock.calls.filter(([msg]: [string]) => msg === expectedWarning);
+		expect(warnings()).toHaveLength(1);
+
+		// Firing through the extension's own scheduler shares the session dedup set.
+		await boot.tools
+			.get("Agent")
+			.execute(
+				"sched-dedup",
+				{ subagent_type: "scout", description: "sched", prompt: "go", schedule: "+1m" },
+				undefined,
+				undefined,
+				context,
+			);
+		clock.advance(60_000);
+		await vi.waitFor(() => expect(runner.runAgent).toHaveBeenCalledTimes(5));
+		expect(warnings()).toHaveLength(1);
+
+		// A new session resets deduplication so the warning appears once again.
+		await boot.lifecycle.get("session_start")!({ type: "session_start" }, context);
+		setScopeModelsEnabled(true);
+		setAgentModels({ scout: ref("typed") });
+		context.ui.notify.mockClear();
+		await invoke("Agent");
+		await invoke("Agent");
+		expect(warnings()).toHaveLength(1);
+
+		// Standalone AgentManager and SubagentScheduler instances also deduplicate and reset.
+		const standaloneManager = new AgentManager(undefined, undefined, undefined, undefined, undefined, undefined, clock);
+		const managerNotify = vi.fn();
+		const managerCtx = { ...context, ui: { ...context.ui, notify: managerNotify } };
+		standaloneManager.spawn(boot.pi, managerCtx, "scout", "one", { description: "one", isBackground: true });
+		standaloneManager.spawn(boot.pi, managerCtx, "scout", "two", { description: "two", isBackground: true });
+		expect(managerNotify.mock.calls.filter(([msg]) => msg === expectedWarning)).toHaveLength(1);
+		standaloneManager.clearCompleted();
+		standaloneManager.spawn(boot.pi, managerCtx, "scout", "three", { description: "three", isBackground: true });
+		expect(managerNotify.mock.calls.filter(([msg]) => msg === expectedWarning)).toHaveLength(2);
+		standaloneManager.dispose();
+
+		const standaloneScheduler = new SubagentScheduler({ clock });
+		const schedNotify = vi.fn();
+		const schedCtx = { ...context, ui: { ...context.ui, notify: schedNotify } };
+		const store = new ScheduleStore(join(sandbox.dir, "standalone-schedules.json"));
+		standaloneScheduler.start(boot.pi, schedCtx, manager, store);
+		standaloneScheduler.addJob({
+			name: "dedup-interval",
+			description: "dedup-interval",
+			schedule: "5m",
+			subagent_type: "scout",
+			prompt: "go",
+		});
+		clock.advance(5 * 60_000);
+		await vi.waitFor(() => expect(schedNotify.mock.calls.filter(([msg]) => msg === expectedWarning)).toHaveLength(1));
+		clock.advance(5 * 60_000);
+		await Promise.resolve();
+		expect(schedNotify.mock.calls.filter(([msg]) => msg === expectedWarning)).toHaveLength(1);
+		// Re-binding standalone scheduler clears its local dedup set.
+		standaloneScheduler.start(boot.pi, schedCtx, manager, store);
+		clock.advance(5 * 60_000);
+		await vi.waitFor(() => expect(schedNotify.mock.calls.filter(([msg]) => msg === expectedWarning)).toHaveLength(2));
+		standaloneScheduler.stop();
+	});
+});

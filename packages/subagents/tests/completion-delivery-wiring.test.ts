@@ -567,3 +567,253 @@ describe("settling with owned agents still running", () => {
 		expect(notices(b.parentCtx)).toEqual([]);
 	});
 });
+
+describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
+	it("preserves immediate individual delivery when only 1 background spawn occurs in a turn", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		await spawn(b, b.parentCtx, "solo");
+		turnEnd(b);
+
+		runs.settle("solo");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("solo done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("auto-groups 2+ parallel or codemode-nested background spawns in the same parent turn into one wakeup", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		// Simulate sequential nested Agent calls made by a codemode script inside one parent turn.
+		await b.tools
+			.get("Agent")
+			.execute(
+				"codemode-1:nested:1",
+				{ prompt: "first", description: "first", subagent_type: "general-purpose", run_in_background: true },
+				undefined,
+				undefined,
+				b.parentCtx,
+			);
+		await b.tools
+			.get("Agent")
+			.execute(
+				"codemode-1:nested:2",
+				{ prompt: "second", description: "second", subagent_type: "general-purpose", run_in_background: true },
+				undefined,
+				undefined,
+				b.parentCtx,
+			);
+		// First completes before turn_end; held until turn_end registers the group and second finishes.
+		runs.settle("first");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("second");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
+
+	it("auto-groups 2+ background resumes in the same parent turn under `smart`", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		const idA = agentIdOf(await spawn(b, b.parentCtx, "a1"));
+		const idB = agentIdOf(await spawn(b, b.parentCtx, "b1"));
+		turnEnd(b);
+		runs.settle("a1");
+		runs.settle("b1");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		b.pi.sendMessage.mockClear();
+
+		await Promise.all([
+			b.tools
+				.get("Agent")
+				.execute(
+					"resume-a",
+					{ prompt: "a2", description: "a2", subagent_type: "general-purpose", resume: idA, run_in_background: true },
+					undefined,
+					undefined,
+					b.parentCtx,
+				),
+			b.tools
+				.get("Agent")
+				.execute(
+					"resume-b",
+					{ prompt: "b2", description: "b2", subagent_type: "general-purpose", resume: idB, run_in_background: true },
+					undefined,
+					undefined,
+					b.parentCtx,
+				),
+		]);
+		turnEnd(b);
+
+		runs.settle("a2");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("b2");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
+
+	it("does not group multi-spawn turns under `async`", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "async" });
+
+		await Promise.all([spawn(b, b.parentCtx, "one"), spawn(b, b.parentCtx, "two")]);
+		turnEnd(b);
+
+		runs.settle("one");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toEqual([expect.stringContaining("one done")]);
+		expect(sentContents(b)[0]).not.toContain("Background agent group completed");
+
+		runs.settle("two");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toHaveLength(2);
+	});
+});
+
+describe("router:outcome forwarding", () => {
+	it("forwards sanitized usage, finite timestamp, and messageRef while preserving existing fields", async () => {
+		const emitted: any[] = [];
+		const b = await boot();
+		b.pi.events.emit.mockImplementation((channel: string, payload: unknown) => {
+			if (channel === "router:outcome") emitted.push(payload);
+		});
+
+		const messages = [
+			{
+				provider: "openai",
+				model: "gpt-4o-mini",
+				stopReason: "stop",
+				timestamp: 1_700_000_000_000,
+				usage: {
+					input: 100,
+					output: 25,
+					cacheRead: 10,
+					cacheWrite: 5,
+					totalTokens: 140,
+					cost: { total: 0.0012, extraSecret: 99 },
+					extraField: "strip-me",
+				},
+			},
+			{
+				provider: "openai",
+				model: "gpt-4o-mini",
+				stopReason: "error",
+				errorMessage: "rate limit",
+				timestamp: Number.NaN,
+				usage: {
+					input: Number.POSITIVE_INFINITY,
+					output: 12,
+					cacheRead: undefined,
+					cacheWrite: 3,
+					totalTokens: undefined,
+					cost: { total: Number.NaN },
+				},
+			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+				usage: {},
+			},
+		];
+
+		vi.mocked(runAgent).mockImplementationOnce(async (_c: any, _t: any, _p: any, opts: any) => {
+			for (const msg of messages) opts.onAssistantMessage?.(msg);
+			return {
+				responseText: "ok",
+				session: { dispose: vi.fn(), messages: [] },
+				aborted: false,
+				steered: false,
+			} as any;
+		});
+
+		await spawn(b, b.parentCtx, "outcome-test");
+		await vi.waitFor(() => expect(emitted).toHaveLength(4));
+
+		expect(emitted[0]).toEqual({
+			provider: "openai",
+			model: "gpt-4o-mini",
+			stopReason: "stop",
+			errorMessage: undefined,
+			timestamp: 1_700_000_000_000,
+			usage: {
+				input: 100,
+				output: 25,
+				cacheRead: 10,
+				cacheWrite: 5,
+				totalTokens: 140,
+				cost: { total: 0.0012 },
+			},
+			messageRef: messages[0],
+		});
+		expect(emitted[0].messageRef).toBe(messages[0]);
+
+		expect(emitted[1]).toEqual({
+			provider: "openai",
+			model: "gpt-4o-mini",
+			stopReason: "error",
+			errorMessage: "rate limit",
+			usage: {
+				input: 0,
+				output: 12,
+				cacheRead: 0,
+				cacheWrite: 3,
+				totalTokens: 15,
+			},
+			messageRef: messages[1],
+		});
+		expect(emitted[1]).not.toHaveProperty("timestamp");
+		expect(emitted[1].usage).not.toHaveProperty("cost");
+
+		expect(emitted[2]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			messageRef: messages[2],
+		});
+		expect(emitted[2]).not.toHaveProperty("timestamp");
+		expect(emitted[2]).not.toHaveProperty("usage");
+
+		expect(emitted[3]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+			},
+			messageRef: messages[3],
+		});
+	});
+});
