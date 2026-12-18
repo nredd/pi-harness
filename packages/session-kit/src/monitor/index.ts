@@ -110,6 +110,7 @@ function queryChildStart(
 	return { ok: true, resolvedArgv: [...resolvedArgv] };
 }
 
+/** Query the subagent host gate to verify whether a child session is still permitted to emit wakeups. */
 export function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
 	const replies: unknown[] = [];
 	pi.events.emit(MONITOR_CHILD_GATE_EVENT, {

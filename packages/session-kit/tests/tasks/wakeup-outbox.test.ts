@@ -130,4 +130,24 @@ describe("WakeupOutbox", () => {
 			"[Message] sender=cmd-1 kind=command priority=normal timestamp=2026-01-01T12:00:00.000Z\nhello",
 		);
 	});
+
+	it("cancels an armed idle coalescing timer when a turn starts and flushes all notices at turn end", () => {
+		const clock = new FakeClock();
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { clock, coalesceMs: 100 });
+		outbox.bind("s1");
+
+		outbox.enqueue(makeNotice({ senderId: "cmd-1", content: "idle-before-turn" }));
+		clock.advance(50);
+		outbox.setInTurn(true);
+		outbox.enqueue(makeNotice({ senderId: "cmd-2", content: "during-turn" }));
+		clock.advance(200);
+		expect(sendMessage).not.toHaveBeenCalled();
+
+		outbox.setInTurn(false);
+		expect(sendMessage).toHaveBeenCalledTimes(1);
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("idle-before-turn");
+		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("during-turn");
+	});
 });

@@ -570,4 +570,80 @@ describe("TaskEngine", () => {
 		// Second stopAll with nothing running is a no-op
 		await engine.stopAll();
 	});
+
+	it("refuses background promotion after timeout or abort during the SIGTERM grace window", async () => {
+		const root = makeTestTempDir("task-grace-bg-", onTestFinished);
+		const clock = new FakeClock();
+		const wakeups: WakeupNotice[] = [];
+		const slowProcs: Array<{ proc: MonitorProcess; finish: (info: ExitInfo) => void }> = [];
+		const engine = new TaskEngine({
+			sessionId: "s-grace",
+			root,
+			clock,
+			spawnProcess: async (_argv, opts) => {
+				let finish!: (info: ExitInfo) => void;
+				const exited = new Promise<ExitInfo>((resolve) => {
+					finish = resolve;
+				});
+				const proc: MonitorProcess = {
+					pid: 6000 + slowProcs.length,
+					startedAt: clock.now(),
+					exited,
+					terminate() {
+						// Simulate a process ignoring SIGTERM until SIGKILL resolves `exited`.
+					},
+					killNow() {
+						finish({ exitCode: null, signal: "SIGKILL" });
+					},
+				};
+				slowProcs.push({ proc, finish });
+				opts.onSpawn?.(proc);
+				return proc;
+			},
+			onWakeup: (n) => wakeups.push(n),
+			onPublish: () => {},
+		});
+		onTestFinished(async () => {
+			await engine.dispose();
+		});
+
+		// 1. Timeout fires before waitMsBeforeAsync -> cannot promote during SIGTERM grace window
+		const hTimeout = await engine.startCommand({
+			command: "ignore-term",
+			cwd: "/tmp",
+			timeoutSeconds: 1,
+			waitMsBeforeAsync: 2_000,
+		});
+		clock.advance(1_000);
+		clock.advance(2_000);
+		expect(hTimeout.backgroundNow()).toBe(false);
+		slowProcs[0]?.finish({ exitCode: null, signal: "SIGKILL" });
+		await expect(hTimeout.outcome).resolves.toMatchObject({ backgrounded: false, timedOut: true });
+		expect(wakeups).toHaveLength(0);
+
+		// 2. Abort fires before waitMsBeforeAsync -> cannot promote during SIGTERM grace window
+		const ac = new AbortController();
+		const hAbort = await engine.startCommand(
+			{ command: "ignore-term-abort", cwd: "/tmp", waitMsBeforeAsync: 2_000 },
+			ac.signal,
+		);
+		ac.abort();
+		clock.advance(2_000);
+		expect(hAbort.backgroundNow()).toBe(false);
+		slowProcs[1]?.finish({ exitCode: null, signal: "SIGKILL" });
+		await expect(hAbort.outcome).resolves.toMatchObject({ backgrounded: false, aborted: true });
+		expect(wakeups).toHaveLength(0);
+
+		// 3. Pre-aborted signal with waitMsBeforeAsync never arms waitTimer or promotes
+		const preAborted = new AbortController();
+		preAborted.abort();
+		const hPre = await engine.startCommand(
+			{ command: "pre-aborted", cwd: "/tmp", waitMsBeforeAsync: 500 },
+			preAborted.signal,
+		);
+		clock.advance(1_000);
+		expect(hPre.backgroundNow()).toBe(false);
+		slowProcs[2]?.finish({ exitCode: null, signal: "SIGKILL" });
+		await expect(hPre.outcome).resolves.toMatchObject({ backgrounded: false, aborted: true });
+	});
 });

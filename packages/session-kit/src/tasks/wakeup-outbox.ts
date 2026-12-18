@@ -111,7 +111,12 @@ export class WakeupOutbox {
 	/** Mark whether an agent turn is currently executing so burst wakeups wait for the turn boundary. */
 	setInTurn(active: boolean): void {
 		this.inTurn = active;
-		if (!active && this.queue.length > 0) this.flush();
+		if (active) {
+			this.timer?.cancel();
+			this.timer = undefined;
+		} else if (this.queue.length > 0) {
+			this.flush();
+		}
 	}
 
 	/** Enqueue a notice directly (also invokes `onNotice` for schedule timerCondition cancellation). */

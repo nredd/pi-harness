@@ -111,6 +111,7 @@ interface CommandTask {
 	proc: MonitorProcess;
 	ring: RingBuffer;
 	matcher?: BoundedMatcher;
+	waitTimer?: TimerHandle;
 	timeoutTimer?: TimerHandle;
 	notifyTimer?: TimerHandle;
 	done: Promise<void>;
@@ -318,6 +319,8 @@ export class TaskEngine {
 		if (params.timeoutSeconds !== undefined && params.timeoutSeconds > 0) {
 			current.timeoutTimer = this.clock.setTimeout(() => {
 				current.timedOut = true;
+				current.waitTimer?.cancel();
+				current.waitTimer = undefined;
 				current.proc.terminate(this.killGraceMs);
 			}, params.timeoutSeconds * 1000);
 		}
@@ -327,13 +330,22 @@ export class TaskEngine {
 		const finishOutcome = (outcome: CommandRunOutcome): void => {
 			if (outcomeSettled) return;
 			outcomeSettled = true;
-			waitTimer?.cancel();
+			current.waitTimer?.cancel();
+			current.waitTimer = undefined;
 			signal?.removeEventListener("abort", onAbort);
 			settleOutcome(outcome);
 		};
 
 		const promoteToBackground = (): boolean => {
-			if (outcomeSettled || (current.status !== "running" && current.status !== "matched")) return false;
+			if (
+				outcomeSettled ||
+				this.disposed ||
+				current.stopRequested ||
+				current.timedOut ||
+				(current.status !== "running" && current.status !== "matched")
+			) {
+				return false;
+			}
 			current.backgrounded = true;
 			this.armNotificationTimeout(current, params.notificationTimeoutSeconds);
 			this.publish();
@@ -354,17 +366,15 @@ export class TaskEngine {
 
 		const onAbort = (): void => {
 			current.aborted = true;
-			current.stopRequested = true;
-			current.proc.terminate(this.killGraceMs);
+			this.requestCommandStop(current, false);
 		};
 		if (signal) {
 			if (signal.aborted) onAbort();
 			else signal.addEventListener("abort", onAbort, { once: true });
 		}
 
-		let waitTimer: TimerHandle | undefined;
-		if (params.waitMsBeforeAsync !== undefined) {
-			waitTimer = this.clock.setTimeout(() => {
+		if (params.waitMsBeforeAsync !== undefined && !current.stopRequested && !current.timedOut) {
+			current.waitTimer = this.clock.setTimeout(() => {
 				promoteToBackground();
 			}, params.waitMsBeforeAsync);
 		}
@@ -669,10 +679,7 @@ export class TaskEngine {
 		const cmd = this.commands.get(taskId);
 		if (cmd) {
 			if (cmd.status === "running" || cmd.status === "matched") {
-				cmd.stopRequested = true;
-				cmd.timeoutTimer?.cancel();
-				cmd.notifyTimer?.cancel();
-				cmd.proc.terminate(this.killGraceMs);
+				this.requestCommandStop(cmd, false);
 			}
 			await cmd.done;
 			return commandToSnapshot(cmd);
@@ -712,6 +719,22 @@ export class TaskEngine {
 		this.opts.onPublish(this.payload());
 	}
 
+	private requestCommandStop(cmd: CommandTask, closeMatcher: boolean): void {
+		cmd.stopRequested = true;
+		cmd.waitTimer?.cancel();
+		cmd.waitTimer = undefined;
+		cmd.timeoutTimer?.cancel();
+		cmd.notifyTimer?.cancel();
+		cmd.proc.terminate(this.killGraceMs);
+		if (closeMatcher) void cmd.matcher?.close();
+	}
+
+	private stopRunningCommands(): CommandTask[] {
+		const running = [...this.commands.values()].filter((c) => c.status === "running" || c.status === "matched");
+		for (const cmd of running) this.requestCommandStop(cmd, true);
+		return running;
+	}
+
 	/** Stop all running commands and schedules while keeping their snapshots readable (e.g. child settle teardown). */
 	async stopAll(): Promise<void> {
 		let changed = false;
@@ -724,15 +747,8 @@ export class TaskEngine {
 			sched.ring.push("Stopped by session teardown");
 			changed = true;
 		}
-		const running = [...this.commands.values()].filter((c) => c.status === "running" || c.status === "matched");
-		for (const cmd of running) {
-			cmd.stopRequested = true;
-			cmd.timeoutTimer?.cancel();
-			cmd.notifyTimer?.cancel();
-			cmd.proc.terminate(this.killGraceMs);
-			void cmd.matcher?.close();
-			changed = true;
-		}
+		const running = this.stopRunningCommands();
+		if (running.length > 0) changed = true;
 		await Promise.all(running.map((c) => c.done));
 		if (changed) this.publish();
 	}
@@ -745,14 +761,7 @@ export class TaskEngine {
 			sched.timer?.cancel();
 			sched.timer = undefined;
 		}
-		const running = [...this.commands.values()].filter((c) => c.status === "running" || c.status === "matched");
-		for (const cmd of running) {
-			cmd.stopRequested = true;
-			cmd.timeoutTimer?.cancel();
-			cmd.notifyTimer?.cancel();
-			cmd.proc.terminate(this.killGraceMs);
-			void cmd.matcher?.close();
-		}
+		const running = this.stopRunningCommands();
 		await Promise.all(running.map((c) => c.done));
 		for (const cmd of this.commands.values()) removePidfile(this.sessionDir, cmd.id);
 		removeSessionDirIfEmpty(this.sessionDir);
