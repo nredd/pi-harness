@@ -29,6 +29,7 @@ export interface ThinkingHost {
 }
 
 const REDACTED_MARKER = "[Reasoning redacted]";
+const FENCE_LINE = /^\s*(`{3,}|~{3,})/;
 const BARE_HEADING = /^\*\*([^*\n]+?)\*\*$/;
 const LEADING_HEADING = /^\*\*([^*\n]+?)\*\*\n([\s\S]+)$/;
 const INLINE_HEADING = /^\*\*([^*\n]+?)\*\*/;
@@ -164,20 +165,44 @@ export function registerThinkingEvents(host: ThinkingHost): void {
 	}
 }
 
-interface ThinkingPart {
-	heading?: string;
-	body?: string;
+type ThinkingPart = { heading: string; body?: string } | { heading?: undefined; body: string };
+
+function splitMarkdownSections(normalized: string): string[] {
+	const sections: string[] = [];
+	let current: string[] = [];
+	let fenceChar: string | undefined;
+
+	for (const line of normalized.split("\n")) {
+		const fenceMatch = FENCE_LINE.exec(line);
+		if (fenceMatch) {
+			const marker = (fenceMatch[1] as string)[0];
+			if (fenceChar === undefined) fenceChar = marker;
+			else if (fenceChar === marker) fenceChar = undefined;
+			current.push(line);
+			continue;
+		}
+		if (fenceChar === undefined && line.trim() === "") {
+			if (current.length > 0) {
+				sections.push(current.join("\n"));
+				current = [];
+			}
+			continue;
+		}
+		current.push(line);
+	}
+	sections.push(current.join("\n"));
+	return sections;
 }
 
 function splitThinkingParts(sections: readonly string[]): ThinkingPart[] {
 	const parts: ThinkingPart[] = [];
 	for (let i = 0; i < sections.length; i++) {
 		const section = sections[i] as string;
-		const bare = BARE_HEADING.exec(section);
+		const bare = BARE_HEADING.exec(section.trim());
 		if (bare) {
 			const heading = (bare[1] as string).trim();
 			const next = sections[i + 1];
-			if (next !== undefined && !BARE_HEADING.test(next) && !LEADING_HEADING.test(next)) {
+			if (next !== undefined && !BARE_HEADING.test(next.trim()) && !LEADING_HEADING.test(next)) {
 				parts.push({ heading, body: next });
 				i++;
 			} else {
@@ -187,7 +212,7 @@ function splitThinkingParts(sections: readonly string[]): ThinkingPart[] {
 		}
 		const leading = LEADING_HEADING.exec(section);
 		if (leading) {
-			parts.push({ heading: (leading[1] as string).trim(), body: (leading[2] as string).trim() });
+			parts.push({ heading: (leading[1] as string).trim(), body: leading[2] as string });
 			continue;
 		}
 		parts.push({ body: section });
@@ -207,13 +232,11 @@ export function compactThinkingMarkdown(
 	if (config.thinking.mode === "native" || config.verbosity === "high") return text;
 	const normalized = text.replace(/\r\n?/g, "\n").trim();
 	if (!normalized) return text;
-	const sections = normalized
-		.split(/\n{2,}/)
-		.map((section) => section.trim())
-		.filter(Boolean);
+	const sections = splitMarkdownSections(normalized);
+	const parts = splitThinkingParts(sections);
 
 	if (config.verbosity === "low") {
-		const rendered = splitThinkingParts(sections)
+		const rendered = parts
 			.map((part) => {
 				const heading = part.heading ? `**${part.heading}**` : "";
 				const clause = part.body ? firstClause(part.body, 80) : "";
@@ -224,20 +247,14 @@ export function compactThinkingMarkdown(
 		return rendered.length > 0 ? rendered.join(" · ") : text;
 	}
 
-	if (sections.every((section) => BARE_HEADING.test(section))) {
-		return sections.join(" · ");
+	if (sections.every((section) => BARE_HEADING.test(section.trim()))) {
+		return sections.map((section) => section.trim()).join(" · ");
 	}
 
-	const blocks: string[] = [];
-	for (let i = 0; i < sections.length; i++) {
-		const section = sections[i] as string;
-		const next = sections[i + 1];
-		if (BARE_HEADING.test(section) && next !== undefined && !BARE_HEADING.test(next)) {
-			blocks.push(`${section}\n${next}`);
-			i++;
-		} else {
-			blocks.push(section);
-		}
-	}
-	return blocks.join("\n\n");
+	return parts
+		.map((part) => {
+			if (part.heading) return part.body ? `**${part.heading}**\n${part.body}` : `**${part.heading}**`;
+			return part.body;
+		})
+		.join("\n\n");
 }

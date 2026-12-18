@@ -125,7 +125,7 @@ const PAGE_TEXT: Record<UiLanguage, PageText> = {
 		languageLabel: "Language / 语言",
 		languageDescription: "Language used by this settings page; saved immediately",
 		verbosityLabel: "Verbosity",
-		verbosityDescription: "low=compress edit & helpers · medium=edit diff (default) · high=native",
+		verbosityDescription: "low=compress edit · medium=edit diff (default) · high=native",
 		presetLabel: "Preset",
 		presetDescription: "quiet / balanced / verbose; density & verbosity only, grouping stays",
 		groupingLabel: "Merge consecutive calls",
@@ -490,7 +490,7 @@ export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
 	// RPC mode answers custom() with undefined instead of mounting the page.
 	if (!built) {
 		ctx.ui.notify(
-			"pi-compact-tools: settings page is unsupported in this mode; use /compact-tools show|reload|group|verbosity|preset",
+			"pi-compact-tools: settings page is unsupported in this mode; use /compact-tools show|reload|group|verbosity|thinking|preset",
 			"warning",
 		);
 	}

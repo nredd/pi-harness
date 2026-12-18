@@ -247,6 +247,16 @@ test("compactThinkingMarkdown respects mode and verbosity while preserving mediu
 		compactThinkingMarkdown("**Step 1**\n\n**Step 2**\n\nBody text", mdCtx),
 		"**Step 1**\n\n**Step 2**\nBody text",
 	);
+	assert.equal(
+		compactThinkingMarkdown("**Step 1**\n\n**Step 2**\nBody text", mdCtx),
+		"**Step 1**\n\n**Step 2**\nBody text",
+	);
+	const fenced =
+		"**Example**\n\n\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n~~~\n```\n\n~~~md\n**inside**\n~~~";
+	assert.equal(
+		compactThinkingMarkdown(fenced, mdCtx),
+		"**Example**\n```ts\nfunction f() {\n  const x = 1;\n\n  return x;\n}\n~~~\n```\n\n~~~md\n**inside**\n~~~",
+	);
 
 	// Low verbosity collapses parts into one compact line.
 	const lowCfg = createDefaultConfig();
