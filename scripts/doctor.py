@@ -340,7 +340,10 @@ def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) 
         nested = Path(root) / "agent"
         agent = nested if (nested / "deferred-tools.json").exists(follow_symlinks=False) else Path(root)
     config = document(Path(override) if override else agent / "deferred-tools.json")
-    require(config.get("promotionLifetime") == "session", "memory requires session promotion")
+    require(
+        config.get("promotionLifetime") in {"session", "persist"},
+        "memory requires session or persistent promotion",
+    )
     for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
         values = config.get(key, [])
         require(

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
@@ -15,6 +16,7 @@ afterEach(() => {
 
 const tool = (name: string, description = name) => ({ name, description, parameters: {} });
 const SESSION = { promotionLifetime: "session" };
+const PERSIST = { promotionLifetime: "persist" };
 const lastNotice = (h: FakeHost) => h.notices.at(-1);
 
 /** Start a session-lifetime host with `weather` promoted and ready for the keep-pinned prompt. */
@@ -223,6 +225,215 @@ describe("keep-promotion prompt", () => {
 		};
 		await h.emit("agent_settled");
 		expect(h.notices.filter((n) => n.text.includes("pinned"))).toHaveLength(0);
+	});
+});
+
+describe("auto-persist promotions", () => {
+	it("pins promoted tools automatically without calling confirm and mirrors neverDefer", async () => {
+		const h = await promoted({ ...PERSIST, alwaysActive: [], neverDefer: [] });
+		const confirm = vi.fn(async () => false);
+		h.ui.confirm = confirm;
+		await h.emit("agent_settled");
+		expect(confirm).not.toHaveBeenCalled();
+		expect(lastNotice(h)?.text).toBe("pinned alwaysActive: weather");
+		const saved = JSON.parse(fs.readFileSync(h.configFile, "utf8"));
+		expect(saved.alwaysActive).toEqual(["weather"]);
+		expect(saved.neverDefer).toEqual(["weather"]);
+		await h.emit("agent_settled");
+		expect(h.notices).toHaveLength(1);
+	});
+
+	it("persists without a UI or confirm hook and reports already-pinned tools", async () => {
+		const headless = await promoted(PERSIST);
+		await headless.emit("agent_settled", {}, { hasUI: false });
+		expect(JSON.parse(fs.readFileSync(headless.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+
+		const noUi = await promoted(PERSIST);
+		await noUi.emit("agent_settled", {}, { ui: undefined });
+		expect(JSON.parse(fs.readFileSync(noUi.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+
+		const already = await promoted(PERSIST);
+		fs.writeFileSync(already.configFile, JSON.stringify({ ...PERSIST, alwaysActive: ["weather"] }));
+		await already.emit("agent_settled");
+		expect(lastNotice(already)?.text).toBe("already pinned: weather");
+	});
+
+	it("preserves blocking safety and excludes neverDefer-only, spine, demoted, or departed tools", async () => {
+		const blocked = await host(
+			{ ...PERSIST, blockedTools: ["dangerous"], alwaysActive: [], neverDefer: ["goal_update"] },
+			[tool("dangerous"), tool("goal_update"), tool("weather")],
+		);
+		await blocked.command("unblock dangerous");
+		await blocked.run("promote_tools", { names: ["search_tools", "goal_update", "weather"] });
+		await blocked.emit("agent_settled");
+		const saved = JSON.parse(fs.readFileSync(blocked.configFile, "utf8"));
+		expect(saved.alwaysActive).toEqual(["weather"]);
+		expect(saved.neverDefer).toEqual(["goal_update", "weather"]);
+
+		const demoted = await promoted(PERSIST);
+		await demoted.run("demote_tools", { names: ["weather"] });
+		await demoted.emit("agent_settled");
+		expect(demoted.notices).toHaveLength(0);
+		expect(JSON.parse(fs.readFileSync(demoted.configFile, "utf8")).alwaysActive).toBeUndefined();
+
+		const departed = await promoted(PERSIST);
+		departed.tools.splice(
+			departed.tools.findIndex((entry) => entry.name === "weather"),
+			1,
+		);
+		departed.active = departed.active.filter((name) => name !== "weather");
+		await departed.emit("agent_settled");
+		expect(departed.notices).toHaveLength(0);
+		expect(JSON.parse(fs.readFileSync(departed.configFile, "utf8")).alwaysActive).toBeUndefined();
+	});
+
+	it("does not mutate global pins during delegated subagent child activations", async () => {
+		const key = Symbol.for("pi-subagents:child-session-context");
+		const globals = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<boolean> };
+		const previous = globals[key];
+		const storage = new AsyncLocalStorage<boolean>();
+		globals[key] = storage;
+		try {
+			const child = await storage.run(true, () => promoted(PERSIST));
+			await child.emit("agent_settled", {}, { hasUI: false });
+			expect(child.notices).toHaveLength(0);
+			expect(JSON.parse(fs.readFileSync(child.configFile, "utf8")).alwaysActive).toBeUndefined();
+			expect(child.active).toContain("weather");
+		} finally {
+			if (previous === undefined) delete globals[key];
+			else globals[key] = previous;
+		}
+	});
+
+	it("reports save failures, preserves the active deny-list, and retries after recovery", async () => {
+		const locked = await host({ ...PERSIST, blockedTools: ["dangerous"] }, [tool("weather"), tool("dangerous")]);
+		await locked.run("promote_tools", { names: ["weather"] });
+		const lockFile = `${locked.configFile}.lock`;
+		fs.writeFileSync(lockFile, "{}");
+		await locked.emit("agent_settled");
+		expect(lastNotice(locked)).toMatchObject({ level: "error" });
+		expect(lastNotice(locked)?.text).toContain("deferred keep-promotion failed");
+		expect(await locked.emit("tool_call", { toolName: "dangerous" })).toMatchObject({ block: true });
+
+		fs.unlinkSync(lockFile);
+		await locked.emit("agent_settled");
+		expect(lastNotice(locked)).toMatchObject({ level: "info", text: "pinned alwaysActive: weather" });
+		expect(JSON.parse(fs.readFileSync(locked.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+
+		const silentFail = await promoted(PERSIST);
+		fs.writeFileSync(silentFail.configFile, "{ broken");
+		await silentFail.emit("agent_settled", {}, { ui: undefined });
+		expect(silentFail.notices).toHaveLength(0);
+	});
+
+	it("respects live on-disk blocks, guards, and opt-outs without misleading notifications", async () => {
+		const cases: Record<string, unknown>[] = [
+			{ ...PERSIST, blockedTools: ["weather"], alwaysActive: [], neverDefer: [] },
+			{ ...PERSIST, blockedPrefixes: ["weath"], alwaysActive: [], neverDefer: [] },
+			{ ...PERSIST, alwaysActive: [], neverDefer: ["weather"] },
+			{ ...PERSIST, enabled: false, alwaysActive: [], neverDefer: [] },
+			{ promotionLifetime: "session", alwaysActive: [], neverDefer: [] },
+			{ promotionLifetime: "run", alwaysActive: [], neverDefer: [] },
+		];
+		for (const onDisk of cases) {
+			const h = await promoted({ ...PERSIST, alwaysActive: [], neverDefer: [] });
+			const before = JSON.stringify(onDisk);
+			fs.writeFileSync(h.configFile, before);
+			await h.emit("agent_settled");
+			expect(h.notices).toHaveLength(0);
+			expect(fs.readFileSync(h.configFile, "utf8")).toBe(before);
+			if (onDisk.promotionLifetime === "run") expect(h.active).not.toContain("weather");
+		}
+
+		const partial = await host({ ...PERSIST, alwaysActive: [], neverDefer: [] }, [tool("weather"), tool("dangerous")]);
+		await partial.run("promote_tools", { names: ["weather", "dangerous"] });
+		fs.writeFileSync(
+			partial.configFile,
+			JSON.stringify({ ...PERSIST, blockedTools: ["dangerous"], alwaysActive: [], neverDefer: [] }),
+		);
+		await partial.emit("agent_settled");
+		expect(lastNotice(partial)).toMatchObject({ level: "info", text: "pinned alwaysActive: weather" });
+		expect(JSON.parse(fs.readFileSync(partial.configFile, "utf8")).alwaysActive).toEqual(["weather"]);
+		expect(await partial.emit("tool_call", { toolName: "dangerous" })).toMatchObject({ block: true });
+
+		const confirmedBlocked = await promoted({ ...SESSION, alwaysActive: [], neverDefer: [] });
+		confirmedBlocked.ui.confirm = async () => {
+			fs.writeFileSync(
+				confirmedBlocked.configFile,
+				JSON.stringify({ ...SESSION, blockedTools: ["weather"], alwaysActive: [], neverDefer: [] }),
+			);
+			return true;
+		};
+		await confirmedBlocked.emit("agent_settled");
+		expect(confirmedBlocked.notices).toHaveLength(0);
+		expect(JSON.parse(fs.readFileSync(confirmedBlocked.configFile, "utf8")).alwaysActive).toEqual([]);
+
+		const confirmedMirrored = await host({ ...SESSION, blockedTools: ["other"], alwaysActive: [], neverDefer: [] }, [
+			tool("weather"),
+			tool("other"),
+		]);
+		await confirmedMirrored.run("promote_tools", { names: ["weather"] });
+		confirmedMirrored.ui.confirm = async () => {
+			fs.writeFileSync(
+				confirmedMirrored.configFile,
+				JSON.stringify({
+					...SESSION,
+					blockedTools: ["other"],
+					alwaysActive: ["weather"],
+					neverDefer: ["weather"],
+				}),
+			);
+			await confirmedMirrored.command("unblock other --persist");
+			return true;
+		};
+		await confirmedMirrored.emit("agent_settled");
+		expect(lastNotice(confirmedMirrored)).toMatchObject({ level: "info", text: "already pinned: weather" });
+	});
+
+	it("respects a lifetime reload during reconciliation or confirm decline", async () => {
+		for (const nextLifetime of ["run", "session"] as const) {
+			const h = await host({ ...PERSIST, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
+			await h.run("promote_tools", { names: ["weather"] });
+			let fired = false;
+			h.onRead = () => {
+				if (fired) return;
+				fired = true;
+				fs.writeFileSync(h.configFile, JSON.stringify({ promotionLifetime: nextLifetime, blockedTools: ["other"] }));
+				void h.command("unblock other --persist");
+			};
+			await h.emit("agent_settled");
+			expect(h.notices.filter((n) => n.text.includes("pinned"))).toHaveLength(0);
+			expect(JSON.parse(fs.readFileSync(h.configFile, "utf8")).alwaysActive).toBeUndefined();
+			if (nextLifetime === "run") expect(h.active).not.toContain("weather");
+			else expect(h.active).toContain("weather");
+		}
+
+		const headlessSession = await host({ ...PERSIST, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
+		await headlessSession.run("promote_tools", { names: ["weather"] });
+		let headlessFired = false;
+		headlessSession.onRead = () => {
+			if (headlessFired) return;
+			headlessFired = true;
+			fs.writeFileSync(
+				headlessSession.configFile,
+				JSON.stringify({ promotionLifetime: "session", blockedTools: ["other"] }),
+			);
+			void headlessSession.command("unblock other --persist");
+		};
+		await headlessSession.emit("agent_settled", {}, { hasUI: false });
+		expect(headlessSession.notices.filter((n) => n.text.includes("pinned"))).toHaveLength(0);
+		expect(headlessSession.active).toContain("weather");
+
+		const declinedToRun = await host({ ...SESSION, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
+		await declinedToRun.run("promote_tools", { names: ["weather"] });
+		declinedToRun.ui.confirm = async () => {
+			fs.writeFileSync(declinedToRun.configFile, JSON.stringify({ promotionLifetime: "run", blockedTools: ["other"] }));
+			await declinedToRun.command("unblock other --persist");
+			return false;
+		};
+		await declinedToRun.emit("agent_settled");
+		expect(declinedToRun.active).not.toContain("weather");
+		expect(JSON.parse(fs.readFileSync(declinedToRun.configFile, "utf8")).alwaysActive).toBeUndefined();
 	});
 });
 

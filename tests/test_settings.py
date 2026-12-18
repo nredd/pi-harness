@@ -122,6 +122,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     assert sub["packageAgents"] == ["pi-preset"]
     assert sub["maxConcurrent"] == 30
     pins = get(agent / "deferred-tools.json")
+    assert pins["promotionLifetime"] == "persist"
     assert pins["blockedTools"] == ["other"]
     assert pins["blockedPrefixes"] == ["private_"]
     assert "local" in pins["neverDefer"]
@@ -1139,10 +1140,11 @@ def test_legacy_extensions_retire_defaults_and_keep_edits(
         bindings["Explore"] = "example/small"
         session["titles"]["enabled"] = False
     put(agent / "pi-plan-mode.json", preset["planMode"])
-    put(agent / "deferred-tools.json", preset["deferredTools"])
+    put(agent / "deferred-tools.json", preset["deferredTools"] | {"promotionLifetime": "session"})
     put(agent / "subagents.json", old)
     put(agent / "pi-session-kit.json", session)
     assert configure(agent) == 0
+    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "persist"
     options = get(agent / "settings.json").get("piHarness", {})
     if edited:
         assert options == {
@@ -1958,3 +1960,20 @@ def test_replace_files_rejects_linked_parent_before_writes(agent: Path, tmp_path
         settings.replace_files(agent, stage_dir, {"settings.json": {}, "extensions/pi-computer-use.json": {}})
     assert (agent / "settings.json").read_bytes() == before_settings
     ext_dir.unlink()
+
+
+def test_deferred_promotion_lifetime_override_preserves_alternatives(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def inspect(stage: Path, **_: object) -> list:
+        doctor.memory(stage, {"memory", "deferred-context-engine"}, env={})
+        return []
+
+    monkeypatch.setattr(doctor, "run_doctor", inspect)
+    put(agent / "deferred-tools.json", {"promotionLifetime": "session"})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["piHarness"]["deferredTools"] == {"promotionLifetime": "session"}
+    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "session"
+    put(agent / "settings.json", {"piHarness": {"deferredTools": {"promotionLifetime": "run"}}})
+    assert configure(agent) == 1
+    assert get(agent / "deferred-tools.json")["promotionLifetime"] == "session"

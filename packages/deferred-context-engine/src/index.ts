@@ -1,7 +1,8 @@
 /** Factory-style deferred context for registered Pi tools and skills. */
+import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
-import { addAlwaysActive, blockedToolsCautionWarnings, loadConfig } from "./config.ts";
+import { blockedToolsCautionWarnings, classifyAlwaysActive, loadConfig, persistAlwaysActive } from "./config.ts";
 import {
 	isNativePromptOptions,
 	normalizeSystemPromptText,
@@ -13,7 +14,7 @@ import { errorMessage, isFunction, isObject } from "./decode.ts";
 import { createDeferredController } from "./engine.ts";
 import { prioritizeContext, prioritizePayload, toolPriorityGuidance, toolPriorityText } from "./routing.ts";
 import { registerDeferredTools } from "./tools.ts";
-import type { Config, Dict, HostContext, PromptOptions, SkillLike } from "./types.ts";
+import type { Config, Dict, HostContext, NotifyLevel, PromptOptions, SkillLike } from "./types.ts";
 
 export { parseDeferredCommand, parseSearchToolsParams, parseToolNames } from "./params.ts";
 
@@ -51,7 +52,17 @@ const DEFERRED_TOOLS_BLURB = `<deferred_tools>\n${DEFERRED_TOOLS_TEXT}\n</deferr
 /** A host context that can ask the user to confirm. */
 type ConfirmContext = HostContext & { ui: Required<NonNullable<HostContext["ui"]>> };
 
+const CHILD_CONTEXT = Symbol.for("pi-subagents:child-session-context");
+
+/** Read the optional pi-subagents loader marker at registration so child sessions never mutate global pins. */
+function isChildActivation(): boolean {
+	const globals = globalThis as typeof globalThis & { [CHILD_CONTEXT]?: AsyncLocalStorage<boolean> };
+
+	return globals[CHILD_CONTEXT]?.getStore() === true;
+}
+
 export default function piDeferredContextEngine(pi: ExtensionAPI): void {
+	const childSession = isChildActivation();
 	let config: Config = loadConfig();
 	let skills: SkillLike[] = [];
 	const controller = createDeferredController(pi, config);
@@ -193,41 +204,83 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			reason: `DCE blocks this tool: ${event.toolName}. Use /deferred unblock to change the policy.`,
 		};
 	});
-	// Session-lifetime promotions survive across runs; at the end of a task the
-	// user is offered ONCE per tool to keep it pinned (alwaysActive) for future
-	// sessions. Declined or accepted names are never re-asked this session.
+	// Session-lifetime promotions survive across runs; at the end of a task
+	// "session" offers ONCE per tool to pin it (alwaysActive) for future
+	// sessions, while "persist" pins automatically without a confirmation prompt.
 	// OMP has agent_end (not agent_settled); listen to both.
 
-	async function keepPromotions(ctx: ConfirmContext, candidates: string[], revision: number): Promise<void> {
+	function notify(ctx: HostContext | undefined, message: string, level: NotifyLevel): void {
+		if (isFunction(ctx?.ui?.notify)) ctx.ui.notify(message, level);
+	}
+
+	function persistablePromotions(excludeAsked: boolean): string[] {
+		const { added } = classifyAlwaysActive(controller.promotedNames(), config);
+
+		return excludeAsked ? added.filter((name) => !promotionKeepAsked.has(name)) : added;
+	}
+
+	async function resetIfRunLifetime(): Promise<boolean> {
+		if (config.promotionLifetime !== "run") return false;
+		await Promise.resolve(controller.synchronize({ resetPromotions: true }));
+
+		return true;
+	}
+
+	async function persistPromotions(
+		ctx: HostContext | undefined,
+		candidates: string[],
+		revision: number,
+		confirmCtx: ConfirmContext | null,
+	): Promise<void> {
 		try {
-			const keep = await ctx.ui.confirm(
-				"Keep promoted tools?",
-				`Promoted this session: ${candidates.join(", ")}. Add to alwaysActive so future sessions start with them?`,
-			);
+			if (confirmCtx) {
+				const keep = await confirmCtx.ui.confirm(
+					"Keep promoted tools?",
+					`Promoted this session: ${candidates.join(", ")}. Add to alwaysActive so future sessions start with them?`,
+				);
 
-			// A dialog belongs to the session that opened it, even if another
-			// session promotes the same names or shutdown restored owned schemas.
-			if (!keep || !config.enabled || revision !== sessionRevision) return;
-			await Promise.resolve(controller.synchronize());
+				// A dialog belongs to the session that opened it, even if another
+				// session promotes the same names or shutdown restored owned schemas.
+				if (!config.enabled || revision !== sessionRevision) return;
 
-			if (!config.enabled || revision !== sessionRevision) return;
-			const livePromoted = new Set(controller.promotedNames());
-			const stillBlocked = new Set(controller.configuredBlockedNames());
-			candidates = candidates.filter((name) => livePromoted.has(name) && !stillBlocked.has(name));
+				if (!keep) {
+					await resetIfRunLifetime();
 
-			if (candidates.length === 0) return;
-			const added = addAlwaysActive(candidates);
+					return;
+				}
+
+				await Promise.resolve(controller.synchronize());
+
+				if (!config.enabled || revision !== sessionRevision) return;
+				const livePromoted = new Set(controller.promotedNames());
+				candidates = candidates.filter((name) => livePromoted.has(name));
+
+				if (candidates.length === 0) {
+					await resetIfRunLifetime();
+
+					return;
+				}
+			}
+
+			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
 			config = loadConfig(undefined, { strict: true });
-			await Promise.resolve(controller.setConfig(config, { resetPromotions: false, clearSessionUnblocks: false }));
+			await Promise.resolve(
+				controller.setConfig(config, {
+					resetPromotions: config.promotionLifetime === "run",
+					clearSessionUnblocks: false,
+				}),
+			);
 
 			if (revision !== sessionRevision) return;
-			ctx.ui.notify(
-				added.length > 0 ? `pinned alwaysActive: ${added.join(", ")}` : `already pinned: ${candidates.join(", ")}`,
-				"info",
-			);
+
+			if (persisted.added.length > 0) {
+				notify(ctx, `pinned alwaysActive: ${persisted.added.join(", ")}`, "info");
+			} else if (persisted.alreadyPinned.length > 0) {
+				notify(ctx, `already pinned: ${persisted.alreadyPinned.join(", ")}`, "info");
+			}
 		} catch (error) {
 			if (revision !== sessionRevision) return;
-			ctx.ui.notify(`deferred keep-promotion failed: ${errorMessage(error)}`, "error");
+			notify(ctx, `deferred keep-promotion failed: ${errorMessage(error)}`, "error");
 		}
 	}
 
@@ -239,30 +292,35 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (!config.enabled) return;
 		const revision = sessionRevision;
 
-		if (config.promotionLifetime === "run") {
-			await Promise.resolve(controller.synchronize({ resetPromotions: true }));
+		if (await resetIfRunLifetime()) return;
+
+		if (childSession) return;
+
+		if (config.promotionLifetime === "session" && !canConfirm(ctx)) return;
+		// Reconcile before persisting or offering pins: a promoted name that left
+		// the registry (MCP disconnect) must not be written to alwaysActive.
+		await Promise.resolve(controller.synchronize());
+
+		if (!config.enabled || revision !== sessionRevision) return;
+
+		if (await resetIfRunLifetime()) return;
+
+		if (config.promotionLifetime === "persist") {
+			const candidates = persistablePromotions(false);
+
+			if (candidates.length > 0) await persistPromotions(ctx, candidates, revision, null);
 
 			return;
 		}
 
 		if (!canConfirm(ctx)) return;
-		// Reconcile before offering pins: a promoted name that left the registry
-		// (MCP disconnect) must not be written to alwaysActive.
-		await Promise.resolve(controller.synchronize());
-
-		if (!config.enabled || revision !== sessionRevision) return;
-		const pinned = new Set(config.alwaysActive);
-		const stillBlocked = new Set(controller.configuredBlockedNames());
-
-		const candidates = controller
-			.promotedNames()
-			.filter((name) => !promotionKeepAsked.has(name) && !pinned.has(name) && !stillBlocked.has(name));
+		const candidates = persistablePromotions(true);
 
 		if (candidates.length === 0) return;
 
 		for (const name of candidates) promotionKeepAsked.add(name);
 
-		await keepPromotions(ctx, candidates, revision);
+		await persistPromotions(ctx, candidates, revision, ctx);
 	}
 
 	on("agent_settled", onAgentSettled);

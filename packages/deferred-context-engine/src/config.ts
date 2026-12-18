@@ -47,7 +47,7 @@ function promotionLifetime(defaults: Dict, user: Dict): Config["promotionLifetim
 	const fromDefaults = parsePromotionLifetime(defaults.promotionLifetime);
 
 	if (!fromDefaults.ok) {
-		throw new Error("defaults.promotionLifetime must be run|session (config.default.json)");
+		throw new Error(`defaults.${fromDefaults.error} (config.default.json)`);
 	}
 
 	return fromDefaults.value;
@@ -344,4 +344,24 @@ export function blockedToolsCautionWarnings(config: Partial<Config>): string[] {
 	];
 }
 
-export { addAlwaysActive, removeBlockedTools } from "./config-store.ts";
+/** Classify candidate pin names against a merged policy into `added`, `alreadyPinned`, and `skipped`. */
+export function classifyAlwaysActive(
+	names: readonly string[],
+	config: Config,
+): { added: string[]; alreadyPinned: string[]; skipped: string[] } {
+	const pinned = new Set(config.alwaysActive);
+	const neverDeferOnly = new Set(config.neverDefer.filter((name) => !pinned.has(name)));
+	const added: string[] = [];
+	const alreadyPinned: string[] = [];
+	const skipped: string[] = [];
+
+	for (const name of names) {
+		if (SPINE_NAMES.has(name) || isBlocked(name, config) || neverDeferOnly.has(name)) skipped.push(name);
+		else if (pinned.has(name)) alreadyPinned.push(name);
+		else added.push(name);
+	}
+
+	return { added, alreadyPinned, skipped };
+}
+
+export { addAlwaysActive, persistAlwaysActive, removeBlockedTools } from "./config-store.ts";

@@ -58,10 +58,11 @@ const isJsonObject = (value: unknown): value is Dict => value !== null && isObje
 
 const has = (object: object, key: string): boolean => Object.hasOwn(object, key);
 
+/** Parse a `promotionLifetime` value (`run`, `session`, or `persist`). */
 export function parsePromotionLifetime(value: unknown): Parsed<PromotionLifetime> {
-	return value === "run" || value === "session"
+	return value === "run" || value === "session" || value === "persist"
 		? { ok: true, value }
-		: { ok: false, error: "promotionLifetime must be run|session" };
+		: { ok: false, error: "promotionLifetime must be run|session|persist" };
 }
 
 function listError(value: unknown, strict: boolean): string | null {

@@ -353,6 +353,7 @@ def test_enterprise_manifest(home: Path, entry: dict) -> None:
 @pytest.mark.parametrize(
     "change",
     [
+        {"promotionLifetime": "run"},
         {"promotionLifetime": "turn"},
         {"neverDefer": []},
         {"alwaysActive": "bad"},
@@ -364,6 +365,13 @@ def test_memory_invariants(home: Path, change: dict) -> None:
     file = home / "deferred-tools.json"
     write(file, json.loads(file.read_text()) | change)
     assert checks(home)["memory-pins"] == "fail"
+
+
+@pytest.mark.parametrize("lifetime", ["session", "persist"])
+def test_memory_accepts_session_and_persist_promotions(home: Path, lifetime: str) -> None:
+    file = home / "deferred-tools.json"
+    write(file, json.loads(file.read_text()) | {"promotionLifetime": lifetime})
+    assert checks(home)["memory-pins"] == "pass"
 
 
 def test_deferred_path_precedence(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

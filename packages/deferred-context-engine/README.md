@@ -33,9 +33,16 @@ omp install ./packages/deferred-context-engine
 - Defers tool schemas (and prompt snippets) that are not pinned
 - Strips the global skill index from the turn prompt; `search_tools` can load a matching skill
 - Drops byte-identical duplicate `AGENTS.md` blocks (keeps distinct files)
-- After `agent_settled`, run-scoped promotions clear (default). OMP has no
+- After `agent_settled`, run-scoped promotions clear (default). With
+  `promotionLifetime: "session"`, promotions survive across settles and
+  interactive sessions offer once per tool to pin into `alwaysActive`. With
+  `promotionLifetime: "persist"`, promoted tools are automatically persisted
+  into `alwaysActive` (mirroring `neverDefer` when maintained) without a
+  confirmation prompt; `neverDefer`-only guards, blocked tools, and delegated
+  subagent child sessions are not persisted into `alwaysActive`. OMP has no
   `agent_settled`; a final `agent_end` (`willContinue` present and not `true`)
-  is the same boundary. A continuing OMP run (`willContinue: true`) keeps promotions.
+  is the same boundary. A continuing OMP run (`willContinue: true`) keeps
+  promotions.
 
 An intermediate `agent_end` while Pi is still busy does not clear promotions or
 open a keep-pinned dialog. Legacy hosts use `agent_end` when idle, or when the
@@ -180,7 +187,7 @@ are covered in `tests/config.test.ts`.
 | `activeSkills` | `[]` | Always keep named visible skills in the prompt index |
 | `activeSkillDirs` | `[]` | Keep visible skills whose `realpath` resides inside these directories (`~` expanded) in the prompt index; symlinked package skills pointing outside stay governed by `activeSkills` |
 | `deduplicateContext` | `true` | Identical context blocks once |
-| `promotionLifetime` | `run` | `session` keeps promotions across settles |
+| `promotionLifetime` | `run` | `session` keeps across settles and prompts to pin; `persist` auto-pins to `alwaysActive` without prompting |
 | `maxSearchResults` | `3` | Cap per search |
 | `deferredPrefixes` | `["mcp_"]` | Prefix defer |
 | `blockedTools` / `blockedPrefixes` | `[]` | Hard deny (opt-in) |

@@ -366,7 +366,15 @@ def migrate_preferences(agent: Path, settings: dict, defaults: dict) -> None:
         }
     # Only import preset-owned settings. Dialog pins and provider data stay native.
     tools = existing(agent / "deferred-tools.json")
-    flags = {key: tools[key] for key in defaults["deferredTools"] if key in tools and key not in PINS}
+    deferred_base = defaults["deferredTools"]
+    flags = {key: tools[key] for key in deferred_base if key in tools and key not in PINS}
+    retired_deferred = {
+        key: ("session" if key == "promotionLifetime" else value)
+        for key, value in deferred_base.items()
+        if key not in PINS
+    }
+    if flags == retired_deferred:
+        flags.pop("promotionLifetime", None)
     web = existing(agent / "web-search.json")
     choices = {key: web[key] for key in defaults["webSearch"] if key in web and key != "searchRouting"}
     plan_path = agent / "pi-plan-mode.json"
