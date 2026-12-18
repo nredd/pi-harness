@@ -1,8 +1,9 @@
 /**
  * `/monitor`: background process watchers the model can start, read and stop.
  *
- * - a collapsible above-editor widget (`monitor.collapseKey`, default `ctrl+shift+m`) lists them
  * - `monitor_start` / `monitor_read` / `monitor_stop` tools and a `/monitor` command (list, stop)
+ * - publishes monitor state through `pi-harness:tasks:v1:changed` / `pi-harness:tasks:v1:query`
+ *   (bridged through `TaskEngine` when enabled, or directly when `monitor` runs standalone)
  * - output is coalesced for 2s in each monitor's ring buffer; only `match`, exit/timeout or
  *   `wake: true` emits a compact custom wake, while passive output stays out of the session
  * - a run that settles with monitors running gets an info notice naming what each is armed to wake on
@@ -15,17 +16,24 @@
 
 import { isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { KeyId } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity } from "../child.ts";
-import { COLLAPSE_KEY_OFF, defaultConfig, type KitConfig } from "../config.ts";
+import type { KitConfig } from "../config.ts";
+import {
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksChangedPayload,
+	WAKEUP_ENQUEUE_EVENT,
+	type WakeupNotice,
+} from "../contracts.ts";
+import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
 import { boundTail } from "./output.ts";
 import { ensureRoot, rootDir, sessionDirName, sweepOrphans } from "./pidfiles.ts";
+import { createMonitorControls, monitorToTaskSnapshot } from "./snapshot.ts";
 import type { MonitorInfo } from "./types.ts";
 import { MAX_MONITORS, MAX_TIMEOUT_S, MAX_TODO_LINKS } from "./validate.ts";
-import { MonitorWidget } from "./widget.ts";
 
 export const MESSAGE_TYPE = "session-kit:monitor";
 /**
@@ -102,7 +110,8 @@ function queryChildStart(
 	return { ok: true, resolvedArgv: [...resolvedArgv] };
 }
 
-function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
+/** Query the subagent host gate to verify whether a child session is still permitted to emit wakeups. */
+export function isChildWakeAllowed(pi: Pick<ExtensionAPI, "events">, sessionId: string): boolean {
 	const replies: unknown[] = [];
 	pi.events.emit(MONITOR_CHILD_GATE_EVENT, {
 		version: MONITOR_CHILD_GATE_VERSION,
@@ -133,16 +142,26 @@ function text(out: string, details?: unknown, isError = false) {
 	return { content: [{ type: "text" as const, text: out }], details, isError };
 }
 
+function standalonePayload(sessionId: string, mgr: MonitorManager): TasksChangedPayload {
+	return {
+		version: 1,
+		sessionId,
+		tasks: mgr.list().map(monitorToTaskSnapshot),
+		getControls: (taskId: string) => createMonitorControls(mgr, taskId),
+	};
+}
+
 export function register(
 	pi: ExtensionAPI,
-	config: KitConfig,
+	_config: KitConfig,
 	monitorRoot?: string,
 	runtime: Pick<ManagerOptions, "clock" | "spawnMonitor"> = {},
 ): void {
 	registerChildIdentity(pi);
-	const describe = (info: MonitorInfo): string => describeAt(info, runtime.clock?.now() ?? Date.now());
+	const shared = coordination(pi);
+	const now = (): number => runtime.clock?.now() ?? Date.now();
+	const describe = (info: MonitorInfo): string => describeAt(info, now());
 	let manager: MonitorManager | undefined;
-	let widget: MonitorWidget | undefined;
 	// Monitors announced as started and not yet as stopped, by id, for the session `announcedFor`.
 	const announced = new Map<string, LifecyclePayload>();
 	let announcedFor = "";
@@ -161,23 +180,19 @@ export function register(
 		}
 	};
 
-	// Registered once per runtime, like Todos: a key change needs /reload. `off` skips the binding.
-	const { collapseKey, maxWidgetLines } = config.monitor ?? defaultConfig().monitor; // hosts passing a pre-0.7 config shape get defaults
-	if (collapseKey !== COLLAPSE_KEY_OFF) {
-		pi.registerShortcut(collapseKey as KeyId, {
-			description: "Collapse or expand the monitors widget",
-			handler: (ctx) => {
-				if (ctx.hasUI && widget?.isVisible()) widget.toggle();
-			},
-		});
-	}
+	const publishMonitors = (): void => {
+		if (shared.publishTasks) {
+			shared.publishTasks();
+		} else if (manager && announcedFor) {
+			pi.events.emit(TASKS_CHANGED_EVENT, standalonePayload(announcedFor, manager));
+		}
+	};
 
 	const teardown = async (): Promise<void> => {
 		const old = manager;
-		const oldWidget = widget;
 		manager = undefined;
-		widget = undefined;
-		oldWidget?.dispose();
+		shared.pendingMonitorManager = undefined;
+		shared.attachMonitorManager?.(undefined);
 		await old?.dispose();
 		announce([]);
 	};
@@ -193,34 +208,41 @@ export function register(
 			if (!child) ctx.ui.notify(`/monitor: cannot create ${root}: ${(error as Error).message}`, "warning");
 			return;
 		}
-		let w: MonitorWidget | undefined;
 		const m: MonitorManager = new MonitorManager({
 			...runtime,
 			sessionId,
 			root,
 			// The manager sends only wakes (match, `wake`, exit, timeout); passive output stays in its ring.
 			// Child runs must still be live (`isChildWakeAllowed`) so post-settle exits cannot start orphan turns.
+			// Emit notify-only on `pi-harness:wakeup:v1:enqueue` (no `handled`) so matching `schedule`
+			// `timerCondition` waits cancel early while `session-kit:monitor` retains its `customType` and
+			// `details` for `watchdog` `monitorMatch` observation.
 			send: (message) => {
 				if (child && !isChildWakeAllowed(pi, sessionId)) return;
+				const notice: WakeupNotice = {
+					version: 1,
+					sessionId,
+					senderId: message.details.id,
+					kind: "monitor",
+					timestamp: now(),
+					content: message.text,
+				};
+				pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice });
 				pi.sendMessage(
 					{ customType: MESSAGE_TYPE, content: message.text, display: true, details: message.details },
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
 			},
-			// The manager calls this only while live, but the refresh itself may start teardown: then publish nothing.
 			onChange: () => {
-				w?.refresh();
-				if (manager !== m) return;
 				announce(m.running());
+				publishMonitors();
 			},
 		});
 		announcedFor = sessionId;
-		if (!child) {
-			w = new MonitorWidget(() => m.list(), { maxLines: maxWidgetLines, collapseKey });
-			w.attach(ctx);
-			widget = w;
-		}
 		manager = m;
+		shared.pendingMonitorManager = m;
+		if (shared.attachMonitorManager) shared.attachMonitorManager(m);
+		else publishMonitors();
 		if (child) return;
 		// Fire and forget: never delay startup on the sweep, and never let it throw into pi.
 		sweepOrphans(root, sessionDirName(sessionId, process.pid))
@@ -232,6 +254,15 @@ export function register(
 	});
 
 	pi.on("session_shutdown", teardown);
+
+	// Answer task queries directly when `monitor` runs without the `tasks` module.
+	pi.events.on(TASKS_QUERY_EVENT, (raw) => {
+		if (shared.attachMonitorManager || !manager || !announcedFor || typeof raw !== "object" || raw === null) return;
+		const query = raw as { version?: unknown; sessionId?: unknown; reply?: unknown };
+		if (query.version !== 1 || typeof query.reply !== "function") return;
+		if (query.sessionId !== undefined && query.sessionId !== announcedFor) return;
+		(query.reply as (state: TasksChangedPayload | undefined) => void)(standalonePayload(announcedFor, manager));
+	});
 
 	// Subagent child settle teardown (#1727): stops all running monitors in `sessionId` directly
 	// through the manager (keeping completed output readable on `@handle` resume and bypassing
@@ -259,10 +290,8 @@ export function register(
 			'argv is spawned directly with no shell; use ["sh","-c","..."] explicitly for pipes. ' +
 			"Output lines are retained in the monitor buffer and read with monitor_read. You are woken only when a line " +
 			"matches `match` (JS regex), when the process exits or times out, or on every batch when `wake` is true; " +
-			"passive output is not added to the session. Do not use this for commands that finish quickly. " +
-			"If this monitor is the continuation for in_progress todo(s), pass `todo`.",
-		promptSnippet:
-			"Start a background process and be woken on matching output or exit; pass `todo` if it is an in_progress todo's continuation",
+			"passive output is not added to the session. Do not use this for commands that finish quickly.",
+		promptSnippet: "Start a background process and be woken on matching output or exit",
 		parameters: Type.Object({
 			argv: Type.Array(Type.String(), { minItems: 1, description: "Command and arguments, no shell" }),
 			name: Type.String({ description: "Unique short name, [A-Za-z0-9._-]" }),
@@ -275,9 +304,7 @@ export function register(
 						Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: MAX_TODO_LINKS }),
 					],
 					{
-						description:
-							"Id (or ids) of the in_progress todo(s) this monitor wakes you for. REQUIRED for the monitor to count as a todo's " +
-							"continuation: without it the todo is still reported as held by the parent, even while this runs",
+						description: "Optional legacy todo id (or ids) associated with this monitor",
 					},
 				),
 			),

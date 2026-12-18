@@ -92,7 +92,9 @@ export async function showSchedulesMenu(ctx: ExtensionCommandContext, scheduler:
 	);
 	if (!job) return;
 
-	const ok = await ctx.ui.confirm(`Cancel "${job.name}"?`, formatDetails(job, scheduler));
+	const ok = await ctx.ui.confirm(`Cancel "${job.name}"?`, formatDetails(job, scheduler), {
+		blockedKind: "permission",
+	});
 	if (!ok) return;
 
 	scheduler.removeJob(job.id);

@@ -34,6 +34,7 @@ type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 type Model = Parameters<ExtensionAPI["setModel"]>[0];
 type ExecResult = Awaited<ReturnType<ExtensionAPI["exec"]>>;
 type Settings = ReturnType<ExtensionAPI["getSettings"]>;
+type UsageRecord = Parameters<ExtensionAPI["appendUsage"]>[0];
 type ModelRegistry = ExtensionContext["modelRegistry"];
 type SessionManager = ExtensionContext["sessionManager"];
 
@@ -114,6 +115,8 @@ export interface RecordingPi {
 	providerUnregistrations: string[];
 	/** `appendEntry` calls, in order. */
 	entries: { customType: string; data: unknown }[];
+	/** `appendUsage` calls, in order. */
+	usages: UsageRecord[];
 	/** `sendUserMessage` calls, in order. */
 	sentUserMessages: { content: Parameters<ExtensionAPI["sendUserMessage"]>[0]; options?: unknown }[];
 	/** `sendMessage` calls, in order. */
@@ -198,6 +201,7 @@ export function createRecordingPi(options: RecordingPiOptions = {}): RecordingPi
 	const providerRegistrations: RecordingPi["providerRegistrations"] = [];
 	const providerUnregistrations: string[] = [];
 	const entries: RecordingPi["entries"] = [];
+	const usages: UsageRecord[] = [];
 	const sentUserMessages: RecordingPi["sentUserMessages"] = [];
 	const sentMessages: RecordingPi["sentMessages"] = [];
 	const setModels: Model[] = [];
@@ -268,6 +272,9 @@ export function createRecordingPi(options: RecordingPiOptions = {}): RecordingPi
 		appendEntry: vi.fn((customType: string, data?: unknown) => {
 			entries.push({ customType, data });
 		}),
+		appendUsage: vi.fn((record: UsageRecord) => {
+			usages.push(record);
+		}),
 		sendMessage: vi.fn((message: RecordingPi["sentMessages"][number]["message"], messageOptions?: unknown) => {
 			sentMessages.push({ message, options: messageOptions });
 		}),
@@ -314,6 +321,7 @@ export function createRecordingPi(options: RecordingPiOptions = {}): RecordingPi
 		providerRegistrations,
 		providerUnregistrations,
 		entries,
+		usages,
 		sentUserMessages,
 		sentMessages,
 		setModels,

@@ -5,17 +5,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentDir } from "../src/agent-dir.ts";
 import { CHILD_ENTRY, isChildSession, isChildSessionName, registerChildIdentity } from "../src/child.ts";
-import {
-	configPath,
-	DEFAULT_COLLAPSE_KEY,
-	DEFAULT_MAX_WIDGET_LINES,
-	defaultConfig,
-	FEATURES,
-	isValidKeySpec,
-	loadConfig,
-	parseConfig,
-	resolveCollapseKey,
-} from "../src/config.ts";
+import { configPath, defaultConfig, FEATURES, loadConfig, parseConfig } from "../src/config.ts";
 import { createSessionKit } from "../src/index.ts";
 import { createGoalHost } from "./fixtures/goal-host.ts";
 
@@ -52,6 +42,40 @@ describe("parseConfig", () => {
 		expect(parseConfig({ titles: { model: "nope" } }).titleModel).toBe("nope");
 		expect(parseConfig({ titles: { model: "" } }).titleModel).toBe("");
 		expect(parseConfig({ titles: { model: 5 } }).titleModel).toBeUndefined();
+		expect(parseConfig({ titles: null }).titleModel).toBeUndefined();
+	});
+	it("parses valid compaction settings and ignores invalid or out-of-range values", () => {
+		const valid = parseConfig({
+			compaction: {
+				model: "  @fast  ",
+				idlePrecompactMs: 0,
+				idleThresholdPercent: 75,
+				minNetSavingsTokens: 1_500,
+			},
+		});
+		expect(valid.compaction).toEqual({
+			model: "@fast",
+			idlePrecompactMs: 0,
+			idleThresholdPercent: 75,
+			minNetSavingsTokens: 1_500,
+		});
+
+		const invalid = parseConfig({
+			compaction: {
+				model: "   ",
+				idlePrecompactMs: -1,
+				idleThresholdPercent: 0,
+				minNetSavingsTokens: 1.5,
+			},
+		});
+		expect(invalid.compaction).toEqual(defaultConfig().compaction);
+
+		expect(
+			parseConfig({
+				compaction: { model: 42, idlePrecompactMs: 1.5, idleThresholdPercent: 101, minNetSavingsTokens: -1 },
+			}).compaction,
+		).toEqual(defaultConfig().compaction);
+		expect(parseConfig({ compaction: null }).compaction).toEqual(defaultConfig().compaction);
 	});
 	it("loads the default path only under the explicitly disposable agent directory", () => {
 		const dir = makeTestTempDir("kit-default-config-", onTestFinished);
@@ -61,43 +85,6 @@ describe("parseConfig", () => {
 	it("returns defaults for non-objects and a missing file", () => {
 		expect(parseConfig(null)).toEqual(defaultConfig());
 		expect(loadConfig("/nonexistent/pi-session-kit.json")).toEqual(defaultConfig());
-	});
-});
-
-describe("monitor widget config", () => {
-	it("defaults to ctrl+shift+m and 12 lines", () => {
-		expect(defaultConfig().monitor).toEqual({ collapseKey: "ctrl+shift+m", maxWidgetLines: 12 });
-		expect(DEFAULT_COLLAPSE_KEY).toBe("ctrl+shift+m");
-		expect(DEFAULT_MAX_WIDGET_LINES).toBe(12);
-	});
-	it("trims, lowercases and accepts a valid collapseKey, and `off`", () => {
-		expect(resolveCollapseKey("  Alt+O ")).toBe("alt+o");
-		expect(resolveCollapseKey("super+alt+f5")).toBe("super+alt+f5");
-		expect(resolveCollapseKey("OFF")).toBe("off");
-		expect(parseConfig({ monitor: { collapseKey: "alt+m" } }).monitor.collapseKey).toBe("alt+m");
-	});
-	it.each(["", "  ", "ctr+]", "ctrl+ctrl+m", "ctrl++m", "+m", "ctrl+", "ctrl+nope", "ctrl+shift+f13", 5, null, {}])(
-		"falls back to the default for %j",
-		(raw) => {
-			expect(resolveCollapseKey(raw)).toBe(DEFAULT_COLLAPSE_KEY);
-			expect(parseConfig({ monitor: { collapseKey: raw } }).monitor.collapseKey).toBe(DEFAULT_COLLAPSE_KEY);
-		},
-	);
-	it("validates the KeyId grammar strictly", () => {
-		expect(isValidKeySpec("ctrl+]")).toBe(true);
-		expect(isValidKeySpec("f12")).toBe(true);
-		expect(isValidKeySpec("ctrl+shift+m")).toBe(true);
-		expect(isValidKeySpec("hyper+m")).toBe(false);
-	});
-	it("takes maxWidgetLines only as an integer >= 4", () => {
-		expect(parseConfig({ monitor: { maxWidgetLines: 4 } }).monitor.maxWidgetLines).toBe(4);
-		for (const bad of [3, 0, 7.5, "9", null])
-			expect(parseConfig({ monitor: { maxWidgetLines: bad } }).monitor.maxWidgetLines).toBe(12);
-	});
-	it("keeps monitor.enabled independent of the widget keys", () => {
-		const c = parseConfig({ monitor: { enabled: false, collapseKey: "alt+m" } });
-		expect(c.features.monitor).toBe(false);
-		expect(c.monitor.collapseKey).toBe("alt+m");
 	});
 });
 
@@ -153,5 +140,16 @@ describe("createSessionKit", () => {
 		const fake = createGoalHost();
 		createSessionKit({ agentDir: dir })(fake.pi);
 		expect([...fake.commands.keys()]).toEqual(["diff"]);
+	});
+
+	it("registers all enabled features by default without throwing", () => {
+		const dir = makeTestTempDir("kit-all-", onTestFinished);
+		const fake = createGoalHost();
+		createSessionKit({ agentDir: dir, monitorRoot: join(dir, "monitors") })(fake.pi);
+		expect(fake.commands.has("btw")).toBe(true);
+		expect(fake.commands.has("handoff")).toBe(true);
+		expect(fake.tools.has("bash")).toBe(true);
+		expect(fake.tools.has("manage_task")).toBe(true);
+		expect(fake.tools.has("schedule")).toBe(true);
 	});
 });

@@ -18,6 +18,7 @@ const AGENTS = [
 	"critic",
 	"debugger",
 	"general-purpose",
+	"memory-sleep",
 	"orchestrator",
 	"principal-investigator",
 	"researcher",
@@ -87,7 +88,7 @@ test("TDD warns about mock drift and independent dependency contracts", () => {
 	assert.ok(skill.includes("a recorded response, the dependency's docs or types, a contract test"));
 });
 
-test("exactly the thirteen agents ship, each a well-formed definition", () => {
+test("exactly the fourteen agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
 		walk("agents").map((p) => p.replace(/^agents\/|\.md$/g, "")),
 		AGENTS,
@@ -113,6 +114,7 @@ test("shell-less agents disclose their limits in the first sentence and stop on 
 				"Plan",
 				"architect",
 				"critic",
+				"memory-sleep",
 				"researcher",
 				"review-coherence",
 				"review-spec",
@@ -225,6 +227,9 @@ const validTool = (tool: string): boolean => {
 			tool === "ext:pi-web-access" ||
 			["web_search", "fetch_content", "get_search_content", "source_check"].includes(tool.split("/")[1] ?? "")
 		);
+	}
+	if (selector[1] === "pi-memory") {
+		return ["memory_read", "memory_search", "memory_status"].includes(tool.split("/")[1] ?? "");
 	}
 	return selector[1] === "pi-dev-tools" && DEV_TOOLS.has(tool.split("/")[1] ?? "");
 };
@@ -1392,6 +1397,7 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 	}
 	assert.equal(roles["*"], "@default");
 	assert.equal(roles.Explore, "@cheap");
+	assert.equal(roles["memory-sleep"], "@cheap");
 	assert.equal(roles.orchestrator, "@routed-deep");
 	assert.equal(roles["principal-investigator"], "@routed-deep");
 	assert.equal(roles["review-standards"], "@review-standards");
@@ -1812,6 +1818,19 @@ test("read-only agents get gh reads and review/verifier/Explore/Plan agents get 
 	for (const tool of ["git_diff", "git_show", "git_log", "git_status"]) {
 		assert.ok(csv(frontmatterOf("agents/review-coherence.md").frontmatter.tools).includes(`ext:pi-dev-tools/${tool}`));
 	}
+	assert.deepEqual(ghGrants("memory-sleep"), []);
+	assert.deepEqual(webGrants("memory-sleep"), []);
+	assert.deepEqual(extensionsOf("memory-sleep"), ["pi-memory"]);
+	assert.deepEqual(csv(frontmatterOf("agents/memory-sleep.md").frontmatter.tools), [
+		"read",
+		"ext:pi-memory/memory_read",
+		"ext:pi-memory/memory_search",
+		"ext:pi-memory/memory_status",
+	]);
+	assert.equal(frontmatterOf("agents/memory-sleep.md").frontmatter.max_turns, 12);
+	assert.equal(frontmatterOf("agents/memory-sleep.md").frontmatter.skills, false);
+	assert.ok(frontmatterOf("agents/memory-sleep.md").body.includes("supersededEntryIds"));
+	assert.ok(frontmatterOf("agents/memory-sleep.md").body.includes("mergedEntries"));
 	assert.ok(frontmatterOf("agents/critic.md").body.includes("**Review scope:**"));
 });
 

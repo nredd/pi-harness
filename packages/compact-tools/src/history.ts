@@ -1,20 +1,31 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
+import { recordOf } from "./util.ts";
 
+/** Seed data for one member of a historically reconstructed tool group. */
 export interface HistoricalMemberSeed {
+	/** Stable tool call identifier. */
 	id: string;
+	/** Registered tool name. */
 	toolName: string;
+	/** Tool arguments recorded in the transcript. */
 	args: unknown;
+	/** Timestamp (ms) when the call appeared in the transcript. */
 	startedAt: number;
 }
 
+/** Seed data for one complete historical tool group (at least two members). */
 export interface HistoricalGroupSeed {
+	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
+	/** Timestamp (ms) of the first member call. */
 	startedAt: number;
+	/** Timestamp (ms) of the final member call or result. */
 	endedAt: number;
 }
 
+/** Result of scanning compacted session history for tool grouping boundaries. */
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
@@ -27,10 +38,6 @@ interface PlannedGroup extends HistoricalGroupSeed {
 }
 
 type UnknownRecord = Record<string, unknown>;
-
-function recordOf(value: unknown): UnknownRecord | undefined {
-	return value && typeof value === "object" ? (value as UnknownRecord) : undefined;
-}
 
 function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
 	const record = recordOf(part);
@@ -158,13 +165,15 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 
 		const group = groupByToolCallId.get(toolCallId);
 		if (!group) continue;
-		if (!hasImage(record.content)) {
+		const isError = record.isError === true;
+		if (!hasImage(record.content) && !isError) {
 			noteTimestamp(group, timestamp);
 			continue;
 		}
 
-		// Pi appends images outside the renderer. Keep a valid prefix grouped,
-		// detach the image member itself, and let later members form a fresh run.
+		// Pi appends images outside the renderer and errors must never hide inside
+		// a collapsed activity card. Keep a valid prefix grouped, detach the
+		// image/errored member itself, and let later members form a fresh run.
 		for (const detach of group.members.flatMap((member, index) =>
 			member.id === toolCallId ? [buildDetachPlan(group.members, index, member)] : [],
 		)) {

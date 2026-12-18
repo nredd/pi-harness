@@ -7,6 +7,7 @@ import {
 	modelCandidates,
 	parseModelAliases,
 	parseModelRef,
+	parseTierOrModelRef,
 	planModeActive,
 	sanitizeTitle,
 } from "../../src/titles/logic.ts";
@@ -48,6 +49,19 @@ describe("modelCandidates", () => {
 		expect(parseModelRef("nope")).toBeUndefined();
 		expect(parseModelRef("/x")).toBeUndefined();
 		expect(parseModelRef("x/")).toBeUndefined();
+		expect(parseModelRef("@fast")).toBeUndefined();
+	});
+	it("parses @<tier> shorthand in parseTierOrModelRef and modelCandidates", () => {
+		expect(parseTierOrModelRef("@fast")).toEqual({ provider: "router", id: "fast" });
+		expect(parseTierOrModelRef("@tier_1.2-a")).toEqual({ provider: "router", id: "tier_1.2-a" });
+		expect(parseTierOrModelRef("anthropic/claude-haiku-5-5")).toEqual({
+			provider: "anthropic",
+			id: "claude-haiku-5-5",
+		});
+		expect(parseTierOrModelRef("@")).toBeUndefined();
+		expect(parseTierOrModelRef("@Upper")).toBeUndefined();
+		expect(parseTierOrModelRef("@-bad")).toBeUndefined();
+		expect(modelCandidates("@fast")).toEqual([{ provider: "router", id: "fast" }]);
 	});
 });
 

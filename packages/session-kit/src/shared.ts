@@ -6,6 +6,9 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "./child.ts";
+import type { Goal } from "./goal/state.ts";
+import type { MonitorManager } from "./monitor/manager.ts";
+import type { WatchdogState } from "./watchdog/state.ts";
 
 /** `customType` of the session entry pi-plan-mode persists on every state change. */
 export const PLAN_STATE_ENTRY = "plan-mode-state";
@@ -53,7 +56,7 @@ export function planModeActive(ctx: ExtensionContext): boolean {
 	return isPlanModeActive(ctx.sessionManager.getBranch() as readonly EntryLike[]);
 }
 
-/** In-process state `/goal` and `/loop` agree on. */
+/** In-process state shared by session-kit features for one `pi` runtime. */
 export interface Coordination {
 	/** A goal is active: loop ticks must not fire. */
 	goalActive: boolean;
@@ -61,6 +64,16 @@ export interface Coordination {
 	quotaParked: Set<string>;
 	/** Reconcile an idle Plan-mode excursion before another feature handles a command. */
 	reconcilePlanMode?: (ctx: ExtensionContext) => void;
+	/** Live `/goal` state getter for compaction spine and handoff. */
+	getGoal?: () => Goal | undefined;
+	/** Live `/orchestrator` watchdog state getter for compaction spine and handoff. */
+	getWatchdog?: () => WatchdogState | undefined;
+	/** Bridge a `MonitorManager` into the unified `TaskEngine` when both are enabled. */
+	attachMonitorManager?: (manager: MonitorManager | undefined) => void;
+	/** Notify the unified `TaskEngine` that monitor state changed. */
+	publishTasks?: () => void;
+	/** Pending monitor manager registered before `tasks` bound its session. */
+	pendingMonitorManager?: MonitorManager;
 }
 
 const COORDINATION = new WeakMap<object, Coordination>();

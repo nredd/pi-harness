@@ -215,6 +215,56 @@ test("curl rejects output, data, upload, config, and non-GET flags", () => {
 		false,
 		"a prefix cannot unlock output",
 	);
+	assert.equal(
+		isSafeCommand("curl -s https://x", { curl: ["-s"] }, { workingDirectory: CWD }),
+		true,
+		"legacy safeSubcommands.curl entries still permit safe GET calls",
+	);
+});
+
+test("curl exact-name allowlist enforces http(s) URLs, rejects abbreviations, expansion, next, and write-out file writes", () => {
+	for (const allowed of [
+		"curl https://example.com",
+		"curl http://example.com/path",
+		"curl --silent --location --max-time 10 https://example.com",
+		"curl --max-time=10 --request=GET https://example.com",
+		"curl --url https://example.com",
+		"curl --url=https://example.com",
+		"curl -w '%{http_code}' https://example.com",
+		"curl --write-out '%{http_code}' https://example.com",
+		"curl --write-out='%{http_code}' https://example.com",
+		"curl -s -- https://example.com",
+		"curl -XGET https://example.com",
+	]) {
+		assert.equal(check(allowed), true, allowed);
+	}
+	for (const blocked of [
+		"curl",
+		"curl -s",
+		"curl -",
+		"curl --sile https://example.com",
+		"curl --req GET https://example.com",
+		"curl --silent=true https://example.com",
+		"curl --max-time",
+		"curl -H",
+		"curl -X",
+		"curl --expand-url https://example.com",
+		"curl --variable x=1 https://example.com",
+		"curl https://a -: -d x=1 https://b",
+		"curl https://a --next https://b",
+		"curl --unknown-flag https://example.com",
+		"curl -Z https://example.com",
+		"curl -w '%output{out}hi' https://example.com",
+		"curl --write-out='%output{out}hi' https://example.com",
+		"curl --write-out '%OUTPUT{out}hi' https://example.com",
+		"curl file:///etc/passwd",
+		"curl ftp://example.com/a",
+		"curl --url file:///etc/passwd",
+		"curl -- file:///etc/passwd",
+		"curl --request",
+	]) {
+		assert.equal(check(blocked), false, blocked);
+	}
 });
 
 test("sed -i stays blocked while rg/grep -i stay allowed", () => {

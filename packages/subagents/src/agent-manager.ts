@@ -1983,6 +1983,7 @@ export class AgentManager {
 		}
 
 		record.resultFinalizing = true;
+		record.inlineResume = true;
 		try {
 			// Positive evidence for the reap notice: only a live signal means the prompt runs.
 			record.ranThisRun = record.status === "running";
@@ -2020,6 +2021,7 @@ export class AgentManager {
 		} catch (err) {
 			this.failResume(record, err);
 		}
+		record.inlineResume = false;
 		syncDeferredTodos(record);
 		this.detachParentAbort(record);
 		record.resultFinalizing = false;

@@ -724,7 +724,13 @@ describe("AgentManager — the usage hook fires once per assistant message", () 
 		// child's message on top of its own identical one, so anything that summed
 		// records would bill this session for two messages when one was sent. The
 		// double-booking stays — it is what makes a hidden child visible.
-		expect(manager.getRecord(parentId)!.lifetimeUsage).toEqual({ input: 20, output: 10, cacheWrite: 0, cost: 0.002 });
+		expect(manager.getRecord(parentId)!.lifetimeUsage).toEqual({
+			input: 20,
+			output: 10,
+			cacheWrite: 0,
+			cost: 0.002,
+			pricedCalls: 2,
+		});
 	});
 });
 
@@ -779,6 +785,7 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
 			output: 130,
 			cacheWrite: 30,
 			cost: 0.03,
+			pricedCalls: 2,
 		});
 	});
 
@@ -843,7 +850,13 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
 
 		await manager.resume(id, "more");
 
-		expect(manager.getRecord(id)!.lifetimeUsage).toEqual({ input: 70, output: 30, cacheWrite: 5, cost: 0.007 });
+		expect(manager.getRecord(id)!.lifetimeUsage).toEqual({
+			input: 70,
+			output: 30,
+			cacheWrite: 5,
+			cost: 0.007,
+			pricedCalls: 1,
+		});
 		expect(manager.getRecord(id)!.compactionCount).toBe(1);
 	});
 
@@ -2876,7 +2889,13 @@ describe("AgentManager — background resume", () => {
 		expect(onAssistantUsage).toHaveBeenCalledWith({ input: 5, output: 3, cacheWrite: 0, cost: 0 });
 		// Internal record bookkeeping still runs alongside the forwarded callbacks.
 		expect(manager.getRecord(id)!.toolUses).toBe(1);
-		expect(manager.getRecord(id)!.lifetimeUsage).toEqual({ input: 5, output: 3, cacheWrite: 0, cost: 0 });
+		expect(manager.getRecord(id)!.lifetimeUsage).toEqual({
+			input: 5,
+			output: 3,
+			cacheWrite: 0,
+			cost: 0,
+			pricedCalls: 1,
+		});
 	});
 
 	it("queues a background resume when the concurrency pool is full", async () => {

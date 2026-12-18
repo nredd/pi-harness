@@ -59,10 +59,11 @@ describe("showSchedulesMenu", () => {
 	it("cancels the job the user selected", async () => {
 		const a = addJob("alpha job");
 		const b = addJob("beta job");
-		const { ctx } = makeCtx({ pick: (labels) => labels[1] });
+		const { ctx, confirm } = makeCtx({ pick: (labels) => labels[1] });
 
 		await showSchedulesMenu(ctx, scheduler);
 
+		expect(confirm).toHaveBeenCalledWith(`Cancel "${b.name}"?`, expect.any(String), { blockedKind: "permission" });
 		expect(scheduler.list().map((j) => j.id)).toEqual([a.id]);
 		expect(scheduler.list().map((j) => j.id)).not.toContain(b.id);
 	});

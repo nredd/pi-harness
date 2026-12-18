@@ -107,8 +107,8 @@ test("the child policy admits what Plan would and nothing else", () => {
 	const annotated = { ...extensionTool("git_status"), annotations: { readOnlyHint: true } };
 
 	assert.equal(
-		evaluate(call("update_plan", extensionTool("update_plan"))),
-		"Plan mode blocks mutating tool 'update_plan' in a subagent started while planning.",
+		evaluate(call("update_steps", extensionTool("update_steps"))),
+		"Plan mode blocks mutating tool 'update_steps' in a subagent started while planning.",
 	);
 	assert.equal(
 		evaluate(call("mystery", undefined)),

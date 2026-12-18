@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { type AgentDirOptions, resolveAgentDir } from "../agent-dir.ts";
 import { isChildSession } from "../child.ts";
 import type { KitConfig } from "../config.ts";
+import { emitRouterOutcome, queryRouterAdmit } from "../router-admit.ts";
 import { loadModelAliases } from "./aliases.ts";
 import {
 	buildTitlePrompt,
@@ -21,24 +22,29 @@ import {
 const TITLE_TIMEOUT_MS = 20_000;
 const TITLE_MAX_TOKENS = 128;
 
-/** First candidate the registry can resolve and has credentials for. */
-function resolveModel(ctx: ExtensionContext, dirs: AgentDirOptions, titleModel?: string) {
+/** First candidate the registry can resolve, has credentials (or virtual API) for, and router admits. */
+async function resolveModel(pi: ExtensionAPI, ctx: ExtensionContext, dirs: AgentDirOptions, titleModel?: string) {
 	for (const { provider, id } of modelCandidates(titleModel, loadModelAliases(resolveAgentDir(dirs)))) {
 		const model = ctx.modelRegistry.find(provider, id);
-		if (model && ctx.modelRegistry.hasConfiguredAuth(model)) return model;
+		if (!model) continue;
+		if (model.api !== "pi-virtual" && !ctx.modelRegistry.hasConfiguredAuth(model)) continue;
+		const admit = await queryRouterAdmit(pi.events, `${model.provider}/${model.id}`);
+		if (!admit.ok) continue;
+		return model;
 	}
 	return undefined;
 }
 
 /** Ask the model for a title; undefined on any failure. */
 async function generateTitle(
+	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	prompt: string,
 	dirs: AgentDirOptions,
 	titleModel?: string,
 ): Promise<string | undefined> {
 	try {
-		const model = resolveModel(ctx, dirs, titleModel);
+		const model = await resolveModel(pi, ctx, dirs, titleModel);
 		if (!model) return undefined;
 		const stream = ctx.modelRegistry.streamSimple(
 			model,
@@ -49,6 +55,15 @@ async function generateTitle(
 			{ maxTokens: TITLE_MAX_TOKENS, signal: AbortSignal.timeout(TITLE_TIMEOUT_MS) },
 		);
 		const message = await stream.result();
+		emitRouterOutcome(pi.events, message);
+		if (message.usage && typeof pi.appendUsage === "function") {
+			pi.appendUsage({
+				kind: "title",
+				provider: message.provider || model.provider,
+				model: message.model || model.id,
+				usage: message.usage,
+			});
+		}
 		if (message.stopReason === "error" || message.stopReason === "aborted") return undefined;
 		return sanitizeTitle(contentText(message.content));
 	} catch {
@@ -77,7 +92,7 @@ export function register(pi: ExtensionAPI, config: KitConfig, dirs: AgentDirOpti
 
 		attempted = true;
 		const started = generation;
-		const title = await generateTitle(ctx, buildTitlePrompt(exchange), dirs, config.titleModel);
+		const title = await generateTitle(pi, ctx, buildTitlePrompt(exchange), dirs, config.titleModel);
 		if (!title || started !== generation || pi.getSessionName()?.trim()) return;
 		try {
 			pi.setSessionName(title);

@@ -136,3 +136,22 @@ it("compares version numbers before trailing snapshot dates and prefers a curren
 		expect(resolved(models).default).toEqual(["anthropic/claude-sonnet-4"]);
 	}
 });
+
+it("resolves Pi 1.10.0 frontier releases, ranking gpt-6.3-astra above gpt-6.2-astra and excluding specialist variants", () => {
+	const models = [
+		"openai-codex/gpt-6.2-astra",
+		"openai-codex/gpt-6.3-astra",
+		"openai-codex/gpt-6.4-astra-healthcare",
+		"anthropic/claude-fable-5-2",
+		"anthropic/claude-fable-5-3-healthcare",
+		"google-ai-ultra/gemini-4-carbon",
+		"google-ai-ultra/gemini-5-carbon-healthcare",
+	];
+	for (const input of [models, [...models].reverse()]) {
+		expect(resolved(input).frontier).toEqual([
+			"google-ai-ultra/gemini-4-carbon",
+			"anthropic/claude-fable-5-2",
+			"openai-codex/gpt-6.3-astra",
+		]);
+	}
+});

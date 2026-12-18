@@ -62,19 +62,28 @@ export function stubQmd(handler: (args: readonly string[]) => QmdReply | undefin
 	return { calls };
 }
 
-/** Capture the tools and hooks an extension registers. */
-export function createMockPi(): { pi: Loose; tools: Record<string, Loose>; hooks: Record<string, Loose> } {
+/** Capture the tools, hooks, and commands an extension registers. */
+export function createMockPi(): {
+	pi: Loose;
+	tools: Record<string, Loose>;
+	hooks: Record<string, Loose>;
+	commands: Record<string, Loose>;
+} {
 	const tools: Record<string, Loose> = {};
 	const hooks: Record<string, Loose> = {};
+	const commands: Record<string, Loose> = {};
 	const pi = {
 		registerTool(definition: Loose) {
 			tools[definition.name] = definition;
+		},
+		registerCommand(name: string, definition: Loose) {
+			commands[name] = definition;
 		},
 		on(event: string, handler: Loose) {
 			hooks[event] = handler;
 		},
 	};
-	return { pi, tools, hooks };
+	return { pi, tools, hooks, commands };
 }
 
 /** A session context with the given overrides. */

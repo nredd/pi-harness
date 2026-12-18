@@ -22,7 +22,7 @@ import {
 import { resolvePolicy } from "../policy.ts";
 import { currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
-import { textOf } from "../util.ts";
+import { recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
@@ -293,7 +293,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				state.renderedWithResult = false;
 
 				const hasImage = result.content.some((part) => part.type === "image");
-				if (changed) noteResult(member, hasImage);
+				if (changed) noteResult(member, hasImage, context.isError);
 
 				const group = activeGroup(member);
 				if (group) return ZERO;
@@ -309,8 +309,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					// `lastComponent` and call setters on it, so handing them the wrapper on the
 					// next repaint would break their update path.
 					const text = textOf(result);
-					const previewOwnsBody =
-						typeof (result.details as { diff?: unknown } | undefined)?.diff === "string" && !hasDiffBody(text);
+					const previewOwnsBody = typeof recordOf(result.details)?.diff === "string" && !hasDiffBody(text);
 					state.resultBase = rendered;
 					const inner =
 						!selfShell && base?.renderResult && text.trim() && !previewOwnsBody
@@ -359,6 +358,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 	return renderers;
 }
 
+/** Tool renderer resolver that wraps non-native tools with compact collapsed rows and grouping. */
 export const compactToolsResolver: ToolRendererResolver = (toolName, next) => {
 	const base = next();
 	if (resolvePolicy(toolName).density === "native") return base;

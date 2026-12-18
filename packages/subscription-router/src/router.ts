@@ -12,7 +12,7 @@ import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-ag
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import { type AllowanceCooldown, PROVIDER_DENIED, type ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
-import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
+import { type ModelRef, parseAdmitRef, refKey, sameModel } from "./model-ref.ts";
 import {
 	compilePolicy,
 	evaluatePolicy,
@@ -222,7 +222,7 @@ export class Router {
 
 	/** Registry-independent terminal boundary for both cold and warm admission. */
 	admitDenial(ref: string, profiles: ReadonlyMap<string, Profile>): Admission | undefined {
-		const parsed = parseRef(ref);
+		const parsed = parseAdmitRef(ref);
 		if (!parsed) return undefined;
 		if (parsed.provider !== ROUTER_PROVIDER)
 			return this.tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : undefined;
@@ -233,8 +233,8 @@ export class Router {
 	}
 
 	/**
-	 * Admission for a dispatch on `ref` ("provider/id"). A physical model is
-	 * refused only while blocked; one we know nothing about is not ours to veto.
+	 * Admission for a dispatch on `ref` ("provider/id", "router/<profile>", or "@<profile>").
+	 * A physical model is refused only while blocked; one we know nothing about is not ours to veto.
 	 * A `router/<profile>` is refused only when some entry is quota-blocked and
 	 * none is eligible: a chain unusable for config or credential reasons is
 	 * admitted, so the child fails with the real cause instead of a bogus
@@ -243,7 +243,7 @@ export class Router {
 	admit(ref: string, profiles: ReadonlyMap<string, Profile>, env: RouteEnv): Admission {
 		const denied = this.admitDenial(ref, profiles);
 		if (denied) return denied;
-		const parsed = parseRef(ref);
+		const parsed = parseAdmitRef(ref);
 		if (!parsed) return { ok: true };
 		const { provider, id } = parsed;
 		if (provider === ROUTER_PROVIDER) {

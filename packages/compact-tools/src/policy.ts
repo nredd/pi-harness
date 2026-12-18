@@ -1,14 +1,18 @@
 import {
 	DEFAULT_GROUP_KINDS,
-	DEFAULT_TOOL_MODES,
 	type DisplayMode,
 	getConfig,
+	NATIVE_DEFAULT_TOOLS,
 	normalizeDisplayMode,
+	SUBAGENT_HELPER_TOOLS,
 	type ToolConfig,
+	type Verbosity,
 } from "./config.ts";
 
+/** Effective rendering density for a tool row. */
 export type Density = DisplayMode;
 
+/** Resolved display policy for a single tool name. */
 export interface ToolPolicy {
 	/**
 	 * compact: title only (1 content line)
@@ -19,12 +23,8 @@ export interface ToolPolicy {
 	density: Density;
 }
 
-// Built-in densities come from the default configuration itself so the two
-// lists cannot drift apart; the table only backs tools whose config entry was
-// removed programmatically.
-const BUILTIN_POLICY: Record<string, ToolPolicy> = Object.fromEntries(
-	Object.entries(DEFAULT_TOOL_MODES).map(([name, mode]) => [name, { density: mode }]),
-);
+const NATIVE_DEFAULT_SET = new Set<string>(NATIVE_DEFAULT_TOOLS);
+const SUBAGENT_HELPER_SET = new Set<string>(SUBAGENT_HELPER_TOOLS);
 
 function fromToolConfig(config: ToolConfig | undefined, toolName: string): ToolPolicy | undefined {
 	if (!config?.mode) return undefined;
@@ -35,6 +35,19 @@ function fromToolConfig(config: ToolConfig | undefined, toolName: string): ToolP
 	return { density: density === "diff" && toolName !== "edit" ? "preview" : density };
 }
 
+/** Resolve the default display policy for `toolName` under `verbosity` when no explicit override applies. */
+export function defaultPolicyFor(toolName: string, verbosity: Verbosity, fallbackMode?: string): ToolPolicy {
+	if (verbosity === "high") return { density: "native" };
+	if (NATIVE_DEFAULT_SET.has(toolName)) return { density: "native" };
+	if (verbosity === "medium") {
+		if (toolName === "edit") return { density: "diff" };
+		if (SUBAGENT_HELPER_SET.has(toolName)) return { density: "native" };
+	}
+	const density = normalizeDisplayMode(fallbackMode ?? "compact") ?? "compact";
+	return { density: density === "diff" && toolName !== "edit" ? "preview" : density };
+}
+
+/** Resolve the effective {@link ToolPolicy} for `toolName` from the active configuration. */
 export function resolvePolicy(toolName: string): ToolPolicy {
 	const config = getConfig();
 	const exact = fromToolConfig(config.tools[toolName], toolName);
@@ -46,43 +59,45 @@ export function resolvePolicy(toolName: string): ToolPolicy {
 		if (subTool) return subTool;
 	}
 
-	const builtin = BUILTIN_POLICY[toolName];
-	if (builtin) return builtin;
-
-	const density = normalizeDisplayMode(config.default.mode ?? "preview") ?? "preview";
-	return { density: density === "diff" ? "preview" : density };
+	return defaultPolicyFor(toolName, config.verbosity, config.default.mode);
 }
 
 /**
  * Whether one configured kind covers `toolName`. Exact names match as written;
- * `mcp` is shorthand for every MCP tool (Pi registers them as
- * `mcp__<server>__<tool>`), and a trailing `*` makes a prefix such as
- * `mcp__docs__*` cover one server's tools. A bare `*` is not a wildcard: it
- * would pull every compact tool (bash, write, …) into one group and contradict
- * the documented run boundaries.
+ * `*` covers any compact tool call; `mcp` is shorthand for every MCP tool (Pi
+ * registers them as `mcp__<server>__<tool>`), and a trailing `*` makes a prefix
+ * such as `mcp__docs__*` or `git_*` cover a tool family.
  */
 export function kindMatches(kind: string, toolName: string): boolean {
+	if (kind === "*") return true;
 	if (kind === toolName) return true;
 	if (kind === "mcp") return toolName.startsWith("mcp__");
 	if (kind.length > 1 && kind.endsWith("*")) return toolName.startsWith(kind.slice(0, -1));
 	return false;
 }
 
-/** The configured kind that covers `toolName`, or undefined when none does. */
+/** Return the configured kind that covers `toolName`, or `undefined` when none does. */
 export function matchKind(kinds: readonly string[], toolName: string): string | undefined {
 	return kinds.find((kind) => kindMatches(kind, toolName));
 }
 
+/** Return whether `toolName` participates in inter-message activity grouping under the active config. */
 export function isGroupKind(toolName: string): boolean {
 	const config = getConfig();
 	if (!config.grouping.enabled) return false;
-	if (matchKind(config.grouping.kinds, toolName) === undefined) return false;
+	const matched = matchKind(config.grouping.kinds, toolName);
+	if (matched === undefined) return false;
+	const density = resolvePolicy(toolName).density;
 	// A native row is rendered by its base renderer and never goes through our
 	// renderCall, so it can never own a group head. Registering it anyway would
 	// leave the group with an unpaintable head and hide every following row.
-	return resolvePolicy(toolName).density !== "native";
+	if (density === "native") return false;
+	// Wildcard `*` groups consecutive compact calls while letting diff/preview rows stand alone.
+	if (matched === "*") return density === "compact";
+	return true;
 }
 
+/** Return the ordered list of configured grouping kinds, falling back to {@link DEFAULT_GROUP_KINDS}. */
 export function groupKindOrder(): readonly string[] {
 	const kinds = getConfig().grouping.kinds;
 	return kinds.length > 0 ? kinds : DEFAULT_GROUP_KINDS;

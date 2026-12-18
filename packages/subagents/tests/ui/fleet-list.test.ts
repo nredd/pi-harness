@@ -404,7 +404,7 @@ describe("FleetList navigation", () => {
 		expect(h.render().some((l) => l.includes("enter view"))).toBe(true);
 	});
 
-	it("also activates on ← (matches the '← for agents' hint)", () => {
+	it("also activates on ← (matches the '← for tasks' hint)", () => {
 		const h = harness([makeRecord()]);
 		expect(h.press(LEFT)).toEqual({ consume: true });
 	});
@@ -486,21 +486,21 @@ describe("FleetList navigation", () => {
 		h.press(DOWN); // activate, index 0
 		expect(h.press(UP)).toEqual({ consume: true });
 		// back to inactive hint
-		expect(h.render().some((l) => l.includes("← for agents"))).toBe(true);
+		expect(h.render().some((l) => l.includes("← for tasks"))).toBe(true);
 	});
 
 	it("Esc deactivates", () => {
 		const h = harness([makeRecord()]);
 		h.press(DOWN);
 		expect(h.press(ESC)).toEqual({ consume: true });
-		expect(h.render().some((l) => l.includes("← for agents"))).toBe(true);
+		expect(h.render().some((l) => l.includes("← for tasks"))).toBe(true);
 	});
 
 	it("passes non-nav keys through and cancels navigation", () => {
 		const h = harness([makeRecord()]);
 		h.press(DOWN);
 		expect(h.press(RIGHT)).toBeUndefined();
-		expect(h.render().some((l) => l.includes("← for agents"))).toBe(true);
+		expect(h.render().some((l) => l.includes("← for tasks"))).toBe(true);
 	});
 
 	it("ignores all input while disabled and hides the widget", () => {
@@ -612,7 +612,7 @@ describe("FleetList vs other focused components (#123)", () => {
 		expect(h.press(ENTER)).toBeUndefined();
 		expect(h.press(ESC)).toBeUndefined();
 		// and the list dropped back to its inactive hint
-		expect(h.render().some((l) => l.includes("← for agents"))).toBe(true);
+		expect(h.render().some((l) => l.includes("← for tasks"))).toBe(true);
 	});
 
 	it("still activates when the prompt editor has focus", () => {
@@ -653,7 +653,7 @@ describe("FleetList rendering", () => {
 		const h = harness([makeRecord({ description: "Sleep then report 1" })]);
 		const lines = h.render(120);
 		// hint + blank + main + one agent + blank
-		expect(lines[0]).toContain("← for agents");
+		expect(lines[0]).toContain("← for tasks");
 		expect(lines.find((l) => l.includes("main"))).toContain("●"); // main selected by default
 		const agentLine = lines.find((l) => l.includes("Sleep then report 1"))!;
 		expect(agentLine).toContain("○");
@@ -835,7 +835,7 @@ describe("FleetList overlay lifecycle", () => {
 		h.press(DOWN); // active, index 0 (main)
 		h.press(ENTER);
 		expect(h.overlayOpened()).toBe(false); // never opened an overlay
-		expect(h.render().some((l) => l.includes("← for agents"))).toBe(true);
+		expect(h.render().some((l) => l.includes("← for tasks"))).toBe(true);
 	});
 
 	it("keeps the cursor on the viewed agent after closing, even if the list reordered", async () => {

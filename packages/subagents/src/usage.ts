@@ -57,8 +57,8 @@ export function getLifetimeCost(u?: LifetimeUsage): number {
 export function addUsage(into: LifetimeUsage, delta: LifetimeUsage): void {
 	const priced = (into.pricedCalls ?? pricedCalls(into)) + (delta.pricedCalls ?? pricedCalls(delta));
 	const unpriced = (into.unpricedCalls ?? (into.unpriced ? 1 : 0)) + (delta.unpricedCalls ?? (delta.unpriced ? 1 : 0));
+	if (priced > 0) into.pricedCalls = priced;
 	if (unpriced > 0) {
-		into.pricedCalls = priced;
 		into.unpriced = true;
 		into.unpricedCalls = unpriced;
 	}
@@ -131,6 +131,41 @@ export function toReportedUsage(u: LifetimeUsage): ReportedUsage | undefined {
 				: {}),
 		},
 	};
+}
+
+/** Return a shallow copy of a `LifetimeUsage` accumulator. */
+export function cloneUsage(u: LifetimeUsage): LifetimeUsage {
+	return { ...u };
+}
+
+function unpricedCount(u: LifetimeUsage): number {
+	return u.unpricedCalls ?? (u.unpriced ? 1 : 0);
+}
+
+/**
+ * Compute the unreported usage delta (`lifetime - reported`) as a pi `Usage`,
+ * or `undefined` when nothing remains to report.
+ */
+export function subtractUsage(lifetime: LifetimeUsage, reported?: LifetimeUsage): ReportedUsage | undefined {
+	if (!reported) return toReportedUsage(lifetime);
+	const input = Math.max(0, lifetime.input - reported.input);
+	const output = Math.max(0, lifetime.output - reported.output);
+	const cacheWrite = Math.max(0, lifetime.cacheWrite - reported.cacheWrite);
+	const cacheRead = Math.max(0, (lifetime.cacheRead ?? 0) - (reported.cacheRead ?? 0));
+	const cost = Math.max(0, (lifetime.cost ?? 0) - (reported.cost ?? 0));
+	const unpricedCalls = Math.max(0, unpricedCount(lifetime) - unpricedCount(reported));
+	const deltaPricedCalls = Math.max(
+		0,
+		(lifetime.pricedCalls ?? pricedCalls(lifetime)) - (reported.pricedCalls ?? pricedCalls(reported)),
+	);
+	return toReportedUsage({
+		input,
+		output,
+		cacheWrite,
+		...(cacheRead > 0 ? { cacheRead } : {}),
+		...(cost > 0 ? { cost } : {}),
+		...(unpricedCalls > 0 ? { unpriced: true as const, unpricedCalls, pricedCalls: deltaPricedCalls } : {}),
+	});
 }
 
 /**

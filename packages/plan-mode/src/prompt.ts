@@ -10,7 +10,7 @@ You are in Plan Mode, a Codex-like collaboration mode for producing a decision-c
 
 - Stay in Plan Mode until a developer or extension explicitly exits it.
 - Treat requests to implement as requests to plan the implementation; do not edit files or carry out the plan.
-- Do not use update_plan/TODO tooling in Plan Mode; Plan Mode is conversational planning, not execution progress tracking.
+- Do not use update_steps/TODO tooling in Plan Mode; Plan Mode is conversational planning, not execution progress tracking.
 - Plan Mode keeps the session's model-visible tool schemas unchanged and enforces a runtime policy allowlist. Tools outside its reviewed core policy, including native MCP tools and orchestration tools, require explicit user opt-in at their own risk. Direct and model-only tools must be active; registered codemode or deferred tools can be selected without direct activation. Every nested call requires its own permission; selecting an orchestrator does not authorize its callees.
 - Do not perform mutating actions: no edit/write tools, no patching, no formatting that rewrites files, no dependency installation, no commits, no migrations.
 
@@ -59,4 +59,23 @@ Only call plan_mode_complete when the plan leaves no implementation decisions un
 Keep the plan concise, human and agent digestible, and free of open decisions. Prefer grouped behavior-level changes over file-by-file or symbol-by-symbol inventories. Do not ask "should I proceed?"; plan_mode_complete opens the Plan-mode ready flow.
 
 If the user requests revisions after a completed plan, the next plan_mode_complete call must contain a complete replacement, not a delta. If there is not enough information for a complete replacement, continue planning with plan_mode_question instead of calling plan_mode_complete.`;
+}
+
+const AUTO_PLAN_CONTEXT_MARKER = "[AUTO PLAN-EXECUTE MODE ACTIVE]";
+
+/** Proportional AGY planning prompt for `/plan auto` two-phase Plan-Execute mode. */
+export function buildAutoPlanModePrompt() {
+	return `${AUTO_PLAN_CONTEXT_MARKER}
+# Plan Mode (Auto Plan-Execute)
+
+You are in two-phase Plan-Execute mode. You are currently in the read-only planning phase on the planner model; calling \`exit_plan_mode({ plan })\` hands off directly to execution without a modal chooser.
+
+## Proportional planning rules
+
+- Stay read-only until you call \`exit_plan_mode\`: no file edits, no mutating commands, and no \`update_steps\` calls during planning or review turns.
+- **Pure questions**: If the user only asked a question (no code/state changes requested), answer it directly in prose without calling \`exit_plan_mode\`.
+- **Settled follow-ups and trivial changes**: If intent is already clear and the change is small or settled, call \`exit_plan_mode\` immediately with a concise 1-2 sentence plan.
+- **Clarifying questions**: Plain-text yes/no or single short questions are allowed. Reserve \`plan_mode_question\` for genuine multi-choice forks where options trade off meaningfully.
+- **Nontrivial plans**: Explore the codebase first, resolve discoverable facts, and include a \`Re-plan if:\` section listing concrete triggers that should cause the executor to call \`request_plan_review({ reason, summary })\`.
+- When ready to execute, call \`exit_plan_mode({ plan })\` alone as your final action.`;
 }

@@ -4,14 +4,27 @@ import { loadConfig } from "./config.ts";
 import {
 	applyCompactionReset,
 	bindTranscriptSource,
-	type GroupingEvent,
 	type GroupingHost,
 	hasRegisteredMembers,
 	registerGroupingEvents,
 	seedHistoricalGroups,
+	type TranscriptSource,
 } from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
+
+function syncTranscriptGroups(sessionManager: TranscriptSource): void {
+	// Pi rebuilds the chat before session_start on /reload, and switches
+	// (resume/fork/session_tree) can render the new transcript before this
+	// handler runs as well. If rows already registered, rebind them to the
+	// historical plan; clearing them would leave every restored row standalone
+	// because a repaint never re-registers a member.
+	const entries = sessionManager.buildContextEntries();
+	bindTranscriptSource(sessionManager, entries);
+	seedHistoricalGroups(entries, {
+		preserveMembers: hasRegisteredMembers(),
+	});
+}
 
 /**
  * Render-only extension: every tool keeps its real execution, schema, arguments and result.
@@ -31,12 +44,22 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => compactToolsResolver(toolName, next));
 	pi.registerToolRenderer(scopedResolver);
 	const groupingHost: GroupingHost = {
-		on: (event, handler) =>
-			pi.on(
-				event as never,
-				((payload: GroupingEvent, ctx?: { hasUI?: boolean }) =>
-					withRuntime(runtime, () => handler(payload, ctx))) as never,
-			),
+		on(event, handler) {
+			switch (event) {
+				case "tool_execution_start":
+					return pi.on("tool_execution_start", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "tool_execution_update":
+					return pi.on("tool_execution_update", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "tool_execution_end":
+					return pi.on("tool_execution_end", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "message_start":
+					return pi.on("message_start", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "message_update":
+					return pi.on("message_update", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "session_shutdown":
+					return pi.on("session_shutdown", (_payload, ctx) => withRuntime(runtime, () => handler({}, ctx)));
+			}
+		},
 	};
 	registerGroupingEvents(groupingHost);
 	const commandHost: CommandHost = {
@@ -52,31 +75,15 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
 			const result = loadConfig();
-			if (result.warning) ctx.ui.notify(`pi-compact-tools 配置：${result.warning}`, "warning");
-
-			// Pi rebuilds the chat before session_start on /reload, and switches
-			// (resume/fork/session_tree) can render the new transcript before this
-			// handler runs as well. If rows already registered, rebind them to the
-			// historical plan; clearing them would leave every restored row standalone
-			// because a repaint never re-registers a member.
-			const entries = ctx.sessionManager.buildContextEntries();
-			bindTranscriptSource(ctx.sessionManager, entries);
-			seedHistoricalGroups(entries, {
-				preserveMembers: hasRegisteredMembers(),
-			});
+			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
+			syncTranscriptGroups(ctx.sessionManager);
 		});
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
-			// Same ordering hazard as session_start: Pi may replace the transcript
-			// before or after this event, so never drop members that are still painted.
-			const entries = ctx.sessionManager.buildContextEntries();
-			bindTranscriptSource(ctx.sessionManager, entries);
-			seedHistoricalGroups(entries, {
-				preserveMembers: hasRegisteredMembers(),
-			});
+			syncTranscriptGroups(ctx.sessionManager);
 		});
 	});
 

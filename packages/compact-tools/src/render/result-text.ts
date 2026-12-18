@@ -1,5 +1,5 @@
 import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
-import { sanitizeText, textOf } from "../util.ts";
+import { recordOf, sanitizeText, textOf } from "../util.ts";
 
 const DIFF_HEADER = /^(?:@@|\+\+\+|---)/;
 
@@ -20,7 +20,7 @@ export function resultTextLines(result: AgentToolResult<unknown>, theme: Theme):
 
 /** Diff payload that the tool put in `details` rather than in the text body. */
 export function diffBodyLines(result: AgentToolResult<unknown>, theme: Theme): string[] | undefined {
-	const diff = (result.details as { diff?: unknown } | undefined)?.diff;
+	const diff = recordOf(result.details)?.diff;
 	if (typeof diff !== "string" || !diff.trim()) return undefined;
 	return sanitizeText(diff)
 		.split(/\r?\n/)

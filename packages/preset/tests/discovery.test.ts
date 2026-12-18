@@ -224,7 +224,7 @@ test("packed package resources load through Pi after an isolated npm install", (
 		assert.ok(loader.getSkills().skills.every((entry) => entry.filePath.startsWith(`${installed}/`)));
 		setPackageAgentsGate(["pi-preset"]);
 		const agents = loadCustomAgents(box.cwd, { homeDir: box.home });
-		assert.equal(agents.size, 13);
+		assert.equal(agents.size, 14);
 		assert.ok([...agents.values()].every((agent) => agent.source === "package"));
 		assert.deepEqual(packageAgentDirs(box.cwd, { homeDir: box.home }), [join(installed, "agents")]);
 	}));
@@ -311,6 +311,7 @@ test("package agents load with the shared skills, independently of Pi's source f
 				"critic",
 				"debugger",
 				"general-purpose",
+				"memory-sleep",
 				"orchestrator",
 				"principal-investigator",
 				"researcher",
@@ -354,7 +355,7 @@ test("a global agent copy shadows the packaged agent until it is retired, then o
 				.map(([name, agent]): Origin => [name, agent.source, agent.sourcePath])
 				.sort(([a], [b]) => a.localeCompare(b));
 		const overlap = sources();
-		assert.equal(overlap.length, 13);
+		assert.equal(overlap.length, 14);
 		assert.deepEqual(
 			overlap.find(([name]) => name === "critic"),
 			["critic", "global", copy],
@@ -362,7 +363,7 @@ test("a global agent copy shadows the packaged agent until it is retired, then o
 		assert.ok(overlap.filter(([name]) => name !== "critic").every(([, source]) => source === "package"));
 		rmSync(copy);
 		const retired = sources();
-		assert.equal(retired.length, 13);
+		assert.equal(retired.length, 14);
 		assert.ok(
 			retired.every(([name, source, path]) => source === "package" && path === join(pkgRoot, `agents/${name}.md`)),
 		);
@@ -391,7 +392,7 @@ test("declared subagent agents resolve inside the package and parse with Pi's fr
 	const dir = resolve(pkgRoot, pi.subagents.agents[0] ?? "");
 	assert.ok(dir.startsWith(`${pkgRoot}/`));
 	const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
-	assert.equal(files.length, 13);
+	assert.equal(files.length, 14);
 	for (const file of files) {
 		const { frontmatter } = parseFrontmatter(readFileSync(join(dir, file), "utf8"));
 		assert.equal(frontmatter.name, file.replace(/\.md$/, ""));

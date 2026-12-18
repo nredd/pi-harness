@@ -4,8 +4,11 @@ import {
 	classifyPlanModeTool,
 	decideBlockedCommand,
 	explainDecision,
+	findBlockedBashOptions,
+	findBlockedManageTaskCall,
 	findBlockedPowerShellCommandSegment,
 	findBlockedSshExecCall,
+	MANAGE_TASK_TOOL_NAME,
 	readCommand,
 	type ShellPolicyOptions,
 	SSH_EXEC_TOOL_NAME,
@@ -18,6 +21,8 @@ import {
  * versioned contract so the host never imports this package.
  */
 export const PLAN_MODE_STATE_QUERY = "pi-plan-mode:state-query";
+/** Channel extensions query for the live Plan-Execute mode, phase, plan, and `Re-plan if:` triggers. */
+export const PLAN_MODE_STATE_SNAPSHOT = "pi-plan-mode:state-snapshot";
 export const PLAN_MODE_STATE_VERSION = 1;
 
 /**
@@ -31,8 +36,8 @@ export const PLAN_MODE_GATE_QUERY = "pi-plan-mode:gate-query";
 /** `@nredd/pi-subagents` tools that start or resume a child; refused in Plan without a gate. */
 export const SUBAGENT_SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "SubagentWorkflow", "steer_subagent"]);
 
-/** Built-in tools Plan mode never runs, in the planner or in a child it started. */
-export const BLOCKED_MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "update_plan"]);
+/** Tools Plan mode never runs while planning, in the planner or in a child it started. */
+export const BLOCKED_MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "update_steps"]);
 
 /** One tool call inside a child session, with the child's own metadata for the tool. */
 export interface PlanModeChildToolCall {
@@ -60,6 +65,23 @@ export interface PlanModeStateQuery {
 	reply: (state: PlanModeStateSnapshot) => void;
 }
 
+/** Live Plan-Execute state snapshot published to compaction spine and `/handoff` consumers. */
+export interface PlanModeLiveSnapshot {
+	active: boolean;
+	mode: "off" | "manual" | "auto";
+	phase: "idle" | "planning" | "executing" | "review";
+	planTitle?: string;
+	plan?: string;
+	replanTriggers?: readonly string[];
+}
+
+/** Synchronous `pi.events` query payload for {@link PLAN_MODE_STATE_SNAPSHOT}. */
+export interface PlanModeStateSnapshotQuery {
+	version: typeof PLAN_MODE_STATE_VERSION;
+	sessionId?: string;
+	reply: (snap: PlanModeLiveSnapshot | undefined) => void;
+}
+
 type ShellSettings = Pick<PlanModeSettings, "safeSubcommands" | "trustedDirectories">;
 
 /**
@@ -74,10 +96,20 @@ export function blockedShellCallReason(
 ): string | undefined {
 	const shellOptions = { ...options, trustedDirectories: settings.trustedDirectories };
 	if (toolName === "bash") {
+		const blockedOption = findBlockedBashOptions(input);
+		if (blockedOption !== undefined) {
+			return `Plan mode blocks bash call: ${blockedOption}.`;
+		}
 		const decision = decideBlockedCommand(readCommand(input), settings.safeSubcommands, shellOptions);
 		if (decision !== undefined) {
 			const why = explainDecision(decision);
 			return `Plan mode blocks bash commands outside its reviewed inspection policy or containing explicitly unsafe arguments.\nBlocked command: ${decision.segment}\nOffending token: ${why.token} (${why.reason})`;
+		}
+	}
+	if (toolName === MANAGE_TASK_TOOL_NAME) {
+		const blocked = findBlockedManageTaskCall(input);
+		if (blocked !== undefined) {
+			return `Plan mode blocks manage_task calls outside its read-only inspection actions.\nBlocked: ${blocked}`;
 		}
 	}
 	if (toolName === SSH_EXEC_TOOL_NAME) {
@@ -150,6 +182,21 @@ export function answerPlanModeStateQueries(
 			state = { version: PLAN_MODE_STATE_VERSION, active: true, sessionId: undefined, evaluate: refuseEverything };
 		}
 		query.reply(state);
+	});
+}
+
+/**
+ * Answers {@link PLAN_MODE_STATE_SNAPSHOT} synchronously with the current Plan mode snapshot.
+ * If the query supplies a `sessionId` that does not match the active session, replies `undefined`.
+ */
+export function answerPlanModeStateSnapshots(
+	pi: Pick<ExtensionAPI, "events">,
+	snapshot: (sessionId?: string) => PlanModeLiveSnapshot | undefined,
+): void {
+	pi.events.on(PLAN_MODE_STATE_SNAPSHOT, (data) => {
+		const query = data as Partial<PlanModeStateSnapshotQuery> | undefined;
+		if (query?.version !== PLAN_MODE_STATE_VERSION || typeof query.reply !== "function") return;
+		query.reply(snapshot(typeof query.sessionId === "string" ? query.sessionId : undefined));
 	});
 }
 

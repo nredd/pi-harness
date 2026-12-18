@@ -7,12 +7,22 @@ import { onTestFinished, test } from "vitest";
 import planMode from "../src/plan-mode.ts";
 import {
 	classifyPlanModeTool,
+	findBlockedBashOptions,
+	findBlockedManageTaskCall,
 	findBlockedSshExecCall,
 	isAnnotatedReadOnlyTool,
+	isPlanManageTaskTool,
+	isPlanSessionKitBashTool,
 	isPlanSshExecTool,
 	isPlanWebTool,
 } from "../src/tool-policy.ts";
-import { defaultPlanModeToolNames, snapshotPlanModeSelectedNames, toolPolicyLabel } from "../src/tool-selection.ts";
+import {
+	defaultPlanModeToolNames,
+	filterAvailableSelectedToolNames,
+	planModeToolSelection,
+	snapshotPlanModeSelectedNames,
+	toolPolicyLabel,
+} from "../src/tool-selection.ts";
 import { builtinTool, createPlanContext, createPlanPi, extensionTool, PLAN_WEB_TOOLS } from "./fixtures/support.ts";
 
 /** The mock event map erases handler results; restore the async tool-call contract for assertions. */
@@ -344,4 +354,157 @@ test("Plan freezes inactive trusted web tools and web_enable so the planner can 
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	}
+});
+
+test("inactive trusted web tools stay selectable in planModeToolSelection, startWithTools, toolSummary, and settings toggle-tool (#1686)", async () => {
+	const webSearch = extensionTool("web_search");
+	const other = extensionTool("other_tool");
+	const activeNames = new Set(["read", "web_enable"]);
+	const selection = planModeToolSelection(webSearch, activeNames, false);
+	assert.equal(selection.disabled, false);
+	assert.equal(selection.label, "web_search");
+	assert.equal(planModeToolSelection(other, activeNames, false).disabled, true);
+	assert.deepEqual(filterAvailableSelectedToolNames(["web_search", "other_tool"], [webSearch, other], activeNames), [
+		"web_search",
+	]);
+
+	let capturedLaunchOptions:
+		| {
+				toolSummary(selectedNames: ReadonlySet<string>): string;
+				startWithTools(names: string[], signal: AbortSignal): void;
+		  }
+		| undefined;
+	const mock = createPlanPi({
+		activeTools: ["read", "web_enable"],
+		allTools: [builtinTool("read"), extensionTool("web_enable"), webSearch, other],
+	});
+	planMode(mock.pi, {
+		readSettings: async () => ({ kind: "missing" as const }),
+		loadInteractiveUi: async () => {
+			const real = await import("../src/interactive-ui.ts");
+			return {
+				...real,
+				showPlanLaunchMenu: async (_ctx, options) => {
+					capturedLaunchOptions = options;
+					const summary = options.toolSummary(new Set(["read", "web_search", "other_tool"]));
+					assert.match(summary, /web_search/);
+					assert.doesNotMatch(summary, /other_tool/);
+					options.startWithTools(["read", "web_search", "other_tool"], options.signal);
+				},
+			};
+		},
+	});
+	const context = createPlanContext({ hasUI: true, mode: "tui" });
+	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+	await mock.commands.get("plan")?.handler("tools", context.ctx);
+	assert.ok(capturedLaunchOptions);
+	const hook = mock.handlers.get("tool_call")?.[0] as ToolCallHook | undefined;
+	assert.ok(hook);
+	mock.pi.setActiveTools(["read", "web_enable", "web_search"]);
+	assert.equal(await hook({ toolName: "web_search", input: {} }, context.ctx), undefined);
+
+	// Settings menu toggle-tool also accepts inactive trusted web tools.
+	const settingsDir = makeTestTempDir("plan-web-toggle-", onTestFinished);
+	const settingsPath = join(settingsDir, "pi-plan-mode.json");
+	const { createTuiHarness } = await import("@narumitw/pi-tui-kit/testing");
+	const { showPlanModeSettings } = await import("../src/settings-menu.ts");
+	const tui = createTuiHarness();
+	const savedPatches: unknown[] = [];
+	const menuCtx = createPlanContext({ hasUI: true, mode: "tui", custom: tui.custom });
+	const running = showPlanModeSettings(menuCtx.ctx, {
+		tools: [webSearch],
+		activeToolNames: ["read"],
+		signal: new AbortController().signal,
+		isCurrent: () => true,
+		settingsPath,
+		updateSettings: async (patch) => {
+			savedPatches.push(patch);
+			return { thinkingLevel: "inherit", defaultPlanTools: patch.defaultPlanTools ? [...patch.defaultPlanTools] : [] };
+		},
+		onSaved: () => {},
+	});
+	await tui.waitForOpen();
+	tui.press("tui.select.down");
+	tui.press("tui.select.confirm");
+	await tui.waitForPending();
+	await tui.waitForOpen();
+	tui.press("tui.select.confirm");
+	await tui.waitForPending();
+	await tui.waitForOpen();
+	tui.press("ctrl+c");
+	await running;
+	assert.equal(savedPatches.length, 1);
+});
+
+test("trusted @nredd/pi-session-kit bash and manage_task policies in Plan mode", async () => {
+	const sessionKitBash = {
+		...extensionTool("bash"),
+		sourceInfo: {
+			source: "@nredd/pi-session-kit",
+			scope: "user",
+			origin: "package",
+			path: "/checkout/packages/session-kit/src/index.ts",
+		},
+	} as ToolInfo;
+	const untrustedBash = {
+		...extensionTool("bash"),
+		sourceInfo: { source: "auto", scope: "project", origin: "top-level", path: "/repo/.pi/extensions/bash.ts" },
+	} as ToolInfo;
+	const otherUserBash = {
+		...extensionTool("bash"),
+		sourceInfo: { source: "local", scope: "user", origin: "top-level" },
+	} as ToolInfo;
+	assert.equal(isPlanSessionKitBashTool(sessionKitBash), true);
+	assert.equal(isPlanSessionKitBashTool(untrustedBash), false);
+	assert.equal(isPlanSessionKitBashTool(otherUserBash), false);
+	assert.equal(classifyPlanModeTool(sessionKitBash), "limited");
+	assert.equal(toolPolicyLabel(sessionKitBash), "limited (session-kit)");
+	assert.deepEqual(defaultPlanModeToolNames([builtinTool("read"), sessionKitBash], undefined), ["read", "bash"]);
+
+	assert.equal(findBlockedBashOptions(null), undefined);
+	assert.equal(findBlockedBashOptions({ command: "ls" }), undefined);
+	assert.match(findBlockedBashOptions({ command: "ls", isDaemon: true }) ?? "", /isDaemon: true/);
+	assert.match(findBlockedBashOptions({ command: "ls", pty: true }) ?? "", /pty: true/);
+
+	const manageTask = extensionTool("manage_task");
+	assert.equal(isPlanManageTaskTool(manageTask), true);
+	assert.equal(classifyPlanModeTool(manageTask), "read-only");
+	assert.equal(toolPolicyLabel(manageTask), "read-only (gated manage_task)");
+	assert.equal(findBlockedManageTaskCall({ action: "list" }), undefined);
+	assert.equal(findBlockedManageTaskCall({ action: "status", taskId: "t1" }), undefined);
+	assert.match(findBlockedManageTaskCall({ action: "send_input" }) ?? "", /send_input/);
+	assert.match(findBlockedManageTaskCall({ action: "kill" }) ?? "", /kill/);
+	assert.match(findBlockedManageTaskCall({ action: "" }) ?? "", /must be 'list' or 'status'/);
+	assert.match(findBlockedManageTaskCall(null) ?? "", /input is not an object/);
+
+	const mock = createPlanPi({
+		activeTools: ["read", "bash", "manage_task"],
+		allTools: [builtinTool("read"), sessionKitBash, manageTask],
+	});
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const context = createPlanContext();
+	const hook = mock.handlers.get("tool_call")?.[0] as ToolCallHook | undefined;
+	assert.ok(hook);
+	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+
+	assert.equal(await hook({ toolName: "bash", input: { command: "git status" } }, context.ctx), undefined);
+	assert.match(
+		(await hook({ toolName: "bash", input: { command: "git status", isDaemon: true } }, context.ctx))?.reason ?? "",
+		/isDaemon: true/,
+	);
+	assert.match(
+		(await hook({ toolName: "bash", input: { command: "git status", pty: true } }, context.ctx))?.reason ?? "",
+		/pty: true/,
+	);
+	assert.equal(await hook({ toolName: "manage_task", input: { action: "list" } }, context.ctx), undefined);
+	assert.equal(await hook({ toolName: "manage_task", input: { action: "status" } }, context.ctx), undefined);
+	assert.match(
+		(await hook({ toolName: "manage_task", input: { action: "send_input" } }, context.ctx))?.reason ?? "",
+		/manage_task/,
+	);
+	assert.match(
+		(await hook({ toolName: "manage_task", input: { action: "kill" } }, context.ctx))?.reason ?? "",
+		/manage_task/,
+	);
 });
