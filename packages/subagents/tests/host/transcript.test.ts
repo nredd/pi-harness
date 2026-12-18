@@ -356,13 +356,10 @@ it.each([
 	child.setResponses([fauxAssistantMessage("CHILD HISTORY PROOF")]);
 
 	h.setResponses([
-		fauxAssistantMessage(
-			[fauxToolCall("update_steps", { steps: [{ title: "History task", status: "pending" }] })],
-			{
-				timestamp: Date.parse("2000-06-01T12:00:00Z"),
-				stopReason: "toolUse",
-			},
-		),
+		fauxAssistantMessage([fauxToolCall("update_steps", { steps: [{ title: "History task", status: "pending" }] })], {
+			timestamp: Date.parse("2000-06-01T12:00:00Z"),
+			stopReason: "toolUse",
+		}),
 		fauxAssistantMessage(
 			[
 				fauxToolCall("Agent", {
