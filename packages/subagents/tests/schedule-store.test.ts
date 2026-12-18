@@ -219,15 +219,89 @@ describe("run claims", () => {
 		expect(store.claim("j", owner, until - 1, { at: until, schedule: "1m" })?.job.lastStatus).toBe("running");
 	});
 
-	it("renews only the caller's own lease", () => {
+	it("renews only the caller's own lease and matching claimId", () => {
 		const dir = makeTestTempDir("claim-", onTestFinished);
 		const store = new ScheduleStore(join(dir, "s.json"));
 		store.add({ ...base, runOwner: { pid: process.pid + 1, leaseUntil: 5 } });
 		store.renewLease("j", { pid: process.pid, leaseUntil: 99 });
 		expect(store.get("j")?.runOwner?.leaseUntil).toBe(5);
 		store.renewLease("missing", owner);
-		store.add({ ...base, id: "k", runOwner: { pid: process.pid, leaseUntil: 5 } });
+		store.add({ ...base, id: "k", runOwner: { pid: process.pid, leaseUntil: 5, claimId: "tok-1" } });
 		store.renewLease("k", { pid: process.pid, leaseUntil: 99 });
 		expect(store.get("k")?.runOwner?.leaseUntil).toBe(99);
+		store.update("k", { runOwner: { pid: process.pid, leaseUntil: 10, claimId: "tok-1" } });
+		store.renewLease("k", { pid: process.pid, leaseUntil: 50, claimId: "tok-2" });
+		expect(store.get("k")?.runOwner?.leaseUntil).toBe(10);
+		store.renewLease("k", { pid: process.pid, leaseUntil: 75, claimId: "tok-1" });
+		expect(store.get("k")?.runOwner?.leaseUntil).toBe(75);
+	});
+
+	it("reclaims a stale running quota-park slot only when recoverPark is true", () => {
+		const dir = makeTestTempDir("recover-park-", onTestFinished);
+		const store = new ScheduleStore(join(dir, "s.json"));
+		const target = Date.parse("2020-01-01T01:00:00.000Z");
+		const slot = { at: target, schedule: new Date(target).toISOString() };
+		const deadOwner = { pid: 2 ** 31 - 2, leaseUntil: target + 1000, claimId: "dead-tok" };
+		const park = {
+			...base,
+			id: "p",
+			schedule: slot.schedule,
+			scheduleType: "once" as const,
+			quotaParked: true,
+			lastStatus: "running" as const,
+			lastSlot: target,
+			runOwner: deadOwner,
+		};
+		store.add(park);
+		const nextOwner = { pid: process.pid, leaseUntil: target + 5000, claimId: "new-tok" };
+		// Default recoverPark=false refuses the spent slot.
+		expect(store.claim("p", nextOwner, target, slot)).toBeUndefined();
+		// Earlier slot is never recoverable.
+		expect(store.claim("p", nextOwner, target, { at: target - 1, schedule: slot.schedule }, true)).toBeUndefined();
+		// Non-quota-parked job is not recoverable.
+		store.update("p", { quotaParked: false });
+		expect(store.claim("p", nextOwner, target, slot, true)).toBeUndefined();
+		// Non-running job is not recoverable.
+		store.update("p", { quotaParked: true, lastStatus: "error" });
+		expect(store.claim("p", nextOwner, target, slot, true)).toBeUndefined();
+		// Live foreign owner blocks recovery.
+		store.update("p", {
+			lastStatus: "running",
+			runOwner: { pid: process.ppid, leaseUntil: target + 1000, claimId: "live" },
+		});
+		expect(store.claim("p", nextOwner, target, slot, true)).toBeUndefined();
+		// Dead owner allows recovery and clears prior status.
+		store.update("p", { runOwner: deadOwner });
+		const claimed = store.claim("p", nextOwner, target, slot, true);
+		expect(claimed).toBeDefined();
+		expect(claimed?.prior).toBeUndefined();
+		expect(claimed?.job.runOwner).toEqual(nextOwner);
+	});
+
+	it("commits a claim atomically only when id, schedule, and claimId still match", () => {
+		const dir = makeTestTempDir("commit-claim-", onTestFinished);
+		const path = join(dir, "s.json");
+		const store = new ScheduleStore(path);
+		const other = new ScheduleStore(path);
+		expect(store.commitClaim("missing", "tok-1", "1m", { enabled: false })).toBeUndefined();
+		store.add({ ...base, runOwner: { pid: process.pid, leaseUntil: 100, claimId: "tok-1" } });
+		// Mismatched schedule
+		expect(store.commitClaim("j", "tok-1", "5m", { enabled: false })).toBeUndefined();
+		expect(store.get("j")?.enabled).toBe(true);
+		// Mismatched claimId
+		expect(store.commitClaim("j", "tok-2", "1m", { enabled: false })).toBeUndefined();
+		expect(store.get("j")?.enabled).toBe(true);
+		// Missing runOwner
+		other.reload();
+		other.update("j", { runOwner: undefined });
+		expect(store.commitClaim("j", "tok-1", "1m", { enabled: false })).toBeUndefined();
+		// Matching commit succeeds
+		other.update("j", { runOwner: { pid: process.pid, leaseUntil: 100, claimId: "tok-1" } });
+		const committed = store.commitClaim("j", "tok-1", "1m", { enabled: false, lastStatus: "error" });
+		expect(committed).toMatchObject({ id: "j", enabled: false, lastStatus: "error" });
+		// Removed on disk by another store instance
+		other.reload();
+		other.remove("j");
+		expect(store.commitClaim("j", "tok-1", "1m", { enabled: true })).toBeUndefined();
 	});
 });

@@ -494,6 +494,8 @@ export interface RunOwner {
 	pid: number;
 	/** Epoch ms; the owner renews it while running, so a crashed owner's claim lapses. */
 	leaseUntil: number;
+	/** Opaque per-claim token; distinguishes a superseded claim from a newer owner. */
+	claimId?: string;
 }
 
 export interface ScheduledSubagent {

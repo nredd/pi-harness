@@ -207,8 +207,10 @@ export class ScheduleStore {
 	/**
 	 * Claim a fire under the store lock: reload, verify the job is still enabled,
 	 * before its deadline, still on the schedule `slot` was armed for, for a slot
-	 * later than the last claimed one, and not held by another live process, then
-	 * write `lastStatus: "running"`, the owner and `lastSlot` in the same write.
+	 * later than the last claimed one (or reclaiming the same slot of a quota-parked
+	 * job left `"running"` by a dead/lapsed owner when `recoverPark` is true), and not
+	 * held by another live process, then write `lastStatus: "running"`, the owner and
+	 * `lastSlot` in the same write.
 	 * Returns the job (with the status it replaced as `prior`), or undefined when the fire is lost.
 	 */
 	claim(
@@ -216,17 +218,51 @@ export class ScheduleStore {
 		owner: RunOwner,
 		now: number,
 		slot: FireSlot,
+		recoverPark = false,
 	): { job: ScheduledSubagent; prior: ScheduledSubagent["lastStatus"] } | undefined {
 		return this.withLock(() => {
 			const job = this.jobs.get(id);
 			if (!job?.enabled) return undefined;
 			if (job.until !== undefined && now >= new Date(job.until).getTime()) return undefined;
 			if (job.schedule !== slot.schedule) return undefined;
-			if (job.lastSlot !== undefined && slot.at <= job.lastSlot) return undefined;
+			let recovered = false;
+			if (job.lastSlot !== undefined && slot.at <= job.lastSlot) {
+				recovered =
+					recoverPark &&
+					slot.at === job.lastSlot &&
+					job.quotaParked === true &&
+					job.lastStatus === "running" &&
+					!foreignOwnerLive(job.runOwner, now);
+				if (!recovered) return undefined;
+			}
 			if (job.lastStatus === "running" && foreignOwnerLive(job.runOwner, now)) return undefined;
 			const claimed: ScheduledSubagent = { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
 			this.jobs.set(id, claimed);
-			return { job: claimed, prior: job.lastStatus };
+			return { job: claimed, prior: recovered ? undefined : job.lastStatus };
+		});
+	}
+
+	/**
+	 * Atomically verify under the store lock that `id` still exists on `schedule`
+	 * with `runOwner.claimId === claimId`, apply `patch`, and return the updated job.
+	 * Returns `undefined` without mutating the store if the job was removed, edited,
+	 * or its claim was superseded.
+	 */
+	commitClaim(
+		id: string,
+		claimId: string,
+		schedule: string,
+		patch: Partial<ScheduledSubagent>,
+	): ScheduledSubagent | undefined {
+		if (!this.jobs.has(id)) return undefined;
+		return this.withLock(() => {
+			const existing = this.jobs.get(id);
+			if (!existing || existing.schedule !== schedule || existing.runOwner?.claimId !== claimId) {
+				return undefined;
+			}
+			const updated = { ...existing, ...patch };
+			this.jobs.set(id, updated);
+			return updated;
 		});
 	}
 
@@ -235,7 +271,9 @@ export class ScheduleStore {
 		if (!this.jobs.has(id)) return;
 		this.withLock(() => {
 			const job = this.jobs.get(id);
-			if (job?.runOwner?.pid === owner.pid) this.jobs.set(id, { ...job, runOwner: owner });
+			if (job?.runOwner?.pid === owner.pid && (owner.claimId === undefined || job.runOwner.claimId === owner.claimId)) {
+				this.jobs.set(id, { ...job, runOwner: owner });
+			}
 		});
 	}
 

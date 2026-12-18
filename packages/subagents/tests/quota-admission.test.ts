@@ -1030,4 +1030,213 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 			setModelTiers(undefined, undefined);
 		}
 	});
+
+	it("keeps a park enabled across two concurrent schedulers on one shared store (same-target re-park and stop-after-loss)", async () => {
+		const target = savedPark("shared-park", 3_600_000);
+		const storePath = store.path;
+		const otherStore = new ScheduleStore(storePath);
+		const otherScheduler = new SubagentScheduler();
+		let pendingReply: ((data: { ok: boolean; resetAt?: number; waitMs?: number }) => void) | undefined;
+		const busA = routerBus(() => "silent");
+		busA.events.on(ADMIT_CHANNEL, (raw) => {
+			const req = raw as { requestId: string };
+			pendingReply = (data) => busA.events.emit(`${ADMIT_CHANNEL}:reply:${req.requestId}`, { success: true, data });
+		});
+		const c = {
+			cwd: "/tmp",
+			model: MODEL,
+			modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+			sessionManager: { getSessionId: () => "sess-1" },
+		} as any;
+		const busB = routerBus(() => "silent");
+		scheduler.start({ events: busA.events } as any, c, manager, store);
+		otherScheduler.start({ events: busB.events } as any, c, manager, otherStore);
+		try {
+			// Scheduler A wins the claim at PARKED_RESUME_DELAY_MS; Scheduler B loses it.
+			await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+			expect(pendingReply).toBeDefined();
+			expect(busB.requests).toEqual([]);
+			const afterContention = new ScheduleStore(storePath).get("shared-park");
+			expect(afterContention).toMatchObject({ enabled: true, lastStatus: "running", quotaParked: true });
+
+			// Same-target re-park from the winning scheduler keeps the park enabled and re-armed.
+			pendingReply?.({
+				ok: false,
+				resetAt: target - QUOTA_RESTART_GRACE_MS,
+				waitMs: target - Date.now() - QUOTA_RESTART_GRACE_MS,
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			const afterRepark = new ScheduleStore(storePath).get("shared-park");
+			expect(afterRepark).toMatchObject({ enabled: true, quotaParked: true });
+			expect(afterRepark?.lastStatus).toBeUndefined();
+			expect(afterRepark?.lastSlot).toBeUndefined();
+
+			// Stop-after-loss: a fresh contention where the winner stops after the loser fails to claim.
+			scheduler.stop();
+			otherScheduler.stop();
+			const s1 = new SubagentScheduler();
+			const s2 = new SubagentScheduler();
+			const st1 = new ScheduleStore(storePath);
+			const st2 = new ScheduleStore(storePath);
+			s1.start({ events: routerBus(() => "silent").events } as any, c, manager, st1);
+			s2.start({ events: routerBus(() => "silent").events } as any, c, manager, st2);
+			await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+			s1.stop();
+			s2.stop();
+			const afterStop = new ScheduleStore(storePath).get("shared-park");
+			expect(afterStop).toMatchObject({ enabled: true, quotaParked: true });
+			expect(afterStop?.lastStatus).toBeUndefined();
+		} finally {
+			otherScheduler.stop();
+		}
+	});
+
+	it("ignores stale revalidation outcomes (spawn, repark, error, reject, abort) after another owner supersedes the claim", async () => {
+		const runSuperseded = async (
+			id: string,
+			offsetMs: number,
+			trigger: (reply: (raw: unknown) => void, rejectStop: () => void) => void,
+		) => {
+			savedPark(id, offsetMs);
+			let replyFn: ((raw: unknown) => void) | undefined;
+			const bus = routerBus(() => "silent");
+			bus.events.on(ADMIT_CHANNEL, (raw) => {
+				const req = raw as { requestId: string };
+				replyFn = (payload) => bus.events.emit(`${ADMIT_CHANNEL}:reply:${req.requestId}`, payload);
+			});
+			const errors: unknown[] = [];
+			bus.events.on("subagents:scheduled", (e) => {
+				if ((e as { type?: string }).type === "error") errors.push(e);
+			});
+			const c = {
+				cwd: "/tmp",
+				model: MODEL,
+				modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+				sessionManager: { getSessionId: () => "sess-1" },
+			} as any;
+			scheduler.start({ events: bus.events } as any, c, manager, store);
+			await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+			expect(replyFn).toBeDefined();
+			const foreignOwner = { pid: process.ppid, leaseUntil: Date.now() + 600_000, claimId: `foreign-${id}` };
+			const ext = new ScheduleStore(store.path);
+			ext.update(id, { runOwner: foreignOwner, lastStatus: "running" });
+			trigger(replyFn!, () => scheduler.stop());
+			await vi.advanceTimersByTimeAsync(0);
+			const fresh = new ScheduleStore(store.path).get(id);
+			expect(fresh).toMatchObject({ enabled: true, lastStatus: "running", runOwner: foreignOwner });
+			expect(errors).toEqual([]);
+			scheduler.stop();
+		};
+
+		// 1. Stale admit (would spawn)
+		await runSuperseded("sup-spawn", -1_000, (reply) => reply({ success: true, data: { ok: true } }));
+		expect(manager.spawn).not.toHaveBeenCalled();
+
+		// 2. Stale refusal with valid reset (would re-park)
+		await runSuperseded("sup-repark", 3_600_000, (reply) =>
+			reply({ success: true, data: { ok: false, resetAt: Date.now() + 120_000, waitMs: 120_000 } }),
+		);
+		expect(manager.spawn).not.toHaveBeenCalled();
+
+		// 3. Stale refusal with wait: false (would error)
+		await runSuperseded("sup-error", 3_600_000, (reply) =>
+			reply({ success: true, data: { ok: false, wait: false, resetAt: Date.now() + 120_000 } }),
+		);
+		expect(manager.spawn).not.toHaveBeenCalled();
+
+		// 4. Stale abort rollback must not clear newer owner's claim
+		await runSuperseded("sup-abort", 3_600_000, (_reply, stop) => stop());
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
+
+	it("revalidates a saved-disabled park re-enabled after restart across wall-clock rollback and router warm-up", async () => {
+		// 1. Wall-clock rollback before re-enable: re-parks from router's relative waitMs, not rolled-back wall clock.
+		savedPark("disabled-rollback", 60_000, { enabled: false });
+		const rollbackBus = start(() => ({
+			ok: false,
+			resetAt: Date.now() + 5 * 60_000,
+			waitMs: 5 * 60_000,
+		}));
+		vi.setSystemTime(Date.now() - 6 * 3_600_000);
+		scheduler.updateJob("disabled-rollback", { enabled: true });
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS - 1);
+		expect(rollbackBus.requests).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(rollbackBus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		expect(store.get("disabled-rollback")).toMatchObject({ enabled: true, quotaParked: true });
+
+		// 2. Target inside router warm-up (< PARKED_RESUME_DELAY_MS): waits for warm-up and asks with refresh: true.
+		scheduler.stop();
+		savedPark("disabled-warmup", 2_000, { enabled: false });
+		const warmupBus = start(() => ({
+			ok: false,
+			resetAt: Date.now() + 10 * 60_000,
+			waitMs: 10 * 60_000,
+		}));
+		scheduler.updateJob("disabled-warmup", { enabled: true });
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(warmupBus.requests).toEqual([]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS - 2_000);
+		expect(warmupBus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		expect(store.get("disabled-warmup")).toMatchObject({ enabled: true, quotaParked: true });
+
+		// 3. Re-enabled saved-disabled park with future target respects saved floor when router admits.
+		scheduler.stop();
+		savedPark("disabled-floor", 60_000, { enabled: false });
+		const floorBus = start(() => ({ ok: true }));
+		scheduler.updateJob("disabled-floor", { enabled: true });
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(floorBus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(60_000 - PARKED_RESUME_DELAY_MS);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("preserves runOwner when an overlapping repeating fire fails admission with wait: false", async () => {
+		setModelTiers({ cheap: ["anthropic/claude-sonnet-5-5"] }, undefined);
+		try {
+			let count = 0;
+			const bus = routerBus(() =>
+				++count === 1 ? { ok: true } : { ok: false, wait: false, resetAt: Date.now() + 60_000 },
+			);
+			const pi = { events: bus.events } as any;
+			const c = {
+				cwd: "/tmp",
+				model: MODEL,
+				modelRegistry: {
+					find: (provider: string, id: string) =>
+						provider === MODEL.provider && id === MODEL.id ? { ...MODEL, api: "anthropic-messages" } : undefined,
+					getAll: () => [{ ...MODEL, api: "anthropic-messages" }],
+					getAvailable: () => [{ ...MODEL, api: "anthropic-messages" }],
+				},
+				sessionManager: { getSessionId: () => "sess-1" },
+			} as any;
+			const neverSettles = new Promise<string>(() => {});
+			const overlappingManager = {
+				spawn: vi.fn().mockReturnValue("agent-1"),
+				awaitStartup: vi.fn().mockResolvedValue(undefined),
+				getRecord: vi.fn().mockReturnValue({ status: "running", promise: neverSettles }),
+			} as any;
+			scheduler.start(pi, c, overlappingManager, store);
+			const job = scheduler.addJob({
+				name: "overlap-tier",
+				description: "overlap-tier",
+				schedule: "1m",
+				subagent_type: "general-purpose",
+				prompt: "go",
+				model: "@cheap",
+			});
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(overlappingManager.spawn).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(overlappingManager.spawn).toHaveBeenCalledTimes(1);
+			expect(store.get(job.id)?.lastStatus).toBe("error");
+			expect(store.get(job.id)?.runOwner?.pid).toBe(process.pid);
+		} finally {
+			setModelTiers(undefined, undefined);
+		}
+	});
 });

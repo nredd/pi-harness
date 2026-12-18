@@ -438,6 +438,55 @@ describe("scheduler branches", () => {
 			expect(f.store.get(job.id)).toMatchObject({ lastStatus: "running", runOwner: foreign() });
 		});
 
+		it("keeps the owner when a failed spawn ends beside a live run", async () => {
+			const f = setup();
+			let finish!: () => void;
+			vi.spyOn(f.manager, "getRecord").mockReturnValue({
+				status: "completed",
+				promise: new Promise<void>((r) => {
+					finish = r;
+				}),
+			} as never);
+			f.spawn.mockImplementationOnce(() => "agent-1");
+			f.spawn.mockImplementationOnce(() => {
+				throw new Error("boom");
+			});
+			const job = f.scheduler.addJob(input);
+			f.clock.advance(1000);
+			f.clock.advance(1000);
+			await flush();
+			expect(f.store.get(job.id)).toMatchObject({ lastStatus: "error", runOwner: { pid: process.pid } });
+			finish();
+			await flush();
+		});
+
+		it("leaves a one-shot enabled or silent in disableFired if edited or removed during spawn", () => {
+			const f = setup();
+			const ext = new ScheduleStore(f.store.path);
+			const editedSchedule = new Date(f.clock.now() + 60_000).toISOString();
+			let editedId = "";
+			f.spawn.mockImplementationOnce(() => {
+				ext.reload();
+				ext.update(editedId, { schedule: editedSchedule });
+				return "agent-1";
+			});
+			const edited = f.scheduler.addJob({ ...input, name: "edited", schedule: "+1s" });
+			editedId = edited.id;
+			f.clock.advance(1000);
+			expect(f.store.get(edited.id)).toMatchObject({ enabled: true, schedule: editedSchedule });
+
+			let removedId = "";
+			f.spawn.mockImplementationOnce(() => {
+				ext.reload();
+				ext.remove(removedId);
+				return "agent-2";
+			});
+			const removed = f.scheduler.addJob({ ...input, name: "removed", schedule: "+1s" });
+			removedId = removed.id;
+			f.clock.advance(1000);
+			expect(f.store.get(removed.id)).toBeUndefined();
+		});
+
 		it("settling a fire whose registry entry is gone is harmless", async () => {
 			const f = setup();
 			let finish!: () => void;
