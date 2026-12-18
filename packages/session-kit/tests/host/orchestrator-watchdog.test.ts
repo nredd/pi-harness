@@ -106,8 +106,12 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		session.setResponses([
 			fauxAssistantMessage(
 				[
-					fauxToolCall("todo", { action: "create", subject: "PR awaiting owner decision" }),
-					fauxToolCall("todo", { action: "create", subject: "Dispatch independent queue item" }),
+					fauxToolCall("update_steps", {
+						steps: [
+							{ title: "PR awaiting owner decision", status: "pending" },
+							{ title: "Dispatch independent queue item", status: "pending" },
+						],
+					}),
 					...(monitor
 						? [fauxToolCall("monitor_start", { name: "obsolete-ci", argv: ["/bin/echo", "run"], match: "PASS|FAIL" })]
 						: []),
@@ -116,7 +120,12 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 			),
 			fauxAssistantMessage(
 				[
-					fauxToolCall("todo", { action: "update", id: 1, status: "deferred", reason: "Awaiting owner decision" }),
+					fauxToolCall("update_steps", {
+						steps: [
+							{ title: "PR awaiting owner decision", status: "skipped" },
+							{ title: "Dispatch independent queue item", status: "pending" },
+						],
+					}),
 					...(monitor ? [fauxToolCall("monitor_stop", { id: "obsolete-ci" })] : []),
 				],
 				{ stopReason: "toolUse" },
