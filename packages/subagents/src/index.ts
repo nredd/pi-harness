@@ -107,6 +107,7 @@ import { errorMessage } from "./error-message.ts";
 import {
 	isStepsSnapshot,
 	isTasksChangedPayload,
+	isUiOpenPayload,
 	STEPS_CHANGED_EVENT,
 	STEPS_QUERY_EVENT,
 	type StepsSnapshot,
@@ -119,6 +120,7 @@ import {
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
 	type TasksChangedPayload,
+	UI_OPEN_EVENT,
 } from "./events.ts";
 import { GroupJoinManager } from "./group-join.ts";
 import { resolveAgentDir } from "./home-paths.ts";
@@ -1398,6 +1400,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let unwatchFleetSchedules: (() => void) | undefined;
 	let unwatchExternalSteps: (() => void) | undefined;
 	let unwatchExternalTasks: (() => void) | undefined;
+	let unwatchUiOpen: (() => void) | undefined;
 
 	function syncExternalDeck(ctx: ExtensionContext): void {
 		const sessionId = ctx.sessionManager?.getSessionId?.();
@@ -1555,6 +1558,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
 				fleet.setExternalTasks(payload);
 				fleet.update();
+			});
+			unwatchUiOpen ??= pi.events.on(UI_OPEN_EVENT, (payload) => {
+				if (!isUiOpenPayload(payload)) return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				const opened = payload.target === "steps" ? fleet.openStepsOverlay() : fleet.openTaskOverlay(payload.taskId);
+				if (opened) payload.handled?.();
 			});
 		}
 		syncExternalDeck(ctx);
@@ -1959,6 +1969,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchExternalSteps = undefined;
 		unwatchExternalTasks?.();
 		unwatchExternalTasks = undefined;
+		unwatchUiOpen?.();
+		unwatchUiOpen = undefined;
 		unsubHandoffKey?.();
 		unsubHandoffKey = undefined;
 		handoffKeyUi = undefined;

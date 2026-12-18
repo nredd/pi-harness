@@ -98,8 +98,9 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
 
-- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
+- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, live foreground `onUpdate` progress streaming (last 5 lines), `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
+- `/tasks [id | stop <id>]`: emits `pi-harness:ui:v1:open` in interactive TUI sessions (falling back to `ctx.ui.notify` when unclaimed or headless) and stops tasks via `/tasks stop <id>`.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`).
 - Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up.
 - Publishes all tasks exclusively over `pi-harness:tasks:v1:changed` and answers `pi-harness:tasks:v1:query` (replacing the old `aboveEditor` `session-kit:monitors` widget).
@@ -108,14 +109,14 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 
 The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction:
 
-- KV-cache-aligned stale tool-output micro-compaction (`context` hook): advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
-- Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens`, keyed by `(sessionId, firstKeptEntryId)`, and serves the ready result immediately if fresh.
+- KV-cache-aligned stale tool-output micro-compaction (`context` hook): counts both `user` and `assistant` turns (so long autonomous single-prompt tool loops compact stale outputs) and advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
+- Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` without self-aborting an active pass for the same session, and serves exact or anchored cached results whose `firstKeptEntryId` remains within `1.5 * keepRecentTokens` of the branch tip.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
 
 ## Session ergonomics
 
 - `/btw <question>`: runs one tool-free model call against the current session context and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
-- `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine plus model synthesis (with deterministic offline fallback), opens an editable confirmation overlay (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), and starts a fresh session seeded with the edited brief and source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
+- `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine (including extracted `fileOps`) plus model synthesis (with deterministic offline fallback), opens an editable confirmation overlay (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), seeds non-terminal steps into `pi-steps-state` in the fresh session, and attaches source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
 ## Orchestrator watchdog
 

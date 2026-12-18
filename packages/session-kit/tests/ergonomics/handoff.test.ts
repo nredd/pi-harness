@@ -1,7 +1,8 @@
 import type { ExtensionCommandContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
-import { ensureProvenance, HANDOFF_MESSAGE_TYPE } from "../../src/ergonomics/handoff.ts";
+import { STEPS_QUERY_EVENT } from "../../src/contracts.ts";
+import { draftHandoffBrief, ensureProvenance, HANDOFF_MESSAGE_TYPE } from "../../src/ergonomics/handoff.ts";
 import { register as registerErgonomics } from "../../src/ergonomics/index.ts";
 import { coordination } from "../../src/shared.ts";
 
@@ -31,12 +32,21 @@ function makeHandoffHost(
 	const keys = [...(options.overlayKeys ?? ["\r"])];
 	const notify = vi.fn();
 	const seededMessages: unknown[] = [];
+	const customEntries: Array<{ customType: string; data: unknown }> = [];
 	const newSession = vi.fn(
 		async (opts?: {
 			parentSession?: string;
+			setup?: (sessionManager: { appendCustomEntry: (customType: string, data?: unknown) => void }) => Promise<void>;
 			withSession?: (nextCtx: { sendMessage: (m: unknown, o: unknown) => Promise<void> }) => Promise<void>;
 		}) => {
 			if (options.newSessionCancelled) return { cancelled: true };
+			if (opts?.setup) {
+				await opts.setup({
+					appendCustomEntry: (customType, data) => {
+						customEntries.push({ customType, data });
+					},
+				});
+			}
 			if (opts?.withSession) {
 				await opts.withSession({
 					sendMessage: async (msg, sendOpts) => {
@@ -101,7 +111,15 @@ function makeHandoffHost(
 					id: "a1",
 					parentId: "u2",
 					timestamp: "2026-01-01T00:00:01.000Z",
-					message: { role: "assistant", content: [{ type: "text", text: "Investigated root cause." }], timestamp: 2 },
+					message: {
+						role: "assistant",
+						content: [
+							{ type: "text", text: "Investigated root cause." },
+							{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "src/app.ts" } },
+							{ type: "toolCall", id: "tc2", name: "edit", arguments: { path: "src/fix.ts" } },
+						],
+						timestamp: 2,
+					},
 				} as unknown as SessionEntry,
 				{
 					type: "message",
@@ -135,7 +153,7 @@ function makeHandoffHost(
 		newSession,
 	} as unknown as ExtensionCommandContext;
 
-	return { rec, pi, ctx, notify, custom, editor, newSession, seededMessages };
+	return { rec, pi, ctx, notify, custom, editor, newSession, seededMessages, customEntries };
 }
 
 describe("/handoff", () => {
@@ -225,5 +243,55 @@ describe("/handoff", () => {
 		// ensureProvenance is idempotent
 		const already = ensureProvenance("Brief with src-sess-42", { sessionId: "src-sess-42" });
 		expect(already).toBe("Brief with src-sess-42");
+	});
+
+	it("includes extracted fileOps in brief/spine and seeds pi-steps-state only when non-terminal steps exist", async () => {
+		// 1. Active steps + fileOps -> seeds pi-steps-state
+		const withActiveSteps = makeHandoffHost({ hasUI: false, hasModel: false });
+		withActiveSteps.pi.events.on(STEPS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (snap: unknown) => void }).reply({
+				version: 1,
+				sessionId: "src-sess-42",
+				steps: [
+					{ title: "Step 1", status: "done" },
+					{ title: "Step 2", status: "in_progress" },
+				],
+				updatedAt: 1000,
+			});
+		});
+		registerErgonomics(withActiveSteps.pi);
+
+		const drafted = await draftHandoffBrief(withActiveSteps.pi, withActiveSteps.ctx, "");
+		expect(drafted.spine.fileOps).toEqual({ read: ["src/app.ts"], modified: ["src/fix.ts"] });
+		expect(drafted.brief).toContain("Modified files: src/fix.ts");
+		expect(drafted.brief).toContain("Read files: src/app.ts");
+
+		await withActiveSteps.rec.commands.get("handoff")?.handler("", withActiveSteps.ctx);
+		expect(withActiveSteps.customEntries).toHaveLength(1);
+		expect(withActiveSteps.customEntries[0]?.customType).toBe("pi-steps-state");
+		expect(withActiveSteps.customEntries[0]?.data).toMatchObject({
+			version: 1,
+			steps: [
+				{ title: "Step 1", status: "done" },
+				{ title: "Step 2", status: "in_progress" },
+			],
+		});
+
+		// 2. All steps terminal (done/skipped) -> skips pi-steps-state seeding
+		const allTerminal = makeHandoffHost({ hasUI: false, hasModel: false });
+		allTerminal.pi.events.on(STEPS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (snap: unknown) => void }).reply({
+				version: 1,
+				sessionId: "src-sess-42",
+				steps: [
+					{ title: "Step 1", status: "done" },
+					{ title: "Step 2", status: "skipped" },
+				],
+				updatedAt: 1000,
+			});
+		});
+		registerErgonomics(allTerminal.pi);
+		await allTerminal.rec.commands.get("handoff")?.handler("", allTerminal.ctx);
+		expect(allTerminal.customEntries).toHaveLength(0);
 	});
 });

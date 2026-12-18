@@ -112,6 +112,9 @@ export const STEPS_QUERY_EVENT = "pi-harness:steps:v1:query";
 /** Event emitted to query running external tasks before settle reminders. */
 export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
 
+/** Event emitted when interactive commands request opening the Steps UI surface. */
+export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
+
 /** Event emitted by `pi-plan-mode` upon plan approval. */
 export const PLAN_APPROVED_EVENT = "pi-plan-mode:plan-approved";
 

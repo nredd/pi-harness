@@ -10,8 +10,10 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
+	type FileOperations,
 } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "../child.ts";
+import { extractFileOpsFromMessages } from "../compaction/precompact.ts";
 import { collectOrchestrationSpine, formatOrchestrationSpine, type OrchestrationSpine } from "../compaction/spine.ts";
 import { contentText } from "../titles/logic.ts";
 import { type OverlayAction, TextOverlayComponent } from "./overlay.ts";
@@ -44,9 +46,8 @@ export function formatProvenance(provenance: HandoffProvenance): string {
 	return lines.join("\n");
 }
 
-function summarizeRecentMessages(ctx: ExtensionContext): string {
-	const projected = buildSessionContext(ctx.sessionManager.getBranch());
-	const llm = convertToLlm(projected.messages).slice(-MAX_RECENT_MESSAGES);
+function summarizeRecentMessages(messages: ReturnType<typeof buildSessionContext>["messages"]): string {
+	const llm = convertToLlm(messages).slice(-MAX_RECENT_MESSAGES);
 	const lines: string[] = [];
 	for (const msg of llm) {
 		const role = msg.role;
@@ -85,19 +86,22 @@ export async function draftHandoffBrief(
 	pi: Pick<ExtensionAPI, "events" | "getSessionName">,
 	ctx: ExtensionContext,
 	focus: string,
-): Promise<{ brief: string; provenance: HandoffProvenance; synthesized: boolean }> {
+): Promise<{ brief: string; provenance: HandoffProvenance; spine: OrchestrationSpine; synthesized: boolean }> {
 	const provenance: HandoffProvenance = {
 		sessionId: ctx.sessionManager.getSessionId(),
 		sessionFile: ctx.sessionManager.getSessionFile(),
 		sessionName: pi.getSessionName()?.trim() || undefined,
 	};
-	const spine = collectOrchestrationSpine(pi, ctx);
-	const recentSummary = summarizeRecentMessages(ctx);
+	const projected = buildSessionContext(ctx.sessionManager.getBranch());
+	const fileOps: FileOperations = { read: new Set(), written: new Set(), edited: new Set() };
+	extractFileOpsFromMessages(projected.messages, fileOps);
+	const spine = collectOrchestrationSpine(pi, ctx, fileOps);
+	const recentSummary = summarizeRecentMessages(projected.messages);
 	const fallback = buildOfflineBrief(spine, focus, provenance, recentSummary);
 
 	const model = ctx.model;
 	if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
-		return { brief: fallback, provenance, synthesized: false };
+		return { brief: fallback, provenance, spine, synthesized: false };
 	}
 
 	try {
@@ -121,13 +125,13 @@ export async function draftHandoffBrief(
 		);
 		const response = await stream.result();
 		if (response.stopReason === "error" || response.stopReason === "aborted") {
-			return { brief: fallback, provenance, synthesized: false };
+			return { brief: fallback, provenance, spine, synthesized: false };
 		}
 		const text = contentText(response.content).trim();
-		if (!text) return { brief: fallback, provenance, synthesized: false };
-		return { brief: ensureProvenance(text, provenance), provenance, synthesized: true };
+		if (!text) return { brief: fallback, provenance, spine, synthesized: false };
+		return { brief: ensureProvenance(text, provenance), provenance, spine, synthesized: true };
 	} catch {
-		return { brief: fallback, provenance, synthesized: false };
+		return { brief: fallback, provenance, spine, synthesized: false };
 	}
 }
 
@@ -163,7 +167,7 @@ export function registerHandoff(pi: ExtensionAPI): void {
 		handler: async (args, ctx) => {
 			if (isChildSession(pi)) return;
 			const focus = args.trim();
-			const { brief, provenance } = await draftHandoffBrief(pi, ctx, focus);
+			const { brief, provenance, spine } = await draftHandoffBrief(pi, ctx, focus);
 
 			let approved: string | undefined = brief;
 			if (ctx.hasUI) {
@@ -176,6 +180,15 @@ export function registerHandoff(pi: ExtensionAPI): void {
 			const finalBrief = ensureProvenance(approved, provenance);
 			const result = await ctx.newSession({
 				parentSession: provenance.sessionFile,
+				setup: async (sessionManager) => {
+					if (spine.steps?.some((s) => s.status !== "done" && s.status !== "skipped")) {
+						sessionManager.appendCustomEntry("pi-steps-state", {
+							version: 1,
+							steps: spine.steps.map((s) => ({ title: s.title, status: s.status })),
+							updatedAt: Date.now(),
+						});
+					}
+				},
 				withSession: async (nextCtx) => {
 					await nextCtx.sendMessage(
 						{

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPlanModeActive, replayStepsFromBranch } from "../src/replay.ts";
+import { hasCompactionStepsSpine, isPlanModeActive, replayStepsFromBranch } from "../src/replay.ts";
 import { LEGACY_STATE_ENTRY_TYPE, MAX_STEPS, MAX_TITLE_LENGTH, STEPS_STATE_ENTRY_TYPE } from "../src/types.ts";
 
 describe("replayStepsFromBranch", () => {
@@ -118,6 +118,28 @@ describe("replayStepsFromBranch", () => {
 	});
 });
 
+describe("hasCompactionStepsSpine", () => {
+	it("returns true only when the latest compaction entry embeds <orchestration_state> and Steps:", () => {
+		expect(hasCompactionStepsSpine([])).toBe(false);
+		expect(hasCompactionStepsSpine([null, { type: "custom", customType: "other", data: {} }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: 123 }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: "<orchestration_state>\nGoal: ship" }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: "Plain summary\nSteps:\n- [ ] A" }])).toBe(false);
+		expect(
+			hasCompactionStepsSpine([
+				{ type: "compaction", summary: "<orchestration_state>\nSteps:\n- [ ] A\n</orchestration_state>" },
+			]),
+		).toBe(true);
+		// Latest compaction entry wins over an earlier one that had the spine
+		expect(
+			hasCompactionStepsSpine([
+				{ type: "compaction", summary: "<orchestration_state>\nSteps:\n- [ ] A\n</orchestration_state>" },
+				{ type: "compaction", summary: "Standalone summary without spine" },
+			]),
+		).toBe(false);
+	});
+});
+
 describe("isPlanModeActive", () => {
 	it("detects Plan Mode from plan-mode-state custom entries and plan-mode-transition messages", () => {
 		expect(isPlanModeActive([], [])).toBe(false);
@@ -176,5 +198,27 @@ describe("isPlanModeActive", () => {
 				[{ role: "custom", customType: "plan-mode-transition", details: { version: 1, mode: "plan" } }],
 			),
 		).toBe(true);
+	});
+});
+
+describe("hasCompactionStepsSpine", () => {
+	it("returns true only when the latest compaction entry embeds <orchestration_state> and Steps:", () => {
+		expect(hasCompactionStepsSpine([])).toBe(false);
+		expect(hasCompactionStepsSpine([null, { type: "custom", customType: "other", data: {} }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: 123 }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: "<orchestration_state>\nGoal: ship" }])).toBe(false);
+		expect(hasCompactionStepsSpine([{ type: "compaction", summary: "Plain summary\nSteps:\n- [ ] A" }])).toBe(false);
+		expect(
+			hasCompactionStepsSpine([
+				{ type: "compaction", summary: "<orchestration_state>\nSteps:\n- [ ] A\n</orchestration_state>" },
+			]),
+		).toBe(true);
+		// Latest compaction entry wins over an earlier one that had the spine
+		expect(
+			hasCompactionStepsSpine([
+				{ type: "compaction", summary: "<orchestration_state>\nSteps:\n- [ ] A\n</orchestration_state>" },
+				{ type: "compaction", summary: "Standalone summary without spine" },
+			]),
+		).toBe(false);
 	});
 });

@@ -14,7 +14,7 @@ Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { 
 
 ## Harness Tool Summaries
 
-Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `powershell`) and harness tools:
+Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `powershell` -- preferring `toolSummary` over raw `command` and showing `ctrl+b bg` while running when `canBackground` is set) and harness tools:
 
 - **Planning & orchestration**: `update_steps` (`steps · N/M done · <active title>`), `manage_task`, `schedule`, `monitor_start`, `monitor_read`, `monitor_stop`, `goal_update`, `orchestrator_checkpoint`
 - **Git & GitHub**: `git_status`, `git_diff`, `git_log`, `git_show`, `git_commit`, `git_worktree_*`, `gh_*`

@@ -2130,7 +2130,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Memory Read",
 		description: [
 			"Read a memory file. Targets:",
-			"- 'long_term': Read MEMORY.md",
+			"- 'long_term': Read MEMORY.md (set includeIds=true to prefix each active entry with [entryId: <id>] for memory_consolidate)",
 			"- 'scratchpad': Read SCRATCHPAD.md",
 			"- 'daily': Read a specific day's log (default: today). Pass date as YYYY-MM-DD.",
 			"- 'list': List all daily log files.",
@@ -2142,6 +2142,11 @@ export default function (pi: ExtensionAPI) {
 			date: Type.Optional(
 				Type.String({
 					description: "Date for daily log (YYYY-MM-DD). Default: today.",
+				}),
+			),
+			includeIds: Type.Optional(
+				Type.Boolean({
+					description: "When target='long_term', prefix each active entry with [entryId: <id>] for memory_consolidate.",
 				}),
 			),
 		}),
@@ -2225,6 +2230,22 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// long_term
+			if (params.includeIds === true && mat.state.longTermEntries.length > 0) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: mat.state.longTermEntries
+								.map((entry) => `[entryId: ${entry.entryId}]\n${entry.content}`)
+								.join("\n\n"),
+						},
+					],
+					details: {
+						path: MEMORY_FILE,
+						entryIds: mat.state.longTermEntries.map((e) => e.entryId),
+					},
+				};
+			}
 			const content = readFileSafe(MEMORY_FILE);
 			if (!content) {
 				return {
@@ -2459,6 +2480,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Memory Consolidate",
 		description: [
 			"Consolidate overlapping or noisy MEMORY.md entries into clean curated entries.",
+			'Call memory_read({ target: "long_term", includeIds: true }) first to obtain active entry IDs for `supersededEntryIds`.',
 			"Appends one `consolidate` journal op that retires the specified `supersededEntryIds`",
 			"(saving a durable recovery record under `recovery/` just like `memory_forget`) and",
 			"writes `mergedEntries` into MEMORY.md.",

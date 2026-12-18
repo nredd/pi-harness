@@ -13,7 +13,13 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import type { Clock } from "../clock.ts";
-import { TASKS_CHANGED_EVENT, TASKS_QUERY_EVENT, type TasksChangedPayload } from "../contracts.ts";
+import {
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksChangedPayload,
+	UI_OPEN_EVENT,
+	type UiOpenPayload,
+} from "../contracts.ts";
 import { isChildWakeAllowed, MONITOR_STOP_ALL_EVENT } from "../monitor/index.ts";
 import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
@@ -154,7 +160,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			toolSummary: Type.Optional(Type.String({ description: "Short human-readable label for the Tasks view" })),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-		async execute(_id, params, signal, _onUpdate, ctx) {
+		async execute(_id, params, signal, onUpdate, ctx) {
 			const toolInfo: ToolInfo | undefined = pi.getAllTools().find((t) => t.name === "bash");
 			const refusal = checkPlanModeBash(
 				pi,
@@ -166,6 +172,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			if (refusal) return textResult(refusal, undefined, true);
 			if (!engine) return textResult(NOT_AVAILABLE, undefined, true);
 
+			let currentTaskId: string | undefined;
 			let handle: Awaited<ReturnType<TaskEngine["startCommand"]>>;
 			try {
 				handle = await engine.startCommand(
@@ -179,12 +186,26 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 						wakePattern: params.wakePattern,
 						pty: params.pty,
 						toolSummary: params.toolSummary,
+						onProgress: onUpdate
+							? (tail) => {
+									if (!currentTaskId) return;
+									onUpdate({
+										content: [{ type: "text", text: tail }],
+										details: { taskId: currentTaskId, canBackground: ctx.hasUI },
+									});
+								}
+							: undefined,
 					},
 					signal,
 				);
 			} catch (error) {
 				return textResult((error as Error).message, undefined, true);
 			}
+			currentTaskId = handle.taskId;
+			onUpdate?.({
+				content: [{ type: "text", text: "" }],
+				details: { taskId: handle.taskId, canBackground: ctx.hasUI },
+			});
 
 			const detachInput = ctx.hasUI
 				? ctx.ui.onTerminalInput((data) => {
@@ -326,6 +347,66 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			} catch (error) {
 				return textResult((error as Error).message, undefined, true);
 			}
+		},
+	});
+
+	pi.registerCommand("tasks", {
+		description: "Open or inspect background tasks, or `/tasks stop <id>`",
+		async handler(args, ctx) {
+			if (isChildSession(pi)) return;
+			if (!engine) {
+				ctx.ui.notify(`/tasks: ${NOT_AVAILABLE}`, "warning");
+				return;
+			}
+			const parts = args.trim().split(/\s+/).filter(Boolean);
+			if (parts[0] === "stop") {
+				const id = parts[1];
+				if (!id) {
+					ctx.ui.notify("usage: /tasks stop <id>", "warning");
+					return;
+				}
+				const stopped = await engine.killTask(id);
+				ctx.ui.notify(
+					stopped ? `Stopped ${stopped.id} (${stopped.status}).` : `No task "${id}"`,
+					stopped ? "info" : "error",
+				);
+				return;
+			}
+			const id = parts[0];
+			if (ctx.hasUI) {
+				let claimed = false;
+				const payload: UiOpenPayload = {
+					version: 1,
+					sessionId: activeSessionId,
+					target: id ? "task" : "tasks",
+					...(id ? { taskId: id } : {}),
+					handled: () => {
+						claimed = true;
+					},
+				};
+				pi.events.emit(UI_OPEN_EVENT, payload);
+				if (claimed) return;
+			}
+			if (id) {
+				const snap = engine.getSnapshot(id);
+				const controls = engine.getControls(id);
+				if (!snap || !controls) {
+					ctx.ui.notify(`No task "${id}"`, "error");
+					return;
+				}
+				const output = controls.readOutput(20);
+				const header = `${snap.id} [${snap.kind}] (${snap.status}) ${snap.title} — ${snap.summary}`;
+				const body = output.lines.length > 0 ? `${header}\n${output.lines.join("\n")}` : `${header}\n(no output)`;
+				ctx.ui.notify(body, "info");
+				return;
+			}
+			const tasks = engine.listSnapshots();
+			if (tasks.length === 0) {
+				ctx.ui.notify("No tasks.", "info");
+				return;
+			}
+			const lines = tasks.map((t) => `${t.id} [${t.kind}] (${t.status}) ${t.title} — ${t.summary}`);
+			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
 }

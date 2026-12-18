@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -11,6 +11,8 @@ import {
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
 	type TasksChangedPayload,
+	UI_OPEN_EVENT,
+	type UiOpenPayload,
 } from "../../src/contracts.ts";
 import {
 	MESSAGE_TYPE,
@@ -555,5 +557,127 @@ describe("tasks extension module", () => {
 		expect(childRec.sentMessages).toHaveLength(1);
 		expect(childRec.sentMessages[0]?.message.customType).toBe(WAKEUP_MESSAGE_TYPE);
 		for (const h of childRec.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+	});
+
+	it("streams foreground bash onUpdate progress and handles /tasks command", async () => {
+		const host = makeHost();
+		let emitEarlyLine = true;
+		const spawnWithEarly = async (argv: readonly string[], opts: SpawnOptions): Promise<MonitorProcess> => {
+			const proc = (await host.spawnProcess(argv, opts)) as StubProcess;
+			if (emitEarlyLine) {
+				emitEarlyLine = false;
+				proc.stdout("early\n");
+			}
+			return proc;
+		};
+		registerTasks(host.pi, {
+			monitorRoot: host.root,
+			clock: host.clock,
+			coalesceMs: 0,
+			spawnProcess: spawnWithEarly,
+		});
+
+		const tasksCmd = host.rec.commands.get("tasks");
+		expect(tasksCmd).toBeDefined();
+		const cmdCtx = host.ctx as unknown as ExtensionCommandContext;
+		const headlessCmdCtx = { ...host.ctx, hasUI: false } as unknown as ExtensionCommandContext;
+
+		// Before session_start: /tasks notifies unavailable
+		await tasksCmd?.handler("", cmdCtx);
+		expect(host.notify).toHaveBeenCalledWith(expect.stringContaining("not available"), "warning");
+		host.notify.mockClear();
+
+		for (const h of host.rec.handlers.get("session_start") ?? []) await h({}, host.ctx);
+
+		// /tasks with no tasks (unclaimed UI_OPEN_EVENT falls back to notify)
+		const openEvents: UiOpenPayload[] = [];
+		host.pi.events.on(UI_OPEN_EVENT, (raw) => {
+			openEvents.push(raw as UiOpenPayload);
+		});
+		await tasksCmd?.handler("", cmdCtx);
+		expect(openEvents).toHaveLength(1);
+		expect(openEvents[0]).toMatchObject({ version: 1, sessionId: "sess-1", target: "tasks" });
+		expect(host.notify).toHaveBeenCalledWith("No tasks.", "info");
+		host.notify.mockClear();
+
+		// Foreground bash with onUpdate: initial partial update + live tail updates
+		const updates: unknown[] = [];
+		const onUpdate = vi.fn((partial: unknown) => updates.push(partial));
+		const bash = host.rec.tools.get("bash");
+		const fgPromise = bash?.execute("u1", { command: "stream" }, undefined, onUpdate, host.ctx);
+		await vi.waitFor(() => expect(updates).toHaveLength(1));
+		expect(updates[0]).toEqual({
+			content: [{ type: "text", text: "" }],
+			details: { taskId: "cmd-1", canBackground: true },
+		});
+		host.procs[0]?.stdout("one\ntwo\n");
+		expect(updates.at(-1)).toEqual({
+			content: [{ type: "text", text: "early\none\ntwo" }],
+			details: { taskId: "cmd-1", canBackground: true },
+		});
+		host.procs[0]?.exit(0);
+		await fgPromise;
+
+		// Start a quiet background task to test /tasks list, /tasks <id>, /tasks stop
+		const bgPromise = bash?.execute("u2", { command: "quiet", waitMsBeforeAsync: 500 }, undefined, undefined, {
+			...host.ctx,
+			hasUI: false,
+		});
+		await vi.waitFor(() => expect(host.procs).toHaveLength(2));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		host.clock.advance(500);
+		await bgPromise;
+
+		// /tasks list (headless -> skips UI_OPEN_EVENT and notifies list)
+		await tasksCmd?.handler("", headlessCmdCtx);
+		expect(host.notify).toHaveBeenCalledWith(expect.stringContaining("cmd-2"), "info");
+		host.notify.mockClear();
+
+		// /tasks cmd-1 (with output) & /tasks cmd-2 (no output) & /tasks missing (error)
+		await tasksCmd?.handler("cmd-1", headlessCmdCtx);
+		expect(host.notify).toHaveBeenCalledWith(expect.stringContaining("two"), "info");
+		host.notify.mockClear();
+
+		await tasksCmd?.handler("cmd-2", headlessCmdCtx);
+		expect(host.notify).toHaveBeenCalledWith(expect.stringContaining("(no output)"), "info");
+		host.notify.mockClear();
+
+		await tasksCmd?.handler("missing", headlessCmdCtx);
+		expect(host.notify).toHaveBeenCalledWith('No task "missing"', "error");
+		host.notify.mockClear();
+
+		// /tasks with claimed UI_OPEN_EVENT does not notify
+		host.pi.events.on(UI_OPEN_EVENT, (raw) => {
+			(raw as UiOpenPayload).handled?.();
+		});
+		await tasksCmd?.handler("cmd-2", cmdCtx);
+		expect(openEvents.at(-1)).toMatchObject({ version: 1, sessionId: "sess-1", target: "task", taskId: "cmd-2" });
+		expect(host.notify).not.toHaveBeenCalled();
+
+		// /tasks stop validation, missing id, and valid id
+		await tasksCmd?.handler("stop", cmdCtx);
+		expect(host.notify).toHaveBeenCalledWith("usage: /tasks stop <id>", "warning");
+		host.notify.mockClear();
+
+		await tasksCmd?.handler("stop missing", cmdCtx);
+		expect(host.notify).toHaveBeenCalledWith('No task "missing"', "error");
+		host.notify.mockClear();
+
+		await tasksCmd?.handler("stop cmd-2", cmdCtx);
+		expect(host.notify).toHaveBeenCalledWith("Stopped cmd-2 (stopped).", "info");
+		host.notify.mockClear();
+
+		// Child session ignores /tasks
+		const childRec = createRecordingPi({
+			overrides: { getSessionName: () => "Explore#12345678", appendEntry: vi.fn() },
+		});
+		registerTasks(childRec.pi, { monitorRoot: host.root, clock: host.clock });
+		const childNotify = vi.fn();
+		await childRec.commands
+			.get("tasks")
+			?.handler("", { ...host.ctx, ui: { ...host.ctx.ui, notify: childNotify } } as unknown as ExtensionCommandContext);
+		expect(childNotify).not.toHaveBeenCalled();
+
+		for (const h of host.rec.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
 	});
 });

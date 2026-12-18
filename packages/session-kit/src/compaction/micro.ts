@@ -94,7 +94,8 @@ export class MicroCompactor {
 		const turns: number[] = [];
 		let currentTurn = 0;
 		for (const msg of messages) {
-			if ((msg as { role?: string }).role === "user") currentTurn += 1;
+			const role = (msg as { role?: string }).role;
+			if (role === "user" || role === "assistant") currentTurn += 1;
 			turns.push(currentTurn);
 		}
 		const eligibleEndTurn = Math.max(0, currentTurn - RECENT_TURNS_KEPT);

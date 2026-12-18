@@ -34,7 +34,7 @@ update_steps({
 
 ## Commands
 
-- `/steps` (alias `/todos`): prints the current session's checklist in interactive mode.
+- `/steps` (alias `/todos`): in interactive mode, emits `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) so an attached UI can open its Steps view; falls back to printing the current session's checklist via `ctx.ui.notify` when unclaimed.
 
 ## Persistence & Replay
 
@@ -47,10 +47,11 @@ update_steps({
 - Answer `pi-harness:steps:v1:query` (`{ version: 1, sessionId?, reply }`) synchronously.
 - Listen to `pi-plan-mode:plan-approved` (`{ version: 1, planId, plan, sessionId }`): extracts up to 12 concise step titles (skipping context sections such as Summary, Risks, Assumptions, and Re-plan if), deduplicates by `planId`, seeds as `pending`, persists `pi-steps-state`, and emits `pi-harness:steps:v1:changed`.
 - Query `pi-harness:tasks:v1:query` (`{ version: 1, sessionId?, reply }`) before emitting a settle reminder; safe when zero listeners reply.
+- Emit `pi-harness:ui:v1:open` (`{ version: 1, sessionId, target: "steps", handled }`) from `/steps` and `/todos` in interactive mode before falling back to `ctx.ui.notify`.
 
 ## Compaction & Settle Reminders
 
-- **Post-compaction**: on the first non-Plan request after `session_compact`, if any `pending` or `in_progress` steps exist, appends one ephemeral hidden context reminder listing the current checklist.
+- **Post-compaction**: on the first non-Plan request after `session_compact`, if any `pending` or `in_progress` steps exist, appends one ephemeral hidden context reminder listing the current checklist. Skips injection when the latest `compaction` entry on the branch already embeds `<orchestration_state>` with a `Steps:` section.
 - **Settle**: when a run settles outside Plan Mode with `in_progress` steps, zero running subagents (`subagents:started`/`completed`/`failed`), and zero running external tasks, emits at most one continuation reminder per user prompt.
 
 ## Development

@@ -27,6 +27,7 @@ import registerSteps, {
 	TASKS_QUERY_EVENT,
 	type TasksQueryPayload,
 	TOOL_NAME,
+	UI_OPEN_EVENT,
 } from "../src/index.ts";
 
 type EventListener = (data: unknown) => void;
@@ -237,6 +238,18 @@ describe("registerSteps extension", () => {
 			.execute("c1", { steps: [{ title: "Verify", status: "in_progress" }] }, undefined, undefined, ctx);
 		await mock.commands.get(COMMAND_ALIAS)!.handler("", ctx);
 		expect(ctx.notifications.at(-1)?.message).toContain("● Verify (in_progress)");
+
+		// When a UI listener claims pi-harness:ui:v1:open, /steps skips ctx.ui.notify fallback
+		const openEvents: { version: number; sessionId: string; target: string }[] = [];
+		mock.busOn(UI_OPEN_EVENT, (data) => {
+			const payload = data as { version: number; sessionId: string; target: string; handled: () => void };
+			openEvents.push({ version: payload.version, sessionId: payload.sessionId, target: payload.target });
+			payload.handled();
+		});
+		const notifyCountBefore = ctx.notifications.length;
+		await mock.commands.get(COMMAND_NAME)!.handler("", ctx);
+		expect(openEvents).toEqual([{ version: 1, sessionId: "s1", target: "steps" }]);
+		expect(ctx.notifications).toHaveLength(notifyCountBefore);
 	});
 
 	it("answers pi-harness:steps:v1:query synchronously for active and explicit sessions", async () => {
@@ -459,6 +472,23 @@ describe("registerSteps extension", () => {
 
 		// Subsequent request does not receive it again
 		expect(mock.fireHook("context", { messages: [{ role: "user", content: "next" }] }, ctx)).toBeUndefined();
+
+		// Compaction entry that already embeds <orchestration_state> + Steps: skips duplicate reminder
+		const spineCompactedCtx = makeCtx("s1", {
+			branch: [
+				{
+					type: "custom",
+					customType: STEPS_STATE_ENTRY_TYPE,
+					data: mock.appendedEntries.at(-1)?.data,
+				},
+				{
+					type: "compaction",
+					summary: "<orchestration_state>\nSteps:\n- [ ] Open step\n</orchestration_state>",
+				},
+			],
+		});
+		mock.fireHook("session_compact", {}, spineCompactedCtx);
+		expect(mock.fireHook("context", { messages: [{ role: "user", content: "after spine" }] }, ctx)).toBeUndefined();
 	});
 
 	it("emits lightweight settle reminder once per prompt when idle with in_progress steps", async () => {

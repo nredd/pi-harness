@@ -55,6 +55,7 @@ export interface CommandStartParams {
 	wakePattern?: string;
 	pty?: boolean;
 	toolSummary?: string;
+	onProgress?: (tail: string) => void;
 }
 
 /** Result of awaiting a command until completion or background promotion. */
@@ -136,6 +137,7 @@ interface ScheduleTask {
 }
 
 const PREVIEW_LINES = 20;
+const PROGRESS_LINES = 5;
 
 /** Maximum safe 32-bit signed `setTimeout` delay (~24.85 days); larger delays overflow to 1ms in Node/Bun. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -229,6 +231,7 @@ export class TaskEngine {
 		const out = new LineSplitter();
 		const err = new LineSplitter();
 		let task: CommandTask | undefined;
+		let outcomeSettled = false;
 		const earlyLines: string[] = [];
 
 		const ingestLine = (line: string): void => {
@@ -238,6 +241,14 @@ export class TaskEngine {
 			}
 			const t = task;
 			t.ring.push(line);
+			if (!t.backgrounded && !outcomeSettled && params.onProgress) {
+				const tail = t.ring
+					.read()
+					.lines.slice(-PROGRESS_LINES)
+					.map((l) => l.text)
+					.join("\n");
+				params.onProgress(tail);
+			}
 			if (t.matcher) {
 				t.matcher.test(line, (matched) => {
 					if (!matched) return;
@@ -326,7 +337,6 @@ export class TaskEngine {
 		}
 
 		let settleOutcome!: (outcome: CommandRunOutcome) => void;
-		let outcomeSettled = false;
 		const finishOutcome = (outcome: CommandRunOutcome): void => {
 			if (outcomeSettled) return;
 			outcomeSettled = true;

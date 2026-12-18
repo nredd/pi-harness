@@ -61,7 +61,8 @@ export function shouldPrecompact(
 	return usage.tokens >= Math.floor(budget * PRECOMPACT_RATIO);
 }
 
-function extractFileOpsFromMessages(messages: readonly AgentMessage[], fileOps: FileOperations): void {
+/** Extract read, written, and edited file paths from assistant tool calls in `messages`. */
+export function extractFileOpsFromMessages(messages: readonly AgentMessage[], fileOps: FileOperations): void {
 	for (const msg of messages) {
 		const m = msg as { role?: string; content?: unknown };
 		if (m.role !== "assistant" || !Array.isArray(m.content)) continue;
@@ -165,35 +166,61 @@ export async function defaultCompactRunner(
 	);
 }
 
+function isAnchorWithinWindow(
+	pathEntries: readonly SessionEntry[],
+	firstKeptEntryId: string,
+	keepRecentTokens: number,
+): boolean {
+	const projectedEntries = buildSessionProjection([...pathEntries]).entries;
+	const prevCompactionIndex = projectedEntries.findIndex(
+		(entry) => entry.sourceEntry.type === "compaction" && entry.messages.length > 0,
+	);
+	const anchorIdx = projectedEntries.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
+	if (anchorIdx <= prevCompactionIndex) return false;
+	const tokensFromAnchor = projectedEntries
+		.slice(anchorIdx)
+		.flatMap((entry) => entry.messages)
+		.reduce((sum, msg) => sum + estimateTokens(msg), 0);
+	return tokensFromAnchor <= Math.floor(keepRecentTokens * 1.5);
+}
+
 /** Per-session cache managing background pre-compaction keyed by `(sessionId, firstKeptEntryId)`. */
 export class PrecompactManager {
-	private readyKey: string | undefined;
-	private readyResult: CompactionResult | undefined;
+	private ready: { sessionId: string; firstKeptEntryId: string; result: CompactionResult } | undefined;
 	private inFlightKey: string | undefined;
+	private inFlightSessionId: string | undefined;
 	private inFlightAbort: AbortController | undefined;
 	private inFlightPromise: Promise<void> | undefined;
 
 	constructor(private readonly runCompact: CompactRunner = defaultCompactRunner) {}
 
-	/** Trigger background pre-compaction if usage crossed threshold and this cut point is not cached/in-flight. */
+	/** Trigger background pre-compaction if usage crossed threshold and this session has no fresh/in-flight pass. */
 	maybeStart(ctx: ExtensionContext, settings: ResolvedCompactionSettings = DEFAULT_COMPACTION_SETTINGS): boolean {
 		if (!shouldPrecompact(ctx.getContextUsage(), settings.reserveTokens)) return false;
 		const sessionId = ctx.sessionManager.getSessionId();
-		const preparation = prepareLocalCompaction(ctx.sessionManager.getBranch(), settings);
+		if (this.inFlightPromise && this.inFlightSessionId === sessionId) return false;
+		const branch = ctx.sessionManager.getBranch();
+		if (
+			this.ready &&
+			this.ready.sessionId === sessionId &&
+			isAnchorWithinWindow(branch, this.ready.firstKeptEntryId, settings.keepRecentTokens)
+		) {
+			return false;
+		}
+		const preparation = prepareLocalCompaction(branch, settings);
 		if (!preparation) return false;
 		const key = `${sessionId}:${preparation.firstKeptEntryId}`;
-		if (this.readyKey === key || this.inFlightKey === key) return false;
 
 		this.inFlightAbort?.abort();
 		const controller = new AbortController();
 		this.inFlightKey = key;
+		this.inFlightSessionId = sessionId;
 		this.inFlightAbort = controller;
 		this.inFlightPromise = this.runCompact(preparation, ctx, controller.signal)
 			.then((result) => {
 				if (controller.signal.aborted || this.inFlightKey !== key) return;
 				if (result) {
-					this.readyKey = key;
-					this.readyResult = result;
+					this.ready = { sessionId, firstKeptEntryId: preparation.firstKeptEntryId, result };
 				}
 			})
 			.catch(() => {
@@ -202,6 +229,7 @@ export class PrecompactManager {
 			.finally(() => {
 				if (this.inFlightKey === key) {
 					this.inFlightKey = undefined;
+					this.inFlightSessionId = undefined;
 					this.inFlightAbort = undefined;
 					this.inFlightPromise = undefined;
 				}
@@ -214,14 +242,28 @@ export class PrecompactManager {
 		await this.inFlightPromise;
 	}
 
-	/** Consume and return a fresh pre-compacted result for `(sessionId, firstKeptEntryId)`, if ready. */
-	takeReady(sessionId: string, firstKeptEntryId: string): CompactionResult | undefined {
-		const key = `${sessionId}:${firstKeptEntryId}`;
-		if (this.readyKey !== key || !this.readyResult) return undefined;
-		const result = this.readyResult;
-		this.readyKey = undefined;
-		this.readyResult = undefined;
-		return result;
+	/**
+	 * Consume and return a fresh pre-compacted result for `(sessionId, firstKeptEntryId)`,
+	 * or an anchored cached result whose `firstKeptEntryId` remains within `1.5 * keepRecentTokens`
+	 * of the branch tip.
+	 */
+	takeReady(
+		sessionId: string,
+		firstKeptEntryId: string,
+		pathEntries?: readonly SessionEntry[],
+		keepRecentTokens = DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
+	): CompactionResult | undefined {
+		const ready = this.ready;
+		if (!ready || ready.sessionId !== sessionId) return undefined;
+		if (ready.firstKeptEntryId === firstKeptEntryId) {
+			this.ready = undefined;
+			return ready.result;
+		}
+		if (pathEntries && isAnchorWithinWindow(pathEntries, ready.firstKeptEntryId, keepRecentTokens)) {
+			this.ready = undefined;
+			return { ...ready.result, firstKeptEntryId: ready.firstKeptEntryId };
+		}
+		return undefined;
 	}
 
 	/** Abort any in-flight pre-compaction and clear cached results. */
@@ -229,8 +271,8 @@ export class PrecompactManager {
 		this.inFlightAbort?.abort();
 		this.inFlightAbort = undefined;
 		this.inFlightKey = undefined;
+		this.inFlightSessionId = undefined;
 		this.inFlightPromise = undefined;
-		this.readyKey = undefined;
-		this.readyResult = undefined;
+		this.ready = undefined;
 	}
 }

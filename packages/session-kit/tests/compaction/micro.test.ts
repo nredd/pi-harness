@@ -103,4 +103,38 @@ describe("MicroCompactor", () => {
 			"[compacted tool output: tool (",
 		);
 	});
+
+	it("advances turns on assistant messages in autonomous single-prompt tool loops", () => {
+		const micro = new MicroCompactor();
+		const loopCount = RECENT_TURNS_KEPT + CHECKPOINT_TURN_STEP;
+		const messages: AgentMessage[] = [
+			{ role: "user", content: "Run autonomous loop", timestamp: 0 } as unknown as AgentMessage,
+		];
+		for (let i = 0; i < loopCount; i++) {
+			messages.push({
+				role: "assistant",
+				content: [{ type: "text", text: `step ${i}` }],
+				timestamp: i * 2 + 1,
+			} as unknown as AgentMessage);
+			messages.push({
+				role: "toolResult",
+				toolName: "bash",
+				content: [{ type: "text", text: "z".repeat(STALE_CHAR_THRESHOLD + 100) }],
+				timestamp: i * 2 + 2,
+			} as unknown as AgentMessage);
+		}
+
+		// 1 user + (RECENT_TURNS_KEPT + CHECKPOINT_TURN_STEP) assistant turns => eligibleEndTurn = CHECKPOINT_TURN_STEP + 1
+		const compacted = micro.apply(messages);
+		expect(compacted).toBeDefined();
+		expect(micro.boundary).toBe(CHECKPOINT_TURN_STEP + 1);
+
+		// Early assistant toolResult (turn 2 < boundary 5) is compacted
+		const firstToolResult = compacted?.[2] as { content: { type: string; text?: string }[] };
+		expect(firstToolResult.content[0]?.text).toContain("[compacted tool output: bash (");
+
+		// Recent assistant toolResult (last turn) stays intact
+		const lastToolResult = compacted?.[compacted.length - 1] as { content: { type: string; text?: string }[] };
+		expect(lastToolResult.content[0]?.text).not.toContain("[compacted tool output:");
+	});
 });

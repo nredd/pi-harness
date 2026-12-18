@@ -12,7 +12,7 @@ import {
 	renderStepsResult,
 } from "./format.ts";
 import { extractPlanSteps } from "./plan.ts";
-import { isPlanModeActive, replayStepsFromBranch } from "./replay.ts";
+import { hasCompactionStepsSpine, isPlanModeActive, replayStepsFromBranch } from "./replay.ts";
 import { evictStepsSession, getStepsSnapshot, getStepsState, setStepsState, sid } from "./store.ts";
 import {
 	COMMAND_ALIAS,
@@ -40,6 +40,7 @@ import {
 	type TasksQueryPayload,
 	TOOL_LABEL,
 	TOOL_NAME,
+	UI_OPEN_EVENT,
 	UpdateStepsParamsSchema,
 } from "./types.ts";
 
@@ -202,8 +203,20 @@ export default function registerSteps(pi: ExtensionAPI): void {
 			ctx.ui.notify("Steps command requires an interactive session.", "error");
 			return;
 		}
-		const state = getStepsState(sid(ctx));
-		ctx.ui.notify(formatStepsChecklist(state.steps), "info");
+		const sessionId = sid(ctx);
+		let claimed = false;
+		pi.events.emit(UI_OPEN_EVENT, {
+			version: 1,
+			sessionId,
+			target: "steps",
+			handled: () => {
+				claimed = true;
+			},
+		});
+		if (!claimed) {
+			const state = getStepsState(sessionId);
+			ctx.ui.notify(formatStepsChecklist(state.steps), "info");
+		}
 	};
 
 	pi.registerCommand(COMMAND_NAME, {
@@ -290,7 +303,9 @@ export default function registerSteps(pi: ExtensionAPI): void {
 	pi.on("session_compact", (_event, ctx) => {
 		const sessionId = replaySession(ctx);
 		if (sessionId === undefined) return;
-		compactedSessions.add(sessionId);
+		if (!hasCompactionStepsSpine(ctx.sessionManager.getBranch())) {
+			compactedSessions.add(sessionId);
+		}
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
@@ -400,5 +415,6 @@ export {
 	TASKS_QUERY_EVENT,
 	TOOL_LABEL,
 	TOOL_NAME,
+	UI_OPEN_EVENT,
 	UpdateStepsParamsSchema,
 } from "./types.ts";

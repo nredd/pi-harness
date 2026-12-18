@@ -9,6 +9,7 @@ import {
 	normalizePlanReviewRequest,
 	REQUEST_PLAN_REVIEW_TOOL_NAME,
 } from "../src/completion-tool.ts";
+import { formatAutoImplementationHandoff } from "../src/fresh-implementation.ts";
 import { createModeContractMessage, modeContractContent, modeContractFromMessage } from "../src/mode-contract.ts";
 import { PLAN_APPROVED_EVENT, type PlanApprovedPayload } from "../src/plan-approval.ts";
 import planMode, { buildAutoPlanModePrompt } from "../src/plan-mode.ts";
@@ -31,6 +32,21 @@ function querySnapshot(
 	});
 	return reply;
 }
+
+test("formatAutoImplementationHandoff includes request_plan_review instructions and optional Re-plan if triggers", () => {
+	const plan = "# Plan\n\nImplement X.";
+	const withoutTriggers = formatAutoImplementationHandoff(plan);
+	assert.match(withoutTriggers, /request_plan_review\(\{ reason, summary \}\)/);
+	assert.doesNotMatch(withoutTriggers, /\n\nRe-plan if:\n/);
+	assert.ok(withoutTriggers.endsWith(plan));
+
+	const withEmptyTriggers = formatAutoImplementationHandoff(plan, []);
+	assert.equal(withEmptyTriggers, withoutTriggers);
+
+	const withTriggers = formatAutoImplementationHandoff(plan, ["Existing tests fail", "API mismatch"]);
+	assert.match(withTriggers, /request_plan_review\(\{ reason, summary \}\)/);
+	assert.match(withTriggers, /\n\nRe-plan if:\n- Existing tests fail\n- API mismatch\n\n# Plan/);
+});
 
 test("extractReplanTriggers parses inline, heading, bullet, and numbered triggers", () => {
 	assert.deepEqual(extractReplanTriggers("# Plan\n\nJust do it."), []);
@@ -195,6 +211,9 @@ test("/plan auto full two-phase lifecycle: plan -> exit_plan_mode -> execute -> 
 	const planText = "# Build Feature X\n\nImplement X.\n\n## Re-plan if:\n- Existing tests fail\n- API mismatch";
 	const exitResult = await exitTool.execute("2", { plan: planText }, undefined, undefined, context.ctx);
 	assert.equal(exitResult.terminate, true);
+	const autoHandoff = String(mock.sentUserMessages.at(-1)?.content);
+	assert.match(autoHandoff, /request_plan_review\(\{ reason, summary \}\)/);
+	assert.match(autoHandoff, /Re-plan if:\n- Existing tests fail\n- API mismatch/);
 	await beforeAgentStart({ prompt: "execute" }, context.ctx);
 	assert.deepEqual(selectedModels.at(-1), defaultModel);
 	assert.equal(approvals.length, 1);
@@ -346,4 +365,124 @@ test("/plan auto respects saved-plan guard, busy guard, and legacy restored snap
 	});
 	await legacyMock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, legacyCtx.ctx);
 	assert.deepEqual(querySnapshot(legacyMock.bus), { active: true, mode: "manual", phase: "planning" });
+});
+
+test("/plan auto protects mid-run user steers and slash commands, and auto-idles when all steps complete", async () => {
+	const defaultModel = { provider: "router", id: "default" };
+	const deepModel = { provider: "router", id: "deep" };
+	let currentModel = defaultModel;
+	let idle = true;
+	const selectedModels: Array<{ provider: string; id: string }> = [];
+	const catalogue = [defaultModel, deepModel];
+
+	const mock = createPlanPi({
+		activeTools: ["read", "bash", "update_steps"],
+		allTools: [builtinTool("read"), builtinTool("bash"), extensionTool("update_steps")],
+	});
+	mock.pi.setModel = async (model) => {
+		currentModel = { provider: model.provider, id: model.id };
+		selectedModels.push(currentModel);
+		return true;
+	};
+
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const context = createPlanContext({
+		hasUI: true,
+		isIdle: () => idle,
+		modelRegistry: {
+			find: (provider: string, id: string) => catalogue.find((m) => m.provider === provider && m.id === id),
+			getApiKeyAndHeaders: async () => ({ ok: true }),
+			getAvailable: () => catalogue,
+		},
+	});
+	Object.defineProperty(context.ctx, "model", { get: () => currentModel, configurable: true });
+	const inputHook = mock.handlers.get("input")?.[0];
+	const beforeAgentStart = mock.handlers.get("before_agent_start")?.[0];
+	const exitTool = mock.tools.get(EXIT_PLAN_MODE_TOOL_NAME);
+	assert.ok(inputHook && beforeAgentStart && exitTool);
+
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+
+	// Steps event while off (non-auto) is ignored.
+	mock.bus.emit("pi-harness:steps:v1:changed", {
+		sessionId: "test-session",
+		steps: [{ id: "1", status: "done" }],
+	});
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+
+	// Enter /plan auto and exit into executing phase.
+	await mock.commands.get("plan")?.handler("auto Ship upgrade", context.ctx);
+	await beforeAgentStart({ prompt: "Ship upgrade" }, context.ctx);
+	// Steps event while planning (state.enabled === true) is ignored.
+	mock.bus.emit("pi-harness:steps:v1:changed", {
+		sessionId: "test-session",
+		steps: [{ id: "1", status: "done" }],
+	});
+	assert.equal(querySnapshot(mock.bus)?.phase, "planning");
+
+	await exitTool.execute("1", { plan: "# Upgrade\n\nDo work." }, undefined, undefined, context.ctx);
+	await beforeAgentStart({ prompt: "execute" }, context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+	assert.match(String(context.statuses.get("plan-mode")), /plan executing/);
+
+	// Mid-run user steer (!ctx.isIdle()) does NOT re-enter Plan mode.
+	idle = false;
+	await inputHook({ text: "Use helper foo instead", source: "interactive" }, context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+	assert.deepEqual(selectedModels.at(-1), defaultModel);
+
+	// Slash command while idle does NOT re-enter Plan mode.
+	idle = true;
+	await inputHook({ text: "  /steps", source: "interactive" }, context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+	assert.deepEqual(selectedModels.at(-1), defaultModel);
+
+	// Invalid, mismatched, empty, or non-terminal steps payloads do NOT transition executing -> idle.
+	mock.bus.emit("pi-harness:steps:v1:changed", null);
+	mock.bus.emit("pi-harness:steps:v1:changed", "invalid");
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "other-session", steps: [{ status: "done" }] });
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: "not-an-array" });
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: [] });
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: [null] });
+	mock.bus.emit("pi-harness:steps:v1:changed", {
+		sessionId: "test-session",
+		steps: [{ status: "done" }, { status: "in_progress" }],
+	});
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+
+	// All steps done/skipped with matching sessionId transitions executing -> idle and clears footer chip.
+	mock.bus.emit("pi-harness:steps:v1:changed", {
+		sessionId: "test-session",
+		steps: [{ status: "done" }, { status: "skipped" }],
+	});
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+	assert.equal(context.statuses.get("plan-mode"), undefined);
+
+	// Subsequent steps event while already auto-idle is ignored.
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "", steps: [{ status: "done" }] });
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+
+	// Slash command while auto-idle does NOT re-enter Plan mode.
+	await inputHook({ text: "/tasks", source: "interactive" }, context.ctx);
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+
+	// Normal user prompt while auto-idle DOES re-enter /plan auto planning on @deep.
+	await inputHook({ text: "Now add docs", source: "interactive" }, context.ctx);
+	await beforeAgentStart({ prompt: "Now add docs" }, context.ctx);
+	assert.deepEqual(selectedModels.at(-1), deepModel);
+	assert.deepEqual(querySnapshot(mock.bus), { active: true, mode: "auto", phase: "planning" });
+
+	// Exit into executing, test empty sessionId acceptance, then verify shutdown clears currentSessionContext safely.
+	await exitTool.execute("2", { plan: "# Docs\n\nUpdate README." }, undefined, undefined, context.ctx);
+	await beforeAgentStart({ prompt: "execute docs" }, context.ctx);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+	mock.bus.emit("pi-harness:steps:v1:changed", { steps: [{ status: "done" }] });
+	assert.deepEqual(querySnapshot(mock.bus), { active: false, mode: "off", phase: "idle" });
+
+	// Re-enter, execute, shut down session, and verify steps event with no active session context is ignored.
+	await inputHook({ text: "One more tweak", source: "interactive" }, context.ctx);
+	await exitTool.execute("3", { plan: "# Tweak\n\nSmall edit." }, undefined, undefined, context.ctx);
+	await mock.handlers.get("session_shutdown")?.[0]?.({}, context.ctx);
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: [{ status: "done" }] });
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
 });

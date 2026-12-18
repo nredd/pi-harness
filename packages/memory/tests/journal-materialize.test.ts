@@ -750,4 +750,38 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		syncAndMaterialize(memory.dir, "2026-06-07");
 		expect(readFile("SCRATCHPAD.md")).toContain("recreated item");
 	});
+
+	test("memory_read with includeIds=true lists active long_term entry IDs for memory_consolidate and handles empty memory", async () => {
+		expect(tools.memory_consolidate.description).toContain('memory_read({ target: "long_term", includeIds: true })');
+
+		// Empty MEMORY.md falls through to the empty-file message.
+		const emptyRead = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		expect(emptyRead.text).toBe("MEMORY.md is empty or does not exist.");
+
+		// Write two long-term entries, read them with includeIds: true, and consolidate using those IDs.
+		const w1 = await runTool(tools, "memory_write", { target: "long_term", content: "Use Biome for formatting" });
+		const w2 = await runTool(tools, "memory_write", { target: "long_term", content: "Use Biome for linting" });
+		const id1 = w1.result.details.entryId as string;
+		const id2 = w2.result.details.entryId as string;
+
+		const readWithIds = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		expect(readWithIds.text).toContain(`[entryId: ${id1}]`);
+		expect(readWithIds.text).toContain("Use Biome for formatting");
+		expect(readWithIds.text).toContain(`[entryId: ${id2}]`);
+		expect(readWithIds.text).toContain("Use Biome for linting");
+		expect(readWithIds.result.details.entryIds).toEqual([id1, id2]);
+
+		const consolidated = await runTool(tools, "memory_consolidate", {
+			supersededEntryIds: readWithIds.result.details.entryIds as string[],
+			mergedEntries: ["#tooling [[biome]] Use Biome for both formatting and linting."],
+		});
+		expect(consolidated.result.isError).toBeUndefined();
+		expect(consolidated.text).toContain("Consolidated 2 entries into 1 curated entry");
+
+		const readAfter = await runTool(tools, "memory_read", { target: "long_term", includeIds: true });
+		expect(readAfter.result.details.entryIds).toHaveLength(1);
+		expect(readAfter.text).toContain("Use Biome for both formatting and linting.");
+		expect(readAfter.text).not.toContain(id1);
+		expect(readAfter.text).not.toContain(id2);
+	});
 });

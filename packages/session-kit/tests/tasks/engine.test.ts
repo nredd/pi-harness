@@ -646,4 +646,37 @@ describe("TaskEngine", () => {
 		slowProcs[2]?.finish({ exitCode: null, signal: "SIGKILL" });
 		await expect(hPre.outcome).resolves.toMatchObject({ backgrounded: false, aborted: true });
 	});
+
+	it("streams last 5 lines via onProgress only while foreground and unsettled", async () => {
+		const { engine, procs } = setupEngine();
+		const progress: string[] = [];
+		const h1 = await engine.startCommand({
+			command: "seq 1 6",
+			cwd: "/tmp",
+			onProgress: (tail) => progress.push(tail),
+		});
+		procs[0]?.emitStdout("l1\nl2\nl3\nl4\nl5\nl6\n");
+		expect(progress.at(-1)).toBe("l2\nl3\nl4\nl5\nl6");
+		const countBeforeExit = progress.length;
+		procs[0]?.exit(0);
+		await h1.outcome;
+		// Late output after outcomeSettled does not invoke onProgress
+		procs[0]?.emitStdout("late\n");
+		expect(progress).toHaveLength(countBeforeExit);
+
+		// Backgrounded command stops invoking onProgress
+		const bgProgress: string[] = [];
+		const h2 = await engine.startCommand({
+			command: "bg-progress",
+			cwd: "/tmp",
+			onProgress: (tail) => bgProgress.push(tail),
+		});
+		procs[1]?.emitStdout("before-bg\n");
+		expect(bgProgress).toEqual(["before-bg"]);
+		expect(h2.backgroundNow()).toBe(true);
+		await h2.outcome;
+		procs[1]?.emitStdout("after-bg\n");
+		expect(bgProgress).toEqual(["before-bg"]);
+		procs[1]?.exit(0);
+	});
 });

@@ -2,7 +2,7 @@
  * fleet-list.ts — Claude Code-style "FleetView" list rendered below the editor.
  *
  * Starts as a one-line state/count summary; ctrl+shift+a toggles the full list.
- * ctrl+shift+k, pressed twice within three seconds, stops every running agent and workflow.
+ * ctrl+shift+k, pressed twice within three seconds, stops every running agent, workflow, and task.
  * Shows `main` + each running/queued subagent as a navigable list. Pressing ↓ (or
  * ←) at an empty prompt activates the list; ↑/↓ move the selection (filled ● marker),
  * Enter opens the selected agent's live conversation overlay, Esc returns to the prompt.
@@ -64,7 +64,7 @@ import { externalTaskStyle, StepsChecklistViewer, stepStatusStyle, TaskOutputVie
 
 /** Matches the todo/monitor disclosure shortcut family; arrows keep their navigation roles. */
 export const FLEET_COLLAPSE_KEY = "ctrl+shift+a";
-/** Stop every running agent and workflow: Claude Code's `ctrl+x ctrl+k`, minus pi's `ctrl+x` (copy). */
+/** Stop every running agent, workflow, and task: Claude Code's `ctrl+x ctrl+k`, minus pi's `ctrl+x` (copy). */
 export const STOP_ALL_KEY = "ctrl+shift+k";
 /** A second stop-all press within this window confirms the first. */
 export const STOP_ALL_CONFIRM_MS = 3000;
@@ -598,7 +598,7 @@ export class FleetList {
 		if (this.stopAllArmedAt === undefined || now - this.stopAllArmedAt > STOP_ALL_CONFIRM_MS) {
 			this.stopAllArmedAt = now;
 			this.ui?.notify(
-				`Press ${STOP_ALL_KEY} again within ${STOP_ALL_CONFIRM_MS / 1000}s to stop every running agent and workflow.`,
+				`Press ${STOP_ALL_KEY} again within ${STOP_ALL_CONFIRM_MS / 1000}s to stop every running agent, workflow, and task.`,
 				"warning",
 			);
 			return;
@@ -717,7 +717,18 @@ export class FleetList {
 		}
 
 		this.clampSelection();
-		this.ensureTimer(); // keep stats ticking whenever the list is shown (e.g. after a re-enable)
+		const hasTickingWork =
+			this.agentRecords(true).length > 0 ||
+			this.workflows().length > 0 ||
+			this.scheduledAgents().length > 0 ||
+			this.externalTasks().length > 0 ||
+			this.parkedSource() > 0;
+		if (hasTickingWork) {
+			this.ensureTimer(); // keep stats ticking whenever live/lingering work is shown
+		} else if (this.timer) {
+			this.timer.cancel();
+			this.timer = undefined;
+		}
 
 		if (!this.widgetRegistered) {
 			this.ui.setWidget(
@@ -1023,6 +1034,97 @@ export class FleetList {
 		this.update();
 	}
 
+	/** Open the read-only steps checklist overlay if the Fleet Deck is enabled and idle. */
+	openStepsOverlay(): boolean {
+		if (!this.ui || !this.enabled || this.hasOpenOverlay()) return false;
+		this.launchStepsOverlay(this.ui);
+		return true;
+	}
+
+	/**
+	 * Open an external task output overlay, or expand and focus the Fleet Deck task list
+	 * when multiple tasks are present and no specific `taskId` was requested.
+	 */
+	openTaskOverlay(taskId?: string): boolean {
+		if (!this.ui || !this.enabled || this.hasOpenOverlay()) return false;
+		if (taskId !== undefined) {
+			const match = this.externalTaskSnapshots.find((task) => task.id === taskId);
+			if (!match) return false;
+			this.launchTaskOverlay(this.ui, match.id);
+			return true;
+		}
+		const tasks = this.externalTasks();
+		if (tasks.length === 0) return false;
+		if (tasks.length === 1) {
+			this.launchTaskOverlay(this.ui, tasks[0]!.id);
+			return true;
+		}
+		this.journal.collapsed = false;
+		this.active = true;
+		this.selectedIndex = this.roster().findIndex((entry) => entry.kind === "task");
+		this.update();
+		return true;
+	}
+
+	private launchStepsOverlay(ui: FleetUICtx): void {
+		this.viewingSteps = true;
+		let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
+		void ui
+			.custom<undefined>(
+				(tui, theme, keybindings, done) => {
+					overlayOptions = getConversationOverlayOptions(tui);
+					this.viewerClose = () => done(undefined);
+					return new StepsChecklistViewer(tui, () => this.steps, theme, done, keybindings);
+				},
+				{
+					overlay: true,
+					overlayOptions: () => overlayOptions,
+				},
+			)
+			.then(
+				() => this.clearViewer(),
+				() => this.clearViewer(),
+			);
+	}
+
+	private launchTaskOverlay(ui: FleetUICtx, taskId: string): void {
+		this.viewingTaskId = taskId;
+		let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
+		let viewer: TaskOutputViewer | undefined;
+		void ui
+			.custom<undefined>(
+				(tui, theme, _keybindings, done) => {
+					overlayOptions = getConversationOverlayOptions(tui);
+					const taskViewer = new TaskOutputViewer(
+						tui,
+						() => this.externalTaskSnapshots.find((t) => t.id === taskId),
+						() => this.externalTaskControls?.(taskId),
+						theme,
+						done,
+						(message, type) => this.ui?.notify(message, type),
+						this.clock,
+					);
+					viewer = taskViewer;
+					this.viewerClose = () => {
+						taskViewer.dispose();
+						done(undefined);
+					};
+					return taskViewer;
+				},
+				{
+					overlay: true,
+					overlayOptions: () => overlayOptions,
+				},
+			)
+			.then(
+				() => this.clearViewer(),
+				() => this.clearViewer(),
+			)
+			.finally(() => {
+				viewer?.dispose();
+			});
+	}
+
 	private openSelected(ui: FleetUICtx): void {
 		const entry = this.roster()[this.selectedIndex];
 		if (!entry || entry.kind === "main") {
@@ -1031,24 +1133,7 @@ export class FleetList {
 			return;
 		}
 		if (entry.kind === "steps") {
-			this.viewingSteps = true;
-			let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
-			void ui
-				.custom<undefined>(
-					(tui, theme, keybindings, done) => {
-						overlayOptions = getConversationOverlayOptions(tui);
-						this.viewerClose = () => done(undefined);
-						return new StepsChecklistViewer(tui, () => this.steps, theme, done, keybindings);
-					},
-					{
-						overlay: true,
-						overlayOptions: () => overlayOptions,
-					},
-				)
-				.then(
-					() => this.clearViewer(),
-					() => this.clearViewer(),
-				);
+			this.launchStepsOverlay(ui);
 			return;
 		}
 		if (entry.kind === "scheduled") {
@@ -1064,42 +1149,7 @@ export class FleetList {
 			return;
 		}
 		if (entry.kind === "task") {
-			const taskId = entry.task.id;
-			this.viewingTaskId = taskId;
-			let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
-			let viewer: TaskOutputViewer | undefined;
-			void ui
-				.custom<undefined>(
-					(tui, theme, _keybindings, done) => {
-						overlayOptions = getConversationOverlayOptions(tui);
-						const taskViewer = new TaskOutputViewer(
-							tui,
-							() => this.externalTaskSnapshots.find((t) => t.id === taskId),
-							() => this.externalTaskControls?.(taskId),
-							theme,
-							done,
-							(message, type) => this.ui?.notify(message, type),
-							this.clock,
-						);
-						viewer = taskViewer;
-						this.viewerClose = () => {
-							taskViewer.dispose();
-							done(undefined);
-						};
-						return taskViewer;
-					},
-					{
-						overlay: true,
-						overlayOptions: () => overlayOptions,
-					},
-				)
-				.then(
-					() => this.clearViewer(),
-					() => this.clearViewer(),
-				)
-				.finally(() => {
-					viewer?.dispose();
-				});
+			this.launchTaskOverlay(ui, entry.task.id);
 			return;
 		}
 		if (entry.kind === "workflow") {
@@ -1245,7 +1295,7 @@ export class FleetList {
 
 		const hint = this.active
 			? "↑↓ select · enter view · esc back"
-			: `esc to interrupt · ← for agents · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`;
+			: `esc to interrupt · ← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`;
 		const lines: string[] = [];
 		// Overflow details are deliberately bounded, but their exact failure count stays visible.
 		lines.push(

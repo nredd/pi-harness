@@ -23,6 +23,8 @@ export const TASKS_CHANGED_EVENT = "pi-harness:tasks:v1:changed";
 export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
 /** Channel emitted to hand a completion wakeup notice to session-kit. */
 export const WAKEUP_ENQUEUE_EVENT = "pi-harness:wakeup:v1:enqueue";
+/** Channel emitted to request opening a Fleet Deck overlay or focusing the task drawer. */
+export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
 
 /** Lifecycle status of one step in the active checklist. */
 export type StepStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
@@ -108,6 +110,18 @@ export interface WakeupEnqueuePayload {
 	handled?: () => void;
 }
 
+/** Target surface requested on `pi-harness:ui:v1:open`. */
+export type UiOpenTarget = "steps" | "task" | "tasks";
+
+/** Payload emitted on `pi-harness:ui:v1:open` to open a Fleet Deck overlay or focus tasks. */
+export interface UiOpenPayload {
+	version: 1;
+	sessionId?: string;
+	target: UiOpenTarget;
+	taskId?: string;
+	handled?: () => void;
+}
+
 /** Return whether an external task status represents a still-live task (running or matched). */
 export function isLiveExternalTaskStatus(status: ExternalTaskStatus): boolean {
 	return status === "running" || status === "matched";
@@ -130,4 +144,16 @@ export function isTasksChangedPayload(value: unknown): value is TasksChangedPayl
 		Array.isArray(candidate.tasks) &&
 		typeof candidate.getControls === "function"
 	);
+}
+
+/** Validate an incoming `pi-harness:ui:v1:open` payload at the event-bus boundary. */
+export function isUiOpenPayload(raw: unknown): raw is UiOpenPayload {
+	if (!raw || typeof raw !== "object") return false;
+	const candidate = raw as Partial<UiOpenPayload>;
+	if (candidate.version !== 1) return false;
+	if (candidate.target !== "steps" && candidate.target !== "task" && candidate.target !== "tasks") return false;
+	if (candidate.sessionId !== undefined && typeof candidate.sessionId !== "string") return false;
+	if (candidate.taskId !== undefined && typeof candidate.taskId !== "string") return false;
+	if (candidate.handled !== undefined && typeof candidate.handled !== "function") return false;
+	return true;
 }

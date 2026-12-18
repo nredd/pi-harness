@@ -763,10 +763,8 @@ export function targetOf(toolName: string, args: unknown, cwd: string): string {
 		case "edit":
 			return pathOf(args, cwd);
 		case "bash":
-		case "powershell": {
-			const command = sanitizeLabel(record.command);
-			return command || "";
-		}
+		case "powershell":
+			return sanitizeLabel(record.toolSummary) || sanitizeLabel(record.command) || "";
 		case "grep":
 		case "find": {
 			const pattern = sanitizeLabel(record.pattern);
@@ -885,7 +883,8 @@ export function buildSummary(input: SummarizeInput): Summary {
 				input.historical === true || state.startedAt === undefined ? undefined : Date.now() - state.startedAt;
 			const duration = formatDuration(context.durationMs ?? elapsed);
 			if (running) {
-				stats = duration ? `running ${duration}` : "running…";
+				const base = duration ? `running ${duration}` : "running…";
+				stats = resultDetails.canBackground === true ? `${base} · ctrl+b bg` : base;
 				previewKind = "muted";
 			} else {
 				stats = duration;

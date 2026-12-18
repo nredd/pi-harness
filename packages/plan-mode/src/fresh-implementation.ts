@@ -46,6 +46,18 @@ export function formatImplementationHandoff(plan: string) {
 	return `Plan mode is now disabled. Full tool access is restored. Implement this proposed plan now:\n\n${plan}`;
 }
 
+/**
+ * Format the implementation handoff prompt for `/plan auto` execution, including
+ * `request_plan_review` escalation instructions and any extracted `Re-plan if:` triggers.
+ */
+export function formatAutoImplementationHandoff(plan: string, replanTriggers?: readonly string[]): string {
+	const triggerSection =
+		replanTriggers && replanTriggers.length > 0
+			? `\n\nRe-plan if:\n${replanTriggers.map((trigger) => `- ${trigger}`).join("\n")}`
+			: "";
+	return `Plan mode is now disabled. Full tool access is restored. Implement this approved plan now.\n\nIf you hit a blocker or any Re-plan if: condition is triggered, stop and call request_plan_review({ reason, summary }) to return to read-only planning.${triggerSection}\n\n${plan}`;
+}
+
 export function formatHistoryImplementationPrompt() {
 	return PLAN_HISTORY_IMPLEMENTATION_PROMPT;
 }

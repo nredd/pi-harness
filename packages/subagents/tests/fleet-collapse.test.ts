@@ -566,7 +566,7 @@ describe("stop-all chord", () => {
 		const h = stopAllHarness();
 		expect(h.fleet.handleKey(PRESS)).toEqual({ consume: true });
 		expect(h.ui.notify).toHaveBeenLastCalledWith(
-			"Press ctrl+shift+k again within 3s to stop every running agent and workflow.",
+			"Press ctrl+shift+k again within 3s to stop every running agent, workflow, and task.",
 			"warning",
 		);
 		expect(h.stopAll).not.toHaveBeenCalled();

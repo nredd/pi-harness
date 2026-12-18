@@ -1007,3 +1007,41 @@ test("harness tool summarizers produce crisp English one-line targets and stats"
 	assert.equal(summary("subscription_usage", { provider: "acme" }, state({ hasResult: false })).stats, "checking…");
 	assert.equal(summary("subscription_usage", { provider: "acme" }, state({ result: result("ok") })).stats, "loaded");
 });
+
+test("bash and powershell prefer toolSummary and append ctrl+b bg when canBackground is true", () => {
+	assert.equal(
+		summary("bash", { toolSummary: "Unit test execution", command: "npm test" }, state({ result: result("ok") }))
+			.target,
+		"Unit test execution",
+	);
+	assert.equal(
+		summary("powershell", { toolSummary: "   ", command: "Get-Date" }, state({ result: result("ok") })).target,
+		"Get-Date",
+	);
+	assert.equal(summary("bash", {}, state({ result: result("ok") })).target, "");
+
+	const runningNoDuration = summary(
+		"bash",
+		{ command: "npm test" },
+		state({ hasResult: true, isPartial: true, result: result("running", { canBackground: true }) }),
+	);
+	assert.equal(runningNoDuration.stats, "running… · ctrl+b bg");
+
+	const runningWithDuration = summary(
+		"bash",
+		{ command: "npm test" },
+		state({ hasResult: true, isPartial: true, result: result("running", { canBackground: true }) }),
+		policy,
+		{ ...context, durationMs: 2500 },
+	);
+	assert.equal(runningWithDuration.stats, "running 2.5s · ctrl+b bg");
+
+	const runningNonBackgroundable = summary(
+		"bash",
+		{ command: "npm test" },
+		state({ hasResult: true, isPartial: true, result: result("running", { canBackground: false }) }),
+		policy,
+		{ ...context, durationMs: 2500 },
+	);
+	assert.equal(runningNonBackgroundable.stats, "running 2.5s");
+});

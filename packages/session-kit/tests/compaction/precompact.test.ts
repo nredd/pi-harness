@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { register as registerCompaction } from "../../src/compaction/index.ts";
 import {
 	defaultCompactRunner,
+	extractFileOpsFromMessages,
 	PrecompactManager,
 	prepareLocalCompaction,
 	shouldPrecompact,
@@ -48,7 +49,12 @@ function makeEntries(turns = 6): SessionEntry[] {
 	return entries;
 }
 
-function makeCtx(entries: SessionEntry[], tokens: number | null = 90_000, contextWindow = 100_000): ExtensionContext {
+function makeCtx(
+	entries: SessionEntry[],
+	tokens: number | null = 90_000,
+	contextWindow = 100_000,
+	sessionId = "sess-1",
+): ExtensionContext {
 	return {
 		model: undefined,
 		modelRegistry: {
@@ -60,7 +66,7 @@ function makeCtx(entries: SessionEntry[], tokens: number | null = 90_000, contex
 			percent: tokens === null ? null : (tokens / contextWindow) * 100,
 		}),
 		sessionManager: {
-			getSessionId: () => "sess-1",
+			getSessionId: () => sessionId,
 			getBranch: () => entries,
 		},
 	} as unknown as ExtensionContext;
@@ -359,5 +365,113 @@ describe("precompact and compaction extension", () => {
 		const undefRunner = new PrecompactManager(async () => undefined);
 		expect(undefRunner.maybeStart(makeCtx(entries, 80_000, 100_000), settings)).toBe(true);
 		await undefRunner.waitForIdle();
+	});
+
+	it("avoids 75%->100% self-abort thrash, aborts only on session switch, and serves anchored cache hits within 1.5x keepRecentTokens", async () => {
+		const baseEntries = makeEntries(6);
+		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 400 };
+		const basePrep = prepareLocalCompaction(baseEntries, settings);
+		if (!basePrep) throw new Error("expected base preparation");
+
+		// 1. In-flight pass for same session is NOT aborted when branch grows
+		const resolvers: Array<{ resolve: (v: CompactionResult | undefined) => void; signal: AbortSignal }> = [];
+		const runCompact = vi.fn(
+			(_prep: { firstKeptEntryId: string; tokensBefore: number }, _ctx: ExtensionContext, signal: AbortSignal) =>
+				new Promise<CompactionResult | undefined>((resolve) => {
+					resolvers.push({ resolve, signal });
+				}),
+		);
+		const mgr = new PrecompactManager(runCompact);
+		expect(mgr.maybeStart(makeCtx(baseEntries, 80_000, 100_000, "sess-1"), settings)).toBe(true);
+		// Append another turn in the same session -> must NOT abort or restart
+		const extendedEntries = makeEntries(7);
+		expect(mgr.maybeStart(makeCtx(extendedEntries, 85_000, 100_000, "sess-1"), settings)).toBe(false);
+		expect(resolvers[0]?.signal.aborted).toBe(false);
+		expect(runCompact).toHaveBeenCalledTimes(1);
+
+		// Switching sessionId aborts the old in-flight pass and starts a new one
+		expect(mgr.maybeStart(makeCtx(baseEntries, 80_000, 100_000, "sess-2"), settings)).toBe(true);
+		expect(resolvers[0]?.signal.aborted).toBe(true);
+		expect(runCompact).toHaveBeenCalledTimes(2);
+		resolvers[0]?.resolve({ summary: "aborted-sess-1", firstKeptEntryId: basePrep.firstKeptEntryId, tokensBefore: 10 });
+		resolvers[1]?.resolve({
+			summary: "ready-sess-2",
+			firstKeptEntryId: basePrep.firstKeptEntryId,
+			tokensBefore: basePrep.tokensBefore,
+		});
+		await mgr.waitForIdle();
+
+		// 2. Skip re-launching when cached ready entry is still anchored within 1.5x keepRecentTokens
+		const smallDeltaEntries: SessionEntry[] = [
+			...baseEntries,
+			{
+				type: "message",
+				id: "u-extra",
+				parentId: baseEntries[baseEntries.length - 1]?.id ?? null,
+				timestamp: "2026-01-01T00:01:00.000Z",
+				message: { role: "user", content: "tiny follow-up", timestamp: 2000 },
+			} as unknown as SessionEntry,
+		];
+		expect(mgr.maybeStart(makeCtx(smallDeltaEntries, 90_000, 100_000, "sess-2"), settings)).toBe(false);
+		expect(runCompact).toHaveBeenCalledTimes(2);
+
+		// Wrong sessionId -> miss
+		expect(mgr.takeReady("sess-1", "other-cut", smallDeltaEntries, settings.keepRecentTokens)).toBeUndefined();
+		// Different cutPoint without pathEntries -> miss
+		expect(mgr.takeReady("sess-2", "other-cut")).toBeUndefined();
+		// Missing anchor in pathEntries -> miss
+		expect(mgr.takeReady("sess-2", "other-cut", [], settings.keepRecentTokens)).toBeUndefined();
+		// Anchor at/before a previous compaction entry -> miss
+		const afterCompaction: SessionEntry[] = [
+			...baseEntries,
+			{
+				type: "compaction",
+				id: "c-after",
+				parentId: baseEntries[baseEntries.length - 1]?.id ?? null,
+				timestamp: "2026-01-01T00:02:00.000Z",
+				summary: "compacted",
+				firstKeptEntryId: "u-5",
+				tokensBefore: 1000,
+			} as unknown as SessionEntry,
+		];
+		expect(mgr.takeReady("sess-2", "other-cut", afterCompaction, settings.keepRecentTokens)).toBeUndefined();
+		// Delta exceeding 1.5x keepRecentTokens -> miss
+		const hugeDeltaEntries: SessionEntry[] = [
+			...baseEntries,
+			{
+				type: "message",
+				id: "u-huge",
+				parentId: baseEntries[baseEntries.length - 1]?.id ?? null,
+				timestamp: "2026-01-01T00:03:00.000Z",
+				message: { role: "user", content: "z".repeat(4_000), timestamp: 3000 },
+			} as unknown as SessionEntry,
+		];
+		expect(mgr.takeReady("sess-2", "other-cut", hugeDeltaEntries, settings.keepRecentTokens)).toBeUndefined();
+
+		// Anchored cache hit when within 1.5x keepRecentTokens (preserves cached firstKeptEntryId!)
+		const anchored = mgr.takeReady("sess-2", "different-cut-id", smallDeltaEntries, settings.keepRecentTokens);
+		expect(anchored).toEqual({
+			summary: "ready-sess-2",
+			firstKeptEntryId: basePrep.firstKeptEntryId,
+			tokensBefore: basePrep.tokensBefore,
+		});
+		// Consumed on hit
+		expect(
+			mgr.takeReady("sess-2", basePrep.firstKeptEntryId, smallDeltaEntries, settings.keepRecentTokens),
+		).toBeUndefined();
+
+		// Exported extractFileOpsFromMessages works directly
+		const ops = { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() };
+		extractFileOpsFromMessages(
+			[
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "1", name: "edit", arguments: { path: "src/direct.ts" } }],
+					timestamp: 1,
+				} as never,
+			],
+			ops,
+		);
+		expect(ops.edited.has("src/direct.ts")).toBe(true);
 	});
 });

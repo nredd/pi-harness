@@ -13,6 +13,7 @@ import {
 	isLiveExternalTaskStatus,
 	isStepsSnapshot,
 	isTasksChangedPayload,
+	isUiOpenPayload,
 	STEPS_CHANGED_EVENT,
 	STEPS_QUERY_EVENT,
 	type StepItem,
@@ -22,6 +23,7 @@ import {
 	TASKS_CHANGED_EVENT,
 	TASKS_QUERY_EVENT,
 	type TasksQueryPayload,
+	UI_OPEN_EVENT,
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupEnqueuePayload,
 } from "../../src/events.ts";
@@ -182,6 +184,19 @@ describe("event contract boundary guards", () => {
 		expect(isLiveExternalTaskStatus("completed")).toBe(false);
 		expect(isLiveExternalTaskStatus("failed")).toBe(false);
 		expect(isLiveExternalTaskStatus("stopped")).toBe(false);
+
+		expect(isUiOpenPayload(null)).toBe(false);
+		expect(isUiOpenPayload("bad")).toBe(false);
+		expect(isUiOpenPayload({ version: 2, target: "steps" })).toBe(false);
+		expect(isUiOpenPayload({ version: 1, target: "other" })).toBe(false);
+		expect(isUiOpenPayload({ version: 1, target: "steps", sessionId: 123 })).toBe(false);
+		expect(isUiOpenPayload({ version: 1, target: "task", taskId: 42 })).toBe(false);
+		expect(isUiOpenPayload({ version: 1, target: "tasks", handled: "no" })).toBe(false);
+		expect(isUiOpenPayload({ version: 1, target: "steps" })).toBe(true);
+		expect(isUiOpenPayload({ version: 1, target: "task", taskId: "t1", sessionId: "s1", handled: () => {} })).toBe(
+			true,
+		);
+		expect(isUiOpenPayload({ version: 1, target: "tasks" })).toBe(true);
 	});
 });
 
@@ -663,6 +678,121 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		expect(pollTimer2?.cancelled).toBe(true);
 		h2.fleet.dispose();
 	});
+
+	it("supports openStepsOverlay and openTaskOverlay across single, multi, missing, disabled, and busy states", async () => {
+		const h = createFleetHarness();
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title: "Check", status: "in_progress" }],
+		});
+		h.fleet.update();
+
+		// No tasks yet -> openTaskOverlay returns false.
+		expect(h.fleet.openTaskOverlay()).toBe(false);
+		expect(h.fleet.openTaskOverlay("missing")).toBe(false);
+
+		// Disabled -> both return false.
+		h.fleet.setEnabled(false);
+		expect(h.fleet.openStepsOverlay()).toBe(false);
+		expect(h.fleet.openTaskOverlay()).toBe(false);
+		h.fleet.setEnabled(true);
+
+		// Open steps overlay -> succeeds; while open, busy guard rejects both.
+		expect(h.fleet.openStepsOverlay()).toBe(true);
+		expect(h.customCalls).toHaveLength(1);
+		expect(h.fleet.openStepsOverlay()).toBe(false);
+		expect(h.fleet.openTaskOverlay()).toBe(false);
+		h.customCalls[0]!.resolve();
+		await Promise.resolve();
+
+		// Single external task -> openTaskOverlay() without id opens its TaskOutputViewer directly.
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [makeTask("t1", { title: "solo build" })],
+			getControls: () => undefined,
+		});
+		h.fleet.update();
+		expect(h.fleet.openTaskOverlay("unknown-id")).toBe(false);
+		expect(h.fleet.openTaskOverlay()).toBe(true);
+		expect(h.customCalls).toHaveLength(2);
+		const soloOverlay = h.customCalls[1]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			() => h.customCalls[1]!.resolve(),
+		);
+		expect(soloOverlay.render(80).join("\n")).toContain("solo build");
+		h.customCalls[1]!.resolve();
+		await Promise.resolve();
+
+		// Explicit taskId opens that specific task even when multiple tasks exist.
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [
+				makeTask("t1", { title: "first task", startedAt: 1_000 }),
+				makeTask("t2", { title: "second task", startedAt: 2_000 }),
+			],
+			getControls: () => undefined,
+		});
+		h.fleet.update();
+		expect(h.fleet.openTaskOverlay("t2")).toBe(true);
+		expect(h.customCalls).toHaveLength(3);
+		const secondOverlay = h.customCalls[2]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			() => h.customCalls[2]!.resolve(),
+		);
+		expect(secondOverlay.render(80).join("\n")).toContain("second task");
+		h.customCalls[2]!.resolve();
+		await Promise.resolve();
+
+		// Multiple tasks with no taskId -> expands and activates Fleet Deck focused on the first task row.
+		expect(h.fleet.openTaskOverlay()).toBe(true);
+		const expanded = h.render(120)!.join("\n");
+		expect(expanded).toContain("↑↓ select · enter view · esc back");
+		expect(expanded).toContain("● command  first task");
+
+		// After dispose (no UI), both return false.
+		h.fleet.dispose();
+		expect(h.fleet.openStepsOverlay()).toBe(false);
+		expect(h.fleet.openTaskOverlay()).toBe(false);
+	});
+
+	it("suppresses the 200ms render timer when only static steps are shown and stops it when live work ends", () => {
+		const h = createFleetHarness();
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title: "Static step", status: "in_progress" }],
+		});
+		h.fleet.update();
+		expect(h.render(120)![0]).toContain("[0/1] Static step");
+		expect(h.clock.intervals.filter((i) => i.ms === 200 && !i.cancelled)).toHaveLength(0);
+
+		// Adding a live external task starts the 200ms timer.
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [makeTask("t-live", { title: "running cmd" })],
+			getControls: () => undefined,
+		});
+		h.fleet.update();
+		const activeTimers = h.clock.intervals.filter((i) => i.ms === 200 && !i.cancelled);
+		expect(activeTimers).toHaveLength(1);
+
+		// Clearing external tasks while static steps remain cancels the 200ms timer.
+		h.fleet.setExternalTasks(undefined);
+		h.fleet.update();
+		expect(h.clock.intervals.filter((i) => i.ms === 200 && !i.cancelled)).toHaveLength(0);
+		expect(h.render(120)![0]).toContain("[0/1] Static step");
+		h.fleet.dispose();
+	});
 });
 
 describe("tryForwardWakeup", () => {
@@ -854,6 +984,94 @@ describe("extension cross-package events wiring", () => {
 		} finally {
 			await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
 		}
+	});
+
+	it("handles UI_OPEN_EVENT for steps, tasks, unmatched targets, busy viewer, and cleans up on shutdown", async () => {
+		const homeDir = makeTestTempDir("fleet-ui-open-home-", onTestFinished);
+		const { pi, handlers, bus } = bootPi({}, { deliverEvents: true });
+		createSubagentsExtension({ homeDir })(pi);
+
+		const pendingOverlays: Array<{ resolve: () => void }> = [];
+		const ctx = {
+			hasUI: true,
+			cwd: homeDir,
+			mode: "tui",
+			model: { provider: "anthropic", id: "claude-sonnet-4-20250514", name: "Sonnet" },
+			modelRegistry: { getAll: () => [], getAvailable: () => [] },
+			sessionManager: {
+				getSessionId: () => "sess-open",
+				getBranch: () => [],
+				getSessionFile: () => undefined,
+			},
+			ui: {
+				setWidget: vi.fn(),
+				onTerminalInput: vi.fn(() => () => {}),
+				getEditorText: () => "",
+				notify: vi.fn(),
+				setStatus: vi.fn(),
+				select: vi.fn(async () => undefined),
+				confirm: vi.fn(async () => false),
+				custom: vi.fn(
+					() =>
+						new Promise<undefined>((resolve) => {
+							pendingOverlays.push({ resolve: () => resolve(undefined) });
+						}),
+				),
+				addAutocompleteProvider: vi.fn(),
+			},
+		};
+
+		await handlers.get("session_start")?.({}, ctx);
+
+		// Invalid and wrong-session payloads are ignored.
+		const ignoredHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, "bad");
+		bus.emit(UI_OPEN_EVENT, { version: 1, sessionId: "other-sess", target: "steps", handled: ignoredHandled });
+		expect(ignoredHandled).not.toHaveBeenCalled();
+
+		// Steps target opens StepsChecklistViewer and invokes handled().
+		const stepsHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, sessionId: "sess-open", target: "steps", handled: stepsHandled });
+		expect(stepsHandled).toHaveBeenCalledTimes(1);
+		expect(pendingOverlays).toHaveLength(1);
+
+		// While viewer is open, another UI_OPEN_EVENT is rejected (handled not called).
+		const busyHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "steps", handled: busyHandled });
+		expect(busyHandled).not.toHaveBeenCalled();
+
+		// Close steps overlay.
+		pendingOverlays[0]!.resolve();
+		await Promise.resolve();
+
+		// Task target with no tasks -> unhandled.
+		const noTaskHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "task", taskId: "missing", handled: noTaskHandled });
+		expect(noTaskHandled).not.toHaveBeenCalled();
+
+		// Publish two external tasks, then open a specific task and the multi-task drawer.
+		bus.emit(TASKS_CHANGED_EVENT, {
+			version: 1,
+			sessionId: "sess-open",
+			tasks: [makeTask("t1", { startedAt: 1_000 }), makeTask("t2", { startedAt: 2_000 })],
+			getControls: () => undefined,
+		});
+		const taskHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "task", taskId: "t1", handled: taskHandled });
+		expect(taskHandled).toHaveBeenCalledTimes(1);
+		expect(pendingOverlays).toHaveLength(2);
+		pendingOverlays[1]!.resolve();
+		await Promise.resolve();
+
+		const tasksHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "tasks", handled: tasksHandled });
+		expect(tasksHandled).toHaveBeenCalledTimes(1);
+
+		// Shutdown unsubscribes UI_OPEN_EVENT.
+		await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+		const afterShutdownHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "steps", handled: afterShutdownHandled });
+		expect(afterShutdownHandled).not.toHaveBeenCalled();
 	});
 
 	it("hands off background completion delivery to session-kit when wakeup is handled", async () => {

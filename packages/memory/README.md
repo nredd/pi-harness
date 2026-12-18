@@ -100,8 +100,8 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 | `memory_write` | Write to MEMORY.md (long-term) or daily log |
 | `memory_forget` | Delete matching entries and create a durable recovery record |
 | `memory_restore` | Restore a deletion or consolidation retirement using its recovery ID |
-| `memory_consolidate` | Retire superseded `MEMORY.md` entry IDs (with recovery) and write merged curated entries |
-| `memory_read` | Read any memory file or list daily logs |
+| `memory_consolidate` | Retire superseded `MEMORY.md` entry IDs (obtained via `memory_read({ target: "long_term", includeIds: true })`, with recovery) and write merged curated entries |
+| `memory_read` | Read any memory file (pass `includeIds: true` with `target: "long_term"` to include `[entryId: <id>]` headers) or list daily logs |
 | `scratchpad` | Add/done/undo/clear/list checklist items |
 | `memory_search` | Search across all memory files (requires qmd) |
 | `memory_status` | Health check: files, journal/materializer state, qmd/collection/embeddings state, active config |

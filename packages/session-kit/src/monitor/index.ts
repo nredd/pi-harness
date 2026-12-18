@@ -290,10 +290,8 @@ export function register(
 			'argv is spawned directly with no shell; use ["sh","-c","..."] explicitly for pipes. ' +
 			"Output lines are retained in the monitor buffer and read with monitor_read. You are woken only when a line " +
 			"matches `match` (JS regex), when the process exits or times out, or on every batch when `wake` is true; " +
-			"passive output is not added to the session. Do not use this for commands that finish quickly. " +
-			"If this monitor is the continuation for in_progress todo(s), pass `todo`.",
-		promptSnippet:
-			"Start a background process and be woken on matching output or exit; pass `todo` if it is an in_progress todo's continuation",
+			"passive output is not added to the session. Do not use this for commands that finish quickly.",
+		promptSnippet: "Start a background process and be woken on matching output or exit",
 		parameters: Type.Object({
 			argv: Type.Array(Type.String(), { minItems: 1, description: "Command and arguments, no shell" }),
 			name: Type.String({ description: "Unique short name, [A-Za-z0-9._-]" }),
@@ -306,9 +304,7 @@ export function register(
 						Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: MAX_TODO_LINKS }),
 					],
 					{
-						description:
-							"Id (or ids) of the in_progress todo(s) this monitor wakes you for. REQUIRED for the monitor to count as a todo's " +
-							"continuation: without it the todo is still reported as held by the parent, even while this runs",
+						description: "Optional legacy todo id (or ids) associated with this monitor",
 					},
 				),
 			),

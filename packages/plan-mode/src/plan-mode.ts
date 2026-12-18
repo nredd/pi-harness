@@ -46,6 +46,7 @@ import {
 	RETRY_FINALIZE_PLAN_PROMPT,
 } from "./finalization-request.ts";
 import {
+	formatAutoImplementationHandoff,
 	formatHistoryImplementationPrompt,
 	formatImplementationHandoff,
 	formatTransferredPlanPrompt,
@@ -131,6 +132,7 @@ import {
 import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.ts";
 
 const STATE_ENTRY_TYPE = "plan-mode-state";
+const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
 const RECOVERED_RUNTIME_ADMISSION_INPUT_MESSAGE_TYPE = "plan-mode-recovered-input";
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 /** Decline-gate fields cleared whenever a planning workflow starts or ends. */
@@ -345,6 +347,34 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return { active: true, mode: state.executionMode ?? "manual", phase: "executing", ...extras };
 		}
 		return { active: false, mode: "off", phase: "idle", ...extras };
+	});
+
+	pi.events.on(STEPS_CHANGED_EVENT, (payload: unknown) => {
+		if (state.enabled || state.executionMode !== "auto" || state.phase !== "executing" || !currentSessionContext) {
+			return;
+		}
+		if (typeof payload !== "object" || payload === null) return;
+		const event = payload as { sessionId?: unknown; steps?: unknown };
+		if (typeof event.sessionId === "string" && event.sessionId.length > 0) {
+			const activeSessionId = currentSessionContext.sessionManager.getSessionId();
+			if (event.sessionId !== activeSessionId) return;
+		}
+		if (!Array.isArray(event.steps) || event.steps.length === 0) return;
+		const allTerminal = event.steps.every(
+			(step) =>
+				typeof step === "object" &&
+				step !== null &&
+				((step as { status?: unknown }).status === "done" || (step as { status?: unknown }).status === "skipped"),
+		);
+		if (!allTerminal) return;
+		state = {
+			...state,
+			phase: undefined,
+			activeImplementation: undefined,
+			replanTriggers: undefined,
+		};
+		persistState();
+		updateUi(currentSessionContext);
 	});
 
 	pi.registerMessageRenderer(PLAN_MESSAGE_TYPE, renderPlanMessage);
@@ -1057,12 +1087,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		refreshStateForFirstPrompt(ctx);
 		// A reply typed while a plan awaits action declines it; the extension's own prompts do not.
 		if (event.source !== "extension") recordPlanDecline();
-		// A new user message during `/plan auto` execution re-enters read-only planning on the planner model.
+		// A new user message while idle in `/plan auto` re-enters read-only planning on the planner model.
+		// Mid-run steering (`!ctx.isIdle()`) and slash commands pass through without flipping into Plan mode.
 		if (
 			event.source !== "extension" &&
+			!event.text.trimStart().startsWith("/") &&
+			ctx.isIdle() &&
 			!state.enabled &&
-			state.executionMode === "auto" &&
-			state.phase === "executing"
+			state.executionMode === "auto"
 		) {
 			enterPlanMode(ctx, state, { executionMode: "auto", phase: "planning", skipIdleCheck: true });
 		}
@@ -1315,7 +1347,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		persistState();
 		updateUi(ctx);
 		releaseWorkflowOwner();
-		sendPlanModeUserMessage(formatImplementationHandoff(plan), ctx);
+		sendPlanModeUserMessage(formatAutoImplementationHandoff(plan, replanTriggers), ctx);
 	}
 
 	function reenterAutoPlanReview(reason: string, summary: string, ctx: ExtensionContext) {

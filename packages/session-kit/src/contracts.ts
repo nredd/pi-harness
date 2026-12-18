@@ -96,3 +96,15 @@ export interface PlanModeStateOverview {
 	plan?: string;
 	replanTriggers?: readonly string[];
 }
+
+/** Event channel requesting an interactive TUI view to open for steps or tasks. */
+export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
+
+/** Payload emitted on `pi-harness:ui:v1:open`. */
+export interface UiOpenPayload {
+	version: 1;
+	sessionId?: string;
+	target: "steps" | "task" | "tasks";
+	taskId?: string;
+	handled?: () => void;
+}

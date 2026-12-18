@@ -51,7 +51,12 @@ export function register(pi: ExtensionAPI, options: CompactionModuleOptions = {}
 		const sessionId = ctx.sessionManager.getSessionId();
 		const spine = collectOrchestrationSpine(pi, ctx, event.preparation.fileOps);
 		if (!event.customInstructions) {
-			const ready = precompact.takeReady(sessionId, event.preparation.firstKeptEntryId);
+			const ready = precompact.takeReady(
+				sessionId,
+				event.preparation.firstKeptEntryId,
+				ctx.sessionManager.getBranch(),
+				settings.keepRecentTokens,
+			);
 			if (ready) {
 				return { compaction: enrichCompactionResult(ready, spine) };
 			}

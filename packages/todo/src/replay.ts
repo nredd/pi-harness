@@ -124,3 +124,20 @@ function readPlanMode(entries: readonly unknown[]): boolean | undefined {
 export function isPlanModeActive(branch: readonly unknown[], messages: readonly unknown[]): boolean {
 	return readPlanMode(branch) ?? readPlanMode(messages) ?? false;
 }
+
+/**
+ * Return whether the latest `compaction` entry on `branch` already embeds a
+ * `Steps:` section inside `<orchestration_state>`.
+ */
+export function hasCompactionStepsSpine(branch: readonly unknown[]): boolean {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (!isRecord(entry) || entry.type !== "compaction") continue;
+		return (
+			typeof entry.summary === "string" &&
+			entry.summary.includes("<orchestration_state>") &&
+			entry.summary.includes("\nSteps:\n")
+		);
+	}
+	return false;
+}
