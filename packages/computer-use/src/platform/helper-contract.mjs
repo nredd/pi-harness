@@ -3,7 +3,9 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readF
 import { access, lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 
+/** Shared platform architecture contract version across all host backends. */
 export const PLATFORM_ARCHITECTURE_VERSION = 1;
+/** Architecture invariants required from every native computer-use host helper. */
 export const REQUIRED_PLATFORM_INVARIANTS = Object.freeze([
 	"state-scoped-observations",
 	"bounded-observation-history",
@@ -14,15 +16,24 @@ export const REQUIRED_PLATFORM_INVARIANTS = Object.freeze([
 	"transactional-batching",
 ]);
 
+/** Required protocol version spoken by the Windows native helper. */
 export const WINDOWS_HELPER_PROTOCOL_VERSION = 6;
+/** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
+/** Capability confirming interactive WinSta0/Default session diagnostics. */
 export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
+/** Capability confirming blocklist enforcement at effect time inside the Windows helper. */
 export const WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY = "effect-time-blocklist-v1";
 
+/** Maximum accepted byte size for `extensions/pi-computer-use.json` and descriptor files. */
 export const WSL_HOST_MAX_CONFIG_BYTES = 1024 * 1024;
+/** Maximum accepted byte size for the provisioned Windows bridge executable. */
 export const WSL_HOST_MAX_HELPER_BYTES = 64 * 1024 * 1024;
+/** Rust cross-compilation target triple for the WSL2 Windows host helper. */
 export const WSL_HOST_WINDOWS_TARGET = "x86_64-pc-windows-gnu";
+/** Expected mingw-w64 cross-compiler binary path on Linux/WSL hosts. */
 export const WSL_HOST_MINGW_GCC = "/usr/bin/x86_64-w64-mingw32-gcc";
+/** Exact required property set for pinned `wsl_host` configuration objects. */
 export const WSL_HOST_KEYS = Object.freeze(["enabled", "helper", "sha256", "lock"]);
 
 const HOST_PATH_PATTERN = /^\/mnt\/[a-z]\/[^\r\n\0]+$/i;
@@ -114,18 +125,35 @@ export function userWslConfigPath(env) {
 }
 
 /**
- * Read and parse an enabled `wsl_host` object from user-global `extensions/pi-computer-use.json`, refusing symlinks.
+ * Read and validate an enabled `wsl_host` descriptor from user-global `extensions/pi-computer-use.json`, refusing symlinks.
+ * Returns `undefined` when absent, malformed JSON/root object, or explicitly disabled (`enabled: false`).
  * @param {Record<string, string | undefined>} env Environment map.
- * @returns {Record<string, unknown> | undefined}
+ * @returns {{ enabled: true; helper: string; sha256: string; lock: string } | undefined}
  */
 export function readUserWslHostConfig(env) {
 	const configPath = userWslConfigPath(env);
 	if (!configPath) return undefined;
+	const extDir = path.dirname(configPath);
+	let extStat;
+	try {
+		extStat = lstatSync(extDir);
+	} catch (error) {
+		if (/** @type {{ code?: unknown }} */ (error)?.code === "ENOENT") return undefined;
+		throw new WslHelperContractError("extensions directory cannot be inspected");
+	}
+	if (extStat.isSymbolicLink()) {
+		throw new WslHelperContractError("refusing a linked extensions directory");
+	}
+	if (!extStat.isDirectory()) {
+		throw new WslHelperContractError("extensions path is not a directory");
+	}
 	let fd;
 	try {
-		if (!lstatSync(path.dirname(configPath)).isDirectory()) return undefined;
 		fd = openSync(configPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-	} catch {
+	} catch (error) {
+		if (/** @type {{ code?: unknown }} */ (error)?.code === "ELOOP") {
+			throw new WslHelperContractError("refusing a linked computer-use configuration");
+		}
 		return undefined;
 	}
 	let rawText;
@@ -145,15 +173,36 @@ export function readUserWslHostConfig(env) {
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
 	const rawHost = /** @type {Record<string, unknown>} */ (parsed).wsl_host;
 	if (rawHost === undefined) return undefined;
-	if (!rawHost || typeof rawHost !== "object" || Array.isArray(rawHost)) {
-		throw new WslHelperContractError("pi-computer-use.json wsl_host must be an object.");
+	if (
+		rawHost &&
+		typeof rawHost === "object" &&
+		!Array.isArray(rawHost) &&
+		/** @type {Record<string, unknown>} */ (rawHost).enabled === false
+	) {
+		return undefined;
 	}
-	const host = /** @type {Record<string, unknown>} */ (rawHost);
-	if (host.enabled === false || host.enabled === undefined) return undefined;
-	if (host.enabled !== true) {
-		throw new WslHelperContractError("pi-computer-use.json wsl_host.enabled must be a boolean.");
+	return validateWslHostDescriptor(rawHost);
+}
+
+/**
+ * Shared field validator for WSL helper executable path, lowercase SHA-256 digest, and lease directory.
+ * @param {unknown} helper Helper path candidate.
+ * @param {unknown} sha256 Digest candidate.
+ * @param {unknown} lock Lease directory candidate.
+ * @param {{ helper: string; sha256: string; lock: string }} messages Fixed diagnostic error strings.
+ * @returns {{ path: string; sha256: string; lock: string }}
+ */
+function validateWslHostFields(helper, sha256, lock, messages) {
+	if (!isWslHostPath(helper) || !/\.exe$/i.test(helper)) {
+		throw new WslHelperContractError(messages.helper);
 	}
-	return host;
+	if (typeof sha256 !== "string" || !SHA256_HEX_PATTERN.test(sha256)) {
+		throw new WslHelperContractError(messages.sha256);
+	}
+	if (!isWslHostPath(lock) || lock === helper || helper.startsWith(`${lock}/`)) {
+		throw new WslHelperContractError(messages.lock);
+	}
+	return { path: helper, sha256: sha256.toLowerCase(), lock };
 }
 
 /**
@@ -173,21 +222,16 @@ export function validateWslHostDescriptor(raw) {
 	if (record.enabled !== true) {
 		throw new WslHelperContractError("WSL host configuration must be enabled");
 	}
-	const { helper, sha256, lock } = record;
-	if (!isWslHostPath(helper) || !/\.exe$/i.test(helper)) {
-		throw new WslHelperContractError("invalid WSL host helper path");
-	}
-	if (typeof sha256 !== "string" || !SHA256_HEX_PATTERN.test(sha256)) {
-		throw new WslHelperContractError("invalid WSL host helper digest");
-	}
-	if (!isWslHostPath(lock) || lock === helper || helper.startsWith(`${lock}/`)) {
-		throw new WslHelperContractError("invalid WSL host lock path");
-	}
-	return { enabled: true, helper, sha256: sha256.toLowerCase(), lock };
+	const verified = validateWslHostFields(record.helper, record.sha256, record.lock, {
+		helper: "invalid WSL host helper path",
+		sha256: "invalid WSL host helper digest",
+		lock: "invalid WSL host lock path",
+	});
+	return { enabled: true, helper: verified.path, sha256: verified.sha256, lock: verified.lock };
 }
 
 /**
- * Validate runtime WSL host opt-in fields from env or user config.
+ * Validate runtime WSL host opt-in fields from environment overrides.
  * @param {Record<string, string | undefined>} env Environment map.
  * @param {unknown} helper Helper path.
  * @param {unknown} sha256 Pinned SHA-256 hex digest.
@@ -199,20 +243,11 @@ export function validateWslHostConfig(env, helper, sha256, lock, isWslFn) {
 	if (env.CI || !isWslFn()) {
 		throw new WslHelperContractError("WSL host control requires an interactive WSL guest, never a CI runner.");
 	}
-	if (!isWslHostPath(helper) || !/\.exe$/i.test(helper)) {
-		throw new WslHelperContractError(
-			"PI_COMPUTER_USE_WSL_HOST_HELPER must name an absolute /mnt/<drive>/...exe on the Windows host.",
-		);
-	}
-	if (typeof sha256 !== "string" || !SHA256_HEX_PATTERN.test(sha256)) {
-		throw new WslHelperContractError("PI_COMPUTER_USE_WSL_HOST_SHA256 must pin the provisioned helper's SHA-256.");
-	}
-	if (!isWslHostPath(lock) || lock === helper || helper.startsWith(`${lock}/`)) {
-		throw new WslHelperContractError(
-			"PI_COMPUTER_USE_WSL_HOST_LOCK must name a shared host-volume lease directory, not the helper.",
-		);
-	}
-	return { path: helper, sha256: sha256.toLowerCase(), lock };
+	return validateWslHostFields(helper, sha256, lock, {
+		helper: "PI_COMPUTER_USE_WSL_HOST_HELPER must name an absolute /mnt/<drive>/...exe on the Windows host.",
+		sha256: "PI_COMPUTER_USE_WSL_HOST_SHA256 must pin the provisioned helper's SHA-256.",
+		lock: "PI_COMPUTER_USE_WSL_HOST_LOCK must name a shared host-volume lease directory, not the helper.",
+	});
 }
 
 /**

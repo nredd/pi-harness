@@ -77,8 +77,8 @@ Edit preferences in `~/.pi/agent/settings.json`. A fresh personal install starts
 `router/default`. Use `/login` to make your providers available. API keys and subscriptions
 both qualify, so eligible models may incur API charges.
 Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The optional global
-`piHarness` object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and
-`webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
+`piHarness` object accepts `subagents`, `router`, `computerUse`, `deferredTools`, `planMode`,
+`sessionKit` and `webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
 limits concurrency. Reapply the preset after editing overrides and restart Pi.
 
 - The [router](packages/subscription-router/README.md#automatic-tiers) builds five tiers

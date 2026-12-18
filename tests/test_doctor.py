@@ -644,6 +644,10 @@ def test_wsl_computer_use_check_skips_and_config_errors(home: Path, tmp_path: Pa
     assert checks(home)["wsl-computer-use"] == "fail"
     cu_cfg.parent.unlink()
 
+    cu_cfg.parent.write_text("not a directory")
+    assert checks(home)["wsl-computer-use"] == "fail"
+    cu_cfg.parent.unlink()
+
     cu_cfg.parent.mkdir()
     assert checks(home)["wsl-computer-use"] == "skip"
     target = tmp_path / "target.json"
@@ -680,7 +684,7 @@ def test_wsl_verifier_delegation_and_outcomes(
         real_skip = doctor._run_wsl_verifier(["--agent-dir", str(tmp_path / "no-ext")])
         assert real_skip["status"] == "skip"
 
-    # Missing node / missing script / subprocess failure / bad JSON / invalid payload shape
+    # Missing node / missing script / subprocess failure / bad returncode / bad JSON / invalid payload shape
     with monkeypatch.context() as mp:
         mp.setattr(shutil, "which", lambda _name: None)
         assert checks(home)["wsl-computer-use"] == "fail"
@@ -693,13 +697,18 @@ def test_wsl_verifier_delegation_and_outcomes(
         mp.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(OSError("exec failed")))
         assert checks(home)["wsl-computer-use"] == "fail"
 
-    for bad_stdout in ("{not-json", '{"status":"bogus","reason":"x","verified":0}'):
+    for code, bad_stdout in (
+        (0, "{not-json"),
+        (1, '{"status":"bogus","reason":"x","verified":0}'),
+        (2, '{"status":"fail","reason":"bad","verified":0}'),
+        (0, '{"status":"fail","reason":"mismatch","verified":0}'),
+    ):
         with monkeypatch.context() as mp:
             mp.setattr(shutil, "which", lambda _name: sys.executable)
             mp.setattr(
                 subprocess,
                 "run",
-                lambda *a, stdout=bad_stdout, **kw: subprocess.CompletedProcess(a[0], 1, stdout, ""),
+                lambda *a, rc=code, out=bad_stdout, **kw: subprocess.CompletedProcess(a[0], rc, out, ""),
             )
             assert checks(home)["wsl-computer-use"] == "fail"
 
@@ -718,12 +727,13 @@ def test_wsl_verifier_delegation_and_outcomes(
         ),
     ):
         encoded = json.dumps(payload)
+        rc = 1 if expected_status == "fail" else 0
         with monkeypatch.context() as mp:
             mp.setattr(shutil, "which", lambda _name: sys.executable)
             mp.setattr(
                 subprocess,
                 "run",
-                lambda *a, out=encoded, **kw: subprocess.CompletedProcess(a[0], 0, out, ""),
+                lambda *a, code=rc, out=encoded, **kw: subprocess.CompletedProcess(a[0], code, out, ""),
             )
             rows = {row.name: row for row in doctor.run_doctor(home)}
             assert rows["wsl-computer-use"].status == expected_status
@@ -731,10 +741,6 @@ def test_wsl_verifier_delegation_and_outcomes(
 
     desc_file = tmp_path / "wsl-host.json"
     write(desc_file, descriptor)
-    link_file = tmp_path / "wsl-host-link.json"
-    link_file.symlink_to(desc_file)
-    with pytest.raises(doctor.Finding, match="linked WSL host descriptor"):
-        doctor.verify_wsl_descriptor(link_file)
     with monkeypatch.context() as mp:
         mp.setattr(shutil, "which", lambda _name: sys.executable)
         mp.setattr(

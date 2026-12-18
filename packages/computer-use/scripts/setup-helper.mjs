@@ -1159,6 +1159,13 @@ function createSetup(argv, deps) {
 		);
 	}
 
+	/**
+	 * Spawn the Windows host helper and verify one bounded `diagnostics` response for session and capabilities.
+	 * @param {string} helperPath Canonical helper path.
+	 * @param {typeof import("../src/platform/helper-contract.mjs")} helperContract Loaded contract module.
+	 * @param {number} [timeoutMs] Probe deadline in milliseconds.
+	 * @returns {Promise<unknown>}
+	 */
 	async function probeWslHelper(helperPath, helperContract, timeoutMs = deps.wslProbeTimeoutMs ?? 10_000) {
 		const { assertWslHostDiagnostics, WINDOWS_HELPER_PROTOCOL_VERSION, WslHelperContractError } = helperContract;
 		const request = `${JSON.stringify({
@@ -1223,6 +1230,7 @@ function createSetup(argv, deps) {
 					!parsed ||
 					typeof parsed !== "object" ||
 					Array.isArray(parsed) ||
+					Object.hasOwn(parsed, "error") ||
 					parsed.id !== "probe-1" ||
 					parsed.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION ||
 					parsed.ok !== true ||
@@ -1251,6 +1259,13 @@ function createSetup(argv, deps) {
 		return result;
 	}
 
+	/**
+	 * Atomically write a mode-0600 JSON file after verifying the target path traverses no symlinks.
+	 * @param {string} filePath Absolute output path.
+	 * @param {unknown} payload JSON-serializable object.
+	 * @param {(targetPath: string, label: string, fsOps?: object) => Promise<void>} assertNoSymlinkPath Symlink guard.
+	 * @returns {Promise<void>}
+	 */
 	async function writeJsonAtomic(filePath, payload, assertNoSymlinkPath) {
 		await assertNoSymlinkPath(filePath, "WSL host output file", fs);
 		await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
@@ -1265,6 +1280,10 @@ function createSetup(argv, deps) {
 		}
 	}
 
+	/**
+	 * Cross-compile, stage by SHA-256, live-probe, or read-only verify the WSL2 Windows host helper.
+	 * @returns {Promise<void>}
+	 */
 	async function setupWslWindowsHelper() {
 		const helperContract = await import("../src/platform/helper-contract.mjs");
 		const {
@@ -1278,6 +1297,13 @@ function createSetup(argv, deps) {
 			verifyWslHelperExecutable,
 			verifyWslHostAgentConfig,
 		} = helperContract;
+		const requireFlagValue = (flag) => {
+			const value = getArg(flag);
+			if (!value || value.startsWith("--")) {
+				throw new Error(`Option ${flag} must name a value.`);
+			}
+			return value;
+		};
 
 		if (isPostinstall) {
 			throw new Error("WSL2 Windows helper setup is opt-in and does not run during postinstall.");
@@ -1288,11 +1314,13 @@ function createSetup(argv, deps) {
 
 		const jsonOutput = args.has("--json");
 		if (args.has("--verify")) {
-			const agentDir = getArg("--agent-dir");
-			const descriptorPath = getArg("--descriptor");
-			if ((agentDir !== undefined) === (descriptorPath !== undefined)) {
+			const hasAgent = args.has("--agent-dir");
+			const hasDesc = args.has("--descriptor");
+			if (hasAgent === hasDesc) {
 				throw new Error("WSL2 helper verification requires exactly one of --agent-dir or --descriptor.");
 			}
+			const agentDir = hasAgent ? requireFlagValue("--agent-dir") : undefined;
+			const descriptorPath = hasDesc ? requireFlagValue("--descriptor") : undefined;
 			const result = await verifyWslHostAgentConfig({ agentDir, descriptorPath, fsOps: fs });
 			if (jsonOutput) {
 				console.log(JSON.stringify({ ok: result.status !== "fail", ...result }));
@@ -1310,7 +1338,7 @@ function createSetup(argv, deps) {
 		if (!isWslHostPath(destArg)) {
 			throw new Error("Option --dest must name a canonical /mnt/<drive>/... directory.");
 		}
-		const lockArg = getArg("--lock") ?? path.join(destArg, "shared-input-lease");
+		const lockArg = args.has("--lock") ? requireFlagValue("--lock") : path.join(destArg, "shared-input-lease");
 		if (!isWslHostPath(lockArg)) {
 			throw new Error("Option --lock must name a canonical /mnt/<drive>/... directory.");
 		}
@@ -1323,16 +1351,12 @@ function createSetup(argv, deps) {
 		) {
 			throw new Error("WSL host lock directory must not overlap the helper destination.");
 		}
-		const hasOutput = args.has("--output");
-		const outputArg = getArg("--output");
-		if (hasOutput && (!outputArg || outputArg.startsWith("--"))) {
-			throw new Error("Option --output must name a file path.");
-		}
+		const resolvedOutput = args.has("--output") ? path.resolve(requireFlagValue("--output")) : undefined;
 
 		await assertNoSymlinkPath(destArg, "WSL host destination directory", fs);
 		await assertNoSymlinkPath(helpersRoot, "WSL host helpers directory", fs);
 		await assertNoSymlinkPath(lockArg, "WSL host input lease", fs);
-		if (outputArg) await assertNoSymlinkPath(outputArg, "WSL host output file", fs);
+		if (resolvedOutput) await assertNoSymlinkPath(resolvedOutput, "WSL host output file", fs);
 
 		const lockParentStat = await fs.lstat(path.dirname(lockArg)).catch(() => undefined);
 		if (lockParentStat) await inspectWslHostLock(lockArg, fs);
@@ -1416,13 +1440,6 @@ function createSetup(argv, deps) {
 			if (stagedStat.isSymbolicLink()) {
 				throw new Error("WSL host helper must be a canonical file, without symlinks.");
 			}
-			await verifyWslHelperExecutable(helperPath, {
-				expectedSha256: digest,
-				requireCanonical: true,
-				requireExecutable: true,
-				requirePeHeader: true,
-				fsOps: fs,
-			});
 		} else {
 			const tempHelper = `${helperPath}.tmp-${pid}-${now()}`;
 			await fs.copyFile(builtPath, tempHelper);
@@ -1433,20 +1450,20 @@ function createSetup(argv, deps) {
 				await fs.rm(tempHelper, { force: true }).catch(() => {});
 				throw error;
 			}
-			await verifyWslHelperExecutable(helperPath, {
-				expectedSha256: digest,
-				requireCanonical: true,
-				requireExecutable: true,
-				requirePeHeader: true,
-				fsOps: fs,
-			});
 		}
+		await verifyWslHelperExecutable(helperPath, {
+			expectedSha256: digest,
+			requireCanonical: true,
+			requireExecutable: true,
+			requirePeHeader: true,
+			fsOps: fs,
+		});
 
 		if (!args.has("--skip-probe")) {
 			await probeWslHelper(helperPath, helperContract);
 		}
-		if (outputArg) {
-			await writeJsonAtomic(outputArg, descriptor, assertNoSymlinkPath);
+		if (resolvedOutput) {
+			await writeJsonAtomic(resolvedOutput, descriptor, assertNoSymlinkPath);
 		}
 		console.log(jsonOutput ? JSON.stringify(descriptor) : descriptor.helper);
 	}

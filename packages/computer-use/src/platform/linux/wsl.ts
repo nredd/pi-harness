@@ -16,7 +16,8 @@ export interface WslProbe {
 /** Real probe by default; tests assign fields to inject an environment or kernel string. */
 export const wslProbe: WslProbe = {
 	env: () => process.env,
-	hasInteropEntry: () => existsSync("/proc/sys/fs/binfmt_misc/WSLInterop"),
+	hasInteropEntry: () =>
+		existsSync("/proc/sys/fs/binfmt_misc/WSLInterop") || existsSync("/proc/sys/fs/binfmt_misc/WSLInterop-late"),
 	procVersion(): string {
 		try {
 			return readFileSync("/proc/version", "utf8");

@@ -12,7 +12,9 @@ import {
 	detectWsl,
 	inspectWslHostLock,
 	isWslHostPath,
+	PLATFORM_ARCHITECTURE_VERSION,
 	REQUIRED_PLATFORM_INVARIANTS,
+	readUserWslHostConfig,
 	userWslConfigPath,
 	validateWslHostDescriptor,
 	verifyWslHelperExecutable,
@@ -71,27 +73,39 @@ function makeMappedFs(realRoot: string, overrides: WslContractFsOps = {}): Requi
 describe("helper-contract pure & fs checks", () => {
 	test("assertPlatformArchitecture validates version and invariants", () => {
 		assertPlatformArchitecture("Windows", {
-			protocolVersion: 6,
-			pid: 1,
 			architectureVersion: 1,
 			invariants: [...REQUIRED_PLATFORM_INVARIANTS],
 		});
-		assert.throws(() => assertPlatformArchitecture("Windows", undefined as never), /expected 1, got unknown/);
+		assert.throws(() => assertPlatformArchitecture("Windows", undefined), /expected 1, got unknown/);
 		assert.throws(
-			() =>
-				assertPlatformArchitecture("Windows", { protocolVersion: 6, pid: 1, architectureVersion: 2, invariants: [] }),
+			() => assertPlatformArchitecture("Windows", { architectureVersion: 2, invariants: [] }),
 			/expected 1, got 2/,
 		);
 		assert.throws(
 			() =>
 				assertPlatformArchitecture("Windows", {
-					protocolVersion: 6,
-					pid: 1,
 					architectureVersion: 1,
-					invariants: "bad" as unknown as string[],
+					invariants: "bad",
 				}),
 			/does not satisfy the shared computer-use contract/,
 		);
+	});
+
+	test("helper-contract matches native Windows bridge constants and capabilities", async () => {
+		const bridgeRoot = path.resolve(import.meta.dirname, "..", "native", "windows", "bridge-rs", "src");
+		const [protocolRs, mainRs] = await Promise.all([
+			realFs.readFile(path.join(bridgeRoot, "protocol.rs"), "utf8"),
+			realFs.readFile(path.join(bridgeRoot, "main.rs"), "utf8"),
+		]);
+		assert.equal(Number(protocolRs.match(/PROTOCOL_VERSION:\s*u32\s*=\s*(\d+)/)?.[1]), WINDOWS_HELPER_PROTOCOL_VERSION);
+		assert.equal(Number(mainRs.match(/"architectureVersion":\s*(\d+)/)?.[1]), PLATFORM_ARCHITECTURE_VERSION);
+		const rustInvariants = [...(mainRs.match(/"invariants":\s*\[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z-]+)"/g)].map(
+			(m) => m[1],
+		);
+		assert.deepEqual(rustInvariants, [...REQUIRED_PLATFORM_INVARIANTS]);
+		assert.ok(mainRs.includes(WINDOWS_LIVE_TARGET_CAPABILITY));
+		assert.ok(mainRs.includes(WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY));
+		assert.ok(mainRs.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY));
 	});
 
 	test("detectWsl checks env, binfmt entries, and /proc/version", () => {
@@ -99,6 +113,7 @@ describe("helper-contract pure & fs checks", () => {
 		assert.equal(typeof detectWsl({}), "boolean");
 		assert.equal(typeof detectWsl({}, { existsSync: () => false }), "boolean");
 		assert.equal(detectWsl({ WSL_DISTRO_NAME: "Ubuntu" }), true);
+		assert.equal(detectWsl({ WSL_INTEROP: "/run/WSL/1_interop" }), true);
 		assert.equal(detectWsl({}, { existsSync: (p) => p.endsWith("WSLInterop-late") }), true);
 		assert.equal(detectWsl({}, { existsSync: () => false, readFileSync: () => "Linux 6.6-microsoft-WSL2" }), true);
 		assert.equal(detectWsl({}, { existsSync: () => false, readFileSync: () => "Linux 6.8.0-generic" }), false);
@@ -140,6 +155,7 @@ describe("helper-contract pure & fs checks", () => {
 			"str",
 			{},
 			{ enabled: true },
+			{ enabled: true, a: 1, b: 2, c: 3 },
 			{ enabled: false, helper: "/mnt/c/a.exe", sha256: "a".repeat(64), lock: "/mnt/c/l" },
 		]) {
 			assert.throws(() => validateWslHostDescriptor(bad), WslHelperContractError);
@@ -150,8 +166,38 @@ describe("helper-contract pure & fs checks", () => {
 			/helper path/,
 		);
 		assert.throws(
+			() =>
+				validateWslHostDescriptor({
+					enabled: true,
+					helper: "/mnt/c/not-an-exe.bin",
+					sha256: "a".repeat(64),
+					lock: "/mnt/c/l",
+				}),
+			/helper path/,
+		);
+		assert.throws(
 			() => validateWslHostDescriptor({ enabled: true, helper: "/mnt/c/a.exe", sha256: "xyz", lock: "/mnt/c/l" }),
 			/helper digest/,
+		);
+		assert.throws(
+			() =>
+				validateWslHostDescriptor({
+					enabled: true,
+					helper: "/mnt/c/a.exe",
+					sha256: "a".repeat(64),
+					lock: "/tmp/l",
+				}),
+			/lock path/,
+		);
+		assert.throws(
+			() =>
+				validateWslHostDescriptor({
+					enabled: true,
+					helper: "/mnt/c/a.exe",
+					sha256: "a".repeat(64),
+					lock: "/mnt/c/a.exe",
+				}),
+			/lock path/,
 		);
 		assert.throws(
 			() =>
@@ -354,6 +400,12 @@ describe("verifyWslHostAgentConfig", () => {
 		assert.equal((await verifyWslHostAgentConfig({ agentDir, fsOps: mapped })).status, "fail");
 		writeFileSync(cfgPath, "[]");
 		assert.equal((await verifyWslHostAgentConfig({ agentDir, fsOps: mapped })).status, "fail");
+		writeFileSync(cfgPath, "null");
+		assert.equal((await verifyWslHostAgentConfig({ agentDir, fsOps: mapped })).status, "fail");
+		assert.equal(readUserWslHostConfig({ PI_CODING_AGENT_DIR: agentDir }), undefined);
+		writeFileSync(cfgPath, "123");
+		assert.equal((await verifyWslHostAgentConfig({ agentDir, fsOps: mapped })).status, "fail");
+		assert.equal(readUserWslHostConfig({ PI_CODING_AGENT_DIR: agentDir }), undefined);
 		writeFileSync(cfgPath, " ".repeat(1024 * 1024 + 10));
 		assert.equal((await verifyWslHostAgentConfig({ agentDir, fsOps: mapped })).status, "fail");
 		writeFileSync(cfgPath, JSON.stringify({ browser_use: true }));

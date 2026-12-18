@@ -7,11 +7,17 @@ import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test, vi } from "vitest";
 import { effectiveWindowsBlockedApps, loadComputerUseConfig } from "../src/config.ts";
 import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
-import { platformBackendForRuntime, platformNameForRuntime } from "../src/platform/index.ts";
+import {
+	platformBackendForRuntime,
+	platformNameForRuntime,
+	safeCurrentPlatformBackend,
+	wslHostConfigStatusForRuntime,
+} from "../src/platform/index.ts";
 import { wslProbe } from "../src/platform/linux/wsl.ts";
 import {
 	bounded,
 	createWslWindowsBackend,
+	resolveWslHostHelperConfig,
 	WslHelperClient,
 	wslHostHelperConfig,
 } from "../src/platform/linux/wsl-helper.ts";
@@ -430,7 +436,19 @@ test("WSL host opt-in reads user-global pi-computer-use.json, respects env prece
 		await writeFile(path.join(realExtDir, "pi-computer-use.json"), JSON.stringify({ wsl_host: validHost }));
 		await symlink(realExtDir, path.join(linkedAgent, "extensions"));
 		env = { PI_CODING_AGENT_DIR: linkedAgent, WSL_DISTRO_NAME: "Synthetic" };
-		assert.equal(wslHostHelperConfig(), undefined);
+		assert.throws(() => wslHostHelperConfig(), /linked extensions directory/);
+		assert.equal(resolveWslHostHelperConfig().error, "refusing a linked extensions directory");
+
+		const fileAgent = path.join(dir, "file-agent");
+		await writeFile(fileAgent, "not a dir");
+		env = { PI_CODING_AGENT_DIR: fileAgent, WSL_DISTRO_NAME: "Synthetic" };
+		assert.throws(() => wslHostHelperConfig(), /extensions directory cannot be inspected/);
+
+		const fileExtAgent = path.join(dir, "file-ext-agent");
+		await mkdir(fileExtAgent, { recursive: true });
+		await writeFile(path.join(fileExtAgent, "extensions"), "not a dir");
+		env = { PI_CODING_AGENT_DIR: fileExtAgent, WSL_DISTRO_NAME: "Synthetic" };
+		assert.throws(() => wslHostHelperConfig(), /extensions path is not a directory/);
 
 		const agentDir = path.join(dir, "edge-agent");
 		env = { PI_CODING_AGENT_DIR: agentDir, WSL_DISTRO_NAME: "Synthetic" };
@@ -443,12 +461,20 @@ test("WSL host opt-in reads user-global pi-computer-use.json, respects env prece
 		const realTarget = path.join(dir, "real.json");
 		await writeFile(realTarget, JSON.stringify({ wsl_host: validHost }));
 		await symlink(realTarget, cfgPath);
-		assert.equal(wslHostHelperConfig(), undefined);
+		assert.throws(() => wslHostHelperConfig(), /linked computer-use configuration/);
 		await rm(cfgPath);
 
 		await mkdir(cfgPath);
 		assert.equal(wslHostHelperConfig(), undefined);
 		await rm(cfgPath, { recursive: true });
+
+		await writeFile(cfgPath, "{}");
+		await chmod(cfgPath, 0o000);
+		try {
+			assert.equal(wslHostHelperConfig(), undefined);
+		} finally {
+			await chmod(cfgPath, 0o600);
+		}
 
 		await writeFile(cfgPath, " ".repeat(1024 * 1024 + 10));
 		assert.equal(wslHostHelperConfig(), undefined);
@@ -465,30 +491,37 @@ test("WSL host opt-in reads user-global pi-computer-use.json, respects env prece
 		await writeFile(cfgPath, JSON.stringify({ wsl_host: { enabled: false } }));
 		assert.equal(wslHostHelperConfig(), undefined);
 		await writeFile(cfgPath, JSON.stringify({ wsl_host: {} }));
-		assert.equal(wslHostHelperConfig(), undefined);
+		assert.throws(() => wslHostHelperConfig(), /invalid WSL host configuration keys/);
 
 		for (const bad of [null, [], "yes"]) {
 			await writeFile(cfgPath, JSON.stringify({ wsl_host: bad }));
-			assert.throws(() => wslHostHelperConfig(), /wsl_host must be an object/);
+			assert.throws(() => wslHostHelperConfig(), /invalid WSL host configuration/);
 		}
-		await writeFile(cfgPath, JSON.stringify({ wsl_host: { enabled: "yes" } }));
-		assert.throws(() => wslHostHelperConfig(), /wsl_host\.enabled must be a boolean/);
-		await writeFile(cfgPath, JSON.stringify({ wsl_host: { enabled: true, helper: 123 } }));
-		assert.throws(() => wslHostHelperConfig(), /HOST_HELPER/);
-		await writeFile(cfgPath, JSON.stringify({ wsl_host: { enabled: true, helper: validHost.helper, sha256: 123 } }));
-		assert.throws(() => wslHostHelperConfig(), /SHA256/);
-		await writeFile(
-			cfgPath,
-			JSON.stringify({ wsl_host: { enabled: true, helper: validHost.helper, sha256: validHost.sha256, lock: 123 } }),
-		);
-		assert.throws(() => wslHostHelperConfig(), /HOST_LOCK/);
-		await writeFile(
-			cfgPath,
-			JSON.stringify({
-				wsl_host: { enabled: true, helper: validHost.helper, sha256: validHost.sha256, lock: "/mnt/c/Fixture" },
-			}),
-		);
-		assert.throws(() => wslHostHelperConfig(), /HOST_LOCK/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: { ...validHost, enabled: "yes" } }));
+		assert.throws(() => wslHostHelperConfig(), /must be enabled/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: { ...validHost, helper: 123 } }));
+		assert.throws(() => wslHostHelperConfig(), /invalid WSL host helper path/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: { ...validHost, sha256: 123 } }));
+		assert.throws(() => wslHostHelperConfig(), /invalid WSL host helper digest/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: { ...validHost, lock: 123 } }));
+		assert.throws(() => wslHostHelperConfig(), /invalid WSL host lock path/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: { ...validHost, lock: "/mnt/c/Fixture" } }));
+		assert.throws(() => wslHostHelperConfig(), /invalid WSL host lock path/);
+
+		assert.equal(wslHostConfigStatusForRuntime("darwin").config, undefined);
+		assert.equal(wslHostConfigStatusForRuntime("darwin").error, undefined);
+		assert.equal(platformNameForRuntime("linux"), "linux");
+		await assert.rejects(safeCurrentPlatformBackend("linux").getFrontmost(), /invalid WSL host lock path/);
+		await writeFile(cfgPath, JSON.stringify({ wsl_host: validHost }));
+		assert.equal(safeCurrentPlatformBackend("linux").name, "windows");
+		assert.equal(safeCurrentPlatformBackend("darwin").name, "macos");
+		assert.ok(safeCurrentPlatformBackend().name);
+		env = { HOME: homeDir, WSL_DISTRO_NAME: "Synthetic" };
+		assert.equal(platformNameForRuntime("linux"), "windows");
+		wslProbe.env = () => {
+			throw new TypeError("unexpected probe bug");
+		};
+		assert.throws(() => resolveWslHostHelperConfig(), /unexpected probe bug/);
 	} finally {
 		Object.assign(wslProbe, saved);
 	}

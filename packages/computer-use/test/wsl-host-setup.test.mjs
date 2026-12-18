@@ -157,6 +157,32 @@ function makeWslHost(options = {}) {
 				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: "other", ok: true, result: {} })}\n`);
 				return;
 			}
+			if (mode === "error_field_envelope") {
+				child.stdout.write(
+					`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: makeValidDiagnostics(), error: { code: "bad" } })}\n`,
+				);
+				return;
+			}
+			if (mode === "scalar_envelope") {
+				child.stdout.write("null\n");
+				return;
+			}
+			if (mode === "array_envelope") {
+				child.stdout.write("[]\n");
+				return;
+			}
+			if (mode === "wrong_proto_envelope") {
+				child.stdout.write(`${JSON.stringify({ protocolVersion: 5, id: req.id, ok: true, result: {} })}\n`);
+				return;
+			}
+			if (mode === "not_ok_envelope") {
+				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: false, result: {} })}\n`);
+				return;
+			}
+			if (mode === "array_result_envelope") {
+				child.stdout.write(`${JSON.stringify({ protocolVersion: 6, id: req.id, ok: true, result: [] })}\n`);
+				return;
+			}
 			if (mode === "exit_nonzero") {
 				child.stderr.write("session 0 denied\n");
 				child.stderr.write("x".repeat(4200));
@@ -300,10 +326,12 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		assert.equal((await realFs.stat(outFile)).mode & 0o777, 0o600);
 		assert.deepEqual(JSON.parse(readFileSync(outFile, "utf8")), payload);
 
-		// Second run finds identical staged helper and verifies it without rewriting.
+		// Second run accepts a relative --output path without triggering a false symlink traversal error.
 		host.rec.log.length = 0;
-		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], host.deps);
+		const relOut = path.relative(process.cwd(), path.join(host.tmp, "rel-wsl-host.json"));
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE, "--output", relOut], host.deps);
 		assert.equal(host.rec.log[0], payload.helper);
+		assert.deepEqual(JSON.parse(readFileSync(path.resolve(relOut), "utf8")), payload);
 
 		// --verify --descriptor --json and text output
 		host.rec.log.length = 0;
@@ -314,6 +342,10 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		host.rec.log.length = 0;
 		await main(["--platform", "wsl-windows", "--verify", "--descriptor", outFile], host.deps);
 		assert.equal(host.rec.log[0], "PASS  verified");
+
+		host.rec.log.length = 0;
+		await main(["--platform", "wsl-windows", "--verify", "--agent-dir", host.tmp, "--json"], host.deps);
+		assert.equal(JSON.parse(host.rec.log[0]).status, "skip");
 
 		// --verify failure exits 1 while keeping JSON valid on stdout
 		await realFs.rm(outFile);
@@ -334,10 +366,16 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		assert.deepEqual(runtimeHost.rec.exit, [1]);
 		assert.match(runtimeHost.rec.error[0], /does not run with --runtime/);
 
-		const badVerifyHost = makeWslHost();
-		await main(["--platform", "wsl-windows", "--verify"], badVerifyHost.deps);
-		assert.deepEqual(badVerifyHost.rec.exit, [1]);
-		assert.match(badVerifyHost.rec.error[0], /exactly one of --agent-dir or --descriptor/);
+		for (const badVerifyArgs of [
+			["--platform", "wsl-windows", "--verify"],
+			["--platform", "wsl-windows", "--verify", "--agent-dir", "--json"],
+			["--platform", "wsl-windows", "--verify", "--descriptor"],
+		]) {
+			const badVerifyHost = makeWslHost();
+			await main(badVerifyArgs, badVerifyHost.deps);
+			assert.deepEqual(badVerifyHost.rec.exit, [1]);
+			assert.ok(badVerifyHost.rec.error.length > 0);
+		}
 
 		const ciHost = makeWslHost({ env: { CI: "1", WSL_DISTRO_NAME: "Ubuntu" } });
 		await main(["--platform", "wsl-windows", "--dest", HOST_BASE], ciHost.deps);
@@ -346,9 +384,15 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 		const badArgsHost = makeWslHost();
 		for (const argv of [
 			["--platform", "wsl-windows", "--dest", "/tmp/bad"],
+			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock"],
+			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock", "--output"],
 			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock", "/tmp/bad"],
+			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock", HOST_BASE],
 			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock", `${HOST_BASE}/helpers`],
+			["--platform", "wsl-windows", "--dest", HOST_BASE, "--lock", `${HOST_BASE}/helpers/sub`],
+			["--platform", "wsl-windows", "--dest", `${HOST_BASE}/sub`, "--lock", HOST_BASE],
 			["--platform", "wsl-windows", "--dest", HOST_BASE, "--output"],
+			["--platform", "wsl-windows", "--dest", HOST_BASE, "--output", "--skip-probe"],
 		]) {
 			badArgsHost.rec.error.length = 0;
 			await main(argv, badArgsHost.deps);
@@ -377,6 +421,12 @@ describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
 			"bad_utf8",
 			"bad_json",
 			"bad_envelope",
+			"error_field_envelope",
+			"scalar_envelope",
+			"array_envelope",
+			"wrong_proto_envelope",
+			"not_ok_envelope",
+			"array_result_envelope",
 			"exit_nonzero",
 			"exit_silent",
 			"spawn_error",

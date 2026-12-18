@@ -372,8 +372,10 @@ def _run_wsl_verifier(args: Sequence[str]) -> dict[str, Any]:
     except ValueError as error:
         raise Finding("invalid WSL computer-use verifier output") from error
     require(
-        isinstance(payload, dict)
+        proc.returncode in (0, 1)
+        and isinstance(payload, dict)
         and payload.get("status") in ("skip", "pass", "warn", "fail")
+        and (payload["status"] == "fail") == (proc.returncode == 1)
         and isinstance(payload.get("reason"), str)
         and bool(payload["reason"])
         and type(payload.get("verified")) is int,
@@ -384,8 +386,6 @@ def _run_wsl_verifier(args: Sequence[str]) -> dict[str, Any]:
 
 def verify_wsl_descriptor(path: Path) -> dict[str, Any]:
     """Validate an explicit WSL host descriptor file through the computer-use package."""
-    require(not path.is_symlink(), "refusing a linked WSL host descriptor")
-    document(path)
     payload = _run_wsl_verifier(["--descriptor", str(path)])
     if payload["status"] == "fail":
         raise Finding(payload["reason"])
@@ -398,21 +398,6 @@ def verify_wsl_descriptor(path: Path) -> dict[str, Any]:
 def wsl_computer_use(agent: Path, enabled: set[str]) -> tuple[int, str]:
     """Verify configured WSL2 Windows host helper settings through the computer-use package."""
     if "computer-use" not in enabled:
-        return 0, ""
-    ext_dir = agent / "extensions"
-    require(not ext_dir.is_symlink(), "refusing a linked extensions directory")
-    if not ext_dir.exists(follow_symlinks=False):
-        return 0, ""
-    cfg_path = ext_dir / "pi-computer-use.json"
-    if not cfg_path.exists(follow_symlinks=False):
-        return 0, ""
-    require(not cfg_path.is_symlink(), "refusing a linked computer-use configuration")
-    doc = document(cfg_path)
-    if "wsl_host" not in doc:
-        return 0, ""
-    raw_host = doc["wsl_host"]
-    require(isinstance(raw_host, dict), "invalid WSL host configuration")
-    if raw_host.get("enabled") is False:
         return 0, ""
     payload = _run_wsl_verifier(["--agent-dir", str(agent)])
     status = payload["status"]

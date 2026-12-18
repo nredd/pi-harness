@@ -238,6 +238,10 @@ describe("/computer-use", () => {
 		});
 		try {
 			assert.match(await run(), /^wsl_host: enabled \(\/mnt\/c\/Fixture\/windows-bridge\.exe\)$/m);
+			writeUserConfig({
+				wsl_host: { enabled: true, helper: "/tmp/bad.exe", sha256: "a".repeat(64), lock: "/mnt/c/l" },
+			});
+			assert.match(await run(), /^wsl_host: error: invalid WSL host helper path$/m);
 		} finally {
 			Object.assign(wslProbe, savedProbe);
 		}

@@ -463,6 +463,19 @@ def preferences(
     return shared | choices
 
 
+def _restore_managed_wsl_host(current: dict, previous: dict) -> bool:
+    """Restore the pre-existing ``wsl_host`` entry only when current matches our managed descriptor."""
+    record = previous.get("wslHost")
+    if not isinstance(record, dict) or current.get("wsl_host") != record.get("managed"):
+        return False
+    prior = record.get("prior")
+    if prior is None:
+        current.pop("wsl_host", None)
+    else:
+        current["wsl_host"] = prior
+    return True
+
+
 def wsl_computer_use_state(
     agent: Path,
     previous: dict,
@@ -473,31 +486,29 @@ def wsl_computer_use_state(
 ) -> tuple[bool, dict | None]:
     """Compute whether computer-use is enabled and any ``extensions/pi-computer-use.json`` update."""
     ext_dir = agent / "extensions"
-    require(not ext_dir.is_symlink(), "refusing a linked extensions directory")
     cu_path = ext_dir / "pi-computer-use.json"
+    has_previous = isinstance(previous.get("wslHost"), dict)
+    if descriptor is None and not has_previous:
+        if ext_dir.is_symlink() or not ext_dir.exists(follow_symlinks=False):
+            return (computer_use is True), None
+        require(ext_dir.is_dir(), "refusing a non-directory extensions path")
+        if not cu_path.exists(follow_symlinks=False):
+            return (computer_use is True), None
+        raw_host = existing(cu_path).get("wsl_host")
+        active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
+        return (computer_use is not False and (computer_use is True or active_wsl)), None
+    require(not ext_dir.is_symlink(), "refusing a linked extensions directory")
     current = existing(cu_path)
     if computer_use is False:
-        if "wslHost" in previous:
-            prior = previous["wslHost"]
-            if prior is None:
-                current.pop("wsl_host", None)
-            else:
-                current["wsl_host"] = prior
-            return False, current
-        return False, None
+        return False, (current if _restore_managed_wsl_host(current, previous) else None)
     if descriptor is not None:
-        if "wslHost" in previous:
-            prior = previous["wslHost"]
-            if prior is None:
-                current.pop("wsl_host", None)
-            else:
-                current["wsl_host"] = prior
-        state["wslHost"] = current.get("wsl_host")
+        _restore_managed_wsl_host(current, previous)
+        state["wslHost"] = {"prior": current.get("wsl_host"), "managed": descriptor}
         current["wsl_host"] = descriptor
         return True, current
     raw_host = current.get("wsl_host")
     active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
-    if active_wsl and "wslHost" in previous:
+    if active_wsl and raw_host == previous["wslHost"].get("managed"):
         state["wslHost"] = previous["wslHost"]
     return (computer_use is True or active_wsl), None
 
@@ -533,7 +544,8 @@ def render(
     options = settings.get("piHarness", {})
     computer_use = options.get("computerUse")
     require(computer_use is None or isinstance(computer_use, bool), "invalid computerUse preference")
-    enable_cu, cu_file = wsl_computer_use_state(agent, previous, state, wsl_host, computer_use=computer_use)
+    effective_cu = False if (enterprise and computer_use is None and wsl_host is None) else computer_use
+    enable_cu, cu_file = wsl_computer_use_state(agent, previous, state, wsl_host, computer_use=effective_cu)
     if enable_cu:
         specs = [
             "computer-use" if isinstance(spec, dict) and spec.get("source") == "computer-use" else spec
@@ -656,13 +668,14 @@ def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = N
 
 def replace_files(agent: Path, stage: Path, files: dict) -> None:
     """Keep the original inodes until the last replacement succeeds."""
+    for name in files:
+        require(not (agent / name).parent.is_symlink(), "refusing a linked configuration directory")
     original = stage / "original"
     original.mkdir()
     changed = []
     try:
         for name in files:
             path = agent / name
-            require(not path.parent.is_symlink(), "refusing a linked configuration directory")
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if path.exists():
                 if path.read_bytes() == (stage / name).read_bytes() and not path.stat().st_mode & 0o077:

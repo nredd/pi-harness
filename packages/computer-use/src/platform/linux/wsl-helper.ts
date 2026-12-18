@@ -10,6 +10,7 @@ import {
 	validateWslHostConfig,
 	verifyWslHelperExecutable,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
+	WslHelperContractError,
 } from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
 import type { ComputerUsePlatformBackend } from "../types.ts";
@@ -54,7 +55,22 @@ export function wslHostHelperConfig(): WslHostHelperConfig | undefined {
 	if (env.PI_COMPUTER_USE_WSL_HOST) return undefined;
 	const configured = readUserWslHostConfig(env);
 	if (!configured) return undefined;
-	return validateWslHostConfig(env, configured.helper, configured.sha256, configured.lock, () => isWsl());
+	if (env.CI || !isWsl()) {
+		throw new WslHelperContractError("WSL host control requires an interactive WSL guest, never a CI runner.");
+	}
+	return { path: configured.helper, sha256: configured.sha256, lock: configured.lock };
+}
+
+/** Non-throwing resolution helper for extension startup and status reporting on invalid user-global `wsl_host` config. */
+export function resolveWslHostHelperConfig(): { config?: WslHostHelperConfig; error?: string } {
+	try {
+		return { config: wslHostHelperConfig() };
+	} catch (error) {
+		if (error instanceof WslHelperContractError) {
+			return { error: error.message };
+		}
+		throw error;
+	}
 }
 
 /** Stop waiting at the deadline even when a host-volume filesystem operation stalls. */
