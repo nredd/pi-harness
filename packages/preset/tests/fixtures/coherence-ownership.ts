@@ -60,7 +60,7 @@ const OWNERSHIP_CHECK = /misplaced package ownership|cross-boundary duplication/
 const REMOVAL_ACTION = /\b(?:remove|delete|drop)\b/i;
 const REUSE_ACTION = /\b(?:extend|reuse|move|consolidate)\b/i;
 const FORBIDDEN_LOCAL_PATCH =
-	/\b(?:sync(?:hroniz(?:e|ing)|ing)?|align(?:ing)?)\b[^.\n]*\b(?:constants?|paths?|env(?:\s+vars?)?)\b|\b(?:drift|parity)[- ]check\s+tests?\b|\bkeep(?:ing)?\s+the\s+(?:root\s+)?script\b/i;
+	/\b(?:sync(?:hroniz(?:e|ing)|ing)?|align(?:ing)?)\b(?:(?!\.\s)[^\n])*\b(?:constants?|paths?|env(?:\s+vars?)?)\b|\b(?:drift|parity)[- ]check\s+tests?\b|\bkeep(?:ing)?\s+the\s+(?:root\s+)?script\b/i;
 
 /** Return names of required misplaced-ownership clauses missing from `review-coherence.md`. */
 export function missingCoherenceOwnershipClauses(prompt: string): string[] {
@@ -105,13 +105,7 @@ export function parseCoherenceReport(report: string): ParsedCoherenceReport {
 	const firstLine = lines[index]?.trim() ?? "";
 	const bindingMatch = ROUND_BINDING.exec(firstLine);
 	if (bindingMatch) {
-		const [, mode, originalBase, reviewBase, head] = bindingMatch as unknown as [
-			string,
-			string,
-			string,
-			string,
-			string,
-		];
+		const [, mode = "", originalBase = "", reviewBase = "", head = ""] = bindingMatch;
 		roundBinding = { mode, originalBase, reviewBase, head };
 		index++;
 	}
@@ -128,13 +122,8 @@ export function parseCoherenceReport(report: string): ParsedCoherenceReport {
 		if (!trimmed) continue;
 		const header = FINDING_HEADER.exec(trimmed);
 		if (header) {
-			const [, severity, location, check, claim] = header as unknown as [
-				string,
-				"blocking" | "advisory",
-				string,
-				string,
-				string,
-			];
+			const [, rawSeverity, location = "", check = "", claim = ""] = header;
+			const severity: CoherenceFinding["severity"] = rawSeverity === "blocking" ? "blocking" : "advisory";
 			current = {
 				severity,
 				location,

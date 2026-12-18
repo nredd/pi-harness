@@ -1,6 +1,7 @@
 /** A real package agent's scope, not a stub parser's interpretation of its frontmatter. */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { git, makeGitFixture } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
@@ -15,6 +16,7 @@ import {
 } from "../../../subagents/tests/host/support.ts";
 import {
 	assessScriptOwnershipChange,
+	missingCoherenceOwnershipClauses,
 	parseCoherenceReport,
 	validateOwnershipFinding,
 } from "../fixtures/coherence-ownership.ts";
@@ -141,6 +143,15 @@ it("review-coherence inspects a 3-commit checkout and flags misplaced root scrip
 	const checkout = makeTestTempDir("pi-coherence-ownership-", onTestFinished);
 	const seamRel = "packages/demo/src/setup.ts";
 	const scriptRel = "scripts/demo-setup.mjs";
+	const demoSetupModule = (configDir: string): string =>
+		[
+			`export const DEMO_CONFIG_DIR = "${configDir}";`,
+			'export const DEMO_CONFIG_FILE = "config.json";',
+			"export function resolveDemoConfigPath(baseDir) {",
+			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
+			"}",
+			"",
+		].join("\n");
 
 	git(checkout, "init", "-q");
 	mkdirSync(join(checkout, "packages", "demo", "src"), { recursive: true });
@@ -148,53 +159,24 @@ it("review-coherence inspects a 3-commit checkout and flags misplaced root scrip
 		join(checkout, "AGENTS.md"),
 		"Package-specific setup and runtime belong inside packages/<name>; keep root scripts for repository-wide tooling.\n",
 	);
-	writeFileSync(
-		join(checkout, seamRel),
-		[
-			'export const DEMO_CONFIG_DIR = ".demo-state";',
-			'export const DEMO_CONFIG_FILE = "config.json";',
-			"export function resolveDemoConfigPath(baseDir) {",
-			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
-			"}",
-			"",
-		].join("\n"),
-	);
+	writeFileSync(join(checkout, seamRel), demoSetupModule(".demo-state"));
 	git(checkout, "add", "AGENTS.md", seamRel);
 	git(checkout, "commit", "-q", "-m", "Base package setup seam");
 	const base = git(checkout, "rev-parse", "HEAD").trim();
 
 	mkdirSync(join(checkout, "scripts"), { recursive: true });
-	writeFileSync(
-		join(checkout, scriptRel),
-		[
-			'export const DEMO_CONFIG_DIR = ".demo-legacy";',
-			'export const DEMO_CONFIG_FILE = "config.json";',
-			"export function resolveDemoConfigPath(baseDir) {",
-			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
-			"}",
-			"",
-		].join("\n"),
-	);
+	writeFileSync(join(checkout, scriptRel), demoSetupModule(".demo-legacy"));
 	git(checkout, "add", scriptRel);
 	git(checkout, "commit", "-q", "-m", "Add root setup helper with drifted config dir");
 	const driftHead = git(checkout, "rev-parse", "HEAD").trim();
 
-	writeFileSync(
-		join(checkout, scriptRel),
-		[
-			'export const DEMO_CONFIG_DIR = ".demo-state";',
-			'export const DEMO_CONFIG_FILE = "config.json";',
-			"export function resolveDemoConfigPath(baseDir) {",
-			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
-			"}",
-			"",
-		].join("\n"),
-	);
+	writeFileSync(join(checkout, scriptRel), demoSetupModule(".demo-state"));
 	git(checkout, "add", scriptRel);
 	git(checkout, "commit", "-q", "-m", "Sync duplicated config dir constant in root script");
 	const syncedHead = git(checkout, "rev-parse", "HEAD").trim();
 
 	const toolOutputs: string[] = [];
+	let childSystemPrompt = "";
 	const answer = await ask(
 		h,
 		"review-coherence",
@@ -208,6 +190,7 @@ it("review-coherence inspects a 3-commit checkout and flags misplaced root scrip
 			toolCall("grep", { pattern: "DEMO_CONFIG_DIR", path: checkout }),
 			toolCall("read", { path: join(checkout, seamRel) }),
 			(ctx) => {
+				childSystemPrompt = getCurrentSystemPrompt(ctx.messages);
 				for (const message of ctx.messages) {
 					if (message.role === "toolResult") toolOutputs.push(getMessageText(message));
 				}
@@ -228,6 +211,9 @@ it("review-coherence inspects a 3-commit checkout and flags misplaced root scrip
 		},
 	);
 
+	expect(missingCoherenceOwnershipClauses(childSystemPrompt)).toEqual([
+		"description mentions misplaced package ownership",
+	]);
 	expect(toolOutputs).toHaveLength(8);
 	const [agentsText, logText, diffText, driftShowText, syncedShowText, findText, grepText, seamText] = toolOutputs as [
 		string,

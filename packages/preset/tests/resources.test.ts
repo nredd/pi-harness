@@ -757,7 +757,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[advisory]`"));
 });
 
-test("review-coherence enforces misplaced package ownership with mutation negative controls and local-patch rejections", () => {
+test("review-coherence prompt enforces misplaced package ownership with mutation negative controls", () => {
 	const raw = readText("agents/review-coherence.md");
 	assert.deepEqual(missingCoherenceOwnershipClauses(raw), []);
 
@@ -807,7 +807,9 @@ test("review-coherence enforces misplaced package ownership with mutation negati
 			`mutation did not trip '${expectedClause}'`,
 		);
 	}
+});
 
+test("coherence ownership report validation rejects advisory downgrades and local drift patches", () => {
 	const round = {
 		mode: "whole",
 		originalBase: "1".repeat(40),
@@ -834,7 +836,7 @@ test("review-coherence enforces misplaced package ownership with mutation negati
 		[],
 	);
 
-	// Reject No findings., missing binding, advisory downgrade, and local drift workarounds.
+	// Reject No findings., missing binding, advisory downgrade, and local drift workarounds (including dotted filenames).
 	assert.deepEqual(
 		validateOwnershipFinding(parseCoherenceReport(`${binding}\n\nNo findings.`), {
 			round,
@@ -860,6 +862,7 @@ test("review-coherence enforces misplaced package ownership with mutation negati
 	for (const localPatch of [
 		`remove drift by synchronizing duplicated constants between \`${misplaced}\` and \`${seam}\``,
 		`align paths and env vars in \`${misplaced}\` to match \`${seam}\` and delete the mismatch`,
+		`remove drift by aligning \`${misplaced}\` paths with \`${seam}\` and extending \`${seam}\``,
 		`keep the root script \`${misplaced}\` and add a drift-check test against \`${seam}\` to remove drift`,
 	]) {
 		const patched = validReport.replace(
@@ -898,8 +901,11 @@ test("review-coherence enforces misplaced package ownership with mutation negati
 		owningSeam: seam,
 	});
 	assert.equal(incompleteErrors.length, 5);
+});
 
-	// Ownership evaluator distinguishes package-specific root scripts from repo-wide tooling.
+test("coherence ownership assessment distinguishes single-package root scripts from repository-wide tooling", () => {
+	const seam = "packages/demo/src/setup.ts:12";
+	const misplaced = "scripts/demo-setup.mjs";
 	assert.equal(
 		assessScriptOwnershipChange({
 			scriptPath: misplaced,
