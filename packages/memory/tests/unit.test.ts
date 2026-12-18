@@ -81,21 +81,25 @@ function cleanupTmpDir() {
 	removeTmpDir();
 }
 
-/** Create a mock ExtensionAPI and capture registered tools/hooks. */
+/** Create a mock ExtensionAPI and capture registered tools/hooks/commands. */
 function createMockPi() {
 	const tools: Record<string, Loose> = {};
 	const hooks: Record<string, Loose> = {};
+	const commands: Record<string, Loose> = {};
 
 	const pi = {
 		registerTool(toolDef: Loose) {
 			tools[toolDef.name] = toolDef;
+		},
+		registerCommand(name: string, commandDef: Loose) {
+			commands[name] = commandDef;
 		},
 		on(event: string, handler: Loose) {
 			hooks[event] = handler;
 		},
 	};
 
-	return { pi, tools, hooks };
+	return { pi, tools, hooks, commands };
 }
 
 /** Create a mock tool execution context. */
@@ -2030,17 +2034,19 @@ describe("KV cache stability: memory snapshot", () => {
 // ==========================================================================
 
 describe("extension registration", () => {
-	test("registers all 7 tools", () => {
+	test("registers all 8 tools and /memory command", () => {
 		const mockPi = createMockPi();
 		registerExtension(mockPi.pi as Loose);
-		expect(Object.keys(mockPi.tools)).toHaveLength(7);
+		expect(Object.keys(mockPi.tools)).toHaveLength(8);
 		expect(mockPi.tools.memory_write).toBeDefined();
 		expect(mockPi.tools.memory_forget).toBeDefined();
 		expect(mockPi.tools.memory_restore).toBeDefined();
+		expect(mockPi.tools.memory_consolidate).toBeDefined();
 		expect(mockPi.tools.memory_read).toBeDefined();
 		expect(mockPi.tools.scratchpad).toBeDefined();
 		expect(mockPi.tools.memory_search).toBeDefined();
 		expect(mockPi.tools.memory_status).toBeDefined();
+		expect(mockPi.commands.memory).toBeDefined();
 	});
 
 	test("registers all 4 lifecycle hooks", () => {

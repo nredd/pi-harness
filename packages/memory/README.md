@@ -1,6 +1,6 @@
 # pi-memory
 
-Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported to stock Pi 1.9.0. The upstream MIT license is retained in `LICENSE`.
+Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported to stock Pi 1.10.0. The upstream MIT license is retained in `LICENSE`.
 
 ## Lineage
 
@@ -12,7 +12,8 @@ Maintained in `nredd/pi-harness/packages/memory` as `@nredd/pi-memory`, ported t
 ## Differences from upstream
 
 - Package layout follows nredd/pi-harness#860: `src/`, `tests/` (non-test files in `tests/fixtures/`), `changes/`; upstream build config, `bun.lock`, `biome.json`, postinstall script and CI workflows are dropped
-- Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.9.0 requires
+- Imports `Type` from `typebox`, not `@earendil-works/pi-ai`, as stock Pi 1.10.0 requires
+- Adds a local, transport-agnostic multi-writer append-only op journal (`journal/<writerId>.jsonl`), deterministic materializer with `.materialized.json` SHA-256 tracking and manual `$EDITOR` drift capture, `memory_consolidate`, and the `/memory` command
 - `before_agent_start` reads the prompt from the stock event union (`messageType: "user"` -> `prompt`, `"custom"` -> `message.content`), so per-turn search works for custom-message runs too
 - Exit summaries authenticate with `modelRegistry.getApiKeyAndHeaders` and forward the provider headers; the old `getApiKey` / `getApiKeyForProvider` feature detection is gone
 - Vitest exercises memory operations in disposable directories on Node and Bun. The package tests need no provider credentials.
@@ -60,9 +61,9 @@ pi install npm:pi-memory
 pi install ./pi-memory
 ```
 
-That's it — the six core tools (`memory_write`, `memory_forget`, `memory_restore`,
-`memory_read`, `scratchpad`, `memory_status`) work immediately with no other setup.
-Search is opt-in below.
+That's it — the seven core tools (`memory_write`, `memory_forget`, `memory_restore`,
+`memory_consolidate`, `memory_read`, `scratchpad`, `memory_status`) and the `/memory`
+command work immediately with no other setup. Search is opt-in below.
 
 ### Optional: enable search with qmd
 
@@ -98,11 +99,19 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 |------|-------------|
 | `memory_write` | Write to MEMORY.md (long-term) or daily log |
 | `memory_forget` | Delete matching entries and create a durable recovery record |
-| `memory_restore` | Restore a deletion using the recovery ID returned by `memory_forget` |
+| `memory_restore` | Restore a deletion or consolidation retirement using its recovery ID |
+| `memory_consolidate` | Retire superseded `MEMORY.md` entry IDs (with recovery) and write merged curated entries |
 | `memory_read` | Read any memory file or list daily logs |
 | `scratchpad` | Add/done/undo/clear/list checklist items |
 | `memory_search` | Search across all memory files (requires qmd) |
-| `memory_status` | Health check: where files live, qmd/collection/embeddings state, active config |
+| `memory_status` | Health check: files, journal/materializer state, qmd/collection/embeddings state, active config |
+
+### `/memory` command
+
+- `/memory` or `/memory status` — sync journals and show writer ID, local op count, peer journal count, skipped lines, and materializer state
+- `/memory entries` — list active `MEMORY.md` entries with their `entryId`s
+- `/memory sync` — capture manual edits, replay all `journal/*.jsonl` files, and materialize changed markdown files
+- `/memory consolidate` — list active `MEMORY.md` entry IDs ready to pass to `memory_consolidate`
 
 ### memory_search modes
 
@@ -118,15 +127,29 @@ If the first search doesn't find what you need, try rephrasing or switching mode
 
 ```
 ~/.pi/agent/memory/
-  MEMORY.md              # Curated long-term memory
-  SCRATCHPAD.md           # Checklist of things to fix/remember
+  .writer-id             # Stable local writer UUID (mode 0600, never written to markdown)
+  .materialized.json     # SHA-256 digests and block index of the last materialized files
+  MEMORY.md              # Materialized curated long-term memory
+  SCRATCHPAD.md          # Materialized checklist of things to fix/remember
   daily/
-    2026-02-15.md         # Daily append-only log
+    2026-02-15.md        # Materialized daily log
     2026-02-14.md
     ...
+  journal/
+    <writer-id>.jsonl    # Append-only immutable op journal (local + drop-in peer journals)
   recovery/
-    <recovery-id>.json    # Complete payload and restore state for a memory_forget deletion
+    <recovery-id>.json   # Complete payload and restore state for memory_forget / memory_consolidate
 ```
+
+### Append-only op journal and deterministic materializer
+
+Every mutation (`memory_write`, `memory_forget`, `memory_restore`, `scratchpad`, `memory_consolidate`, session handoffs, and exit summaries) appends an immutable JSONL operation to `journal/<writerId>.jsonl`. On `session_start` and before reads/writes, the materializer:
+
+1. **First-run baseline import**: if existing `MEMORY.md`, `SCRATCHPAD.md`, or `daily/*.md` files exist with no `journal/*.jsonl` yet, imports all existing entries losslessly into the local journal.
+2. **Manual `$EDITOR` drift capture**: compares on-disk markdown SHA-256 digests against `.materialized.json`; if edited outside pi, diffs against the last materialized blocks and appends synthetic local ops.
+3. **Deterministic multi-journal replay**: reads all `journal/*.jsonl` files (safely skipping malformed or truncated lines and counting them for `memory_status`), sorts ops by `(ts, writerId, seq, opId)`, replays tombstones/restores/consolidations, and atomically writes markdown files only when bytes change (triggering background `qmd update` + `qmd embed` only on actual byte changes).
+
+Any external sync mechanism can drop peer `<writerId>.jsonl` files into `journal/` without touching markdown files directly; the local materializer combines them conflict-free.
 
 ## How it works
 
