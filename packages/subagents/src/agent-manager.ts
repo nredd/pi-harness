@@ -41,6 +41,7 @@ import {
 	isVirtualModel,
 	type ModelFallback,
 } from "./model-resolver.ts";
+import { notifyScopeWarning } from "./model-scope.ts";
 import {
 	admitModelSelection,
 	describeSelection,
@@ -728,6 +729,8 @@ export class AgentManager {
 	/** Base repos worktrees were created from — so dispose() can prune them all,
 	 *  not just the parent repo (caller-supplied cwd can target other repos). */
 	private worktreeRepos = new Set<string>();
+	/** Per-session dedup set for `scopeWarning` notifications; shared with the extension when wired. */
+	warnedScopeMessages = new Set<string>();
 
 	private messageObserver(record: AgentRecord): ((message: AssistantMessageInfo) => void) | undefined {
 		const onMessage = this.onMessage;
@@ -938,7 +941,7 @@ export class AgentManager {
 				agentLabel: getAgentConfig(type)?.displayName,
 			});
 		if (typeof selection === "string") throw new Error(selection);
-		if (selection.scopeWarning && !options.modelSelection) ctx.ui.notify(selection.scopeWarning, "warning");
+		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		options = { ...options, model: selection.model, modelSelection: selection };
 
 		const id = randomUUID().slice(0, 17);
@@ -2577,6 +2580,7 @@ export class AgentManager {
 		// Ids are only meaningful within the session that issued them.
 		this.evictedNotes.clear();
 		this.successors.clear();
+		this.warnedScopeMessages.clear();
 	}
 
 	/** Whether any agents are still running or queued. */

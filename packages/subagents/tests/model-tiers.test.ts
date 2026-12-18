@@ -13,6 +13,7 @@ import { admitModelSelection, describeSelection, modelSelectionNote, selectModel
 import {
 	configuredTierNames,
 	isTierDisclosure,
+	orderTierRefs,
 	parseTierBinding,
 	resolveTier,
 	setModelTiers,
@@ -758,5 +759,71 @@ describe("tier configuration boundary", () => {
 		expect(loadSettings(dir).modelTiers).toEqual({ cheap: [ref("b")] });
 		expect(warn.mock.calls.flat().join("\n")).toContain("Ignoring invalid modelTiers");
 		expect(warn.mock.calls.flat().join("\n")).toContain("project .pi/subagents.json");
+	});
+
+	it("orders in-scope tier candidates before out-of-scope fallbacks during static and portable resolution", async () => {
+		expect(orderTierRefs([ref("a"), ref("b")])).toEqual([ref("a"), ref("b")]);
+		expect(orderTierRefs([ref("a"), ref("b")], new Set())).toEqual([ref("a"), ref("b")]);
+		expect(orderTierRefs([ref("a"), ref("b")], new Set([ref("b").toUpperCase().toLowerCase()]))).toEqual([
+			ref("b"),
+			ref("a"),
+		]);
+
+		// Static tier prefers in-scope member and falls back to out-of-scope when in-scope is quota-blocked.
+		setModelTiers({ cheap: [ref("a"), ref("b")] }, {});
+		const allowedB = new Set([ref("b")]);
+		expect(await resolveTier("cheap", { registry, admit: open, allowed: allowedB })).toMatchObject({
+			kind: "static",
+			member: ref("b"),
+		});
+		expect(
+			await resolveTier("cheap", {
+				registry,
+				allowed: allowedB,
+				admit: async (candidate) =>
+					candidate === ref("b") ? { block: { model: candidate }, quotaSignal: true } : { quotaSignal: true },
+			}),
+		).toMatchObject({
+			kind: "static",
+			member: ref("a"),
+			skipped: [{ ref: ref("b"), why: "quota" }],
+		});
+
+		// Portable router:tiers: when router picks an out-of-scope shadow provider while an in-scope candidate is
+		// available, fall through to admit the in-scope member; accept router's choice when in-scope or when no
+		// individual candidate is in scope (e.g. router/<tier> authorization).
+		setModelTiers(undefined, { routerTiers: true });
+		setRouterTiers({ cheap: [{ model: ref("a") }, { model: ref("b") }] });
+		const admittedRefs: string[] = [];
+		expect(
+			await resolveTier("cheap", {
+				registry,
+				allowed: allowedB,
+				admit: async (candidate, portable) => {
+					admittedRefs.push(`${candidate}:${Boolean(portable)}`);
+					if (portable) return { resolvedModel: ref("a"), quotaSignal: true };
+					return { quotaSignal: true };
+				},
+			}),
+		).toMatchObject({ kind: "static", member: ref("b") });
+		expect(admittedRefs).toEqual(["router/cheap:true", `${ref("b")}:false`]);
+
+		expect(
+			await resolveTier("cheap", {
+				registry,
+				allowed: allowedB,
+				admit: async (_candidate, portable) =>
+					portable ? { resolvedModel: ref("b"), quotaSignal: true } : { quotaSignal: false },
+			}),
+		).toMatchObject({ kind: "static", member: ref("b"), quotaSignal: true });
+
+		expect(
+			await resolveTier("cheap", {
+				registry,
+				allowed: new Set(["router/cheap"]),
+				admit: async (_candidate, portable) =>
+					portable ? { resolvedModel: ref("a"), quotaSignal: true } : { quotaSignal: false },
+			}),
+		).toMatchObject({ kind: "static", member: ref("a"), quotaSignal: true });
 	});
 });

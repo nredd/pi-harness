@@ -58,6 +58,8 @@ import {
 import { createAgentLookup } from "./agent-ref.ts";
 import { rosterJson } from "./agent-roster.ts";
 import {
+	type AssistantMessageInfo,
+	type AssistantMessageUsage,
 	childSessionDir,
 	getDefaultMaxTurns,
 	getGraceTurns,
@@ -146,7 +148,7 @@ import {
 import { runMentionClone } from "./mention-clone.ts";
 import { explainModel, modelConfigurationWarnings } from "./model-explanation.ts";
 import { type ModelFallback, setAgentModels, setModelAliases, setModelScopeProvider } from "./model-resolver.ts";
-import { isScopeModelsEnabled, setScopeModelsEnabled } from "./model-scope.ts";
+import { isScopeModelsEnabled, notifyScopeWarning, setScopeModelsEnabled } from "./model-scope.ts";
 import {
 	admitModelSelection,
 	describeSelection,
@@ -304,6 +306,30 @@ import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./workt
 import { escapeXml } from "./xml.ts";
 
 // ---- Shared helpers ----
+
+/** Return `value` when it is a non-negative finite number, else undefined. */
+function nonNegativeFinite(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Project assistant usage onto non-negative finite numeric totals for `router:outcome` quota accounting. */
+function sanitizeOutcomeUsage(raw: AssistantMessageInfo["usage"]): AssistantMessageUsage | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const input = nonNegativeFinite(raw.input) ?? 0;
+	const output = nonNegativeFinite(raw.output) ?? 0;
+	const cacheRead = nonNegativeFinite(raw.cacheRead) ?? 0;
+	const cacheWrite = nonNegativeFinite(raw.cacheWrite) ?? 0;
+	const totalTokens = nonNegativeFinite(raw.totalTokens) ?? input + output + cacheRead + cacheWrite;
+	const costTotal = raw.cost && typeof raw.cost === "object" ? nonNegativeFinite(raw.cost.total) : undefined;
+	return {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens,
+		...(costTotal !== undefined ? { cost: { total: costTotal } } : {}),
+	};
+}
 
 /** Tool execute return value for a text response. */
 function textResult(msg: string, details?: AgentDetails) {
@@ -1235,6 +1261,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 			// Skip notification if result was already consumed via get_subagent_result
 			if (record.resultConsumed) {
+				groupJoin.removeAgent(record.id);
 				agentActivity.delete(record.id);
 				widget.markFinished(record.id);
 				fleet.onAgentFinished(record.id);
@@ -1242,7 +1269,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				return;
 			}
 
-			// A `group` spawn whose turn has not ended yet: its group is registered at
+			// A `group` or `smart` spawn whose turn has not ended yet: its group is registered at
 			// that turn's end, which picks this completion up retroactively.
 			if (turnGroupSpawns.includes(record.id)) {
 				widget.update();
@@ -1351,6 +1378,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		clock,
 		options.homeDir,
 		(record) => {
+			dropFromTurnGroup(record.id);
+			groupJoin.removeAgent(record.id);
 			// Stopped before it ever started: no result and no notice, but a listener that heard
 			// `subagents:created` must still see it end. Same payload as a settled stop.
 			if (!isTopLevelAgent(record) || detachedSessionFile !== undefined) return;
@@ -1374,14 +1403,23 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		},
 		savePersistedRun,
 		(_record, message) => {
+			const timestamp = nonNegativeFinite(message.timestamp);
+			const usage = sanitizeOutcomeUsage(message.usage);
 			pi.events.emit("router:outcome", {
 				provider: message.provider,
 				model: message.model,
 				stopReason: message.stopReason,
 				errorMessage: message.errorMessage,
+				...(timestamp !== undefined ? { timestamp } : {}),
+				...(usage !== undefined ? { usage } : {}),
+				messageRef: message,
 			});
 		},
 	);
+
+	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
+	const warnedScopeMessages = new Set<string>();
+	manager.warnedScopeMessages = warnedScopeMessages;
 
 	// A live survivor of an orphaned manager keeps its handle: reusing it would make a lifecycle listener
 	// that keys by handle read this manager's newer agent and the survivor as one.
@@ -1426,6 +1464,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	/** Mark a settled result read: its completion notice is not sent, and its failure badge clears. */
 	function markRead(record: AgentRecord): void {
+		dropFromTurnGroup(record.id);
+		groupJoin.removeAgent(record.id);
 		markConsumed(record, clock.now());
 		fleet.acknowledgeFailure(record.id);
 		outbox.cancel(record.id);
@@ -1489,7 +1529,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Session-scoped: store is constructed inside session_start once sessionId
 	// is available. Mirrors pi-chonky-tasks's session-scoped task store —
 	// schedules reset on /new, restore on /resume.
-	const scheduler = new SubagentScheduler({ clock: options.clock, homeDir: options.homeDir });
+	const scheduler = new SubagentScheduler({ clock: options.clock, homeDir: options.homeDir, warnedScopeMessages });
 
 	function startScheduler(ctx: ExtensionContext) {
 		try {
@@ -1556,6 +1596,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
 		// earliest honest answer. The activation-time load defaulted to untrusted,
@@ -2342,7 +2383,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		toolDescriptionMode = mode;
 	}
 
-	// ---- Turn batches for `group` join mode ----
+	// ---- Turn batches for `group` and `smart` join modes ----
 	// Background spawns the parent made in its current turn. The turn's end is
 	// the batch boundary: every `Agent` call of the batch has returned by then,
 	// so a spawn whose startup failed has already thrown and was never recorded,
@@ -2350,30 +2391,57 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let turnGroupSpawns: string[] = [];
 	let turnGroupCounter = 0;
 
-	/** Record a `group`-mode spawn made inside a parent turn. */
+	/** Record a `group` or `smart` spawn made inside a parent turn. */
 	function joinTurnGroup(id: string, joinMode: JoinMode | undefined) {
 		// Outside a parent turn (an `@handle` mention) no turn end is coming, and a
 		// group of one is delivered exactly like a single completion.
-		if (joinMode === "group" && currentCtx?.signal !== undefined) turnGroupSpawns.push(id);
+		if (
+			(joinMode === "group" || joinMode === "smart") &&
+			currentCtx?.signal !== undefined &&
+			!turnGroupSpawns.includes(id)
+		) {
+			turnGroupSpawns.push(id);
+		}
 	}
 
-	/** Register the ending turn's `group` spawns, two or more, as one group. */
+	/** Remove `id` from `turnGroupSpawns` when it was consumed or aborted before starting. */
+	function dropFromTurnGroup(id: string) {
+		const idx = turnGroupSpawns.indexOf(id);
+		if (idx !== -1) turnGroupSpawns.splice(idx, 1);
+	}
+
+	/**
+	 * Release a turn-deferred completion for `record` before a same-turn resume overwrites
+	 * its settled result, and drop `record.id` from `turnGroupSpawns` so it is not duplicated.
+	 */
+	function releaseTurnGroupSpawn(record: AgentRecord) {
+		const idx = turnGroupSpawns.indexOf(record.id);
+		if (idx === -1) return;
+		turnGroupSpawns.splice(idx, 1);
+		sendIndividualNudge(record);
+	}
+
+	/** Register the ending turn's `group` and `smart` spawns, two or more, as one group. */
 	function registerTurnGroup() {
-		const ids = turnGroupSpawns;
+		const records = turnGroupSpawns.flatMap((id) => {
+			const record = manager.getRecord(id);
+			return record ? [record] : [];
+		});
 		turnGroupSpawns = [];
 		// One spawn is no group: it reports like any single completion.
-		if (ids.length < 2) {
-			const record = ids.length === 1 ? manager.getRecord(ids[0]!) : undefined;
+		if (records.length < 2) {
+			const record = records[0];
 			if (record?.completedAt != null && !record.resultConsumed) sendIndividualNudge(record);
 			return;
 		}
 		const groupId = `turn-${++turnGroupCounter}`;
-		groupJoin.registerGroup(groupId, ids);
+		groupJoin.registerGroup(
+			groupId,
+			records.map((record) => record.id),
+		);
 		// Members that finished before their turn ended had their completion
 		// deferred (see the manager's onComplete); feed them in now.
-		for (const id of ids) {
-			const record = manager.getRecord(id);
-			if (!record) continue;
+		for (const record of records) {
 			record.groupId = groupId;
 			if (record.completedAt != null && !record.resultConsumed) {
 				groupJoin.onAgentComplete(record);
@@ -2910,7 +2978,7 @@ Terse command-style prompts produce shallow, generic work.
 			const model = selection?.model;
 			const modelFallback = selection?.fallback;
 
-			if (selection?.scopeWarning) ctx.ui.notify(selection.scopeWarning, "warning");
+			notifyScopeWarning(ctx, selection?.scopeWarning, warnedScopeMessages);
 
 			const thinking = resolvedConfig.thinking;
 			const inheritContext = resolvedConfig.inheritContext;
@@ -3221,6 +3289,7 @@ Terse command-style prompts produce shallow, generic work.
 					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
+				releaseTurnGroupSpawn(existing);
 
 				if (runInBackground) {
 					const id = existing.id;
@@ -3428,13 +3497,20 @@ Terse command-style prompts produce shallow, generic work.
 				record.joinMode = joinMode;
 				record.toolCallId = toolCallId;
 
+				// Register before awaiting startup so a fast-settling spawn cannot
+				// complete and emit an individual nudge before `awaitStartup` resumes.
+				joinTurnGroup(id, joinMode);
+
 				// With isolation: "worktree" the agent isn't running yet — the repo
 				// copy is an awaited git call. Wait for it here, after the synchronous
 				// wiring above, so a strict-isolation failure still fails THIS tool
 				// call instead of being reported as a subagent that ran (#179).
-				await manager.awaitStartup(id);
-
-				joinTurnGroup(id, joinMode);
+				try {
+					await manager.awaitStartup(id);
+				} catch (err) {
+					dropFromTurnGroup(id);
+					throw err;
+				}
 
 				agentActivity.set(id, bgState);
 				widget.ensureTimer();
@@ -4995,10 +5071,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					id: "joinMode",
 					label: "Join mode",
 					description:
-						"smart = each completion at the parent's next boundary, as in Claude Code; group = one notification per turn's batch",
-					// `async` is an older name for `smart`; settings files may still hold it.
-					currentValue: getDefaultJoinMode() === "group" ? "group" : "smart",
-					values: ["smart", "group"],
+						"smart = single spawns report immediately, multi-spawn turns batch into one wakeup; group = batch every turn; async = always individual",
+					currentValue: getDefaultJoinMode(),
+					values: ["smart", "group", "async"],
 				},
 				{
 					id: "backgroundByDefault",

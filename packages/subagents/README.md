@@ -205,7 +205,7 @@ With a subscription router installed (e.g. [pi-subscription-router](https://gith
   - A park saved disabled across restart and re-enabled in the new process has no retained budget or arming. It arms from `target - clock.now()` in wall-clock time and fires a plain 100ms cached admission without refresh: rollback before re-arming adds time, and a target inside router warm-up can still fail open ([follow-up](https://github.com/nredd/pi-harness/issues/1534#issuecomment-7336455640))
 - Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown/past reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
 
-Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child. Child assistant outcomes are forwarded on `pi.events` as `router:outcome` `{ provider, model, stopReason, errorMessage }` so restricted (`extensions: false`) children still inform parent router cooldowns and denials.
+Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child. Child assistant outcomes are forwarded on `pi.events` as `router:outcome` `{ provider, model, stopReason, errorMessage, timestamp?, usage?, messageRef }` (with finite numeric `usage` and `timestamp` fields) so restricted (`extensions: false`) children still inform parent router cooldowns, denials, and quota accounting.
 
 ## UI
 
@@ -945,7 +945,7 @@ When background agents complete, they notify the main agent. As in Claude Code, 
 
 | Mode | Behavior |
 |------|----------|
-| `smart` (default) | No waiting: each result is delivered at the parent's next boundary, as in Claude Code. `async` is accepted as an older name for it. |
+| `smart` (default) | Single background spawns report immediately at the parent's next boundary; turns that spawn 2 or more background agents (including nested `Agent` calls via `codemode`) auto-group into one consolidated wakeup. Use `async` to always deliver completions individually. |
 | `group` | The background agents spawned in one parent turn report together, in one notification once all of them have finished. Fewer parent turns, at the cost of an early result waiting for the slowest sibling. |
 
 **Timeout behavior (`group`):** a 30-second timeout starts after the first agent of a group completes. If not all agents finish in time, a partial notification is sent with completed results and remaining agents continue with a shorter 15-second re-batch window for stragglers.
@@ -1149,7 +1149,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 | Agent-frontmatter default (no caller model) | Warning toast + the configured default runs |
 | Parent-inherited (neither set) | Warning toast + parent's model runs |
 
-**Design:** `scopeModels` is a guardrail against the orchestrator picking unexpected models at runtime, not a hard policy against user-level config. An explicit caller model is an orchestrator-level choice and is therefore refused when out of scope; an agent's default or an inherited parent model warns and proceeds. This preserves portable agent definitions while letting an orchestrator deliberately select a target-local logical alias.
+**Design:** `scopeModels` is a guardrail against the orchestrator picking unexpected models at runtime, not a hard policy against user-level config. An explicit caller model is an orchestrator-level choice and is therefore refused when out of scope; an agent's default or an inherited parent model warns and proceeds (deduplicated once per session per warning message across top-level spawns, manager spawns, and scheduled fires). When resolving `@<tier>` or `router:tiers` with `scopeModels` enabled, in-scope candidates are preferred before falling back to out-of-scope candidates, and listing `router/<tier>` in `enabledModels` authorizes that tier's resolved members without false warnings. This preserves portable agent definitions while letting an orchestrator deliberately select a target-local logical alias.
 
 **Nested spawns** ([nested subagents](#nested-subagents)) apply the same table against the parent's config root. The hard-error case is identical; the warning cases proceed silently, since a subagent session has no UI to toast to.
 

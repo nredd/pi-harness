@@ -262,7 +262,7 @@ describe("full result in a completion notice", () => {
 		vi.useFakeTimers();
 		const r = runs({ one: { text: text(3_000) }, two: { text: text(3_000) } });
 		// Budget 4 x 1000 per batch, 1000 per agent: each long result keeps 1000.
-		const b = await boot({ notificationResultChars: 1_000 });
+		const b = await boot({ notificationResultChars: 1_000, defaultJoinMode: "async" });
 		const one = await spawn(b, b.parentCtx, "one");
 		const two = await spawn(b, b.parentCtx, "two");
 		r.settle("one", "two");
@@ -441,7 +441,7 @@ describe("full result in a completion notice", () => {
 			"go long": { text: text(3_000) },
 			"go short": { text: "short again" },
 		});
-		const b = await boot({ notificationResultChars: 1_000 });
+		const b = await boot({ notificationResultChars: 1_000, defaultJoinMode: "async" });
 		const long = await spawn(b, b.parentCtx, "long");
 		const short = await spawn(b, b.parentCtx, "short");
 		r.settle("long", "short");

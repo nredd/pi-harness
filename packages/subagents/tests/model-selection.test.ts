@@ -66,7 +66,7 @@ function select(definitionModel?: string, paramModel?: string) {
 }
 
 describe("selectModel", () => {
-	it("checks injected-home scope while retaining trusted tier policy", () => {
+	it("checks injected-home scope while retaining trusted tier policy", async () => {
 		vi.stubEnv("PI_CODING_AGENT_DIR", "");
 		const homeDir = join(dir, "home");
 		const agentDir = join(homeDir, ".pi", "agent");
@@ -93,6 +93,46 @@ describe("selectModel", () => {
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ enabledModels: [ref("explicit")] }));
 		expect(selectModel({ ...request, paramModel: ref("explicit") })).toMatchObject({ model: { id: "explicit" } });
 		expect(selectModel({ ...request, paramModel: "@cheap" })).not.toHaveProperty("scopeWarning");
+
+		// Intersect @<tier> candidates with enabledModels: prefer first available in-scope member over earlier out-of-scope.
+		setModelTiers(undefined, { routerTiers: true });
+		setRouterTiers({ cheap: [{ model: ref("typed") }, { model: ref("explicit") }] });
+		const intersected = selectModel({ ...request, paramModel: "@cheap" });
+		expect(intersected).toMatchObject({
+			requested: "@cheap",
+			outcome: "resolved",
+			model: { id: "explicit" },
+		});
+		expect(intersected).not.toHaveProperty("scopeWarning");
+		// Admission preserves the in-scope choice even when the router preview points at the out-of-scope shadow.
+		const admitEvents = {
+			on: (_ch: string, _fn: (d: unknown) => void) => () => {},
+			emit: (ch: string, data: any) => {
+				if (ch === "router:rpc:admit") {
+					data.reply?.(
+						data.portable
+							? { allowed: true, resolvedModel: ref("typed"), quotaSignal: true }
+							: { allowed: true, quotaSignal: true },
+					);
+				}
+			},
+		};
+		if (typeof intersected !== "string") {
+			await admitModelSelection(intersected, registry, admitEvents);
+			expect(intersected.model?.id).toBe("explicit");
+			expect(intersected.tierScope).toBeUndefined();
+		}
+
+		// When router/<tier> itself is in enabledModels, any resolved member of @<tier> is authorized without warning.
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ enabledModels: ["router/default"] }));
+		setRouterTiers({ default: [{ model: ref("typed") }] });
+		const routedAuthorized = selectModel({ ...request, paramModel: "@default" });
+		expect(routedAuthorized).toMatchObject({
+			requested: "@default",
+			outcome: "resolved",
+			model: { id: "typed" },
+		});
+		expect(routedAuthorized).not.toHaveProperty("scopeWarning");
 	});
 
 	it("returns the original input and winning source at every precedence level", () => {

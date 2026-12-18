@@ -567,3 +567,450 @@ describe("settling with owned agents still running", () => {
 		expect(notices(b.parentCtx)).toEqual([]);
 	});
 });
+
+describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
+	it("preserves immediate individual delivery when only 1 background spawn occurs in a turn", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		await spawn(b, b.parentCtx, "solo");
+		turnEnd(b);
+
+		runs.settle("solo");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("solo done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("auto-groups 2+ parallel or codemode-nested background spawns in the same parent turn into one wakeup", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		// Simulate sequential nested Agent calls made by a codemode script inside one parent turn.
+		await b.tools
+			.get("Agent")
+			.execute(
+				"codemode-1:nested:1",
+				{ prompt: "first", description: "first", subagent_type: "general-purpose", run_in_background: true },
+				undefined,
+				undefined,
+				b.parentCtx,
+			);
+		await b.tools
+			.get("Agent")
+			.execute(
+				"codemode-1:nested:2",
+				{ prompt: "second", description: "second", subagent_type: "general-purpose", run_in_background: true },
+				undefined,
+				undefined,
+				b.parentCtx,
+			);
+		// First completes before turn_end; held until turn_end registers the group and second finishes.
+		runs.settle("first");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("second");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
+
+	it("auto-groups 2+ background resumes in the same parent turn under `smart`", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		const idA = agentIdOf(await spawn(b, b.parentCtx, "a1"));
+		const idB = agentIdOf(await spawn(b, b.parentCtx, "b1"));
+		turnEnd(b);
+		runs.settle("a1");
+		runs.settle("b1");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		b.pi.sendMessage.mockClear();
+
+		await Promise.all([
+			b.tools
+				.get("Agent")
+				.execute(
+					"resume-a",
+					{ prompt: "a2", description: "a2", subagent_type: "general-purpose", resume: idA, run_in_background: true },
+					undefined,
+					undefined,
+					b.parentCtx,
+				),
+			b.tools
+				.get("Agent")
+				.execute(
+					"resume-b",
+					{ prompt: "b2", description: "b2", subagent_type: "general-purpose", resume: idB, run_in_background: true },
+					undefined,
+					undefined,
+					b.parentCtx,
+				),
+		]);
+		turnEnd(b);
+
+		runs.settle("a2");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("b2");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
+
+	it("does not group multi-spawn turns under `async`", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "async" });
+
+		await Promise.all([spawn(b, b.parentCtx, "one"), spawn(b, b.parentCtx, "two")]);
+		turnEnd(b);
+
+		runs.settle("one");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toEqual([expect.stringContaining("one done")]);
+		expect(sentContents(b)[0]).not.toContain("Background agent group completed");
+
+		runs.settle("two");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(sentContents(b)).toHaveLength(2);
+	});
+
+	it("drops same-turn consumed spawns from the turn group so siblings are not stalled for 30s", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		const idA = agentIdOf(await spawn(b, b.parentCtx, "consumed-early"));
+		await spawn(b, b.parentCtx, "sibling");
+		runs.settle("consumed-early");
+		await vi.advanceTimersByTimeAsync(0);
+
+		// Reading A in the same turn marks it consumed and drops it from turnGroupSpawns.
+		await b.tools.get("get_subagent_result").execute("read-a", { agent_id: idA }, undefined, undefined, b.parentCtx);
+		turnEnd(b);
+
+		// Sibling is now the sole remaining spawn: it delivers immediately without a 30s group wait.
+		runs.settle("sibling");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("sibling done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("drops same-turn queued-stopped spawns from the turn group without emitting a spurious notice", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart", maxConcurrent: 1 });
+		await spawn(b, b.parentCtx, "running-first");
+		const queuedId = agentIdOf(await spawn(b, b.parentCtx, "queued-second"));
+
+		// Stop the queued agent in the same turn before turn_end.
+		await b.tools.get("stop_subagent").execute("stop-q", { agent_id: queuedId }, undefined, undefined, b.parentCtx);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		// The running agent delivers immediately when it finishes (not held waiting for the stopped queued sibling).
+		runs.settle("running-first");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("running-first done");
+		expect(sent[0]).not.toContain("queued-second");
+	});
+
+	it("removes a queued-stopped member from an already-registered turn group so its sibling delivers without a 30s stall", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart", maxConcurrent: 1 });
+		await spawn(b, b.parentCtx, "running-a");
+		const queuedId = agentIdOf(await spawn(b, b.parentCtx, "queued-b"));
+		turnEnd(b);
+
+		// Stop queued B after turn_end moved ["running-a", "queued-b"] into groupJoin.
+		await b.tools.get("stop_subagent").execute("stop-b", { agent_id: queuedId }, undefined, undefined, b.parentCtx);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		// When A finishes, groupJoin delivers A immediately (not stalled 30s waiting on stopped B).
+		runs.settle("running-a");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("running-a done");
+		expect(sent[0]).not.toContain("partial");
+	});
+
+	it("removes a consumed member from an already-registered turn group so its sibling delivers immediately", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		await spawn(b, b.parentCtx, "group-a");
+		const idB = agentIdOf(await spawn(b, b.parentCtx, "group-b"));
+		turnEnd(b);
+
+		// A finishes and is held in the registered group; B is awaited via get_subagent_result (resultConsumed=true before onComplete).
+		runs.settle("group-a");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		const waitCall = b.tools
+			.get("get_subagent_result")
+			.execute("wait-b", { agent_id: idB, wait: true }, undefined, undefined, b.parentCtx);
+		runs.settle("group-b");
+		await waitCall;
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("group-a done");
+		expect(sent[0]).not.toContain("group-b done");
+		expect(sent[0]).not.toContain("partial");
+	});
+
+	it("defers a fast-settling background spawn before awaitStartup resumes and rolls back on startup failure", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		// First spawn resolves synchronously on the very first microtask (before awaitStartup resumes).
+		vi.mocked(runAgent).mockImplementationOnce(
+			async () =>
+				({
+					responseText: "instant done",
+					session: { dispose: vi.fn(), messages: [] },
+					aborted: false,
+					steered: false,
+				}) as any,
+		);
+		await spawn(b, b.parentCtx, "instant");
+		// Second spawn fails worktree startup — rolled back via dropFromTurnGroup.
+		vi.mocked(createWorktree).mockResolvedValueOnce(undefined as any);
+		await expect(spawn(b, b.parentCtx, "failed-wt", { isolation: "worktree" })).rejects.toThrow();
+		// Third spawn runs normally so the turn has 2 live spawns ("instant" + "normal").
+		await spawn(b, b.parentCtx, "normal");
+		turnEnd(b);
+		// "instant" must NOT have emitted an individual nudge before "normal" finishes.
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("normal");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
+
+	it("skips turn-group entries whose record was evicted before turn_end", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		await spawn(b, b.parentCtx, "evicted-early");
+		await spawn(b, b.parentCtx, "still-running");
+		runs.settle("evicted-early");
+		await vi.advanceTimersByTimeAsync(0);
+
+		// Retention sweep evicts the settled record before turn_end; only the live sibling remains.
+		await vi.advanceTimersByTimeAsync(65 * 60_000);
+		b.pi.sendMessage.mockClear();
+		turnEnd(b);
+
+		runs.settle("still-running");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("still-running done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("handles session switch flush when a registered turn group has no completed members yet", async () => {
+		vi.useFakeTimers();
+		controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		b.parentCtx.sessionManager.getSessionFile = () => `${hermetic!.dir}/session.jsonl`;
+		await Promise.all([spawn(b, b.parentCtx, "pending-a"), spawn(b, b.parentCtx, "pending-b")]);
+		turnEnd(b);
+
+		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "switch" });
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+	});
+});
+
+describe("router:outcome forwarding", () => {
+	it("forwards sanitized usage, finite timestamp, and messageRef while preserving existing fields", async () => {
+		const emitted: any[] = [];
+		const b = await boot();
+		b.pi.events.emit.mockImplementation((channel: string, payload: unknown) => {
+			if (channel === "router:outcome") emitted.push(payload);
+		});
+
+		const messages = [
+			{
+				provider: "openai",
+				model: "gpt-4o-mini",
+				stopReason: "stop",
+				timestamp: 1_700_000_000_000,
+				usage: {
+					input: 100,
+					output: 25,
+					cacheRead: 10,
+					cacheWrite: 5,
+					totalTokens: 140,
+					cost: { total: 0.0012, extraSecret: 99 },
+					extraField: "strip-me",
+				},
+			},
+			{
+				provider: "openai",
+				model: "gpt-4o-mini",
+				stopReason: "error",
+				errorMessage: "rate limit",
+				timestamp: Number.NaN,
+				usage: {
+					input: Number.POSITIVE_INFINITY,
+					output: 12,
+					cacheRead: undefined,
+					cacheWrite: 3,
+					totalTokens: undefined,
+					cost: { total: Number.NaN },
+				},
+			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+				usage: {},
+			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+				timestamp: -1,
+				usage: {
+					input: -10,
+					output: -5,
+					cacheRead: -2,
+					cacheWrite: -1,
+					totalTokens: -18,
+					cost: { total: -0.5 },
+				},
+			},
+		];
+
+		vi.mocked(runAgent).mockImplementationOnce(async (_c: any, _t: any, _p: any, opts: any) => {
+			for (const msg of messages) opts.onAssistantMessage?.(msg);
+			return {
+				responseText: "ok",
+				session: { dispose: vi.fn(), messages: [] },
+				aborted: false,
+				steered: false,
+			} as any;
+		});
+
+		await spawn(b, b.parentCtx, "outcome-test");
+		await vi.waitFor(() => expect(emitted).toHaveLength(5));
+
+		expect(emitted[0]).toEqual({
+			provider: "openai",
+			model: "gpt-4o-mini",
+			stopReason: "stop",
+			errorMessage: undefined,
+			timestamp: 1_700_000_000_000,
+			usage: {
+				input: 100,
+				output: 25,
+				cacheRead: 10,
+				cacheWrite: 5,
+				totalTokens: 140,
+				cost: { total: 0.0012 },
+			},
+			messageRef: messages[0],
+		});
+		expect(emitted[0].messageRef).toBe(messages[0]);
+
+		expect(emitted[1]).toEqual({
+			provider: "openai",
+			model: "gpt-4o-mini",
+			stopReason: "error",
+			errorMessage: "rate limit",
+			usage: {
+				input: 0,
+				output: 12,
+				cacheRead: 0,
+				cacheWrite: 3,
+				totalTokens: 15,
+			},
+			messageRef: messages[1],
+		});
+		expect(emitted[1]).not.toHaveProperty("timestamp");
+		expect(emitted[1].usage).not.toHaveProperty("cost");
+
+		expect(emitted[2]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			messageRef: messages[2],
+		});
+		expect(emitted[2]).not.toHaveProperty("timestamp");
+		expect(emitted[2]).not.toHaveProperty("usage");
+
+		expect(emitted[3]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+			},
+			messageRef: messages[3],
+		});
+
+		expect(emitted[4]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+			},
+			messageRef: messages[4],
+		});
+		expect(emitted[4]).not.toHaveProperty("timestamp");
+		expect(emitted[4].usage).not.toHaveProperty("cost");
+	});
+});

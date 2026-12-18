@@ -204,4 +204,52 @@ describe("GroupJoinManager", () => {
 		expect(deliver.mock.calls[0]?.[1]).toBe(true);
 		mgr.dispose();
 	});
+
+	it("removeAgent delivers remaining completed members, cleans empty groups, and ignores ungrouped or stale ids", () => {
+		const deliver = vi.fn();
+		const mgr = new GroupJoinManager(deliver, 30_000);
+
+		// Ungrouped id is a no-op.
+		mgr.removeAgent("unknown");
+
+		// Removing the last pending member delivers the already-completed sibling immediately.
+		mgr.registerGroup("g1", ["a", "b"]);
+		expect(mgr.onAgentComplete(makeRecord("a"))).toBe("held");
+		mgr.removeAgent("b");
+		expect(deliver).toHaveBeenCalledOnce();
+		expect(deliver.mock.calls[0]?.[0].map((r: AgentRecord) => r.id)).toEqual(["a"]);
+		expect(deliver.mock.calls[0]?.[1]).toBe(false);
+		expect(mgr.isGrouped("a")).toBe(false);
+		expect(mgr.isGrouped("b")).toBe(false);
+
+		// Removing a member while another member is still pending leaves the group active.
+		deliver.mockClear();
+		mgr.registerGroup("g2", ["c", "d", "e"]);
+		mgr.removeAgent("e");
+		expect(deliver).not.toHaveBeenCalled();
+		expect(mgr.isGrouped("e")).toBe(false);
+		expect(mgr.isGrouped("c")).toBe(true);
+
+		// Removing the only completed member clears the armed timeout even while another member is still running.
+		expect(mgr.onAgentComplete(makeRecord("c"))).toBe("held");
+		mgr.removeAgent("c");
+		vi.advanceTimersByTime(60_000);
+		expect(deliver).not.toHaveBeenCalled();
+		expect(mgr.isGrouped("c")).toBe(false);
+		expect(mgr.isGrouped("d")).toBe(true);
+		mgr.removeAgent("d");
+		expect(mgr.isGrouped("d")).toBe(false);
+
+		// Removing all members when no timeout was armed cleans up the empty group.
+		mgr.registerGroup("g3", ["f"]);
+		mgr.removeAgent("f");
+		expect(mgr.isGrouped("f")).toBe(false);
+
+		// Stale agentToGroup entry pointing at a replaced and disposed group is safely cleared.
+		mgr.registerGroup("g4", ["x", "y"]);
+		mgr.registerGroup("g4", ["z"]);
+		expect(mgr.onAgentComplete(makeRecord("z"))).toBe("delivered");
+		mgr.removeAgent("x");
+		expect(mgr.isGrouped("x")).toBe(false);
+	});
 });

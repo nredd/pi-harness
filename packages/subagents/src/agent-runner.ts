@@ -605,6 +605,16 @@ export interface ToolActivity {
 	toolName: string;
 }
 
+/** Sanitized token and cost totals carried by an assistant message for usage accounting. */
+export interface AssistantMessageUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	totalTokens: number;
+	cost?: { total?: number };
+}
+
 /** Physical model identity, and the thinking level the request ran at, carried by an assistant message. */
 export interface AssistantMessageInfo {
 	api?: string;
@@ -614,6 +624,10 @@ export interface AssistantMessageInfo {
 	errorMessage?: string;
 	/** Effective level of that request, after core clamped it to the physical model. Absent on legacy messages. */
 	thinkingLevel?: ThinkingLevel;
+	/** Assistant message timestamp (epoch ms), when supplied by the host. */
+	timestamp?: number;
+	/** Token and cost usage reported on the assistant message. */
+	usage?: AssistantMessageUsage;
 }
 
 export interface RunOptions {

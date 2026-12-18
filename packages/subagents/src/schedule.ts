@@ -23,6 +23,7 @@ import { normalizeMaxTurns } from "./agent-runner.ts";
 import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
+import { notifyScopeWarning } from "./model-scope.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
 import {
 	type AdmissionOptions,
@@ -176,6 +177,8 @@ interface BoundSession {
 export interface SubagentSchedulerOptions {
 	homeDir?: string;
 	clock?: Clock;
+	/** Per-session dedup set for `scopeWarning` notifications; omitted uses a scheduler-local set. */
+	warnedScopeMessages?: Set<string>;
 }
 
 export class SubagentScheduler {
@@ -192,17 +195,20 @@ export class SubagentScheduler {
 	private pi: ExtensionAPI | undefined;
 	private ctx: ExtensionContext | undefined;
 	private manager: AgentManager | undefined;
+	private readonly warnedScopeMessages: Set<string>;
 
 	private readonly options: SubagentSchedulerOptions;
 	constructor(options: SubagentSchedulerOptions = {}) {
 		this.options = options;
 
 		this.clock = options.clock ?? realClock;
+		this.warnedScopeMessages = options.warnedScopeMessages ?? new Set();
 	}
 
 	/** Start the scheduler: bind to a session's store and arm enabled jobs. */
 	start(pi: ExtensionAPI, ctx: ExtensionContext, manager: AgentManager, store: ScheduleStore): void {
 		this.stop();
+		if (!this.options.warnedScopeMessages) this.warnedScopeMessages.clear();
 		this.pi = pi;
 		this.ctx = ctx;
 		this.manager = manager;
@@ -682,7 +688,7 @@ export class SubagentScheduler {
 			this.emit({ type: "error", jobId: job.id, error: selection });
 			return undefined;
 		}
-		if (selection.scopeWarning) ctx.ui.notify(selection.scopeWarning, "warning");
+		notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		return selection;
 	}
 

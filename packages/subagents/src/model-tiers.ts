@@ -161,6 +161,17 @@ export function exactTierModel(ref: string, registry: ModelRegistry): Model<Api>
 	return available.some((model) => model.provider === found.provider && model.id === found.id) ? found : undefined;
 }
 
+/** Order static refs so in-scope candidates precede out-of-scope fallbacks, preserving relative order. */
+export function orderTierRefs(refs: readonly string[], allowed?: ReadonlySet<string>): string[] {
+	if (!allowed || allowed.size === 0) return [...refs];
+	const inScope: string[] = [];
+	const outOfScope: string[] = [];
+	for (const ref of refs) {
+		(allowed.has(ref.toLowerCase()) ? inScope : outOfScope).push(ref);
+	}
+	return [...inScope, ...outOfScope];
+}
+
 /** Resolve once per dispatch; a refused routed tier never tries another profile. */
 export async function resolveTier(
 	tier: string,
@@ -168,6 +179,7 @@ export async function resolveTier(
 		registry: ModelRegistry;
 		admit: (ref: string, portable?: boolean) => Promise<TierAdmission>;
 		binding?: TierBinding;
+		allowed?: ReadonlySet<string>;
 	},
 ): Promise<TierOutcome> {
 	const binding = deps.binding ?? tierBinding(tier);
@@ -179,19 +191,26 @@ export async function resolveTier(
 		if (admission.block) return { kind: "exhausted", tier, block: admission.block, skipped: [] };
 		return { kind: "routed", tier, model, profile: binding.profile, admitted: admission.resolvedModel };
 	}
+	const allowed = deps.allowed;
+	const orderedMembers = orderTierRefs(binding.members, allowed);
 	if (binding.routerThinking) {
 		// The preview may predate the last quota refresh. Admit the whole portable tier once.
 		const { block, resolvedModel: member, quotaSignal } = await deps.admit(`router/${tier}`, true);
 		if (block) return { kind: "exhausted", tier, block, skipped: [] };
 		if (quotaSignal) {
-			const model = member && binding.members.includes(member) && exactTierModel(member, deps.registry);
-			if (!model) return { kind: "unavailable", tier, tried: binding.members };
-			return { kind: "static", tier, model, member, skipped: [], quotaSignal };
+			const hasInScope =
+				allowed !== undefined &&
+				orderedMembers.some((ref) => allowed.has(ref.toLowerCase()) && exactTierModel(ref, deps.registry));
+			if (!hasInScope || (member !== undefined && allowed.has(member.toLowerCase()))) {
+				const model = member && binding.members.includes(member) && exactTierModel(member, deps.registry);
+				if (!model) return { kind: "unavailable", tier, tried: orderedMembers };
+				return { kind: "static", tier, model, member, skipped: [], quotaSignal };
+			}
 		}
 	}
 	const skipped: TierSkip[] = [];
 	const blocks: QuotaBlock[] = [];
-	for (const member of binding.members) {
+	for (const member of orderedMembers) {
 		const model = exactTierModel(member, deps.registry);
 		if (!model) {
 			skipped.push({ ref: member, why: "no-credentials" });
@@ -219,7 +238,7 @@ export async function resolveTier(
 			},
 		};
 	}
-	return { kind: "unavailable", tier, tried: [...binding.members] };
+	return { kind: "unavailable", tier, tried: orderedMembers };
 }
 
 /** Validate stored provenance without re-resolving a historical request against today's registry. */

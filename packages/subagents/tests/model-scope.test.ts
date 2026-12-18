@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ModelRegistryRef } from "../src/enabled-models.ts";
-import { checkModelScope, isScopeModelsEnabled, setScopeModelsEnabled } from "../src/model-scope.ts";
+import { activeModelScope, checkModelScope, isScopeModelsEnabled, setScopeModelsEnabled } from "../src/model-scope.ts";
 
 const MODELS = [
 	{ id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic" },
@@ -147,5 +147,39 @@ describe("checkModelScope", () => {
 			expect(check({ model: OPUS }).kind).toBe("ok");
 			expect(check({ model: HAIKU }).kind).toBe("error");
 		});
+
+		it("authorizes a resolved @<tier> member when router/<tier> is in enabledModels", () => {
+			const routerCheap = { provider: "router", id: "cheap", name: "Router Cheap" };
+			const registryWithRouter = makeRegistry([...MODELS, routerCheap]);
+			setEnabledModels(["router/cheap"]);
+			expect(
+				check({
+					model: OPUS,
+					modelRegistry: registryWithRouter,
+					callerSupplied: false,
+					modelInput: "@cheap",
+					tier: "cheap",
+				}).kind,
+			).toBe("ok");
+			expect(
+				check({
+					model: OPUS,
+					modelRegistry: registryWithRouter,
+					callerSupplied: false,
+					modelInput: "@deep",
+					tier: "deep",
+				}).kind,
+			).toBe("warn");
+		});
+	});
+
+	it("activeModelScope returns undefined when disabled or empty, and the resolved set when enabled", () => {
+		const registry = makeRegistry();
+		setEnabledModels(["anthropic/claude-haiku-4-5"]);
+		expect(activeModelScope(projectDir, registry)).toBeUndefined();
+		setScopeModelsEnabled(true);
+		expect(activeModelScope(projectDir, registry)).toEqual(new Set(["anthropic/claude-haiku-4-5"]));
+		setEnabledModels([]);
+		expect(activeModelScope(projectDir, registry)).toBeUndefined();
 	});
 });
