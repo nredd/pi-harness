@@ -221,7 +221,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		tool("grep", { pattern: "alpha", path: "." }),
 		tool("find", { pattern: "*.txt" }),
 		tool("ls", { path: "." }),
-		tool("update_steps", { steps: [{ title: "Check every row", status: "in_progress" }] }),
+		tool("update_steps", { steps: [{ title: "Check every row", status: "pending" }] }),
 		tool("no_such_tool", { anything: 1 }),
 		agent("foreground child", false),
 		agent("fetched child", true),
@@ -357,7 +357,7 @@ it.each([
 
 	h.setResponses([
 		fauxAssistantMessage(
-			[fauxToolCall("update_steps", { steps: [{ title: "History task", status: "in_progress" }] })],
+			[fauxToolCall("update_steps", { steps: [{ title: "History task", status: "pending" }] })],
 			{
 				timestamp: Date.parse("2000-06-01T12:00:00Z"),
 				stopReason: "toolUse",
