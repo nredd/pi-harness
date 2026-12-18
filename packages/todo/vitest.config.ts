@@ -1,16 +1,10 @@
-import { fileURLToPath } from "node:url";
 import { definePackageConfig, sources } from "../test-lib/src/vitest-package.ts";
 
-const config = definePackageConfig([...sources, "tests/host/todo-support.ts"], {
+const config = definePackageConfig(sources, {
 	provider: "istanbul",
-	resolve: {
-		alias: {
-			"@juicesharp/rpiv-test-utils": fileURLToPath(new URL("./tests/fixtures/upstream/index.ts", import.meta.url)),
-		},
-	},
 	test: {
 		include: ["tests/**/*.test.ts"],
-		setupFiles: ["./tests/fixtures/setup.ts"],
+		setupFiles: ["./tests/setup.ts"],
 		pool: "forks",
 		maxWorkers: 2,
 		hookTimeout: 30_000,
