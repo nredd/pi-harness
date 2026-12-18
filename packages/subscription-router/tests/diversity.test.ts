@@ -41,7 +41,8 @@ describe("diversity math and DiversityQueue", () => {
 		expect(dampedHeadroom(0, 0.5)).toBe(0);
 		expect(dampedHeadroom(-0.1, 0.5)).toBe(0);
 		expect(dampedHeadroom(0.5, 1)).toBeCloseTo(0.5);
-		expect(dampedHeadroom(0.5, 0.01)).toBeCloseTo(10); // clamped at 0.05
+		expect(dampedHeadroom(0.5, 0.01)).toBeCloseTo(5); // clamped at 0.05 and capped at 5
+		expect(dampedHeadroom(1, 0.01)).toBeCloseTo(5);
 
 		expect(diversityScore(0, undefined, T0)).toBe(0);
 		expect(diversityScore(1, undefined, T0)).toBeCloseTo(2); // never routed -> A = 2, h = 0
@@ -52,14 +53,20 @@ describe("diversity math and DiversityQueue", () => {
 		const queue = new DiversityQueue(() => now);
 		expect(queue.heatAt("a")).toBe(0);
 		expect(queue.lastRoutedAt("a")).toBeUndefined();
+		queue.touch("untouched");
+		expect(queue.heatAt("untouched")).toBe(0);
+		expect(queue.lastRoutedAt("untouched")).toBe(T0);
 		queue.record("a");
 		expect(queue.heatAt("a")).toBeCloseTo(1);
 		expect(queue.lastRoutedAt("a")).toBe(T0);
 		now += DEFAULT_HALF_LIFE_MS;
 		expect(queue.heatAt("a")).toBeCloseTo(0.5);
+		queue.touch("a");
+		expect(queue.heatAt("a")).toBeCloseTo(0.5); // touch refreshes lastRoutedAt without adding heat
+		expect(queue.lastRoutedAt("a")).toBe(now);
 		queue.record("a");
 		expect(queue.heatAt("a")).toBeCloseTo(1.5);
-		expect(queue.snapshot().get("a")?.seq).toBe(2);
+		expect(queue.snapshot().get("a")?.seq).toBe(3);
 		queue.clear();
 		expect(queue.heatAt("a")).toBe(0);
 		expect(queue.snapshot().size).toBe(0);
@@ -128,17 +135,53 @@ describe("diversity-balanced policy and KV-cache stickiness", () => {
 		expect(cont.model.provider).toBe("a");
 		expect(diversity.heatAt("a", now)).toBe(heatBefore);
 
-		// Warm active-session user turn (< 5m since last route) compares unpenalized headroom with switchMargin -> stays on a!
+		// Warm active-session user turn (< 5m since last route) compares unpenalized headroom with switchMargin -> stays on a and refreshes lastRoutedAt!
 		now += MINUTE;
 		diversity.record("a", now); // give a extra heat; warm session should still NOT thrash KV cache!
 		const warm = await router.route(profile, req("user", r1.model), env);
 		expect(warm.model.provider).toBe("a");
+		// Even 4.5m later (5.5m after initial dispatch), steady-state touch kept the session warm.
+		now += 4 * MINUTE;
+		const stillWarm = await router.route(profile, req("user", r1.model), env);
+		expect(stillWarm.model.provider).toBe("a");
 
-		// When challenger b's unpenalized headroom beats a by >20%, warm user turn switches to b.
+		// When challenger b's unpenalized headroom beats a by >20%, warm user turn switches to b with override: "warm" when b had lower diversity metric.
 		snapshots.set("a", snap("a", 80, { retrievedAt: now, expiresAt: now + 300_000 }));
 		snapshots.set("b", snap("b", 10, { retrievedAt: now, expiresAt: now + 300_000 }));
+		for (let i = 0; i < 8; i++) diversity.record("b", now);
+		const warmEval = evaluatePolicy(
+			compilePolicy(profile),
+			[
+				{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snapshots.get("a") },
+				{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snapshots.get("b") },
+			],
+			now,
+			{ reason: "user", previous: "a/m1", diversity: diversity.snapshot(now) },
+		);
+		expect(warmEval.chosen).toBe("b/m2");
+		expect(warmEval.override).toBe("warm");
 		const switched = await router.route(profile, req("user", r1.model), env);
 		expect(switched.model.provider).toBe("b");
+
+		// When stickiness is "none", warm user turn still uses diversity scoring instead of unpenalized warm override.
+		const noSticky: Profile = {
+			...profile,
+			policy: { version: 1, kind: "diversity-balanced", switchMargin: 0, stickiness: "none" },
+		};
+		snapshots.set("a", snap("a", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
+		snapshots.set("b", snap("b", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
+		diversity.clear();
+		diversity.record("a", now);
+		const unsticky = evaluatePolicy(
+			compilePolicy(noSticky),
+			[
+				{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snapshots.get("a") },
+				{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snapshots.get("b") },
+			],
+			now,
+			{ reason: "user", previous: "a/m1", diversity: diversity.snapshot(now) },
+		);
+		expect(unsticky.chosen).toBe("b/m2");
 
 		// Cold session (>= 5m since last route) uses diversity score + switchMargin.
 		now += WARM_SESSION_MS + MINUTE;
@@ -274,6 +317,17 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		// Without subscription OAuth, openai does not share openai-codex's snapshot.
 		usage.setSubscriptionOAuthProviders(new Set(["openai-codex"]));
 		expect(usage.peek("openai")).toBeUndefined();
+
+		// Explicit quotaGroup separation stops sharing; explicit custom quotaGroup shares with collected peer.
+		usage.setSubscriptionOAuthProviders(new Set(["openai", "openai-codex"]));
+		usage.configureCollectors({ "openai-codex": { quotaGroup: "separate" } });
+		expect(usage.peek("openai")).toBeUndefined();
+		usage.configureCollectors({
+			"openai-codex": { quotaGroup: "work" },
+			openai: { quotaGroup: "work" },
+		});
+		await usage.get({} as never, "openai-codex");
+		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(35);
 	});
 
 	it("serves v2 deduplicated views over router:rpc:usage and deduplicates message_end + router:outcome via messageRef", async () => {
@@ -422,5 +476,23 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		vi.spyOn(usage, "peek").mockImplementation((p) => (p === "anthropic" ? poolSnap : undefined));
 		const v2Pool = await rpc({ version: 2 });
 		expect(v2Pool.data.views?.find((v) => v.provider === "anthropic")?.pools).toEqual(poolSnap.pools);
+
+		// /router status surfaces persisted virtualUsage clamps (deduplicated with in-memory cooldowns).
+		ledger.clamp("google-ai-ultra", now, now + HOUR);
+		ledger.clamp("xai", now);
+		emitter.emit("router:outcome", {
+			provider: "google-ai-ultra",
+			model: "gemini-4-neon",
+			stopReason: "error",
+			errorMessage: "429 Daily quota exceeded. Resets in 1h.",
+		});
+		const notifications: string[] = [];
+		const statusCtx = {
+			...ctx,
+			ui: { notify: (text: string) => notifications.push(text) },
+		} as unknown as ExtensionCommandContext;
+		await recording.commands.get("router")?.handler("status", statusCtx);
+		expect(notifications.at(-1)).toContain("google-ai-ultra: until");
+		expect(notifications.at(-1)).toContain("xai: default cooldown");
 	});
 });

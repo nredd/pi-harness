@@ -19,6 +19,7 @@ import { collectedProviders, collectorFor } from "./collectors.ts";
 import {
 	type ChainEntry,
 	type ConfigResult,
+	findCollectorPeer,
 	loadConfig,
 	type Profile,
 	type ProviderConfig,
@@ -302,8 +303,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean => {
 			if (collectorFor(collectorIdFor(provider, declarations)) !== undefined) return true;
-			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			return group === "chatgpt" && collectorFor(collectorIdFor("openai-codex", declarations)) !== undefined;
+			const collected = [
+				...new Set([
+					...collectedProviders(),
+					...Object.keys(declarations).filter((id) => collectorFor(collectorIdFor(id, declarations)) !== undefined),
+				]),
+			];
+			return findCollectorPeer(provider, declarations, subOAuth, collected) !== undefined;
 		};
 
 		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
@@ -536,21 +542,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				return undefined;
 			}
+			const isVirtualTracked =
+				hasDeclaredWindows ||
+				(autoEnabled && subOAuth && !groupHasCollector(message.provider, new Set([message.provider])));
 			if (subOAuth || hasDeclaredWindows) {
 				cooldowns.clear(group);
 				virtualUsage.clearClamp(group);
 			}
-			const at =
-				typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
-			const rawCost = message.usage?.cost?.total;
-			virtualUsage.record({
-				quotaGroup: group,
-				modelId: message.model,
-				at,
-				requests: 1,
-				tokens: billableTokens(message.usage),
-				usd: typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0,
-			});
+			if (isVirtualTracked) {
+				const at =
+					typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
+				const rawCost = message.usage?.cost?.total;
+				virtualUsage.record({
+					quotaGroup: group,
+					modelId: message.model,
+					at,
+					requests: 1,
+					tokens: billableTokens(message.usage),
+					usd: typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0,
+				});
+			}
 			return undefined;
 		};
 
@@ -720,7 +731,17 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (deniedProviders.length > 0) {
 					lines.push(`denied providers: ${deniedProviders.join(", ")}`);
 				}
-				const activeCooldowns = cooldowns.active(now());
+				const activeAt = now();
+				const mergedCooldowns = new Map<string, number | undefined>();
+				for (const item of cooldowns.active(activeAt)) mergedCooldowns.set(item.provider, item.resetAt);
+				for (const item of virtualUsage.activeClamps(activeAt)) {
+					if (!mergedCooldowns.has(item.quotaGroup)) {
+						mergedCooldowns.set(item.quotaGroup, item.hasReset ? item.resetAt : undefined);
+					}
+				}
+				const activeCooldowns = [...mergedCooldowns.entries()]
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([provider, resetAt]) => ({ provider, ...(resetAt !== undefined ? { resetAt } : {}) }));
 				if (activeCooldowns.length > 0) {
 					lines.push(
 						"active cooldowns:",

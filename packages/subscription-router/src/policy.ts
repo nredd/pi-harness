@@ -412,7 +412,10 @@ export function evaluatePolicy(
 		override = "sticky";
 	} else if (isDiversity && incumbent && context.reason === "user") {
 		const incInfo = unpenalizedByModel.get(incumbent.model);
-		const isWarm = incInfo?.lastRoutedAt !== undefined && now - incInfo.lastRoutedAt < WARM_SESSION_MS;
+		const isWarm =
+			policy.stickiness !== "none" &&
+			incInfo?.lastRoutedAt !== undefined &&
+			now - incInfo.lastRoutedAt < WARM_SESSION_MS;
 		if (isWarm) {
 			const bestUnpenalized = [...eligible].sort(
 				(a, b) =>
@@ -426,6 +429,7 @@ export function evaluatePolicy(
 				selected = incumbent;
 				override = "hysteresis";
 			} else {
+				if (bestUnpenalized !== selected) override = "warm";
 				selected = bestUnpenalized;
 			}
 		} else if (

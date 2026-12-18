@@ -18,13 +18,14 @@ import { normalizeReading } from "./collector-reading.ts";
 import {
 	type CollectorReading,
 	type CollectorRegistration,
+	collectedProviders,
 	isBuiltinCollector,
 	isCollectorId,
 	registrationFor,
 	transferredTo,
 } from "./collectors.ts";
 
-import { type DayOfWeek, type ProviderConfig, resolveQuotaGroup } from "./config.ts";
+import { type DayOfWeek, findCollectorPeer, type ProviderConfig } from "./config.ts";
 import { PROVIDER_BLOCKED } from "./failure.ts";
 
 export { parseAnthropic, parseCodex } from "./builtin-collectors.ts";
@@ -330,14 +331,16 @@ export class UsageService {
 		this.subscriptionOAuthProviders = providers;
 	}
 
-	/** Resolve a collectorless provider to a collected peer in the same `quotaGroup` (e.g. `openai` OAuth -> `openai-codex`). */
+	/** Resolve a collectorless provider to a collected peer sharing its effective `quotaGroup`. */
 	private collectorPeer(provider: string): string {
 		if (registrationFor(collectorIdFor(provider, this.providers))) return provider;
-		const group = resolveQuotaGroup(provider, this.providers, this.subscriptionOAuthProviders);
-		if (group === "chatgpt" && registrationFor(collectorIdFor("openai-codex", this.providers))) {
-			return "openai-codex";
-		}
-		return provider;
+		const collected = [
+			...new Set([
+				...collectedProviders(),
+				...Object.keys(this.providers).filter((id) => registrationFor(collectorIdFor(id, this.providers))),
+			]),
+		];
+		return findCollectorPeer(provider, this.providers, this.subscriptionOAuthProviders, collected) ?? provider;
 	}
 
 	/**

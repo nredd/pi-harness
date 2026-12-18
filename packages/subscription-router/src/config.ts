@@ -61,6 +61,7 @@ export interface Profile {
 /** Days of the week for weekly calendar resets. */
 export const DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 
+/** Lowercase English weekday name for weekly calendar reset rules. */
 export type DayOfWeek = (typeof DAYS_OF_WEEK)[number];
 
 /** Locally declared quota, not a collector reading. An absent limit is unknown. */
@@ -87,6 +88,26 @@ export function resolveQuotaGroup(
 	if (provider === "openai-codex") return "chatgpt";
 	if (provider === "openai" && subscriptionOAuthProviders?.has("openai")) return "chatgpt";
 	return provider;
+}
+
+/**
+ * Find a collected peer sharing `provider`'s effective `quotaGroup` (for example,
+ * subscription-OAuth `openai` sharing `openai-codex`'s `"chatgpt"` collector).
+ */
+export function findCollectorPeer(
+	provider: string,
+	declarations: Readonly<Record<string, ProviderConfig>>,
+	subscriptionOAuthProviders: ReadonlySet<string>,
+	candidates: Iterable<string>,
+): string | undefined {
+	const group = resolveQuotaGroup(provider, declarations, subscriptionOAuthProviders);
+	for (const candidate of candidates) {
+		if (candidate === provider) continue;
+		if (resolveQuotaGroup(candidate, declarations, subscriptionOAuthProviders) === group) {
+			return candidate;
+		}
+	}
+	return undefined;
 }
 
 /** Provider IDs and collector IDs are data, not a built-in list or module paths. */

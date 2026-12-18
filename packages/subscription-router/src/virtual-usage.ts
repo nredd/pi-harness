@@ -140,7 +140,7 @@ function localParts(epochMs: number, timeZone: string): LocalDateParts {
 	};
 }
 
-/** Convert a local wall time in `timeZone` to epoch ms, handling DST transitions safely. */
+/** Convert a local wall time in `timeZone` to epoch ms, advancing nonexistent spring-forward times past the gap. */
 function localToEpoch(
 	year: number,
 	month: number,
@@ -151,12 +151,19 @@ function localToEpoch(
 ): number {
 	const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
 	let guess = targetUtc;
-	for (let i = 0; i < 3; i++) {
+	const seen = new Set<number>([guess]);
+	for (let i = 0; i < 4; i++) {
 		const p = localParts(guess, timeZone);
 		const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 0);
 		const diff = asUtc - targetUtc;
-		guess -= diff;
 		if (diff === 0) break;
+		const next = guess - diff;
+		if (seen.has(next)) {
+			// Spring-forward gap: choose the later instant (post-transition) so resets never fire 1h early.
+			return Math.max(guess, next);
+		}
+		seen.add(next);
+		guess = next;
 	}
 	return guess;
 }
@@ -449,6 +456,8 @@ export class VirtualUsageLedger {
 		const windows: UsageWindow<UsageSpanSource>[] = [];
 		const meters: UsageMeter[] = [];
 
+		const clampResetAt = clamp?.hasReset ? clamp.resetAt : undefined;
+
 		for (const spec of specs) {
 			const bounds = this.windowBounds(spec, at);
 			const base = {
@@ -459,59 +468,72 @@ export class VirtualUsageLedger {
 				spanSource,
 				basis,
 			};
-			const sumFor = (modelId?: string): number => {
+			const measure = (modelId?: string): { total: number; oldest?: number } => {
 				let total = 0;
+				let oldest: number | undefined;
 				for (const bucket of buckets) {
 					if (bucket.t < bounds.start || bucket.t > at) continue;
 					if (modelId !== undefined && bucket.m !== modelId) continue;
-					total += spec.unit === "requests" ? bucket.r : spec.unit === "tokens" ? bucket.k : bucket.u;
+					const amount = spec.unit === "requests" ? bucket.r : spec.unit === "tokens" ? bucket.k : bucket.u;
+					if (amount > 0 && (oldest === undefined || bucket.t < oldest)) oldest = bucket.t;
+					total += amount;
 				}
-				return total;
+				return { total, oldest };
 			};
+			const windowReset = (oldest?: number): number | undefined =>
+				bounds.resetAt ?? (oldest !== undefined ? oldest + bounds.durationMs : undefined);
 
 			if (spec.scope === "provider") {
-				const used = sumFor();
+				const { total: used, oldest } = measure();
+				const resetAt = windowReset(oldest);
 				const limit = spec.limits;
 				if (limit === undefined) {
 					meters.push({
 						...base,
 						scope: "provider",
-						resetAt: bounds.resetAt,
+						...(resetAt !== undefined ? { resetAt } : {}),
 						quantity: { unit: spec.unit, used },
 					});
 				} else {
 					const rawPercent = (used / limit) * 100;
 					const capped = clamp ? 100 : isDeclared ? Math.min(100, rawPercent) : Math.min(SOFT_CAP_PERCENT, rawPercent);
+					const effectiveReset = clamp ? clampResetAt : resetAt;
 					windows.push({
 						...base,
 						scope: "provider",
 						usedPercent: capped,
-						resetAt: clamp ? clamp.resetAt : bounds.resetAt,
+						...(effectiveReset !== undefined ? { resetAt: effectiveReset } : {}),
 						quantity: { unit: spec.unit, used, limit, remaining: Math.max(0, limit - used) },
 					});
 				}
 			} else if (spec.limits) {
 				for (const [modelId, limit] of Object.entries(spec.limits)) {
-					const used = sumFor(modelId);
+					const { total: used, oldest } = measure(modelId);
 					const rawPercent = (used / limit) * 100;
 					const capped = clamp ? 100 : isDeclared ? Math.min(100, rawPercent) : Math.min(SOFT_CAP_PERCENT, rawPercent);
+					const effectiveReset = clamp ? clampResetAt : windowReset(oldest);
 					windows.push({
 						...base,
 						scope: "model",
 						families: [modelId],
 						usedPercent: capped,
-						resetAt: clamp ? clamp.resetAt : bounds.resetAt,
+						...(effectiveReset !== undefined ? { resetAt: effectiveReset } : {}),
 						quantity: { unit: spec.unit, used, limit, remaining: Math.max(0, limit - used) },
 					});
 				}
 			} else {
-				const used = sumFor();
-				meters.push({
-					...base,
-					scope: "model",
-					resetAt: bounds.resetAt,
-					quantity: { unit: spec.unit, used },
-				});
+				const models = [...new Set(buckets.filter((b) => b.t >= bounds.start && b.t <= at).map((b) => b.m))].sort();
+				for (const modelId of models) {
+					const { total: used, oldest } = measure(modelId);
+					const resetAt = windowReset(oldest);
+					meters.push({
+						...base,
+						scope: "model",
+						families: [modelId],
+						...(resetAt !== undefined ? { resetAt } : {}),
+						quantity: { unit: spec.unit, used },
+					});
+				}
 			}
 		}
 
@@ -520,7 +542,7 @@ export class VirtualUsageLedger {
 				name: "allowance",
 				scope: "provider",
 				usedPercent: 100,
-				resetAt: clamp.resetAt,
+				...(clampResetAt !== undefined ? { resetAt: clampResetAt } : {}),
 				spanSource: "inferred",
 				basis: "inferred",
 			});
@@ -536,14 +558,14 @@ export class VirtualUsageLedger {
 		};
 	}
 
-	private windowBounds(spec: WindowConfig, now: number): { start: number; durationMs: number; resetAt: number } {
+	private windowBounds(spec: WindowConfig, now: number): { start: number; durationMs: number; resetAt?: number } {
 		if (spec.kind === "calendar") {
 			const { start, end, durationMs } = calendarBounds(now, spec.resetRule);
 			return { start, durationMs, resetAt: end };
 		}
 		const durationMs = spec.durationMinutes * 60_000;
 		const cutoff = now - durationMs;
-		return { start: Math.floor(cutoff / BUCKET_MS) * BUCKET_MS + 1, durationMs, resetAt: now + durationMs };
+		return { start: Math.floor(cutoff / BUCKET_MS) * BUCKET_MS + 1, durationMs };
 	}
 
 	private ensureGroup(quotaGroup: string): { buckets: UsageBucket[]; clamp?: AllowanceClamp } {

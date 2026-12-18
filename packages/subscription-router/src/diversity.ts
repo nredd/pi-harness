@@ -21,14 +21,14 @@ export interface DiversityState {
 }
 
 /**
- * Damped reset-aware headroom `S_i(t)` in `[0, ~4.47]`: monotonic in remaining quota and
- * urgency, bounded near resets so imminent resets do not monopolize fan-outs, and strictly
- * `0` when remaining quota is `0`.
+ * Damped reset-aware headroom `S_i(t)` in `[0, 5]`: linear in remaining quota per clamped time left
+ * (`remaining / clamp(timeLeft, 0.05, 1)`) and capped at `5` so imminent resets do not monopolize
+ * parallel fan-outs while preserving weekly expiry draining, and strictly `0` when remaining is `0`.
  */
 export function dampedHeadroom(remaining: number, timeLeft: number): number {
 	if (remaining <= 0) return 0;
 	const clamped = Math.max(0.05, Math.min(1, timeLeft));
-	return remaining / clamped;
+	return Math.min(5, remaining / clamped);
 }
 
 /**
@@ -85,6 +85,13 @@ export class DiversityQueue {
 	record(quotaGroup: string, at = this.now(), halfLifeMs = this.defaultHalfLifeMs): void {
 		const heat = this.heatAt(quotaGroup, at, halfLifeMs) + 1;
 		this.entries.set(quotaGroup, { heat, updatedAt: at, lastRoutedAt: at, seq: ++this.seq });
+	}
+
+	/** Refresh `lastRoutedAt` for a steady-state warm user turn without incrementing dispatch heat. */
+	touch(quotaGroup: string, at = this.now(), halfLifeMs = this.defaultHalfLifeMs): void {
+		const heat = this.heatAt(quotaGroup, at, halfLifeMs);
+		const seq = this.entries.get(quotaGroup)?.seq ?? ++this.seq;
+		this.entries.set(quotaGroup, { heat, updatedAt: at, lastRoutedAt: at, seq });
 	}
 
 	/** Read-only snapshot of every tracked `quotaGroup` at `now` for pure policy evaluation. */

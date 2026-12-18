@@ -81,6 +81,14 @@ describe("calendarBounds", () => {
 		expect(fall.start).toBe(Date.parse("2026-11-01T07:00:00Z"));
 		expect(fall.end).toBe(Date.parse("2026-11-02T08:00:00Z"));
 		expect(fall.durationMs).toBe(25 * HOUR);
+
+		// 2026-03-29 in Europe/Berlin springs forward at 02:00 CET -> 03:00 CEST; nonexistent 02:30 must not fire 1h early.
+		const berlinGap = calendarBounds(Date.parse("2026-03-29T00:45:00Z"), {
+			at: "02:30",
+			timeZone: "Europe/Berlin",
+			every: "day",
+		});
+		expect(berlinGap.end).toBeGreaterThanOrEqual(Date.parse("2026-03-29T01:00:00Z"));
 	});
 
 	it("computes weekly bounds defaulting to Monday and honoring explicit dayOfWeek before/after reset", () => {
@@ -166,10 +174,37 @@ describe("VirtualUsageLedger", () => {
 			}),
 		]);
 		expect(snap?.meters).toEqual([
-			expect.objectContaining({ name: "1h-req", quantity: { unit: "requests", used: 3 } }),
-			expect.objectContaining({ name: "model-meter", scope: "model", quantity: { unit: "requests", used: 3 } }),
+			expect.objectContaining({ name: "1h-req", resetAt: T0 + HOUR, quantity: { unit: "requests", used: 3 } }),
+			expect.objectContaining({
+				name: "model-meter",
+				scope: "model",
+				families: ["m1"],
+				quantity: { unit: "requests", used: 2 },
+			}),
+			expect.objectContaining({
+				name: "model-meter",
+				scope: "model",
+				families: ["m2"],
+				quantity: { unit: "requests", used: 1 },
+			}),
 		]);
 		expect(saved.length).toBeGreaterThan(0);
+
+		// Unused rolling windows and meters omit resetAt rather than advertising a perpetually sliding reset.
+		ledger.record({ quotaGroup: "zero-usd", modelId: "m0", at: now, requests: 1, tokens: 0, usd: 0 });
+		const emptySnap = ledger.snapshotFor({
+			provider: "p",
+			quotaGroup: "zero-usd",
+			declaredWindows: [
+				{ name: "1h-tok", kind: "rolling", durationMinutes: 60, unit: "tokens", scope: "provider", limits: 1000 },
+				{ name: "1h-usd-meter", kind: "rolling", durationMinutes: 60, unit: "usd", scope: "provider" },
+				{ name: "1h-model", kind: "rolling", durationMinutes: 60, unit: "usd", scope: "model", limits: { m0: 5 } },
+				{ name: "1h-model-meter", kind: "rolling", durationMinutes: 60, unit: "usd", scope: "model" },
+			],
+			now,
+		});
+		expect(emptySnap?.windows.every((w) => w.resetAt === undefined)).toBe(true);
+		expect(emptySnap?.meters?.every((m) => m.resetAt === undefined)).toBe(true);
 
 		// Empty specs with no clamp returns undefined; default clock works on snapshotFor/activeClamp/activeClamps.
 		expect(ledger.snapshotFor({ provider: "p", quotaGroup: "grp", declaredWindows: [] })).toBeUndefined();
@@ -216,12 +251,22 @@ describe("VirtualUsageLedger", () => {
 		});
 		expect(modelOnly?.windows.some((w) => w.name === "allowance" && w.usedPercent === 100)).toBe(true);
 
-		// Default cooldown when clamp has no resetAt, plus expiry and clearClamp.
+		// Default cooldown when clamp has no resetAt omits resetAt on synthesized windows (wait: false).
 		ledger.clamp("other", now);
 		expect(ledger.activeClamp("other", now)).toEqual({
 			resetAt: now + DEFAULT_ALLOWANCE_COOLDOWN_MS,
 			hasReset: false,
 		});
+		const unknownResetSnap = ledger.snapshotFor({
+			provider: "other",
+			quotaGroup: "other",
+			defaultWindows: DEFAULT_VIRTUAL_WINDOWS.xai,
+			now,
+		});
+		expect(unknownResetSnap?.windows.every((w) => w.usedPercent === 100 && w.resetAt === undefined)).toBe(true);
+		const unknownSynthetic = ledger.snapshotFor({ provider: "other", quotaGroup: "other", now });
+		expect(unknownSynthetic?.windows[0]).toMatchObject({ name: "allowance", usedPercent: 100 });
+		expect(unknownSynthetic?.windows[0]?.resetAt).toBeUndefined();
 		// Group with both buckets and an expired clamp keeps buckets after expiry.
 		ledger.record({ quotaGroup: "both", modelId: "m", requests: 1 });
 		ledger.clamp("both", now, now + MINUTE);

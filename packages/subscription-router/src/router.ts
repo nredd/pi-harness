@@ -448,9 +448,14 @@ export class Router {
 			profile.policy ? { reason, previous: previous ? refKey(previous.model) : undefined } : { reason: "user" },
 		);
 		if (!picked.ok) throw new ChainExhaustedError(profile.id, picked.blocked, picked.resetAt);
-		if (this.diversity && reason !== "continuation" && (!previous || !sameModel(picked.entry, previous.model))) {
+		if (this.diversity && reason !== "continuation") {
 			const group = env.quotaGroup?.(picked.model) ?? picked.entry.provider;
-			this.diversity.record(group, picked.evaluation.at, compilePolicy(profile).halfLifeMs);
+			const halfLifeMs = compilePolicy(profile).halfLifeMs;
+			if (!previous || !sameModel(picked.entry, previous.model)) {
+				this.diversity.record(group, picked.evaluation.at, halfLifeMs);
+			} else {
+				this.diversity.touch(group, picked.evaluation.at, halfLifeMs);
+			}
 		}
 		if (profile.policy) this.recordPolicy(profile.id, profile.policy.kind, reason, picked.evaluation, onDecision);
 		else
