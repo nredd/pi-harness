@@ -342,6 +342,7 @@ describe("auto-persist promotions", () => {
 			await h.emit("agent_settled");
 			expect(h.notices).toHaveLength(0);
 			expect(fs.readFileSync(h.configFile, "utf8")).toBe(before);
+			if (onDisk.promotionLifetime === "run") expect(h.active).not.toContain("weather");
 		}
 
 		const partial = await host({ ...PERSIST, alwaysActive: [], neverDefer: [] }, [tool("weather"), tool("dangerous")]);
@@ -389,7 +390,7 @@ describe("auto-persist promotions", () => {
 		expect(lastNotice(confirmedMirrored)).toMatchObject({ level: "info", text: "already pinned: weather" });
 	});
 
-	it("respects a lifetime reload during reconciliation without clearing promotions", async () => {
+	it("respects a lifetime reload during reconciliation or confirm decline", async () => {
 		for (const nextLifetime of ["run", "session"] as const) {
 			const h = await host({ ...PERSIST, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
 			await h.run("promote_tools", { names: ["weather"] });
@@ -403,7 +404,36 @@ describe("auto-persist promotions", () => {
 			await h.emit("agent_settled");
 			expect(h.notices.filter((n) => n.text.includes("pinned"))).toHaveLength(0);
 			expect(JSON.parse(fs.readFileSync(h.configFile, "utf8")).alwaysActive).toBeUndefined();
+			if (nextLifetime === "run") expect(h.active).not.toContain("weather");
+			else expect(h.active).toContain("weather");
 		}
+
+		const headlessSession = await host({ ...PERSIST, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
+		await headlessSession.run("promote_tools", { names: ["weather"] });
+		let headlessFired = false;
+		headlessSession.onRead = () => {
+			if (headlessFired) return;
+			headlessFired = true;
+			fs.writeFileSync(
+				headlessSession.configFile,
+				JSON.stringify({ promotionLifetime: "session", blockedTools: ["other"] }),
+			);
+			void headlessSession.command("unblock other --persist");
+		};
+		await headlessSession.emit("agent_settled", {}, { hasUI: false });
+		expect(headlessSession.notices.filter((n) => n.text.includes("pinned"))).toHaveLength(0);
+		expect(headlessSession.active).toContain("weather");
+
+		const declinedToRun = await host({ ...SESSION, blockedTools: ["other"] }, [tool("weather"), tool("other")]);
+		await declinedToRun.run("promote_tools", { names: ["weather"] });
+		declinedToRun.ui.confirm = async () => {
+			fs.writeFileSync(declinedToRun.configFile, JSON.stringify({ promotionLifetime: "run", blockedTools: ["other"] }));
+			await declinedToRun.command("unblock other --persist");
+			return false;
+		};
+		await declinedToRun.emit("agent_settled");
+		expect(declinedToRun.active).not.toContain("weather");
+		expect(JSON.parse(fs.readFileSync(declinedToRun.configFile, "utf8")).alwaysActive).toBeUndefined();
 	});
 });
 

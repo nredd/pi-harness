@@ -219,6 +219,13 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		return excludeAsked ? added.filter((name) => !promotionKeepAsked.has(name)) : added;
 	}
 
+	async function resetIfRunLifetime(): Promise<boolean> {
+		if (config.promotionLifetime !== "run") return false;
+		await Promise.resolve(controller.synchronize({ resetPromotions: true }));
+
+		return true;
+	}
+
 	async function persistPromotions(
 		ctx: HostContext | undefined,
 		candidates: string[],
@@ -234,14 +241,25 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 				// A dialog belongs to the session that opened it, even if another
 				// session promotes the same names or shutdown restored owned schemas.
-				if (!keep || !config.enabled || revision !== sessionRevision) return;
+				if (!config.enabled || revision !== sessionRevision) return;
+
+				if (!keep) {
+					await resetIfRunLifetime();
+
+					return;
+				}
+
 				await Promise.resolve(controller.synchronize());
 
 				if (!config.enabled || revision !== sessionRevision) return;
 				const livePromoted = new Set(controller.promotedNames());
 				candidates = candidates.filter((name) => livePromoted.has(name));
 
-				if (candidates.length === 0) return;
+				if (candidates.length === 0) {
+					await resetIfRunLifetime();
+
+					return;
+				}
 			}
 
 			const persisted = persistAlwaysActive(candidates, confirmCtx ? {} : { requireLifetime: "persist" });
@@ -274,11 +292,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		if (!config.enabled) return;
 		const revision = sessionRevision;
 
-		if (config.promotionLifetime === "run") {
-			await Promise.resolve(controller.synchronize({ resetPromotions: true }));
-
-			return;
-		}
+		if (await resetIfRunLifetime()) return;
 
 		if (childSession) return;
 
@@ -289,6 +303,8 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		if (!config.enabled || revision !== sessionRevision) return;
 
+		if (await resetIfRunLifetime()) return;
+
 		if (config.promotionLifetime === "persist") {
 			const candidates = persistablePromotions(false);
 
@@ -297,7 +313,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (config.promotionLifetime !== "session" || !canConfirm(ctx)) return;
+		if (!canConfirm(ctx)) return;
 		const candidates = persistablePromotions(true);
 
 		if (candidates.length === 0) return;
