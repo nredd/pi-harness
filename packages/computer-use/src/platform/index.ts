@@ -81,11 +81,6 @@ class UnsupportedPlatformBackend implements ComputerUsePlatformBackend {
 	}
 }
 
-/** Return the resolved WSL host helper config on Linux, or undefined outside WSL host mode. */
-export function wslHostConfigForRuntime(platform: NodeJS.Platform = process.platform): WslHostHelperConfig | undefined {
-	return platform === "linux" ? wslHostHelperConfig() : undefined;
-}
-
 /** Return non-throwing WSL host helper resolution status on Linux for extension load and status display. */
 export function wslHostConfigStatusForRuntime(platform: NodeJS.Platform = process.platform): {
 	config?: WslHostHelperConfig;
