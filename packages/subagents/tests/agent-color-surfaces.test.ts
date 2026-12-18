@@ -101,23 +101,39 @@ describe("custom agent color runtime surfaces", () => {
 			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
 			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
 			// /export HTML snapshots invoke renderCall with executionStarted=true, argsComplete=true,
-			// isPartial=true, lastComponent=undefined. Settled exported headers and results must not
-			// paint ANSI row backgrounds (#1782, #1809).
+			// isPartial=true, lastComponent=undefined, outputPad=1. Settled exported headers and results
+			// must return unwrapped views (no ANSI row backgrounds, no leading outputPad space, no width padding) (#1782, #1809).
 			const exportState: Record<string, unknown> = {};
-			const exported = tool
+			const exportedComponent = tool.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {
+				isPartial: true,
+				isError: false,
+				executionStarted: true,
+				argsComplete: true,
+				lastComponent: undefined,
+				outputPad: 1,
+				state: exportState,
+			});
+			const exported = exportedComponent.render(120).join("\n");
+			expect(exported).toContain(PURPLE_BACKGROUND);
+			expect(exported).not.toContain("<toolPendingBg>");
+			expect(exported).toContain("\u001b[49m");
+			expect(exported.startsWith("▸ Interacted with")).toBe(true);
+			expect(exported.endsWith(" ")).toBe(false);
+			// A subsequent renderCall on the same latched export state stays unwrapped even with lastComponent set.
+			const exportedRepeat = tool
 				.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {
-					isPartial: true,
+					isPartial: false,
 					isError: false,
 					executionStarted: true,
 					argsComplete: true,
-					lastComponent: undefined,
+					lastComponent: exportedComponent,
+					outputPad: 1,
 					state: exportState,
 				})
 				.render(120)
 				.join("\n");
-			expect(exported).toContain(PURPLE_BACKGROUND);
-			expect(exported).not.toContain("<toolPendingBg>");
-			expect(exported).toContain("\u001b[49m");
+			expect(exportedRepeat).not.toContain("<toolSuccessBg>");
+			expect(exportedRepeat.startsWith("▸ Interacted with")).toBe(true);
 			const exportedResult = tool
 				.renderResult(
 					{
@@ -134,12 +150,14 @@ describe("custom agent color runtime surfaces", () => {
 					},
 					{ expanded: false, isPartial: false },
 					theme,
-					{ isError: false, state: exportState },
+					{ isError: false, outputPad: 1, state: exportState },
 				)
 				.render(120)
 				.join("\n");
 			expect(exportedResult).toContain("done");
 			expect(exportedResult).not.toContain("<toolSuccessBg>");
+			expect(exportedResult.startsWith(" ")).toBe(false);
+			expect(exportedResult.endsWith(" ")).toBe(false);
 			// Expanded, the call also shows the prompt beneath the header.
 			const expanded = tool
 				.renderCall({ subagent_type: TYPE, description: "Review", prompt: "check the diff" }, theme, {
@@ -179,11 +197,12 @@ describe("custom agent color runtime surfaces", () => {
 					executionStarted: true,
 					argsComplete: true,
 					lastComponent: undefined,
+					outputPad: 1,
 				})
 				.render(120)
 				.join("\n");
 			expect(uncoloredExport).not.toContain("<toolPendingBg>");
-			expect(uncoloredExport.trimEnd()).toBe(
+			expect(uncoloredExport).toBe(
 				`▸ Interacted with <toolTitle>*${DISPLAY_NAME}*</toolTitle>  <muted>Review this change</muted>`,
 			);
 		} finally {
