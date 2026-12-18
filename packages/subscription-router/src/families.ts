@@ -60,6 +60,26 @@ function compareReleases(a: string, b: string): number {
 	);
 }
 
+/** Return the set of providers whose available models currently authenticate via subscription OAuth. */
+export function subscriptionOAuthProviders(
+	registry:
+		| (Pick<ExtensionContext["modelRegistry"], "getAvailable"> &
+				Partial<Pick<ExtensionContext["modelRegistry"], "isUsingOAuth" | "getProvider">>)
+		| undefined,
+): Set<string> {
+	const result = new Set<string>();
+	if (!registry?.getAvailable) return result;
+	for (const model of registry.getAvailable()) {
+		if (
+			registry.isUsingOAuth?.(model) === true &&
+			registry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
+		) {
+			result.add(model.provider);
+		}
+	}
+	return result;
+}
+
 /** Keep the virtual profile identity stable across sign-in and registry changes. */
 export function resolveFamilies(
 	profiles: Profile[],
@@ -69,15 +89,7 @@ export function resolveFamilies(
 	declarations?: Readonly<Record<string, ProviderConfig>>,
 ): void {
 	const available = registry.getAvailable().filter((m) => m.api !== "pi-virtual");
-	const subscriptionOAuth = new Set<string>();
-	for (const model of available) {
-		if (
-			registry.isUsingOAuth?.(model) === true &&
-			registry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
-		) {
-			subscriptionOAuth.add(model.provider);
-		}
-	}
+	const subscriptionOAuth = subscriptionOAuthProviders(registry);
 	for (const profile of profiles) {
 		profile.chain = [];
 		const seenSubscriptionGroups = new Set<string>();

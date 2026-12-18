@@ -20,7 +20,6 @@ import { collectedProviders, collectorFor } from "./collectors.ts";
 import {
 	type ChainEntry,
 	type ConfigResult,
-	findCollectorPeer,
 	loadConfig,
 	type Profile,
 	type ProviderConfig,
@@ -31,7 +30,7 @@ import {
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
-import { automaticProfiles, resolveFamilies } from "./families.ts";
+import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
@@ -39,6 +38,7 @@ import { formatScore } from "./selection.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
+	resolveCollectorProvider,
 	UsageService,
 	type UsageSnapshot,
 	type UsageSpanSource,
@@ -167,20 +167,6 @@ function shared(): Shared {
 	return host[SHARED_KEY] as Shared;
 }
 
-function subscriptionOAuthSet(ctx: RegistryContext | undefined): Set<string> {
-	const result = new Set<string>();
-	if (!ctx?.modelRegistry?.getAvailable) return result;
-	for (const model of ctx.modelRegistry.getAvailable()) {
-		if (
-			ctx.modelRegistry.isUsingOAuth?.(model) === true &&
-			ctx.modelRegistry.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
-		) {
-			result.add(model.provider);
-		}
-	}
-	return result;
-}
-
 function isModelSubscriptionOAuth(ctx: RegistryContext, model: Model<Api>): boolean {
 	return (
 		ctx.modelRegistry?.isUsingOAuth?.(model) === true &&
@@ -203,11 +189,22 @@ function routeEnv(ctx: RegistryContext, declarations: Readonly<Record<string, Pr
 	};
 }
 
-/** Keep only providers a usage collector exists for; the rest have nothing to read or warm. */
-function collectedOnly(providers: Iterable<string>, declarations: Readonly<Record<string, ProviderConfig>>): string[] {
-	return [...new Set(providers)].filter(
-		(provider) => collectorFor(collectorIdFor(provider, declarations)) !== undefined,
-	);
+/** Resolve providers to the unique collected provider IDs that back them (including `quotaGroup` collector peers). */
+function collectedOnly(
+	providers: Iterable<string>,
+	declarations: Readonly<Record<string, ProviderConfig>>,
+	subOAuth?: ReadonlySet<string>,
+): string[] {
+	const resolved: string[] = [];
+	const seen = new Set<string>();
+	for (const provider of providers) {
+		const target = resolveCollectorProvider(provider, declarations, subOAuth);
+		if (target && !seen.has(target)) {
+			seen.add(target);
+			resolved.push(target);
+		}
+	}
+	return resolved;
 }
 
 /** All providers relevant to this session: chains, scoped models and the selection. */
@@ -224,7 +221,7 @@ function sessionProviders(
 	profiles: readonly Profile[],
 	declarations: Readonly<Record<string, ProviderConfig>>,
 ): string[] {
-	return collectedOnly(allSessionProviders(ctx, profiles), declarations);
+	return collectedOnly(allSessionProviders(ctx, profiles), declarations, subscriptionOAuthProviders(ctx.modelRegistry));
 }
 
 /** Name the usage tool only when this session can call it or discover it through tool search. */
@@ -244,6 +241,7 @@ function admitProviders(
 	ref: string,
 	profiles: ReadonlyMap<string, Profile>,
 	declarations: Readonly<Record<string, ProviderConfig>>,
+	subOAuth?: ReadonlySet<string>,
 ): string[] {
 	const parsed = parseAdmitRef(ref);
 	if (!parsed) return [];
@@ -251,7 +249,7 @@ function admitProviders(
 		parsed.provider === ROUTER_PROVIDER
 			? (profiles.get(parsed.id)?.chain.map((entry) => entry.provider) ?? [])
 			: [parsed.provider];
-	return collectedOnly(raw, declarations);
+	return collectedOnly(raw, declarations, subOAuth);
 }
 
 /** Warm cold usage caches in the background; never awaited on the hot path. */
@@ -302,19 +300,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const autoEnabled = config.ok && config.auto === true;
 		let registry: RegistryContext | undefined;
 
-		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean => {
-			if (collectorFor(collectorIdFor(provider, declarations)) !== undefined) return true;
-			const collected = [
-				...new Set([
-					...collectedProviders(),
-					...Object.keys(declarations).filter((id) => collectorFor(collectorIdFor(id, declarations)) !== undefined),
-				]),
-			];
-			return findCollectorPeer(provider, declarations, subOAuth, collected) !== undefined;
-		};
+		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
+			resolveCollectorProvider(provider, declarations, subOAuth) !== undefined;
 
 		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
-			const subOAuth = subscriptionOAuthSet(registry);
+			const subOAuth = subscriptionOAuthProviders(registry?.modelRegistry);
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
@@ -397,7 +387,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Register virtual names before Pi selects the startup model. The catalog only
 		// becomes available at session start and can change after login or reload.
 		function refreshFamilies(ctx: RegistryContext): void {
-			usage.setSubscriptionOAuthProviders?.(subscriptionOAuthSet(ctx));
+			usage.setSubscriptionOAuthProviders?.(subscriptionOAuthProviders(ctx.modelRegistry));
 			if (config.ok && automatic.length)
 				resolveFamilies(automatic, ctx.modelRegistry, config.providerOrder, declarations);
 		}
@@ -784,13 +774,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (denied) return denied;
 			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
-				await Promise.all(admitProviders(ref, pool, declarations).map((provider) => usage.get(ctx, provider)));
+				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
+				await Promise.all(
+					admitProviders(ref, pool, declarations, subOAuth).map((provider) => usage.get(ctx, provider)),
+				);
 			}
 			const admission = router.admit(ref, pool, routeEnv(ctx, declarations));
 			if (admission.ok) {
 				if (params.portable === true && admission.resolvedModel) {
 					const resolved = parseAdmitRef(admission.resolvedModel) as { provider: string; id: string };
-					const subOAuth = subscriptionOAuthSet(ctx);
+					const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
 					const requested = parseAdmitRef(ref);
 					const admittedProfile = requested?.provider === ROUTER_PROVIDER ? pool.get(requested.id) : undefined;
@@ -820,7 +813,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				return snapshot ? [snapshot] : [];
 			});
 			if (params.version !== 2) return { snapshots };
-			const subOAuth = subscriptionOAuthSet(ctx);
+			const subOAuth = subscriptionOAuthProviders(ctx?.modelRegistry);
 			const candidateProviders = [
 				...new Set([
 					...collectedProviders(),

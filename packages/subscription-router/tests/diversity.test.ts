@@ -508,4 +508,70 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			});
 		expect((await admitPhysical("api-after-clamp", "google-ai-ultra/gemini-4-neon")).data.ok).toBe(true);
 	});
+
+	it("warms and refreshes openai-codex via chatgpt quotaGroup when only subscription-OAuth openai is in the chain", async () => {
+		const now = T0;
+		const emitter = new EventEmitter();
+		const fetch = vi.fn(async () =>
+			Response.json({
+				rate_limit: { secondary_window: { used_percent: 40, limit_window_seconds: 604800, reset_at: now + HOUR } },
+			}),
+		);
+		const usage = new UsageService({ fetch, now: () => now, getAccessToken: async () => "token" });
+		const recording = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
+		await createSubscriptionRouter({
+			config: {
+				ok: true,
+				profiles: [{ id: "oai", name: "OAI", chain: [{ provider: "openai", id: "gpt-6.1-terra" }] }],
+			},
+			usage,
+			now: () => now,
+		})({
+			...recording.pi,
+			events: {
+				on: (ch, fn) => {
+					emitter.on(ch, fn);
+					return () => void emitter.off(ch, fn);
+				},
+				emit: (ch, data) => void emitter.emit(ch, data),
+			},
+		});
+
+		const oaiModel = modelOf("openai", "gpt-6.1-terra");
+		const ctx = {
+			scopedModels: [],
+			ui: { notify: vi.fn() },
+			modelRegistry: {
+				getAvailable: () => [oaiModel],
+				find: (p: string, id: string) => (p === "openai" && id === "gpt-6.1-terra" ? oaiModel : undefined),
+				hasConfiguredAuth: () => true,
+				isUsingOAuth: (m: Model<Api>) => m.provider === "openai",
+				getProvider: (p: string) => (p === "openai" ? { auth: { oauth: { isSubscription: true } } } : undefined),
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+			},
+		} as unknown as ExtensionCommandContext;
+
+		// session_start warms openai-codex via the shared "chatgpt" quotaGroup and populates usage.peek("openai").
+		await recording.handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(40);
+
+		// router:rpc:admit with refresh: true resolves openai -> openai-codex and refreshes it after invalidation.
+		usage.invalidate("openai-codex");
+		const admitReply = await new Promise<{ success: boolean; data: { ok: boolean; resolvedModel?: string } }>(
+			(resolve) => {
+				emitter.once("router:rpc:admit:reply:oai-refresh", resolve);
+				emitter.emit("router:rpc:admit", { requestId: "oai-refresh", model: "router/oai", refresh: true });
+			},
+		);
+		expect(admitReply).toEqual({ success: true, data: { ok: true, resolvedModel: "openai/gpt-6.1-terra" } });
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(usage.peek("openai")?.windows[0]?.usedPercent).toBe(40);
+
+		// subscription_usage tool without an explicit provider reads the resolved openai-codex peer.
+		const toolReg = vi.mocked(recording.pi.registerTool).mock.calls.find(([t]) => t.name === "subscription_usage")?.[0];
+		const toolResult = await toolReg?.execute("call-1", {}, undefined, () => {}, ctx as never);
+		expect((toolResult?.content[0] as { text?: string } | undefined)?.text).toContain("openai-codex: 7d 40% used");
+	});
 });

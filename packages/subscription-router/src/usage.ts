@@ -267,6 +267,26 @@ export function collectorIdFor(provider: string, providers: Readonly<Record<stri
 	return providers[provider]?.collector?.id ?? provider;
 }
 
+/**
+ * Resolve `provider` to the provider ID whose collector reads its quota: `provider` itself
+ * when directly collected, else a collected peer sharing its effective `quotaGroup` (for
+ * example, subscription-OAuth `openai` -> `openai-codex`), or `undefined` when uncollected.
+ */
+export function resolveCollectorProvider(
+	provider: string,
+	declarations: Readonly<Record<string, ProviderConfig>> = {},
+	subscriptionOAuthProviders: ReadonlySet<string> = new Set(),
+): string | undefined {
+	if (registrationFor(collectorIdFor(provider, declarations))) return provider;
+	const collected = [
+		...new Set([
+			...collectedProviders(),
+			...Object.keys(declarations).filter((id) => registrationFor(collectorIdFor(id, declarations))),
+		]),
+	];
+	return findCollectorPeer(provider, declarations, subscriptionOAuthProviders, collected);
+}
+
 /** One provider's grant to the registration it resolved. `reconfigured` marks a config-driven unbind. */
 interface CollectorBinding {
 	registration: CollectorRegistration;
@@ -333,14 +353,7 @@ export class UsageService {
 
 	/** Resolve a collectorless provider to a collected peer sharing its effective `quotaGroup`. */
 	private collectorPeer(provider: string): string {
-		if (registrationFor(collectorIdFor(provider, this.providers))) return provider;
-		const collected = [
-			...new Set([
-				...collectedProviders(),
-				...Object.keys(this.providers).filter((id) => registrationFor(collectorIdFor(id, this.providers))),
-			]),
-		];
-		return findCollectorPeer(provider, this.providers, this.subscriptionOAuthProviders, collected) ?? provider;
+		return resolveCollectorProvider(provider, this.providers, this.subscriptionOAuthProviders) ?? provider;
 	}
 
 	/**
