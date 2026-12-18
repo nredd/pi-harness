@@ -784,4 +784,20 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		expect(readAfter.text).not.toContain(id1);
 		expect(readAfter.text).not.toContain(id2);
 	});
+
+	test("isMemoryJournalOp rejects path traversal and impossible calendar isoDate values", () => {
+		const base = {
+			version: 1,
+			opId: "op-1",
+			writerId: "writer-1",
+			seq: 1,
+			ts: 1_700_000_000_000,
+			kind: "write_daily",
+			content: "hello",
+		};
+		expect(isMemoryJournalOp({ ...base, isoDate: "2026-06-07" })).toBe(true);
+		expect(isMemoryJournalOp({ ...base, isoDate: "../../outside" })).toBe(false);
+		expect(isMemoryJournalOp({ ...base, isoDate: "2026-02-30" })).toBe(false);
+		expect(isMemoryJournalOp({ ...base, isoDate: "2026-13-01" })).toBe(false);
+	});
 });

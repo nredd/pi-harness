@@ -76,18 +76,22 @@ export function registerBtw(pi: ExtensionAPI): void {
 				ctx.ui.notify(answer, "info");
 				return;
 			}
+			let mounted = false;
 			await ctx.ui.custom<void>(
-				(tui, theme, _keybindings, done) =>
-					new TextOverlayComponent({
+				(tui, theme, _keybindings, done) => {
+					mounted = true;
+					return new TextOverlayComponent({
 						title: `/btw: ${question}`,
 						body: answer,
 						mode: "dismiss",
 						theme,
 						requestRender: () => tui.requestRender(),
 						onDone: () => done(undefined),
-					}),
+					});
+				},
 				{ overlay: true },
 			);
+			if (!mounted) ctx.ui.notify(answer, "info");
 		},
 	});
 }

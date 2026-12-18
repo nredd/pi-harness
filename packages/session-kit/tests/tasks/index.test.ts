@@ -607,7 +607,7 @@ describe("tasks extension module", () => {
 		const fgPromise = bash?.execute("u1", { command: "stream" }, undefined, onUpdate, host.ctx);
 		await vi.waitFor(() => expect(updates).toHaveLength(1));
 		expect(updates[0]).toEqual({
-			content: [{ type: "text", text: "" }],
+			content: [{ type: "text", text: "early" }],
 			details: { taskId: "cmd-1", canBackground: true },
 		});
 		host.procs[0]?.stdout("one\ntwo\n");
@@ -618,12 +618,23 @@ describe("tasks extension module", () => {
 		host.procs[0]?.exit(0);
 		await fgPromise;
 
-		// Start a quiet background task to test /tasks list, /tasks <id>, /tasks stop
-		const bgPromise = bash?.execute("u2", { command: "quiet", waitMsBeforeAsync: 500 }, undefined, undefined, {
-			...host.ctx,
-			hasUI: false,
+		// Start a quiet background task to test empty initial onUpdate + /tasks list, /tasks <id>, /tasks stop
+		const quietUpdates: unknown[] = [];
+		const bgPromise = bash?.execute(
+			"u2",
+			{ command: "quiet", waitMsBeforeAsync: 500 },
+			undefined,
+			(partial) => quietUpdates.push(partial),
+			{
+				...host.ctx,
+				hasUI: false,
+			},
+		);
+		await vi.waitFor(() => expect(quietUpdates).toHaveLength(1));
+		expect(quietUpdates[0]).toEqual({
+			content: [{ type: "text", text: "" }],
+			details: { taskId: "cmd-2", canBackground: false },
 		});
-		await vi.waitFor(() => expect(host.procs).toHaveLength(2));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		host.clock.advance(500);
 		await bgPromise;
@@ -679,5 +690,83 @@ describe("tasks extension module", () => {
 		expect(childNotify).not.toHaveBeenCalled();
 
 		for (const h of host.rec.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+	});
+
+	it("ignores Kitty ctrl+b key releases, does not consume failed backgroundNow, and preserves early onProgress output", async () => {
+		const root = makeTestTempDir("tasks-early-ctrlb-", onTestFinished);
+		const clock = new FakeClock();
+		const procs: StubProcess[] = [];
+		const rec = createRecordingPi({ overrides: { getSessionName: () => undefined, appendEntry: vi.fn() } });
+		let terminalInput: ((data: string) => { consume?: boolean } | undefined) | undefined;
+		const ctx = {
+			cwd: "/tmp",
+			hasUI: true,
+			sessionManager: { getSessionId: () => "sess-early", getBranch: () => [] },
+			ui: {
+				notify: vi.fn(),
+				onTerminalInput: (fn: (data: string) => { consume?: boolean } | undefined) => {
+					terminalInput = fn;
+					return () => {
+						terminalInput = undefined;
+					};
+				},
+			},
+		} as unknown as ExtensionToolContext;
+		registerTasks(rec.pi, {
+			monitorRoot: root,
+			clock,
+			spawnProcess: async (_argv, opts) => {
+				const proc = new StubProcess(9500 + procs.length, opts, clock.now());
+				// Simulate a child ignoring SIGTERM during grace so terminalInput stays attached after abort
+				proc.terminate = () => {};
+				procs.push(proc);
+				opts.onSpawn?.(proc);
+				// Emit early output synchronously during spawn before startCommand resolves
+				proc.stdout("early-banner\n");
+				return proc;
+			},
+		});
+		for (const h of rec.handlers.get("session_start") ?? []) await h({}, ctx);
+
+		const updates: Array<{ content: Array<{ text: string }>; details?: unknown }> = [];
+		const ac = new AbortController();
+		const bash = rec.tools.get("bash");
+		const run = bash?.execute(
+			"e1",
+			{ command: "server" },
+			ac.signal,
+			(u) => updates.push(u as { content: Array<{ text: string }>; details?: unknown }),
+			ctx,
+		);
+		await vi.waitFor(() => expect(terminalInput).toBeDefined());
+		// Early output was streamed via onProgress and NOT overwritten by an empty update
+		expect(updates).toHaveLength(1);
+		expect(updates[0]).toMatchObject({
+			content: [{ text: "early-banner" }],
+			details: { taskId: "cmd-1", canBackground: true },
+		});
+
+		// Kitty ctrl+b key-release event must be ignored
+		expect(terminalInput).toBeDefined();
+		expect(terminalInput?.("\x1b[98;5:3u")).toBeUndefined();
+
+		// Abort puts the command in stopRequested while still in SIGTERM grace -> ctrl+b returns undefined (not consumed)
+		ac.abort();
+		expect(terminalInput).toBeDefined();
+		expect(terminalInput?.("\x02")).toBeUndefined();
+		procs[0]?.exit(null, "SIGKILL");
+		await run;
+
+		// Pre-aborted signal with no early output skips initial empty onUpdate
+		const updates2: unknown[] = [];
+		const preAborted = new AbortController();
+		preAborted.abort();
+		const run2 = bash?.execute("e2", { command: "noop" }, preAborted.signal, (u) => updates2.push(u), ctx);
+		await vi.waitFor(() => expect(procs).toHaveLength(2));
+		procs[1]?.exit(null, "SIGKILL");
+		await run2;
+		expect(updates2).toHaveLength(1); // only early-banner from spawn; no extra empty update
+
+		for (const h of rec.handlers.get("session_shutdown") ?? []) await h({}, ctx);
 	});
 });

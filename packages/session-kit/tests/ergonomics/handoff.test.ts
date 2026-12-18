@@ -243,6 +243,14 @@ describe("/handoff", () => {
 		// ensureProvenance is idempotent
 		const already = ensureProvenance("Brief with src-sess-42", { sessionId: "src-sess-42" });
 		expect(already).toBe("Brief with src-sess-42");
+
+		// RPC mode: hasUI is true but custom() returns undefined without mounting factory -> proceeds instead of cancelling
+		const rpc = makeHandoffHost({ hasUI: true, hasModel: false });
+		rpc.ctx.ui.custom = vi.fn(async () => undefined) as never;
+		registerErgonomics(rpc.pi);
+		await rpc.rec.commands.get("handoff")?.handler("rpc focus", rpc.ctx);
+		expect(rpc.newSession).toHaveBeenCalledTimes(1);
+		expect(rpc.seededMessages).toHaveLength(1);
 	});
 
 	it("includes extracted fileOps in brief/spine and seeds pi-steps-state only when non-terminal steps exist", async () => {

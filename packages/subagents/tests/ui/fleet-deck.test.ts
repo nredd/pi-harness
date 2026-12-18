@@ -1067,6 +1067,14 @@ describe("extension cross-package events wiring", () => {
 		bus.emit(UI_OPEN_EVENT, { version: 1, target: "tasks", handled: tasksHandled });
 		expect(tasksHandled).toHaveBeenCalledTimes(1);
 
+		// RPC mode does not claim UI_OPEN_EVENT so callers fall back to ctx.ui.notify.
+		const prevMode = (ctx as { mode?: string }).mode;
+		(ctx as { mode?: string }).mode = "rpc";
+		const rpcHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, target: "steps", handled: rpcHandled });
+		expect(rpcHandled).not.toHaveBeenCalled();
+		(ctx as { mode?: string }).mode = prevMode;
+
 		// Shutdown unsubscribes UI_OPEN_EVENT.
 		await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
 		const afterShutdownHandled = vi.fn();

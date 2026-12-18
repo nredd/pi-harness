@@ -474,4 +474,57 @@ describe("precompact and compaction extension", () => {
 		);
 		expect(ops.edited.has("src/direct.ts")).toBe(true);
 	});
+
+	it("honors event.preparation.settings.keepRecentTokens and preserves event.preparation.tokensBefore on anchored hits", async () => {
+		const baseEntries = makeEntries(6);
+		const settings = { enabled: true, reserveTokens: 10_000, keepRecentTokens: 400 };
+		const basePrep = prepareLocalCompaction(baseEntries, settings);
+		if (!basePrep) throw new Error("expected base preparation");
+
+		const runCompact = vi.fn(async (prep: { firstKeptEntryId: string; tokensBefore: number }) => ({
+			summary: "pre-sum",
+			firstKeptEntryId: prep.firstKeptEntryId,
+			tokensBefore: prep.tokensBefore,
+		}));
+		const rec = createRecordingPi();
+		registerCompaction(rec.pi, { settings, runCompact });
+
+		const ctx = makeCtx(baseEntries, 80_000, 100_000, "sess-prep");
+		for (const h of rec.handlers.get("turn_end") ?? []) await h({}, ctx);
+		await vi.waitFor(() => expect(runCompact).toHaveBeenCalledTimes(1));
+
+		const beforeHook = rec.handlers.get("session_before_compact")?.[0];
+		// Tiny event.preparation.settings.keepRecentTokens (10) causes anchored miss -> fresh runCompact
+		const missRes = (await beforeHook?.(
+			{
+				preparation: {
+					...basePrep,
+					firstKeptEntryId: "shifted-cut",
+					tokensBefore: 99_999,
+					settings: { enabled: true, reserveTokens: 10_000, keepRecentTokens: 10 },
+				},
+				signal: new AbortController().signal,
+			},
+			ctx,
+		)) as { compaction?: CompactionResult } | undefined;
+		expect(missRes?.compaction).toBeDefined();
+		expect(runCompact).toHaveBeenCalledTimes(2);
+
+		// Omitted event.preparation.settings falls back to module settings.keepRecentTokens and preserves tokensBefore
+		const hitRes = (await beforeHook?.(
+			{
+				preparation: {
+					...basePrep,
+					firstKeptEntryId: "shifted-cut",
+					tokensBefore: 88_888,
+					settings: undefined,
+				},
+				signal: new AbortController().signal,
+			},
+			ctx,
+		)) as { compaction?: CompactionResult } | undefined;
+		expect(hitRes?.compaction?.tokensBefore).toBe(88_888);
+		expect(hitRes?.compaction?.firstKeptEntryId).toBe(basePrep.firstKeptEntryId);
+		expect(runCompact).toHaveBeenCalledTimes(2);
+	});
 });

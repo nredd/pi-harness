@@ -130,6 +130,18 @@ function isConsolidatedEntryArray(value: unknown): value is ConsolidatedEntry[] 
 	);
 }
 
+const VALID_ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoDate(value: string): boolean {
+	if (!VALID_ISO_DATE_REGEX.test(value)) return false;
+	const [yearStr, monthStr, dayStr] = value.split("-");
+	const year = Number(yearStr);
+	const month = Number(monthStr);
+	const day = Number(dayStr);
+	const date = new Date(Date.UTC(year, month - 1, day));
+	return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
 /** Runtime type guard validating a parsed JSON object as a `MemoryJournalOp`. */
 export function isMemoryJournalOp(value: unknown): value is MemoryJournalOp {
 	if (!value || typeof value !== "object") return false;
@@ -146,7 +158,7 @@ export function isMemoryJournalOp(value: unknown): value is MemoryJournalOp {
 		typeof op.ts !== "number" ||
 		!Number.isFinite(op.ts) ||
 		typeof op.isoDate !== "string" ||
-		op.isoDate.length === 0 ||
+		!isValidIsoDate(op.isoDate) ||
 		typeof op.kind !== "string" ||
 		!VALID_OP_KINDS.has(op.kind)
 	) {

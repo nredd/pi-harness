@@ -138,18 +138,22 @@ export async function draftHandoffBrief(
 async function confirmBriefInOverlay(ctx: ExtensionCommandContext, initialBrief: string): Promise<string | undefined> {
 	let current = initialBrief;
 	while (true) {
+		let mounted = false;
 		const action = await ctx.ui.custom<OverlayAction>(
-			(tui, theme, _keybindings, done) =>
-				new TextOverlayComponent({
+			(tui, theme, _keybindings, done) => {
+				mounted = true;
+				return new TextOverlayComponent({
 					title: "Confirm /handoff brief",
 					body: current,
 					mode: "confirm",
 					theme,
 					requestRender: () => tui.requestRender(),
 					onDone: done,
-				}),
+				});
+			},
 			{ overlay: true },
 		);
+		if (!mounted) return current;
 		if (action === "confirm") return current;
 		if (action === "edit") {
 			const edited = await ctx.ui.editor("Edit handoff brief", current);

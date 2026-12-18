@@ -1561,6 +1561,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			});
 			unwatchUiOpen ??= pi.events.on(UI_OPEN_EVENT, (payload) => {
 				if (!isUiOpenPayload(payload)) return;
+				if (currentCtx?.mode === "rpc") return;
 				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
 				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
 				const opened = payload.target === "steps" ? fleet.openStepsOverlay() : fleet.openTaskOverlay(payload.taskId);

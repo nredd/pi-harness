@@ -9,7 +9,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import type { Clock } from "../clock.ts";
@@ -172,7 +172,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			if (refusal) return textResult(refusal, undefined, true);
 			if (!engine) return textResult(NOT_AVAILABLE, undefined, true);
 
-			let currentTaskId: string | undefined;
+			let sawProgress = false;
 			let handle: Awaited<ReturnType<TaskEngine["startCommand"]>>;
 			try {
 				handle = await engine.startCommand(
@@ -187,11 +187,11 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 						pty: params.pty,
 						toolSummary: params.toolSummary,
 						onProgress: onUpdate
-							? (tail) => {
-									if (!currentTaskId) return;
+							? (tail, taskId) => {
+									sawProgress = true;
 									onUpdate({
 										content: [{ type: "text", text: tail }],
-										details: { taskId: currentTaskId, canBackground: ctx.hasUI },
+										details: { taskId, canBackground: ctx.hasUI },
 									});
 								}
 							: undefined,
@@ -201,17 +201,17 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 			} catch (error) {
 				return textResult((error as Error).message, undefined, true);
 			}
-			currentTaskId = handle.taskId;
-			onUpdate?.({
-				content: [{ type: "text", text: "" }],
-				details: { taskId: handle.taskId, canBackground: ctx.hasUI },
-			});
+			if (onUpdate && !sawProgress && !signal?.aborted) {
+				onUpdate({
+					content: [{ type: "text", text: "" }],
+					details: { taskId: handle.taskId, canBackground: ctx.hasUI },
+				});
+			}
 
 			const detachInput = ctx.hasUI
 				? ctx.ui.onTerminalInput((data) => {
-						if (!matchesKey(data, "ctrl+b")) return undefined;
-						handle.backgroundNow();
-						return { consume: true };
+						if (isKeyRelease(data) || !matchesKey(data, "ctrl+b")) return undefined;
+						return handle.backgroundNow() ? { consume: true } : undefined;
 					})
 				: undefined;
 

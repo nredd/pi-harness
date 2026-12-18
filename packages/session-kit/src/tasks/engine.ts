@@ -55,7 +55,7 @@ export interface CommandStartParams {
 	wakePattern?: string;
 	pty?: boolean;
 	toolSummary?: string;
-	onProgress?: (tail: string) => void;
+	onProgress?: (tail: string, taskId: string) => void;
 }
 
 /** Result of awaiting a command until completion or background promotion. */
@@ -247,7 +247,7 @@ export class TaskEngine {
 					.lines.slice(-PROGRESS_LINES)
 					.map((l) => l.text)
 					.join("\n");
-				params.onProgress(tail);
+				params.onProgress(tail, t.id);
 			}
 			if (t.matcher) {
 				t.matcher.test(line, (matched) => {

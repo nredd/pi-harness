@@ -122,5 +122,12 @@ describe("/btw", () => {
 		registerErgonomics(child.pi);
 		await child.rec.commands.get("btw")?.handler("q", child.ctx);
 		expect(child.streamSimple).not.toHaveBeenCalled();
+
+		// RPC mode: hasUI is true but custom() returns undefined without calling factory -> falls back to notify
+		const rpc = makeBtwHost({ hasUI: true });
+		rpc.ctx.ui.custom = vi.fn(async () => undefined) as never;
+		registerErgonomics(rpc.pi);
+		await rpc.rec.commands.get("btw")?.handler("rpc question", rpc.ctx);
+		expect(rpc.notify).toHaveBeenCalledWith("Side answer text", "info");
 	});
 });
