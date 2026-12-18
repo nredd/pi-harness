@@ -1815,6 +1815,7 @@ def test_wsl_host_symlinks_and_manual_edits(
     # Linked extensions dir allowed when computer-use is disabled, refused when enabled/managed.
     real_ext = tmp_path / "real-ext"
     real_ext.mkdir()
+    put(real_ext / "pi-computer-use.json", {"blocked_apps": ["Other.exe"]})
     ext_dir.symlink_to(real_ext)
     put(agent / "settings.json", {})
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
@@ -1834,6 +1835,12 @@ def test_wsl_host_symlinks_and_manual_edits(
     ext_dir.mkdir()
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
     ext_dir.rmdir()
+
+    # Passing --wsl-host with computerUse: false and no prior state leaves computer-use disabled.
+    put(agent / "settings.json", {"piHarness": {"computerUse": False}})
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert not cu_cfg.exists()
+    put(agent / "settings.json", {})
 
     # Absent extensions directory is created cleanly when --wsl-host is supplied.
     assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
