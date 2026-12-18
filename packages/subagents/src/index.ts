@@ -756,23 +756,21 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// the result (get_subagent_result, rpc consume) cancels it before it is sent.
 	const outbox = new CompletionOutbox(
 		(message) => {
-			const handedOff = tryForwardWakeup(
+			tryForwardWakeup(
 				(channel, payload) => pi.events.emit(channel, payload),
 				message,
 				currentCtx?.sessionManager?.getSessionId?.() ?? "",
 				clock.now(),
 			);
-			if (!handedOff) {
-				pi.sendMessage<NotificationDetails>(
-					{
-						customType: "subagent-notification",
-						content: message.content,
-						display: true,
-						details: message.details,
-					},
-					{ deliverAs: "steer", triggerTurn: true },
-				);
-			}
+			pi.sendMessage<NotificationDetails>(
+				{
+					customType: "subagent-notification",
+					content: message.content,
+					display: true,
+					details: message.details,
+				},
+				{ deliverAs: "steer", triggerTurn: true },
+			);
 			for (const id of message.noticed ?? []) {
 				const record = manager.getRecord(id);
 				// A resume started since: that run's notice says nothing about this one.

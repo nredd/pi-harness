@@ -683,52 +683,29 @@ describe("tryForwardWakeup", () => {
 		};
 	}
 
-	it("returns false when no listener handles the wakeup and true when handled() is invoked", () => {
-		const emitted: Array<{ channel: string; payload: unknown }> = [];
-		const noListener = tryForwardWakeup(
-			(channel, payload) => emitted.push({ channel, payload }),
-			makeOutboxMessage("completed"),
+	it("emits notify-only wakeups for the primary agent and every combined sibling without handled", () => {
+		const emitted: Array<{ channel: string; payload: WakeupEnqueuePayload }> = [];
+		const batched = makeOutboxMessage("completed");
+		batched.details.others = [
+			{ ...makeOutboxMessage("error").details, id: "agent-2" },
+			{ ...makeOutboxMessage("aborted").details, id: "agent-3" },
+		];
+		tryForwardWakeup(
+			(channel, payload) => emitted.push({ channel, payload: payload as WakeupEnqueuePayload }),
+			batched,
 			"sess-1",
 			1234,
 		);
-		expect(noListener).toBe(false);
-		expect(emitted).toHaveLength(1);
-		expect(emitted[0]!.channel).toBe(WAKEUP_ENQUEUE_EVENT);
-		const payload = emitted[0]!.payload as WakeupEnqueuePayload;
-		expect(payload.notice).toEqual({
-			version: 1,
-			sessionId: "sess-1",
-			senderId: "agent-1",
-			kind: "subagent",
-			priority: "normal",
-			timestamp: 1234,
-			content: "<task-notification>done</task-notification>",
-		});
-
-		let seenPriority: string | undefined;
-		const handled = tryForwardWakeup(
-			(_channel, raw) => {
-				const p = raw as WakeupEnqueuePayload;
-				seenPriority = p.notice.priority;
-				p.handled?.();
-			},
-			makeOutboxMessage("error"),
-			"sess-1",
-			5678,
-		);
-		expect(handled).toBe(true);
-		expect(seenPriority).toBe("high");
-
-		let abortedPriority: string | undefined;
-		tryForwardWakeup(
-			(_channel, raw) => {
-				abortedPriority = (raw as WakeupEnqueuePayload).notice.priority;
-			},
-			makeOutboxMessage("aborted"),
-			"sess-1",
-			5679,
-		);
-		expect(abortedPriority).toBe("high");
+		expect(emitted).toHaveLength(3);
+		for (const item of emitted) {
+			expect(item.channel).toBe(WAKEUP_ENQUEUE_EVENT);
+			expect(item.payload.handled).toBeUndefined();
+		}
+		expect(emitted.map((item) => [item.payload.notice.senderId, item.payload.notice.priority])).toEqual([
+			["agent-1", "normal"],
+			["agent-2", "high"],
+			["agent-3", "high"],
+		]);
 	});
 });
 

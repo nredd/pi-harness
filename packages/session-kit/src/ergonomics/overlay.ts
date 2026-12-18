@@ -3,7 +3,7 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 /** Action returned by {@link TextOverlayComponent}. */
 export type OverlayAction = "dismiss" | "confirm" | "edit" | "cancel";
@@ -45,11 +45,8 @@ export class TextOverlayComponent implements Component {
 		const visible = wrapped.slice(this.scroll, this.scroll + maxBody);
 
 		const border = (text: string): string => this.opts.theme.fg("border", text);
-		const top =
-			border(`╭─ ${truncateToWidth(this.opts.title, Math.max(4, safeWidth - 6))} `) +
-			border(
-				`${"─".repeat(Math.max(0, safeWidth - 4 - Math.min(this.opts.title.length, Math.max(4, safeWidth - 6))))}╮`,
-			);
+		const title = truncateToWidth(this.opts.title, Math.max(1, safeWidth - 6));
+		const top = border(`╭─ ${title} ${"─".repeat(Math.max(0, safeWidth - 5 - visibleWidth(title)))}╮`);
 		const scrollHint = maxScroll > 0 ? ` [${this.scroll + 1}-${this.scroll + visible.length}/${wrapped.length}]` : "";
 		const footerText =
 			this.opts.mode === "confirm"

@@ -210,30 +210,28 @@ function combine(messages: OutboxMessage[]): OutboxMessage {
 }
 
 /**
- * Offer a subagent completion notice to `session-kit` via `pi-harness:wakeup:v1:enqueue`.
- * Returns `true` when a listener invokes `handled()`, transferring delivery ownership.
+ * Notify `session-kit` of each completed subagent via `pi-harness:wakeup:v1:enqueue` (notify-only:
+ * omits `handled` so `CompletionOutbox` retains `deliverAs: "steer"` and `subagent-notification`
+ * rendering while `session-kit` cancels matching `schedule({ timerCondition })` timers for every
+ * completed agent, including combined `others` siblings).
  */
 export function tryForwardWakeup(
 	emit: (channel: string, payload: unknown) => void,
 	message: OutboxMessage,
 	sessionId: string,
 	timestamp: number,
-): boolean {
-	let handedOff = false;
-	const notice: WakeupNotice = {
-		version: 1,
-		sessionId,
-		senderId: message.details.id,
-		kind: "subagent",
-		priority: message.details.status === "error" || message.details.status === "aborted" ? "high" : "normal",
-		timestamp,
-		content: message.content,
-	};
-	emit(WAKEUP_ENQUEUE_EVENT, {
-		notice,
-		handled: () => {
-			handedOff = true;
-		},
-	});
-	return handedOff;
+): void {
+	const agents = [message.details, ...(message.details.others ?? [])];
+	for (const agent of agents) {
+		const notice: WakeupNotice = {
+			version: 1,
+			sessionId,
+			senderId: agent.id,
+			kind: "subagent",
+			priority: agent.status === "error" || agent.status === "aborted" ? "high" : "normal",
+			timestamp,
+			content: message.content,
+		};
+		emit(WAKEUP_ENQUEUE_EVENT, { notice });
+	}
 }

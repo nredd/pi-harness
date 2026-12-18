@@ -1,4 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { type OverlayAction, TextOverlayComponent } from "../../src/ergonomics/overlay.ts";
 
@@ -20,6 +21,9 @@ describe("TextOverlayComponent", () => {
 		});
 		comp.invalidate();
 		const initial = comp.render(60);
+		for (const row of initial) expect(visibleWidth(row)).toBeLessThanOrEqual(60);
+		expect(initial[0]).toMatch(/^╭─ .*╮$/);
+		expect(visibleWidth(initial[0] ?? "")).toBe(60);
 		expect(initial.join("\n")).toContain("line 1");
 		expect(initial.join("\n")).toContain("[1-3/10]");
 

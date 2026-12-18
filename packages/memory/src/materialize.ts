@@ -425,7 +425,7 @@ function collectDriftOps(
 		if (diskScratchpadHash !== expectedScratchpadHash) {
 			ops.push({ kind: "scratchpad_set", isoDate: todayIsoDate, content: diskScratchpad ?? "" });
 		}
-	} else if (diskScratchpad?.trim() && preState.scratchpad === null) {
+	} else if (diskScratchpad?.trim() && !preState.scratchpad?.trim()) {
 		ops.push({ kind: "scratchpad_set", isoDate: todayIsoDate, content: diskScratchpad });
 	}
 

@@ -44,6 +44,14 @@ describe("WakeupOutbox", () => {
 		expect(outbox.pendingCount).toBe(2);
 		expect(sendMessage).not.toHaveBeenCalled();
 
+		// Notify-only wakeup (no `handled` callback) triggers `onNotice` without queuing a duplicate message.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
+			notice: makeNotice({ senderId: "agent-9", kind: "subagent", content: "subagent done" }),
+		});
+		expect(seen).toHaveLength(3);
+		expect(seen[2]?.senderId).toBe("agent-9");
+		expect(outbox.pendingCount).toBe(2);
+
 		clock.advance(100);
 		expect(outbox.pendingCount).toBe(0);
 		expect(sendMessage).toHaveBeenCalledTimes(1);

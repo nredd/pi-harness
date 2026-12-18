@@ -734,4 +734,20 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		expect(status2.text).toContain("- Materializer: synced");
 		expect(status2.result.details.materializer.status).toBe("synced");
 	});
+
+	test("captures manually recreated SCRATCHPAD.md after an earlier clear/delete", () => {
+		writeFile("SCRATCHPAD.md", "- [ ] initial item\n");
+		syncAndMaterialize(memory.dir, "2026-06-07");
+		expect(readFile("SCRATCHPAD.md")).toContain("initial item");
+
+		// Delete SCRATCHPAD.md -> records empty scratchpad_set and omits SCRATCHPAD.md from manifest.
+		fs.unlinkSync(path.join(memory.dir, "SCRATCHPAD.md"));
+		syncAndMaterialize(memory.dir, "2026-06-07");
+		expect(fs.existsSync(path.join(memory.dir, "SCRATCHPAD.md"))).toBe(false);
+
+		// Manually recreate SCRATCHPAD.md in $EDITOR -> must be captured rather than wiped.
+		writeFile("SCRATCHPAD.md", "- [ ] recreated item\n");
+		syncAndMaterialize(memory.dir, "2026-06-07");
+		expect(readFile("SCRATCHPAD.md")).toContain("recreated item");
+	});
 });

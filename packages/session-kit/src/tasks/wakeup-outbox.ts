@@ -83,8 +83,14 @@ export class WakeupOutbox {
 			const payload = raw as Partial<WakeupEnqueuePayload>;
 			if (!isWakeupNotice(payload.notice)) return;
 			if (payload.notice.sessionId !== this.sessionId) return;
-			payload.handled?.();
-			this.enqueue(payload.notice);
+			if (typeof payload.handled === "function") {
+				payload.handled();
+				this.enqueue(payload.notice);
+			} else {
+				// Notify-only producer (e.g. subagents retaining `steer` + `subagent-notification`):
+				// fire `onNotice` for `timerCondition` cancellation without hijacking message delivery.
+				this.onNotice?.(payload.notice);
+			}
 		});
 	}
 
