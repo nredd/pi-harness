@@ -57,8 +57,8 @@ export function getLifetimeCost(u?: LifetimeUsage): number {
 export function addUsage(into: LifetimeUsage, delta: LifetimeUsage): void {
 	const priced = (into.pricedCalls ?? pricedCalls(into)) + (delta.pricedCalls ?? pricedCalls(delta));
 	const unpriced = (into.unpricedCalls ?? (into.unpriced ? 1 : 0)) + (delta.unpricedCalls ?? (delta.unpriced ? 1 : 0));
+	if (priced > 0) into.pricedCalls = priced;
 	if (unpriced > 0) {
-		into.pricedCalls = priced;
 		into.unpriced = true;
 		into.unpricedCalls = unpriced;
 	}
@@ -155,7 +155,7 @@ export function subtractUsage(lifetime: LifetimeUsage, reported?: LifetimeUsage)
 	const cost = Math.max(0, (lifetime.cost ?? 0) - (reported.cost ?? 0));
 	const unpricedCalls = Math.max(0, unpricedCount(lifetime) - unpricedCount(reported));
 	const deltaPricedCalls = Math.max(
-		cost > 0 ? 1 : 0,
+		0,
 		(lifetime.pricedCalls ?? pricedCalls(lifetime)) - (reported.pricedCalls ?? pricedCalls(reported)),
 	);
 	return toReportedUsage({

@@ -1116,7 +1116,7 @@ describe("child-safe nested Agent tools", () => {
 			prompt: "Do work",
 		});
 
-		expect(parent.lifetimeUsage).toEqual({ input: 100, output: 20, cacheWrite: 5 });
+		expect(parent.lifetimeUsage).toEqual({ input: 100, output: 20, cacheWrite: 5, pricedCalls: 1 });
 	});
 
 	it("attributes spend up the whole ancestor chain, not just one level", async () => {
@@ -1143,8 +1143,8 @@ describe("child-safe nested Agent tools", () => {
 			prompt: "Do work",
 		});
 
-		expect(middle.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1 });
-		expect(top.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1 });
+		expect(middle.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1, pricedCalls: 1 });
+		expect(top.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1, pricedCalls: 1 });
 	});
 
 	it("files a nested transcript under the root session and returns its path, honoring output_transcript", async () => {

@@ -330,13 +330,37 @@ describe("cloneUsage & subtractUsage", () => {
 		});
 	});
 
-	it("preserves background pricedCalls when a priced foreground run hands off and hits priced then unpriced calls", () => {
+	it("preserves exact background pricedCalls across multiple paid and free priced calls before an unpriced call", () => {
 		const lifetime: LifetimeUsage = { input: 0, output: 0, cacheWrite: 0 };
 		addUsage(lifetime, { input: 40, output: 10, cacheWrite: 0, cost: 0.004 });
 		const reported = cloneUsage(lifetime);
 		addUsage(lifetime, { input: 30, output: 10, cacheWrite: 0, cost: 0.003 });
+		addUsage(lifetime, { input: 15, output: 5, cacheWrite: 0, cost: 0.002 });
 		addUsage(lifetime, { input: 20, output: 5, cacheWrite: 0, unpriced: true });
 		expect(subtractUsage(lifetime, reported)).toEqual({
+			input: 65,
+			output: 20,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 85,
+			cost: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				total: expect.closeTo(0.005, 10),
+				unpriced: true,
+				unpricedCalls: 1,
+				pricedCalls: 2,
+			},
+		});
+
+		const freeLifetime: LifetimeUsage = { input: 0, output: 0, cacheWrite: 0 };
+		addUsage(freeLifetime, { input: 40, output: 10, cacheWrite: 0, cost: 0.004 });
+		const freeReported = cloneUsage(freeLifetime);
+		addUsage(freeLifetime, { input: 30, output: 10, cacheWrite: 0, cost: 0 });
+		addUsage(freeLifetime, { input: 20, output: 5, cacheWrite: 0, unpriced: true });
+		expect(subtractUsage(freeLifetime, freeReported)).toEqual({
 			input: 50,
 			output: 15,
 			cacheRead: 0,
@@ -347,7 +371,7 @@ describe("cloneUsage & subtractUsage", () => {
 				output: 0,
 				cacheRead: 0,
 				cacheWrite: 0,
-				total: 0.003,
+				total: 0,
 				unpriced: true,
 				unpricedCalls: 1,
 				pricedCalls: 1,
