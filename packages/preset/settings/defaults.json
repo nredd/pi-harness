@@ -122,7 +122,16 @@
 			"read_text"
 		],
 		"neverDefer": ["goal_update"],
-		"activeSkills": ["coding-like-redd", "diagnosing-bugs", "tdd", "ship-issue"]
+		"activeSkills": [
+			"coding-like-redd",
+			"diagnosing-bugs",
+			"tdd",
+			"ship-issue",
+			"code-review",
+			"shipping-contract",
+			"get-it-merged"
+		],
+		"activeSkillDirs": ["~/.agents/skills", "~/.pi/agent/skills"]
 	},
 	"planMode": {
 		"defaultPlanTools": [

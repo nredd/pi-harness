@@ -20,6 +20,7 @@ export const KNOWN_CONFIG_KEYS = Object.freeze([
 	"blockedTools",
 	"blockedPrefixes",
 	"activeSkills",
+	"activeSkillDirs",
 	"toolPriority",
 ]);
 
@@ -45,6 +46,7 @@ const listKeys = [
 	"blockedTools",
 	"blockedPrefixes",
 	"activeSkills",
+	"activeSkillDirs",
 	"toolPriority",
 ];
 

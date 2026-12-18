@@ -16,6 +16,7 @@
 	"blockedTools": [],
 	"blockedPrefixes": [],
 	"activeSkills": [],
+	"activeSkillDirs": [],
 	"toolPriority": ["search_tools", "my_tool"],
 	"compactSchemas": {
 		"enabled": true,

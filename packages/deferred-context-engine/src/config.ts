@@ -196,6 +196,7 @@ export function mergeConfig(defaults: Dict, user: UserConfig = {}): Config {
 		blockedTools: blockConflict.blockedTools,
 		blockedPrefixes: mergeStringSetting(defaults, user, "blockedPrefixes"),
 		activeSkills: mergeStringSetting(defaults, user, "activeSkills"),
+		activeSkillDirs: mergeStringSetting(defaults, user, "activeSkillDirs"),
 		compactSchemas: { ...defaults.compactSchemas, ...user.compactSchemas },
 		// Configured routing priority: user list replaces defaults wholesale when
 		// present (merging two orders is ambiguous). Empty = registration order.

@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
 	formatCompressedSkillIndex,
 	formatSkillIndex,
@@ -102,6 +103,72 @@ describe("prompt resources", () => {
 		expect(isNativePromptOptions({ sections: {} })).toBe(true);
 		expect(isNativePromptOptions({ sections: {}, forceSystemPrompt: "x" })).toBe(false);
 		expect(isNativePromptOptions(undefined)).toBe(false);
+	});
+
+	it("keeps real skills inside activeSkillDirs active while excluding symlinks, sibling prefixes, and hidden skills", () => {
+		const fakeHome = path.join(directory, "home");
+		const skillsDir = path.join(fakeHome, ".agents", "skills");
+		const siblingDir = path.join(fakeHome, ".agents", "skills-extra");
+		const pkgDir = path.join(directory, "pkg-preset", "skills");
+		fs.mkdirSync(path.join(skillsDir, "local-skill"), { recursive: true });
+		fs.mkdirSync(path.join(skillsDir, "hidden-local"), { recursive: true });
+		fs.mkdirSync(path.join(siblingDir, "sibling-skill"), { recursive: true });
+		fs.mkdirSync(path.join(pkgDir, "preset-deferred"), { recursive: true });
+		fs.mkdirSync(path.join(pkgDir, "preset-pinned"), { recursive: true });
+		const localFile = path.join(skillsDir, "local-skill", "SKILL.md");
+		const hiddenFile = path.join(skillsDir, "hidden-local", "SKILL.md");
+		const siblingFile = path.join(siblingDir, "sibling-skill", "SKILL.md");
+		const pkgDeferred = path.join(pkgDir, "preset-deferred", "SKILL.md");
+		const pkgPinned = path.join(pkgDir, "preset-pinned", "SKILL.md");
+		for (const file of [localFile, hiddenFile, siblingFile, pkgDeferred, pkgPinned]) {
+			fs.writeFileSync(file, "skill");
+		}
+		fs.symlinkSync(path.join(pkgDir, "preset-deferred"), path.join(skillsDir, "preset-deferred"));
+		fs.symlinkSync(path.join(pkgDir, "preset-pinned"), path.join(skillsDir, "preset-pinned"));
+
+		vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
+		try {
+			const candidateSkills: SkillLike[] = [
+				{ name: "local-skill", description: "Local", filePath: localFile },
+				{ name: "hidden-local", description: "Hidden", filePath: hiddenFile, hide: true },
+				{ name: "sibling-skill", description: "Sibling", filePath: siblingFile },
+				{
+					name: "preset-deferred",
+					description: "Symlinked deferred",
+					filePath: path.join(skillsDir, "preset-deferred", "SKILL.md"),
+				},
+				{
+					name: "preset-pinned",
+					description: "Symlinked pinned",
+					filePath: path.join(skillsDir, "preset-pinned", "SKILL.md"),
+				},
+				{ name: "no-path", description: "Missing filePath", filePath: "" },
+				{
+					name: "virtual-skill",
+					description: "Nonexistent dir",
+					filePath: path.join(directory, "virtual-root", "virtual-skill", "SKILL.md"),
+				},
+			];
+			const partitioned = partitionSkills(candidateSkills, {
+				deferSkills: true,
+				activeSkills: ["preset-pinned"],
+				activeSkillDirs: ["~/.agents/skills", `${path.join(directory, "virtual-root")}${path.sep}`, "  "],
+			});
+			expect(partitioned.promptSkills.map((s) => s.name)).toEqual(["local-skill", "preset-pinned", "virtual-skill"]);
+			const directSkillFile = path.join(fakeHome, "direct", "root-only", "SKILL.md");
+			fs.mkdirSync(path.dirname(directSkillFile), { recursive: true });
+			fs.writeFileSync(directSkillFile, "direct");
+			expect(
+				partitionSkills([{ name: "root-only", description: "Direct", filePath: directSkillFile }], {
+					activeSkillDirs: ["~"],
+				}).promptSkills,
+			).toHaveLength(1);
+			expect(partitionSkills([skill("root-slash", "/tmp-root")], { activeSkillDirs: ["/"] }).promptSkills).toHaveLength(
+				1,
+			);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });
 

@@ -14,6 +14,8 @@ describe("parseUserConfig", () => {
 		promotionLifetime: "session",
 		maxSearchResults: 4,
 		alwaysActive: ["a"],
+		activeSkills: ["s"],
+		activeSkillDirs: ["~/.agents/skills"],
 		compactSchemas: { enabled: true, maxParamDescriptionChars: 30, keepFull: ["k"] },
 	};
 
@@ -38,6 +40,8 @@ describe("parseUserConfig", () => {
 			[{ promotionLifetime: "x" }, "promotionLifetime must be run|session"],
 			[{ maxSkillBytes: 0 }, "maxSkillBytes must be a positive integer"],
 			[{ alwaysActive: "a" }, "alwaysActive must be an array of strings"],
+			[{ activeSkillDirs: "dir" }, "activeSkillDirs must be an array of strings"],
+			[{ activeSkillDirs: ["dir", 1] }, "activeSkillDirs must contain only strings"],
 			[{ blockedTools: ["a", 1] }, "blockedTools must contain only strings"],
 			[{ compactSchemas: 1 }, "compactSchemas must be a JSON object"],
 			[{ compactSchemas: { bogus: 1 } }, "unknown compactSchemas key(s): bogus"],

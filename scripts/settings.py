@@ -24,7 +24,7 @@ from scripts.doctor import Finding, document, require
 LOGGER = logging.getLogger(__name__)
 PRESET = Path("packages/preset/settings/defaults.json")
 STATE = ".pi-harness-state.json"
-PINS = ("alwaysActive", "neverDefer", "activeSkills")
+PINS = ("alwaysActive", "neverDefer", "activeSkills", "activeSkillDirs")
 PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
 
 

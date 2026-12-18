@@ -16,6 +16,7 @@
 	"blockedTools": [],
 	"blockedPrefixes": [],
 	"activeSkills": [],
+	"activeSkillDirs": [],
 	"toolPriority": [],
 	"compactSchemas": {
 		"enabled": false,
