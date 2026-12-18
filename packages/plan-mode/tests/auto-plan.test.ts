@@ -644,3 +644,62 @@ test("Plan mode narrows active tools, admits tool_search, preserves mid-Plan web
 	await mock.commands.get("plan")?.handler("auto", context.ctx);
 	await mock.handlers.get("session_shutdown")?.[0]?.({}, context.ctx);
 });
+
+test("resumed clear-on-start auto handoff survives first context_with_system and pre-context tool activation survives exit", async () => {
+	// 1. Resumed clear-on-start auto handoff must not be neutralized when clearActiveImplementation runs.
+	const resumeMock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(resumeMock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const resumeCtx = createPlanContext({
+		hasUI: true,
+		sessionManager: {
+			getSessionId: () => "resume-auto",
+			getBranch: () => [
+				{
+					type: "custom",
+					customType: "plan-mode-state",
+					data: {
+						enabled: false,
+						executionMode: "auto",
+						phase: "executing",
+						activeImplementation: {
+							id: "impl-1",
+							plan: "# Ship\n\nDo it.",
+							source: EXIT_PLAN_MODE_TOOL_NAME,
+							startedAt: 1,
+							retention: "clear-on-start",
+						},
+					},
+				},
+			],
+		},
+	});
+	await resumeMock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, resumeCtx.ctx);
+	const handoff = {
+		role: "custom",
+		customType: AUTO_HANDOFF_MESSAGE_TYPE,
+		content: "Plan mode is now disabled. Implement this approved plan now.",
+		display: true,
+		details: { generation: 2, plan: "# Ship\n\nDo it." },
+	};
+	const res = (await resumeMock.handlers.get("context_with_system")?.[0]?.({ messages: [handoff] }, resumeCtx.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.match(String(res.messages.at(-1)?.content), /Implement this approved plan/);
+
+	// 2. Mid-Plan activation before first context_with_system is preserved on exit even after policy re-narrowing.
+	const webEnable = extensionTool("web_enable");
+	const webSearch = extensionTool("web_search");
+	const mock = createPlanPi({
+		activeTools: ["read", "edit", "web_enable"],
+		allTools: [builtinTool("read"), builtinTool("edit"), webEnable, webSearch],
+	});
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const ctx = createPlanContext({ hasUI: true });
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, ctx.ctx);
+	await mock.commands.get("plan")?.handler("start", ctx.ctx);
+	mock.pi.setActiveTools([...mock.pi.getActiveTools(), "web_search"]);
+	await mock.handlers.get("context_with_system")?.[0]?.({ messages: [] }, ctx.ctx);
+	await mock.commands.get("plan")?.handler("exit", ctx.ctx);
+	assert.ok(mock.pi.getActiveTools().includes("edit"));
+	assert.ok(mock.pi.getActiveTools().includes("web_search"));
+});

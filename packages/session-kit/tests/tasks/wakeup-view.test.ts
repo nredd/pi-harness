@@ -122,11 +122,45 @@ describe("wakeup-view", () => {
 	it("falls back cleanly when details are missing, invalid, or content uses text blocks", () => {
 		const theme = fakeTheme();
 		const collapsed = renderWakeupMessage(
-			makeMessage({ details: { notices: [null, { senderId: 123 }] }, content: "raw line 1\nraw line 2" }),
+			makeMessage({
+				details: {
+					notices: [
+						null,
+						{ senderId: 123 },
+						{ senderId: "bad-ts", kind: "command", content: "x", timestamp: Number.NaN },
+						{ senderId: "inf-ts", kind: "command", content: "x", timestamp: Number.POSITIVE_INFINITY },
+					],
+				},
+				content: "raw line 1\nraw line 2",
+			}),
 			BASE_OPTIONS,
 			theme,
 		);
 		expect(collapsed.render(80)).toEqual(["[accent]⚡[/accent] [b]Wakeup[/b]"]);
+
+		// Missing sessionId and non-"high" priority normalize safely without throwing.
+		const normalized = renderWakeupMessage(
+			makeMessage({
+				details: {
+					notices: [
+						{
+							senderId: "cmd-9",
+							kind: "command",
+							priority: "bogus",
+							timestamp: Date.UTC(2026, 0, 1, 12, 0, 0),
+							content: "ok",
+						},
+					],
+				},
+			}),
+			{ ...BASE_OPTIONS, expanded: true },
+			theme,
+		);
+		expect(normalized.render(160)).toEqual([
+			"[accent]⚡[/accent] [b]Wakeup[/b] [dim]·[/dim] cmd-9 [dim](command)[/dim]",
+			"  [dim][Message] sender=cmd-9 kind=command priority=normal timestamp=2026-01-01T12:00:00.000Z[/dim]",
+			"  ok",
+		]);
 
 		const expandedString = renderWakeupMessage(
 			makeMessage({ details: undefined, content: "raw line 1\nraw line 2" }),

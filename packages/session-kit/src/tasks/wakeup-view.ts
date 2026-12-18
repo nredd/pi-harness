@@ -49,9 +49,18 @@ function extractNotices(details: unknown): WakeupNotice[] {
 			typeof item.senderId === "string" &&
 			typeof item.kind === "string" &&
 			typeof item.content === "string" &&
-			typeof item.timestamp === "number"
+			typeof item.timestamp === "number" &&
+			Number.isFinite(item.timestamp)
 		) {
-			notices.push(item as unknown as WakeupNotice);
+			notices.push({
+				version: 1,
+				sessionId: typeof item.sessionId === "string" ? item.sessionId : "",
+				senderId: item.senderId,
+				kind: item.kind as WakeupNotice["kind"],
+				priority: item.priority === "high" ? "high" : "normal",
+				timestamp: item.timestamp,
+				content: item.content,
+			});
 		}
 	}
 	return notices;
@@ -123,7 +132,7 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 	if (options.expanded) {
 		if (notices.length > 0) {
 			for (const notice of notices) {
-				const noticePriority = notice.priority ?? "normal";
+				const noticePriority = notice.priority === "high" ? "high" : "normal";
 				const iso = new Date(notice.timestamp).toISOString();
 				const header = `[Message] sender=${sanitizeWakeupLine(notice.senderId)} kind=${sanitizeWakeupLine(notice.kind)} priority=${noticePriority} timestamp=${iso}`;
 				rest.push(`  ${theme.fg("dim", header)}`);

@@ -10,6 +10,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { WAKEUP_ENQUEUE_EVENT, type WakeupNotice } from "../contracts.ts";
+import type { WakeupMessageDetails } from "./wakeup-view.ts";
 
 /** Custom message type emitted by the wakeup outbox. */
 export const WAKEUP_MESSAGE_TYPE = "session-kit:wakeup";
@@ -156,7 +157,7 @@ export class WakeupOutbox {
 						priority: highPriority ? "high" : "normal",
 						senders: batch.map((n) => n.senderId),
 						notices: batch,
-					},
+					} satisfies WakeupMessageDetails,
 				},
 				{ triggerTurn: true, deliverAs: "followUp" },
 			);

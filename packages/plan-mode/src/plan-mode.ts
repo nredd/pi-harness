@@ -238,7 +238,6 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	let shortcutInitialized = false;
 	let workflowAllowedToolNames: string[] | undefined;
 	let prePlanActiveTools: string[] | undefined;
-	let appliedPlanActiveTools: string[] | undefined;
 	let pendingWorkflowToolPolicy: PendingWorkflowToolPolicy | undefined;
 	let publishedContractMode: PlanModeContract | undefined;
 	let modeContractsRelevant = false;
@@ -1088,8 +1087,8 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	pi.on("context_with_system", async (event, ctx) => {
 		resolvePendingWorkflowToolPolicy(ctx);
 		const result = implementationRetention.transformContext(event.messages, state);
-		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
 		const guardedMessages = guardTrailingAutoTransition(result.messages);
+		if (result.clearActiveImplementationId) clearActiveImplementation(ctx);
 		const expectedContract: PlanModeContract = state.enabled
 			? state.executionMode === "auto"
 				? "plan-auto"
@@ -2499,21 +2498,16 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 					PLAN_ACTIVE_HELPER_TOOLS.has(name) ||
 					(desiredSet?.has(name) === true && !toolByName(name))),
 		);
-		if (safeSetActiveTools(narrowed)) {
-			appliedPlanActiveTools = [...narrowed];
-		}
+		safeSetActiveTools(narrowed);
 	}
 
 	function restorePrePlanActiveTools() {
 		const previous = prePlanActiveTools;
-		const applied = appliedPlanActiveTools;
 		prePlanActiveTools = undefined;
-		appliedPlanActiveTools = undefined;
 		if (!previous) return;
 		const currentActive = safeGetActiveTools();
 		const previousSet = new Set(previous);
-		const appliedSet = new Set(applied ?? []);
-		const addedDuringPlan = currentActive.filter((name) => !appliedSet.has(name) && !previousSet.has(name));
+		const addedDuringPlan = currentActive.filter((name) => !previousSet.has(name));
 		safeSetActiveTools([...previous, ...addedDuringPlan]);
 	}
 
@@ -2578,6 +2572,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 				state = previousState;
 				workflowAllowedToolNames = previousWorkflowAllowedToolNames;
 				pendingWorkflowToolPolicy = previousPendingWorkflowToolPolicy;
+				restorePrePlanActiveTools();
 				if (previousState.enabled) narrowActiveToolsForPlan(previousState);
 				if (workflowOwner !== previousOwner) {
 					workflowMutex.release(workflowOwner);
