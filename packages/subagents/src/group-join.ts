@@ -140,11 +140,11 @@ export class GroupJoinManager {
 		if (!group) return;
 		group.agentIds.delete(agentId);
 		group.completedRecords.delete(agentId);
+		if (group.completedRecords.size === 0 && group.timeoutHandle) {
+			clearTimeout(group.timeoutHandle);
+			group.timeoutHandle = undefined;
+		}
 		if (group.agentIds.size === 0) {
-			if (group.timeoutHandle) {
-				clearTimeout(group.timeoutHandle);
-				group.timeoutHandle = undefined;
-			}
 			this.groups.delete(groupId);
 			return;
 		}

@@ -230,13 +230,14 @@ describe("GroupJoinManager", () => {
 		expect(mgr.isGrouped("e")).toBe(false);
 		expect(mgr.isGrouped("c")).toBe(true);
 
-		// Removing all members with an armed timeout clears the timer and deletes the empty group.
+		// Removing the only completed member clears the armed timeout even while another member is still running.
 		expect(mgr.onAgentComplete(makeRecord("c"))).toBe("held");
 		mgr.removeAgent("c");
-		mgr.removeAgent("d");
 		vi.advanceTimersByTime(60_000);
 		expect(deliver).not.toHaveBeenCalled();
 		expect(mgr.isGrouped("c")).toBe(false);
+		expect(mgr.isGrouped("d")).toBe(true);
+		mgr.removeAgent("d");
 		expect(mgr.isGrouped("d")).toBe(false);
 
 		// Removing all members when no timeout was armed cleans up the empty group.

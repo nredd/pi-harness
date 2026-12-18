@@ -819,6 +819,42 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 
 		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
 	});
+
+	it("skips turn-group entries whose record was evicted before turn_end", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		await spawn(b, b.parentCtx, "evicted-early");
+		await spawn(b, b.parentCtx, "still-running");
+		runs.settle("evicted-early");
+		await vi.advanceTimersByTimeAsync(0);
+
+		// Retention sweep evicts the settled record before turn_end; only the live sibling remains.
+		await vi.advanceTimersByTimeAsync(65 * 60_000);
+		b.pi.sendMessage.mockClear();
+		turnEnd(b);
+
+		runs.settle("still-running");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("still-running done");
+		expect(sent[0]).not.toContain("Background agent group completed");
+	});
+
+	it("handles session switch flush when a registered turn group has no completed members yet", async () => {
+		vi.useFakeTimers();
+		controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		b.parentCtx.sessionManager.getSessionFile = () => `${hermetic!.dir}/session.jsonl`;
+		await Promise.all([spawn(b, b.parentCtx, "pending-a"), spawn(b, b.parentCtx, "pending-b")]);
+		turnEnd(b);
+
+		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "switch" });
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+	});
 });
 
 describe("router:outcome forwarding", () => {

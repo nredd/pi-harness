@@ -2411,34 +2411,37 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 
 	/**
-	 * Release a turn-deferred completion for `id` before a same-turn resume overwrites
-	 * its settled result, and drop `id` from `turnGroupSpawns` so it is not duplicated.
+	 * Release a turn-deferred completion for `record` before a same-turn resume overwrites
+	 * its settled result, and drop `record.id` from `turnGroupSpawns` so it is not duplicated.
 	 */
-	function releaseTurnGroupSpawn(id: string) {
-		const idx = turnGroupSpawns.indexOf(id);
+	function releaseTurnGroupSpawn(record: AgentRecord) {
+		const idx = turnGroupSpawns.indexOf(record.id);
 		if (idx === -1) return;
 		turnGroupSpawns.splice(idx, 1);
-		const record = manager.getRecord(id);
-		if (record?.completedAt != null && !record.resultConsumed) sendIndividualNudge(record);
+		sendIndividualNudge(record);
 	}
 
 	/** Register the ending turn's `group` and `smart` spawns, two or more, as one group. */
 	function registerTurnGroup() {
-		const ids = turnGroupSpawns;
+		const records = turnGroupSpawns.flatMap((id) => {
+			const record = manager.getRecord(id);
+			return record ? [record] : [];
+		});
 		turnGroupSpawns = [];
 		// One spawn is no group: it reports like any single completion.
-		if (ids.length < 2) {
-			const record = ids.length === 1 ? manager.getRecord(ids[0]!) : undefined;
+		if (records.length < 2) {
+			const record = records[0];
 			if (record?.completedAt != null && !record.resultConsumed) sendIndividualNudge(record);
 			return;
 		}
 		const groupId = `turn-${++turnGroupCounter}`;
-		groupJoin.registerGroup(groupId, ids);
+		groupJoin.registerGroup(
+			groupId,
+			records.map((record) => record.id),
+		);
 		// Members that finished before their turn ended had their completion
 		// deferred (see the manager's onComplete); feed them in now.
-		for (const id of ids) {
-			const record = manager.getRecord(id);
-			if (!record) continue;
+		for (const record of records) {
 			record.groupId = groupId;
 			if (record.completedAt != null && !record.resultConsumed) {
 				groupJoin.onAgentComplete(record);
@@ -3286,7 +3289,7 @@ Terse command-style prompts produce shallow, generic work.
 					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
-				releaseTurnGroupSpawn(existing.id);
+				releaseTurnGroupSpawn(existing);
 
 				if (runInBackground) {
 					const id = existing.id;
