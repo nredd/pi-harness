@@ -476,6 +476,21 @@ def _restore_managed_wsl_host(current: dict, previous: dict) -> bool:
     return True
 
 
+def _unmanaged_wsl_state(ext_dir: Path, cu_path: Path, computer_use: bool | None) -> tuple[bool, dict | None]:
+    """Resolve computer-use enablement when neither ``--wsl-host`` nor prior managed state exists."""
+    if not ext_dir.exists(follow_symlinks=False):
+        return (computer_use is True), None
+    if ext_dir.is_symlink():
+        require(computer_use is not True, "refusing a linked extensions directory")
+        return False, None
+    require(ext_dir.is_dir(), "refusing a non-directory extensions path")
+    if not cu_path.exists(follow_symlinks=False):
+        return (computer_use is True), None
+    raw_host = existing(cu_path).get("wsl_host")
+    active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
+    return (computer_use is not False and (computer_use is True or active_wsl)), None
+
+
 def wsl_computer_use_state(
     agent: Path,
     previous: dict,
@@ -483,28 +498,31 @@ def wsl_computer_use_state(
     descriptor: dict | None,
     *,
     computer_use: bool | None,
+    park: bool = False,
 ) -> tuple[bool, dict | None]:
     """Compute whether computer-use is enabled and any ``extensions/pi-computer-use.json`` update."""
     ext_dir = agent / "extensions"
     cu_path = ext_dir / "pi-computer-use.json"
-    has_previous = isinstance(previous.get("wslHost"), dict)
-    if descriptor is None and not has_previous:
-        if ext_dir.is_symlink() or not ext_dir.exists(follow_symlinks=False):
-            return (computer_use is True), None
-        require(ext_dir.is_dir(), "refusing a non-directory extensions path")
-        if not cu_path.exists(follow_symlinks=False):
-            return (computer_use is True), None
-        raw_host = existing(cu_path).get("wsl_host")
-        active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
-        return (computer_use is not False and (computer_use is True or active_wsl)), None
+    if descriptor is None and not isinstance(previous.get("wslHost"), dict):
+        return _unmanaged_wsl_state(ext_dir, cu_path, computer_use)
     require(not ext_dir.is_symlink(), "refusing a linked extensions directory")
+    if ext_dir.exists(follow_symlinks=False):
+        require(ext_dir.is_dir(), "refusing a non-directory extensions path")
     current = existing(cu_path)
     if computer_use is False:
-        return False, (current if _restore_managed_wsl_host(current, previous) else None)
+        restored = _restore_managed_wsl_host(current, previous)
+        if park:
+            state["wslHost"] = {**previous["wslHost"], "parked": True}
+        return False, (current if restored else None)
     if descriptor is not None:
         _restore_managed_wsl_host(current, previous)
         state["wslHost"] = {"prior": current.get("wsl_host"), "managed": descriptor}
         current["wsl_host"] = descriptor
+        return True, current
+    if previous["wslHost"].get("parked") and current.get("wsl_host") == previous["wslHost"].get("prior"):
+        parked = previous["wslHost"]["managed"]
+        state["wslHost"] = {"prior": previous["wslHost"].get("prior"), "managed": parked}
+        current["wsl_host"] = parked
         return True, current
     raw_host = current.get("wsl_host")
     active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
@@ -544,8 +562,11 @@ def render(
     options = settings.get("piHarness", {})
     computer_use = options.get("computerUse")
     require(computer_use is None or isinstance(computer_use, bool), "invalid computerUse preference")
-    effective_cu = False if (enterprise and computer_use is None and wsl_host is None) else computer_use
-    enable_cu, cu_file = wsl_computer_use_state(agent, previous, state, wsl_host, computer_use=effective_cu)
+    park_wsl = bool(enterprise and computer_use is None and wsl_host is None)
+    effective_cu = False if park_wsl else computer_use
+    enable_cu, cu_file = wsl_computer_use_state(
+        agent, previous, state, wsl_host, computer_use=effective_cu, park=park_wsl
+    )
     if enable_cu:
         specs = [
             "computer-use" if isinstance(spec, dict) and spec.get("source") == "computer-use" else spec

@@ -1802,7 +1802,7 @@ def test_wsl_host_restore_errors_concurrent_edit_and_rollback(
     ext_dir.rmdir()
 
 
-def test_wsl_host_symlinks_manual_edit_enterprise_and_replace_files(
+def test_wsl_host_symlinks_and_manual_edits(
     agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first_desc, _ = _wsl_descriptors()
@@ -1812,23 +1812,32 @@ def test_wsl_host_symlinks_manual_edit_enterprise_and_replace_files(
     ext_dir = agent / "extensions"
     cu_cfg = ext_dir / "pi-computer-use.json"
 
-    # Non-WSL symlinked extensions directory is allowed without --wsl-host, refused when managing wsl_host.
+    # Linked extensions dir allowed when computer-use is disabled, refused when enabled/managed.
     real_ext = tmp_path / "real-ext"
     real_ext.mkdir()
     ext_dir.symlink_to(real_ext)
     put(agent / "settings.json", {})
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    put(agent / "settings.json", {"piHarness": {"computerUse": True}})
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 1
+    put(agent / "settings.json", {})
     assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 1
     ext_dir.unlink()
 
-    # Non-directory extensions path fails closed without --wsl-host.
+    # Non-directory extensions path fails closed both without and with --wsl-host.
     ext_dir.write_text("file")
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 1
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 1
     ext_dir.unlink()
 
     # Empty real extensions directory without pi-computer-use.json succeeds cleanly.
     ext_dir.mkdir()
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    ext_dir.rmdir()
+
+    # Absent extensions directory is created cleanly when --wsl-host is supplied.
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert get(cu_cfg)["wsl_host"] == first_desc
 
     # Manual edit to wsl_host is preserved on both active omit and computerUse: false.
     put(cu_cfg, {"blocked_apps": ["Custom.exe"]})
@@ -1841,25 +1850,44 @@ def test_wsl_host_symlinks_manual_edit_enterprise_and_replace_files(
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
     assert get(cu_cfg)["wsl_host"] == manual_host
 
-    # Enterprise switch without computerUse: true suppresses inherited personal wsl_host cleanly.
+
+def test_wsl_host_enterprise_park_and_restore(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_desc, _ = _wsl_descriptors()
+    wsl_file = tmp_path / "wsl-host.json"
+    put(wsl_file, first_desc)
+    monkeypatch.setattr(doctor, "verify_wsl_descriptor", get)
+    cu_cfg = agent / "extensions" / "pi-computer-use.json"
+    manual_host = {**first_desc, "helper": "/mnt/c/Manual/windows-bridge.exe"}
+
+    # Enterprise switch suppresses personal wsl_host and switching back restores it.
+    cu_cfg.parent.mkdir()
     put(cu_cfg, {"blocked_apps": ["Custom.exe"]})
     put(agent / "settings.json", {})
     assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
     assert "~/current/packages/computer-use" in get(agent / "settings.json")["packages"]
-    put(
-        agent / "enterprise.local.json",
-        {
-            "version": 1,
-            "settings": {"defaultProvider": "work", "defaultModel": "x", "enabledModels": ["work/x"]},
-            "models": {"providers": {"work": {"models": [{"id": "a"}]}}},
-        },
-    )
+    enterprise_doc = {
+        "version": 1,
+        "settings": {"defaultProvider": "work", "defaultModel": "x", "enabledModels": ["work/x"]},
+        "models": {"providers": {"work": {"models": [{"id": "a"}]}}},
+    }
+    put(agent / "enterprise.local.json", enterprise_doc)
     assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
     assert {"source": "~/current/packages/computer-use", "extensions": []} in get(agent / "settings.json")[
         "packages"
     ]
     assert "wsl_host" not in get(cu_cfg)
     (agent / "enterprise.local.json").unlink()
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert "~/current/packages/computer-use" in get(agent / "settings.json")["packages"]
+    assert get(cu_cfg)["wsl_host"] == first_desc
+    put(cu_cfg, {"blocked_apps": ["Custom.exe"], "wsl_host": manual_host})
+    put(agent / "enterprise.local.json", enterprise_doc)
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    (agent / "enterprise.local.json").unlink()
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert get(cu_cfg)["wsl_host"] == manual_host
 
 
 def test_replace_files_rejects_linked_parent_before_writes(agent: Path, tmp_path: Path) -> None:
