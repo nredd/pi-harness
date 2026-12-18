@@ -7,8 +7,23 @@ import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
 import { deferred, GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
-import { FINAL, reload, rowOf } from "../../../todo/tests/host/todo-support.ts";
 import { loadExtension } from "./support.ts";
+
+const FINAL = "ALL ROWS DONE";
+
+function rowOf(target: InteractiveHarness, pattern: RegExp): number {
+	const rows = target.viewport();
+	const row = rows.findIndex((text) => pattern.test(text));
+	if (row < 0) throw new Error(`Missing row ${pattern}:\n${rows.join("\n")}`);
+	return row;
+}
+
+async function reload(target: InteractiveHarness): Promise<void> {
+	target.input("/reload");
+	target.input("\r");
+	await target.settle();
+	expect(target.viewport().join("\n")).toContain("Reloaded keybindings");
+}
 
 let stack: GoalStack;
 let host: InteractiveHarness;
@@ -34,7 +49,18 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 		...stack.prepareModels(),
 		useModelRuntimeStream: true,
 		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
-		allowedToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "todo", "Agent", "get_subagent_result"],
+		allowedToolNames: [
+			"bash",
+			"read",
+			"edit",
+			"write",
+			"grep",
+			"find",
+			"ls",
+			"update_steps",
+			"Agent",
+			"get_subagent_result",
+		],
 		extensionFactories: factories,
 	});
 	return host.harness;
@@ -195,7 +221,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		tool("grep", { pattern: "alpha", path: "." }),
 		tool("find", { pattern: "*.txt" }),
 		tool("ls", { path: "." }),
-		tool("todo", { action: "create", subject: "Check every row" }),
+		tool("update_steps", { steps: [{ title: "Check every row", status: "in_progress" }] }),
 		tool("no_such_tool", { anything: 1 }),
 		agent("foreground child", false),
 		agent("fetched child", true),
@@ -223,7 +249,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	for (const expected of ["$ printf", "read notes.txt", "edit notes.txt", "write new.txt", "no_such_tool"])
 		expect(screen).toContain(expected);
 	expect(screen.match(/notified child/g)?.length, screen).toBeGreaterThanOrEqual(2);
-	for (const name of ["read", "edit", "write", "grep", "find", "ls", "todo", "Agent", "get_subagent_result"]) {
+	for (const name of ["read", "edit", "write", "grep", "find", "ls", "update_steps", "Agent", "get_subagent_result"]) {
 		const results = outcomes(h, name);
 		expect(results.length, name).toBeGreaterThan(0);
 		expect(
@@ -233,7 +259,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	}
 	expect(outcomes(h, "bash").map((result) => result.isError)).toEqual([false, true]);
 
-	expect(screen).toMatch(/todo .*Check every row/);
+	expect(screen).toMatch(/Check every row/);
 	// More than ten distinct entries must really paint (headers are unverified stock expectations, no fork glyphs).
 	const headers = [
 		/^\s*\$ printf/m,
@@ -244,7 +270,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		/^\s*grep\b/m,
 		/^\s*find\b/m,
 		/^\s*ls\b/m,
-		/^\s*todo\b.*Check every row/m,
+		/Check every row/,
 		/^\s*no_such_tool\b/m,
 		/foreground child/,
 		/fetched child/,
@@ -330,10 +356,13 @@ it.each([
 	child.setResponses([fauxAssistantMessage("CHILD HISTORY PROOF")]);
 
 	h.setResponses([
-		fauxAssistantMessage([fauxToolCall("todo", { action: "create", subject: "History task" })], {
-			timestamp: Date.parse("2000-06-01T12:00:00Z"),
-			stopReason: "toolUse",
-		}),
+		fauxAssistantMessage(
+			[fauxToolCall("update_steps", { steps: [{ title: "History task", status: "in_progress" }] })],
+			{
+				timestamp: Date.parse("2000-06-01T12:00:00Z"),
+				stopReason: "toolUse",
+			},
+		),
 		fauxAssistantMessage(
 			[
 				fauxToolCall("Agent", {
@@ -350,13 +379,13 @@ it.each([
 	]);
 
 	await host.submit("go");
-	expect(outcomes(h, "todo").map((r) => r.isError)).toEqual([false]);
+	expect(outcomes(h, "update_steps").map((r) => r.isError)).toEqual([false]);
 	expect(outcomes(h, "Agent").map((r) => r.isError)).toEqual([false]);
 	expect(host.viewport().join("\n")).toContain(FINAL);
 	host.resize(columns, 90);
 	await host.settle();
 	const assertRows = (narrow = false) => {
-		const task = rowOf(host, /todo .*History task/);
+		const task = rowOf(host, /History task/);
 		const agent = rowOf(
 			host,
 			narrow ? /Interacted with Agent\s+@general/ : /Interacted with Agent\s+@general-purpose\s+history child/,
@@ -406,7 +435,7 @@ it.each([
 			];
 		}),
 	).toEqual([
-		["todo", Date.parse("2000-06-01T12:00:00Z")],
+		["update_steps", Date.parse("2000-06-01T12:00:00Z")],
 		["Agent", Date.parse("2001-06-01T12:00:00Z")],
 		[FINAL, Date.parse("2002-06-01T12:00:00Z")],
 	]);
