@@ -1528,6 +1528,32 @@ test("skill catalog visibility respects hidden pins and disabled deferral", asyn
 			["pinned", "visible"],
 		);
 	}
+
+	const dirRoot = makeTestTempDir("dce-skill-catalog-", onTestFinished);
+	const localRoot = path.join(dirRoot, "local");
+	const pkgRoot = path.join(dirRoot, "pkg");
+	fs.mkdirSync(path.join(localRoot, "local-tool"), { recursive: true });
+	fs.mkdirSync(path.join(pkgRoot, "linked-pkg"), { recursive: true });
+	fs.writeFileSync(path.join(localRoot, "local-tool", "SKILL.md"), "local");
+	fs.writeFileSync(path.join(pkgRoot, "linked-pkg", "SKILL.md"), "pkg");
+	fs.symlinkSync(path.join(pkgRoot, "linked-pkg"), path.join(localRoot, "linked-pkg"));
+	const dirSkills = [
+		{ name: "local-tool", description: "Local dir skill", filePath: path.join(localRoot, "local-tool", "SKILL.md") },
+		{ name: "linked-pkg", description: "Symlinked skill", filePath: path.join(localRoot, "linked-pkg", "SKILL.md") },
+	];
+	config = { enabled: true, deferSkills: true, activeSkills: [], activeSkillDirs: [localRoot] };
+	const dirRegistered = new Map();
+	registerDeferredTools(
+		{ registerTool: (tool) => dirRegistered.set(tool.name, tool) },
+		{ catalog: () => [] },
+		() => config,
+		() => dirSkills,
+	);
+	const dirRows = await dirRegistered.get("list_capabilities").execute("catalog", { kind: "skill" });
+	assert.deepEqual(Object.fromEntries(dirRows.details.rows.map((row) => [row.name, row.state])), {
+		"linked-pkg": "deferred",
+		"local-tool": "active",
+	});
 });
 
 async function reviewRuntime(t, config, customTools = []) {

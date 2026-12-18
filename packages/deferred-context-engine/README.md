@@ -177,6 +177,8 @@ are covered in `tests/config.test.ts`.
 | `enabled` | `true` | `false` restores the full tool set |
 | `deferByDefault` | `true` | Defer unpinned tools |
 | `deferSkills` | `true` | Skill index via search |
+| `activeSkills` | `[]` | Always keep named visible skills in the prompt index |
+| `activeSkillDirs` | `[]` | Keep visible skills whose `realpath` resides inside these directories (`~` expanded) in the prompt index; symlinked package skills pointing outside stay governed by `activeSkills` |
 | `deduplicateContext` | `true` | Identical context blocks once |
 | `promotionLifetime` | `run` | `session` keeps promotions across settles |
 | `maxSearchResults` | `3` | Cap per search |

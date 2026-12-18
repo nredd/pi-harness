@@ -41,6 +41,7 @@ export interface Config {
 	blockedTools: string[];
 	blockedPrefixes: string[];
 	activeSkills: string[];
+	activeSkillDirs: string[];
 	compactSchemas: CompactSchemas;
 	toolPriority: string[];
 }

@@ -89,6 +89,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
         {
             "alwaysActive": ["local_pin"],
             "activeSkills": ["local"],
+            "activeSkillDirs": ["~/custom-skills"],
             "neverDefer": ["local_pin"],
             "blockedTools": ["other"],
             "blockedPrefixes": ["private_"],
@@ -124,8 +125,10 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     assert pins["blockedTools"] == ["other"]
     assert pins["blockedPrefixes"] == ["private_"]
     assert "local" in pins["neverDefer"]
-    assert "local" in pins["activeSkills"]
-    assert "ship-issue" in pins["activeSkills"]
+    assert {"local", "ship-issue", "code-review", "shipping-contract", "get-it-merged"} <= set(
+        pins["activeSkills"]
+    )
+    assert {"~/custom-skills", "~/.agents/skills", "~/.pi/agent/skills"} <= set(pins["activeSkillDirs"])
     assert {"git_status", "ssh_exec", "monitor_start", "local_pin"} <= set(pins["alwaysActive"]) & set(
         pins["neverDefer"]
     )
@@ -511,7 +514,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     options = {
         "router": {"profiles": PROFILES},
         "webSearch": {"provider": "brave", "fetchRouting": {"allowRemoteHostedProviders": True}},
-        "deferredTools": {"activeSkills": ["personal", "shared"]},
+        "deferredTools": {"activeSkills": ["personal", "shared"], "activeSkillDirs": ["~/personal-skills"]},
     }
     choices = {
         "defaultProvider": "router",
@@ -539,11 +542,13 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert get(web)["native"] == "unchanged"
     assert "personal" not in get(tools)["activeSkills"]
+    assert "~/personal-skills" not in get(tools)["activeSkillDirs"]
     assert {"shared", "dialog"} <= set(get(tools)["activeSkills"])
     work.unlink()
     assert configure(agent) == 0
     assert choices.items() <= get(cfg).items()
     assert "personal" in get(tools)["activeSkills"]
+    assert "~/personal-skills" in get(tools)["activeSkillDirs"]
     assert get(web)["provider"] == "brave"
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"]
     edited = get(cfg)
@@ -553,6 +558,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert "provider" not in get(web)
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert "personal" not in get(tools)["activeSkills"]
+    assert "~/personal-skills" not in get(tools)["activeSkillDirs"]
     assert get(agent / settings.STATE) == {}
 
 
@@ -952,6 +958,7 @@ def test_provider_alone_cannot_identify_a_prior_work_profile(agent: Path) -> Non
     "options",
     [
         {"deferredTools": {"activeSkills": "one"}},
+        {"deferredTools": {"activeSkillDirs": "one"}},
         {"deferredTools": {"alwaysActive": [42]}},
         {"webSearch": {"searchRouting": {"providers": []}}},
         {"webSearch": {"searchRouting": {"providers": ["duckduckgo", "DuckDuckGo"]}}},
