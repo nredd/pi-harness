@@ -1,0 +1,215 @@
+import type { CompactionResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it } from "vitest";
+import {
+	collectOrchestrationSpine,
+	enrichCompactionResult,
+	formatOrchestrationSpine,
+	hasOrchestrationState,
+} from "../../src/compaction/spine.ts";
+import { defaultConfig } from "../../src/config.ts";
+import { PLAN_MODE_STATE_SNAPSHOT_EVENT, STEPS_QUERY_EVENT, TASKS_QUERY_EVENT } from "../../src/contracts.ts";
+import { register as registerGoal } from "../../src/goal/index.ts";
+import { coordination } from "../../src/shared.ts";
+import { register as registerWatchdog } from "../../src/watchdog/index.ts";
+
+function fakeCtx(sessionId = "s1"): ExtensionContext {
+	return {
+		sessionManager: {
+			getSessionId: () => sessionId,
+			getBranch: () => [],
+		},
+	} as unknown as ExtensionContext;
+}
+
+describe("Orchestration Spine", () => {
+	it("returns an empty spine cleanly when zero listeners and no state exist", () => {
+		const { pi } = createRecordingPi();
+		const spine = collectOrchestrationSpine(pi, fakeCtx());
+		expect(hasOrchestrationState(spine)).toBe(false);
+		expect(formatOrchestrationSpine(spine)).toBe("");
+
+		const base: CompactionResult = {
+			summary: "Existing summary",
+			firstKeptEntryId: "e1",
+			tokensBefore: 1000,
+		};
+		const enriched = enrichCompactionResult(base, spine);
+		expect(enriched.summary).toBe("Existing summary");
+		expect((enriched.details as { orchestrationSpine: unknown }).orchestrationSpine).toEqual(spine);
+	});
+
+	it("collects all 6 live sources, renders bounded <orchestration_state>, and enriches idempotently", () => {
+		const { pi } = createRecordingPi();
+		const shared = coordination(pi);
+		shared.getGoal = () => ({
+			objective: "Ship #1791",
+			status: "active",
+			turns: 3,
+			maxTurns: 30,
+			tokens: 1000,
+			reason: "working",
+		});
+		shared.getWatchdog = () => ({
+			assignment: "a-1",
+			status: "active",
+			epoch: 2,
+			events: [],
+			nudges: 0,
+			deferrals: 0,
+			actionables: 0,
+			receipt: { assignment: "a-1", epoch: 2, result: "actionable" },
+			stall: "cap",
+		});
+		pi.events.on(PLAN_MODE_STATE_SNAPSHOT_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({
+				active: true,
+				mode: "manual",
+				phase: "executing",
+				planTitle: "Core Upgrade",
+				plan: "Step 1: build engine",
+				replanTriggers: ["API changed"],
+			});
+		});
+		pi.events.on(STEPS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({
+				version: 1,
+				sessionId: "s1",
+				steps: [{ title: "Build tasks", status: "in_progress" }],
+				updatedAt: 1,
+			});
+		});
+		pi.events.on(TASKS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({
+				version: 1,
+				sessionId: "s1",
+				tasks: [
+					{
+						id: "cmd-1",
+						kind: "command",
+						title: "npm test",
+						status: "running",
+						startedAt: 1,
+						summary: "running tests",
+					},
+				],
+				getControls: () => undefined,
+			});
+		});
+
+		const spine = collectOrchestrationSpine(pi, fakeCtx(), {
+			read: new Set(["src/a.ts", "src/b.ts"]),
+			written: new Set(["src/b.ts"]),
+			edited: new Set(["src/c.ts"]),
+		});
+		expect(hasOrchestrationState(spine)).toBe(true);
+		expect(spine.fileOps).toEqual({ read: ["src/a.ts"], modified: ["src/b.ts", "src/c.ts"] });
+
+		const rendered = formatOrchestrationSpine(spine);
+		expect(rendered).toContain("<orchestration_state>");
+		expect(rendered).toContain("Goal: [active] Ship #1791");
+		expect(rendered).toContain("Orchestrator: [active] assignment=a-1 epoch=2 receipt=actionable stall=cap");
+		expect(rendered).toContain('Plan: mode=manual phase=executing active=true "Core Upgrade"');
+		expect(rendered).toContain("Replan triggers: API changed");
+		expect(rendered).toContain("- [in_progress] Build tasks");
+		expect(rendered).toContain("- cmd-1 [command/running] npm test: running tests");
+		expect(rendered).toContain("Modified files: src/b.ts, src/c.ts");
+		expect(rendered).toContain("Read files: src/a.ts");
+
+		// Bounded truncation
+		const tiny = formatOrchestrationSpine(spine, 120);
+		expect(tiny).toContain("...[truncated]");
+		expect(tiny.length).toBeLessThanOrEqual(120);
+
+		// Idempotent enrichment
+		const first = enrichCompactionResult(
+			{ summary: "Summary body", firstKeptEntryId: "e2", tokensBefore: 5000, details: { extra: 1 } },
+			spine,
+		);
+		const second = enrichCompactionResult(first, spine);
+		expect(second.summary).toBe(first.summary);
+		expect((second.details as { extra: number }).extra).toBe(1);
+	});
+
+	it("handles minimal sections, empty fileOps, and malformed query replies", () => {
+		const { pi } = createRecordingPi();
+		const shared = coordination(pi);
+		shared.getGoal = () => ({
+			objective: "Minimal goal",
+			status: "active",
+			turns: 1,
+			maxTurns: 5,
+			tokens: 0,
+		});
+		shared.getWatchdog = () => ({
+			assignment: "a-2",
+			status: "active",
+			epoch: 0,
+			events: [],
+			nudges: 0,
+			deferrals: 0,
+			actionables: 0,
+		});
+		pi.events.on(PLAN_MODE_STATE_SNAPSHOT_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply(undefined);
+		});
+		pi.events.on(STEPS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({ version: 2, steps: [] });
+		});
+		pi.events.on(TASKS_QUERY_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({ version: 2, tasks: [] });
+		});
+
+		const emptyOpsSpine = collectOrchestrationSpine(pi, fakeCtx(), {
+			read: new Set(),
+			written: new Set(),
+			edited: new Set(),
+		});
+		expect(emptyOpsSpine.fileOps).toBeUndefined();
+		const text = formatOrchestrationSpine(emptyOpsSpine);
+		expect(text).toContain("Goal: [active] Minimal goal (1/5 turns)");
+		expect(text).toContain("Orchestrator: [active] assignment=a-2 epoch=0");
+
+		// Plan with active=true, no title/plan/replanTriggers, and read-only fileOps + modified-only fileOps
+		const { pi: pi2 } = createRecordingPi();
+		pi2.events.on(PLAN_MODE_STATE_SNAPSHOT_EVENT, (raw) => {
+			(raw as { reply: (s: unknown) => void }).reply({ active: true, mode: "auto", phase: "planning" });
+		});
+		const readOnlySpine = collectOrchestrationSpine(pi2, fakeCtx(), {
+			read: new Set(["only-read.ts"]),
+			written: new Set(),
+			edited: new Set(),
+		});
+		expect(formatOrchestrationSpine(readOnlySpine)).toContain("Read files: only-read.ts");
+		expect(formatOrchestrationSpine(readOnlySpine)).not.toContain("Modified files:");
+
+		const modOnlySpine = collectOrchestrationSpine(pi2, fakeCtx(), {
+			read: new Set(),
+			written: new Set(["only-mod.ts"]),
+			edited: new Set(),
+		});
+		expect(formatOrchestrationSpine(modOnlySpine)).toContain("Modified files: only-mod.ts");
+		expect(formatOrchestrationSpine(modOnlySpine)).not.toContain("Read files:");
+
+		// Plan inactive with planTitle / plan / neither
+		for (const planSnap of [
+			{ active: false, mode: "off", phase: "idle", planTitle: "Draft" },
+			{ active: false, mode: "off", phase: "idle", plan: "Body" },
+			{ active: false, mode: "off", phase: "idle" },
+		]) {
+			const { pi: pi3 } = createRecordingPi();
+			pi3.events.on(PLAN_MODE_STATE_SNAPSHOT_EVENT, (raw) => {
+				(raw as { reply: (s: unknown) => void }).reply(planSnap);
+			});
+			collectOrchestrationSpine(pi3, fakeCtx());
+		}
+
+		// Live getters registered by goal and watchdog modules
+		const { pi: piLive } = createRecordingPi();
+		registerGoal(piLive, defaultConfig());
+		registerWatchdog(piLive);
+		const liveSpine = collectOrchestrationSpine(piLive, fakeCtx());
+		expect(liveSpine.goal).toBeUndefined();
+		expect(liveSpine.watchdog).toBeUndefined();
+	});
+});

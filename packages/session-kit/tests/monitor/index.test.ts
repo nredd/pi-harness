@@ -124,9 +124,7 @@ describe("monitor extension", () => {
 			);
 		expect(start.isError).toBe(false);
 		expect(start.content[0].text).toMatch(/started m1 "w"/);
-		expect(ctx.ui.setWidget).toHaveBeenCalledWith("session-kit:monitors", expect.any(Function), {
-			placement: "aboveEditor",
-		});
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
 
 		await waitFor(() => f.sendMessage.mock.calls.length === 1, 6000);
 		const [msg, opts] = f.sendMessage.mock.calls[0] as [Any, Any];
@@ -142,41 +140,53 @@ describe("monitor extension", () => {
 
 		const stop = await f.tools.get("monitor_stop").execute("4", { id: "m1" }, undefined, undefined, ctx);
 		expect(stop.content[0].text).toContain("stopped");
-		expect(ctx.ui.setWidget).toHaveBeenLastCalledWith("session-kit:monitors", undefined);
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
 	});
 
-	it("binds the configured collapse shortcut and toggles only a visible widget", async () => {
+	it("publishes monitors via pi-harness:tasks:v1:changed and answers pi-harness:tasks:v1:query without mounting a widget", async () => {
 		const f = createMonitorHost();
-		const config = defaultConfig();
-		config.monitor.collapseKey = "alt+m";
-		register(f.pi, config);
-		expect([...f.shortcuts.keys()]).toEqual(["alt+m"]);
+		vi.mocked(f.bus.emit).mockImplementation((channel: string, data: unknown) => {
+			f.emitted.push([channel, data]);
+			for (const handler of f.bus.subscribers.get(channel) ?? []) handler(data);
+		});
+		const broadcasts: Any[] = [];
+		f.pi.events.on("pi-harness:tasks:v1:changed", (payload: unknown) => broadcasts.push(payload));
+		register(f.pi, defaultConfig());
+		expect(f.shortcuts.size).toBe(0);
 		const ctx = fakeCtx();
 		await f.emit("session_start", ctx);
-		const handler = f.shortcuts.get("alt+m").handler;
-		await handler({ hasUI: true });
-		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
 		await f.tools
 			.get("monitor_start")
-			.execute("1", { argv: ["node", "-e", STAY], name: "w" }, undefined, undefined, ctx);
-		const requestRender = vi.fn();
-		const factory = ctx.ui.setWidget.mock.calls[0]?.[1];
-		const component = factory({ requestRender }, { fg: (_c: string, t: string) => t });
-		expect(component.render(80)).toHaveLength(3);
-		await handler({ hasUI: false });
-		expect(component.render(80)).toHaveLength(3);
-		await handler({ hasUI: true });
-		expect(requestRender).toHaveBeenLastCalledWith(true);
-		expect(component.render(80)).toHaveLength(2);
-		await f.tools.get("monitor_stop").execute("2", { id: "w" }, undefined, undefined, ctx);
-	});
+			.execute("1", { argv: ["node", "-e", `console.log("hello");${STAY}`], name: "w" }, undefined, undefined, ctx);
+		expect(ctx.ui.setWidget).not.toHaveBeenCalled();
+		expect(broadcasts.length).toBeGreaterThan(0);
 
-	it("registers no shortcut when collapseKey is off", () => {
-		const f = createMonitorHost();
-		const config = defaultConfig();
-		config.monitor.collapseKey = "off";
-		register(f.pi, config);
-		expect(f.shortcuts.size).toBe(0);
+		let queried: Any;
+		f.pi.events.emit("pi-harness:tasks:v1:query", {
+			version: 1,
+			sessionId: ctx.sessionManager.getSessionId(),
+			reply: (state: Any) => {
+				queried = state;
+			},
+		});
+		expect(queried?.version).toBe(1);
+		expect(queried?.tasks).toHaveLength(1);
+		expect(queried?.tasks[0]).toMatchObject({ id: "m1", kind: "monitor", title: "w", status: "running" });
+
+		const controls = queried.getControls("m1");
+		expect(controls).toBeDefined();
+		expect(queried.getControls("unknown")).toBeUndefined();
+		expect(controls.readOutput(5).status).toBe("running");
+
+		// Ignores malformed or mismatched-session queries.
+		let ignored: Any;
+		f.pi.events.emit("pi-harness:tasks:v1:query", null);
+		f.pi.events.emit("pi-harness:tasks:v1:query", { version: 2, reply: (s: Any) => (ignored = s) });
+		f.pi.events.emit("pi-harness:tasks:v1:query", { version: 1, sessionId: "other", reply: (s: Any) => (ignored = s) });
+		expect(ignored).toBeUndefined();
+
+		await controls.stop();
+		expect(broadcasts.at(-1)?.tasks[0]?.status).toBe("stopped");
 	});
 
 	it("keeps passive output out of custom messages", async () => {
@@ -257,29 +267,31 @@ describe("monitor extension", () => {
 
 	it("announces each monitor once on pi.events as it starts and stops", async () => {
 		const f = createMonitorHost();
+		const lifecycle = () => f.emitted.filter(([c]) => c === MONITOR_STARTED_EVENT || c === MONITOR_STOPPED_EVENT);
 		register(f.pi, defaultConfig());
 		const ctx = fakeCtx("tui", "sess-E");
 		await f.emit("session_start", ctx);
-		expect(f.emitted).toEqual([]);
+		expect(lifecycle()).toEqual([]);
 		const start = (name: string) =>
 			f.tools.get("monitor_start").execute("1", { argv: ["node", "-e", STAY], name }, undefined, undefined, ctx);
 		await start("ci");
 		await start("log");
-		expect(f.emitted).toEqual([
+		expect(lifecycle()).toEqual([
 			[MONITOR_STARTED_EVENT, { sessionId: "sess-E", id: "m1", name: "ci", wake: false }],
 			[MONITOR_STARTED_EVENT, { sessionId: "sess-E", id: "m2", name: "log", wake: false }],
 		]);
 		f.emitted.length = 0;
 		await f.tools.get("monitor_stop").execute("2", { id: "m1" }, undefined, undefined, ctx);
-		expect(f.emitted).toEqual([[MONITOR_STOPPED_EVENT, { sessionId: "sess-E", id: "m1", name: "ci", wake: false }]]);
+		expect(lifecycle()).toEqual([[MONITOR_STOPPED_EVENT, { sessionId: "sess-E", id: "m1", name: "ci", wake: false }]]);
 		// Shutdown kills the rest silently, so it must announce them itself, once.
 		f.emitted.length = 0;
 		await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
-		expect(f.emitted).toEqual([[MONITOR_STOPPED_EVENT, { sessionId: "sess-E", id: "m2", name: "log", wake: false }]]);
+		expect(lifecycle()).toEqual([[MONITOR_STOPPED_EVENT, { sessionId: "sess-E", id: "m2", name: "log", wake: false }]]);
 	});
 
 	it("carries the wake condition and linked todo on both lifecycle events", async () => {
 		const f = createMonitorHost();
+		const lifecycle = () => f.emitted.filter(([c]) => c === MONITOR_STARTED_EVENT || c === MONITOR_STOPPED_EVENT);
 		register(f.pi, defaultConfig());
 		const ctx = fakeCtx("tui", "sess-L");
 		await f.emit("session_start", ctx);
@@ -288,17 +300,18 @@ describe("monitor extension", () => {
 		expect((await run({ name: "ci", match: "PASS|FAIL", todo: 3 })).isError).toBe(false);
 		expect((await run({ name: "poll", wake: true, todo: [4, 5, 4] })).isError).toBe(false);
 		const ci = { sessionId: "sess-L", id: "m1", name: "ci", wake: false, match: "PASS|FAIL", todos: [3] };
-		expect(f.emitted).toEqual([
+		expect(lifecycle()).toEqual([
 			[MONITOR_STARTED_EVENT, ci],
 			[MONITOR_STARTED_EVENT, { sessionId: "sess-L", id: "m2", name: "poll", wake: true, todos: [4, 5] }],
 		]);
 		f.emitted.length = 0;
 		await f.tools.get("monitor_stop").execute("2", { id: "m1" }, undefined, undefined, ctx);
-		expect(f.emitted).toEqual([[MONITOR_STOPPED_EVENT, ci]]);
+		expect(lifecycle()).toEqual([[MONITOR_STOPPED_EVENT, ci]]);
 	});
 
 	it("rejects a todo link that is not a positive integer id", async () => {
 		const f = createMonitorHost();
+		const lifecycle = () => f.emitted.filter(([c]) => c === MONITOR_STARTED_EVENT || c === MONITOR_STOPPED_EVENT);
 		register(f.pi, defaultConfig());
 		const ctx = fakeCtx("tui", "sess-V");
 		await f.emit("session_start", ctx);
@@ -306,7 +319,7 @@ describe("monitor extension", () => {
 			.get("monitor_start")
 			.execute("1", { argv: ["node", "-e", STAY], name: "bad", todo: 0 }, undefined, undefined, ctx);
 		expect(run.isError).toBe(true);
-		expect(f.emitted).toEqual([]);
+		expect(lifecycle()).toEqual([]);
 	});
 
 	it("runs headless monitors in child sessions only with fail-closed admission and live wake permission", async () => {
@@ -536,17 +549,25 @@ describe("monitor extension with controlled children", () => {
 		).toEqual(["list", "stop all"]);
 	});
 
-	it("publishes no started event when the widget refresh shuts the session down", async () => {
+	it("publishes no started event when a reentrant shutdown occurs during start change publication", async () => {
 		const { f, ctx, children, start } = await boot();
-		ctx.ui.setWidget.mockImplementationOnce(() => {
+		vi.mocked(f.bus.emit).mockImplementationOnce((channel: string, data: unknown) => {
+			f.emitted.push([channel, data]);
 			f.emitNow("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
 		});
 		const result = await start({ argv: ["fixture"], name: "refresh" });
 		await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
 		expect(result).toMatchObject({ isError: true, content: [{ text: "this session is shutting down" }] });
 		expect(children.last.alive).toBe(false);
-		expect(f.emitted.filter(([channel]) => channel === MONITOR_STARTED_EVENT)).toEqual([]);
-		expect(f.emitted.filter(([channel]) => channel === MONITOR_STOPPED_EVENT)).toEqual([]);
+		expect(f.emitted.filter(([channel]) => channel === MONITOR_STOPPED_EVENT)).toHaveLength(1);
+	});
+
+	it("rethrows unexpected non-MonitorError exceptions during monitor_start", async () => {
+		const { f, start } = await boot();
+		vi.mocked(f.bus.emit).mockImplementationOnce(() => {
+			throw new Error("unexpected bus failure");
+		});
+		await expect(start({ argv: ["fixture"], name: "boom" })).rejects.toThrow("unexpected bus failure");
 	});
 
 	it("describes exit codes, unknown codes and match triggers in /monitor list", async () => {

@@ -1,0 +1,229 @@
+import type { ExtensionCommandContext, SessionEntry, Theme } from "@earendil-works/pi-coding-agent";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
+import { ensureProvenance, HANDOFF_MESSAGE_TYPE } from "../../src/ergonomics/handoff.ts";
+import { register as registerErgonomics } from "../../src/ergonomics/index.ts";
+import { coordination } from "../../src/shared.ts";
+
+function makeHandoffHost(
+	options: {
+		hasUI?: boolean;
+		hasModel?: boolean;
+		hasAuth?: boolean;
+		streamError?: boolean;
+		streamResponse?: { stopReason: string; content: { type: string; text: string }[] };
+		overlayKeys?: string[];
+		editedText?: string;
+		newSessionCancelled?: boolean;
+		sessionName?: string;
+		sessionFile?: string | undefined;
+		emptyBranch?: boolean;
+	} = {},
+) {
+	const rec = createRecordingPi({
+		overrides: {
+			appendEntry: vi.fn(),
+			getSessionName: () => ("sessionName" in options ? options.sessionName : "Work Session"),
+		},
+	});
+	const pi = rec.pi;
+
+	const keys = [...(options.overlayKeys ?? ["\r"])];
+	const notify = vi.fn();
+	const seededMessages: unknown[] = [];
+	const newSession = vi.fn(
+		async (opts?: {
+			parentSession?: string;
+			withSession?: (nextCtx: { sendMessage: (m: unknown, o: unknown) => Promise<void> }) => Promise<void>;
+		}) => {
+			if (options.newSessionCancelled) return { cancelled: true };
+			if (opts?.withSession) {
+				await opts.withSession({
+					sendMessage: async (msg, sendOpts) => {
+						seededMessages.push({ msg, sendOpts });
+					},
+				});
+			}
+			return { cancelled: false };
+		},
+	);
+
+	const custom = vi.fn(
+		async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+			let resolved: unknown;
+			const comp = factory(
+				{ requestRender: vi.fn() },
+				{ fg: (_c: string, t: string) => t } as unknown as Theme,
+				{},
+				(v) => {
+					resolved = v;
+				},
+			) as { render: (w: number) => string[]; handleInput: (d: string) => void };
+			comp.render(80);
+			comp.handleInput("\x1b[5~"); // triggers requestRender
+			comp.handleInput(keys.shift() ?? "\x1b");
+			return resolved;
+		},
+	);
+
+	const editor = vi.fn(async () => options.editedText);
+	const streamSimple = vi.fn(() => ({
+		result: async () => {
+			if (options.streamError) throw new Error("offline");
+			return (
+				options.streamResponse ?? {
+					stopReason: "stop",
+					content: [{ type: "text", text: "# Synthesized Handoff\nContinue with tests." }],
+				}
+			);
+		},
+	}));
+
+	const entries: SessionEntry[] = options.emptyBranch
+		? []
+		: [
+				{
+					type: "message",
+					id: "u1",
+					parentId: null,
+					timestamp: "2026-01-01T00:00:00.000Z",
+					message: { role: "user", content: "Fix the bug", timestamp: 1 },
+				} as unknown as SessionEntry,
+				{
+					type: "message",
+					id: "u2",
+					parentId: "u1",
+					timestamp: "2026-01-01T00:00:00.500Z",
+					message: { role: "user", content: "   ", timestamp: 1.5 },
+				} as unknown as SessionEntry,
+				{
+					type: "message",
+					id: "a1",
+					parentId: "u2",
+					timestamp: "2026-01-01T00:00:01.000Z",
+					message: { role: "assistant", content: [{ type: "text", text: "Investigated root cause." }], timestamp: 2 },
+				} as unknown as SessionEntry,
+				{
+					type: "message",
+					id: "t1",
+					parentId: "a1",
+					timestamp: "2026-01-01T00:00:02.000Z",
+					message: {
+						role: "toolResult",
+						toolCallId: "tc1",
+						toolName: "read",
+						content: [{ type: "text", text: "file" }],
+						isError: false,
+						timestamp: 3,
+					},
+				} as unknown as SessionEntry,
+			];
+
+	const ctx = {
+		hasUI: options.hasUI ?? true,
+		model: options.hasModel === false ? undefined : { provider: "test", id: "m1" },
+		modelRegistry: {
+			hasConfiguredAuth: () => options.hasAuth ?? true,
+			streamSimple,
+		},
+		sessionManager: {
+			getSessionId: () => "src-sess-42",
+			getSessionFile: () => ("sessionFile" in options ? options.sessionFile : "/tmp/src-sess-42.jsonl"),
+			getBranch: () => entries,
+		},
+		ui: { notify, custom, editor },
+		newSession,
+	} as unknown as ExtensionCommandContext;
+
+	return { rec, pi, ctx, notify, custom, editor, newSession, seededMessages };
+}
+
+describe("/handoff", () => {
+	it("drafts synthesized brief, lets user edit via Ctrl+G, confirms, and seeds fresh session with provenance", async () => {
+		const host = makeHandoffHost({
+			overlayKeys: ["\x07", "\r"], // Ctrl+G -> edit -> Enter -> confirm
+			editedText: "Edited handoff brief",
+		});
+		coordination(host.pi).getGoal = () => ({
+			objective: "Finish #1487",
+			status: "active",
+			turns: 2,
+			maxTurns: 20,
+			tokens: 500,
+		});
+		registerErgonomics(host.pi);
+
+		await host.rec.commands.get("handoff")?.handler("focus on coverage", host.ctx);
+		expect(host.editor).toHaveBeenCalledTimes(1);
+		expect(host.newSession).toHaveBeenCalledWith(expect.objectContaining({ parentSession: "/tmp/src-sess-42.jsonl" }));
+		expect(host.seededMessages).toHaveLength(1);
+		const seeded = host.seededMessages[0] as {
+			msg: { customType: string; content: string };
+			sendOpts: { triggerTurn: boolean };
+		};
+		expect(seeded.msg.customType).toBe(HANDOFF_MESSAGE_TYPE);
+		expect(seeded.msg.content).toContain("Edited handoff brief");
+		expect(seeded.msg.content).toContain("src-sess-42");
+		expect(seeded.sendOpts.triggerTurn).toBe(false);
+	});
+
+	it("falls back deterministically offline when model/auth is unavailable or streaming fails", async () => {
+		const offline = makeHandoffHost({ hasUI: false, hasModel: false });
+		registerErgonomics(offline.pi);
+		await offline.rec.commands.get("handoff")?.handler("next step", offline.ctx);
+		expect(offline.seededMessages).toHaveLength(1);
+		const content = (offline.seededMessages[0] as { msg: { content: string } }).msg.content;
+		expect(content).toContain("# Session Handoff");
+		expect(content).toContain("next step");
+		expect(content).toContain("src-sess-42");
+
+		const errored = makeHandoffHost({ hasUI: false, streamError: true });
+		registerErgonomics(errored.pi);
+		await errored.rec.commands.get("handoff")?.handler("", errored.ctx);
+		expect(errored.seededMessages).toHaveLength(1);
+
+		const stopError = makeHandoffHost({
+			hasUI: false,
+			streamResponse: { stopReason: "error", content: [] },
+			sessionName: undefined,
+			sessionFile: undefined,
+			emptyBranch: true,
+		});
+		registerErgonomics(stopError.pi);
+		await stopError.rec.commands.get("handoff")?.handler("", stopError.ctx);
+		expect(stopError.seededMessages).toHaveLength(1);
+
+		const emptySynth = makeHandoffHost({
+			hasUI: true,
+			overlayKeys: ["\x07", "\r"],
+			editedText: undefined,
+			streamResponse: { stopReason: "stop", content: [{ type: "text", text: "   " }] },
+		});
+		registerErgonomics(emptySynth.pi);
+		await emptySynth.rec.commands.get("handoff")?.handler("", emptySynth.ctx);
+		expect(emptySynth.seededMessages).toHaveLength(1);
+	});
+
+	it("leaves session untouched when cancelled in overlay or when newSession is cancelled", async () => {
+		const cancelled = makeHandoffHost({ overlayKeys: ["\x1b"] });
+		registerErgonomics(cancelled.pi);
+		await cancelled.rec.commands.get("handoff")?.handler("", cancelled.ctx);
+		expect(cancelled.newSession).not.toHaveBeenCalled();
+		expect(cancelled.notify).toHaveBeenCalledWith("handoff cancelled", "info");
+
+		const sessionCancelled = makeHandoffHost({ hasUI: false, newSessionCancelled: true });
+		registerErgonomics(sessionCancelled.pi);
+		await sessionCancelled.rec.commands.get("handoff")?.handler("", sessionCancelled.ctx);
+		expect(sessionCancelled.notify).toHaveBeenCalledWith("handoff cancelled", "info");
+
+		// Child session is ignored
+		const child = makeHandoffHost({ sessionName: "Explore#1a2b3c4d" });
+		registerErgonomics(child.pi);
+		await child.rec.commands.get("handoff")?.handler("", child.ctx);
+		expect(child.newSession).not.toHaveBeenCalled();
+
+		// ensureProvenance is idempotent
+		const already = ensureProvenance("Brief with src-sess-42", { sessionId: "src-sess-42" });
+		expect(already).toBe("Brief with src-sess-42");
+	});
+});

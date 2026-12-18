@@ -125,6 +125,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	};
 
 	shared.reconcilePlanMode = guardPlanMode;
+	shared.getGoal = () => goal;
 
 	const rebuild = (ctx: ExtensionContext): void => {
 		lastCtx = ctx;
@@ -157,6 +158,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		tracker.dispose();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
+		shared.getGoal = undefined;
 		goal = undefined;
 	});
 
