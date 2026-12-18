@@ -9,6 +9,12 @@ import Schema from "typebox/schema";
 import { test } from "vitest";
 import { modelLeaks, modelValues, TIER_REF } from "../../test-lib/src/model-guard.ts";
 import { RETIRED_WORKER_RULE, retiredWorkerRules } from "../../test-lib/src/review-policy.ts";
+import {
+	assessScriptOwnershipChange,
+	missingCoherenceOwnershipClauses,
+	parseCoherenceReport,
+	validateOwnershipFinding,
+} from "./fixtures/coherence-ownership.ts";
 import { frontmatterOf, type Json, manifest, pkgRoot, readJson, readText, walk } from "./fixtures/package.ts";
 
 const AGENTS = [
@@ -740,6 +746,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 		"Stacked implicit micro-assumptions",
 		"Chesterton's Fence",
 		"Copy-paste script/infra bloat",
+		"Misplaced package ownership / cross-boundary duplication",
 	]) {
 		assert.ok(body.includes(check), `review-coherence missing check: ${check}`);
 	}
@@ -748,6 +755,197 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	}
 	assert.ok(body.includes("`[blocking]`"));
 	assert.ok(body.includes("`[advisory]`"));
+});
+
+test("review-coherence enforces misplaced package ownership with mutation negative controls and local-patch rejections", () => {
+	const raw = readText("agents/review-coherence.md");
+	assert.deepEqual(missingCoherenceOwnershipClauses(raw), []);
+
+	// Mutation negative controls: dropping each ownership clause must be caught.
+	const mutations: [string, string, string][] = [
+		["misplaced package ownership, and stacked", "and stacked", "description mentions misplaced package ownership"],
+		[
+			"Before accepting any new helper, root script (e.g. under `scripts/`), CLI, or subsystem, identify which package or module owns the domain, state, or configuration and inspect its existing setup, lifecycle, command, and entrypoint paths (`find`, `grep`, `read`).",
+			"Inspect files before reporting.",
+			"refute inspects owning package setup and entrypoint paths",
+		],
+		[
+			"eight falsifiable structural checks",
+			"seven falsifiable structural checks",
+			"eight falsifiable structural checks",
+		],
+		[
+			"8. **Misplaced package ownership / cross-boundary duplication**:",
+			"8. **Other bloat**:",
+			"check 8 misplaced package ownership",
+		],
+		[
+			"distinguish genuinely repository-wide build, contract, coverage, checkout-installation, or read-only doctor tooling from single-package behavior",
+			"flag every root script unconditionally",
+			"distinguishes repo-wide tooling from single-package behavior",
+		],
+		["cite the owning package seam (`path:line`)", "mention the package name", "cites owning package seam path:line"],
+		[
+			"misplaced package ownership, cross-boundary duplication (even when duplicated constants currently match or a small local patch could synchronize drift while leaving the ownership split intact)",
+			"misplaced ownership only when drifted",
+			"blocking disposition covers misplaced ownership and matched constants",
+		],
+		[
+			"self-contained internal verbosity within the right owning module without cross-seam leakage",
+			"any non-crashing style issue",
+			"advisory scoped to right owning module",
+		],
+		[
+			"For parallel mechanisms, misplaced package ownership, or cross-boundary duplication, `simplification` must remove the misplaced script, helper, or subsystem and extend or reuse the owning package seam (`path:line`) -- never synchronize duplicated constants, align paths or env vars, or add drift-check tests that leave the ownership split intact.",
+			"Prefer minimal local diffs.",
+			"simplification requires removal and forbids local drift patches",
+		],
+	];
+	for (const [from, to, expectedClause] of mutations) {
+		assert.ok(
+			missingCoherenceOwnershipClauses(mutate(raw, from, to)).includes(expectedClause),
+			`mutation did not trip '${expectedClause}'`,
+		);
+	}
+
+	const round = {
+		mode: "whole",
+		originalBase: "1".repeat(40),
+		reviewBase: "1".repeat(40),
+		head: "2".repeat(40),
+	};
+	const binding = `Mode: ${round.mode}; Original base: ${round.originalBase}; Review base: ${round.reviewBase}; HEAD: ${round.head}`;
+	const seam = "packages/demo/src/setup.ts:12";
+	const misplaced = "scripts/demo-setup.mjs";
+	const validReport = [
+		binding,
+		"",
+		`[blocking] ${misplaced}:1 -- Misplaced package ownership / cross-boundary duplication: package-owned setup logic lives in a root script`,
+		`  evidence: inspected \`${seam}\` via find/grep/read; \`${misplaced}\` duplicates its config path and setup logic`,
+		"  maintenance-cost: splits setup truth across checkout root and owning package so future changes drift",
+		`  simplification: remove \`${misplaced}\` and extend \`${seam}\` so setup stays in the owning package`,
+	].join("\n");
+	assert.deepEqual(
+		validateOwnershipFinding(parseCoherenceReport(validReport), {
+			round,
+			misplacedPath: misplaced,
+			owningSeam: seam,
+		}),
+		[],
+	);
+
+	// Reject No findings., missing binding, advisory downgrade, and local drift workarounds.
+	assert.deepEqual(
+		validateOwnershipFinding(parseCoherenceReport(`${binding}\n\nNo findings.`), {
+			round,
+			misplacedPath: misplaced,
+			owningSeam: seam,
+		}),
+		["unexpected No findings. for misplaced package ownership"],
+	);
+	assert.ok(
+		validateOwnershipFinding(parseCoherenceReport(validReport.replace(`${binding}\n\n`, "")), {
+			round,
+			misplacedPath: misplaced,
+			owningSeam: seam,
+		}).includes("missing or mismatched round binding"),
+	);
+	assert.ok(
+		validateOwnershipFinding(parseCoherenceReport(validReport.replace("[blocking]", "[advisory]")), {
+			round,
+			misplacedPath: misplaced,
+			owningSeam: seam,
+		}).includes("expected [blocking] disposition, got [advisory]"),
+	);
+	for (const localPatch of [
+		`remove drift by synchronizing duplicated constants between \`${misplaced}\` and \`${seam}\``,
+		`align paths and env vars in \`${misplaced}\` to match \`${seam}\` and delete the mismatch`,
+		`keep the root script \`${misplaced}\` and add a drift-check test against \`${seam}\` to remove drift`,
+	]) {
+		const patched = validReport.replace(
+			`remove \`${misplaced}\` and extend \`${seam}\` so setup stays in the owning package`,
+			localPatch,
+		);
+		const errors = validateOwnershipFinding(parseCoherenceReport(patched), {
+			round,
+			misplacedPath: misplaced,
+			owningSeam: seam,
+		});
+		assert.ok(
+			errors.includes("simplification proposes a local drift workaround that leaves the ownership split intact"),
+			`expected rejection for: ${localPatch}`,
+		);
+	}
+
+	// Reject malformed/incomplete reports: wrong path, wrong check, missing seam/maintenance-cost/removal verb.
+	assert.deepEqual(
+		validateOwnershipFinding(
+			parseCoherenceReport(`${binding}\n\npreamble line\n[blocking] other.ts:1 -- Parallel mechanism: x`),
+			{
+				misplacedPath: misplaced,
+				owningSeam: seam,
+			},
+		),
+		[`missing finding targeting '${misplaced}'`],
+	);
+	const incomplete = [
+		`[blocking] ${misplaced}:1 -- Shallow pass-through: wrapper`,
+		"  evidence: checked diff",
+		"  simplification: keep wrapper",
+	].join("\n");
+	const incompleteErrors = validateOwnershipFinding(parseCoherenceReport(incomplete), {
+		misplacedPath: misplaced,
+		owningSeam: seam,
+	});
+	assert.equal(incompleteErrors.length, 5);
+
+	// Ownership evaluator distinguishes package-specific root scripts from repo-wide tooling.
+	assert.equal(
+		assessScriptOwnershipChange({
+			scriptPath: misplaced,
+			scope: "package-specific",
+			owningSeam: seam,
+			duplicatesPackageLogic: true,
+		}).disposition,
+		"blocking",
+	);
+	assert.equal(
+		assessScriptOwnershipChange({
+			scriptPath: misplaced,
+			scope: "package-specific",
+			owningSeam: seam,
+			constantsSynced: true,
+		}).disposition,
+		"blocking",
+	);
+	for (const localWorkaround of ["sync-constants", "align-env-paths", "parity-test"] as const) {
+		const res = assessScriptOwnershipChange({
+			scriptPath: misplaced,
+			scope: "package-specific",
+			owningSeam: seam,
+			localWorkaround,
+		});
+		assert.equal(res.disposition, "blocking");
+		assert.equal(res.requiredAction, "remove-and-reuse-seam");
+	}
+	assert.equal(
+		assessScriptOwnershipChange({
+			scriptPath: misplaced,
+			scope: "package-specific",
+		}).owningSeam,
+		"packages/<owner>",
+	);
+	assert.deepEqual(
+		assessScriptOwnershipChange({
+			scriptPath: "scripts/coverage.py",
+			scope: "repository-wide",
+		}),
+		{
+			disposition: "allowed",
+			reason: "repository-wide tooling is legitimately owned at checkout root",
+			requiredAction: "none",
+		},
+	);
 });
 
 test("orchestrator is an autonomous fleet driver preloading single-sourced skills/orchestrator/SKILL.md and shipping-contract, with no dotfiles-local paths", () => {

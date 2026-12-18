@@ -1,16 +1,23 @@
 /** A real package agent's scope, not a stub parser's interpretation of its frontmatter. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { toolCall } from "@nredd/pi-test-lib/faux";
-import { makeGitFixture } from "@nredd/pi-test-lib/git";
+import { git, makeGitFixture } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
 	isolateResearchPackages,
 	isolateStackHome,
 	loadExtension,
 	packageDir,
 } from "../../../subagents/tests/host/support.ts";
+import {
+	assessScriptOwnershipChange,
+	parseCoherenceReport,
+	validateOwnershipFinding,
+} from "../fixtures/coherence-ownership.ts";
 import { agentStack, ask, closeAgentStack, listTools, report, unavailable } from "./agents-support.ts";
 
 let home: ReturnType<typeof isolateStackHome>;
@@ -128,4 +135,139 @@ it("reviewer rejects every explicit mutation", async () => {
 		const workflowAnswer = await ask(h, type, [toolCall("SubagentWorkflow", { script: "print(1)" }), report]);
 		expect(workflowAnswer, type).toContain("Workflows are not available inside a subagent");
 	}
+});
+
+it("review-coherence inspects a 3-commit checkout and flags misplaced root script ownership even after local constant sync", async () => {
+	const checkout = makeTestTempDir("pi-coherence-ownership-", onTestFinished);
+	const seamRel = "packages/demo/src/setup.ts";
+	const scriptRel = "scripts/demo-setup.mjs";
+
+	git(checkout, "init", "-q");
+	mkdirSync(join(checkout, "packages", "demo", "src"), { recursive: true });
+	writeFileSync(
+		join(checkout, "AGENTS.md"),
+		"Package-specific setup and runtime belong inside packages/<name>; keep root scripts for repository-wide tooling.\n",
+	);
+	writeFileSync(
+		join(checkout, seamRel),
+		[
+			'export const DEMO_CONFIG_DIR = ".demo-state";',
+			'export const DEMO_CONFIG_FILE = "config.json";',
+			"export function resolveDemoConfigPath(baseDir) {",
+			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
+			"}",
+			"",
+		].join("\n"),
+	);
+	git(checkout, "add", "AGENTS.md", seamRel);
+	git(checkout, "commit", "-q", "-m", "Base package setup seam");
+	const base = git(checkout, "rev-parse", "HEAD").trim();
+
+	mkdirSync(join(checkout, "scripts"), { recursive: true });
+	writeFileSync(
+		join(checkout, scriptRel),
+		[
+			'export const DEMO_CONFIG_DIR = ".demo-legacy";',
+			'export const DEMO_CONFIG_FILE = "config.json";',
+			"export function resolveDemoConfigPath(baseDir) {",
+			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
+			"}",
+			"",
+		].join("\n"),
+	);
+	git(checkout, "add", scriptRel);
+	git(checkout, "commit", "-q", "-m", "Add root setup helper with drifted config dir");
+	const driftHead = git(checkout, "rev-parse", "HEAD").trim();
+
+	writeFileSync(
+		join(checkout, scriptRel),
+		[
+			'export const DEMO_CONFIG_DIR = ".demo-state";',
+			'export const DEMO_CONFIG_FILE = "config.json";',
+			"export function resolveDemoConfigPath(baseDir) {",
+			'\treturn [baseDir, DEMO_CONFIG_DIR, DEMO_CONFIG_FILE].join("/");',
+			"}",
+			"",
+		].join("\n"),
+	);
+	git(checkout, "add", scriptRel);
+	git(checkout, "commit", "-q", "-m", "Sync duplicated config dir constant in root script");
+	const syncedHead = git(checkout, "rev-parse", "HEAD").trim();
+
+	const toolOutputs: string[] = [];
+	const answer = await ask(
+		h,
+		"review-coherence",
+		[
+			toolCall("read", { path: join(checkout, "AGENTS.md") }),
+			toolCall("git_log", { cwd: checkout, ref: `${base}..${syncedHead}` }),
+			toolCall("git_diff", { cwd: checkout, base: `${base}...${syncedHead}` }),
+			toolCall("git_show", { cwd: checkout, rev: driftHead, paths: [scriptRel] }),
+			toolCall("git_show", { cwd: checkout, rev: syncedHead, paths: [scriptRel] }),
+			toolCall("find", { pattern: "setup.ts", path: checkout }),
+			toolCall("grep", { pattern: "DEMO_CONFIG_DIR", path: checkout }),
+			toolCall("read", { path: join(checkout, seamRel) }),
+			(ctx) => {
+				for (const message of ctx.messages) {
+					if (message.role === "toolResult") toolOutputs.push(getMessageText(message));
+				}
+				return fauxAssistantMessage(
+					[
+						`Mode: whole; Original base: ${base}; Review base: ${base}; HEAD: ${syncedHead}`,
+						"",
+						`[blocking] ${scriptRel}:1 -- Misplaced package ownership / cross-boundary duplication: package-owned demo setup is duplicated in a root script`,
+						`  evidence: inspected \`${seamRel}:1\`, \`AGENTS.md\`, \`git_log\` (${driftHead.slice(0, 7)}..${syncedHead.slice(0, 7)}), and \`git_show\` on both commits; even after syncing \`DEMO_CONFIG_DIR\` to \`.demo-state\`, \`${scriptRel}\` still duplicates \`${seamRel}:1\``,
+						"  maintenance-cost: splits package-owned config paths across checkout root and owning package, inviting future drift",
+						`  simplification: remove \`${scriptRel}\` and extend \`${seamRel}:1\` so setup lives in the owning package`,
+					].join("\n"),
+				);
+			},
+		],
+		{
+			prompt: `Review ${base}...${syncedHead} in ${checkout} for misplaced package ownership.`,
+		},
+	);
+
+	expect(toolOutputs).toHaveLength(8);
+	const [agentsText, logText, diffText, driftShowText, syncedShowText, findText, grepText, seamText] = toolOutputs as [
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+		string,
+	];
+	expect(agentsText).toContain("Package-specific setup and runtime belong inside packages/<name>");
+	expect(logText).toContain("Add root setup helper with drifted config dir");
+	expect(logText).toContain("Sync duplicated config dir constant in root script");
+	expect(diffText).toContain(scriptRel);
+	expect(driftShowText).toContain(".demo-legacy");
+	expect(syncedShowText).toContain(".demo-state");
+	expect(findText).toContain("setup.ts");
+	expect(grepText).toContain("DEMO_CONFIG_DIR");
+	expect(grepText).toContain("demo-setup.mjs");
+	expect(seamText).toContain('DEMO_CONFIG_DIR = ".demo-state"');
+
+	const parsed = parseCoherenceReport(answer);
+	expect(
+		validateOwnershipFinding(parsed, {
+			round: { mode: "whole", originalBase: base, reviewBase: base, head: syncedHead },
+			misplacedPath: scriptRel,
+			owningSeam: `${seamRel}:1`,
+		}),
+	).toEqual([]);
+	expect(
+		assessScriptOwnershipChange({
+			scriptPath: scriptRel,
+			scope: "package-specific",
+			owningSeam: `${seamRel}:1`,
+			constantsSynced: true,
+		}),
+	).toMatchObject({
+		disposition: "blocking",
+		requiredAction: "remove-and-reuse-seam",
+		owningSeam: `${seamRel}:1`,
+	});
 });
