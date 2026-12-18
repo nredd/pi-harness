@@ -16,7 +16,7 @@ The table in the job summary identifies each package and host, its verified sign
 | preset | JS/TS unit and host specialist surface tests in both engines |
 | computer-use | Async checks, the stock Pi launcher and the Python GTK fixture. Native reports come from Linux x64 LLVM and macOS headless Swift. |
 | Integration (pinned) | Workspace Vitest configurations on Node and Bun. Both engines also start a real stock Pi session. |
-| Scripts | The package checker, coverage accountant, installer, settings writer and doctor, measured by pytest with coverage.py |
+| Scripts | The package checker, coverage accountant, installer and doctor, measured by pytest with coverage.py |
 
 `Integration (latest)` runs the same tests against npm's current Pi release. It is an independent
 compatibility check. Only the pinned installation supplies the Integration report for coverage.

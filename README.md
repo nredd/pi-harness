@@ -32,7 +32,7 @@ candidate="$installs/$(git rev-parse HEAD)"
 make -s harness-install PREFIX="$candidate" INSTALL_ARGS=--json
 ```
 
-The same CLI is available as `uv run --no-sync python -m scripts.installer --prefix "$candidate"`.
+The same CLI is available as `uv run --no-sync python -m scripts.installer install --prefix "$candidate"`.
 It prints the installation path, or with `--json`, the `revision`, `root`, `cli` and `packages` paths.
 Build logs go to stderr. The installer extracts the committed source beside the destination, prepares
 the doctor's Python environment from `pyproject.toml`, installs the locked npm workspace,
@@ -42,8 +42,9 @@ paths and moves the completed directory into place only after all checks pass.
 
 ### Applying the preset
 
-Building a checkout leaves the user's settings alone. From the installed checkout, run the
-offline settings writer with an explicit destination before switching the launcher.
+Building a checkout leaves the user's settings alone. From the installed checkout, run
+`make harness-config` (or `.venv/bin/python -EsB -m scripts.installer configure`) with an explicit
+destination before switching the launcher.
 
 ```sh
 make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
