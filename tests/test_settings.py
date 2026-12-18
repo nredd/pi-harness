@@ -89,6 +89,7 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
         {
             "alwaysActive": ["local_pin"],
             "activeSkills": ["local"],
+            "activeSkillDirs": ["~/custom-skills"],
             "neverDefer": ["local_pin"],
             "blockedTools": ["other"],
             "blockedPrefixes": ["private_"],
@@ -124,8 +125,10 @@ def test_personal_defaults_and_reapply(agent: Path) -> None:
     assert pins["blockedTools"] == ["other"]
     assert pins["blockedPrefixes"] == ["private_"]
     assert "local" in pins["neverDefer"]
-    assert "local" in pins["activeSkills"]
-    assert "ship-issue" in pins["activeSkills"]
+    assert {"local", "ship-issue", "code-review", "shipping-contract", "get-it-merged"} <= set(
+        pins["activeSkills"]
+    )
+    assert {"~/custom-skills", "~/.agents/skills", "~/.pi/agent/skills"} <= set(pins["activeSkillDirs"])
     assert {"git_status", "ssh_exec", "monitor_start", "local_pin"} <= set(pins["alwaysActive"]) & set(
         pins["neverDefer"]
     )
@@ -240,7 +243,8 @@ def test_module_without_local_policy(agent: Path, monkeypatch: pytest.MonkeyPatc
     assert result.value.code == 0
     assert not (agent / "models.json").exists()
     assert not (agent / "models-store.json").exists()
-    assert not (agent / "keybindings.json").exists()
+    assert get(agent / "keybindings.json") == get(settings.PRESET)["keybindings"]
+    assert not (agent / "keybindings.json").stat().st_mode & 0o077
     assert "enabledModels" not in get(agent / "settings.json")
     assert get(agent / "subagents.json")["modelResolution"]["routerTiers"]
 
@@ -511,7 +515,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     options = {
         "router": {"profiles": PROFILES},
         "webSearch": {"provider": "brave", "fetchRouting": {"allowRemoteHostedProviders": True}},
-        "deferredTools": {"activeSkills": ["personal", "shared"]},
+        "deferredTools": {"activeSkills": ["personal", "shared"], "activeSkillDirs": ["~/personal-skills"]},
     }
     choices = {
         "defaultProvider": "router",
@@ -539,11 +543,13 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert get(web)["native"] == "unchanged"
     assert "personal" not in get(tools)["activeSkills"]
+    assert "~/personal-skills" not in get(tools)["activeSkillDirs"]
     assert {"shared", "dialog"} <= set(get(tools)["activeSkills"])
     work.unlink()
     assert configure(agent) == 0
     assert choices.items() <= get(cfg).items()
     assert "personal" in get(tools)["activeSkills"]
+    assert "~/personal-skills" in get(tools)["activeSkillDirs"]
     assert get(web)["provider"] == "brave"
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"]
     edited = get(cfg)
@@ -553,6 +559,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert "provider" not in get(web)
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert "personal" not in get(tools)["activeSkills"]
+    assert "~/personal-skills" not in get(tools)["activeSkillDirs"]
     assert get(agent / settings.STATE) == {}
 
 
@@ -952,6 +959,7 @@ def test_provider_alone_cannot_identify_a_prior_work_profile(agent: Path) -> Non
     "options",
     [
         {"deferredTools": {"activeSkills": "one"}},
+        {"deferredTools": {"activeSkillDirs": "one"}},
         {"deferredTools": {"alwaysActive": [42]}},
         {"webSearch": {"searchRouting": {"providers": []}}},
         {"webSearch": {"searchRouting": {"providers": ["duckduckgo", "DuckDuckGo"]}}},
@@ -1534,3 +1542,141 @@ def test_compact_tools_canonical_takes_precedence_over_legacy_on_first_apply(age
     compact = get(agent / "pi-compact-tools.json")
     assert compact["language"] == "en"
     assert compact["verbosity"] == "low"
+
+
+def test_keybindings_preserve_schema_overrides_and_idempotency(agent: Path) -> None:
+    defaults = get(settings.PRESET)["keybindings"]
+    assert configure(agent) == 0
+    path = agent / "keybindings.json"
+    assert get(path) == defaults
+    assert not path.stat().st_mode & 0o077
+
+    custom = {
+        "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+        "app.message.dequeue": "alt+d",
+        "app.interrupt": "ctrl+g",
+        "app.clear": [],
+        "interrupt": "ctrl+x",
+    }
+    put(path, custom)
+    assert configure(agent) == 0
+    expected = custom | {
+        "tui.altScreen.previousPrompt": defaults["tui.altScreen.previousPrompt"],
+        "tui.altScreen.nextPrompt": defaults["tui.altScreen.nextPrompt"],
+    }
+    assert list(get(path).items()) == list(expected.items())
+    stat = path.stat()
+    assert configure(agent) == 0
+    assert path.stat().st_ino == stat.st_ino
+    assert path.stat().st_mtime_ns == stat.st_mtime_ns
+
+
+def test_conflicting_legacy_keybindings_are_rejected_without_modifying_files(agent: Path) -> None:
+    put(agent / "keybindings.json", {"dequeue": "alt+d"})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+    with pytest.raises(doctor.Finding, match="conflicting legacy keybinding"):
+        settings.keybindings({}, {"dequeue": "alt+k"})
+    assert settings.keybindings({"dequeue": "alt+d"}, {"tui.altScreen.previousPrompt": "alt+up"}) == {
+        "dequeue": "alt+d",
+        "tui.altScreen.previousPrompt": "alt+up",
+    }
+
+
+def test_staged_doctor_rejects_invalid_keybindings_before_replace(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema = agent.parent / "keybindings.schema.json"
+    key_id = {"type": "string", "pattern": "^[a-z0-9+]+$"}
+    put(
+        schema,
+        {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"$schema": {"type": "string"}},
+            "additionalProperties": {"anyOf": [key_id, {"type": "array", "items": key_id}]},
+        },
+    )
+
+    def inspect(stage: Path, **_: object) -> list[doctor.Check]:
+        try:
+            count = doctor.keybindings(stage, schema)
+        except doctor.Finding as error:
+            return [doctor.Check("keybindings", "fail", str(error))]
+        return [doctor.Check("keybindings", "pass", "verified", count)]
+
+    monkeypatch.setattr(doctor, "run_doctor", inspect)
+    put(agent / "keybindings.json", {"app.message.dequeue": "alt+k"})
+    assert configure(agent) == 0
+    assert get(agent / "keybindings.json") == get(settings.PRESET)["keybindings"]
+
+    put(agent / "keybindings.json", {"app.message.dequeue": "alt+K"})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+@pytest.mark.parametrize("kind", ["symlink", "malformed", "array"])
+def test_keybindings_reject_link_malformed_and_array(agent: Path, kind: str) -> None:
+    assert configure(agent) == 0
+    path = agent / "keybindings.json"
+    if kind == "symlink":
+        target = agent.parent / "target.json"
+        put(target, {})
+        path.unlink()
+        path.symlink_to(target)
+    elif kind == "malformed":
+        path.write_text('{"bad"')
+    else:
+        path.write_text('["ctrl+c"]')
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+def test_keybindings_rollback_on_failed_replace(agent: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = agent / "keybindings.json"
+    replace = Path.replace
+    attempts = 0
+
+    def fail_on_settings(src: Path, dst: Path) -> Path:
+        nonlocal attempts
+        if dst == agent / "settings.json":
+            attempts += 1
+            raise OSError("disk full")
+        return replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "replace", fail_on_settings)
+        assert configure(agent) == 1
+    assert attempts == 1
+    assert not path.exists()
+
+    put(path, {"app.interrupt": "ctrl+g"})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "replace", fail_on_settings)
+        assert configure(agent) == 1
+    assert attempts == 2
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+def test_keybindings_concurrent_edit_aborts_before_replace(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = agent / "keybindings.json"
+    edited = {"app.interrupt": "alt+x"}
+    monkeypatch.setattr(installer, "verify", lambda *_: put(path, edited))
+    assert configure(agent) == 1
+    assert get(path) == edited
+
+
+def test_oversize_keybindings_leaves_previous_files_intact(
+    agent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(doctor, "LIMIT", 4096)
+    put(agent / "keybindings.json", {"app.interrupt": "a" * 5000})
+    before = {p: p.read_bytes() for p in agent.iterdir()}
+    assert configure(agent) == 1
+    assert before == {p: p.read_bytes() for p in agent.iterdir()}

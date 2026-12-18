@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isObject, isString } from "./decode.ts";
 import { readOnlyFlags } from "./fs-flags.ts";
@@ -157,17 +158,60 @@ export function effectivePolicy(config: Partial<Config>): Partial<Config> {
 	return config.enabled === false ? { ...config, deduplicateContext: false, deferSkills: false } : config;
 }
 
+function expandHome(target: string): string {
+	if (target === "~" || target.startsWith("~/")) {
+		return path.join(os.homedir(), target.slice(1));
+	}
+
+	return target;
+}
+
+function resolveRealPath(target: string): string {
+	const expanded = expandHome(target);
+
+	try {
+		return fs.realpathSync(expanded);
+	} catch {
+		return path.resolve(expanded);
+	}
+}
+
+function resolveActiveDirs(dirs: readonly string[] | undefined): string[] {
+	const resolved: string[] = [];
+
+	for (const dir of dirs || []) {
+		const trimmed = dir.trim();
+
+		if (trimmed) {
+			const real = resolveRealPath(trimmed);
+			resolved.push(real.endsWith(path.sep) ? real : real + path.sep);
+		}
+	}
+
+	return resolved;
+}
+
+function isSkillInDirs(skill: SkillLike, prefixes: readonly string[]): boolean {
+	if (prefixes.length === 0 || !skill.filePath) return false;
+	const skillPath = resolveRealPath(skill.filePath);
+
+	return prefixes.some((prefix) => skillPath.startsWith(prefix));
+}
+
 /** One partition for native options and the legacy text path. */
 export function partitionSkills(allSkills: SkillLike[], config: Partial<Config>) {
 	const visible = visibleSkills(allSkills);
 	const pins = new Set(config.activeSkills || []);
+	const activeDirs = resolveActiveDirs(config.activeSkillDirs);
 	const deferSkills = config.deferSkills !== false;
 
 	return {
 		visible,
 		deferSkills,
 		skills: deferSkills ? allSkills : visible,
-		promptSkills: deferSkills ? visible.filter((skill) => pins.has(skill.name)) : visible,
+		promptSkills: deferSkills
+			? visible.filter((skill) => pins.has(skill.name) || isSkillInDirs(skill, activeDirs))
+			: visible,
 	};
 }
 

@@ -219,10 +219,12 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   `compactTools` supplies the default `pi-compact-tools.json` settings (`language: "en"`,
   `verbosity: "medium"`, compact default mode, grouping enabled), and `planMode.defaultPlanTools`
   admits `exit_plan_mode` and read-only `manage_task` alongside `/plan auto` workflows.
+  Default keybindings (`tui.altScreen.previousPrompt`, `tui.altScreen.nextPrompt`, `app.message.dequeue`)
+  merge into `keybindings.json` only when missing, preserving user overrides and `$schema`.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
 
 Not included: global instructions (`AGENTS.md`), LAN, hardware, account, or credential details,
-private manifests, keybindings, and the machine skills `chezmoi-sync` and
+private manifests, and the machine skills `chezmoi-sync` and
 the home-automation skills. Those stay in dotfiles.
 
 ## Licenses

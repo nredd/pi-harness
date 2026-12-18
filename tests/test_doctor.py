@@ -12,8 +12,33 @@ import pytest
 from scripts import doctor
 
 CORPUS = Path(__file__).resolve().parents[1] / "packages/test-lib/tests/fixtures/enterprise-local"
+REAL_KEYBINDINGS_SCHEMA = (
+    Path(__file__).resolve().parents[1]
+    / "node_modules/@earendil-works/pi-coding-agent/schemas/keybindings.schema.json"
+)
 AGENT = Path("node_modules/@earendil-works/pi-coding-agent")
 MEMORY = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
+KEYBINDINGS_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {"$schema": {"type": "string"}},
+    "additionalProperties": {"$ref": "#/$defs/KeybindingValue"},
+    "$defs": {
+        "KeyId": {
+            "type": "string",
+            "pattern": (
+                r"^(?!.*(?:ctrl\+.*ctrl\+|shift\+.*shift\+|alt\+.*alt\+|super\+.*super\+))"
+                r"(?:(?:ctrl|shift|alt|super)\+){0,4}(?:[a-z0-9]|escape|enter|tab|space|up|down|left|right)$"
+            ),
+        },
+        "KeybindingValue": {
+            "anyOf": [
+                {"$ref": "#/$defs/KeyId"},
+                {"type": "array", "items": {"$ref": "#/$defs/KeyId"}},
+            ]
+        },
+    },
+}
 
 
 def write(path: Path, data: object) -> None:
@@ -69,6 +94,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     write(Path("package-lock.json"), {"packages": lock})
     write(agent / "settings.json", settings)
     write(AGENT / "schemas/settings.schema.json", {"properties": {key: {} for key in settings}})
+    write(AGENT / "schemas/keybindings.schema.json", KEYBINDINGS_SCHEMA)
     write(agent / "subscription-router.json", {"profiles": {"work": {"chain": [{"model": "test/model"}]}}})
     write(
         agent / "subagents.json",
@@ -102,6 +128,7 @@ def test_installed_checkout_is_read_only(
     assert rows == {
         "stock-pi": "pass",
         "settings-keys": "pass",
+        "keybindings": "skip",
         "owned-integrity": "pass",
         "enterprise-manifest": "skip",
         "router-startup": "pass",
@@ -523,3 +550,96 @@ def test_compact_tools_doctor_rejects_invalid_configs(home: Path, payload: dict,
     write(home / "pi-compact-tools.json", payload)
     with pytest.raises(doctor.Finding, match=reason):
         doctor.compact_tools(home, {"compact-tools"})
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({}, "pass"),
+        (
+            {
+                "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+                "tui.altScreen.previousPrompt": ["ctrl+shift+up", "ctrl+up", "alt+up"],
+                "app.message.dequeue": "alt+k",
+                "app.clear": [],
+                "interrupt": "ctrl+x",
+                "app.interrupt": "escape",
+            },
+            "pass",
+        ),
+        ({"app.message.dequeue": "alt+K"}, "fail"),
+        ({"app.message.dequeue": "alt+k\n"}, "fail"),
+        ({"app.message.dequeue": ["alt+k\n"]}, "fail"),
+        ({"app.clear": ""}, "fail"),
+        ({"app.clear": 123}, "fail"),
+        ({"app.clear": [""]}, "fail"),
+        ({"app.clear": [123]}, "fail"),
+        ({"$schema": 123}, "fail"),
+        ({"": "alt+k"}, "fail"),
+        ({" ": "alt+k"}, "fail"),
+        ({" app.clear ": "ctrl+c"}, "fail"),
+    ],
+)
+def test_keybindings_validation(home: Path, data: dict, expected: str) -> None:
+    assert checks(home)["keybindings"] == "skip"
+    write(home / "keybindings.json", data)
+    assert checks(home)["keybindings"] == expected
+
+
+@pytest.mark.parametrize("kind", ["malformed", "array", "symlink", "dangling-symlink"])
+def test_keybindings_rejects_malformed_and_symlinks(home: Path, kind: str) -> None:
+    path = home / "keybindings.json"
+    if kind == "malformed":
+        path.write_text('{"bad"')
+    elif kind == "array":
+        path.write_text('["ctrl+c"]')
+    elif kind == "symlink":
+        target = home.parent / "target.json"
+        write(target, {"app.message.dequeue": "alt+k"})
+        path.symlink_to(target)
+    else:
+        path.symlink_to(home.parent / "missing.json")
+    assert checks(home)["keybindings"] == "fail"
+
+
+def test_keybindings_compatibility_with_shipped_pi_schema(home: Path) -> None:
+    if not REAL_KEYBINDINGS_SCHEMA.exists():
+        pytest.skip("requires installed node_modules")
+    defaults = json.loads(
+        (Path(__file__).resolve().parents[1] / "packages/preset/settings/defaults.json").read_text()
+    )["keybindings"]
+    path = home / "keybindings.json"
+    write(path, defaults | {"$schema": "https://pi.dev/schemas/keybindings.schema.json", "app.clear": []})
+    assert doctor.keybindings(home, REAL_KEYBINDINGS_SCHEMA) == 5
+    for bad in (
+        {"app.message.dequeue": "alt+K"},
+        {"app.message.dequeue": "alt+k\n"},
+        {"app.message.dequeue": ["alt+k\n"]},
+        {"$schema": 123},
+    ):
+        write(path, bad)
+        with pytest.raises(doctor.Finding, match="invalid keybindings configuration"):
+            doctor.keybindings(home, REAL_KEYBINDINGS_SCHEMA)
+
+
+def test_custom_schema_flag_keeps_pi_keybindings_schema(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    custom = home.parent / "custom-settings.schema.json"
+    write(custom, {"properties": {k: {} for k in json.loads((home / "settings.json").read_text())}})
+    write(home / "keybindings.json", {"app.message.dequeue": "alt+k"})
+    pi_root = home.parent / "patched-pi"
+    write(pi_root / "package.json", {"version": "1.10.0", "bin": {"pi": "cli.js"}})
+    cli = pi_root / "cli.js"
+    cli.write_text("throw new Error('doctor must not execute Pi');")
+    cli.chmod(0o755)
+    Path("node_modules/.bin/pi").unlink()
+    Path("node_modules/.bin/pi").symlink_to(cli.absolute())
+    write(pi_root / "schemas/keybindings.schema.json", KEYBINDINGS_SCHEMA)
+    monkeypatch.setattr(doctor, "PI", pi_root)
+    assert doctor.main(["--agent-dir", str(home), "--schema", str(custom), "--json"]) == 0
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["settings-keys"] == "pass"
+    assert rows["keybindings"] == "pass"
+    write(home / "keybindings.json", {"app.message.dequeue": "alt+K"})
+    assert doctor.main(["--agent-dir", str(home), "--schema", str(custom), "--json"]) == 1

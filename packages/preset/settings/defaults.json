@@ -12,6 +12,11 @@
 		"terminal": { "showTerminalProgress": false },
 		"warnings": { "anthropicExtraUsage": false }
 	},
+	"keybindings": {
+		"tui.altScreen.previousPrompt": ["ctrl+shift+up", "ctrl+up", "alt+up"],
+		"tui.altScreen.nextPrompt": ["ctrl+shift+down", "ctrl+down", "alt+down"],
+		"app.message.dequeue": "alt+k"
+	},
 	"packages": [
 		"preset",
 		"compact-tools",
@@ -126,7 +131,16 @@
 			"read_text"
 		],
 		"neverDefer": ["goal_update"],
-		"activeSkills": ["coding-like-redd", "diagnosing-bugs", "tdd", "ship-issue"]
+		"activeSkills": [
+			"coding-like-redd",
+			"diagnosing-bugs",
+			"tdd",
+			"ship-issue",
+			"code-review",
+			"shipping-contract",
+			"get-it-merged"
+		],
+		"activeSkillDirs": ["~/.agents/skills", "~/.pi/agent/skills"]
 	},
 	"planMode": {
 		"defaultPlanTools": [
