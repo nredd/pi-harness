@@ -202,4 +202,20 @@ it("discovers github-copilot models and deduplicates same-group subscription OAu
 		"openai-codex",
 	]);
 	expect(unknownProfiles.find((p) => p.id === "default")?.chain.map((e) => e.provider)).toEqual(["openai-codex"]);
+
+	// Multi-vendor github-copilot honors vendor preference order rather than comparing version numbers across vendors.
+	const copilotProfiles = automaticProfiles([]);
+	resolveFamilies(
+		copilotProfiles,
+		{
+			getAvailable: () => [
+				{ provider: "github-copilot", id: "claude-sonnet-4-6", api: "fixture" },
+				{ provider: "github-copilot", id: "gpt-9.1-terra", api: "fixture" },
+			],
+		} as unknown as ExtensionContext["modelRegistry"],
+		["github-copilot"],
+	);
+	expect(copilotProfiles.find((p) => p.id === "default")?.chain).toEqual([
+		{ provider: "github-copilot", id: "claude-sonnet-4-6" },
+	]);
 });

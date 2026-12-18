@@ -8,6 +8,7 @@
  */
 
 import { join } from "node:path";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -180,9 +181,9 @@ function subscriptionOAuthSet(ctx: RegistryContext | undefined): Set<string> {
 	return result;
 }
 
-function isModelSubscriptionOAuth(ctx: RegistryContext, model: { provider: string }): boolean {
+function isModelSubscriptionOAuth(ctx: RegistryContext, model: Model<Api>): boolean {
 	return (
-		ctx.modelRegistry?.isUsingOAuth?.(model as never) === true &&
+		ctx.modelRegistry?.isUsingOAuth?.(model) === true &&
 		ctx.modelRegistry?.getProvider?.(model.provider)?.auth.oauth?.isSubscription === true
 	);
 }
@@ -314,13 +315,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
 			const subOAuth = subscriptionOAuthSet(registry);
-			const group = resolveQuotaGroup(provider, declarations, subOAuth);
 			const declaredWindows = declarations[provider]?.windows;
-			const useDefaults =
-				autoEnabled &&
-				declaredWindows === undefined &&
-				subOAuth.has(provider) &&
-				!groupHasCollector(provider, subOAuth);
+			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
+			const group = resolveQuotaGroup(provider, declarations, subOAuth);
+			const useDefaults = autoEnabled && declaredWindows === undefined && !groupHasCollector(provider, subOAuth);
 			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
@@ -794,7 +792,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const resolved = parseAdmitRef(admission.resolvedModel) as { provider: string; id: string };
 					const subOAuth = subscriptionOAuthSet(ctx);
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
-					diversity.record(group, now());
+					const requested = parseAdmitRef(ref);
+					const admittedProfile = requested?.provider === ROUTER_PROVIDER ? pool.get(requested.id) : undefined;
+					const halfLifeMs = admittedProfile ? compilePolicy(admittedProfile).halfLifeMs : undefined;
+					diversity.record(group, now(), halfLifeMs);
 				}
 				return admission;
 			}

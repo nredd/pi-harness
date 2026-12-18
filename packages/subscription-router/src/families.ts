@@ -97,6 +97,7 @@ export function resolveFamilies(
 						newest = { id: model.id, thinking: rule.thinking };
 					}
 				}
+				if (newest) break;
 			}
 			if (!newest) continue;
 			if (subscriptionOAuth.has(provider)) {

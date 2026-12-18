@@ -494,5 +494,18 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		await recording.commands.get("router")?.handler("status", statusCtx);
 		expect(notifications.at(-1)).toContain("google-ai-ultra: until");
 		expect(notifications.at(-1)).toContain("xai: default cooldown");
+
+		// A persisted subscription-OAuth clamp does not leak onto API-key auth when OAuth is turned off.
+		const apiCtx = {
+			...ctx,
+			modelRegistry: { ...ctx.modelRegistry, isUsingOAuth: () => false },
+		} as unknown as ExtensionCommandContext;
+		await recording.handlers.get("session_start")?.[0]?.({ type: "session_start" }, apiCtx);
+		const admitPhysical = (requestId: string, model: string) =>
+			new Promise<{ success: boolean; data: { ok: boolean } }>((resolve) => {
+				emitter.once(`router:rpc:admit:reply:${requestId}`, resolve);
+				emitter.emit("router:rpc:admit", { requestId, model, portable: true });
+			});
+		expect((await admitPhysical("api-after-clamp", "google-ai-ultra/gemini-4-neon")).data.ok).toBe(true);
 	});
 });
