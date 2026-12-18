@@ -6,6 +6,9 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 `pi-stats-export schedule install` (see [usage sync](#usage-sync-and-scheduling)). Closing Pi stops active work.
 
 - [Install and configure](#install-and-config)
+- [Tasks, `bash`, `manage_task`, `schedule` and wakeup outbox](#tasks-and-wakeup-outbox)
+- [Long-running compaction engine](#long-running-compaction-engine)
+- [Session ergonomics (`/btw` and `/handoff`)](#session-ergonomics)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
 - [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
@@ -64,7 +67,10 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "rules": { "enabled": true },
   "goal": { "enabled": true },
   "loop": { "enabled": true },
-  "monitor": { "enabled": true, "collapseKey": "ctrl+shift+m", "maxWidgetLines": 12 },
+  "monitor": { "enabled": true },
+  "tasks": { "enabled": true },
+  "compaction": { "enabled": true },
+  "ergonomics": { "enabled": true },
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
@@ -87,6 +93,29 @@ after matching/ingestion; native pipe events need not await them. A custom `spaw
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
+
+## Tasks and wakeup outbox
+
+Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-session `TaskEngine` reusing `src/monitor/`'s process group isolation, pidfiles, ring buffer, and bounded regex matcher worker:
+
+- `bash`: extends stock `bash` with optional `waitMsBeforeAsync` (`500..60000` ms), `isDaemon`, `notificationTimeoutSeconds`, `wakePattern`, `pty` (stdin pipe), `toolSummary`, `ctrl+b` foreground-to-background promotion, and Plan Mode enforcement via `pi-plan-mode:state-query` (refusing `isDaemon: true` and `pty: true` when active).
+- `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
+- `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`).
+- Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up.
+- Publishes all tasks exclusively over `pi-harness:tasks:v1:changed` and answers `pi-harness:tasks:v1:query` (replacing the old `aboveEditor` `session-kit:monitors` widget).
+
+## Long-running compaction engine
+
+The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction:
+
+- KV-cache-aligned stale tool-output micro-compaction (`context` hook): advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
+- Zero-stall background pre-compaction (`turn_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens`, keyed by `(sessionId, firstKeptEntryId)`, and serves the ready result immediately if fresh.
+- Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
+
+## Session ergonomics
+
+- `/btw <question>`: runs one tool-free model call against the current session context and displays the answer in a dismissible TUI overlay without appending anything to the session transcript. Works while streaming and in Plan Mode.
+- `/handoff [focus]`: drafts a structured handoff brief from the Orchestration Spine plus model synthesis (with deterministic offline fallback), opens an editable confirmation overlay (`Enter` confirm, `Ctrl+G` edit, `Esc` cancel), and starts a fresh session seeded with the edited brief and source session provenance. Cancel leaves both sessions untouched; works read-only in Plan Mode.
 
 ## Orchestrator watchdog
 

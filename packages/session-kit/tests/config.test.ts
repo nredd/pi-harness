@@ -154,4 +154,15 @@ describe("createSessionKit", () => {
 		createSessionKit({ agentDir: dir })(fake.pi);
 		expect([...fake.commands.keys()]).toEqual(["diff"]);
 	});
+
+	it("registers all enabled features by default without throwing", () => {
+		const dir = makeTestTempDir("kit-all-", onTestFinished);
+		const fake = createGoalHost();
+		createSessionKit({ agentDir: dir, monitorRoot: join(dir, "monitors") })(fake.pi);
+		expect(fake.commands.has("btw")).toBe(true);
+		expect(fake.commands.has("handoff")).toBe(true);
+		expect(fake.tools.has("bash")).toBe(true);
+		expect(fake.tools.has("manage_task")).toBe(true);
+		expect(fake.tools.has("schedule")).toBe(true);
+	});
 });

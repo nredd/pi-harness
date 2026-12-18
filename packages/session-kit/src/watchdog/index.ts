@@ -31,7 +31,9 @@ const BLOCKED_RECHECK_MS = 30_000;
 
 export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
+	const shared = coordination(pi);
 	let state: WatchdogState | undefined;
+	shared.getWatchdog = () => state;
 	let timer: TimerHandle | undefined;
 	let context: ExtensionContext | undefined;
 	let detach: (() => void)[] = [];
@@ -165,6 +167,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	pi.on("session_tree", rearm);
 	pi.on("session_shutdown", () => {
 		context = undefined;
+		shared.getWatchdog = undefined;
 		disarm();
 	});
 	const hasOrchestratorEntry = (): boolean =>

@@ -29,6 +29,8 @@ function probe(): Probe {
 		messages,
 		pi: {
 			on: (event: string, handler: Handler) => handlers.set(event, handler),
+			events: { on: () => () => {}, emit: () => {} },
+			registerTool: () => {},
 			registerCommand: (command: string, definition: { handler: (args: string, context: unknown) => unknown }) =>
 				commands.set(command, definition),
 			appendEntry: (_type: string, entry: unknown) => entries.push(entry),
@@ -53,6 +55,9 @@ function homeWith(feature: string): { home: string; agent: string } {
 			goal: { enabled: false },
 			loop: { enabled: false },
 			monitor: { enabled: false },
+			tasks: { enabled: false },
+			compaction: { enabled: false },
+			ergonomics: { enabled: false },
 			diff: { enabled: false },
 			stats: { enabled: feature === "stats" },
 			mon: { enabled: false },
