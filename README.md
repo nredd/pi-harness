@@ -49,6 +49,23 @@ offline settings writer with an explicit destination before switching the launch
 make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" LINK="$current"
 ```
 
+On WSL2 with Windows host control enabled, dotfiles can first provision and pin the Windows
+helper through `packages/computer-use`, then pass the resulting descriptor to `harness-config`:
+
+```sh
+node "$candidate/packages/computer-use/scripts/setup-helper.mjs" --platform wsl-windows --dest "$win_dir" --output "$wsl_host_file"
+make -s -C "$candidate" harness-config AGENT_DIR="$agent" PLAN_ACCESS="$access_file" WSL_HOST="$wsl_host_file" LINK="$current"
+```
+
+See [WSL2 Windows host control](packages/computer-use/README.md#windows-host-control-from-wsl2)
+for the helper contract, prerequisites (`cargo`, `x86_64-pc-windows-gnu`, `mingw-w64`), digest
+pinning, and lease rules. When `WSL_HOST` is supplied (and `piHarness.computerUse` is not
+`false`), `harness-config` enables `computer-use` in `settings.json`, merges `wsl_host` into
+`AGENT_DIR/extensions/pi-computer-use.json` while preserving user preferences, and validates
+the pinned helper via `harness-doctor` before replacing files. Subsequent `harness-config` runs
+without `WSL_HOST` preserve an active `wsl_host`; set `{"piHarness":{"computerUse":false}}` in
+`settings.json` to opt out. Non-WSL and CI installs omit `WSL_HOST` and remain unchanged.
+
 [One preset](packages/preset/settings/defaults.json) supplies stock settings, keybindings, package filters,
 agent roles and the defaults for Plan, deferred tools, Session Kit and Web Access.
 `LINK` is the stable checkout path that dotfiles will select. Omit it to use the installed
@@ -60,8 +77,8 @@ Edit preferences in `~/.pi/agent/settings.json`. A fresh personal install starts
 `router/default`. Use `/login` to make your providers available. API keys and subscriptions
 both qualify, so eligible models may incur API charges.
 Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The optional global
-`piHarness` object accepts `subagents`, `router`, `deferredTools`, `planMode`, `sessionKit` and
-`webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
+`piHarness` object accepts `subagents`, `router`, `computerUse`, `deferredTools`, `planMode`,
+`sessionKit` and `webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
 limits concurrency. Reapply the preset after editing overrides and restart Pi.
 
 - The [router](packages/subscription-router/README.md#automatic-tiers) builds five tiers
@@ -115,7 +132,8 @@ settings keys, selected checkout extensions and, when subagents is enabled, mode
 verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 keybindings, selected package paths and filters, enterprise manifest, router startup order,
-tier references and deferred memory tools. The `model-tiers` count covers global bindings that survived
+tier references and deferred memory tools, and (when configured) the pinned WSL2 Windows helper digest and lease
+path (`wsl-computer-use`, delegated read-only to `packages/computer-use`). The `model-tiers` count covers global bindings that survived
 any overlay and router tier declarations they enable. It counts each name once.
 Static model availability requires an actual dispatch, so it receives
 a warning. The subagents extension resolves agent definitions and inherited models at runtime.

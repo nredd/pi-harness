@@ -19,7 +19,7 @@ import {
 } from "./bridge.ts";
 import { getComputerUseConfig, getLoadedComputerUseConfig, hostPlatform, loadComputerUseConfig } from "./config.ts";
 import { executeDesktopInput, executeDesktopScreenshot } from "./desktop.ts";
-import { platformNameForRuntime } from "./platform/index.ts";
+import { platformNameForRuntime, wslHostConfigStatusForRuntime } from "./platform/index.ts";
 import { macosHelper, STALE_HELPER_REPAIR } from "./platform/macos/helper.ts";
 
 const stateId = Type.String({ description: "Required state id owning every @e ref used by this operation" });
@@ -316,6 +316,7 @@ function formatConfigStatus(): string {
 	const loaded = getLoadedComputerUseConfig();
 	const entries = `blocked_apps: ${loaded.config.blocked_apps.join(", ") || "(none)"}`;
 	const blocklistStatus = [`${entries} (system authentication agents are always blocked)`];
+	const wslHostStatus = wslHostConfigStatusForRuntime();
 	return [
 		"pi-computer-use configuration",
 		`browser_use: ${loaded.config.browser_use ? "enabled" : "disabled"}`,
@@ -323,6 +324,11 @@ function formatConfigStatus(): string {
 		`headless: ${loaded.config.headless ? "enabled" : "disabled"}`,
 		`cursor_overlay: ${loaded.config.cursor_overlay ? "enabled" : "disabled"}`,
 		`activity_glow: ${loaded.config.activity_glow ? "enabled" : "disabled"}`,
+		...(wslHostStatus.config
+			? [`wsl_host: enabled (${wslHostStatus.config.path})`]
+			: wslHostStatus.error
+				? [`wsl_host: error: ${wslHostStatus.error}`]
+				: []),
 		...(hostPlatform() === "macos"
 			? [
 					macosHelper.staleBuild

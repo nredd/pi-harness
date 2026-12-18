@@ -1,20 +1,20 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { access, lstat, mkdir, open, realpath, rmdir } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
-import { assertPlatformArchitecture } from "../architecture.ts";
-import { replyLost } from "../reply-lost.ts";
-import type { ComputerUsePlatformBackend, PlatformDiagnostics } from "../types.ts";
-import { createWindowsBackend, type WindowsHelperTransport } from "../windows/backend.ts";
 import {
-	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
+	assertWslHostDiagnostics,
+	readUserWslHostConfig,
+	validateWslHostConfig,
+	verifyWslHelperExecutable,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
-	WINDOWS_LIVE_TARGET_CAPABILITY,
-	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
-} from "../windows/helper.ts";
+	WslHelperContractError,
+} from "../helper-contract.mjs";
+import { replyLost } from "../reply-lost.ts";
+import type { ComputerUsePlatformBackend } from "../types.ts";
+import { createWindowsBackend, type WindowsHelperTransport } from "../windows/backend.ts";
 import { isWsl, wslProbe } from "./wsl.ts";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -40,32 +40,37 @@ export interface WslHostHelperConfig {
 	lock: string;
 }
 
-function hostPath(value: string | undefined): value is string {
-	return (
-		!!value &&
-		/^\/mnt\/[a-z]\/[^\r\n\0]+$/i.test(value) &&
-		!value
-			.split("/")
-			.slice(1)
-			.some((part) => part === ".." || part === "." || part === "")
-	);
-}
-
-/** Explicit host opt-in. Never installs a helper, searches PATH, invokes a shell or enables interop. */
+/** Explicit host opt-in via env or user-global config. Never installs a helper, searches PATH, invokes a shell or enables interop. */
 export function wslHostHelperConfig(): WslHostHelperConfig | undefined {
 	const env = wslProbe.env();
-	if (env.PI_COMPUTER_USE_WSL_HOST !== "1") return undefined;
-	if (env.CI || !isWsl()) throw new Error("WSL host control requires an interactive WSL guest, never a CI runner.");
-	const helper = env.PI_COMPUTER_USE_WSL_HOST_HELPER;
-	const sha256 = env.PI_COMPUTER_USE_WSL_HOST_SHA256;
-	const lock = env.PI_COMPUTER_USE_WSL_HOST_LOCK;
-	if (!hostPath(helper) || !/\.exe$/i.test(helper))
-		throw new Error("PI_COMPUTER_USE_WSL_HOST_HELPER must name an absolute /mnt/<drive>/...exe on the Windows host.");
-	if (!sha256 || !/^[a-f0-9]{64}$/i.test(sha256))
-		throw new Error("PI_COMPUTER_USE_WSL_HOST_SHA256 must pin the provisioned helper's SHA-256.");
-	if (!hostPath(lock) || lock === helper)
-		throw new Error("PI_COMPUTER_USE_WSL_HOST_LOCK must name a shared host-volume lease directory, not the helper.");
-	return { path: helper, sha256: sha256.toLowerCase(), lock };
+	if (env.PI_COMPUTER_USE_WSL_HOST === "1") {
+		return validateWslHostConfig(
+			env,
+			env.PI_COMPUTER_USE_WSL_HOST_HELPER,
+			env.PI_COMPUTER_USE_WSL_HOST_SHA256,
+			env.PI_COMPUTER_USE_WSL_HOST_LOCK,
+			() => isWsl(),
+		);
+	}
+	if (env.PI_COMPUTER_USE_WSL_HOST) return undefined;
+	const configured = readUserWslHostConfig(env);
+	if (!configured) return undefined;
+	if (env.CI || !isWsl()) {
+		throw new WslHelperContractError("WSL host control requires an interactive WSL guest, never a CI runner.");
+	}
+	return { path: configured.helper, sha256: configured.sha256, lock: configured.lock };
+}
+
+/** Non-throwing resolution helper for extension startup and status reporting on invalid user-global `wsl_host` config. */
+export function resolveWslHostHelperConfig(): { config?: WslHostHelperConfig; error?: string } {
+	try {
+		return { config: wslHostHelperConfig() };
+	} catch (error) {
+		if (error instanceof WslHelperContractError) {
+			return { error: error.message };
+		}
+		throw error;
+	}
 }
 
 /** Stop waiting at the deadline even when a host-volume filesystem operation stalls. */
@@ -113,37 +118,15 @@ export class WslHelperClient implements WindowsHelperTransport {
 	}
 
 	private async verifyInstalled(signal: AbortSignal): Promise<void> {
-		this.check(signal);
-		if ((await realpath(this.config.path)) !== this.config.path)
-			throw new Error("WSL host helper must be a canonical file, without symlinks.");
-		this.check(signal);
-		await access(this.config.path, constants.X_OK);
-		this.check(signal);
-		const file = await open(this.config.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-		try {
-			this.check(signal);
-			const stat = await file.stat();
-			this.check(signal);
-			if (!stat.isFile() || stat.size > 64 * 1024 * 1024)
-				throw new Error("WSL host helper must be a regular file of at most 64MiB.");
-			const hash = createHash("sha256");
-			const buffer = Buffer.alloc(64 * 1024);
-			let total = 0;
-			for (;;) {
-				this.check(signal);
-				const { bytesRead } = await file.read(buffer);
-				this.check(signal);
-				if (!bytesRead) break;
-				total += bytesRead;
-				if (total > 64 * 1024 * 1024) throw new Error("WSL host helper exceeded 64MiB while reading.");
-				hash.update(buffer.subarray(0, bytesRead));
-			}
-			if (hash.digest("hex") !== this.config.sha256)
-				throw new Error("WSL host helper SHA-256 mismatch; verify the provisioned executable.");
-		} finally {
-			await file.close();
-		}
-		this.check(signal);
+		await verifyWslHelperExecutable(this.config.path, {
+			expectedSha256: this.config.sha256,
+			requireCanonical: true,
+			requireExecutable: true,
+			requirePeHeader: false,
+			signal,
+			check: (nextSignal) => this.check(nextSignal),
+			fsOps: { access, open, realpath },
+		});
 	}
 
 	private check(signal?: AbortSignal): void {
@@ -331,45 +314,12 @@ export class WslHelperClient implements WindowsHelperTransport {
 			if (!this.compatible) {
 				checkingCompatibility = true;
 				const diagnosticsId = randomUUID();
-				const diagnostics = (await send(
+				const diagnostics = await send(
 					diagnosticsId,
 					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: diagnosticsId, cmd: "diagnostics", args: {} })}\n`,
-				)) as
-					| (PlatformDiagnostics & {
-							capabilities?: unknown;
-							pid?: unknown;
-							session_id?: unknown;
-							window_station?: unknown;
-							input_desktop?: unknown;
-							integrity_level?: unknown;
-					  })
-					| null;
-				if (diagnostics?.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION)
-					throw new Error("WSL host helper diagnostics protocol mismatch.");
-				assertPlatformArchitecture("Windows", diagnostics);
-				const capabilities = diagnostics?.capabilities;
-				if (
-					!Array.isArray(capabilities) ||
-					!capabilities.every((capability) => typeof capability === "string") ||
-					!capabilities.includes(WINDOWS_LIVE_TARGET_CAPABILITY)
-				) {
-					throw new Error(
-						"WSL host helper requires diagnostics capability fail-closed-live-target-v1; provision a compatible helper.",
-					);
-				}
-				if (
-					!capabilities.includes(WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY) ||
-					!Number.isSafeInteger(diagnostics.pid) ||
-					Number(diagnostics.pid) < 1 ||
-					!Number.isSafeInteger(diagnostics.session_id) ||
-					Number(diagnostics.session_id) < 1 ||
-					diagnostics.window_station !== "WinSta0" ||
-					diagnostics.input_desktop !== "Default" ||
-					!Number.isSafeInteger(diagnostics.integrity_level) ||
-					Number(diagnostics.integrity_level) < 1
-				)
-					throw new Error("WSL host helper session diagnostics are missing or incompatible.");
-				this.hasEffectTimeBlocklist = capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY);
+				);
+				const { hasEffectTimeBlocklist } = assertWslHostDiagnostics(diagnostics);
+				this.hasEffectTimeBlocklist = hasEffectTimeBlocklist;
 				this.compatible = true;
 				checkingCompatibility = false;
 			}

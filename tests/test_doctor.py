@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import runpy
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -134,6 +137,7 @@ def test_installed_checkout_is_read_only(
         "router-startup": "pass",
         "model-tiers": "pass",
         "memory-pins": "pass",
+        "wsl-computer-use": "skip",
         "compact-tools": "skip",
         "session-kit": "skip",
     }
@@ -644,6 +648,191 @@ def test_custom_schema_flag_keeps_pi_keybindings_schema(
     assert rows["keybindings"] == "pass"
     write(home / "keybindings.json", {"app.message.dequeue": "alt+K"})
     assert doctor.main(["--agent-dir", str(home), "--schema", str(custom), "--json"]) == 1
+
+
+def _enable_computer_use_package(home: Path) -> Path:
+    cu_pkg = Path("packages/computer-use")
+    (cu_pkg / "src").mkdir(parents=True, exist_ok=True)
+    (cu_pkg / "src/index.ts").write_text("export default () => {};\n")
+    write(
+        cu_pkg / "package.json",
+        {
+            "name": "@nredd/pi-computer-use",
+            "version": "1.0.0",
+            "pi": {"extensions": ["./src/index.ts"]},
+        },
+    )
+    link = Path("node_modules/@nredd/pi-computer-use")
+    if not link.exists(follow_symlinks=False):
+        link.symlink_to(cu_pkg.resolve())
+    lock = json.loads(Path("package-lock.json").read_text())
+    lock["packages"]["packages/computer-use"] = {"version": "1.0.0"}
+    write(Path("package-lock.json"), lock)
+    settings_path = home / "settings.json"
+    cfg = json.loads(settings_path.read_text())
+    cfg["packages"].append(str(cu_pkg.resolve()))
+    write(settings_path, cfg)
+    return home / "extensions" / "pi-computer-use.json"
+
+
+def test_wsl_computer_use_check_skips_and_config_errors(home: Path, tmp_path: Path) -> None:
+    assert checks(home)["wsl-computer-use"] == "skip"
+    cu_cfg = _enable_computer_use_package(home)
+    assert checks(home)["wsl-computer-use"] == "skip"
+
+    real_ext = tmp_path / "real-ext"
+    real_ext.mkdir()
+    cu_cfg.parent.symlink_to(real_ext)
+    assert checks(home)["wsl-computer-use"] == "fail"
+    cu_cfg.parent.unlink()
+
+    cu_cfg.parent.write_text("not a directory")
+    assert checks(home)["wsl-computer-use"] == "fail"
+    cu_cfg.parent.unlink()
+
+    cu_cfg.parent.mkdir()
+    assert checks(home)["wsl-computer-use"] == "skip"
+    target = tmp_path / "target.json"
+    write(target, {})
+    cu_cfg.symlink_to(target)
+    assert checks(home)["wsl-computer-use"] == "fail"
+    cu_cfg.unlink()
+
+    write(cu_cfg, {"browser_use": True})
+    assert checks(home)["wsl-computer-use"] == "skip"
+    write(cu_cfg, {"wsl_host": {"enabled": False}})
+    assert checks(home)["wsl-computer-use"] == "skip"
+    write(cu_cfg, {"wsl_host": None})
+    assert checks(home)["wsl-computer-use"] == "fail"
+    write(cu_cfg, {"wsl_host": "invalid"})
+    assert checks(home)["wsl-computer-use"] == "fail"
+
+
+def test_wsl_verifier_delegation_and_outcomes(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cu_cfg = _enable_computer_use_package(home)
+    descriptor = {
+        "enabled": True,
+        "helper": "/mnt/c/Users/Test/pi-computer-use/helpers/aaaaaaaaaaaaaaaa/windows-bridge.exe",
+        "sha256": "a" * 64,
+        "lock": "/mnt/c/Users/Test/pi-computer-use/shared-input-lease",
+    }
+    write(cu_cfg, {"wsl_host": descriptor})
+
+    if shutil.which("node") is not None and doctor.COMPUTER_USE_SETUP.is_file():
+        real_fail = doctor._run_wsl_verifier(["--agent-dir", str(home)])
+        assert real_fail["status"] == "fail"
+        real_skip = doctor._run_wsl_verifier(["--agent-dir", str(tmp_path / "no-ext")])
+        assert real_skip["status"] == "skip"
+
+    # Missing node / missing script / subprocess failure / bad returncode / bad JSON / invalid payload shape
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: None)
+        assert checks(home)["wsl-computer-use"] == "fail"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: sys.executable)
+        mp.setattr(doctor, "COMPUTER_USE_SETUP", tmp_path / "missing-setup.mjs")
+        assert checks(home)["wsl-computer-use"] == "fail"
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: sys.executable)
+        mp.setattr(subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(OSError("exec failed")))
+        assert checks(home)["wsl-computer-use"] == "fail"
+
+    for code, bad_stdout in (
+        (0, "{not-json"),
+        (1, '{"status":"bogus","reason":"x","verified":0}'),
+        (2, '{"status":"fail","reason":"bad","verified":0}'),
+        (0, '{"status":"fail","reason":"mismatch","verified":0}'),
+    ):
+        with monkeypatch.context() as mp:
+            mp.setattr(shutil, "which", lambda _name: sys.executable)
+            mp.setattr(
+                subprocess,
+                "run",
+                lambda *a, rc=code, out=bad_stdout, **kw: subprocess.CompletedProcess(a[0], rc, out, ""),
+            )
+            assert checks(home)["wsl-computer-use"] == "fail"
+
+    for payload, expected_status, expected_reason in (
+        ({"status": "skip", "reason": "not configured", "verified": 0}, "skip", "not configured"),
+        ({"status": "pass", "reason": "verified", "verified": 1}, "pass", "verified"),
+        (
+            {"status": "warn", "reason": "retained WSL input lease present", "verified": 1},
+            "warn",
+            "retained WSL input lease present",
+        ),
+        (
+            {"status": "fail", "reason": "WSL host helper digest mismatch", "verified": 0},
+            "fail",
+            "WSL host helper digest mismatch",
+        ),
+    ):
+        encoded = json.dumps(payload)
+        rc = 1 if expected_status == "fail" else 0
+        with monkeypatch.context() as mp:
+            mp.setattr(shutil, "which", lambda _name: sys.executable)
+            mp.setattr(
+                subprocess,
+                "run",
+                lambda *a, code=rc, out=encoded, **kw: subprocess.CompletedProcess(a[0], code, out, ""),
+            )
+            rows = {row.name: row for row in doctor.run_doctor(home)}
+            assert rows["wsl-computer-use"].status == expected_status
+            assert rows["wsl-computer-use"].reason == expected_reason
+
+    desc_file = tmp_path / "wsl-host.json"
+    write(desc_file, descriptor)
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: sys.executable)
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda *a, **kw: subprocess.CompletedProcess(
+                a[0], 1, json.dumps({"status": "fail", "reason": "bad descriptor", "verified": 0}), ""
+            ),
+        )
+        with pytest.raises(doctor.Finding, match="bad descriptor"):
+            doctor.verify_wsl_descriptor(desc_file)
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: sys.executable)
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda *a, **kw: subprocess.CompletedProcess(
+                a[0],
+                0,
+                json.dumps({"status": "pass", "reason": "verified", "verified": 1, "descriptor": descriptor}),
+                "",
+            ),
+        )
+        assert doctor.verify_wsl_descriptor(desc_file) == descriptor
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda _name: sys.executable)
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda *a, **kw: subprocess.CompletedProcess(
+                a[0], 0, json.dumps({"status": "pass", "reason": "verified", "verified": 1}), ""
+            ),
+        )
+        with pytest.raises(doctor.Finding, match="invalid WSL host configuration"):
+            doctor.verify_wsl_descriptor(desc_file)
+
+
+def test_doctor_module_cli_subprocess(home: Path) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts/doctor.py"
+    proc = subprocess.run(
+        [sys.executable, "-IB", str(script), "--agent-dir", str(home), "--json"],
+        cwd=Path.cwd(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    payload = json.loads(proc.stdout)
+    rows = {row["name"]: row["status"] for row in payload["checks"]}
+    assert rows["stock-pi"] == "pass"
+    assert rows["wsl-computer-use"] == "skip"
 
 
 @pytest.mark.parametrize(

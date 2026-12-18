@@ -10,7 +10,9 @@ import argparse
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -25,6 +27,7 @@ ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
     / "packages/subscription-router/schemas/subscription-router.schema.json"
 )
+COMPUTER_USE_SETUP = Path(__file__).resolve().parents[1] / "packages/computer-use/scripts/setup-helper.mjs"
 AUTO_TIERS = (
     "default",
     "cheap",
@@ -357,6 +360,71 @@ def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) 
     return len(MEMORY)
 
 
+def _run_wsl_verifier(args: Sequence[str]) -> dict[str, Any]:
+    """Run the package-owned read-only WSL verifier and return its structured JSON result."""
+    node = shutil.which("node")
+    if node is None:
+        raise Finding("node is required to verify WSL computer-use")
+    require(COMPUTER_USE_SETUP.is_file(), "missing computer-use helper setup script")
+    try:
+        proc = subprocess.run(
+            [
+                str(Path(node).resolve()),
+                str(COMPUTER_USE_SETUP),
+                "--platform",
+                "wsl-windows",
+                "--verify",
+                *args,
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Finding("WSL computer-use verification failed") from error
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError as error:
+        raise Finding("invalid WSL computer-use verifier output") from error
+    require(
+        proc.returncode in (0, 1)
+        and isinstance(payload, dict)
+        and payload.get("status") in ("skip", "pass", "warn", "fail")
+        and (payload["status"] == "fail") == (proc.returncode == 1)
+        and isinstance(payload.get("reason"), str)
+        and bool(payload["reason"])
+        and type(payload.get("verified")) is int,
+        "invalid WSL computer-use verifier output",
+    )
+    return payload
+
+
+def verify_wsl_descriptor(path: Path) -> dict[str, Any]:
+    """Validate an explicit WSL host descriptor file through the computer-use package."""
+    payload = _run_wsl_verifier(["--descriptor", str(path)])
+    if payload["status"] == "fail":
+        raise Finding(payload["reason"])
+    descriptor = payload.get("descriptor")
+    if not isinstance(descriptor, dict):
+        raise Finding("invalid WSL host configuration")
+    return descriptor
+
+
+def wsl_computer_use(agent: Path, enabled: set[str]) -> tuple[int, str]:
+    """Verify configured WSL2 Windows host helper settings through the computer-use package."""
+    if "computer-use" not in enabled:
+        return 0, ""
+    payload = _run_wsl_verifier(["--agent-dir", str(agent)])
+    status = payload["status"]
+    if status == "fail":
+        raise Finding(payload["reason"])
+    return (
+        (0, "") if status == "skip" else (payload["verified"], "" if status == "pass" else payload["reason"])
+    )
+
+
 def compact_tools(agent: Path, enabled: set[str]) -> int:
     """Validate `pi-compact-tools.json` when `compact-tools` is enabled and the file exists.
 
@@ -465,18 +533,25 @@ def run_doctor(
     enabled: set[str] = set()
     overrides: dict = {}
 
-    def check(name: str, inspect: Callable[[], int | tuple[int, bool]], *, required: bool = False) -> None:
+    def check(
+        name: str, inspect: Callable[[], int | tuple[int, bool | str]], *, required: bool = False
+    ) -> None:
         try:
             result = inspect()
-            count, static = result if isinstance(result, tuple) else (result, False)
+            count, warning = result if isinstance(result, tuple) else (result, False)
             require(count or not required, "no applicable items verified")
         except Finding as error:
             rows.append(Check(name, "fail", str(error)))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             rows.append(Check(name, "fail", "missing, unreadable or malformed input"))
         else:
-            if static:
-                rows.append(Check(name, "warn", "static model availability requires a dispatch", count))
+            warning_msg = (
+                warning
+                if isinstance(warning, str)
+                else ("static model availability requires a dispatch" if warning else "")
+            )
+            if warning_msg:
+                rows.append(Check(name, "warn", warning_msg, count))
             else:
                 rows.append(
                     Check(name, "pass", "verified", count) if count else Check(name, "skip", "not configured")
@@ -509,6 +584,7 @@ def run_doctor(
         required=strict and "subagents" in enabled,
     )
     check("memory-pins", lambda: memory(agent, enabled, env))
+    check("wsl-computer-use", lambda: wsl_computer_use(agent, enabled))
     check("compact-tools", lambda: compact_tools(agent, enabled))
     check("session-kit", lambda: session_kit(agent))
     return rows

@@ -1,5 +1,10 @@
 import { linuxBackend } from "./linux/backend.ts";
-import { createWslWindowsBackend, wslHostHelperConfig } from "./linux/wsl-helper.ts";
+import {
+	createWslWindowsBackend,
+	resolveWslHostHelperConfig,
+	type WslHostHelperConfig,
+	wslHostHelperConfig,
+} from "./linux/wsl-helper.ts";
 import { macosBackend } from "./macos/backend.ts";
 import { isBrowserApp, isChromeFamilyApp, openBrowserLocationWithAppleScript } from "./macos/browser.ts";
 import { ensureMacosReady } from "./macos/permissions.ts";
@@ -29,10 +34,13 @@ class UnsupportedPlatformBackend implements ComputerUsePlatformBackend {
 	// `win32`, `linux` and `darwin` never reach this class, so the label is always the Linux fallback.
 	readonly name: PlatformName = "linux";
 
-	constructor(private readonly platform: NodeJS.Platform) {}
+	constructor(
+		private readonly platform: NodeJS.Platform,
+		private readonly customMessage?: string,
+	) {}
 
 	private unsupported(): never {
-		throw new Error(`pi-computer-use does not support platform '${this.platform}' yet.`);
+		throw new Error(this.customMessage ?? `pi-computer-use does not support platform '${this.platform}' yet.`);
 	}
 
 	async ensureReady(): Promise<never> {
@@ -73,11 +81,19 @@ class UnsupportedPlatformBackend implements ComputerUsePlatformBackend {
 	}
 }
 
-/** Resolve the runtime platform backend name without constructing a new helper client. */
+/** Return non-throwing WSL host helper resolution status on Linux for extension load and status display. */
+export function wslHostConfigStatusForRuntime(platform: NodeJS.Platform = process.platform): {
+	config?: WslHostHelperConfig;
+	error?: string;
+} {
+	return platform === "linux" ? resolveWslHostHelperConfig() : {};
+}
+
+/** Resolve the runtime platform backend name without throwing on invalid user config. */
 export function platformNameForRuntime(platform: NodeJS.Platform = process.platform): PlatformName {
 	if (platform === "darwin") return "macos";
 	if (platform === "win32") return "windows";
-	if (platform === "linux") return wslHostHelperConfig() ? "windows" : "linux";
+	if (platform === "linux") return resolveWslHostHelperConfig().config ? "windows" : "linux";
 	return "linux";
 }
 
@@ -91,4 +107,15 @@ export function platformBackendForRuntime(platform: NodeJS.Platform = process.pl
 	return new UnsupportedPlatformBackend(platform);
 }
 
-export const currentPlatformBackend = platformBackendForRuntime();
+/** Return the active backend safely for module initialization, failing closed via UnsupportedPlatformBackend on invalid user `wsl_host` config. */
+export function safeCurrentPlatformBackend(platform: NodeJS.Platform = process.platform): ComputerUsePlatformBackend {
+	if (platform === "linux") {
+		const resolved = resolveWslHostHelperConfig();
+		if (resolved.error) return new UnsupportedPlatformBackend(platform, resolved.error);
+		return resolved.config ? createWslWindowsBackend(resolved.config) : linuxBackend;
+	}
+	return platformBackendForRuntime(platform);
+}
+
+/** Active backend initialized safely at module load so invalid user `wsl_host` config fails at tool execution instead of crashing import. */
+export const currentPlatformBackend: ComputerUsePlatformBackend = safeCurrentPlatformBackend();

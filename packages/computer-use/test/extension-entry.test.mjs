@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, onTestFinished, test, vi } from "vites
 import * as bridge from "../src/bridge.ts";
 import { defaultBlockedApps } from "../src/config.ts";
 import extension, { COMPUTER_USE_TOOLS, DESKTOP_TOOLS, shutdownWarner } from "../src/index.ts";
+import { wslProbe } from "../src/platform/linux/wsl.ts";
 
 vi.mock("../src/bridge.ts", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -212,10 +213,38 @@ describe("/computer-use", () => {
 		assert.match(await run(), /^browser_use: disabled$/m);
 	});
 
-	test("Linux status warns about preserved blocklist padding", async () => {
+	test("Linux status preserves blocklist padding warning", async () => {
 		setPlatform("linux");
 		writeUserConfig({ blocked_apps: ["keepassxc "] });
 		assert.match(await run(), /^blocked_apps warning: .*preserves whitespace.*remove unintended padding$/m);
+	});
+
+	test("Linux status reports wsl_host when configured on WSL", async () => {
+		setPlatform("linux");
+		const savedProbe = { ...wslProbe };
+		const helper = "/mnt/c/Fixture/windows-bridge.exe";
+		writeUserConfig({
+			wsl_host: {
+				enabled: true,
+				helper,
+				sha256: "a".repeat(64),
+				lock: "/mnt/c/Fixture/shared-input-lease",
+			},
+		});
+		Object.assign(wslProbe, {
+			env: () => ({ PI_CODING_AGENT_DIR: path.join(root, "agent"), WSL_DISTRO_NAME: "Synthetic" }),
+			hasInteropEntry: () => false,
+			procVersion: () => "Linux",
+		});
+		try {
+			assert.match(await run(), /^wsl_host: enabled \(\/mnt\/c\/Fixture\/windows-bridge\.exe\)$/m);
+			writeUserConfig({
+				wsl_host: { enabled: true, helper: "/tmp/bad.exe", sha256: "a".repeat(64), lock: "/mnt/c/l" },
+			});
+			assert.match(await run(), /^wsl_host: error: invalid WSL host helper path$/m);
+		} finally {
+			Object.assign(wslProbe, savedProbe);
+		}
 	});
 
 	test("rejected blocked_apps and an unreadable project file are reported", async () => {

@@ -24,6 +24,7 @@
     "tests/managed-browser-profile-stuck.test.ts",
     "tests/owned-helper.test.ts",
     "tests/tool-schemas.test.ts",
-    "tests/windows-reference-docs.test.ts"
+    "tests/windows-reference-docs.test.ts",
+    "tests/wsl-host-setup.test.ts"
   ]
 }

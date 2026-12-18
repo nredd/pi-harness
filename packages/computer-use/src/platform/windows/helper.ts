@@ -6,6 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
+import {
+	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
+	WINDOWS_HELPER_PROTOCOL_VERSION,
+	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
+} from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -22,13 +28,12 @@ export const WINDOWS_INPUT_COMMANDS = new Set([
 	"openBrowserLocation",
 ]);
 
-/** Capability identifying helper-side effect-time executable blocking. */
-export const WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY = "effect-time-blocklist-v1";
-/** Capability identifying fail-closed live target admission before input or look capture. */
-export const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
-
-/** Capability identifying read-only native session diagnostics. */
-export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
+export {
+	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
+	WINDOWS_HELPER_PROTOCOL_VERSION,
+	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
+};
 
 /** Advisory session identity; never authorize actions from this potentially stale sample. */
 export interface WindowsSessionDiagnostics {
@@ -40,7 +45,6 @@ export interface WindowsSessionDiagnostics {
 	capabilities: string[];
 }
 
-export const WINDOWS_HELPER_PROTOCOL_VERSION = 6;
 export const WINDOWS_HELPER_PATH =
 	process.env.PI_COMPUTER_USE_WINDOWS_HELPER_PATH ||
 	path.join(os.homedir(), ".pi", "agent", "helpers", "pi-computer-use", "windows-bridge.exe");

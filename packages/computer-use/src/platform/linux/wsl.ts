@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { detectWsl } from "../helper-contract.mjs";
 
 /** Tracking issue for reaching Windows host windows from a WSL2 guest. */
 export const WSL2_BRIDGE_ISSUE = "nredd/pi-harness#668";
@@ -16,7 +17,8 @@ export interface WslProbe {
 /** Real probe by default; tests assign fields to inject an environment or kernel string. */
 export const wslProbe: WslProbe = {
 	env: () => process.env,
-	hasInteropEntry: () => existsSync("/proc/sys/fs/binfmt_misc/WSLInterop"),
+	hasInteropEntry: () =>
+		existsSync("/proc/sys/fs/binfmt_misc/WSLInterop") || existsSync("/proc/sys/fs/binfmt_misc/WSLInterop-late"),
 	procVersion(): string {
 		try {
 			return readFileSync("/proc/version", "utf8");
@@ -32,9 +34,10 @@ export const wslProbe: WslProbe = {
  * @returns True when running inside WSL.
  */
 export function isWsl(probe: WslProbe = wslProbe): boolean {
-	const env = probe.env();
-	if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) return true;
-	return probe.hasInteropEntry() || /microsoft|wsl/i.test(probe.procVersion());
+	return detectWsl(probe.env(), {
+		existsSync: () => probe.hasInteropEntry(),
+		readFileSync: () => probe.procVersion(),
+	});
 }
 
 /**
