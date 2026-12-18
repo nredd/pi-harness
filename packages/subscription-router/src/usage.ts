@@ -274,8 +274,8 @@ export function collectorIdFor(provider: string, providers: Readonly<Record<stri
  */
 export function resolveCollectorProvider(
 	provider: string,
-	declarations: Readonly<Record<string, ProviderConfig>> = {},
-	subscriptionOAuthProviders: ReadonlySet<string> = new Set(),
+	declarations: Readonly<Record<string, ProviderConfig>>,
+	subscriptionOAuthProviders: ReadonlySet<string>,
 ): string | undefined {
 	if (registrationFor(collectorIdFor(provider, declarations))) return provider;
 	const collected = [

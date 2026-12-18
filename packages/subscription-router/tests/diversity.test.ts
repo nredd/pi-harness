@@ -574,4 +574,69 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		const toolResult = await toolReg?.execute("call-1", {}, undefined, () => {}, ctx as never);
 		expect((toolResult?.content[0] as { text?: string } | undefined)?.text).toContain("openai-codex: 7d 40% used");
 	});
+
+	it("leaves override unset on warm user turn when unpenalized best already matches diversity winner", () => {
+		const diversity = new DiversityQueue();
+		diversity.record("a", T0 - 30_000);
+		const profile: Profile = {
+			id: "warm-same",
+			name: "WarmSame",
+			chain: [
+				{ provider: "a", id: "m1" },
+				{ provider: "b", id: "m2" },
+			],
+			policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" },
+		};
+		const decision = evaluatePolicy(
+			compilePolicy(profile),
+			[
+				{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snap("a", 80) },
+				{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snap("b", 10) },
+			],
+			T0,
+			{ reason: "user", previous: "a/m1", diversity: diversity.snapshot(T0) },
+		);
+		expect(decision.chosen).toBe("b/m2");
+		expect(decision.override).toBe("none");
+	});
+
+	it("renders virtual-usage clamps with and without parsed resets in /router status", async () => {
+		const now = T0;
+		const virtualUsage = new VirtualUsageLedger(undefined, () => now);
+		virtualUsage.clamp("google-ai-ultra", now);
+		virtualUsage.clamp("xai", now, now + HOUR);
+
+		const usage = new UsageService({ fetch: vi.fn(), now: () => now, getAccessToken: async () => "token" });
+		const recording = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
+		await createSubscriptionRouter({
+			config: {
+				ok: true,
+				profiles: [{ id: "g", name: "G", chain: [{ provider: "google-ai-ultra", id: "gemini-3.5-pro" }] }],
+			},
+			usage,
+			virtualUsage,
+			now: () => now,
+		})(recording.pi);
+
+		const gModel = modelOf("google-ai-ultra", "gemini-3.5-pro");
+		const notify = vi.fn();
+		const ctx = {
+			scopedModels: [],
+			ui: { notify },
+			modelRegistry: {
+				getAvailable: () => [gModel],
+				find: (p: string, id: string) => (p === "google-ai-ultra" && id === "gemini-3.5-pro" ? gModel : undefined),
+				hasConfiguredAuth: () => true,
+				isUsingOAuth: () => true,
+				getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+			},
+		} as unknown as ExtensionCommandContext;
+
+		const routerCmd = recording.commands.get("router");
+		await routerCmd?.handler("status", ctx);
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("google-ai-ultra: default cooldown"), "info");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("xai: until "), "info");
+	});
 });

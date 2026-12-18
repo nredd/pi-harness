@@ -193,7 +193,7 @@ function routeEnv(ctx: RegistryContext, declarations: Readonly<Record<string, Pr
 function collectedOnly(
 	providers: Iterable<string>,
 	declarations: Readonly<Record<string, ProviderConfig>>,
-	subOAuth?: ReadonlySet<string>,
+	subOAuth: ReadonlySet<string>,
 ): string[] {
 	const resolved: string[] = [];
 	const seen = new Set<string>();
@@ -241,7 +241,7 @@ function admitProviders(
 	ref: string,
 	profiles: ReadonlyMap<string, Profile>,
 	declarations: Readonly<Record<string, ProviderConfig>>,
-	subOAuth?: ReadonlySet<string>,
+	subOAuth: ReadonlySet<string>,
 ): string[] {
 	const parsed = parseAdmitRef(ref);
 	if (!parsed) return [];
