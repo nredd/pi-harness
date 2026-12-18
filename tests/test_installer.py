@@ -529,7 +529,7 @@ def test_personal_choices_follow_the_profile_and_survive_a_checkout_change(agent
     assert configure(agent) == 0
     assert choices.items() <= get(agent / "settings.json").items()
     assert get(agent / "subagents.json")["maxConcurrent"] == 7
-    assert get(agent / installer.STATE) == {}
+    assert get(agent / installer.STATE) == {"migrations": ["hideThinkingBlock"]}
 
 
 def test_enterprise_only_machine_never_seeds_personal_from_enterprise(agent: Path) -> None:
@@ -741,7 +741,7 @@ def test_profile_switch_restores_identical_choices_and_never_reuses_personal_opt
     assert get(web)["fetchRouting"]["allowRemoteHostedProviders"] is False
     assert "personal" not in get(tools)["activeSkills"]
     assert "~/personal-skills" not in get(tools)["activeSkillDirs"]
-    assert get(agent / installer.STATE) == {}
+    assert get(agent / installer.STATE) == {"migrations": ["hideThinkingBlock"]}
 
 
 @pytest.mark.parametrize("key", ["provider", "searchProvider"])
@@ -2222,3 +2222,90 @@ def test_deferred_promotion_lifetime_override_preserves_alternatives(
     put(agent / "settings.json", {"piHarness": {"deferredTools": {"promotionLifetime": "run"}}})
     assert configure(agent) == 1
     assert get(agent / "deferred-tools.json")["promotionLifetime"] == "session"
+
+
+def test_migrates_retired_hide_thinking_block_once_and_preserves_later_overrides(agent: Path) -> None:
+    put(agent / installer.STATE, {})
+    put(agent / "settings.json", {"hideThinkingBlock": False, "theme": "custom-theme"})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is True
+    assert get(agent / "settings.json")["theme"] == "custom-theme"
+    assert get(agent / installer.STATE) == {"migrations": ["hideThinkingBlock"]}
+
+    # A subsequent explicit user edit to false stays preserved on reapply.
+    edited = get(agent / "settings.json") | {"hideThinkingBlock": False}
+    put(agent / "settings.json", edited)
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is False
+    assert get(agent / installer.STATE) == {"migrations": ["hideThinkingBlock"]}
+
+
+def test_hide_thinking_block_migration_and_choice_survive_enterprise_round_trip(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    put(agent / installer.STATE, {"migrations": ["priorMigration"]})
+    put(agent / "settings.json", {"hideThinkingBlock": False})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is True
+    assert get(agent / installer.STATE) == {"migrations": ["priorMigration", "hideThinkingBlock"]}
+
+    # User opts back into false on personal, then switches enterprise <-> personal.
+    put(agent / "settings.json", get(agent / "settings.json") | {"hideThinkingBlock": False})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is False
+
+    put(
+        work,
+        {
+            "version": 1,
+            "settings": {
+                "defaultProvider": "work",
+                "enabledModels": ["work/model"],
+                "hideThinkingBlock": False,
+            },
+        },
+    )
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is False
+    assert get(agent / installer.STATE)["migrations"] == ["priorMigration", "hideThinkingBlock"]
+    assert get(agent / installer.STATE)["personal"]["hideThinkingBlock"] is False
+
+    # Enterprise manifest without hideThinkingBlock uses preset true without clobbering parked personal false.
+    put(work, {"version": 1, "settings": {"defaultProvider": "work", "enabledModels": ["work/model"]}})
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is True
+    assert get(agent / installer.STATE)["migrations"] == ["priorMigration", "hideThinkingBlock"]
+    assert get(agent / installer.STATE)["personal"]["hideThinkingBlock"] is False
+
+    work.unlink()
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is False
+    assert get(agent / installer.STATE) == {"migrations": ["priorMigration", "hideThinkingBlock"]}
+
+
+def test_enterprise_policy_hide_thinking_block_not_clobbered_on_unmigrated_install(agent: Path) -> None:
+    work = agent / "enterprise.local.json"
+    put(agent / installer.STATE, {})
+    put(agent / "settings.json", {"hideThinkingBlock": False})
+    put(
+        work,
+        {
+            "version": 1,
+            "settings": {
+                "defaultProvider": "work",
+                "enabledModels": ["work/model"],
+                "hideThinkingBlock": False,
+            },
+        },
+    )
+    assert configure(agent) == 0
+    assert get(agent / "settings.json")["hideThinkingBlock"] is False
+    assert get(agent / installer.STATE)["migrations"] == ["hideThinkingBlock"]
+    assert "hideThinkingBlock" not in get(agent / installer.STATE)["personal"]
+
+
+@pytest.mark.parametrize("bad_migrations", ["hideThinkingBlock", [""], [1]])
+def test_invalid_state_migrations_fails_closed(agent: Path, bad_migrations: object) -> None:
+    put(agent / installer.STATE, {"migrations": bad_migrations})
+    put(agent / "settings.json", {"hideThinkingBlock": False})
+    assert configure(agent) == 1
+    assert get(agent / "settings.json") == {"hideThinkingBlock": False}

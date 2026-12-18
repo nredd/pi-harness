@@ -6,6 +6,7 @@ References:
     https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/keybindings.md
     https://github.com/nredd/pi-harness/issues/1763
     https://github.com/nredd/pi-harness/issues/1798
+    https://github.com/nredd/pi-harness/issues/1806
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ PINS = ("alwaysActive", "neverDefer", "activeSkills", "activeSkillDirs")
 PLAN_ACCESS = {"safeSubcommands", "trustedDirectories"}
 LEGACY_COMPACT_TOOLS = Path("extensions/pi-compact-tools/config.json")
 LEGACY_KEYBINDINGS = {"dequeue": "app.message.dequeue"}
+RETIRED_SETTINGS = {"hideThinkingBlock": False}
 
 
 # One-time matches for previously generated profiles and scope. Only exact matches are
@@ -517,6 +519,28 @@ def disable_router(settings: dict) -> None:
             settings["enabledModels"] = physical
 
 
+def migrate_settings(choices: dict, previous: dict, state: dict) -> None:
+    """Apply one-time top-level setting migrations and record them in state.
+
+    Parameters:
+        choices (dict): Mutable personal settings dictionary.
+        previous (dict): Previously persisted `.pi-harness-state.json` mapping.
+        state (dict): Next `.pi-harness-state.json` mapping being built.
+
+    Raises:
+        Finding: The persisted `migrations` list is not a list of nonempty strings.
+    """
+    applied = previous.get("migrations", [])
+    require(names(applied), "invalid migrations list")
+    migrations = list(dict.fromkeys(applied))
+    for key, retired in RETIRED_SETTINGS.items():
+        if key not in migrations:
+            if choices.get(key) is retired:
+                choices.pop(key)
+            migrations.append(key)
+    state["migrations"] = migrations
+
+
 def preferences(
     agent: Path, enterprise: Path | None, policy: dict, previous: dict, state: dict, *, defaults: dict
 ) -> dict:
@@ -543,6 +567,7 @@ def preferences(
         else:
             migrate_preferences(agent, choices, defaults)
         migrate_routes(agent, choices, packages)
+    migrate_settings(choices, previous, state)
     seed = first or previous.get("firstPersonal")
     if enterprise:
         state["personal"] = choices
