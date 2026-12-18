@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import { deInvert, NoInverse } from "../src/render/no-inverse.ts";
+import { clickAt } from "./test-helpers.ts";
 
 test("deInvert replaces reverse video with bold", () => {
 	assert.equal(deInvert("\x1b[7mchanged\x1b[27m"), "\x1b[1mchanged\x1b[22m");
@@ -10,24 +12,25 @@ test("deInvert replaces reverse video with bold", () => {
 
 test("NoInverse rewrites rendered lines and forwards invalidation", () => {
 	let invalidated = 0;
-	let mouse;
-	const inner = {
-		render(width) {
+	let mouse: TuiMouseEvent | undefined;
+	const inner: Component = {
+		render(width: number) {
 			assert.equal(width, 40);
 			return ["\x1b[32m+a \x1b[7mnew\x1b[27m\x1b[39m", "plain"];
 		},
 		invalidate() {
 			invalidated++;
 		},
-		handleMouse(event) {
+		handleMouse(event: TuiMouseEvent) {
 			mouse = event;
-			return "handled";
+			return { handled: true };
 		},
 	};
 	const component = new NoInverse(inner);
 	assert.deepEqual(component.render(40), ["\x1b[32m+a \x1b[1mnew\x1b[22m\x1b[39m", "plain"]);
 	component.invalidate();
 	assert.equal(invalidated, 1);
-	assert.equal(component.handleMouse({ y: 2 }), "handled");
-	assert.deepEqual(mouse, { y: 2 });
+	const click = clickAt(2);
+	assert.deepEqual(component.handleMouse(click), { handled: true });
+	assert.deepEqual(mouse, click);
 });

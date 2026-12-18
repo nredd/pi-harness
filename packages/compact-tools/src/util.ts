@@ -1,7 +1,15 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+/** Default maximum number of characters retained when building tool output previews. */
 export const PREVIEW_MAX_CHARS = 64 * 1024;
+
+/** Narrow an unknown value to a non-null, non-array plain object record. */
+export function recordOf(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
 
 // Bidi controls and zero-width format characters can reorder or hide text in a
 // terminal. They have no place in labels, paths, commands, or preview rows.
@@ -16,10 +24,12 @@ function stripControlChars(value: string, replacement: string): string {
 		.join("");
 }
 
+/** Strip bidi formatting controls and Unicode line separators from text. */
 export function stripUnsafeFormatting(value: string): string {
 	return value.replace(LINE_SEPARATORS, "\n").replace(UNSAFE_FORMATTING, "");
 }
 
+/** Normalize an arbitrary value into a single-line terminal-safe label. */
 export function sanitizeLabel(value: unknown): string {
 	if (typeof value !== "string") return "";
 	return stripControlChars(stripUnsafeFormatting(stripTerminalSequences(value)), " ")
@@ -43,6 +53,7 @@ function sliceWithoutSplitSurrogate(text: string, limit: number): string {
 	return text.slice(0, end);
 }
 
+/** Extract sanitized text from a tool result up to `limit` characters. */
 export function textOf(
 	result: { content?: readonly { type: string; text?: string }[] },
 	limit = PREVIEW_MAX_CHARS,
@@ -61,6 +72,7 @@ export function textOf(
 	return sanitizeText(text);
 }
 
+/** Extract non-empty sanitized lines from a tool result up to `limit` characters. */
 export function textLines(
 	result: { content?: readonly { type: string; text?: string }[] },
 	limit = PREVIEW_MAX_CHARS,
@@ -71,6 +83,7 @@ export function textLines(
 		.filter((line) => line.trim().length > 0);
 }
 
+/** Count logical lines in `text`, ignoring a single trailing newline. */
 export function lineCount(text: string): number {
 	if (!text) return 0;
 	const lines = text.split(/\r?\n/);
@@ -78,6 +91,7 @@ export function lineCount(text: string): number {
 	return lines.length;
 }
 
+/** Format a duration in milliseconds as a compact human-readable string. */
 export function formatDuration(ms: number | undefined): string | undefined {
 	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
 	// Pick the unit after rounding, so 999.6ms becomes 1.0s instead of 1000ms and
@@ -96,6 +110,7 @@ export function formatDuration(ms: number | undefined): string | undefined {
 	return `${minutes}m ${seconds}s`;
 }
 
+/** Format a byte count as B, KB, or MB. */
 export function formatBytes(bytes: number): string {
 	if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
 	if (bytes < 1024) return `${bytes} B`;
@@ -103,6 +118,7 @@ export function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Format a file path relative to `cwd` when inside it, or cleanly normalized outside it. */
 export function displayPath(raw: unknown, cwd: string): string {
 	if (typeof raw !== "string" || raw.length === 0) return "";
 	const normalized = raw.replace(/\\/g, "/");
@@ -121,9 +137,10 @@ export function displayPath(raw: unknown, cwd: string): string {
 	}
 }
 
+/** Return the first non-empty string argument from a tool argument object. */
 export function firstStringArg(args: unknown): string | undefined {
-	if (!args || typeof args !== "object") return undefined;
-	const record = args as Record<string, unknown>;
+	const record = recordOf(args);
+	if (!record) return undefined;
 	for (const key of ["file_path", "path", "command", "pattern", "query", "url", "action"]) {
 		const value = record[key];
 		if (typeof value === "string" && value.trim()) return value;
@@ -134,6 +151,7 @@ export function firstStringArg(args: unknown): string | undefined {
 	return undefined;
 }
 
+/** Truncate plain text to `width` terminal columns with an ellipsis. */
 export function truncatePlain(text: string, width: number): string {
 	return truncateToWidth(text, Math.max(0, width), "…", false);
 }
@@ -201,6 +219,7 @@ function takeEnd(graphemes: readonly string[], headCount: number, budget: number
 	return { text, count };
 }
 
+/** Return the visible terminal column width of `text`. */
 export function widthOf(text: string): number {
 	return visibleWidth(text);
 }

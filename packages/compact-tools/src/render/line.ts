@@ -1,7 +1,9 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 
+/** Callback that produces unframed lines for a given inner column width. */
 export type LineBuilder = (width: number) => string[];
+/** Callback that paints a single line with row background styling. */
 export type Painter = (text: string) => string;
 
 /**

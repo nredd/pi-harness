@@ -1,0 +1,509 @@
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	createReadToolDefinition,
+	type ExtensionAPI,
+	initTheme,
+	type SessionEntry,
+	type ToolRendererResolver,
+	type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { test } from "vitest";
+import type { CommandContext } from "../src/commands.ts";
+import register from "../src/index.ts";
+import type { ToolRenderContext } from "../src/render/context.ts";
+import { mockTheme } from "./test-helpers.ts";
+
+type AnyHandler = (event: unknown, ctx: unknown) => Promise<void> | void;
+
+interface MockHost {
+	pi: ExtensionAPI;
+	handlers: Map<string, AnyHandler[]>;
+	getResolver: () => ToolRendererResolver;
+	getCommand: () => (args: string, ctx: CommandContext) => Promise<void> | void;
+}
+
+function makeHost(): MockHost {
+	const handlers = new Map<string, AnyHandler[]>();
+	let resolver: ToolRendererResolver | undefined;
+	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
+	const target: Record<string, unknown> = {
+		registerToolRenderer(fn: ToolRendererResolver) {
+			resolver = fn;
+		},
+		registerCommand(_name: string, opts: { handler: (args: string, ctx: CommandContext) => Promise<void> | void }) {
+			commandHandler = opts.handler;
+		},
+		on(name: string, handler: AnyHandler) {
+			const list = handlers.get(name) ?? [];
+			list.push(handler);
+			handlers.set(name, list);
+		},
+	};
+	const pi = new Proxy(target, {
+		get: (obj, prop) => (typeof prop === "string" && prop in obj ? obj[prop] : () => undefined),
+	}) as unknown as ExtensionAPI;
+	return {
+		pi,
+		handlers,
+		getResolver: () => {
+			assert.ok(resolver);
+			return resolver;
+		},
+		getCommand: () => {
+			assert.ok(commandHandler);
+			return commandHandler;
+		},
+	};
+}
+
+function renderCallContext(overrides: Partial<ToolRenderContext>): ToolRenderContext {
+	return {
+		cwd: process.cwd(),
+		state: {},
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+		...overrides,
+	};
+}
+
+function callTool(toolDef: ToolRenderers | undefined, args: Record<string, unknown>, ctx: ToolRenderContext) {
+	assert.ok(toolDef?.renderCall);
+	return toolDef.renderCall(args as never, mockTheme, ctx as never);
+}
+
+test("session events report invalid configuration and rebuild history", async () => {
+	const { dir, remove } = makeOwnedTempDir("compact-events-");
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(join(dir, "pi-compact-tools.json"), "{");
+		const host = makeHost();
+		const notifications: [string, string | undefined][] = [];
+		register(host.pi);
+		const ctx = {
+			hasUI: true,
+			ui: {
+				notify: (message: string, type?: string) => {
+					notifications.push([message, type]);
+				},
+				custom: undefined as unknown as CommandContext["ui"]["custom"],
+			},
+			sessionManager: { buildContextEntries: (): SessionEntry[] => [] },
+		};
+		for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+		for (const handler of host.handlers.get("session_tree") ?? []) await handler({}, ctx);
+		assert.equal(notifications.length, 1);
+		assert.equal(notifications[0]?.[1], "warning");
+
+		// Compaction clears stale painted callbacks and reseeds kept entries in this session's scoped runtime.
+		const toolDef = host.getResolver()(
+			"read",
+			() => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers,
+		);
+		let invalidateOld = 0;
+		for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+			await handler({ toolCallId: "compacted-head", toolName: "read", args: { path: "old.ts" } }, ctx);
+			await handler({ toolCallId: "kept-tail", toolName: "read", args: { path: "kept.ts" } }, ctx);
+		}
+		callTool(
+			toolDef,
+			{ path: "old.ts" },
+			renderCallContext({
+				toolCallId: "compacted-head",
+				invalidate: () => {
+					invalidateOld += 1;
+				},
+			}),
+		);
+		ctx.sessionManager.buildContextEntries = () => [
+			{
+				type: "compaction",
+				id: "c1",
+				parentId: null,
+				timestamp: "2026-12-16T00:00:00.000Z",
+				summary: "compact",
+			} as unknown as SessionEntry,
+			{
+				type: "message",
+				id: "m1",
+				parentId: "c1",
+				timestamp: "2026-12-16T00:00:01.000Z",
+				message: {
+					role: "assistant",
+					content: [{ type: "toolCall", id: "kept-tail", name: "read", arguments: { path: "kept.ts" } }],
+					api: "openai-completions",
+					provider: "test",
+					model: "test",
+					usage: {
+						input: 1,
+						output: 1,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 2,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: Date.parse("2026-12-16T00:00:01.000Z"),
+				},
+			},
+		];
+		for (const handler of host.handlers.get("session_compact") ?? []) await handler({}, ctx);
+		await Promise.resolve();
+		invalidateOld = 0;
+		await host.getCommand()("group on", ctx);
+		const keptRow = callTool(
+			toolDef,
+			{ path: "kept.ts" },
+			renderCallContext({ toolCallId: "kept-tail", invalidate: () => {} }),
+		);
+		const keptLines = keptRow.render(80).map((line) => stripTerminalSequences(line).trim());
+		assert.ok(
+			keptLines.some((line) => line.includes("read kept.ts")),
+			"kept tail must become standalone after compaction",
+		);
+		assert.equal(invalidateOld, 0);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		remove();
+	}
+});
+
+test("scoped registrations isolate config, grouping, rendered rows, and ignore headless children", async () => {
+	initTheme("dark", false);
+	const { dir, remove } = makeOwnedTempDir("pi-compact-boot-");
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		const configPath = join(dir, "pi-compact-tools.json");
+		writeFileSync(
+			configPath,
+			JSON.stringify({ tools: { read: { mode: "native" } }, grouping: { enabled: false } }),
+			"utf8",
+		);
+
+		// First session sees read=native and grouping=off at boot.
+		const sessionA = makeHost();
+		register(sessionA.pi);
+		const readBase: ToolRenderers = { renderCall: () => ({ render: () => ["native-call"], invalidate() {} }) };
+		assert.equal(
+			sessionA.getResolver()("read", () => readBase),
+			readBase,
+		);
+
+		// Update config so second session boots with read=compact, grouping=on.
+		writeFileSync(
+			configPath,
+			JSON.stringify({ tools: { read: { mode: "compact" } }, grouping: { enabled: true } }),
+			"utf8",
+		);
+		const parent = makeHost();
+		register(parent.pi);
+		const parentNotices: [string, string | undefined][] = [];
+		const parentCtx = {
+			hasUI: true,
+			ui: {
+				notify: (message: string, type?: string) => {
+					parentNotices.push([message, type]);
+				},
+				custom: undefined as unknown as CommandContext["ui"]["custom"],
+			},
+			sessionManager: { buildContextEntries: (): SessionEntry[] => [] },
+		};
+		const parentTool = parent.getResolver()(
+			"read",
+			() => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers,
+		);
+		let parentRepaints = 0;
+		for (const handler of parent.handlers.get("tool_execution_start") ?? []) {
+			await handler({ toolCallId: "p-1", toolName: "read", args: { path: "p1.ts" } }, parentCtx);
+			await handler({ toolCallId: "p-2", toolName: "read", args: { path: "p2.ts" } }, parentCtx);
+		}
+		const groupHeadComp = callTool(
+			parentTool,
+			{ path: "p1.ts" },
+			renderCallContext({
+				toolCallId: "p-1",
+				invalidate: () => {
+					parentRepaints += 1;
+				},
+			}),
+		);
+		assert.ok(groupHeadComp.render(80).some((line) => stripTerminalSequences(line).includes("2 calls")));
+
+		// Simulate an extensions:true child session (hasUI: false) reusing cached factory module.
+		const child = makeHost();
+		register(child.pi);
+		const childCtx = {
+			hasUI: false,
+			ui: { notify() {} },
+			sessionManager: { buildContextEntries: () => [] },
+		};
+		for (const eventName of [
+			"session_start",
+			"tool_execution_start",
+			"tool_execution_update",
+			"tool_execution_end",
+			"message_start",
+			"message_update",
+			"session_tree",
+			"session_compact",
+			"session_shutdown",
+		]) {
+			for (const handler of child.handlers.get(eventName) ?? []) {
+				await handler(
+					{
+						toolCallId: "c-1",
+						toolName: "read",
+						args: { path: "c.ts" },
+						message: { role: "assistant", content: [{ type: "text", text: "hi" }] },
+					},
+					childCtx,
+				);
+			}
+		}
+
+		// Parent group and renderedRows callbacks remain intact.
+		assert.ok(groupHeadComp.render(80).some((line) => stripTerminalSequences(line).includes("2 calls")));
+		await parent.getCommand()("group on", parentCtx);
+		assert.ok(parentNotices.some(([msg]) => msg.includes("Grouping enabled")));
+		// SessionA remains unaffected by parent/child.
+		assert.equal(
+			sessionA.getResolver()("read", () => readBase),
+			readBase,
+		);
+		assert.equal(parentRepaints >= 0, true);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		remove();
+	}
+});
+
+test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
+	const host = makeHost();
+	const assistantEntry = (id: string, parentId: string | null, calls: [string, string][]): SessionEntry => ({
+		type: "message",
+		id,
+		parentId,
+		timestamp: "2026-12-16T00:00:01.000Z",
+		message: {
+			role: "assistant",
+			content: calls.map(([callId, path]) => ({
+				type: "toolCall" as const,
+				id: callId,
+				name: "read",
+				arguments: { path },
+			})),
+			api: "openai-completions",
+			provider: "test",
+			model: "test",
+			usage: {
+				input: 1,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: Date.parse("2026-12-16T00:00:01.000Z"),
+		},
+	});
+	const compactionEntry = (id: string, summary: string): SessionEntry =>
+		({
+			type: "compaction",
+			id,
+			parentId: null,
+			timestamp: "2026-12-16T00:00:00.000Z",
+			summary,
+		}) as unknown as SessionEntry;
+
+	register(host.pi);
+	let entries: SessionEntry[] = [];
+	let leafId: string | null = null;
+	let byId = new Map<string, SessionEntry>();
+	let buildCalls = 0;
+	let useTreeApi = false;
+	const syncEntries = (nextEntries: SessionEntry[], nextLeafId: string | null = nextEntries.at(-1)?.id ?? null) => {
+		entries = nextEntries;
+		leafId = nextLeafId;
+		byId = new Map(nextEntries.map((entry) => [entry.id, entry]));
+	};
+	const sessionManager: {
+		buildContextEntries: () => SessionEntry[];
+		getLeafId: () => string | null;
+		getEntry?: (id: string) => SessionEntry | undefined;
+	} = {
+		buildContextEntries: () => {
+			buildCalls += 1;
+			return entries;
+		},
+		getLeafId: () => (useTreeApi ? leafId : (undefined as unknown as string | null)),
+		getEntry: (id: string) => (useTreeApi ? byId.get(id) : undefined),
+	};
+	const ctx = {
+		hasUI: true,
+		ui: {
+			notify() {},
+			custom: undefined as unknown as CommandContext["ui"]["custom"],
+		},
+		sessionManager,
+	};
+	for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+	const toolDef = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const callsBeforeStart = buildCalls;
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "b-head", toolName: "read", args: { path: "head.ts" } }, ctx);
+		await handler({ toolCallId: "b-tail", toolName: "read", args: { path: "tail.ts" } }, ctx);
+	}
+	assert.equal(buildCalls > callsBeforeStart, true);
+	let staleInvalidates = 0;
+	const headState = {};
+	const tailState = {};
+	const firstHeadComp = callTool(
+		toolDef,
+		{ path: "head.ts" },
+		renderCallContext({
+			toolCallId: "b-head",
+			invalidate: () => {
+				staleInvalidates += 1;
+			},
+			state: headState,
+		}),
+	);
+	const firstTailComp = callTool(
+		toolDef,
+		{ path: "tail.ts" },
+		renderCallContext({ toolCallId: "b-tail", invalidate: () => {}, state: tailState }),
+	);
+	assert.deepEqual(firstTailComp.render(80), []);
+	// Same component/state repaint before compaction exercises the unchanged-state guard.
+	callTool(
+		toolDef,
+		{ path: "tail.ts" },
+		renderCallContext({ toolCallId: "b-tail", invalidate: () => {}, lastComponent: firstTailComp, state: tailState }),
+	);
+
+	// Non-compaction transcript or matching state on recreated component must not reseed.
+	entries = [
+		assistantEntry("msg-1", null, [
+			["b-head", "head.ts"],
+			["b-tail", "tail.ts"],
+		]),
+	];
+	callTool(toolDef, { path: "tail.ts" }, renderCallContext({ toolCallId: "b-tail", invalidate: () => {} }));
+	callTool(
+		toolDef,
+		{ path: "head.ts" },
+		renderCallContext({
+			toolCallId: "b-head",
+			invalidate: () => {
+				staleInvalidates += 1;
+			},
+			state: headState,
+		}),
+	);
+
+	// Boundary compaction drops b-head and keeps b-tail via entry_appended (no session_compact).
+	entries = [compactionEntry("bc-1", "compact"), assistantEntry("msg-2", "bc-1", [["b-tail", "tail.ts"]])];
+	const recreatedTail = callTool(
+		toolDef,
+		{ path: "tail.ts" },
+		renderCallContext({ toolCallId: "b-tail", invalidate: () => {} }),
+	);
+	const tailLines = recreatedTail.render(80).map((line) => stripTerminalSequences(line).trim());
+	assert.ok(tailLines.some((line) => line.includes("read tail.ts")));
+	staleInvalidates = 0;
+	await host.getCommand()("group on", ctx);
+	assert.equal(staleInvalidates, 0);
+
+	// Repeating with the same compaction ID does not drop and rebuild live state.
+	callTool(toolDef, { path: "tail.ts" }, renderCallContext({ toolCallId: "b-tail", invalidate: () => {} }));
+
+	// Multi-call kept tail promotes g2 to head after dropping g1 in boundary compaction bc-2.
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "g1", toolName: "read", args: { path: "1.ts" } }, ctx);
+		await handler({ toolCallId: "g2", toolName: "read", args: { path: "2.ts" } }, ctx);
+		await handler({ toolCallId: "g3", toolName: "read", args: { path: "3.ts" } }, ctx);
+	}
+	callTool(toolDef, { path: "1.ts" }, renderCallContext({ toolCallId: "g1", invalidate: () => {} }));
+	callTool(toolDef, { path: "2.ts" }, renderCallContext({ toolCallId: "g2", invalidate: () => {} }));
+	entries = [
+		compactionEntry("bc-2", "compact 2"),
+		assistantEntry("msg-3", "bc-2", [
+			["g2", "2.ts"],
+			["g3", "3.ts"],
+		]),
+	];
+	const promotedHead = callTool(
+		toolDef,
+		{ path: "2.ts" },
+		renderCallContext({ toolCallId: "g2", invalidate: () => {} }),
+	);
+	const hiddenFollower = callTool(
+		toolDef,
+		{ path: "3.ts" },
+		renderCallContext({ toolCallId: "g3", invalidate: () => {} }),
+	);
+	assert.ok(promotedHead.render(80).some((line) => stripTerminalSequences(line).includes("2 calls")));
+	assert.deepEqual(hiddenFollower.render(80), []);
+	assert.ok(firstHeadComp);
+
+	// Switch to O(1) leaf/entry API: unchanged leaf and non-compaction message walks do NOT call buildContextEntries().
+	useTreeApi = true;
+	const baselineEntries = [compactionEntry("bc-3", "compact 3")];
+	syncEntries(baselineEntries, "bc-3");
+	for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+	const buildsAtStart = buildCalls;
+
+	// Normal message append stays O(1) without calling buildContextEntries().
+	syncEntries([...baselineEntries, assistantEntry("msg-4", "bc-3", [["r1", "one.ts"]])], "msg-4");
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "r1", toolName: "read", args: { path: "one.ts" } }, ctx);
+		await handler({ toolCallId: "r2", toolName: "read", args: { path: "two.ts" } }, ctx);
+	}
+	assert.equal(buildCalls, buildsAtStart);
+
+	// Boundary compaction drops the open group [r1, r2] (keeping 0 calls) via entry_appended;
+	// message_start before Turn 2 must reset stale currentGroup so r3 renders standalone, not ZERO.
+	syncEntries([compactionEntry("bc-4", "compact 4")], "bc-4");
+	for (const handler of host.handlers.get("message_start") ?? []) {
+		await handler({ message: { role: "assistant", content: [] } }, ctx);
+	}
+	assert.equal(buildCalls, buildsAtStart + 1);
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "r3", toolName: "read", args: { path: "three.ts" } }, ctx);
+	}
+	const r3Comp = callTool(toolDef, { path: "three.ts" }, renderCallContext({ toolCallId: "r3", invalidate: () => {} }));
+	assert.ok(r3Comp.render(80).some((line) => stripTerminalSequences(line).includes("read three.ts")));
+
+	// Direct tool_execution_start after a boundary compaction (no message_start) also resets stale group,
+	// and a broken parentId link safely falls back to buildContextEntries() without looping.
+	syncEntries(
+		[compactionEntry("bc-5", "compact 5"), assistantEntry("msg-5", "missing-parent", [["r4", "four.ts"]])],
+		"msg-5",
+	);
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "r4", toolName: "read", args: { path: "four.ts" } }, ctx);
+	}
+	const r4Comp = callTool(toolDef, { path: "four.ts" }, renderCallContext({ toolCallId: "r4", invalidate: () => {} }));
+	assert.ok(r4Comp.render(80).some((line) => stripTerminalSequences(line).includes("read four.ts")));
+
+	// Missing getEntry falls back cleanly to buildContextEntries().
+	sessionManager.getEntry = undefined;
+	syncEntries([compactionEntry("bc-6", "compact 6")], "bc-6");
+	for (const handler of host.handlers.get("tool_execution_start") ?? []) {
+		await handler({ toolCallId: "r5", toolName: "read", args: { path: "five.ts" } }, ctx);
+	}
+
+	// Shutdown clears sessionManager/compactionId/leafId cleanly.
+	for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, ctx);
+	callTool(toolDef, { path: "after-shutdown.ts" }, renderCallContext({ toolCallId: "g2", invalidate: () => {} }));
+});

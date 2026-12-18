@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
 
 import { createDefaultConfig, setConfig } from "../src/config.ts";
@@ -14,7 +15,7 @@ function resetTestConfig() {
 	nextEntryId = 1;
 }
 
-function entry(message, timestampOffset = 0) {
+function entry(message: unknown, timestampOffset = 0): SessionEntry {
 	const id = `entry-${nextEntryId++}`;
 	return {
 		type: "message",
@@ -22,10 +23,10 @@ function entry(message, timestampOffset = 0) {
 		parentId: nextEntryId === 2 ? null : `entry-${nextEntryId - 2}`,
 		timestamp: new Date(BASE_TIME + timestampOffset * 1000).toISOString(),
 		message,
-	};
+	} as unknown as SessionEntry;
 }
 
-function assistant(content) {
+function assistant(content: unknown[]) {
 	return {
 		role: "assistant",
 		content,
@@ -45,19 +46,19 @@ function assistant(content) {
 	};
 }
 
-function toolCall(id, name, args = {}) {
+function toolCall(id: string, name: string, args: Record<string, unknown> = {}) {
 	return { type: "toolCall", id, name, arguments: args };
 }
 
-function calls(ids) {
+function calls(ids: string[]) {
 	return assistant(ids.map((id) => toolCall(id, "read", { path: `${id}.ts` })));
 }
 
-function text(value) {
+function text(value: string) {
 	return assistant([{ type: "text", text: value }]);
 }
 
-function result(toolCallId, content = [{ type: "text", text: "ok" }], isError = false) {
+function result(toolCallId: string, content: unknown[] = [{ type: "text", text: "ok" }], isError = false) {
 	return {
 		role: "toolResult",
 		toolCallId,
@@ -69,7 +70,7 @@ function result(toolCallId, content = [{ type: "text", text: "ok" }], isError = 
 	};
 }
 
-function compaction() {
+function compaction(): SessionEntry {
 	return {
 		type: "compaction",
 		id: `compaction-${nextEntryId++}`,
@@ -78,7 +79,7 @@ function compaction() {
 		summary: "summary",
 		firstKeptEntryId: "entry-1",
 		tokensBefore: 100,
-	};
+	} as unknown as SessionEntry;
 }
 
 test("message boundaries tolerate malformed content and recognize visible messages", () => {
@@ -106,7 +107,7 @@ test("message boundaries tolerate malformed content and recognize visible messag
 
 test("history ignores malformed, duplicate, and unrelated tool entries", () => {
 	resetTestConfig();
-	const calls = assistant([
+	const mixedCalls = assistant([
 		{ type: "toolCall", id: "a", name: "read" },
 		{ type: "toolCall", id: "a", name: "read" },
 		null,
@@ -114,9 +115,9 @@ test("history ignores malformed, duplicate, and unrelated tool entries", () => {
 		{ type: "toolCall", id: "b", name: "read" },
 	]);
 	const plan = planHistoricalGroups([
-		{ type: "custom", timestamp: "invalid" },
-		{ type: "message", message: null, timestamp: null },
-		entry(calls),
+		{ type: "custom", timestamp: "invalid" } as unknown as SessionEntry,
+		{ type: "message", message: null, timestamp: null } as unknown as SessionEntry,
+		entry(mixedCalls),
 		entry({ role: "toolResult", toolCallId: 5 }),
 		entry({ role: "toolResult", toolCallId: "unknown", content: [] }),
 	]);
@@ -136,13 +137,13 @@ test("three historical reads become one group seed", () => {
 	assert.equal(plan.toolCallIds.size, 3);
 	assert.equal(plan.groups.length, 1);
 	assert.deepEqual(
-		plan.groups[0].members.map((member) => member.id),
+		plan.groups[0]?.members.map((member) => member.id),
 		["a", "b", "c"],
 	);
-	assert.ok(plan.groups[0].endedAt >= plan.groups[0].startedAt);
+	assert.ok((plan.groups[0]?.endedAt ?? 0) >= (plan.groups[0]?.startedAt ?? 0));
 });
 
-test("historical text and non-group tools break the run", () => {
+test("historical text and non-group tools break the run, while compact tools group together", () => {
 	resetTestConfig();
 	const withText = planHistoricalGroups([
 		entry(calls(["a"]), 0),
@@ -159,8 +160,38 @@ test("historical text and non-group tools break the run", () => {
 		entry(assistant([toolCall("bash", "bash", { command: "echo hi" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.equal(withBash.groups.length, 0);
-	assert.equal(withBash.toolCallIds.size, 3);
+	assert.equal(withBash.groups.length, 1);
+	assert.deepEqual(
+		withBash.groups[0]?.members.map((member) => member.id),
+		["a", "bash", "b"],
+	);
+
+	const withEdit = planHistoricalGroups([
+		entry(calls(["a"]), 0),
+		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
+		entry(calls(["b"]), 2),
+	]);
+	assert.equal(withEdit.groups.length, 0);
+	assert.equal(withEdit.toolCallIds.size, 3);
+});
+
+test("errored historical tool results detach while keeping valid prefix and suffix grouped", () => {
+	resetTestConfig();
+	const plan = planHistoricalGroups([
+		entry(calls(["a", "b", "c", "d", "e"]), 0),
+		entry(result("a"), 1),
+		entry(result("b"), 2),
+		entry(result("c", [{ type: "text", text: "boom" }], true), 3),
+		entry(result("d"), 4),
+		entry(result("e"), 5),
+	]);
+	assert.deepEqual(
+		plan.groups.map((group) => group.members.map((member) => member.id)),
+		[
+			["a", "b"],
+			["d", "e"],
+		],
+	);
 });
 
 test("historical compaction is a boundary", () => {
@@ -178,14 +209,14 @@ test("historical custom entries and cache-warming notices are boundaries", () =>
 		parentId: "entry-1",
 		timestamp: new Date(BASE_TIME + 1000).toISOString(),
 		customType: "test",
-	};
+	} as unknown as SessionEntry;
 	const cacheWarm = {
 		type: "usage",
 		id: "usage-1",
 		parentId: "entry-1",
 		timestamp: new Date(BASE_TIME + 2000).toISOString(),
 		kind: "cache_warm",
-	};
+	} as unknown as SessionEntry;
 	const plan = planHistoricalGroups([
 		entry(calls(["a", "b"]), 0),
 		custom,
@@ -218,7 +249,7 @@ test("an image in the middle keeps the prefix grouped", () => {
 	assert.equal(plan.toolCallIds.size, 4);
 	assert.equal(plan.groups.length, 1);
 	assert.deepEqual(
-		plan.groups[0].members.map((member) => member.id),
+		plan.groups[0]?.members.map((member) => member.id),
 		["a", "b"],
 	);
 });
@@ -233,7 +264,7 @@ test("an image at the head starts a new group for later members", () => {
 	]);
 	assert.equal(plan.groups.length, 1);
 	assert.deepEqual(
-		plan.groups[0].members.map((member) => member.id),
+		plan.groups[0]?.members.map((member) => member.id),
 		["b", "c"],
 	);
 });
@@ -270,9 +301,9 @@ test("a later group after an image starts at its own first call", () => {
 	]);
 
 	assert.equal(plan.groups.length, 2);
-	assert.equal(plan.groups[1].startedAt, BASE_TIME + 2000);
-	assert.equal(plan.groups[1].members[0].startedAt, BASE_TIME + 2000);
-	assert.ok(plan.groups[1].endedAt >= plan.groups[1].startedAt);
+	assert.equal(plan.groups[1]?.startedAt, BASE_TIME + 2000);
+	assert.equal(plan.groups[1]?.members[0]?.startedAt, BASE_TIME + 2000);
+	assert.ok((plan.groups[1]?.endedAt ?? 0) >= (plan.groups[1]?.startedAt ?? 0));
 });
 
 test("seeded history is reused by beginTool and then hands off to live calls", () => {
@@ -347,20 +378,24 @@ test("grouping off makes historical calls standalone", () => {
 
 test("history tolerates invalid and numeric timestamps", () => {
 	resetTestConfig();
-	const first = entry(assistant([{ type: "toolCall", id: "a", name: "read", arguments: {} }]));
-	const second = entry(assistant([{ type: "toolCall", id: "b", name: "read", arguments: {} }]));
+	const first = entry(assistant([{ type: "toolCall", id: "a", name: "read", arguments: {} }])) as unknown as {
+		timestamp: unknown;
+	};
+	const second = entry(assistant([{ type: "toolCall", id: "b", name: "read", arguments: {} }])) as unknown as {
+		timestamp: unknown;
+	};
 	first.timestamp = "not-a-date";
 	second.timestamp = BASE_TIME;
-	const plan = planHistoricalGroups([first, second]);
+	const plan = planHistoricalGroups([first as unknown as SessionEntry, second as unknown as SessionEntry]);
 	assert.equal(plan.groups.length, 1);
-	assert.ok(Number.isFinite(plan.groups[0].startedAt));
+	assert.ok(Number.isFinite(plan.groups[0]?.startedAt));
 });
 
 test("history with no result keeps a pending group and a finite timestamp", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a", "b"]), 0)]);
 	assert.equal(plan.groups.length, 1);
-	assert.equal(plan.groups[0].endedAt, plan.groups[0].startedAt);
+	assert.equal(plan.groups[0]?.endedAt, plan.groups[0]?.startedAt);
 
 	seedHistoricalGroups([entry(calls(["a", "b"]), 0)]);
 	const first = beginTool("a", "read", {});
@@ -377,14 +412,14 @@ test("history tolerates non-array contents, non-result roles, and image detach a
 			parentId: null,
 			timestamp: BASE_TIME,
 			message: { role: "assistant", content: "   ", timestamp: BASE_TIME },
-		},
+		} as unknown as SessionEntry,
 		{
 			type: "message",
 			id: "other-role",
 			parentId: null,
 			timestamp: BASE_TIME,
 			message: { role: "system", content: "ok", timestamp: BASE_TIME },
-		},
+		} as unknown as SessionEntry,
 		entry(calls(["a", "b", "c"]), 0),
 		entry(text("closed before image result"), 1),
 		entry(

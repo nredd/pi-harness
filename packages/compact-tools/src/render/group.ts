@@ -178,11 +178,12 @@ function groupDuration(group: ToolGroup): string | undefined {
 }
 
 function groupCounts(members: readonly GroupMember[]): string {
-	const order = groupKindOrder();
+	const order = groupKindOrder().filter((kind) => kind !== "*");
 	// Count by the configured kind that covers the call, not by the raw tool name:
 	// a wildcard kind such as `mcp` then reads as `mcp 3` instead of one part per
 	// `mcp__<server>__<tool>`, which keeps long MCP names from crowding out the
-	// target and duration.
+	// target and duration. Wildcard `*` is excluded so heterogeneous activity cards
+	// still list each tool family (e.g. `read 2 · bash 1`).
 	const counts = new Map<string, number>();
 	for (const member of members) {
 		const label = matchKind(order, member.toolName) ?? member.toolName;
@@ -401,6 +402,7 @@ function memberView(
 	return view;
 }
 
+/** Collapsible activity card component rendered by the head member of a {@link ToolGroup}. */
 export class GroupCard implements Component {
 	private readonly rowTargets = new Map<number, GroupMember>();
 	private readonly group: ToolGroup;

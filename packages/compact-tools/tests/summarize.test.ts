@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
+import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
-import { buildSummary, renderMemberTitle, renderPreviewLines } from "../src/render/summarize.ts";
+import type { ToolPolicy } from "../src/policy.ts";
+import type { ToolRenderContext } from "../src/render/context.ts";
+import { buildSummary, renderMemberTitle, renderPreviewLines, type Summary } from "../src/render/summarize.ts";
+import type { RowState } from "../src/state.ts";
 
 const cwd = process.cwd();
-const context = {
+const context: ToolRenderContext = {
 	cwd,
 	isPartial: false,
 	isError: false,
 	expanded: false,
 	outputPad: 0,
+	state: {},
 };
-const policy = { density: "compact" };
+const policy: ToolPolicy = { density: "compact" };
 
-function state(overrides = {}) {
+function state(overrides: Partial<RowState> = {}): RowState {
 	return {
 		hasResult: true,
 		isError: false,
@@ -20,11 +25,17 @@ function state(overrides = {}) {
 	};
 }
 
-function result(text, details = {}) {
+function result(text: string, details: unknown = {}): AgentToolResult<unknown> {
 	return { content: [{ type: "text", text }], details };
 }
 
-function summary(toolName, args, stateValue, policyValue = policy, contextValue = context) {
+function summary(
+	toolName: string,
+	args: unknown,
+	stateValue: RowState,
+	policyValue: ToolPolicy = policy,
+	contextValue: ToolRenderContext = context,
+): Summary {
 	return buildSummary({
 		toolName,
 		args,
@@ -43,7 +54,7 @@ test("summaries cover legacy edits and partial previews", () => {
 		{ density: "preview" },
 	);
 	assert.equal(edited.stats, "+3 -2");
-	assert.match(edited.preview, /old/);
+	assert.match(edited.preview ?? "", /old/);
 	const incomplete = summary("find", { pattern: "x" }, state({ hasResult: false }), { density: "preview" });
 	assert.equal(incomplete.preview, "… running");
 	const empty = summary("ls", { path: "." }, state({ result: result("") }), { density: "preview" });
@@ -60,6 +71,7 @@ test("broken native renderers do not hide edit previews", () => {
 		render() {
 			throw new Error("bad renderer");
 		},
+		invalidate() {},
 	};
 	const value = summary(
 		"edit",
@@ -67,7 +79,7 @@ test("broken native renderers do not hide edit previews", () => {
 		state({ result: result("updated"), callBase: broken }),
 		{ density: "preview" },
 	);
-	assert.match(value.preview, /old/);
+	assert.match(value.preview ?? "", /old/);
 });
 
 test("unrecognized bracketed read text remains content", () => {
@@ -86,11 +98,11 @@ test("read with an offset and no total reports the visible range", () => {
 });
 
 test("diff context and success previews use their theme colors", () => {
-	const theme = { fg: (color, text) => `${color}:${text}` };
-	const base = { toolName: "edit", target: "a", preview: "@@ hunk", previewKind: "diff" };
-	assert.match(renderPreviewLines(theme, base, 100)[0], /toolDiffContext/);
-	assert.match(renderPreviewLines(theme, { ...base, preview: "ok", previewKind: "success" }, 100)[0], /success/);
-	assert.match(renderPreviewLines(theme, { ...base, preview: "waiting", previewKind: "muted" }, 100)[0], /muted/);
+	const theme = { fg: (color: string, text: string) => `${color}:${text}` } as unknown as Theme;
+	const base: Summary = { toolName: "edit", target: "a", preview: "@@ hunk", previewKind: "diff" };
+	assert.match(renderPreviewLines(theme, base, 100)[0] ?? "", /toolDiffContext/);
+	assert.match(renderPreviewLines(theme, { ...base, preview: "ok", previewKind: "success" }, 100)[0] ?? "", /success/);
+	assert.match(renderPreviewLines(theme, { ...base, preview: "waiting", previewKind: "muted" }, 100)[0] ?? "", /muted/);
 });
 
 test("summary variants remain safe across streaming, failure, and tool shapes", () => {
@@ -107,14 +119,14 @@ test("summary variants remain safe across streaming, failure, and tool shapes", 
 		result("a\nb"),
 		result("No matches found"),
 		result("@@ -1 +1 @@\n-old\n+new", { diff: "@@ -1 +1 @@\n-old\n+new", truncation: { truncated: true } }),
-		{ content: [{ type: "image", data: "x", mimeType: "image/png" }], details: {} },
+		{ content: [{ type: "image" as const, data: "x", mimeType: "image/png" }], details: {} },
 	];
 	for (const name of toolNames)
 		for (const arg of args)
 			for (const output of results) {
 				for (const partial of [false, true])
 					for (const error of [false, true]) {
-						for (const density of ["compact", "preview", "diff"]) {
+						for (const density of ["compact", "preview", "diff"] as const) {
 							const item = summary(
 								name,
 								arg,
@@ -337,7 +349,7 @@ test("generic fallback reports images and empty output", () => {
 });
 
 test("preview density returns one preview line for read and write", () => {
-	const previewPolicy = { density: "preview" };
+	const previewPolicy: ToolPolicy = { density: "preview" };
 	const read = summary(
 		"read",
 		{ path: "a.ts" },
@@ -381,7 +393,7 @@ test("read summary drops an old header but keeps its total", () => {
 	assert.equal(value.preview, "abc|L1");
 });
 
-function fileLines(count, from = 1) {
+function fileLines(count: number, from = 1) {
 	return Array.from({ length: count }, (_, index) => `${from + index}\tline ${from + index}`).join("\n");
 }
 
@@ -465,23 +477,31 @@ test("read of an image reports the image instead of an empty row", () => {
 
 test("streaming results are re-read instead of cached", () => {
 	const streamed = result("start");
-	const context = { cwd, isPartial: true, isError: false, expanded: false, outputPad: 0 };
+	const streamCtx: ToolRenderContext = {
+		cwd,
+		isPartial: true,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+		state: {},
+	};
 	const first = summary(
 		"bash",
 		{ command: "pnpm test" },
 		state({ result: streamed, isPartial: true }),
 		policy,
-		context,
+		streamCtx,
 	);
 	assert.equal(first.preview, "start");
 
-	streamed.content[0].text = "start\nfinished";
+	const firstBlock = streamed.content[0];
+	if (firstBlock && firstBlock.type === "text") firstBlock.text = "start\nfinished";
 	const second = summary(
 		"bash",
 		{ command: "pnpm test" },
 		state({ result: streamed, isPartial: true }),
 		policy,
-		context,
+		streamCtx,
 	);
 	assert.equal(second.preview, "finished");
 
@@ -619,7 +639,10 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 	const weird = buildSummary({
 		toolName: "bash",
 		args: { command: "run" },
-		state: state({ isError: true, result: { content: "not-array", details: {} } }),
+		state: state({
+			isError: true,
+			result: { content: "not-array" as unknown as AgentToolResult<unknown>["content"], details: {} },
+		}),
 		context,
 		policy,
 		width: 78,
@@ -688,7 +711,7 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 		args: { path: "a.ts", edits: [{ oldText: "", newText: "x" }] },
 		state: state({
 			result: result("ok", { diff: "no change markers" }),
-			callBase: { render: () => ["+from callBase"] },
+			callBase: { render: () => ["+from callBase"], invalidate() {} },
 		}),
 		context,
 		policy: { density: "preview" },
@@ -756,7 +779,7 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 	assert.equal(imgsOnly.preview, "[2 images]");
 
 	// renderMemberTitle with empty target and narrow width; renderPreviewLines with no previews.
-	const memberTheme = { fg: (_color, text) => text, bold: (text) => text };
+	const memberTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
 	const emptyTitle = renderMemberTitle(memberTheme, { toolName: "read", target: "" }, 40, "success");
 	assert.equal(emptyTitle, "✓ read");
 	const fullTitle = renderMemberTitle(
@@ -767,4 +790,220 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 	);
 	assert.equal(fullTitle, "✓ read a.ts · 1 line");
 	assert.deepEqual(renderPreviewLines(memberTheme, { toolName: "read", target: "a.ts" }, 78), []);
+});
+
+test("harness tool summarizers produce crisp English one-line targets and stats", () => {
+	// update_steps
+	const stepsActive = summary(
+		"update_steps",
+		{
+			steps: [
+				{ title: "Install deps", status: "completed" },
+				{ title: "Run build", status: "done" },
+				{ title: "Wire summarizers", status: "in_progress" },
+				{ title: "Verify coverage", status: "pending" },
+			],
+		},
+		state({ result: result("ok") }),
+	);
+	assert.equal(stepsActive.target, "steps");
+	assert.equal(stepsActive.stats, "2/4 done · Wire summarizers");
+	assert.equal(
+		summary("update_steps", { steps: [{ title: "All done", status: "done" }] }, state({ result: result("ok") })).stats,
+		"1/1 done",
+	);
+	assert.equal(
+		summary("update_steps", { steps: [{ label: "Queued", status: "pending" }] }, state({ result: result("ok") })).stats,
+		"0/1 done · Queued",
+	);
+	assert.equal(summary("update_steps", {}, state({ result: result("ok") })).stats, "0 steps");
+
+	// manage_task & schedule
+	assert.equal(
+		summary("manage_task", { Action: "status", TaskId: "task-1" }, state({ hasResult: false })).stats,
+		"managing…",
+	);
+	const task = summary("manage_task", { action: "kill", taskId: "task-2" }, state({ result: result("killed") }));
+	assert.equal(task.target, "kill task-2");
+	assert.equal(task.stats, "done");
+
+	assert.equal(
+		summary("schedule", { CronExpression: "*/5 * * * *" }, state({ hasResult: false })).target,
+		"every */5 * * * *",
+	);
+	assert.equal(
+		summary("schedule", { CronExpression: "*/5 * * * *" }, state({ hasResult: false })).stats,
+		"scheduling…",
+	);
+	assert.equal(summary("schedule", { DurationSeconds: 30 }, state({ result: result("ok") })).target, "in 30s");
+	assert.equal(summary("schedule", { durationSeconds: 10 }, state({ result: result("ok") })).stats, "scheduled");
+	assert.equal(summary("schedule", { Prompt: "check build" }, state({ result: result("ok") })).target, "check build");
+
+	// monitor_*
+	assert.equal(summary("monitor_start", { command: "npm test" }, state({ hasResult: false })).stats, "starting…");
+	assert.equal(summary("monitor_start", { label: "ci-watch" }, state({ result: result("id-1") })).target, "ci-watch");
+	assert.equal(summary("monitor_start", { label: "ci-watch" }, state({ result: result("id-1") })).stats, "started");
+	assert.equal(summary("monitor_read", { id: "m1" }, state({ hasResult: false })).stats, "reading…");
+	assert.equal(summary("monitor_read", { monitorId: "m1" }, state({ result: result("a\nb") })).stats, "2 lines");
+	assert.equal(summary("monitor_stop", { id: "m1" }, state({ hasResult: false })).stats, "stopping…");
+	assert.equal(summary("monitor_stop", { id: "m1" }, state({ result: result("ok") })).stats, "stopped");
+
+	// goal_update & orchestrator_checkpoint
+	assert.equal(summary("goal_update", { title: "Ship 1791" }, state({ hasResult: false })).stats, "updating…");
+	assert.equal(
+		summary("goal_update", { title: "Ship 1791", status: "in_progress" }, state({ result: result("ok") })).stats,
+		"in_progress",
+	);
+	assert.equal(
+		summary("goal_update", { title: "   ", goal: "Ship" }, state({ result: result("ok") })).stats,
+		"updated",
+	);
+	assert.equal(summary("orchestrator_checkpoint", { phase: "verify" }, state({ hasResult: false })).stats, "saving…");
+	assert.equal(
+		summary("orchestrator_checkpoint", { phase: "verify", status: "green" }, state({ result: result("ok") })).stats,
+		"green",
+	);
+	assert.equal(summary("orchestrator_checkpoint", { summary: "done" }, state({ result: result("ok") })).stats, "saved");
+
+	// git_*
+	assert.equal(
+		summary("git_status", { path: "packages/compact-tools" }, state({ hasResult: false })).stats,
+		"checking…",
+	);
+	assert.equal(summary("git_status", {}, state({ result: result("M a.ts\nM b.ts") })).stats, "2 lines");
+	assert.equal(summary("git_diff", { ref: "main" }, state({ hasResult: false })).stats, "diffing…");
+	assert.equal(
+		summary("git_diff", { path: "src/index.ts" }, state({ result: result("@@ -1 +1 @@\n-a\n+b") })).stats,
+		"+1 -1",
+	);
+	assert.equal(summary("git_diff", {}, state({ result: result("") })).stats, "no diff");
+	assert.equal(summary("git_log", { ref: "HEAD" }, state({ hasResult: false })).stats, "loading…");
+	assert.equal(summary("git_log", { path: "src" }, state({ result: result("abc\ndef") })).stats, "2 commits");
+	assert.equal(summary("git_show", { rev: "HEAD" }, state({ hasResult: false })).stats, "loading…");
+	assert.equal(summary("git_show", { commit: "abc123" }, state({ result: result("line 1") })).stats, "1 line");
+	assert.equal(summary("git_commit", { message: "Fix bug\n\nBody" }, state({ hasResult: false })).stats, "committing…");
+	assert.equal(summary("git_commit", { message: "Fix bug" }, state({ result: result("ok") })).stats, "committed");
+	assert.equal(summary("git_worktree_list", {}, state({ hasResult: false })).stats, "running…");
+	assert.equal(summary("git_worktree_list", {}, state({ result: result("main\nfeature") })).stats, "2 worktrees");
+	assert.equal(summary("git_worktree_add", { branch: "feat" }, state({ result: result("ok") })).target, "feat");
+	assert.equal(summary("git_worktree_remove", { path: "wt" }, state({ result: result("ok") })).stats, "done");
+
+	// gh_*
+	assert.equal(summary("gh_pr_view", { number: 42 }, state({ hasResult: false })).target, "#42");
+	assert.equal(summary("gh_pr_view", { number: 42 }, state({ hasResult: false })).stats, "fetching…");
+	assert.equal(summary("gh_pr_view", { number: 42 }, state({ result: result("title\nopen") })).stats, "2 lines");
+	assert.equal(summary("gh_pr_diff", { pr: 42 }, state({ result: result("@@ -1 +1 @@\n+x") })).stats, "+1 -0");
+	assert.equal(summary("gh_pr_diff", { pr: 42 }, state({ result: result("") })).stats, "no diff");
+	assert.equal(summary("gh_api", { endpoint: "/repos/o/r" }, state({ result: result("{}") })).target, "/repos/o/r");
+
+	// cargo_* and py_*
+	assert.equal(
+		summary("cargo_test", { package: "core", filter: "smoke" }, state({ hasResult: false })).stats,
+		"running…",
+	);
+	assert.equal(
+		summary("cargo_test", { package: "core", filter: "smoke" }, state({ result: result("ok") })).target,
+		"core smoke",
+	);
+	assert.equal(
+		summary("cargo_add", { crates: ["serde", "tokio"] }, state({ result: result("ok") })).target,
+		"serde +1",
+	);
+	assert.equal(summary("cargo_check", {}, state({ result: result("ok") })).stats, "passed");
+	assert.equal(summary("py_test", { paths: ["tests/a.py"] }, state({ hasResult: false })).target, "tests/a.py");
+	assert.equal(summary("py_lint", { path: "src" }, state({ result: result("ok") })).stats, "passed");
+
+	// ssh_* and resource_snapshot
+	assert.equal(
+		summary("ssh_exec", { host: "box", command: "uptime" }, state({ hasResult: false })).target,
+		"box: uptime",
+	);
+	assert.equal(summary("ssh_exec", { host: "box", command: "uptime" }, state({ hasResult: false })).stats, "running…");
+	assert.equal(summary("ssh_exec", { host: "box", command: "uptime" }, state({ result: result("up") })).stats, "done");
+	assert.equal(
+		summary("ssh_pull", { host: "box", remotePath: "/tmp/a" }, state({ hasResult: false })).stats,
+		"pulling…",
+	);
+	assert.equal(
+		summary("ssh_pull", { host: "box", remotePath: "/tmp/a" }, state({ result: result("ok") })).stats,
+		"pulled",
+	);
+	assert.equal(summary("ssh_push", { host: "box", localPath: "a.txt" }, state({ hasResult: false })).stats, "pushing…");
+	assert.equal(
+		summary("ssh_push", { host: "box", localPath: "a.txt" }, state({ result: result("ok") })).stats,
+		"pushed",
+	);
+	assert.equal(summary("resource_snapshot", {}, state({ hasResult: false })).target, "local");
+	assert.equal(summary("resource_snapshot", { host: "box" }, state({ hasResult: false })).stats, "sampling…");
+	assert.equal(summary("resource_snapshot", { host: "box" }, state({ result: result("cpu") })).stats, "captured");
+
+	// memory_* and scratchpad
+	assert.equal(summary("memory_write", { title: "prefs" }, state({ hasResult: false })).stats, "saving…");
+	assert.equal(summary("memory_write", { title: "prefs" }, state({ result: result("ok") })).stats, "saved");
+	assert.equal(summary("memory_read", { id: "m1" }, state({ hasResult: false })).stats, "reading…");
+	assert.equal(summary("memory_read", { id: "m1" }, state({ result: result("a\nb") })).stats, "2 lines");
+	assert.equal(summary("memory_search", { query: "auth" }, state({ hasResult: false })).target, '"auth"');
+	assert.equal(summary("memory_search", {}, state({ hasResult: false })).stats, "searching…");
+	assert.equal(summary("memory_search", { query: "auth" }, state({ result: result("hit1") })).stats, "1 result");
+	assert.equal(summary("memory_forget", { id: "m1" }, state({ hasResult: false })).stats, "removing…");
+	assert.equal(summary("memory_forget", { id: "m1" }, state({ result: result("ok") })).stats, "forgotten");
+	assert.equal(summary("memory_restore", { id: "m1" }, state({ hasResult: false })).stats, "restoring…");
+	assert.equal(summary("memory_restore", { id: "m1" }, state({ result: result("ok") })).stats, "restored");
+	assert.equal(summary("memory_status", {}, state({ hasResult: false })).stats, "checking…");
+	assert.equal(summary("memory_status", {}, state({ result: result("ok") })).stats, "ready");
+	assert.equal(summary("memory_consolidate", { topic: "db" }, state({ hasResult: false })).stats, "consolidating…");
+	assert.equal(summary("memory_consolidate", { topic: "db" }, state({ result: result("ok") })).stats, "consolidated");
+	assert.equal(
+		summary("scratchpad", { action: "write", key: "notes" }, state({ hasResult: false })).stats,
+		"updating…",
+	);
+	assert.equal(summary("scratchpad", { action: "write", key: "notes" }, state({ result: result("ok") })).stats, "done");
+
+	// web_* and deferred-context-engine and subscription_usage
+	assert.equal(summary("web_search", { query: "pi" }, state({ hasResult: false })).target, '"pi"');
+	assert.equal(summary("web_search", { queries: ["a", "b"] }, state({ hasResult: false })).target, '"a +1"');
+	assert.equal(summary("web_search", {}, state({ hasResult: false })).stats, "searching…");
+	assert.equal(summary("web_search", { query: "pi" }, state({ result: result("r1\nr2") })).stats, "2 lines");
+	assert.equal(
+		summary("fetch_content", { url: "https://example.com" }, state({ hasResult: false })).stats,
+		"fetching…",
+	);
+	assert.equal(
+		summary("fetch_content", { urls: ["https://a.test", "https://b.test"] }, state({ result: result("ok") })).target,
+		"https://a.test +1",
+	);
+	assert.equal(summary("fetch_content", { url: "https://a.test" }, state({ result: result("ok") })).stats, "1 line");
+	assert.equal(
+		summary("get_search_content", { responseId: "r1", findText: "api" }, state({ hasResult: false })).target,
+		'r1 "api"',
+	);
+	assert.equal(summary("get_search_content", { responseId: "r1" }, state({ hasResult: false })).stats, "reading…");
+	assert.equal(summary("get_search_content", { responseId: "r1" }, state({ result: result("a\nb") })).stats, "2 lines");
+	assert.equal(summary("source_check", { url: "https://example.com" }, state({ hasResult: false })).stats, "checking…");
+	assert.equal(
+		summary("source_check", { url: "https://example.com" }, state({ result: result("ok") })).stats,
+		"checked",
+	);
+	assert.equal(summary("search_tools", { query: "git" }, state({ hasResult: false })).target, '"git"');
+	assert.equal(summary("search_tools", {}, state({ hasResult: false })).stats, "searching…");
+	assert.equal(
+		summary("search_tools", { query: "git" }, state({ result: result("hit", { matches: [1, 2] }) })).stats,
+		"2 matches",
+	);
+	assert.equal(summary("search_tools", { query: "git" }, state({ result: result("hit") })).stats, "1 line");
+	assert.equal(summary("list_capabilities", { filter: "git" }, state({ hasResult: false })).stats, "listing…");
+	assert.equal(summary("list_capabilities", {}, state({ result: result("x", { count: 5 }) })).stats, "5 items");
+	assert.equal(summary("list_capabilities", {}, state({ result: result("x") })).stats, "1 item");
+	assert.equal(
+		summary("promote_tools", { names: ["git_status", "git_diff"] }, state({ hasResult: false })).stats,
+		"promoting…",
+	);
+	assert.equal(
+		summary("promote_tools", { names: ["git_status", "git_diff"] }, state({ result: result("ok") })).stats,
+		"2 promoted",
+	);
+	assert.equal(summary("demote_tools", { names: ["git_status"] }, state({ hasResult: false })).stats, "demoting…");
+	assert.equal(summary("demote_tools", { names: ["git_status"] }, state({ result: result("ok") })).stats, "1 demoted");
+	assert.equal(summary("subscription_usage", { provider: "acme" }, state({ hasResult: false })).stats, "checking…");
+	assert.equal(summary("subscription_usage", { provider: "acme" }, state({ result: result("ok") })).stats, "loaded");
 });

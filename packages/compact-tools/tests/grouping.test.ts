@@ -7,6 +7,8 @@ import {
 	beginTool,
 	closeGroup,
 	detachFrom,
+	type GroupingEvent,
+	type GroupingEventName,
 	isGroupHead,
 	isHiddenMember,
 	memberOf,
@@ -17,28 +19,39 @@ import {
 	seedHistoricalGroups,
 	trackRenderedRow,
 } from "../src/grouping.ts";
+import type { ToolRenderContext } from "../src/render/context.ts";
+import type { RowState } from "../src/state.ts";
 
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function state(overrides = {}) {
+function state(overrides: Partial<RowState> = {}): RowState {
 	return {
 		hasResult: false,
 		isError: false,
-		hasImage: false,
-		durationMs: undefined,
-		executionStarted: false,
 		...overrides,
 	};
 }
 
-function context(overrides = {}) {
-	return { expanded: false, invalidate: () => undefined, ...overrides };
+function context(overrides: Partial<ToolRenderContext> = {}): ToolRenderContext {
+	return {
+		cwd: process.cwd(),
+		isPartial: false,
+		isError: false,
+		expanded: false,
+		outputPad: 0,
+		state: {},
+		invalidate: () => undefined,
+		...overrides,
+	};
 }
+
+type GroupingHandler = (event: GroupingEvent, ctx?: { hasUI?: boolean }) => void;
 
 test("orphaned members and missing repaint callbacks are harmless", async () => {
 	resetGrouping();
 	const first = beginTool("orphan-a", "read", {});
 	const second = beginTool("orphan-b", "read", {});
+	assert.ok(first?.group && second);
 	trackRenderedRow("missing", undefined);
 	first.group.members = [second];
 	detachFrom(first);
@@ -50,16 +63,16 @@ test("orphaned members and missing repaint callbacks are harmless", async () => 
 
 test("event handlers ignore nested calls and reset on transcript failures", async () => {
 	resetGrouping();
-	const handlers = new Map();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
 	registerGroupingEvents({ on: (name, handler) => handlers.set(name, handler) });
-	handlers.get("tool_execution_start")({ parentToolCallId: "outer", toolCallId: "nested", toolName: "read" });
+	handlers.get("tool_execution_start")?.({ parentToolCallId: "outer", toolCallId: "nested", toolName: "read" });
 	assert.equal(memberOf("nested"), undefined);
-	handlers.get("tool_execution_start")({ toolCallId: "a", toolName: "read", args: {} });
-	handlers.get("tool_execution_start")({ toolCallId: "b", toolName: "read", args: {} });
+	handlers.get("tool_execution_start")?.({ toolCallId: "a", toolName: "read", args: {} });
+	handlers.get("tool_execution_start")?.({ toolCallId: "b", toolName: "read", args: {} });
 	assert.ok(activeGroup(memberOf("a")));
-	for (const event of ["tool_execution_update", "tool_execution_end"]) {
-		handlers.get(event)({ parentToolCallId: "outer", toolCallId: "nested" });
-		handlers.get(event)({ toolCallId: "b" });
+	for (const event of ["tool_execution_update", "tool_execution_end"] as const) {
+		handlers.get(event)?.({ parentToolCallId: "outer", toolCallId: "nested" });
+		handlers.get(event)?.({ toolCallId: "b" });
 	}
 	await tick();
 	regroupFromTranscript({
@@ -68,16 +81,16 @@ test("event handlers ignore nested calls and reset on transcript failures", asyn
 		},
 	});
 	assert.equal(memberOf("a"), undefined);
-	handlers.get("session_shutdown")();
+	handlers.get("session_shutdown")?.({});
 });
 
-test("two consecutive exploration calls form a group", () => {
+test("two consecutive compact calls form a group", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", { path: "a.ts" });
 	assert.ok(first);
 	assert.equal(activeGroup(first), undefined);
 
-	const second = beginTool("b", "grep", { pattern: "x" });
+	const second = beginTool("b", "bash", { command: "echo hi" });
 	assert.ok(second);
 	const group = activeGroup(first);
 	assert.ok(group);
@@ -90,7 +103,7 @@ test("a non-group tool closes the run so the next read starts fresh", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", {});
 	beginTool("b", "read", {});
-	beginTool("bash", "bash", { command: "echo hi" });
+	beginTool("edit-1", "edit", { path: "a.ts" });
 	const third = beginTool("c", "read", {});
 
 	assert.equal(activeGroup(first)?.members.length, 2);
@@ -100,7 +113,7 @@ test("a non-group tool closes the run so the next read starts fresh", () => {
 
 test("user/custom/assistant text closes the run, tool-result messages do not", () => {
 	resetGrouping();
-	const handlers = new Map();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
 	registerGroupingEvents({
 		on(event, handler) {
 			handlers.set(event, handler);
@@ -109,10 +122,10 @@ test("user/custom/assistant text closes the run, tool-result messages do not", (
 	});
 	beginTool("a", "read", {});
 	beginTool("b", "read", {});
-	handlers.get("message_start")({ message: { role: "toolResult", content: [{ type: "text", text: "ok" }] } });
+	handlers.get("message_start")?.({ message: { role: "toolResult", content: [{ type: "text", text: "ok" }] } });
 	assert.equal(activeGroup(memberOf("a"))?.members.length, 2);
 
-	handlers.get("message_start")({ message: { role: "assistant", content: [{ type: "text", text: "done" }] } });
+	handlers.get("message_start")?.({ message: { role: "assistant", content: [{ type: "text", text: "done" }] } });
 	assert.equal(memberOf("a")?.group?.closed, true);
 	const c = beginTool("c", "read", {});
 	assert.notEqual(c?.group, memberOf("a")?.group);
@@ -120,7 +133,7 @@ test("user/custom/assistant text closes the run, tool-result messages do not", (
 
 test("streaming assistant text closes the run once and tolerates later updates", () => {
 	resetGrouping();
-	const handlers = new Map();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
 	registerGroupingEvents({
 		on(event, handler) {
 			handlers.set(event, handler);
@@ -130,24 +143,24 @@ test("streaming assistant text closes the run once and tolerates later updates",
 	beginTool("s1", "read", {});
 	beginTool("s2", "read", {});
 
-	const message = { role: "assistant", content: [] };
-	handlers.get("message_start")({ message });
-	handlers.get("message_update")({ message });
+	const message: { role: string; content: { type: string; text: string }[] } = { role: "assistant", content: [] };
+	handlers.get("message_start")?.({ message });
+	handlers.get("message_update")?.({ message });
 	assert.equal(memberOf("s1")?.group?.closed, false, "an empty message must not close the run");
 
 	message.content.push({ type: "text", text: "done" });
-	handlers.get("message_update")({ message });
+	handlers.get("message_update")?.({ message });
 	assert.equal(memberOf("s1")?.group?.closed, true);
 
 	// Repeated updates for the same message are deduplicated by the handler.
-	handlers.get("message_update")({ message });
+	handlers.get("message_update")?.({ message });
 	assert.equal(memberOf("s1")?.group?.closed, true);
 	assert.equal(memberOf("s1")?.group?.members.length, 2);
 });
 
-test("turn_end does not break a run; a user message still does", () => {
+test("consecutive calls across turns stay grouped until a user message arrives", () => {
 	resetGrouping();
-	const handlers = new Map();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
 	registerGroupingEvents({
 		on(event, handler) {
 			handlers.set(event, handler);
@@ -156,34 +169,23 @@ test("turn_end does not break a run; a user message still does", () => {
 	});
 	beginTool("d", "read", {});
 	beginTool("e", "read", {});
-	handlers.get("turn_end")?.();
 	assert.equal(memberOf("d")?.group?.closed, false);
 
 	const f = beginTool("f", "read", {});
 	assert.equal(f?.group, memberOf("d")?.group);
 	assert.equal(activeGroup(memberOf("d"))?.members.length, 3);
 
-	handlers.get("message_start")({ message: { role: "user", content: "next turn" } });
+	handlers.get("message_start")?.({ message: { role: "user", content: "next turn" } });
 	assert.equal(memberOf("d")?.group?.closed, true);
 	const g = beginTool("g", "read", {});
 	assert.notEqual(g?.group, memberOf("d")?.group);
 });
 
-test("a first read stays in the run when four more reads arrive after turn_end", () => {
+test("a first read stays in the run when four more reads arrive", () => {
 	resetGrouping();
-	const handlers = new Map();
-	registerGroupingEvents({
-		on(event, handler) {
-			handlers.set(event, handler);
-			return () => undefined;
-		},
-	});
-
 	const first = beginTool("r1", "read", { path: "probe.txt" });
-	handlers.get("turn_end")?.();
 	for (const id of ["r2", "r3", "r4", "r5"]) {
 		beginTool(id, "read", { path: "probe.txt" });
-		handlers.get("turn_end")?.();
 	}
 
 	const group = activeGroup(first);
@@ -204,10 +206,34 @@ test("result changes invalidate the group head once", async () => {
 	await tick();
 	invalidations = 0;
 	secondState.hasResult = true;
-	secondState.isError = true;
 	noteResult(second, false);
 	await tick();
 	assert.equal(invalidations, 1);
+});
+
+test("an errored result detaches itself so failures are never hidden inside a group", async () => {
+	resetGrouping();
+	const first = beginTool("a", "read", {});
+	beginTool("b", "read", {});
+	const third = beginTool("c", "bash", {});
+	const fourth = beginTool("d", "read", {});
+	const fifth = beginTool("e", "read", {});
+	assert.equal(activeGroup(first)?.members.length, 5);
+
+	noteResult(third, false, true);
+	await tick();
+
+	assert.equal(third?.group, undefined);
+	assert.equal(third?.detached, true);
+	assert.deepEqual(
+		activeGroup(first)?.members.map((member) => member.id),
+		["a", "b"],
+	);
+	assert.deepEqual(
+		activeGroup(fourth)?.members.map((member) => member.id),
+		["d", "e"],
+	);
+	assert.equal(activeGroup(fifth), activeGroup(fourth));
 });
 
 test("an image detaches itself and leaves a single later member standalone", async () => {
@@ -283,7 +309,7 @@ test("close preserves the historical group for its head", () => {
 
 test("grouping handles deduped invalidations, undefined args, detached members, and sparse events", async () => {
 	resetGrouping();
-	const handlers = new Map();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
 	registerGroupingEvents({
 		on(event, handler) {
 			handlers.set(event, handler);
@@ -335,8 +361,6 @@ test("grouping handles deduped invalidations, undefined args, detached members, 
 	attachMember(m4, undefined, state(), context({ invalidate: () => {} }));
 	attachMember(m5, undefined, state(), context({ invalidate: () => {} }));
 	attachMember(m6, undefined, state(), context({ invalidate: () => {} }));
-	// First detach trims [m1..m4] (len 4 >= 2) so group stays scheduled; second detach drops m3/m4 out of group.
-	// Rebinding via seedHistoricalGroups changes m1.group before the microtask flushes, exercising member.group === group false.
 	closeGroup();
 	await tick();
 	m1Repaints = 0;

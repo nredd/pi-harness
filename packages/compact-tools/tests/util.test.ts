@@ -94,16 +94,19 @@ test("displayPath normalizes separators and handles absolute paths", () => {
 });
 
 test("displayPath falls back when the host supplies an invalid cwd", () => {
-	assert.equal(displayPath("src/a.ts", null), "src/a.ts");
+	assert.equal(displayPath("src/a.ts", null as unknown as string), "src/a.ts");
 });
 
 test("truncation falls back when a segmenter reports no graphemes", () => {
 	const segmenter = vi.spyOn(Intl, "Segmenter").mockImplementation(
 		class {
 			segment() {
-				return [];
+				return [] as unknown as Intl.Segments;
 			}
-		},
+			resolvedOptions() {
+				return { locale: "en", granularity: "grapheme" as const };
+			}
+		} as unknown as typeof Intl.Segmenter,
 	);
 	try {
 		assert.equal(stripTerminalSequences(truncateMiddle("abcdefghij", 7)), "abcdef…");
@@ -118,7 +121,7 @@ test("grapheme splitting falls back when Intl.Segmenter is unavailable", () => {
 			constructor() {
 				throw new Error("unavailable");
 			}
-		},
+		} as unknown as typeof Intl.Segmenter,
 	);
 	try {
 		assert.equal(truncateMiddle("abcdefghij", 7), "abc…hij");

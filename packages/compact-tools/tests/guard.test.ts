@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import { EmptyFallback } from "../src/render/guard.ts";
+import { clickAt } from "./test-helpers.ts";
 
-const component = (lines) => ({ render: () => lines });
+const component = (lines: string[]): Component => ({ render: () => lines, invalidate() {} });
 
 test("falls back when the host renders only blank rows", () => {
 	let built = 0;
@@ -36,7 +38,7 @@ test("ignores rows that only carry terminal escapes", () => {
 
 test("routes mouse events and invalidation to a visible host component", () => {
 	let invalidated = false;
-	const inner = {
+	const inner: Component = {
 		render: () => ["visible"],
 		invalidate: () => {
 			invalidated = true;
@@ -45,22 +47,23 @@ test("routes mouse events and invalidation to a visible host component", () => {
 	};
 	const fallback = new EmptyFallback(inner, () => component(["text"]));
 	fallback.render(80);
-	assert.deepEqual(fallback.handleMouse({ y: 0 }), { handled: true });
+	assert.deepEqual(fallback.handleMouse(clickAt(0)), { handled: true });
 	fallback.invalidate();
 	assert.equal(invalidated, true);
 });
 
 test("stops routing mouse events to a component that is no longer drawn", () => {
-	const events = [];
-	const inner = {
+	const events: TuiMouseEvent[] = [];
+	const inner: Component = {
 		render: () => [""],
-		handleMouse: (event) => {
+		invalidate() {},
+		handleMouse: (event: TuiMouseEvent) => {
 			events.push(event);
-			return { y: 0 };
+			return { handled: true };
 		},
 	};
 	const fallback = new EmptyFallback(inner, () => component(["text"]));
 	fallback.render(80);
-	assert.equal(fallback.handleMouse({ y: 0 }), undefined);
+	assert.equal(fallback.handleMouse(clickAt(0)), undefined);
 	assert.equal(events.length, 0);
 });

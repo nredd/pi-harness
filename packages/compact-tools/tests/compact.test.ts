@@ -1,90 +1,133 @@
 import assert from "node:assert/strict";
 import {
+	type AgentToolResult,
 	createBashToolDefinition,
 	createEditToolDefinition,
 	createGrepToolDefinition,
 	createPowerShellToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
+	type ExtensionAPI,
 	initTheme,
+	type Theme,
 	ToolExecutionComponent,
+	type ToolRendererResolver,
+	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
 import extension from "../src/index.ts";
 import { compactToolsResolver } from "../src/render/compact.ts";
+import type { ToolRenderContext } from "../src/render/context.ts";
 
 initTheme("dark", false);
 
 function makeResolver() {
-	let resolver;
-	const calls = [];
-	const pi = new Proxy(
-		{
-			registerToolRenderer(fn) {
-				calls.push("registerToolRenderer");
-				resolver = fn;
-			},
-			registerTool() {
-				calls.push("registerTool");
-			},
-			registerCommand(name) {
-				calls.push(`registerCommand:${name}`);
-			},
-			getFlag() {
-				return undefined;
-			},
-			getAllTools() {
-				return [];
-			},
-			getAllCommands() {
-				return [];
-			},
+	let resolver: ToolRendererResolver | undefined;
+	const calls: string[] = [];
+	const target: Record<string, unknown> = {
+		registerToolRenderer(fn: ToolRendererResolver) {
+			calls.push("registerToolRenderer");
+			resolver = fn;
 		},
-		{
-			get(target, prop) {
-				return prop in target ? target[prop] : () => undefined;
-			},
+		registerTool() {
+			calls.push("registerTool");
 		},
-	);
+		registerCommand(name: string) {
+			calls.push(`registerCommand:${name}`);
+		},
+		getFlag() {
+			return undefined;
+		},
+		getAllTools() {
+			return [];
+		},
+		getAllCommands() {
+			return [];
+		},
+	};
+	const pi = new Proxy(target, {
+		get(obj, prop) {
+			return typeof prop === "string" && prop in obj ? obj[prop] : () => undefined;
+		},
+	}) as unknown as ExtensionAPI;
 	extension(pi);
 	assert.ok(resolver, "extension must register a tool renderer");
 	return { resolver: compactToolsResolver, calls };
 }
 
 const { resolver, calls } = makeResolver();
-const ui = { requestRender() {} };
+const ui = { requestRender() {} } as unknown as TUI;
 const cwd = process.cwd();
 
 // The extension factory loads config.json (so /reload rebuilds with real densities).
 // Render tests must not inherit whatever config this machine happens to have.
-beforeEach(() => setConfig(createDefaultConfig()));
+beforeEach(() => {
+	setConfig(createDefaultConfig());
+	resetGrouping();
+});
 
-function render(toolName, args, result, { base, expanded = false, error = false, width = 78, argsComplete } = {}) {
-	const definition = resolver(toolName, () => base);
+interface ResultInput {
+	content: { type: string; text?: string; data?: string; mimeType?: string }[];
+	details?: unknown;
+}
+
+interface RenderOptions {
+	base?: unknown;
+	definition?: unknown;
+	expanded?: boolean;
+	error?: boolean;
+	width?: number;
+	argsComplete?: boolean;
+}
+
+function asRenderers(def: unknown): ToolRenderers | undefined {
+	return def as ToolRenderers | undefined;
+}
+
+function resolveTool(toolName: string, factory: () => unknown): ToolRenderers | undefined {
+	return resolver(toolName, () => asRenderers(factory()));
+}
+
+function callIdOf(component: ToolExecutionComponent): string {
+	return (component as unknown as { toolCallId: string }).toolCallId;
+}
+
+function render(
+	toolName: string,
+	args: Record<string, unknown>,
+	result: ResultInput | undefined,
+	{ base, expanded = false, error = false, width = 78, argsComplete }: RenderOptions = {},
+) {
+	const definition = resolver(toolName, () => asRenderers(base));
 	return renderWith(toolName, args, result, { definition, expanded, error, width, argsComplete });
 }
 
 function renderWith(
-	toolName,
-	args,
-	result,
-	{ definition, expanded = false, error = false, width = 78, argsComplete } = {},
+	toolName: string,
+	args: Record<string, unknown>,
+	result: ResultInput | undefined,
+	{ definition, expanded = false, error = false, width = 78, argsComplete }: RenderOptions = {},
 ) {
 	const component = createComponent(toolName, args, result, { definition, error, argsComplete });
 	if (expanded) component.setExpanded(true);
 	return component.render(width);
 }
 
-function createComponent(toolName, args, result, { definition, error = false, argsComplete = Boolean(result) } = {}) {
+function createComponent(
+	toolName: string,
+	args: Record<string, unknown>,
+	result: ResultInput | undefined,
+	{ definition, error = false, argsComplete = Boolean(result) }: RenderOptions = {},
+) {
 	const component = new ToolExecutionComponent(
 		toolName,
 		`id-${toolName}-${Math.random()}`,
 		args,
 		{},
-		definition,
+		asRenderers(definition),
 		ui,
 		cwd,
 	);
@@ -96,9 +139,9 @@ function createComponent(toolName, args, result, { definition, error = false, ar
 	return component;
 }
 
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-const plain = (lines) => lines.map((line) => stripTerminalSequences(line).trim());
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line).trim());
 
 test("render-only: never registers or replaces a tool", () => {
 	assert.deepEqual(calls, ["registerToolRenderer", "registerCommand:compact-tools"]);
@@ -123,24 +166,21 @@ test("broken custom call and result renderers fall back to readable output", () 
 	assert.ok(plain(lines).some((line) => line.includes("useful output")));
 });
 
-test("custom-rendered harness tools preserve their custom renderer by default", () => {
-	const base = { renderCall: () => new Text("custom call", 0, 0), renderResult: () => new Text("custom result", 0, 0) };
+test("native plan and subagent tools preserve their custom renderer at medium verbosity", () => {
+	const base: ToolRenderers = {
+		renderCall: () => new Text("custom call", 0, 0),
+		renderResult: () => new Text("custom result", 0, 0),
+	};
 	for (const name of [
 		"Agent",
 		"get_subagent_result",
 		"steer_subagent",
 		"stop_subagent",
 		"SubagentWorkflow",
-		"search_tools",
-		"list_capabilities",
-		"promote_tools",
-		"demote_tools",
-		"todo",
 		"plan_mode_question",
 		"plan_mode_complete",
-		"web_search",
-		"fetch_content",
-		"get_search_content",
+		"exit_plan_mode",
+		"request_plan_review",
 	]) {
 		assert.equal(
 			resolver(name, () => base),
@@ -150,7 +190,7 @@ test("custom-rendered harness tools preserve their custom renderer by default", 
 });
 
 test("renderShell: self tools skip EmptyFallback when expanded result is empty", () => {
-	const base = {
+	const base: ToolRenderers = {
 		renderShell: "self",
 		renderCall: () => new Text("boxed call+result", 0, 0),
 		renderResult: () => new Text("", 0, 0),
@@ -176,7 +216,7 @@ test("read collapses to one content row with range stats", () => {
 		{ base: createReadToolDefinition(cwd) },
 	);
 	assert.equal(lines.length, 2, "host spacer + one compact row");
-	assert.match(plain(lines)[1], /^▸ read src\/auth\.ts · 1-40\/120$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ read src\/auth\.ts · 1-40\/120$/);
 });
 
 test("outputPad keeps the row padded on both sides without overflowing", () => {
@@ -186,7 +226,7 @@ test("outputPad keeps the row padded on both sides without overflowing", () => {
 		`id-pad-${Math.random()}`,
 		{ path: "src/a.ts", offset: 1, limit: 40 },
 		{ outputPad: 1 },
-		resolver("read", () => createReadToolDefinition(cwd)),
+		resolver("read", () => asRenderers(createReadToolDefinition(cwd))),
 		ui,
 		cwd,
 	);
@@ -195,6 +235,7 @@ test("outputPad keeps the row padded on both sides without overflowing", () => {
 		{
 			content: [{ type: "text", text: "src/a.ts · lines 1-40 of 120" }],
 			details: {},
+			isError: false,
 		},
 		false,
 	);
@@ -219,7 +260,7 @@ test("read of an image shows the image count instead of an empty title", async (
 	);
 	// Pi may append an image component when the terminal supports graphics.
 	assert.ok(lines.length >= 2);
-	assert.match(plain(lines)[1], /^▸ read shots\/demo\.png · 1 image$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ read shots\/demo\.png · 1 image$/);
 });
 
 test("an image read with Pi's caption and resize hints still counts images", () => {
@@ -243,7 +284,7 @@ test("an image read with Pi's caption and resize hints still counts images", () 
 		},
 		{ base: createReadToolDefinition(cwd) },
 	);
-	assert.match(plain(lines)[1], /^▸ read shots\/demo\.png · 1 image$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ read shots\/demo\.png · 1 image$/);
 });
 
 test("an empty file keeps a zero-line stat", () => {
@@ -257,7 +298,7 @@ test("an empty file keeps a zero-line stat", () => {
 		},
 		{ base: createReadToolDefinition(cwd) },
 	);
-	assert.match(plain(lines)[1], /^▸ read empty\.txt · 0 lines$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ read empty\.txt · 0 lines$/);
 });
 
 test("successful bash collapses to one status row", () => {
@@ -270,7 +311,7 @@ test("successful bash collapses to one status row", () => {
 		{ base: createBashToolDefinition(cwd) },
 	);
 	assert.equal(lines.length, 2);
-	assert.match(plain(lines)[1], /^▸ bash pnpm test · ✓/);
+	assert.match(plain(lines)[1] ?? "", /^▸ bash pnpm test · ✓/);
 });
 
 test("running bash stays one status row", () => {
@@ -279,7 +320,7 @@ test("running bash stays one status row", () => {
 		argsComplete: true,
 	});
 	assert.equal(lines.length, 2);
-	assert.match(plain(lines)[1], /^▸ bash pnpm build · running/);
+	assert.match(plain(lines)[1] ?? "", /^▸ bash pnpm build · running/);
 });
 
 test("arguments still streaming show a placeholder instead of a half-written target", () => {
@@ -298,8 +339,8 @@ test("failed bash keeps the exit code and first error line", () => {
 		{ base: createBashToolDefinition(cwd), error: true },
 	);
 	assert.equal(lines.length, 3);
-	assert.match(plain(lines)[1], /^✗ bash pnpm test · exit 1$/);
-	assert.match(plain(lines)[2], /^✗ FAIL src\/auth\.test\.ts/);
+	assert.match(plain(lines)[1] ?? "", /^✗ bash pnpm test · exit 1$/);
+	assert.match(plain(lines)[2] ?? "", /^✗ FAIL src\/auth\.test\.ts/);
 });
 
 test("bash preview mode still shows the last output line", () => {
@@ -316,8 +357,8 @@ test("bash preview mode still shows the last output line", () => {
 			{ base: createBashToolDefinition(cwd) },
 		);
 		assert.equal(lines.length, 3);
-		assert.match(plain(lines)[1], /^▸ bash pnpm test · ✓/);
-		assert.match(plain(lines)[2], /^all good$/);
+		assert.match(plain(lines)[1] ?? "", /^▸ bash pnpm test · ✓/);
+		assert.match(plain(lines)[2] ?? "", /^all good$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -337,7 +378,7 @@ test("write preview strips bidi controls from raw file content", () => {
 		);
 		assert.equal(lines.length, 3);
 		assert.doesNotMatch(lines.join("\n"), /\u202E/);
-		assert.match(plain(lines)[2], /^src\/evil\.ts$/);
+		assert.match(plain(lines)[2] ?? "", /^src\/evil\.ts$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -357,8 +398,8 @@ test("edit preview reads a sanitized details.diff", () => {
 			},
 		);
 		assert.equal(lines.length, 4);
-		assert.match(plain(lines)[2], /^-a$/);
-		assert.match(plain(lines)[3], /^\+b$/);
+		assert.match(plain(lines)[2] ?? "", /^-a$/);
+		assert.match(plain(lines)[3] ?? "", /^\+b$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -374,8 +415,8 @@ test("errors keep title plus first error line", () => {
 		{ base: createReadToolDefinition(cwd), error: true },
 	);
 	assert.equal(lines.length, 3);
-	assert.match(plain(lines)[1], /^✗ read src\/auth\.ts$/);
-	assert.match(plain(lines)[2], /^✗ ENOENT/);
+	assert.match(plain(lines)[1] ?? "", /^✗ read src\/auth\.ts$/);
+	assert.match(plain(lines)[2] ?? "", /^✗ ENOENT/);
 });
 
 test("image-only fallback has no extra blank lead row", async () => {
@@ -404,10 +445,9 @@ test("tool with no renderer never dumps JSON arguments", () => {
 	const lines = render("mcp/remote_search", args, {
 		content: [{ type: "text", text: '{"rows":[1,2,3]}' }],
 	});
-	assert.equal(lines.length, 3);
+	assert.equal(lines.length, 2);
 	assert.doesNotMatch(plain(lines).join("\n"), /x{200}/);
-	assert.match(plain(lines)[1], /^▸ mcp\/remote_search secret-token$/);
-	assert.match(plain(lines)[2], /^\{"rows":\[1,2,3\]\}$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ mcp\/remote_search secret-token$/);
 });
 
 test("edit diff shows both removed and added lines", () => {
@@ -422,9 +462,9 @@ test("edit diff shows both removed and added lines", () => {
 		{ base: createEditToolDefinition(cwd) },
 	);
 	assert.equal(lines.length, 4);
-	assert.match(plain(lines)[1], /^▸ edit src\/a\.ts · \+1 -1$/);
-	assert.match(plain(lines)[2], /^-1 not-a-real-regex-content$/);
-	assert.match(plain(lines)[3], /^\+1 edited-by-compact-tools-test$/);
+	assert.match(plain(lines)[1] ?? "", /^▸ edit src\/a\.ts · \+1 -1$/);
+	assert.match(plain(lines)[2] ?? "", /^-1 not-a-real-regex-content$/);
+	assert.match(plain(lines)[3] ?? "", /^\+1 edited-by-compact-tools-test$/);
 });
 
 test("edit diff only shows one side when the change is pure add or remove", () => {
@@ -440,7 +480,7 @@ test("edit diff only shows one side when the change is pure add or remove", () =
 		),
 	);
 	assert.equal(added.length, 3);
-	assert.match(added[2], /^\+b$/);
+	assert.match(added[2] ?? "", /^\+b$/);
 
 	const removed = plain(
 		render(
@@ -454,7 +494,7 @@ test("edit diff only shows one side when the change is pure add or remove", () =
 		),
 	);
 	assert.equal(removed.length, 3);
-	assert.match(removed[2], /^-a$/);
+	assert.match(removed[2] ?? "", /^-a$/);
 });
 
 test("edit diff stays inside the first changed block", () => {
@@ -471,8 +511,8 @@ test("edit diff stays inside the first changed block", () => {
 		),
 	);
 	assert.equal(lines.length, 4);
-	assert.match(lines[2], /^-a$/);
-	assert.match(lines[3], /^\+b$/);
+	assert.match(lines[2] ?? "", /^-a$/);
+	assert.match(lines[3] ?? "", /^\+b$/);
 	assert.ok(!lines.some((line) => line === "-c" || line === "+d"));
 });
 
@@ -493,7 +533,7 @@ test("edit preview mode keeps a single diff line", () => {
 			),
 		);
 		assert.equal(lines.length, 3);
-		assert.match(lines[2], /^\+b$/);
+		assert.match(lines[2] ?? "", /^\+b$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -612,9 +652,9 @@ test("fallback text stays inside 40 columns", () => {
 });
 
 test("host result renderer keeps its own component across repaints", () => {
-	const seen = [];
+	const seen: unknown[] = [];
 	const host = { render: () => [""], invalidate() {}, setText() {} };
-	const base = {
+	const base: ToolRenderers = {
 		renderCall() {
 			return { render: () => ["▸ edit demo.md"], invalidate() {} };
 		},
@@ -658,8 +698,9 @@ test("quiet preset collapses bash and edit to one content line", () => {
 			),
 		);
 		assert.equal(bash.length, 2);
-		assert.match(bash[1], /^▸ bash pnpm test/);
+		assert.match(bash[1] ?? "", /^▸ bash pnpm test/);
 
+		resetGrouping();
 		const edit = plain(
 			render(
 				"edit",
@@ -683,7 +724,7 @@ test("group off renders consecutive reads as independent rows", async () => {
 	setConfig(config);
 	resetGrouping();
 	try {
-		const definition = resolver("read", () => createReadToolDefinition(cwd));
+		const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 		const a = createComponent(
 			"read",
 			{ path: "src/a.ts", offset: 1, limit: 40 },
@@ -705,8 +746,8 @@ test("group off renders consecutive reads as independent rows", async () => {
 		await tick();
 		const first = plain(a.render(78));
 		const second = plain(b.render(78));
-		assert.match(first[1], /^▸ read src\/a\.ts/);
-		assert.match(second[1], /^▸ read src\/b\.ts/);
+		assert.match(first[1] ?? "", /^▸ read src\/a\.ts/);
+		assert.match(second[1] ?? "", /^▸ read src\/b\.ts/);
 		assert.equal(second.length, 2);
 	} finally {
 		setConfig(createDefaultConfig());
@@ -729,7 +770,7 @@ test("verbose preset gives read a preview line", () => {
 			),
 		);
 		assert.equal(lines.length, 3);
-		assert.match(lines[2], /1\|a1b\|import x/);
+		assert.match(lines[2] ?? "", /1\|a1b\|import x/);
 	} finally {
 		setConfig(createDefaultConfig());
 		resetGrouping();
@@ -743,8 +784,8 @@ test("native mode hands the tool back to its base renderer", () => {
 	try {
 		const base = createReadToolDefinition(cwd);
 		assert.equal(
-			resolver("read", () => base),
-			base,
+			resolveTool("read", () => base),
+			asRenderers(base),
 		);
 		assert.equal(
 			resolver("Agent", () => undefined),
@@ -797,7 +838,7 @@ test("40 columns never overflow", () => {
 
 test("consecutive reads collapse into a group card and expand all members", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const a = createComponent(
 		"read",
 		{ path: "src/a.ts", offset: 1, limit: 40 },
@@ -820,12 +861,12 @@ test("consecutive reads collapse into a group card and expand all members", asyn
 
 	const collapsed = plain(a.render(78));
 	assert.equal(collapsed.length, 2);
-	assert.match(collapsed[1], /^▸ 2 calls · read 2/);
+	assert.match(collapsed[1] ?? "", /^▸ 2 calls · read 2/);
 	assert.equal(b.render(78).length, 0, "hidden member must render zero rows");
 
 	a.setExpanded(true);
 	const expanded = plain(a.render(78));
-	assert.match(expanded[1], /^▾ 2 calls · read 2/);
+	assert.match(expanded[1] ?? "", /^▾ 2 calls · read 2/);
 	assert.ok(expanded.some((line) => /^✓ read src\/a\.ts/.test(line)));
 	assert.ok(expanded.some((line) => /^✓ read src\/b\.ts/.test(line)));
 	assert.ok(expanded.some((line) => line.includes("src/a.ts · lines 1-40 of 120")));
@@ -846,7 +887,7 @@ test("an expanded group member shows text when the host renders an empty block",
 			},
 		};
 		const definition = resolver("edit", () => base);
-		const result = (name) => ({
+		const result = (name: string): ResultInput => ({
 			content: [{ type: "text", text: `edited ${name} (-1 +1)\n- 0hr|alpha\n+ p0x|beta` }],
 			details: { path: name, added: 1, removed: 1 },
 		});
@@ -879,8 +920,8 @@ test("an expanded grouped edit draws the diff kept in details", async () => {
 	config.grouping.kinds = ["edit"];
 	setConfig(config);
 	try {
-		const definition = resolver("edit", () => createEditToolDefinition(cwd));
-		const result = (name) => ({
+		const definition = resolveTool("edit", () => createEditToolDefinition(cwd));
+		const result = (name: string): ResultInput => ({
 			content: [{ type: "text", text: `edited ${name} (+1 -1)` }],
 			details: { diff: "@@ -1,1 +1,1 @@\n-a\n+b", firstChangedLine: 1 },
 		});
@@ -921,7 +962,7 @@ test("a grouped edit body clips its diff and counts the hidden rows", async () =
 		};
 		const definition = resolver("edit", () => base);
 		const diff = ["@@ -1,40 +1,40 @@", ...Array.from({ length: 40 }, (_, index) => `-old${index}`)].join("\n");
-		const result = (name) => ({
+		const result = (name: string): ResultInput => ({
 			content: [{ type: "text", text: `edited ${name}` }],
 			details: { path: name, diff },
 		});
@@ -939,7 +980,7 @@ test("a grouped edit body clips its diff and counts the hidden rows", async () =
 
 test("group card paints its title rows to the full width", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const a = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -961,7 +1002,7 @@ test("group card paints its title rows to the full width", async () => {
 	await tick();
 
 	const collapsed = a.render(78);
-	assert.equal(visibleWidth(stripTerminalSequences(collapsed[1])), 78);
+	assert.equal(visibleWidth(stripTerminalSequences(collapsed[1] ?? "")), 78);
 
 	a.setExpanded(true);
 	const expanded = a.render(78);
@@ -977,7 +1018,7 @@ test("group card paints its title rows to the full width", async () => {
 
 test("group duration uses the shared minute formatting", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const a = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -998,39 +1039,39 @@ test("group duration uses the shared minute formatting", async () => {
 	);
 	await tick();
 
-	const group = memberOf(a.toolCallId)?.group;
+	const group = memberOf(callIdOf(a))?.group;
 	assert.ok(group);
 	group.closed = true;
 	group.endedAt = Date.now();
 	group.startedAt = group.endedAt - 119_600;
 
 	const line = plain(a.render(78))[1];
-	assert.match(line, /· 2m 0s$/);
-	assert.doesNotMatch(line, /60s/);
+	assert.match(line ?? "", /· 2m 0s$/);
+	assert.doesNotMatch(line ?? "", /60s/);
 });
 
 test("an already-painted first read upgrades to the five-call group", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const result = {
 		content: [{ type: "text", text: "probe.txt · 8 lines\nabc|L1" }],
 		details: { lines: 8 },
 	};
 
 	const first = createComponent("read", { path: "probe.txt" }, result, { definition });
-	assert.match(plain(first.render(78))[1], /^▸ read probe\.txt · 8 lines$/, "first row starts standalone");
+	assert.match(plain(first.render(78))[1] ?? "", /^▸ read probe\.txt · 8 lines$/, "first row starts standalone");
 
-	const rest = [];
+	const rest: ToolExecutionComponent[] = [];
 	for (let index = 0; index < 4; index++) {
 		rest.push(createComponent("read", { path: "probe.txt" }, result, { definition }));
 	}
 	await tick();
 
-	assert.match(plain(first.render(78))[1], /^▸ 5 calls · read 5/);
+	assert.match(plain(first.render(78))[1] ?? "", /^▸ 5 calls · read 5/);
 	for (const member of rest) assert.equal(member.render(78).length, 0);
 });
 
-test("a failed group shows failure and success counts while collapsed", async () => {
+test("a failed call detaches from its group while GroupCard still formats errored members safely", async () => {
 	resetGrouping();
 	const read = createComponent(
 		"read",
@@ -1039,33 +1080,53 @@ test("a failed group shows failure and success counts while collapsed", async ()
 			content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }],
 			details: {},
 		},
-		{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+		{ definition: resolver("read", () => asRenderers(createReadToolDefinition(cwd))) },
 	);
-	createComponent(
+	const failed = createComponent(
 		"grep",
 		{ pattern: "foo" },
 		{
 			content: [{ type: "text", text: "E_REGEX: invalid pattern" }],
 			details: {},
 		},
-		{ definition: resolver("grep", () => createGrepToolDefinition(cwd)), error: true },
+		{ definition: resolver("grep", () => asRenderers(createGrepToolDefinition(cwd))), error: true },
 	);
 	await tick();
 
-	const lines = plain(read.render(78));
-	assert.equal(lines.length, 3);
-	assert.match(lines[1], /^▸ 2 calls · read 1 · grep 1 · 1 failed/);
-	assert.match(lines[1], /· 1 passed/);
-	assert.match(lines[2], /^✗ grep "foo" · E_REGEX/);
+	// Errored grep detaches so the error is surfaced standalone.
+	const readLines = plain(read.render(78));
+	const failedLines = plain(failed.render(78));
+	assert.match(readLines[1] ?? "", /^▸ read src\/a\.ts/);
+	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
+	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
 
-	read.setExpanded(true);
-	const bottom = read.render(78).at(-1);
+	// GroupCard defensively renders errored members if present in a direct group instance.
+	const { GroupCard } = await import("../src/render/group.ts");
+	const cardTheme = {
+		fg: (_color: string, text: string) => text,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	const okMember = memberOf(callIdOf(read));
+	const errMember = memberOf(callIdOf(failed));
+	assert.ok(okMember && errMember);
+	okMember.detached = false;
+	errMember.detached = false;
+	const syntheticGroup = { id: 77, members: [okMember, errMember], startedAt: 0, closed: true };
+	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
+	const cardLines = plain(card.render(78));
+	assert.equal(cardLines.length, 2);
+	assert.match(cardLines[0] ?? "", /^▸ 2 calls · read 1 · grep 1 · 1 failed · 1 passed/);
+	assert.match(cardLines[1] ?? "", /^✗ grep "foo" · E_REGEX/);
+
+	const expandedCard = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {});
+	const bottom = expandedCard.render(78).at(-1);
 	assert.ok(bottom && !bottom.includes("\x1b["), `bottom spacer must be transparent: ${JSON.stringify(bottom)}`);
 });
 
 test("a live group shows partial pending work as N running", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const done = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -1079,14 +1140,14 @@ test("a live group shows partial pending work as N running", async () => {
 	await tick();
 
 	const line = plain(done.render(78))[1];
-	assert.match(line, /^▸ 2 calls · read 2/);
-	assert.match(line, /· 1 running/);
-	assert.doesNotMatch(line, /· \d+(?:\.\d+)?(?:ms|s)\b/);
+	assert.match(line ?? "", /^▸ 2 calls · read 2/);
+	assert.match(line ?? "", /· 1 running/);
+	assert.doesNotMatch(line ?? "", /· \d+(?:\.\d+)?(?:ms|s)\b/);
 });
 
 test("a live group still counts a kind that left grouping.kinds", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -1112,24 +1173,24 @@ test("a live group still counts a kind that left grouping.kinds", async () => {
 	setConfig(config);
 
 	const line = plain(first.render(78))[1] ?? "";
-	assert.match(line, /^▸ 2 calls · read 2/, "the open run keeps its members and count");
-	assert.match(line, /src\/a\.ts \+1/);
+	assert.match(line ?? "", /^▸ 2 calls · read 2/, "the open run keeps its members and count");
+	assert.match(line ?? "", /src\/a\.ts \+1/);
 });
 
 test("a fully pending live group shows running… and no duration", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
 	const line = plain(first.render(60))[1];
-	assert.match(line, /^▸ 2 calls · running…$/);
+	assert.match(line ?? "", /^▸ 2 calls · running…$/);
 });
 
 test("a failed and pending group shows both states", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolver("read", () => asRenderers(createReadToolDefinition(cwd)));
 	const failed = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -1139,18 +1200,31 @@ test("a failed and pending group shows both states", async () => {
 		},
 		{ definition, error: true },
 	);
-	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
+	const pending = createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
-	const line = plain(failed.render(78))[1];
-	assert.match(line, /1 failed/);
-	assert.match(line, /1 running/);
-	assert.doesNotMatch(line, /1 passed/);
+	// Live error detaches; verify GroupCard renders failed+pending when constructed directly.
+	const { GroupCard } = await import("../src/render/group.ts");
+	const cardTheme = {
+		fg: (_color: string, text: string) => text,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	const failedMember = memberOf(callIdOf(failed));
+	const pendingMember = memberOf(callIdOf(pending));
+	assert.ok(failedMember && pendingMember);
+	failedMember.detached = false;
+	pendingMember.detached = false;
+	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], startedAt: 0, closed: false };
+	const line = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78))[0] ?? "";
+	assert.match(line ?? "", /1 failed/);
+	assert.match(line ?? "", /1 running/);
+	assert.doesNotMatch(line ?? "", /1 passed/);
 });
 
 test("group head drops metadata at narrow width breakpoints", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
@@ -1158,15 +1232,15 @@ test("group head drops metadata at narrow width breakpoints", async () => {
 	const at40 = plain(first.render(40))[1];
 	assert.equal(at40, "▸ 2 calls");
 	assert.equal(plain(first.render(52))[1], "▸ 2 calls · running…");
-	assert.match(plain(first.render(62))[1], /^▸ 2 calls · read 2 · running…$/);
-	assert.match(plain(first.render(72))[1], /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(78))[1], /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(120))[1], /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(62))[1] ?? "", /^▸ 2 calls · read 2 · running…$/);
+	assert.match(plain(first.render(72))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(78))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(120))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
 });
 
 test("expanded groups clip across multiple text blocks", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const long = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
 	const first = createComponent(
 		"read",
@@ -1201,7 +1275,7 @@ test("expanded groups clip across multiple text blocks", async () => {
 
 test("expanded groups cap long bodies and open one member on click", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const longText = [
 		"big.txt · lines 1-120 of 120",
 		...Array.from({ length: 120 }, (_, index) => `${index + 1}|line ${index + 1}`),
@@ -1239,7 +1313,7 @@ test("expanded groups cap long bodies and open one member on click", async () =>
 	const overflowRow = collapsedBody.findIndex((line) => line.includes("more lines · click to expand"));
 	assert.ok(titleRow > 0);
 	assert.ok(overflowRow > titleRow);
-	const mouse = {
+	const mouse: TuiMouseEvent = {
 		type: "click",
 		button: "left",
 		x: 1,
@@ -1262,16 +1336,16 @@ test("expanded groups cap long bodies and open one member on click", async () =>
 	assert.equal(plain(big.render(78)).filter((line) => /\|line \d+/.test(line)).length, 3);
 });
 
-test("bash breaks the exploration run", async () => {
+test("consecutive compact calls group together while edit breaks the run at medium verbosity", async () => {
 	resetGrouping();
-	const before = createComponent(
+	const head = createComponent(
 		"read",
 		{ path: "src/before.ts" },
 		{
 			content: [{ type: "text", text: "src/before.ts · lines 1-1 of 1" }],
 			details: {},
 		},
-		{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+		{ definition: resolver("read", () => asRenderers(createReadToolDefinition(cwd))) },
 	);
 	createComponent(
 		"bash",
@@ -1279,21 +1353,40 @@ test("bash breaks the exploration run", async () => {
 		{
 			content: [{ type: "text", text: "hi" }],
 		},
-		{ definition: resolver("bash", () => createBashToolDefinition(cwd)) },
+		{ definition: resolver("bash", () => asRenderers(createBashToolDefinition(cwd))) },
 	);
-	const after = createComponent(
+	const afterBash = createComponent(
+		"read",
+		{ path: "src/mid.ts" },
+		{
+			content: [{ type: "text", text: "src/mid.ts · lines 1-1 of 1" }],
+			details: {},
+		},
+		{ definition: resolver("read", () => asRenderers(createReadToolDefinition(cwd))) },
+	);
+	createComponent(
+		"edit",
+		{ path: "src/mid.ts" },
+		{
+			content: [{ type: "text", text: "edited src/mid.ts (+1 -1)" }],
+			details: { diff: "@@ -1 +1 @@\n-a\n+b" },
+		},
+		{ definition: resolver("edit", () => asRenderers(createEditToolDefinition(cwd))) },
+	);
+	const afterEdit = createComponent(
 		"read",
 		{ path: "src/after.ts" },
 		{
 			content: [{ type: "text", text: "src/after.ts · lines 1-1 of 1" }],
 			details: {},
 		},
-		{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+		{ definition: resolver("read", () => asRenderers(createReadToolDefinition(cwd))) },
 	);
 	await tick();
 
-	assert.match(plain(before.render(78))[1], /^▸ read src\/before\.ts/);
-	assert.match(plain(after.render(78))[1], /^▸ read src\/after\.ts/);
+	assert.match(plain(head.render(78))[1] ?? "", /^▸ 3 calls · read 2 · bash 1/);
+	assert.equal(afterBash.render(78).length, 0);
+	assert.match(plain(afterEdit.render(78))[1] ?? "", /^▸ read src\/after\.ts/);
 });
 
 test("powershell success, failure and preview follow the shell contract", () => {
@@ -1309,7 +1402,7 @@ test("powershell success, failure and preview follow the shell contract", () => 
 		),
 	);
 	assert.equal(success.length, 2);
-	assert.match(success[1], /^▸ powershell Get-ChildItem · ✓/);
+	assert.match(success[1] ?? "", /^▸ powershell Get-ChildItem · ✓/);
 
 	const failure = plain(
 		render(
@@ -1322,8 +1415,8 @@ test("powershell success, failure and preview follow the shell contract", () => 
 		),
 	);
 	assert.equal(failure.length, 3);
-	assert.match(failure[1], /^✗ powershell Get-ChildItem · exit 1$/);
-	assert.match(failure[2], /^✗ Write-Error: access denied$/);
+	assert.match(failure[1] ?? "", /^✗ powershell Get-ChildItem · exit 1$/);
+	assert.match(failure[2] ?? "", /^✗ Write-Error: access denied$/);
 
 	const config = createDefaultConfig();
 	config.tools.powershell = { mode: "preview" };
@@ -1340,7 +1433,7 @@ test("powershell success, failure and preview follow the shell contract", () => 
 			),
 		);
 		assert.equal(preview.length, 3);
-		assert.match(preview[2], /^last$/);
+		assert.match(preview[2] ?? "", /^last$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -1351,7 +1444,7 @@ test("write has compact stats and an optional preview", () => {
 	const result = { content: [{ type: "text", text: "Successfully wrote to src/new.ts" }] };
 	const compact = plain(render("write", { path: "src/new.ts", content: "a\nb" }, result, { base }));
 	assert.equal(compact.length, 2);
-	assert.match(compact[1], /^▸ write src\/new\.ts · \+2 lines · 3 B$/);
+	assert.match(compact[1] ?? "", /^▸ write src\/new\.ts · \+2 lines · 3 B$/);
 
 	const config = createDefaultConfig();
 	config.tools.write = { mode: "preview" };
@@ -1359,7 +1452,7 @@ test("write has compact stats and an optional preview", () => {
 	try {
 		const preview = plain(render("write", { path: "src/new.ts", content: "first line\nsecond" }, result, { base }));
 		assert.equal(preview.length, 3);
-		assert.match(preview[2], /^first line$/);
+		assert.match(preview[2] ?? "", /^first line$/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -1374,7 +1467,7 @@ test("group title shows a compact unique target summary", async () => {
 			content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }],
 			details: {},
 		},
-		{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
 	);
 	createComponent(
 		"read",
@@ -1383,13 +1476,13 @@ test("group title shows a compact unique target summary", async () => {
 			content: [{ type: "text", text: "src/b.ts · lines 1-1 of 1" }],
 			details: {},
 		},
-		{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
 	);
 	await tick();
 
 	const title = plain(a.render(78))[1];
-	assert.match(title, /^▸ 2 calls · read 2 · src\/a\.ts \+1/);
-	assert.ok(visibleWidth(stripTerminalSequences(title)) <= 78);
+	assert.match(title ?? "", /^▸ 2 calls · read 2 · src\/a\.ts \+1/);
+	assert.ok(visibleWidth(stripTerminalSequences(title ?? "")) <= 78);
 });
 
 test("long shell commands keep both ends when middle-truncated", () => {
@@ -1404,10 +1497,11 @@ test("long shell commands keep both ends when middle-truncated", () => {
 			{ base: createBashToolDefinition(cwd), width: 80 },
 		),
 	);
-	assert.match(lines[1], /^▸ bash git checkout/);
-	assert.ok(lines[1].includes("…"));
-	assert.ok(lines[1].includes("final/path.ts"));
-	assert.ok(visibleWidth(stripTerminalSequences(lines[1])) <= 80);
+	const line1 = lines[1] ?? "";
+	assert.match(line1, /^▸ bash git checkout/);
+	assert.ok(line1.includes("…"));
+	assert.ok(line1.includes("final/path.ts"));
+	assert.ok(visibleWidth(stripTerminalSequences(line1)) <= 80);
 });
 
 test("long grep search scopes keep the pattern and path tail", () => {
@@ -1423,10 +1517,11 @@ test("long grep search scopes keep the pattern and path tail", () => {
 			{ base: createGrepToolDefinition(cwd), width: 60 },
 		),
 	);
-	assert.match(lines[1], /^▸ grep "useEffect" in /);
-	assert.match(lines[1], /app/);
-	assert.ok(lines[1].includes("…"));
-	assert.ok(visibleWidth(stripTerminalSequences(lines[1])) <= 60);
+	const line1 = lines[1] ?? "";
+	assert.match(line1, /^▸ grep "useEffect" in /);
+	assert.match(line1, /app/);
+	assert.ok(line1.includes("…"));
+	assert.ok(visibleWidth(stripTerminalSequences(line1)) <= 60);
 });
 
 test("CJK and emoji stay inside narrow widths", () => {
@@ -1455,7 +1550,7 @@ test("light theme renders the same compact group structure", async () => {
 				content: [{ type: "text", text: "a.txt · 1 line\n1|a" }],
 				details: { lines: 1 },
 			},
-			{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+			{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
 		);
 		createComponent(
 			"read",
@@ -1464,11 +1559,11 @@ test("light theme renders the same compact group structure", async () => {
 				content: [{ type: "text", text: "b.txt · 1 line\n1|b" }],
 				details: { lines: 1 },
 			},
-			{ definition: resolver("read", () => createReadToolDefinition(cwd)) },
+			{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
 		);
 		await tick();
 		const lines = plain(first.render(78));
-		assert.match(lines[1], /^▸ 2 calls · read 2/);
+		assert.match(lines[1] ?? "", /^▸ 2 calls · read 2/);
 		assert.equal(first.render(78).length, 2);
 	} finally {
 		initTheme("dark", false);
@@ -1484,13 +1579,13 @@ test("below 50 columns a row keeps at most one preview line", () => {
 	const base = createEditToolDefinition(cwd);
 	const narrow = plain(render("edit", { path: "src/a.ts" }, result, { base, width: 40 }));
 	assert.equal(narrow.length, 3, "host spacer + title + one preview");
-	assert.match(narrow[1], /^▸ edit src\/a\.ts/);
-	assert.match(narrow[2], /^-a$/);
+	assert.match(narrow[1] ?? "", /^▸ edit src\/a\.ts/);
+	assert.match(narrow[2] ?? "", /^-a$/);
 
 	const wide = plain(render("edit", { path: "src/a.ts" }, result, { base, width: 78 }));
 	assert.equal(wide.length, 4, "host spacer + title + removed + added");
-	assert.match(wide[2], /^-a$/);
-	assert.match(wide[3], /^\+b$/);
+	assert.match(wide[2] ?? "", /^-a$/);
+	assert.match(wide[3] ?? "", /^\+b$/);
 });
 
 test("a running edit already reports its block count", () => {
@@ -1501,13 +1596,13 @@ test("a running edit already reports its block count", () => {
 			argsComplete: true,
 		}),
 	);
-	assert.match(lines[1], /^▸ edit src\/a\.ts · 1 edit$/);
+	assert.match(lines[1] ?? "", /^▸ edit src\/a\.ts · 1 edit$/);
 	assert.match(lines[2] ?? "", /^k3f → 1 line$/);
 });
 
 test("a streaming member keeps the run pending until its final result", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
 	createComponent(
 		"read",
@@ -1521,22 +1616,28 @@ test("a streaming member keeps the run pending until its final result", async ()
 	await tick();
 
 	// A partial result is not a finished call: the head must still say one member runs.
-	first.updateResult({ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {} }, true);
+	first.updateResult(
+		{ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {}, isError: false },
+		true,
+	);
 	await tick();
-	assert.match(plain(first.render(78))[1], /· 1 running/);
+	assert.match(plain(first.render(78))[1] ?? "", /· 1 running/);
 
-	first.updateResult({ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {} }, false);
+	first.updateResult(
+		{ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {}, isError: false },
+		false,
+	);
 	await tick();
-	assert.doesNotMatch(plain(first.render(78))[1], /running/);
+	assert.doesNotMatch(plain(first.render(78))[1] ?? "", /running/);
 });
 
 test("a clipped member body keeps the exact overflow count", async () => {
 	resetGrouping();
 	const lineCount = 60;
 	const text = Array.from({ length: lineCount }, (_, index) => `line ${index + 1}`).join("\n");
-	const fakeBase = {
+	const fakeBase: ToolRenderers = {
 		renderCall: () => new Text("call", 0, 0),
-		renderResult: (result) =>
+		renderResult: (result: AgentToolResult<unknown>) =>
 			new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), 0, 0),
 	};
 	const definition = resolver("read", () => fakeBase);
@@ -1570,9 +1671,9 @@ test("a clipped member body keeps the exact overflow count", async () => {
 
 test("a clipped body spans multiple text parts and still counts every dropped line", async () => {
 	resetGrouping();
-	const fakeBase = {
+	const fakeBase: ToolRenderers = {
 		renderCall: () => new Text("call", 0, 0),
-		renderResult: (result) =>
+		renderResult: (result: AgentToolResult<unknown>) =>
 			new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), 0, 0),
 	};
 	const definition = resolver("read", () => fakeBase);
@@ -1615,7 +1716,7 @@ test("a clipped body spans multiple text parts and still counts every dropped li
 
 test("a member's cached rows follow its streaming result", async () => {
 	resetGrouping();
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent(
 		"read",
 		{ path: "src/a.ts" },
@@ -1643,14 +1744,14 @@ test("a member's cached rows follow its streaming result", async () => {
 	const long = ["src/b.ts · lines 1-40 of 40", ...Array.from({ length: 40 }, (_, i) => `${i + 1}|row ${i + 1}`)].join(
 		"\n",
 	);
-	second.updateResult({ content: [{ type: "text", text: long }], details: {} }, true);
+	second.updateResult({ content: [{ type: "text", text: long }], details: {}, isError: false }, true);
 	await tick();
 	const streaming = plain(first.render(78));
 	assert.ok(streaming.some((line) => line.includes("more lines · click to expand")));
 	const head = streaming.find((line) => line.includes("calls")) ?? "";
 	assert.match(head, /1 running/);
 
-	second.updateResult({ content: [{ type: "text", text: long }], details: {} }, false);
+	second.updateResult({ content: [{ type: "text", text: long }], details: {}, isError: false }, false);
 	await tick();
 	const settled = plain(first.render(78)).find((line) => line.includes("calls")) ?? "";
 	assert.doesNotMatch(settled, /running/);
@@ -1683,9 +1784,9 @@ test("compactToolsResolver is idempotent and handles expanded diff removals and 
 
 test("group card handles empty groupErrorLine parts, blank body lines, expanded diff bodies, mouse events, and dissolved groups", async () => {
 	resetGrouping();
-	const fakeBase = {
+	const fakeBase: ToolRenderers = {
 		renderCall: () => new Text("call", 0, 0),
-		renderResult: (result) =>
+		renderResult: (result: AgentToolResult<unknown>) =>
 			new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), 0, 0),
 	};
 	const definition = resolver("read", () => fakeBase);
@@ -1696,28 +1797,36 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 		{ content: [{ type: "text", text: "" }], details: {} },
 		{ definition, error: true },
 	);
-	createComponent("read", {}, { content: [{ type: "text", text: "first\n\nlast" }], details: {} }, { definition });
+	const second = createComponent(
+		"read",
+		{},
+		{ content: [{ type: "text", text: "first\n\nlast" }], details: {} },
+		{ definition },
+	);
 	await tick();
 
-	const collapsed = plain(head.render(78));
+	const cardTheme = {
+		fg: (_color: string, text: string) => text,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as unknown as Theme;
+	const { GroupCard } = await import("../src/render/group.ts");
+	const headMember = memberOf(callIdOf(head));
+	const secondMember = memberOf(callIdOf(second));
+	assert.ok(headMember && secondMember);
+	headMember.detached = false;
+	secondMember.detached = false;
+	const syntheticGroup = { id: 88, members: [headMember, secondMember], startedAt: 0, closed: true };
+	const collapsed = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78));
 	assert.ok(collapsed.some((line) => line.includes("✗ read · failed")));
 
 	// A member with isError=true and no result yet falls back to "failed" in groupErrorLine.
-	const cardTheme = {
-		fg: (_color, text) => text,
-		bg: (_color, text) => text,
-		bold: (text) => text,
-	};
-	const { GroupCard } = await import("../src/render/group.ts");
-	const headMember = memberOf(head.toolCallId);
-	assert.ok(headMember?.group);
 	headMember.state.result = undefined;
-	const failedNoResultCard = new GroupCard(headMember.group, cardTheme, false, 0, () => {});
+	const failedNoResultCard = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
 	assert.ok(failedNoResultCard.render(78).some((line) => stripTerminalSequences(line).includes("✗ read · failed")));
 	headMember.state.result = { content: [{ type: "text", text: "" }], details: {} };
 
-	head.setExpanded(true);
-	const expandedLines = head.render(78);
+	const expandedLines = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {}).render(78);
 	assert.ok(expandedLines.some((line) => stripTerminalSequences(line).trim() === ""));
 
 	// Test GroupCard mouse handling and <2 members guard via direct resolver renderCall.
@@ -1760,18 +1869,24 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	const singleGroup = { id: 99, members: [], startedAt: 0, closed: true };
 	const card = new GroupCard(singleGroup, cardTheme, true, 0, () => {});
 	assert.deepEqual(card.render(78), []);
-	assert.equal(card.handleMouse({ type: "move", button: "left", x: 0, y: 0 }), undefined);
-	assert.equal(card.handleMouse({ type: "click", button: "right", x: 0, y: 0 }), undefined);
-	assert.equal(card.handleMouse({ type: "click", button: "left", x: 0, y: 999 }), undefined);
+	assert.equal(card.handleMouse({ type: "move", button: "left", x: 0, y: 0 } as unknown as TuiMouseEvent), undefined);
+	assert.equal(card.handleMouse({ type: "click", button: "right", x: 0, y: 0 } as unknown as TuiMouseEvent), undefined);
+	assert.equal(
+		card.handleMouse({ type: "click", button: "left", x: 0, y: 999 } as unknown as TuiMouseEvent),
+		undefined,
+	);
 
 	// Expand member body via GroupCard click so bodyExpanded = true hits Infinity limit branch in renderBaseLines.
-	const g = activeGroup(memberOf(e1.toolCallId));
+	const g = activeGroup(memberOf(callIdOf(e1)));
 	assert.ok(g);
 	const liveCard = new GroupCard(g, cardTheme, true, 0, () => {});
 	const lines = liveCard.render(78);
 	const targetRow = lines.findIndex((line) => stripTerminalSequences(line).includes("more lines"));
 	assert.ok(targetRow >= 0);
-	assert.deepEqual(liveCard.handleMouse({ type: "click", button: "left", x: 0, y: targetRow }), { handled: true });
+	assert.deepEqual(
+		liveCard.handleMouse({ type: "click", button: "left", x: 0, y: targetRow } as unknown as TuiMouseEvent),
+		{ handled: true },
+	);
 	const expandedCard = liveCard.render(78).map((l) => stripTerminalSequences(l));
 	assert.ok(expandedCard.some((l) => l.includes("+line 12")));
 	setConfig(createDefaultConfig());
@@ -1781,7 +1896,8 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	resetGrouping();
 	let liveInvalidates = 0;
 	let groupInvalidates = 0;
-	const grepDef = resolver("grep", () => createGrepToolDefinition(cwd));
+	const grepDef = resolveTool("grep", () => createGrepToolDefinition(cwd));
+	assert.ok(grepDef?.renderCall && grepDef.renderResult);
 	const c1 = new ToolExecutionComponent(
 		"grep",
 		"export-grep-1",
@@ -1792,7 +1908,7 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 			requestRender() {
 				groupInvalidates++;
 			},
-		},
+		} as unknown as TUI,
 		cwd,
 	);
 	const c2 = new ToolExecutionComponent(
@@ -1805,7 +1921,7 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 			requestRender() {
 				liveInvalidates++;
 			},
-		},
+		} as unknown as TUI,
 		cwd,
 	);
 	c1.setArgsComplete();
@@ -1819,17 +1935,24 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	c2.render(80);
 
 	// Replicate Pi's export-html/tool-renderer.js: renderCall(..., isPartial=true) BEFORE renderResult() with fresh state.
-	const bgTokens = [];
+	const bgTokens: string[] = [];
 	const spyTheme = {
-		fg: (_c, s) => s,
-		bg: (token, s) => {
+		fg: (_c: string, s: string) => s,
+		bg: (token: string, s: string) => {
 			bgTokens.push(token);
 			return s;
 		},
-		bold: (s) => s,
-	};
+		bold: (s: string) => s,
+	} as unknown as Theme;
 	const exportState = {};
-	const exportCtx = (toolCallId, args, expanded, isPartial, isError = false, state = exportState) => ({
+	const exportCtx = (
+		toolCallId: string,
+		args: Record<string, unknown>,
+		expanded: boolean,
+		isPartial: boolean,
+		isError = false,
+		state: Record<string, unknown> = exportState,
+	): ToolRenderContext => ({
 		cwd,
 		args,
 		toolCallId,
@@ -1844,9 +1967,9 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 		outputPad: 1,
 	});
 	const snapCall = grepDef.renderCall(
-		{ pattern: "needle", path: "src" },
+		{ pattern: "needle", path: "src" } as never,
 		spyTheme,
-		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, true),
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, true) as never,
 	);
 	const callLines = plain(snapCall.render(80));
 	assert.ok(callLines.some((line) => line.includes('grep "needle"')));
@@ -1857,10 +1980,10 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	assert.equal(bgTokens.includes("toolPendingBg"), false);
 
 	const snapCollapsed = grepDef.renderResult(
-		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {}, isError: false },
+		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {} } as never,
 		{ expanded: false, isPartial: false },
 		spyTheme,
-		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, false),
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, false, false) as never,
 	);
 	const collapsedLines = plain(snapCollapsed.render(80));
 	assert.ok(collapsedLines.some((line) => line.includes("2 matches")));
@@ -1871,10 +1994,10 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	assert.ok(bgTokens.includes("toolSuccessBg"));
 
 	const snapExpanded = grepDef.renderResult(
-		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {}, isError: false },
+		{ content: [{ type: "text", text: "src/b.ts:2:needle\nsrc/c.ts:5:needle" }], details: {} } as never,
 		{ expanded: true, isPartial: false },
 		spyTheme,
-		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, true, false),
+		exportCtx("export-grep-2", { pattern: "needle", path: "src" }, true, false) as never,
 	);
 	assert.ok(plain(snapExpanded.render(80)).some((line) => line.includes("src/b.ts:2:needle")));
 
@@ -1882,27 +2005,28 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	const errState = {};
 	grepDef
 		.renderCall(
-			{ pattern: "missing", path: "src" },
+			{ pattern: "missing", path: "src" } as never,
 			spyTheme,
-			exportCtx("export-err", { pattern: "missing", path: "src" }, false, true, false, errState),
+			exportCtx("export-err", { pattern: "missing", path: "src" }, false, true, false, errState) as never,
 		)
 		.render(80);
 	const errResult = grepDef.renderResult(
-		{ content: [{ type: "text", text: "rg failed" }], details: {}, isError: true },
+		{ content: [{ type: "text", text: "rg failed" }], details: {} } as never,
 		{ expanded: false, isPartial: false },
 		spyTheme,
-		exportCtx("export-err", { pattern: "missing", path: "src" }, false, false, true, errState),
+		exportCtx("export-err", { pattern: "missing", path: "src" }, false, false, true, errState) as never,
 	);
 	assert.deepEqual(plain(errResult.render(80)), ["✗ rg failed"]);
 
-	const psDef = resolver("powershell", () => createPowerShellToolDefinition(cwd));
+	const psDef = resolveTool("powershell", () => createPowerShellToolDefinition(cwd));
+	assert.ok(psDef?.renderCall && psDef.renderResult);
 	const psState = {};
 	const psCall = plain(
 		psDef
 			.renderCall(
-				{ command: "echo ok" },
+				{ command: "echo ok" } as never,
 				spyTheme,
-				exportCtx("export-ps", { command: "echo ok" }, false, true, false, psState),
+				exportCtx("export-ps", { command: "echo ok" }, false, true, false, psState) as never,
 			)
 			.render(80),
 	);
@@ -1913,23 +2037,27 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	const psCollapsed = plain(
 		psDef
 			.renderResult(
-				{ content: [{ type: "text", text: "ok" }], details: {}, isError: false },
+				{ content: [{ type: "text", text: "ok" }], details: {} } as never,
 				{ expanded: false, isPartial: false },
 				spyTheme,
-				exportCtx("export-ps", { command: "echo ok" }, false, false, false, psState),
+				exportCtx("export-ps", { command: "echo ok" }, false, false, false, psState) as never,
 			)
 			.render(80),
 	);
 	assert.deepEqual(psCollapsed, ["✓"]);
 
-	const customDef = resolver("memory_search", () => undefined);
+	const previewCfg = createDefaultConfig();
+	previewCfg.tools.custom_preview_tool = { mode: "preview" };
+	setConfig(previewCfg);
+	const customDef = resolver("custom_preview_tool", () => undefined);
+	assert.ok(customDef?.renderCall && customDef.renderResult);
 	const customState = {};
 	const customCall = plain(
 		customDef
 			.renderCall(
-				{ query: "notes" },
+				{ query: "notes" } as never,
 				spyTheme,
-				exportCtx("export-custom", { query: "notes" }, false, true, false, customState),
+				exportCtx("export-custom", { query: "notes" }, false, true, false, customState) as never,
 			)
 			.render(80),
 	);
@@ -1940,10 +2068,10 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	const customCollapsed = plain(
 		customDef
 			.renderResult(
-				{ content: [{ type: "text", text: "matched chunk" }], details: {}, isError: false },
+				{ content: [{ type: "text", text: "matched chunk" }], details: {} } as never,
 				{ expanded: false, isPartial: false },
 				spyTheme,
-				exportCtx("export-custom", { query: "notes" }, false, false, false, customState),
+				exportCtx("export-custom", { query: "notes" }, false, false, false, customState) as never,
 			)
 			.render(80),
 	);
@@ -1951,42 +2079,44 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 
 	// Under "quiet" (compact default) and whitespace-only errors, /export keeps a non-empty collapsible badge.
 	setConfig(presetConfig("quiet"));
+	const quietDef = resolver("custom_quiet_tool", () => undefined);
+	assert.ok(quietDef?.renderCall && quietDef.renderResult);
 	try {
 		const quietState = {};
-		customDef
+		quietDef
 			.renderCall(
-				{ query: "notes" },
+				{ query: "notes" } as never,
 				spyTheme,
-				exportCtx("export-quiet", { query: "notes" }, false, true, false, quietState),
+				exportCtx("export-quiet", { query: "notes" }, false, true, false, quietState) as never,
 			)
 			.render(80);
 		const quietCollapsed = plain(
-			customDef
+			quietDef
 				.renderResult(
-					{ content: [{ type: "text", text: "matched chunk" }], details: {}, isError: false },
+					{ content: [{ type: "text", text: "matched chunk" }], details: {} } as never,
 					{ expanded: false, isPartial: false },
 					spyTheme,
-					exportCtx("export-quiet", { query: "notes" }, false, false, false, quietState),
+					exportCtx("export-quiet", { query: "notes" }, false, false, false, quietState) as never,
 				)
 				.render(80),
 		);
 		assert.deepEqual(quietCollapsed, ["✓"]);
 
 		const blankErrState = {};
-		customDef
+		quietDef
 			.renderCall(
-				{ query: "bad" },
+				{ query: "bad" } as never,
 				spyTheme,
-				exportCtx("export-blank-err", { query: "bad" }, false, true, false, blankErrState),
+				exportCtx("export-blank-err", { query: "bad" }, false, true, false, blankErrState) as never,
 			)
 			.render(80);
 		const blankErrCollapsed = plain(
-			customDef
+			quietDef
 				.renderResult(
-					{ content: [{ type: "text", text: "   " }], details: {}, isError: true },
+					{ content: [{ type: "text", text: "   " }], details: {} } as never,
 					{ expanded: false, isPartial: false },
 					spyTheme,
-					exportCtx("export-blank-err", { query: "bad" }, false, false, true, blankErrState),
+					exportCtx("export-blank-err", { query: "bad" }, false, false, true, blankErrState) as never,
 				)
 				.render(80),
 		);
@@ -1999,7 +2129,7 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	const nonSnapLines = plain(
 		grepDef
 			.renderResult(
-				{ content: [{ type: "text", text: "src/d.ts:1:z" }], details: {}, isError: false },
+				{ content: [{ type: "text", text: "src/d.ts:1:z" }], details: {} } as never,
 				{ expanded: false, isPartial: false },
 				spyTheme,
 				{
@@ -2015,7 +2145,7 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 					expanded: false,
 					isError: false,
 					outputPad: 1,
-				},
+				} as never,
 			)
 			.render(80),
 	);
@@ -2030,15 +2160,16 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	// An off-branch/untracked tool call rendered via /export must not create a group member.
 	const offBranchState = {};
 	const offBranchCall = grepDef.renderCall(
-		{ pattern: "off", path: "src" },
+		{ pattern: "off", path: "src" } as never,
 		spyTheme,
-		exportCtx("export-off-branch", { pattern: "off", path: "src" }, false, true, false, offBranchState),
+		exportCtx("export-off-branch", { pattern: "off", path: "src" }, false, true, false, offBranchState) as never,
 	);
 	offBranchCall.render(80);
 	assert.equal(memberOf("export-off-branch"), undefined);
 
 	// Interactive renders with executionStarted=true before argsComplete/settlement are not snapshots.
-	const definition = resolver("read", () => createReadToolDefinition(cwd));
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
+	assert.ok(definition?.renderCall);
 	const partialInteractive = new ToolExecutionComponent(
 		"read",
 		"interactive-started",
@@ -2051,24 +2182,20 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	partialInteractive.markExecutionStarted();
 	partialInteractive.render(80);
 	assert.ok(memberOf("interactive-started"));
-	definition.renderCall(
-		{ path: "settled.ts" },
-		{ fg: (_c, s) => s, bg: (_c, s) => s, bold: (s) => s },
-		{
-			cwd,
-			args: { path: "settled.ts" },
-			toolCallId: "settled-non-snapshot",
-			invalidate: () => {},
-			lastComponent: undefined,
-			state: {},
-			executionStarted: true,
-			argsComplete: true,
-			isPartial: false,
-			expanded: false,
-			isError: false,
-			outputPad: 1,
-		},
-	);
+	definition.renderCall({ path: "settled.ts" } as never, spyTheme, {
+		cwd,
+		args: { path: "settled.ts" },
+		toolCallId: "settled-non-snapshot",
+		invalidate: () => {},
+		lastComponent: undefined,
+		state: {},
+		executionStarted: true,
+		argsComplete: true,
+		isPartial: false,
+		expanded: false,
+		isError: false,
+		outputPad: 1,
+	} as never);
 	assert.ok(memberOf("settled-non-snapshot"));
 	resetGrouping();
 });

@@ -17,36 +17,43 @@ import {
 	applyPresetConfig,
 	type CompactConfig,
 	cloneConfig,
+	DEFAULT_TOOL_MODES,
 	DISPLAY_MODES,
 	getConfig,
 	isPresetName,
 	isUiLanguage,
+	isVerbosity,
 	normalizeDisplayMode,
 	PRESET_NAMES,
 	type PresetName,
 	saveConfig,
 	setConfig,
 	type UiLanguage,
+	VERBOSITY_LEVELS,
 } from "./config.ts";
 import { regroupFromTranscript, repaintRenderedRows, type TranscriptSource } from "./grouping.ts";
-import { resolvePolicy } from "./policy.ts";
+import { defaultPolicyFor } from "./policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
 
+/** Context required to open the interactive `/compact-tools` settings page. */
 export interface ConfigPageContext {
+	/** UI surface for custom modal rendering and notifications. */
 	ui: Pick<ExtensionUIContext, "custom" | "notify">;
 	/** Present in real TUI commands; lets a grouping toggle rebuild history at once. */
 	sessionManager?: TranscriptSource;
 }
 
+/** Result of applying a single setting change on the config page. */
 export interface ConfigChange {
+	/** Updated configuration snapshot. */
 	config: CompactConfig;
-	/** Rows on screen must be regrouped (the grouping setting changed). */
+	/** Rows on screen must be regrouped (the grouping or verbosity setting changed). */
 	regroup: boolean;
 }
 
 const TOOL_PREFIX = "tool:";
 const PREVIEW_VALUES = ["16384", "65536", "262144", "1048576"];
-const LANGUAGE_VALUES = ["中文", "English"];
+const LANGUAGE_VALUES = ["English", "中文"];
 
 function previewValues(config: CompactConfig): string[] {
 	const current = String(config.previewMaxChars);
@@ -59,6 +66,8 @@ interface PageText {
 	searchHint: string;
 	languageLabel: string;
 	languageDescription: string;
+	verbosityLabel: string;
+	verbosityDescription: string;
 	presetLabel: string;
 	presetDescription: string;
 	groupingLabel: string;
@@ -80,12 +89,14 @@ const PAGE_TEXT: Record<UiLanguage, PageText> = {
 		searchHint: "输入即搜索",
 		languageLabel: "语言 / Language",
 		languageDescription: "配置页语言；切换后立即保存",
+		verbosityLabel: "详细程度",
+		verbosityDescription: "low=最精简 · medium=默认（edit 用 diff）· high=全部原生",
 		presetLabel: "预设",
-		presetDescription: "精简 / 平衡 / 详细；只改密度，不改分组",
-		groupingLabel: "连续读取/搜索合并",
-		groupingDescription: "连续 2 个以上 read/grep/find/ls 合成一张卡",
+		presetDescription: "精简 / 平衡 / 详细；只改密度与详细程度，不改分组",
+		groupingLabel: "连续工具调用合并",
+		groupingDescription: "将助手消息之间连续的 compact 工具调用合成一张活动卡",
 		defaultLabel: "兜底密度",
-		defaultDescription: "只用于没有内置策略、也没有单独配置的工具",
+		defaultDescription: "用于非原生且没有单独配置的工具",
 		previewLabel: "预览上限",
 		previewDescription: "预览最多保留的字符数；16K / 64K / 256K / 1M",
 		toolLabel: (name) => `工具 · ${name}`,
@@ -102,12 +113,14 @@ const PAGE_TEXT: Record<UiLanguage, PageText> = {
 		searchHint: "type to search",
 		languageLabel: "Language / 语言",
 		languageDescription: "Language used by this settings page; saved immediately",
+		verbosityLabel: "Verbosity",
+		verbosityDescription: "low=compress edit & helpers · medium=edit diff (default) · high=native",
 		presetLabel: "Preset",
-		presetDescription: "quiet / balanced / verbose; density only, grouping stays",
-		groupingLabel: "Merge consecutive reads",
-		groupingDescription: "Merge 2+ consecutive read/grep/find/ls calls into one card",
+		presetDescription: "quiet / balanced / verbose; density & verbosity only, grouping stays",
+		groupingLabel: "Merge consecutive calls",
+		groupingDescription: "Roll consecutive compact tool calls between assistant messages into one card",
 		defaultLabel: "Fallback density",
-		defaultDescription: "Used only for tools without a built-in policy or override",
+		defaultDescription: "Used for non-native tools without an explicit per-tool override",
 		previewLabel: "Preview limit",
 		previewDescription: "Maximum characters kept for a preview; 16K / 64K / 256K / 1M",
 		toolLabel: (name) => `Tool · ${name}`,
@@ -131,7 +144,7 @@ function toolModes(name: string): string[] {
 function modeOf(config: CompactConfig, name: string): string {
 	const mode = config.tools[name]?.mode;
 	const normalized = mode ? normalizeDisplayMode(mode) : undefined;
-	if (!normalized) return resolvePolicy(name).density;
+	if (!normalized) return defaultPolicyFor(name, config.verbosity, config.default.mode).density;
 	return normalized === "diff" && name !== "edit" ? "preview" : normalized;
 }
 
@@ -140,12 +153,12 @@ const NATIVE_HINT: Record<UiLanguage, string> = {
 	en: "native applies to new calls only; run /reload to rebuild rows already on screen",
 };
 
-function isNativeEntry(config: CompactConfig, name: string): boolean {
-	const mode = config.tools[name]?.mode;
-	return Boolean(mode && normalizeDisplayMode(mode) === "native");
+function isNativeFor(config: CompactConfig, name: string): boolean {
+	return modeOf(config, name) === "native";
 }
 
 function isNativeDefault(config: CompactConfig): boolean {
+	if (config.verbosity === "high") return true;
 	const mode = config.default.mode ? normalizeDisplayMode(config.default.mode) : undefined;
 	return mode === "native";
 }
@@ -157,13 +170,18 @@ function isNativeDefault(config: CompactConfig): boolean {
  * switch look applied when only new calls change.
  */
 export function nativeModeChanged(before: CompactConfig, after: CompactConfig): boolean {
-	const names = new Set([...Object.keys(before.tools), ...Object.keys(after.tools)]);
+	const names = new Set([
+		...Object.keys(DEFAULT_TOOL_MODES),
+		...Object.keys(before.tools),
+		...Object.keys(after.tools),
+	]);
 	for (const name of names) {
-		if (isNativeEntry(before, name) !== isNativeEntry(after, name)) return true;
+		if (isNativeFor(before, name) !== isNativeFor(after, name)) return true;
 	}
 	return isNativeDefault(before) !== isNativeDefault(after);
 }
 
+/** Return the localized hint explaining that `native` mode changes require `/reload` for existing rows. */
 export function nativeModeHint(language: UiLanguage): string {
 	return NATIVE_HINT[language];
 }
@@ -171,6 +189,7 @@ export function nativeModeHint(language: UiLanguage): string {
 function presetOf(config: CompactConfig): PresetName | "custom" {
 	for (const name of PRESET_NAMES) {
 		const preset = applyPresetConfig(config, name);
+		if (config.verbosity !== preset.verbosity) continue;
 		if ((config.default.mode ?? "unset") !== preset.default.mode) continue;
 		const names = new Set([...Object.keys(config.tools), ...Object.keys(preset.tools)]);
 		const same = [...names].every(
@@ -183,15 +202,22 @@ function presetOf(config: CompactConfig): PresetName | "custom" {
 
 function currentValue(config: CompactConfig, id: string): string {
 	if (id === "language") return config.language === "en" ? "English" : "中文";
+	if (id === "verbosity") return config.verbosity;
 	if (id === "preset") return presetOf(config);
 	if (id === "grouping") return config.grouping.enabled ? "on" : "off";
 	if (id === "default") {
 		const mode = config.default.mode;
 		const normalized = mode ? normalizeDisplayMode(mode) : undefined;
-		return normalized && normalized !== "diff" ? normalized : "preview";
+		return normalized && normalized !== "diff" ? normalized : "compact";
 	}
 	if (id === "previewMaxChars") return String(config.previewMaxChars);
 	return modeOf(config, id.slice(TOOL_PREFIX.length));
+}
+
+function knownToolNames(config: CompactConfig): string[] {
+	return [...new Set([...Object.keys(DEFAULT_TOOL_MODES), ...Object.keys(config.tools)])].sort((a, b) =>
+		a.localeCompare(b),
+	);
 }
 
 function buildItems(config: CompactConfig): SettingItem[] {
@@ -205,13 +231,14 @@ function buildItems(config: CompactConfig): SettingItem[] {
 	});
 	const items: SettingItem[] = [
 		item("language", text.languageLabel, text.languageDescription, LANGUAGE_VALUES),
+		item("verbosity", text.verbosityLabel, text.verbosityDescription, [...VERBOSITY_LEVELS]),
 		item("preset", text.presetLabel, text.presetDescription, [...PRESET_NAMES]),
 		item("grouping", text.groupingLabel, text.groupingDescription, ["on", "off"]),
 		item("default", text.defaultLabel, text.defaultDescription, defaultModes()),
 		item("previewMaxChars", text.previewLabel, text.previewDescription, previewValues(config)),
 	];
 
-	for (const name of Object.keys(config.tools).sort((a, b) => a.localeCompare(b))) {
+	for (const name of knownToolNames(config)) {
 		items.push({
 			id: `${TOOL_PREFIX}${name}`,
 			label: text.toolLabel(name),
@@ -233,46 +260,53 @@ export function applyConfigChange(base: CompactConfig, id: string, value: string
 
 	if (id === "language") {
 		const language = value === "中文" ? "zh-CN" : value === "English" ? "en" : value;
-		if (!isUiLanguage(language)) throw new Error(`未知语言：${value}`);
+		if (!isUiLanguage(language)) throw new Error(`Unknown language: ${value}`);
 		config.language = language;
 		return { config, regroup: false };
 	}
 
+	if (id === "verbosity") {
+		if (!isVerbosity(value)) throw new Error(`Unknown verbosity: ${value}`);
+		config.verbosity = value;
+		return { config, regroup: true };
+	}
+
 	if (id === "preset") {
-		if (!isPresetName(value)) throw new Error(`未知预设：${value}`);
-		return { config: applyPresetConfig(config, value), regroup: false };
+		if (!isPresetName(value)) throw new Error(`Unknown preset: ${value}`);
+		const next = applyPresetConfig(config, value);
+		return { config: next, regroup: next.verbosity !== base.verbosity };
 	}
 
 	if (id === "grouping") {
-		if (value !== "on" && value !== "off") throw new Error(`分组只能是 on/off：${value}`);
+		if (value !== "on" && value !== "off") throw new Error(`Grouping must be on/off: ${value}`);
 		config.grouping = { ...config.grouping, enabled: value === "on" };
 		return { config, regroup: true };
 	}
 
 	if (id === "default") {
 		const mode = normalizeDisplayMode(value);
-		if (!mode) throw new Error(`未知密度：${value}`);
+		if (!mode) throw new Error(`Unknown density: ${value}`);
 		config.default = { mode };
 		return { config, regroup: false };
 	}
 
 	if (id === "previewMaxChars") {
 		const parsed = Number(value);
-		if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`预览上限必须是正整数：${value}`);
+		if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`Preview limit must be a positive integer: ${value}`);
 		config.previewMaxChars = parsed;
 		return { config, regroup: false };
 	}
 
 	if (id.startsWith(TOOL_PREFIX)) {
 		const name = id.slice(TOOL_PREFIX.length);
-		if (!name) throw new Error("工具名不能为空");
+		if (!name) throw new Error("Tool name cannot be empty");
 		const mode = normalizeDisplayMode(value);
-		if (!mode) throw new Error(`未知密度：${value}`);
+		if (!mode) throw new Error(`Unknown density: ${value}`);
 		config.tools[name] = { mode };
 		return { config, regroup: false };
 	}
 
-	throw new Error(`未知配置项：${id}`);
+	throw new Error(`Unknown config item: ${id}`);
 }
 
 class ConfigSettingsList extends SettingsList {
@@ -316,7 +350,7 @@ class ConfigPage extends Container {
 			...baseTheme,
 			hint: (text) => (/to change/.test(text) ? "" : baseTheme.hint(text)),
 		};
-		this.build("preset");
+		this.build("verbosity");
 	}
 
 	private text(): PageText {
@@ -327,20 +361,18 @@ class ConfigPage extends Container {
 		const text = this.text();
 		this.clear();
 		this.items = buildItems(this.config);
-		const enableSearch = this.items.length > 20;
 		this.list = new ConfigSettingsList(
 			this.items,
 			10,
 			this.listTheme,
 			(id, value) => this.onChange(id, value),
 			() => this.done(undefined),
-			{ enableSearch },
+			{ enableSearch: true },
 		);
 
 		this.addChild(new DynamicBorder((line) => this.theme.fg("borderMuted", line)));
 		this.addChild(new Text(this.theme.fg("accent", this.theme.bold(text.title)), 1, 0));
-		const hint = enableSearch ? `${text.hint} · ${text.searchHint}` : text.hint;
-		this.addChild(new Text(this.theme.fg("muted", hint), 1, 0));
+		this.addChild(new Text(this.theme.fg("muted", `${text.hint} · ${text.searchHint}`), 1, 0));
 		this.addChild(new Spacer(1));
 		this.addChild(this.list);
 		this.addChild(new Spacer(1));
@@ -396,11 +428,15 @@ class ConfigPage extends Container {
 	}
 }
 
+/** Open the interactive TUI settings page, or notify when running in a non-interactive host. */
 export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
 	const runtime = currentRuntime();
 	const custom = ctx.ui.custom?.bind(ctx.ui);
 	if (typeof custom !== "function") {
-		ctx.ui.notify("pi-compact-tools：配置页需要交互终端；请用 /compact-tools show|reload|group|preset", "warning");
+		ctx.ui.notify(
+			"pi-compact-tools: settings page requires an interactive terminal; use /compact-tools show|reload|group|verbosity|preset",
+			"warning",
+		);
 		return;
 	}
 	let built = false;
@@ -413,11 +449,14 @@ export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
 		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		ctx.ui.notify(`pi-compact-tools：配置页打开失败：${message}`, "warning");
+		ctx.ui.notify(`pi-compact-tools: failed to open settings page: ${message}`, "warning");
 		return;
 	}
 	// RPC mode answers custom() with undefined instead of mounting the page.
 	if (!built) {
-		ctx.ui.notify("pi-compact-tools：当前模式不支持配置页；请用 /compact-tools show|reload|group|preset", "warning");
+		ctx.ui.notify(
+			"pi-compact-tools: settings page is unsupported in this mode; use /compact-tools show|reload|group|verbosity|preset",
+			"warning",
+		);
 	}
 }

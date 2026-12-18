@@ -13,21 +13,30 @@ test("config page preset keeps grouping, preview limit, language and custom tool
 	base.tools.custom = { mode: "native" };
 
 	const next = applyConfigChange(base, "preset", "verbose");
-	assert.equal(next.config.tools.read.mode, "preview");
-	assert.equal(next.config.tools.bash.mode, "preview");
+	assert.equal(next.config.default.mode, "preview");
+	assert.equal(next.config.verbosity, "medium");
 	assert.equal(next.config.language, "en");
 	assert.equal(next.config.grouping.enabled, false);
 	assert.equal(next.config.previewMaxChars, 128);
-	assert.equal(next.config.tools.custom.mode, "native");
+	assert.equal(next.config.tools.custom?.mode, "native");
 	assert.equal(next.regroup, false);
+
+	const quiet = applyConfigChange(base, "preset", "quiet");
+	assert.equal(quiet.config.verbosity, "low");
+	assert.equal(quiet.regroup, true);
 });
 
-test("config page can switch the page language", () => {
-	const english = applyConfigChange(createDefaultConfig(), "language", "English");
-	assert.equal(english.config.language, "en");
-	const chinese = applyConfigChange(english.config, "language", "中文");
+test("config page can switch the page language and verbosity", () => {
+	const chinese = applyConfigChange(createDefaultConfig(), "language", "中文");
 	assert.equal(chinese.config.language, "zh-CN");
+	const english = applyConfigChange(chinese.config, "language", "English");
+	assert.equal(english.config.language, "en");
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "language", "fr"));
+
+	const low = applyConfigChange(createDefaultConfig(), "verbosity", "low");
+	assert.equal(low.config.verbosity, "low");
+	assert.equal(low.regroup, true);
+	assert.throws(() => applyConfigChange(createDefaultConfig(), "verbosity", "loud"));
 });
 
 test("config page grouping off asks for a regrouping pass", () => {
@@ -42,7 +51,7 @@ test("config page can set default, per-tool mode and preview limit", () => {
 	config = applyConfigChange(config, "previewMaxChars", "128").config;
 
 	assert.equal(config.default.mode, "compact");
-	assert.equal(config.tools.read.mode, "native");
+	assert.equal(config.tools.read?.mode, "native");
 	assert.equal(config.previewMaxChars, 128);
 });
 
@@ -64,11 +73,11 @@ test("only a native switch needs the rebuild warning", () => {
 	assert.equal(nativeModeChanged(base, applyConfigChange(base, "tool:read", "preview").config), false);
 	assert.equal(nativeModeChanged(base, applyConfigChange(base, "previewMaxChars", "128").config), false);
 	assert.equal(nativeModeChanged(base, applyConfigChange(base, "default", "native").config), true);
+	assert.equal(nativeModeChanged(base, applyConfigChange(base, "verbosity", "high").config), true);
 	assert.equal(nativeModeHint("zh-CN"), "native 只影响之后的新调用；已显示的旧行需 /reload 重建");
 	assert.match(nativeModeHint("en"), /reload/);
 	const missing = createDefaultConfig();
 	missing.default = {};
-	delete missing.tools.read;
 	assert.equal(nativeModeChanged(base, missing), false);
 	assert.equal(applyConfigChange(base, "language", "en").config.language, "en");
 });
@@ -80,7 +89,10 @@ test("saveConfig writes a loadable config under the agent dir", () => {
 		config.tools.read = { mode: "native" };
 		const path = saveConfig(config, dir);
 		assert.equal(path, getConfigPath(dir));
-		const written = JSON.parse(readFileSync(path, "utf8"));
+		const written = JSON.parse(readFileSync(path, "utf8")) as {
+			tools: { read: { mode: string } };
+			grouping: { enabled: boolean };
+		};
 		assert.equal(written.tools.read.mode, "native");
 		assert.equal(written.grouping.enabled, true);
 		// Write-then-rename must not leave the temporary file behind...
@@ -88,7 +100,8 @@ test("saveConfig writes a loadable config under the agent dir", () => {
 		// ...and a second save must replace the existing file in place.
 		config.tools.read = { mode: "compact" };
 		saveConfig(config, dir);
-		assert.equal(JSON.parse(readFileSync(path, "utf8")).tools.read.mode, "compact");
+		const updated = JSON.parse(readFileSync(path, "utf8")) as { tools: { read: { mode: string } } };
+		assert.equal(updated.tools.read.mode, "compact");
 		assert.equal(existsSync(`${path}.tmp`), false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

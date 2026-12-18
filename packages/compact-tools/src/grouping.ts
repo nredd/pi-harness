@@ -19,6 +19,7 @@ export interface ToolGroup {
 	closed: boolean;
 }
 
+/** Live state for a single tool call tracked by the grouping registry. */
 export interface GroupMember {
 	id: string;
 	toolName: string;
@@ -65,6 +66,7 @@ export interface MemberViewCache {
 	targets: number[];
 }
 
+/** Cached derived target label for a group member's collapsed header. */
 export interface MemberDerived {
 	args: unknown;
 	cwd: string;
@@ -72,6 +74,16 @@ export interface MemberDerived {
 	target: string;
 }
 
+/** Pi lifecycle events subscribed to by the grouping state machine. */
+export type GroupingEventName =
+	| "tool_execution_start"
+	| "tool_execution_update"
+	| "tool_execution_end"
+	| "message_start"
+	| "message_update"
+	| "session_shutdown";
+
+/** Structural subset of Pi event payloads inspected by grouping handlers. */
 export interface GroupingEvent {
 	toolCallId?: string;
 	toolName?: string;
@@ -81,8 +93,10 @@ export interface GroupingEvent {
 	parentToolCallId?: string;
 }
 
+/** Minimal event host interface required to wire grouping lifecycle handlers. */
 export interface GroupingHost {
-	on(event: string, handler: (event: GroupingEvent, ctx?: { hasUI?: boolean }) => void): unknown;
+	/** Subscribe to one grouping lifecycle event. */
+	on(event: GroupingEventName, handler: (event: GroupingEvent, ctx?: { hasUI?: boolean }) => void): unknown;
 }
 
 function makeMember(id: string, toolName: string, args: unknown, startedAt = Date.now()): GroupMember {
@@ -97,6 +111,7 @@ function makeMember(id: string, toolName: string, args: unknown, startedAt = Dat
 	};
 }
 
+/** Options controlling how {@link seedHistoricalGroups} reconciles existing members. */
 export interface HistoricalSeedOptions {
 	/**
 	 * Reuse already-rendered members instead of clearing the registry. Pi rebuilds
@@ -271,6 +286,7 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	return member;
 }
 
+/** Look up a tracked {@link GroupMember} by tool call id. */
 export function memberOf(toolCallId: string): GroupMember | undefined {
 	return currentRuntime().members.get(toolCallId);
 }
@@ -313,6 +329,7 @@ export function isHistoricalCall(toolCallId: string | undefined): boolean {
 	return toolCallId !== undefined && currentRuntime().historicalIds.has(toolCallId);
 }
 
+/** Bind the latest renderer, row state, and render context to a tracked member. */
 export function attachMember(
 	member: GroupMember | undefined,
 	base: ToolRenderers | undefined,
@@ -326,6 +343,7 @@ export function attachMember(
 	member.invalidate = context.invalidate;
 }
 
+/** Return the active multi-member group for `member`, or `undefined` when standalone. */
 export function activeGroup(member: GroupMember | undefined): ToolGroup | undefined {
 	if (!member || member.detached) return undefined;
 	const group = member.group;
@@ -333,20 +351,23 @@ export function activeGroup(member: GroupMember | undefined): ToolGroup | undefi
 	return group;
 }
 
+/** Return whether `member` is the painting head of its active group. */
 export function isGroupHead(member: GroupMember | undefined): boolean {
 	const group = activeGroup(member);
 	return Boolean(group && group.members[0] === member);
 }
 
+/** Return whether `member` is hidden behind another member's active group card. */
 export function isHiddenMember(member: GroupMember | undefined): boolean {
 	const group = activeGroup(member);
 	return Boolean(group && group.members[0] !== member);
 }
 
-export function noteResult(member: GroupMember | undefined, hasImage: boolean): void {
+/** Record an incoming tool result, detaching image-bearing or errored members and repainting the group head. */
+export function noteResult(member: GroupMember | undefined, hasImage: boolean, isError = false): void {
 	if (!member) return;
-	if (hasImage) {
-		member.hasImage = true;
+	if (hasImage || isError) {
+		if (hasImage) member.hasImage = true;
 		detachFrom(member);
 		return;
 	}
@@ -359,6 +380,7 @@ export function noteResult(member: GroupMember | undefined, hasImage: boolean): 
 	requestHeadRender(group);
 }
 
+/** Close the currently open live tool group so subsequent calls start a new run. */
 export function closeGroup(): void {
 	const runtime = currentRuntime();
 	const group = runtime.currentGroup;
@@ -425,11 +447,13 @@ function removeMember(member: GroupMember): void {
 	scheduleInvalidate(member);
 }
 
+/** Options controlling whether {@link resetGrouping} repaints cleared rows. */
 export interface ResetGroupingOptions {
 	/** Repaint the removed rows so they fall back to standalone display. */
 	repaint?: boolean;
 }
 
+/** Structural subset of Pi's session manager used to read compacted transcript entries. */
 export interface TranscriptSource {
 	buildContextEntries(): readonly SessionEntry[];
 	getLeafId?(): string | null;
@@ -512,6 +536,7 @@ export function regroupFromTranscript(source?: TranscriptSource): void {
 	else resetGrouping();
 }
 
+/** Clear all tracked groups and members for the active runtime. */
 export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	const runtime = currentRuntime();
 	const stale = [...runtime.members.values()];

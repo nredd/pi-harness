@@ -18,6 +18,7 @@ export interface DetachPlan<T> {
 	keepRest: boolean;
 }
 
+/** Build a split plan around the detached member at `index`. */
 export function buildDetachPlan<T>(members: readonly T[], index: number, image: T): DetachPlan<T> {
 	const rest = members.slice(index + 1);
 	return {
@@ -29,6 +30,7 @@ export function buildDetachPlan<T>(members: readonly T[], index: number, image: 
 	};
 }
 
+/** Plan detaching the member at `index`, returning `undefined` if out of bounds. */
 export function planImageDetach<T>(members: readonly T[], index: number): DetachPlan<T> | undefined {
 	if (index < 0 || index >= members.length) return undefined;
 	const image = members[index];

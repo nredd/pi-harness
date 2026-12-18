@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
 import {
+	type AgentToolResult,
 	createBashToolDefinition,
 	createGrepToolDefinition,
 	createReadToolDefinition,
 	initTheme,
+	type SessionEntry,
 	ToolExecutionComponent,
+	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import {
 	clearRenderedRows,
 	closeGroup,
+	type GroupingEvent,
+	type GroupingEventName,
 	memberOf,
 	registerGroupingEvents,
 	repaintRenderedRows,
@@ -24,62 +29,69 @@ import { compactToolsResolver } from "../src/render/compact.ts";
 initTheme("dark", false);
 
 const cwd = process.cwd();
-const ui = { requestRender() {} };
-const tick = () => new Promise((resolve) => setImmediate(resolve));
-const plain = (lines) => lines.map((line) => stripTerminalSequences(line).trim());
+const ui = { requestRender() {} } as unknown as TUI;
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const plain = (lines: readonly string[]) => lines.map((line) => stripTerminalSequences(line).trim());
 
 function makeHarness() {
-	const handlers = new Map();
-	const pi = new Proxy(
-		{
-			registerToolRenderer() {},
-			registerCommand() {},
-			on(event, handler) {
-				handlers.set(event, handler);
-			},
+	const handlers = new Map<GroupingEventName, (event: GroupingEvent) => void>();
+	registerGroupingEvents({
+		on(event, handler) {
+			handlers.set(event, handler);
 		},
-		{
-			get(target, prop) {
-				return prop in target ? target[prop] : () => undefined;
-			},
-		},
-	);
-	registerGroupingEvents(pi);
+	});
 	return {
 		resolver: compactToolsResolver,
-		emit(event) {
-			handlers.get(event.type)?.(event);
+		emit(type: GroupingEventName, event: GroupingEvent) {
+			handlers.get(type)?.(event);
 		},
 	};
 }
 
 const harness = makeHarness();
-const readDefinition = harness.resolver("read", () => createReadToolDefinition(cwd));
-const grepDefinition = harness.resolver("grep", () => createGrepToolDefinition(cwd));
-harness.resolver("bash", () => createBashToolDefinition(cwd));
-const mcpDefinition = harness.resolver("mcp__docs__search", () => createReadToolDefinition(cwd));
+const asRenderers = (def: unknown): ToolRenderers => def as ToolRenderers;
+const readDefinition = harness.resolver("read", () => asRenderers(createReadToolDefinition(cwd)));
+const grepDefinition = harness.resolver("grep", () => asRenderers(createGrepToolDefinition(cwd)));
+harness.resolver("bash", () => asRenderers(createBashToolDefinition(cwd)));
+const mcpDefinition = harness.resolver("mcp__docs__search", () => asRenderers(createReadToolDefinition(cwd)));
 
 // The extension factory loads config.json; render tests must start from defaults.
 beforeEach(() => setConfig(createDefaultConfig()));
 
-const readResult = (name) => ({ content: [{ type: "text", text: `${name}\n1|line` }], details: {} });
+const readResult = (name: string): AgentToolResult<unknown> => ({
+	content: [{ type: "text", text: `${name}\n1|line` }],
+	details: {},
+});
 
-function row(toolName, id, args, definition, result = readResult(`${id}.ts`)) {
-	harness.emit({ type: "tool_execution_start", toolCallId: id, toolName, args });
+function row(
+	toolName: string,
+	id: string,
+	args: Record<string, unknown>,
+	definition: ToolRenderers | undefined,
+	result: AgentToolResult<unknown> = readResult(`${id}.ts`),
+) {
+	harness.emit("tool_execution_start", { toolCallId: id, toolName, args });
 	const component = new ToolExecutionComponent(toolName, id, args, {}, definition, ui, cwd);
-	component.updateResult(result, false);
+	component.updateResult({ ...result, isError: false }, false);
 	return component;
 }
 
-function assistantCall(...ids) {
-	return assistantMessage(ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } })));
+function assistantCall(...ids: string[]): SessionEntry {
+	return assistantMessage(
+		ids.map((id) => ({ type: "toolCall" as const, id, name: "read", arguments: { path: `${id}.ts` } })),
+	);
 }
 
-function assistantText(text) {
-	return assistantMessage([{ type: "text", text }]);
+function assistantText(text: string): SessionEntry {
+	return assistantMessage([{ type: "text" as const, text }]);
 }
 
-function assistantMessage(content) {
+function assistantMessage(
+	content: (
+		| { type: "text"; text: string }
+		| { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> }
+	)[],
+): SessionEntry {
 	return {
 		type: "message",
 		id: `e${Math.random()}`,
@@ -102,7 +114,7 @@ function assistantMessage(content) {
 			stopReason: "toolUse",
 			timestamp: Date.parse("2026-12-12T00:00:00.000Z"),
 		},
-	};
+	} as unknown as SessionEntry;
 }
 
 test("native read keeps rendering when a compact run starts after it", async () => {
@@ -132,28 +144,26 @@ test("nested tool calls never join a run and never close it", async () => {
 	const a1 = row("read", "a1", { path: "a1.ts" }, readDefinition);
 	row("read", "a2", { path: "a2.ts" }, readDefinition);
 
-	harness.emit({
-		type: "tool_execution_start",
+	harness.emit("tool_execution_start", {
 		toolCallId: "nested-r",
 		parentToolCallId: "a2",
 		toolName: "read",
 		args: { path: "n.ts" },
 	});
-	harness.emit({ type: "tool_execution_end", toolCallId: "nested-r", parentToolCallId: "a2", toolName: "read" });
-	harness.emit({
-		type: "tool_execution_start",
+	harness.emit("tool_execution_end", { toolCallId: "nested-r", parentToolCallId: "a2", toolName: "read" });
+	harness.emit("tool_execution_start", {
 		toolCallId: "nested-b",
 		parentToolCallId: "a2",
-		toolName: "bash",
-		args: { command: "echo hi" },
+		toolName: "edit",
+		args: { path: "a.ts" },
 	});
 	await tick();
 
 	assert.equal(memberOf("nested-r"), undefined);
 	assert.equal(memberOf("nested-b"), undefined);
 	assert.equal(memberOf("a1")?.group?.members.length, 2, "nested calls must not add members");
-	assert.equal(memberOf("a1")?.group?.closed, false, "nested bash must not cut the run");
-	assert.match(plain(a1.render(78))[1], /^▸ 2 calls · read 2/);
+	assert.equal(memberOf("a1")?.group?.closed, false, "nested edit must not cut the run");
+	assert.match(plain(a1.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
 });
 
 test("wildcard kinds cover MCP tools and keep header order", async () => {
@@ -171,14 +181,14 @@ test("wildcard kinds cover MCP tools and keep header order", async () => {
 		await tick();
 
 		assert.match(
-			plain(head.render(78))[1],
+			plain(head.render(78))[1] ?? "",
 			/^▸ 3 calls · read 2 · mcp 1/,
 			"wildcard kind is the label, not the raw tool name",
 		);
 
 		config.grouping.kinds = ["mcp", "read"];
 		setConfig(config);
-		assert.match(plain(head.render(78))[1], /^▸ 3 calls · mcp 1 · read 2/);
+		assert.match(plain(head.render(78))[1] ?? "", /^▸ 3 calls · mcp 1 · read 2/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -202,7 +212,7 @@ test("repainting historical rows does not adopt them into a live run", async () 
 
 		const historical = ["h1", "h2", "h3"].map((id) => {
 			const component = new ToolExecutionComponent("read", id, { path: `${id}.ts` }, {}, readDefinition, ui, cwd);
-			component.updateResult(readResult(`${id}.ts`), false);
+			component.updateResult({ ...readResult(`${id}.ts`), isError: false }, false);
 			return component;
 		});
 		await tick();
@@ -215,7 +225,7 @@ test("repainting historical rows does not adopt them into a live run", async () 
 			assert.equal(lines.length, 2, `historical row h${index + 1} must render standalone`);
 			assert.match(lines[1] ?? "", new RegExp(`^▸ read h${index + 1}\\.ts`));
 		}
-		assert.match(plain(live1.render(78))[1], /^▸ 2 calls · read 2/);
+		assert.match(plain(live1.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -225,7 +235,7 @@ test("resetGrouping lets every repainted row fall back to standalone", async () 
 	resetGrouping();
 	const rows = ["a", "b", "c"].map((id) => row("read", `r-${id}`, { path: `${id}.ts` }, readDefinition));
 	await tick();
-	assert.match(plain(rows[0].render(78))[1], /^▸ 3 calls/);
+	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 3 calls/);
 
 	resetGrouping();
 	await tick();
@@ -247,7 +257,9 @@ test("closeGroup repaints the head so running and duration update", async () => 
 	await tick();
 
 	let invalidations = 0;
-	memberOf("c1").invalidate = () => invalidations++;
+	const c1 = memberOf("c1");
+	assert.ok(c1);
+	c1.invalidate = () => invalidations++;
 	closeGroup();
 	await tick();
 	assert.ok(invalidations > 0, "closing a run must repaint its head");
@@ -256,13 +268,13 @@ test("closeGroup repaints the head so running and duration update", async () => 
 
 test("a long run stays a single card with every later row hidden", async () => {
 	resetGrouping();
-	const rows = [];
+	const rows: ToolExecutionComponent[] = [];
 	for (let index = 0; index < 30; index++) {
 		rows.push(row("read", `long-${index}`, { path: `file-${index}.ts` }, readDefinition));
 	}
 	await tick();
 
-	assert.match(plain(rows[0].render(78))[1], /^▸ 30 calls · read 30/);
+	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 30 calls · read 30/);
 	for (const component of rows.slice(1)) assert.equal(component.render(78).length, 0);
 });
 
@@ -271,7 +283,7 @@ test("a live run after restored history starts its own group", async () => {
 	seedHistoricalGroups([assistantCall("h1", "h2"), assistantText("done")]);
 	const historical = ["h1", "h2"].map((id) => {
 		const component = new ToolExecutionComponent("read", id, { path: `${id}.ts` }, {}, readDefinition, ui, cwd);
-		component.updateResult(readResult(`${id}.ts`), false);
+		component.updateResult({ ...readResult(`${id}.ts`), isError: false }, false);
 		return component;
 	});
 
@@ -279,9 +291,9 @@ test("a live run after restored history starts its own group", async () => {
 	row("read", "l2", { path: "l2.ts" }, readDefinition);
 	await tick();
 
-	assert.match(plain(historical[0].render(78))[1], /^▸ 2 calls · read 2/);
-	assert.equal(historical[1].render(78).length, 0);
-	assert.match(plain(live.render(78))[1], /^▸ 2 calls · read 2/);
+	assert.match(plain(historical[0]?.render(78) ?? [])[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.equal(historical[1]?.render(78).length, 0);
+	assert.match(plain(live.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
 	assert.notEqual(memberOf("l1")?.group, memberOf("h1")?.group);
 	assert.equal(memberOf("l1")?.group?.members.length, 2);
 });
@@ -293,7 +305,11 @@ test("preserveMembers rebinds the seeded plan to already-rendered members", asyn
 	await tick();
 
 	let invalidations = 0;
-	for (const id of ["p1", "p2"]) memberOf(id).invalidate = () => invalidations++;
+	for (const id of ["p1", "p2"]) {
+		const m = memberOf(id);
+		assert.ok(m);
+		m.invalidate = () => invalidations++;
+	}
 
 	seedHistoricalGroups([assistantCall("p1", "p2"), assistantText("done")], { preserveMembers: true });
 	await tick();
@@ -331,18 +347,26 @@ test("an image detach repaints every member of the trailing run", async () => {
 	);
 	await tick();
 
-	const invalidated = new Set();
-	for (const id of ["d", "e"]) memberOf(`i-${id}`).invalidate = () => invalidated.add(id);
+	const invalidated = new Set<string>();
+	for (const id of ["d", "e"]) {
+		const m = memberOf(`i-${id}`);
+		assert.ok(m);
+		m.invalidate = () => invalidated.add(id);
+	}
 
 	const image = components[2];
-	image.updateResult({ content: [{ type: "image", data: "abc", mimeType: "image/png" }], details: {} }, false);
+	assert.ok(image);
+	image.updateResult(
+		{ content: [{ type: "image", data: "abc", mimeType: "image/png" }], details: {}, isError: false },
+		false,
+	);
 	await tick();
 
 	assert.ok(invalidated.has("d"), "the new head of the trailing run must repaint");
 	assert.ok(invalidated.has("e"), "every hidden member of the trailing run must repaint too");
-	assert.equal(memberOf("i-c").group, undefined, "the image row stands alone");
+	assert.equal(memberOf("i-c")?.group, undefined, "the image row stands alone");
 	assert.deepEqual(
-		memberOf("i-d").group.members.map((member) => member.id),
+		memberOf("i-d")?.group?.members.map((member) => member.id),
 		["i-d", "i-e"],
 	);
 });
