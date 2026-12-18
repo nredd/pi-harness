@@ -110,12 +110,28 @@ test("plan_mode_complete and exit_plan_mode register renderShell self with 1-lin
 	assert.equal(collapsedLines.length, 1);
 	assert.match(collapsedLines[0] ?? "", /^\[toolSuccessBg\] ▸ plan proposed · Ship the thing/);
 
-	// Error call paints toolErrorBg and falls back to result details when args.plan is missing.
+	// Missing args.plan falls back to settled result details.
+	const fallbackState = {};
+	const fallbackCtx = makeContext({ state: fallbackState });
+	const fallbackCall = renderPlanModeCompletionCall({}, theme, fallbackCtx);
+	renderPlanModeCompletion(result, { expanded: false }, theme, fallbackCtx);
+	assert.match(fallbackCall.render(80)[0] ?? "", /^\[toolSuccessBg\]▸ plan proposed · Ship the thing/);
+
+	// Error result paints toolErrorBg and surfaces the rejection reason instead of `plan proposed`.
 	const errorState = {};
 	const errorCtx = makeContext({ state: errorState, isError: true });
-	const errorCall = renderPlanModeCompletionCall({}, theme, errorCtx);
-	renderPlanModeCompletion(result, { expanded: false }, theme, errorCtx);
-	assert.match(errorCall.render(80)[0] ?? "", /^\[toolErrorBg\]▸ plan proposed · Ship the thing/);
+	const errorCall = renderPlanModeCompletionCall({ plan: PLAN }, theme, errorCtx);
+	assert.match(errorCall.render(80)[0] ?? "", /^\[toolErrorBg\]▸ plan error · error/);
+	renderPlanModeCompletion(
+		{ content: [{ type: "text", text: "plan_mode_complete is only available while Plan mode is active" }] },
+		{ expanded: false },
+		theme,
+		errorCtx,
+	);
+	assert.match(
+		errorCall.render(80)[0] ?? "",
+		/^\[toolErrorBg\]▸ plan error · plan_mode_complete is only available while Plan/,
+	);
 
 	// Expanded: ▾ header + full Markdown plan body, both shaded with paddingY: 0.
 	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });

@@ -172,7 +172,7 @@ For example, opt into `mcp__docs__read`, `mcp__firecrawl__firecrawl_scrape`, or 
 Direct and `model-only` tools must be active in Pi; `model-only` tools cannot be called by another tool.
 Registered `codemode` and `deferred` tools are selectable without direct activation and can run through Pi's nested tool pipeline.
 MCP `codemode-deferred` follows its public `deferred` exposure.
-Select an orchestrator such as `codemode` or `tool_search` separately when needed: allowing it does not authorize its callees, and selecting an MCP tool does not enable its orchestrator.
+Select an orchestrator such as `codemode` separately when needed (built-in `tool_search` is admitted by default): allowing an orchestrator does not authorize its callees, and selecting an MCP tool does not enable its orchestrator.
 Pi's `tool_search` may declare tools independently, but declaration does not admit unselected names to the frozen Plan policy.
 Every nested call remains individually gated, including editing and limited-shell restrictions.
 Hidden tools remain unavailable even when selected or listed as active; unsupported exposure and unavailable policy metadata fail closed.

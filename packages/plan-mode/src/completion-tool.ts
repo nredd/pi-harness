@@ -142,12 +142,12 @@ function singleLineComponent(line: () => string): Component {
 	};
 }
 
-function formatCompletionHeader(title: string, expanded: boolean, theme?: Theme): string {
+function formatCompletionHeader(label: string, detail: string, expanded: boolean, theme?: Theme): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
-	if (!theme) return `${glyph} plan proposed \u00b7 ${title}`;
+	if (!theme) return `${glyph} ${label} \u00b7 ${detail}`;
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
-	const label = theme.fg("toolTitle", theme.bold("plan proposed"));
-	return `${arrow} ${label}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", title)}`;
+	const title = theme.fg("toolTitle", theme.bold(label));
+	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`;
 }
 
 export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResult) {
@@ -186,9 +186,18 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 	}
 	const expanded = Boolean(context?.expanded);
 	const header = singleLineComponent(() => {
-		const rawPlan =
-			isRecord(args) && typeof args.plan === "string" ? args.plan : planFromCompletionDetails(state?.result?.details);
-		return formatCompletionHeader(planTitle(rawPlan), expanded, theme);
+		const resultPlan = planFromCompletionDetails(state?.result?.details);
+		if (context?.isError && !resultPlan) {
+			const errorText = state?.result ? planModeCompletionMarkdown(state.result) : "";
+			const errorLine =
+				errorText
+					.split("\n")
+					.find((text) => text.trim())
+					?.trim() ?? "error";
+			return formatCompletionHeader("plan error", errorLine, expanded, theme);
+		}
+		const rawPlan = isRecord(args) && typeof args.plan === "string" ? args.plan : resultPlan;
+		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme);
 	});
 	return shadedBox(header, Boolean(state?.exportSnapshot), theme, context);
 }
