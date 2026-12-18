@@ -20,8 +20,6 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from jsonschema import Draft7Validator, Draft202012Validator
-
 PI = Path("node_modules/@earendil-works/pi-coding-agent")
 ROUTER_SCHEMA = (
     Path(__file__).resolve().parents[1]
@@ -156,6 +154,9 @@ def keybindings(agent: Path, schema: Path) -> int:
         ),
         "invalid keybindings configuration",
     )
+    # Defer third-party import so scripts.installer install runs stdlib-only before uv sync.
+    from jsonschema import Draft202012Validator
+
     require(
         Draft202012Validator(document(schema)).is_valid(data),
         "invalid keybindings configuration",
@@ -253,6 +254,9 @@ def selected(agent: Path, settings: dict) -> set[str]:
 def profiles(agent: Path, enabled: set[str]) -> set[str]:
     require("subscription-router" in enabled, "router extension is not enabled")
     config = document(agent / "subscription-router.json")
+    # Defer third-party import so scripts.installer install runs stdlib-only before uv sync.
+    from jsonschema import Draft7Validator
+
     # The router owns the schema. Only cross-entry checks and IANA lookup need extra evidence.
     require(
         Draft7Validator(document(ROUTER_SCHEMA)).is_valid(config), "invalid subscription router configuration"

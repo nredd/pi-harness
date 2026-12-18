@@ -65,11 +65,11 @@ help:
 		'make fold-changelog PACKAGE=<directory>'
 
 harness-install:
-	@$(PYTHON) -m scripts.installer $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
+	@$(PYTHON) -m scripts.installer install $(if $(PREFIX),--prefix "$(PREFIX)") $(INSTALL_ARGS)
 
 harness-config:
 	@test -n "$(AGENT_DIR)" || { echo 'Set AGENT_DIR to the destination Pi agent directory' >&2; exit 2; }
-	@.venv/bin/python -EsB -m scripts.settings --agent-dir "$(AGENT_DIR)" $(if $(PLAN_ACCESS),--plan-access "$(PLAN_ACCESS)") $(if $(WSL_HOST),--wsl-host "$(WSL_HOST)") $(if $(LINK),--link "$(LINK)")
+	@.venv/bin/python -EsB -m scripts.installer configure --agent-dir "$(AGENT_DIR)" $(if $(PLAN_ACCESS),--plan-access "$(PLAN_ACCESS)") $(if $(WSL_HOST),--wsl-host "$(WSL_HOST)") $(if $(LINK),--link "$(LINK)")
 
 harness-doctor:
 	@.venv/bin/python -IB scripts/doctor.py $(DOCTOR_ARGS)
