@@ -127,6 +127,32 @@ export class GroupJoinManager {
 		return this.agentToGroup.has(agentId);
 	}
 
+	/**
+	 * Remove an agent that will not report through this group (e.g. stopped while queued or
+	 * consumed early). Cleans up empty groups and delivers immediately when all remaining
+	 * members have already completed.
+	 */
+	removeAgent(agentId: string): void {
+		const groupId = this.agentToGroup.get(agentId);
+		if (!groupId) return;
+		this.agentToGroup.delete(agentId);
+		const group = this.groups.get(groupId);
+		if (!group) return;
+		group.agentIds.delete(agentId);
+		group.completedRecords.delete(agentId);
+		if (group.agentIds.size === 0) {
+			if (group.timeoutHandle) {
+				clearTimeout(group.timeoutHandle);
+				group.timeoutHandle = undefined;
+			}
+			this.groups.delete(groupId);
+			return;
+		}
+		if (group.completedRecords.size >= group.agentIds.size) {
+			this.deliver(group, false);
+		}
+	}
+
 	/** Release held completions to the outbox before a session transfer. */
 	flushPending(): void {
 		for (const group of [...this.groups.values()]) {

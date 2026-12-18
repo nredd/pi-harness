@@ -307,20 +307,20 @@ import { escapeXml } from "./xml.ts";
 
 // ---- Shared helpers ----
 
-/** Return `value` when it is a finite number, else undefined. */
-function finiteNumber(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+/** Return `value` when it is a non-negative finite number, else undefined. */
+function nonNegativeFinite(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-/** Project assistant usage onto finite numeric totals for `router:outcome` quota accounting. */
+/** Project assistant usage onto non-negative finite numeric totals for `router:outcome` quota accounting. */
 function sanitizeOutcomeUsage(raw: AssistantMessageInfo["usage"]): AssistantMessageUsage | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
-	const input = finiteNumber(raw.input) ?? 0;
-	const output = finiteNumber(raw.output) ?? 0;
-	const cacheRead = finiteNumber(raw.cacheRead) ?? 0;
-	const cacheWrite = finiteNumber(raw.cacheWrite) ?? 0;
-	const totalTokens = finiteNumber(raw.totalTokens) ?? input + output + cacheRead + cacheWrite;
-	const costTotal = raw.cost && typeof raw.cost === "object" ? finiteNumber(raw.cost.total) : undefined;
+	const input = nonNegativeFinite(raw.input) ?? 0;
+	const output = nonNegativeFinite(raw.output) ?? 0;
+	const cacheRead = nonNegativeFinite(raw.cacheRead) ?? 0;
+	const cacheWrite = nonNegativeFinite(raw.cacheWrite) ?? 0;
+	const totalTokens = nonNegativeFinite(raw.totalTokens) ?? input + output + cacheRead + cacheWrite;
+	const costTotal = raw.cost && typeof raw.cost === "object" ? nonNegativeFinite(raw.cost.total) : undefined;
 	return {
 		input,
 		output,
@@ -1261,6 +1261,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 			// Skip notification if result was already consumed via get_subagent_result
 			if (record.resultConsumed) {
+				groupJoin.removeAgent(record.id);
 				agentActivity.delete(record.id);
 				widget.markFinished(record.id);
 				fleet.onAgentFinished(record.id);
@@ -1378,6 +1379,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		options.homeDir,
 		(record) => {
 			dropFromTurnGroup(record.id);
+			groupJoin.removeAgent(record.id);
 			// Stopped before it ever started: no result and no notice, but a listener that heard
 			// `subagents:created` must still see it end. Same payload as a settled stop.
 			if (!isTopLevelAgent(record) || detachedSessionFile !== undefined) return;
@@ -1401,7 +1403,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		},
 		savePersistedRun,
 		(_record, message) => {
-			const timestamp = finiteNumber(message.timestamp);
+			const timestamp = nonNegativeFinite(message.timestamp);
 			const usage = sanitizeOutcomeUsage(message.usage);
 			pi.events.emit("router:outcome", {
 				provider: message.provider,
@@ -1463,6 +1465,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	/** Mark a settled result read: its completion notice is not sent, and its failure badge clears. */
 	function markRead(record: AgentRecord): void {
 		dropFromTurnGroup(record.id);
+		groupJoin.removeAgent(record.id);
 		markConsumed(record, clock.now());
 		fleet.acknowledgeFailure(record.id);
 		outbox.cancel(record.id);
@@ -3491,13 +3494,20 @@ Terse command-style prompts produce shallow, generic work.
 				record.joinMode = joinMode;
 				record.toolCallId = toolCallId;
 
+				// Register before awaiting startup so a fast-settling spawn cannot
+				// complete and emit an individual nudge before `awaitStartup` resumes.
+				joinTurnGroup(id, joinMode);
+
 				// With isolation: "worktree" the agent isn't running yet — the repo
 				// copy is an awaited git call. Wait for it here, after the synchronous
 				// wiring above, so a strict-isolation failure still fails THIS tool
 				// call instead of being reported as a subagent that ran (#179).
-				await manager.awaitStartup(id);
-
-				joinTurnGroup(id, joinMode);
+				try {
+					await manager.awaitStartup(id);
+				} catch (err) {
+					dropFromTurnGroup(id);
+					throw err;
+				}
 
 				agentActivity.set(id, bgState);
 				widget.ensureTimer();

@@ -736,6 +736,89 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		expect(sent[0]).toContain("running-first done");
 		expect(sent[0]).not.toContain("queued-second");
 	});
+
+	it("removes a queued-stopped member from an already-registered turn group so its sibling delivers without a 30s stall", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart", maxConcurrent: 1 });
+		await spawn(b, b.parentCtx, "running-a");
+		const queuedId = agentIdOf(await spawn(b, b.parentCtx, "queued-b"));
+		turnEnd(b);
+
+		// Stop queued B after turn_end moved ["running-a", "queued-b"] into groupJoin.
+		await b.tools.get("stop_subagent").execute("stop-b", { agent_id: queuedId }, undefined, undefined, b.parentCtx);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		// When A finishes, groupJoin delivers A immediately (not stalled 30s waiting on stopped B).
+		runs.settle("running-a");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("running-a done");
+		expect(sent[0]).not.toContain("partial");
+	});
+
+	it("removes a consumed member from an already-registered turn group so its sibling delivers immediately", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+		await spawn(b, b.parentCtx, "group-a");
+		const idB = agentIdOf(await spawn(b, b.parentCtx, "group-b"));
+		turnEnd(b);
+
+		// A finishes and is held in the registered group; B is awaited via get_subagent_result (resultConsumed=true before onComplete).
+		runs.settle("group-a");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		const waitCall = b.tools
+			.get("get_subagent_result")
+			.execute("wait-b", { agent_id: idB, wait: true }, undefined, undefined, b.parentCtx);
+		runs.settle("group-b");
+		await waitCall;
+		turnEnd(b);
+
+		const sent = sentContents(b);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("group-a done");
+		expect(sent[0]).not.toContain("group-b done");
+		expect(sent[0]).not.toContain("partial");
+	});
+
+	it("defers a fast-settling background spawn before awaitStartup resumes and rolls back on startup failure", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot({ defaultJoinMode: "smart" });
+
+		// First spawn resolves synchronously on the very first microtask (before awaitStartup resumes).
+		vi.mocked(runAgent).mockImplementationOnce(
+			async () =>
+				({
+					responseText: "instant done",
+					session: { dispose: vi.fn(), messages: [] },
+					aborted: false,
+					steered: false,
+				}) as any,
+		);
+		await spawn(b, b.parentCtx, "instant");
+		// Second spawn fails worktree startup — rolled back via dropFromTurnGroup.
+		vi.mocked(createWorktree).mockResolvedValueOnce(undefined as any);
+		await expect(spawn(b, b.parentCtx, "failed-wt", { isolation: "worktree" })).rejects.toThrow();
+		// Third spawn runs normally so the turn has 2 live spawns ("instant" + "normal").
+		await spawn(b, b.parentCtx, "normal");
+		turnEnd(b);
+		// "instant" must NOT have emitted an individual nudge before "normal" finishes.
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+
+		runs.settle("normal");
+		await vi.advanceTimersByTimeAsync(0);
+		turnEnd(b);
+
+		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+	});
 });
 
 describe("router:outcome forwarding", () => {
@@ -788,6 +871,20 @@ describe("router:outcome forwarding", () => {
 				stopReason: "stop",
 				usage: {},
 			},
+			{
+				provider: "anthropic",
+				model: "claude-haiku-4-5",
+				stopReason: "stop",
+				timestamp: -1,
+				usage: {
+					input: -10,
+					output: -5,
+					cacheRead: -2,
+					cacheWrite: -1,
+					totalTokens: -18,
+					cost: { total: -0.5 },
+				},
+			},
 		];
 
 		vi.mocked(runAgent).mockImplementationOnce(async (_c: any, _t: any, _p: any, opts: any) => {
@@ -801,7 +898,7 @@ describe("router:outcome forwarding", () => {
 		});
 
 		await spawn(b, b.parentCtx, "outcome-test");
-		await vi.waitFor(() => expect(emitted).toHaveLength(4));
+		await vi.waitFor(() => expect(emitted).toHaveLength(5));
 
 		expect(emitted[0]).toEqual({
 			provider: "openai",
@@ -862,5 +959,22 @@ describe("router:outcome forwarding", () => {
 			},
 			messageRef: messages[3],
 		});
+
+		expect(emitted[4]).toEqual({
+			provider: "anthropic",
+			model: "claude-haiku-4-5",
+			stopReason: "stop",
+			errorMessage: undefined,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+			},
+			messageRef: messages[4],
+		});
+		expect(emitted[4]).not.toHaveProperty("timestamp");
+		expect(emitted[4].usage).not.toHaveProperty("cost");
 	});
 });
