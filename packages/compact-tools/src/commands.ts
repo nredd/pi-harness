@@ -4,19 +4,23 @@ import {
 	describeConfig,
 	getConfig,
 	isPresetName,
+	isThinkingMode,
 	isVerbosity,
 	loadConfig,
 	PRESET_NAMES,
 	setConfig,
 	setGroupingEnabled,
+	setThinkingMode,
 	setVerbosity,
+	THINKING_MODES,
 	VERBOSITY_LEVELS,
 } from "./config.ts";
 import { nativeModeChanged, nativeModeHint, openConfigPage } from "./config-page.ts";
 import { regroupFromTranscript, repaintRenderedRows, type TranscriptSource } from "./grouping.ts";
+import { syncThinkingUi, type ThinkingUi } from "./thinking.ts";
 
 /** Subset of Pi's extension UI context used by `/compact-tools` commands. */
-export type CommandUi = Pick<ExtensionUIContext, "notify" | "custom">;
+export type CommandUi = Pick<ExtensionUIContext, "notify" | "custom"> & ThinkingUi;
 
 /** Command execution context passed to `/compact-tools` handlers. */
 export interface CommandContext {
@@ -47,7 +51,7 @@ function notify(ctx: CommandContext, message: string, type: "info" | "warning" |
 
 function usage(): string {
 	return [
-		"Usage: /compact-tools [config|show|reload|group on|off|verbosity low|medium|high|preset quiet|balanced|verbose]",
+		"Usage: /compact-tools [config|show|reload|group on|off|verbosity low|medium|high|thinking compact|native|preset quiet|balanced|verbose]",
 		"Config: $PI_COMPACT_TOOLS_CONFIG or <agentDir>/pi-compact-tools.json",
 	].join("\n");
 }
@@ -84,6 +88,7 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 			regroupFromTranscript(ctx.sessionManager);
 		}
 		if (!nativeChanged) repaintRenderedRows();
+		syncThinkingUi(ctx.ui, result.config);
 		const suffix = result.warning ? `\n⚠ ${result.warning}` : "";
 		const native = nativeChanged ? `\n⚠ ${nativeModeHint(result.config.language)}` : "";
 		notify(ctx, `Reloaded config: ${result.path}${suffix}${native}`, result.warning || native ? "warning" : "info");
@@ -115,8 +120,21 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 		const nativeChanged = nativeModeChanged(before, next);
 		regroupFromTranscript(ctx.sessionManager);
 		if (!nativeChanged) repaintRenderedRows();
+		syncThinkingUi(ctx.ui, next);
 		const native = nativeChanged ? `\n⚠ ${nativeModeHint(next.language)}` : "";
 		notify(ctx, `Verbosity set to ${level} (runtime only)${native}`, native ? "warning" : "info");
+		return;
+	}
+
+	if (command === "thinking") {
+		const mode = tokens[1];
+		if (!mode || !isThinkingMode(mode)) {
+			notify(ctx, usage(), "warning");
+			return;
+		}
+		const next = setThinkingMode(mode);
+		syncThinkingUi(ctx.ui, next);
+		notify(ctx, `Thinking set to ${mode} (runtime only)`);
 		return;
 	}
 
@@ -132,6 +150,7 @@ export async function handleCompactCommand(args: string, ctx: CommandContext): P
 		const nativeChanged = nativeModeChanged(before, next);
 		if (before.verbosity !== next.verbosity) regroupFromTranscript(ctx.sessionManager);
 		if (!nativeChanged) repaintRenderedRows();
+		syncThinkingUi(ctx.ui, next);
 		const native = nativeChanged ? `\n⚠ ${nativeModeHint(next.language)}` : "";
 		notify(ctx, `Applied preset: ${name} (runtime only)${native}`, native ? "warning" : "info");
 		return;
@@ -152,6 +171,7 @@ export function registerCommands(pi: CommandHost): void {
 				"group on",
 				"group off",
 				...VERBOSITY_LEVELS.map((level) => `verbosity ${level}`),
+				...THINKING_MODES.map((mode) => `thinking ${mode}`),
 				...PRESET_NAMES.map((name) => `preset ${name}`),
 			];
 			const filtered = values.filter((value) => value.startsWith(prefix));

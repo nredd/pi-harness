@@ -173,9 +173,6 @@ test("native plan and subagent tools preserve their custom renderer at medium ve
 	};
 	for (const name of [
 		"Agent",
-		"get_subagent_result",
-		"steer_subagent",
-		"stop_subagent",
 		"SubagentWorkflow",
 		"plan_mode_question",
 		"plan_mode_complete",
@@ -183,6 +180,12 @@ test("native plan and subagent tools preserve their custom renderer at medium ve
 		"request_plan_review",
 	]) {
 		assert.equal(
+			resolver(name, () => base),
+			base,
+		);
+	}
+	for (const name of ["codemode", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
+		assert.notEqual(
 			resolver(name, () => base),
 			base,
 		);

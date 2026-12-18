@@ -1700,7 +1700,9 @@ def test_compact_tools_defaults_override_and_legacy_migration(agent: Path) -> No
         "verbosity": "medium",
         "default": {"mode": "preview"},
         "grouping": {"enabled": True},
+        "thinking": {"mode": "compact", "liveStatus": True},
     }
+    assert get(agent / "settings.json")["hideThinkingBlock"] is True
     saved_opts = get(agent / "settings.json")["piHarness"]["compactTools"]
     assert saved_opts == {"language": "zh-CN", "default": {"mode": "preview"}}
 

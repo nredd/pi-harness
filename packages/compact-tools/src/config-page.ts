@@ -21,6 +21,7 @@ import {
 	DISPLAY_MODES,
 	getConfig,
 	isPresetName,
+	isThinkingMode,
 	isUiLanguage,
 	isVerbosity,
 	normalizeDisplayMode,
@@ -28,17 +29,19 @@ import {
 	type PresetName,
 	saveConfig,
 	setConfig,
+	THINKING_MODES,
 	type UiLanguage,
 	VERBOSITY_LEVELS,
 } from "./config.ts";
 import { regroupFromTranscript, repaintRenderedRows, type TranscriptSource } from "./grouping.ts";
 import { defaultPolicyFor } from "./policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
+import { syncThinkingUi, type ThinkingUi } from "./thinking.ts";
 
 /** Context required to open the interactive `/compact-tools` settings page. */
 export interface ConfigPageContext {
 	/** UI surface for custom modal rendering and notifications. */
-	ui: Pick<ExtensionUIContext, "custom" | "notify">;
+	ui: Pick<ExtensionUIContext, "custom" | "notify"> & ThinkingUi;
 	/** Present in real TUI commands; lets a grouping toggle rebuild history at once. */
 	sessionManager?: TranscriptSource;
 }
@@ -72,6 +75,10 @@ interface PageText {
 	presetDescription: string;
 	groupingLabel: string;
 	groupingDescription: string;
+	thinkingModeLabel: string;
+	thinkingModeDescription: string;
+	thinkingLiveStatusLabel: string;
+	thinkingLiveStatusDescription: string;
 	defaultLabel: string;
 	defaultDescription: string;
 	previewLabel: string;
@@ -95,6 +102,10 @@ const PAGE_TEXT: Record<UiLanguage, PageText> = {
 		presetDescription: "精简 / 平衡 / 详细；只改密度与详细程度，不改分组",
 		groupingLabel: "连续工具调用合并",
 		groupingDescription: "将助手消息之间连续的 compact 工具调用合成一张活动卡",
+		thinkingModeLabel: "思考摘要模式",
+		thinkingModeDescription: "compact=隐藏空占位并压缩展开的思考块 · native=保持 Pi 原生渲染",
+		thinkingLiveStatusLabel: "实时思考状态",
+		thinkingLiveStatusDescription: "流式思考时在编辑器边框显示当前推理标题",
 		defaultLabel: "兜底密度",
 		defaultDescription: "用于非原生且没有单独配置的工具",
 		previewLabel: "预览上限",
@@ -119,6 +130,10 @@ const PAGE_TEXT: Record<UiLanguage, PageText> = {
 		presetDescription: "quiet / balanced / verbose; density & verbosity only, grouping stays",
 		groupingLabel: "Merge consecutive calls",
 		groupingDescription: "Roll consecutive compact tool calls between assistant messages into one card",
+		thinkingModeLabel: "Thinking display",
+		thinkingModeDescription: "compact=suppress hidden placeholder & tighten expanded thinking · native=Pi default",
+		thinkingLiveStatusLabel: "Live thinking status",
+		thinkingLiveStatusDescription: "Show the latest streaming reasoning headline in the editor working status",
 		defaultLabel: "Fallback density",
 		defaultDescription: "Used for non-native tools without an explicit per-tool override",
 		previewLabel: "Preview limit",
@@ -191,6 +206,9 @@ function presetOf(config: CompactConfig): PresetName | "custom" {
 		const preset = applyPresetConfig(config, name);
 		if (config.verbosity !== preset.verbosity) continue;
 		if ((config.default.mode ?? "unset") !== preset.default.mode) continue;
+		if (config.thinking.mode !== preset.thinking.mode || config.thinking.liveStatus !== preset.thinking.liveStatus) {
+			continue;
+		}
 		const names = new Set([...Object.keys(config.tools), ...Object.keys(preset.tools)]);
 		const same = [...names].every(
 			(tool) => (config.tools[tool]?.mode ?? "unset") === (preset.tools[tool]?.mode ?? "unset"),
@@ -205,6 +223,8 @@ function currentValue(config: CompactConfig, id: string): string {
 	if (id === "verbosity") return config.verbosity;
 	if (id === "preset") return presetOf(config);
 	if (id === "grouping") return config.grouping.enabled ? "on" : "off";
+	if (id === "thinkingMode") return config.thinking.mode;
+	if (id === "thinkingLiveStatus") return config.thinking.liveStatus ? "on" : "off";
 	if (id === "default") {
 		const mode = config.default.mode;
 		const normalized = mode ? normalizeDisplayMode(mode) : undefined;
@@ -234,6 +254,8 @@ function buildItems(config: CompactConfig): SettingItem[] {
 		item("verbosity", text.verbosityLabel, text.verbosityDescription, [...VERBOSITY_LEVELS]),
 		item("preset", text.presetLabel, text.presetDescription, [...PRESET_NAMES]),
 		item("grouping", text.groupingLabel, text.groupingDescription, ["on", "off"]),
+		item("thinkingMode", text.thinkingModeLabel, text.thinkingModeDescription, [...THINKING_MODES]),
+		item("thinkingLiveStatus", text.thinkingLiveStatusLabel, text.thinkingLiveStatusDescription, ["on", "off"]),
 		item("default", text.defaultLabel, text.defaultDescription, defaultModes()),
 		item("previewMaxChars", text.previewLabel, text.previewDescription, previewValues(config)),
 	];
@@ -281,6 +303,18 @@ export function applyConfigChange(base: CompactConfig, id: string, value: string
 		if (value !== "on" && value !== "off") throw new Error(`Grouping must be on/off: ${value}`);
 		config.grouping = { ...config.grouping, enabled: value === "on" };
 		return { config, regroup: true };
+	}
+
+	if (id === "thinkingMode") {
+		if (!isThinkingMode(value)) throw new Error(`Unknown thinking mode: ${value}`);
+		config.thinking = { ...config.thinking, mode: value };
+		return { config, regroup: false };
+	}
+
+	if (id === "thinkingLiveStatus") {
+		if (value !== "on" && value !== "off") throw new Error(`Live thinking status must be on/off: ${value}`);
+		config.thinking = { ...config.thinking, liveStatus: value === "on" };
+		return { config, regroup: false };
 	}
 
 	if (id === "default") {
@@ -398,6 +432,7 @@ class ConfigPage extends Container {
 			saveConfig(next.config);
 			this.config = next.config;
 			setConfig(next.config);
+			syncThinkingUi(this.ctx.ui, this.config);
 			const nativeChanged = nativeModeChanged(before, this.config);
 			if (next.regroup) regroupFromTranscript(this.ctx.sessionManager);
 			// A native round-trip cannot be fixed by repainting: Pi fixed the renderer
@@ -434,7 +469,7 @@ export async function openConfigPage(ctx: ConfigPageContext): Promise<void> {
 	const custom = ctx.ui.custom?.bind(ctx.ui);
 	if (typeof custom !== "function") {
 		ctx.ui.notify(
-			"pi-compact-tools: settings page requires an interactive terminal; use /compact-tools show|reload|group|verbosity|preset",
+			"pi-compact-tools: settings page requires an interactive terminal; use /compact-tools show|reload|group|verbosity|thinking|preset",
 			"warning",
 		);
 		return;

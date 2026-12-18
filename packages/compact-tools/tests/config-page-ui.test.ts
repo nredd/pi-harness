@@ -58,11 +58,12 @@ test("config page renders in English by default and Enter cycles verbosity and l
 		assert.ok(lines.some((line) => line.includes("Verbosity")));
 		assert.ok(lines.some((line) => line.includes("Preset")));
 		assert.ok(lines.some((line) => line.includes("Merge consecutive calls")));
+		assert.ok(lines.some((line) => line.includes("Thinking display")));
+		assert.ok(lines.some((line) => line.includes("Live thinking status")));
 		assert.ok(!lines.some((line) => line.includes("to change")));
 		assert.ok(!lines.some((line) => line.includes("config:")));
 		assert.ok(!lines.some((line) => line.includes("unset")));
 		assert.ok(lines.some((line) => line.includes("PgUp/PgDn") && line.includes("Enter/Space")));
-		assert.ok(lines.some((line) => line.includes("Tool · edit") && line.includes("diff")));
 
 		// Selected item starts at verbosity=medium; Enter cycles to high.
 		component.handleInput("\r");
@@ -152,6 +153,8 @@ test("config page shows the effective mode instead of unset", async () => {
 			}),
 		);
 		assert.ok(component);
+		// Filter to `edit` via search so Tool · edit is guaranteed visible in the 10-row viewport.
+		for (const ch of "edit") component.handleInput(ch);
 		const lines = component.render(80);
 		const editLine = lines.find((line) => line.includes("Tool · edit"));
 		assert.ok(editLine?.includes("diff"), `edit should show its effective mode: ${editLine}`);
@@ -208,12 +211,27 @@ test("config page covers search hint, custom preview limit, regrouping, native h
 		assert.equal(notifications.at(-1)?.[1], "error");
 		assert.ok(notifications.at(-1)?.[0].includes("non-error session failure"));
 
-		// Move to default (currently diff -> normalized compact) and cycle to preview -> native: sets native hint.
+		// Move past thinkingMode and thinkingLiveStatus to default (currently diff -> normalized compact) and cycle to preview -> native: sets native hint.
+		component.handleInput("\x1b[B");
+		component.handleInput("\x1b[B");
 		component.handleInput("\x1b[B");
 		component.handleInput("\r");
 		component.handleInput("\r");
 		const afterNative = component.render(120);
 		assert.ok(afterNative.some((line) => line.includes("native 只影响之后的新调用")));
+
+		// Cover custom thinking settings and built-in tool override mismatch in presetOf.
+		const customThinking = createDefaultConfig();
+		customThinking.thinking = { mode: "compact", liveStatus: false };
+		setConfig(customThinking);
+		await openConfigPage(makePageContext(() => {}));
+		customThinking.thinking = { mode: "native", liveStatus: true };
+		setConfig(customThinking);
+		await openConfigPage(makePageContext(() => {}));
+		const toolOverride = createDefaultConfig();
+		toolOverride.tools.read = { mode: "preview" };
+		setConfig(toolOverride);
+		await openConfigPage(makePageContext(() => {}));
 
 		// Cover unset default in presetOf/currentValue on a page open.
 		const unsetDefault = createDefaultConfig();

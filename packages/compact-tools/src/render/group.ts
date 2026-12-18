@@ -6,7 +6,7 @@ import { type GroupMember, isHistoricalCall, type MemberViewCache, type ToolGrou
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
-import { formatDuration, textOf } from "../util.ts";
+import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
@@ -54,12 +54,19 @@ function memberSummary(member: GroupMember, width: number): Summary {
  */
 function memberTarget(member: GroupMember): string {
 	const cwd = memberCwd(member);
+	const details = member.state.result?.details;
 	const cached = member.derived;
-	if (cached && cached.args === member.args && cached.cwd === cwd && cached.toolName === member.toolName) {
+	if (
+		cached &&
+		cached.args === member.args &&
+		cached.cwd === cwd &&
+		cached.toolName === member.toolName &&
+		cached.details === details
+	) {
 		return cached.target;
 	}
-	const target = targetOf(member.toolName, member.args, cwd);
-	member.derived = { args: member.args, cwd, toolName: member.toolName, target };
+	const target = targetOf(member.toolName, member.args, cwd, recordOf(details));
+	member.derived = { args: member.args, cwd, toolName: member.toolName, details, target };
 	return target;
 }
 

@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import { type CommandHost, registerCommands } from "./commands.ts";
-import { loadConfig } from "./config.ts";
+import { getConfig, loadConfig } from "./config.ts";
 import {
 	applyCompactionReset,
 	bindTranscriptSource,
@@ -12,6 +12,7 @@ import {
 } from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
+import { compactThinkingMarkdown, registerThinkingEvents, syncThinkingUi, type ThinkingHost } from "./thinking.ts";
 
 function syncTranscriptGroups(sessionManager: TranscriptSource): void {
 	// Pi rebuilds the chat before session_start on /reload, and switches
@@ -62,6 +63,25 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		},
 	};
 	registerGroupingEvents(groupingHost);
+	const thinkingHost: ThinkingHost = {
+		on(event, handler) {
+			switch (event) {
+				case "message_update":
+					return pi.on("message_update", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "message_end":
+					return pi.on("message_end", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "agent_end":
+					return pi.on("agent_end", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "session_shutdown":
+					return pi.on("session_shutdown", (_payload, ctx) => withRuntime(runtime, () => handler({}, ctx)));
+			}
+		},
+	};
+	registerThinkingEvents(thinkingHost);
+	pi.registerMarkdownTransformer(
+		(text, context) => withRuntime(runtime, () => compactThinkingMarkdown(text, context, getConfig())),
+		{ messageTypes: ["assistant-thinking"] },
+	);
 	const commandHost: CommandHost = {
 		registerCommand: (name, options) =>
 			pi.registerCommand(name, {
@@ -76,6 +96,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
+			syncThinkingUi(ctx.ui, result.config);
 			syncTranscriptGroups(ctx.sessionManager);
 		});
 	});
