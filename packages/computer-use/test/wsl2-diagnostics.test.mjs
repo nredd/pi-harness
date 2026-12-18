@@ -516,6 +516,7 @@ test("WSL host opt-in reads user-global pi-computer-use.json, respects env prece
 		assert.equal(safeCurrentPlatformBackend("linux").name, "windows");
 		assert.equal(safeCurrentPlatformBackend("darwin").name, "macos");
 		assert.ok(safeCurrentPlatformBackend().name);
+		assert.ok(platformBackendForRuntime().name);
 		env = { HOME: homeDir, WSL_DISTRO_NAME: "Synthetic" };
 		assert.equal(platformNameForRuntime("linux"), "windows");
 		wslProbe.env = () => {
