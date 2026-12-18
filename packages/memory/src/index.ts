@@ -37,6 +37,13 @@ import {
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { appendJournalOp, appendJournalOps, type NewJournalOpInput } from "./journal.ts";
+import {
+	type MaterializeResult,
+	MEMORY_ENTRY_META_COMMENT_REGEX,
+	materializeJournals,
+	syncAndMaterialize,
+} from "./materialize.ts";
 
 // ---------------------------------------------------------------------------
 // Paths (mutable for testing via _setBaseDir / _resetBaseDir)
@@ -615,8 +622,6 @@ export function serializeScratchpad(items: ScratchpadItem[]): string {
 
 const SCRATCHPAD_ITEM_REGEX = /^- \[([ xX])\] (.+)$/;
 const SCRATCHPAD_META_COMMENT_REGEX = /^<!-- \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[[^\]\r\n]+\] -->$/;
-const MEMORY_ENTRY_META_COMMENT_REGEX =
-	/^<!-- (?:(?:last updated: )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}|HANDOFF \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[[^\]\r\n]+\] -->$/;
 const RECOVERY_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type MemoryTarget = "long_term" | "daily";
@@ -628,6 +633,7 @@ interface RecoveryRecord {
 	target: MemoryTarget;
 	date?: string;
 	removedContent: string[];
+	removedEntryIds?: string[];
 	restoredAt?: string;
 }
 
@@ -761,7 +767,12 @@ export function isRecoveryRecord(value: unknown): value is RecoveryRecord {
 	);
 }
 
-function writeRecoveryRecord(target: MemoryTarget, date: string | undefined, removedContent: string[]): RecoveryRecord {
+function writeRecoveryRecord(
+	target: MemoryTarget,
+	date: string | undefined,
+	removedContent: string[],
+	removedEntryIds: string[],
+): RecoveryRecord {
 	const record: RecoveryRecord = {
 		version: 1,
 		id: randomUUID(),
@@ -769,6 +780,7 @@ function writeRecoveryRecord(target: MemoryTarget, date: string | undefined, rem
 		target,
 		...(date ? { date } : {}),
 		removedContent,
+		removedEntryIds,
 	};
 	fs.writeFileSync(path.join(RECOVERY_DIR, `${record.id}.json`), `${JSON.stringify(record, null, 2)}\n`, {
 		encoding: "utf-8",
@@ -1448,12 +1460,107 @@ export function _resetMemorySnapshot() {
 	snapshotDirty = false;
 }
 
+async function maybeScheduleQmdForChanges(changedFiles: readonly string[]): Promise<void> {
+	if (changedFiles.length === 0) return;
+	await ensureQmdAvailableForUpdate();
+	scheduleQmdUpdate();
+}
+
+function syncCurrentMemory(): MaterializeResult {
+	ensureDirs();
+	return syncAndMaterialize(MEMORY_DIR, todayStr());
+}
+
+function notifyCommand(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
+	if (ctx.hasUI) {
+		ctx.ui.notify(message, level);
+	}
+}
+
+/** Handle the `/memory` slash command for local journal status, entry inspection, sync, and consolidation. */
+export async function handleMemoryCommand(args: string, ctx: ExtensionContext): Promise<string> {
+	const sub = args.trim().toLowerCase();
+	const mat = syncCurrentMemory();
+	await maybeScheduleQmdForChanges(mat.changedFiles);
+
+	if (sub === "" || sub === "status") {
+		const status = mat.changedFiles.length > 0 ? `updated (${mat.changedFiles.length} files)` : "synced";
+		const msg = [
+			`pi-memory journal: writer=${mat.journal.localWriterId}`,
+			`localOps=${mat.journal.localOpCount}, peerJournals=${mat.journal.peerJournalCount}, skippedLines=${mat.journal.skippedLines}`,
+			`activeLongTerm=${mat.state.longTermEntries.length}, materializer=${status}`,
+		].join(" | ");
+		notifyCommand(ctx, msg);
+		return msg;
+	}
+
+	if (sub === "entries") {
+		if (mat.state.longTermEntries.length === 0) {
+			const msg = "MEMORY.md has no active entries.";
+			notifyCommand(ctx, msg);
+			return msg;
+		}
+		const lines = mat.state.longTermEntries.map((entry) => {
+			const previewLine =
+				entry.content
+					.split("\n")
+					.find((line) => line.trim().length > 0 && !MEMORY_ENTRY_META_COMMENT_REGEX.test(line.trim())) ??
+				entry.content.split("\n")[0];
+			return `- [${entry.entryId}] ${(previewLine as string).trim().slice(0, 100)}`;
+		});
+		const msg = `Active MEMORY.md entries (${mat.state.longTermEntries.length}):\n${lines.join("\n")}`;
+		notifyCommand(ctx, msg);
+		return msg;
+	}
+
+	if (sub === "sync") {
+		const changed = mat.changedFiles.length > 0 ? mat.changedFiles.join(", ") : "none";
+		const msg =
+			`Materialized ${mat.journal.totalJournalFiles} journal file(s) ` +
+			`(imported=${mat.importedBaselineOps}, drift=${mat.capturedDriftOps}, changed=${changed}).`;
+		notifyCommand(ctx, msg);
+		return msg;
+	}
+
+	if (sub === "consolidate") {
+		if (mat.state.longTermEntries.length === 0) {
+			const msg = "No active MEMORY.md entries to consolidate.";
+			notifyCommand(ctx, msg);
+			return msg;
+		}
+		const ids = mat.state.longTermEntries.map((e) => e.entryId).join(", ");
+		const msg =
+			`Ready to consolidate ${mat.state.longTermEntries.length} MEMORY.md entr${mat.state.longTermEntries.length === 1 ? "y" : "ies"}. ` +
+			`Call memory_consolidate({ supersededEntryIds, mergedEntries }) with IDs: ${ids}`;
+		notifyCommand(ctx, msg);
+		return msg;
+	}
+
+	const usage = "Usage: /memory [status|entries|sync|consolidate]";
+	notifyCommand(ctx, usage, "warning");
+	return usage;
+}
+
 // ---------------------------------------------------------------------------
 // Extension entry point
 // ---------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
-	// --- session_start: detect qmd, auto-setup collection ---
+	// --- /memory command ---
+	pi.registerCommand("memory", {
+		description:
+			"Inspect pi-memory journal status, list MEMORY.md entry IDs, sync peer journals, or prepare consolidation",
+		getArgumentCompletions(prefix) {
+			const values = ["status", "entries", "sync", "consolidate"];
+			const filtered = values.filter((value) => value.startsWith(prefix));
+			return filtered.length > 0 ? filtered.map((value) => ({ value, label: value })) : null;
+		},
+		handler: async (args, ctx) => {
+			await handleMemoryCommand(args, ctx);
+		},
+	});
+
+	// --- session_start: sync journals, detect qmd, auto-setup collection ---
 	pi.on("session_start", async (_event, ctx) => {
 		exitSummaryReason = null;
 		if (terminalInputUnsubscribe) {
@@ -1470,6 +1577,8 @@ export default function (pi: ExtensionAPI) {
 			});
 		}
 
+		const mat = syncCurrentMemory();
+
 		qmdAvailable = await detectQmd();
 		if (!qmdAvailable) {
 			if (ctx.hasUI) {
@@ -1482,6 +1591,9 @@ export default function (pi: ExtensionAPI) {
 		const hasCollection = await checkCollection("pi-memory");
 		if (!hasCollection) {
 			await setupQmdCollection();
+		}
+		if (mat.changedFiles.length > 0) {
+			scheduleQmdUpdate();
 		}
 		// Catch-up embed: covers writes from previous sessions (shutdown skips
 		// embedding) and fresh installs where the collection exists but was
@@ -1539,10 +1651,15 @@ export default function (pi: ExtensionAPI) {
 				const sid = shortSessionId(ctx.sessionManager.getSessionId());
 				const ts = nowTimestamp();
 				const entry = formatExitSummaryEntry(summary, reason, sid, ts);
-				const filePath = dailyPath(todayStr());
-				const existing = readFileSafe(filePath) ?? "";
-				const separator = existing.trim() ? "\n\n" : "";
-				fs.writeFileSync(filePath, existing + separator + entry, "utf-8");
+				const today = todayStr();
+				syncCurrentMemory();
+				appendJournalOp(MEMORY_DIR, {
+					kind: "write_daily",
+					isoDate: today,
+					entryId: randomUUID(),
+					content: entry,
+				});
+				materializeJournals(MEMORY_DIR);
 				await ensureQmdAvailableForUpdate();
 				await runQmdUpdateNow();
 			}
@@ -1635,7 +1752,7 @@ export default function (pi: ExtensionAPI) {
 
 	// --- Pre-compaction: auto-capture session handoff ---
 	pi.on("session_before_compact", async (_event, ctx) => {
-		ensureDirs();
+		syncCurrentMemory();
 		const sid = shortSessionId(ctx.sessionManager.getSessionId());
 		const ts = nowTimestamp();
 		const parts: string[] = [];
@@ -1653,7 +1770,8 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		// Capture last few lines from today's daily log
-		const todayContent = readFileSafe(dailyPath(todayStr()));
+		const today = todayStr();
+		const todayContent = readFileSafe(dailyPath(today));
 		if (todayContent?.trim()) {
 			const lines = todayContent.trim().split("\n");
 			const tail = lines.slice(-15).join("\n");
@@ -1670,12 +1788,14 @@ export default function (pi: ExtensionAPI) {
 
 			const handoff = [`<!-- HANDOFF ${ts} [${sid}] -->`, "## Session Handoff", ...parts].join("\n");
 
-			const filePath = dailyPath(todayStr());
-			const existing = readFileSafe(filePath) ?? "";
-			const separator = existing.trim() ? "\n\n" : "";
-			fs.writeFileSync(filePath, existing + separator + handoff, "utf-8");
-			await ensureQmdAvailableForUpdate();
-			scheduleQmdUpdate();
+			appendJournalOp(MEMORY_DIR, {
+				kind: "write_daily",
+				isoDate: today,
+				entryId: randomUUID(),
+				content: handoff,
+			});
+			const mat = materializeJournals(MEMORY_DIR);
+			await maybeScheduleQmdForChanges(mat.changedFiles);
 		} finally {
 			refreshMemorySnapshot("session_before_compact");
 		}
@@ -1704,13 +1824,14 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			ensureDirs();
+			const preMat = syncCurrentMemory();
 			const { target, content, mode } = params;
 			const sid = shortSessionId(ctx.sessionManager.getSessionId());
 			const ts = nowTimestamp();
+			const today = todayStr();
 
 			if (target === "daily") {
-				const filePath = dailyPath(todayStr());
+				const filePath = dailyPath(today);
 				const existing = readFileSafe(filePath) ?? "";
 				const existingPreview = buildPreview(existing, {
 					maxLines: RESPONSE_PREVIEW_MAX_LINES,
@@ -1721,11 +1842,16 @@ export default function (pi: ExtensionAPI) {
 					? `\n\n${formatPreviewBlock("Existing daily log preview", existing, "end")}`
 					: "\n\nDaily log was empty.";
 
-				const separator = existing.trim() ? "\n\n" : "";
 				const stamped = `<!-- ${ts} [${sid}] -->\n${content}`;
-				fs.writeFileSync(filePath, existing + separator + stamped, "utf-8");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				const entryId = randomUUID();
+				appendJournalOp(MEMORY_DIR, {
+					kind: "write_daily",
+					isoDate: today,
+					entryId,
+					content: stamped,
+				});
+				const mat = materializeJournals(MEMORY_DIR);
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 				return {
 					content: [
 						{
@@ -1737,6 +1863,7 @@ export default function (pi: ExtensionAPI) {
 						path: filePath,
 						target,
 						mode: "append",
+						entryId,
 						sessionId: sid,
 						timestamp: ts,
 						qmdUpdateMode: getQmdUpdateMode(),
@@ -1764,15 +1891,24 @@ export default function (pi: ExtensionAPI) {
 
 			if (mode === "overwrite") {
 				const stamped = `<!-- last updated: ${ts} [${sid}] -->\n${content}`;
-				fs.writeFileSync(MEMORY_FILE, stamped, "utf-8");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				const entryId = randomUUID();
+				const supersededEntryIds = preMat.state.longTermEntries.map((entry) => entry.entryId);
+				appendJournalOp(MEMORY_DIR, {
+					kind: "write_long_term",
+					isoDate: today,
+					entryId,
+					content: stamped,
+					...(supersededEntryIds.length > 0 ? { supersededEntryIds } : {}),
+				});
+				const mat = materializeJournals(MEMORY_DIR);
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 				return {
 					content: [{ type: "text", text: `Overwrote MEMORY.md${existingSnippet}` }],
 					details: {
 						path: MEMORY_FILE,
 						target,
 						mode: "overwrite",
+						entryId,
 						sessionId: sid,
 						timestamp: ts,
 						qmdUpdateMode: getQmdUpdateMode(),
@@ -1782,17 +1918,23 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// append (default)
-			const separator = existing.trim() ? "\n\n" : "";
 			const stamped = `<!-- ${ts} [${sid}] -->\n${content}`;
-			fs.writeFileSync(MEMORY_FILE, existing + separator + stamped, "utf-8");
-			await ensureQmdAvailableForUpdate();
-			scheduleQmdUpdate();
+			const entryId = randomUUID();
+			appendJournalOp(MEMORY_DIR, {
+				kind: "write_long_term",
+				isoDate: today,
+				entryId,
+				content: stamped,
+			});
+			const mat = materializeJournals(MEMORY_DIR);
+			await maybeScheduleQmdForChanges(mat.changedFiles);
 			return {
 				content: [{ type: "text", text: `Appended to MEMORY.md${existingSnippet}` }],
 				details: {
 					path: MEMORY_FILE,
 					target,
 					mode: "append",
+					entryId,
 					sessionId: sid,
 					timestamp: ts,
 					qmdUpdateMode: getQmdUpdateMode(),
@@ -1825,10 +1967,12 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			ensureDirs();
+			const preMat = syncCurrentMemory();
+			await maybeScheduleQmdForChanges(preMat.changedFiles);
 			const { action, text } = params;
 			const sid = shortSessionId(ctx.sessionManager.getSessionId());
 			const ts = nowTimestamp();
+			const today = todayStr();
 
 			const existing = readFileSafe(SCRATCHPAD_FILE) ?? "";
 			const items = parseScratchpad(existing);
@@ -1874,9 +2018,9 @@ export default function (pi: ExtensionAPI) {
 					maxChars: RESPONSE_PREVIEW_MAX_CHARS,
 					mode: "start",
 				});
-				fs.writeFileSync(SCRATCHPAD_FILE, serialized, "utf-8");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				appendJournalOp(MEMORY_DIR, { kind: "scratchpad_set", isoDate: today, content: serialized });
+				const mat = materializeJournals(MEMORY_DIR);
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 				return {
 					content: [
 						{
@@ -1925,9 +2069,9 @@ export default function (pi: ExtensionAPI) {
 					maxChars: RESPONSE_PREVIEW_MAX_CHARS,
 					mode: "start",
 				});
-				fs.writeFileSync(SCRATCHPAD_FILE, serialized, "utf-8");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				appendJournalOp(MEMORY_DIR, { kind: "scratchpad_set", isoDate: today, content: serialized });
+				const mat = materializeJournals(MEMORY_DIR);
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 				return {
 					content: [
 						{
@@ -1954,9 +2098,9 @@ export default function (pi: ExtensionAPI) {
 					maxChars: RESPONSE_PREVIEW_MAX_CHARS,
 					mode: "start",
 				});
-				fs.writeFileSync(SCRATCHPAD_FILE, serialized, "utf-8");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				appendJournalOp(MEMORY_DIR, { kind: "scratchpad_set", isoDate: today, content: serialized });
+				const mat = materializeJournals(MEMORY_DIR);
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 				return {
 					content: [
 						{
@@ -2002,7 +2146,10 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			ensureDirs();
+			const mat = syncCurrentMemory();
+			if (mat.changedFiles.length > 0) {
+				await maybeScheduleQmdForChanges(mat.changedFiles);
+			}
 			const { target, date } = params;
 
 			if (target === "list") {
@@ -2118,9 +2265,10 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			ensureDirs();
+			const preMat = syncCurrentMemory();
 			const target = (params.target ?? "long_term") as MemoryTarget;
-			if (!params.match.trim()) {
+			const needle = params.match.trim().toLowerCase();
+			if (!needle) {
 				return {
 					content: [{ type: "text", text: "Error: 'match' must not be empty." }],
 					isError: true,
@@ -2144,35 +2292,46 @@ export default function (pi: ExtensionAPI) {
 				filePath = MEMORY_FILE;
 			}
 
-			const existing = readFileSafe(filePath);
-			if (!existing?.trim()) {
+			const entries =
+				target === "daily"
+					? (preMat.state.dailyEntries.get(recoveryDate as string) ?? [])
+					: preMat.state.longTermEntries;
+			if (entries.length === 0) {
 				return {
 					content: [{ type: "text", text: `Nothing stored in ${filePath} — nothing to forget.` }],
 					details: { path: filePath, removed: 0 },
 				};
 			}
 
-			const result = forgetBlocks(existing, params.match);
-			if (result.removed.length === 0) {
+			const matched = entries.filter((entry) => entry.content.toLowerCase().includes(needle));
+			if (matched.length === 0) {
 				return {
 					content: [{ type: "text", text: `No entries matching "${params.match}" in ${filePath}.` }],
 					details: { path: filePath, removed: 0 },
 				};
 			}
 
-			// Persist the complete recovery payload before mutating the source file.
+			const removedContent = matched.map((entry) => entry.content);
+			const removedEntryIds = matched.map((entry) => entry.entryId);
+
+			// Persist the complete recovery payload before mutating the journal.
 			// If either write fails, we never report a successful unrecoverable deletion.
-			const recovery = writeRecoveryRecord(target, recoveryDate, result.removed);
-			fs.writeFileSync(filePath, result.content, "utf-8");
+			const recovery = writeRecoveryRecord(target, recoveryDate, removedContent, removedEntryIds);
+			appendJournalOp(MEMORY_DIR, {
+				kind: "forget",
+				isoDate: recoveryDate ?? todayStr(),
+				supersededEntryIds: removedEntryIds,
+				recoveryId: recovery.id,
+			});
+			const mat = materializeJournals(MEMORY_DIR);
 			// Forget is a privacy-sensitive mutation. Refresh the snapshot immediately
 			// so deleted content disappears from authoritative context without being
 			// copied into persisted correction messages. This intentionally spends one
 			// cache invalidation on an explicit deletion.
 			refreshMemorySnapshot("memory_forget");
-			await ensureQmdAvailableForUpdate();
-			scheduleQmdUpdate();
+			await maybeScheduleQmdForChanges(mat.changedFiles);
 
-			const removedPreview = buildPreview(result.removed.join("\n\n"), {
+			const removedPreview = buildPreview(removedContent.join("\n\n"), {
 				maxLines: RESPONSE_PREVIEW_MAX_LINES,
 				maxChars: RESPONSE_PREVIEW_MAX_CHARS,
 				mode: "start",
@@ -2182,7 +2341,7 @@ export default function (pi: ExtensionAPI) {
 					{
 						type: "text",
 						text:
-							`Removed ${result.removed.length} entr${result.removed.length === 1 ? "y" : "ies"} from ${filePath}. ` +
+							`Removed ${removedContent.length} entr${removedContent.length === 1 ? "y" : "ies"} from ${filePath}. ` +
 							`Recovery ID: ${recovery.id}. To undo this deletion, call memory_restore with that ID.\n\n` +
 							"Removed content preview:\n\n" +
 							removedPreview.preview,
@@ -2191,7 +2350,7 @@ export default function (pi: ExtensionAPI) {
 				details: {
 					path: filePath,
 					target,
-					removed: result.removed.length,
+					removed: removedContent.length,
 					recoveryId: recovery.id,
 					recoveryPath: recoveryPath(recovery.id),
 					removedPreview,
@@ -2212,7 +2371,7 @@ export default function (pi: ExtensionAPI) {
 			recoveryId: Type.String({ description: "Recovery ID returned by memory_forget" }),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			ensureDirs();
+			const preMat = syncCurrentMemory();
 			const loaded = readRecoveryRecord(params.recoveryId);
 			if (!loaded) {
 				return {
@@ -2232,15 +2391,44 @@ export default function (pi: ExtensionAPI) {
 
 			const targetPath = record.target === "daily" ? dailyPath(record.date as string) : MEMORY_FILE;
 			const existing = readFileSafe(targetPath) ?? "";
-			const missingEntries = record.removedContent.filter((entry) => !existing.includes(entry));
-			if (missingEntries.length > 0) {
-				const separator = existing.trim() ? "\n\n" : "";
-				fs.writeFileSync(targetPath, `${existing}${separator}${missingEntries.join("\n\n")}\n`, "utf-8");
+			const isoDate = record.date ?? todayStr();
+			const opsToAppend: NewJournalOpInput[] = [];
+			const restoreIds: string[] = [];
+			let restoredCount = 0;
+
+			for (let i = 0; i < record.removedContent.length; i++) {
+				const entry = record.removedContent[i] as string;
+				if (existing.includes(entry)) continue;
+				restoredCount++;
+				const knownId = record.removedEntryIds?.[i];
+				if (knownId && preMat.state.tombstonedIds.has(knownId)) {
+					restoreIds.push(knownId);
+				} else {
+					opsToAppend.push({
+						kind: record.target === "daily" ? "write_daily" : "write_long_term",
+						isoDate,
+						entryId: randomUUID(),
+						content: entry,
+					});
+				}
+			}
+
+			if (restoreIds.length > 0) {
+				opsToAppend.push({
+					kind: "restore",
+					isoDate,
+					supersededEntryIds: restoreIds,
+					recoveryId: record.id,
+				});
+			}
+
+			if (opsToAppend.length > 0) {
+				appendJournalOps(MEMORY_DIR, opsToAppend);
+				const mat = materializeJournals(MEMORY_DIR);
 				// Restore changes which durable facts are authoritative, so refresh the
 				// snapshot instead of persisting restored content in a correction message.
 				refreshMemorySnapshot("memory_restore");
-				await ensureQmdAvailableForUpdate();
-				scheduleQmdUpdate();
+				await maybeScheduleQmdForChanges(mat.changedFiles);
 			}
 
 			record.restoredAt = new Date().toISOString();
@@ -2250,8 +2438,8 @@ export default function (pi: ExtensionAPI) {
 					{
 						type: "text",
 						text:
-							missingEntries.length > 0
-								? `Restored ${missingEntries.length} entr${missingEntries.length === 1 ? "y" : "ies"} to ${targetPath}.`
+							restoredCount > 0
+								? `Restored ${restoredCount} entr${restoredCount === 1 ? "y" : "ies"} to ${targetPath}.`
 								: `Recovery ${record.id} was already present in ${targetPath}; marked as restored.`,
 					},
 				],
@@ -2259,7 +2447,93 @@ export default function (pi: ExtensionAPI) {
 					recoveryId: record.id,
 					target: record.target,
 					path: targetPath,
-					restored: missingEntries.length,
+					restored: restoredCount,
+				},
+			};
+		},
+	});
+
+	// --- memory_consolidate tool ---
+	pi.registerTool({
+		name: "memory_consolidate",
+		label: "Memory Consolidate",
+		description: [
+			"Consolidate overlapping or noisy MEMORY.md entries into clean curated entries.",
+			"Appends one `consolidate` journal op that retires the specified `supersededEntryIds`",
+			"(saving a durable recovery record under `recovery/` just like `memory_forget`) and",
+			"writes `mergedEntries` into MEMORY.md.",
+		].join("\n"),
+		parameters: Type.Object({
+			supersededEntryIds: Type.Array(Type.String(), {
+				description: "Active MEMORY.md entry IDs to retire",
+			}),
+			mergedEntries: Type.Array(Type.String(), {
+				description: "Clean merged curated markdown entries to write into MEMORY.md",
+			}),
+		}),
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const preMat = syncCurrentMemory();
+			const requestedIds = [...new Set(params.supersededEntryIds.map((id) => id.trim()).filter(Boolean))];
+			if (requestedIds.length === 0) {
+				return {
+					content: [{ type: "text", text: "Error: 'supersededEntryIds' must contain at least one entry ID." }],
+					isError: true,
+					details: {},
+				};
+			}
+
+			const requestedSet = new Set(requestedIds);
+			const matched = preMat.state.longTermEntries.filter((entry) => requestedSet.has(entry.entryId));
+			if (matched.length === 0) {
+				return {
+					content: [{ type: "text", text: "No active MEMORY.md entries matched the provided supersededEntryIds." }],
+					isError: true,
+					details: { supersededEntryIds: requestedIds },
+				};
+			}
+
+			const cleanedMerged = params.mergedEntries.map((entry) => entry.trim()).filter(Boolean);
+			const sid = shortSessionId(ctx.sessionManager.getSessionId());
+			const ts = nowTimestamp();
+			const mergedEntries = cleanedMerged.map((entry) => {
+				const firstLine = entry.split("\n")[0] as string;
+				const formatted = MEMORY_ENTRY_META_COMMENT_REGEX.test(firstLine) ? entry : `<!-- ${ts} [${sid}] -->\n${entry}`;
+				return { entryId: randomUUID(), content: formatted };
+			});
+
+			const removedContent = matched.map((entry) => entry.content);
+			const removedEntryIds = matched.map((entry) => entry.entryId);
+			const recovery = writeRecoveryRecord("long_term", undefined, removedContent, removedEntryIds);
+
+			appendJournalOp(MEMORY_DIR, {
+				kind: "consolidate",
+				isoDate: todayStr(),
+				supersededEntryIds: removedEntryIds,
+				mergedEntries,
+				recoveryId: recovery.id,
+			});
+			const mat = materializeJournals(MEMORY_DIR);
+			refreshMemorySnapshot("memory_consolidate");
+			await maybeScheduleQmdForChanges(mat.changedFiles);
+
+			return {
+				content: [
+					{
+						type: "text",
+						text:
+							`Consolidated ${matched.length} entr${matched.length === 1 ? "y" : "ies"} into ` +
+							`${mergedEntries.length} curated entr${mergedEntries.length === 1 ? "y" : "ies"} in ${MEMORY_FILE}. ` +
+							`Recovery ID: ${recovery.id}. To undo this retirement, call memory_restore with that ID.`,
+					},
+				],
+				details: {
+					path: MEMORY_FILE,
+					supersededCount: matched.length,
+					supersededEntryIds: removedEntryIds,
+					mergedCount: mergedEntries.length,
+					mergedEntryIds: mergedEntries.map((entry) => entry.entryId),
+					recoveryId: recovery.id,
+					recoveryPath: recoveryPath(recovery.id),
 				},
 			};
 		},
@@ -2411,8 +2685,12 @@ export default function (pi: ExtensionAPI) {
 			"Use this when search behaves unexpectedly or to confirm setup.",
 		parameters: Type.Object({}),
 		async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
-			ensureDirs();
+			const mat = syncCurrentMemory();
+			await maybeScheduleQmdForChanges(mat.changedFiles);
 			const inv = getMemoryInventory();
+			const materializerStatus = mat.changedFiles.length > 0 ? `updated (${mat.changedFiles.length} files)` : "synced";
+			const trackedFiles = mat.manifest ? Object.keys(mat.manifest.files).length : 0;
+			const materializedAt = mat.manifest?.materializedAt ?? "never";
 
 			const qmdOk = qmdAvailable || (await detectQmd());
 			let collectionOk = false;
@@ -2430,6 +2708,13 @@ export default function (pi: ExtensionAPI) {
 				`- MEMORY.md: ${inv.longTermChars} chars`,
 				`- Scratchpad: ${inv.scratchpadOpen} open / ${inv.scratchpadTotal} total`,
 				`- Daily logs: ${inv.dailyCount}${inv.latestDaily ? ` (latest ${inv.latestDaily})` : ""}`,
+				"",
+				"## Journal & Materializer",
+				`- Writer ID: ${mat.journal.localWriterId}`,
+				`- Local ops: ${mat.journal.localOpCount}`,
+				`- Peer journals: ${mat.journal.peerJournalCount}`,
+				`- Skipped malformed lines: ${mat.journal.skippedLines}`,
+				`- Materializer: ${materializerStatus} (last materialized: ${materializedAt}, tracked files: ${trackedFiles})`,
 				"",
 				"## Search (qmd)",
 				`- qmd available: ${mark(qmdOk)}`,
@@ -2477,6 +2762,18 @@ export default function (pi: ExtensionAPI) {
 				content: [{ type: "text", text: lines.join("\n") }],
 				details: {
 					...inv,
+					journal: {
+						writerId: mat.journal.localWriterId,
+						localOpCount: mat.journal.localOpCount,
+						peerJournalCount: mat.journal.peerJournalCount,
+						skippedLines: mat.journal.skippedLines,
+					},
+					materializer: {
+						status: mat.changedFiles.length > 0 ? "updated" : "synced",
+						changedFiles: mat.changedFiles,
+						materializedAt: mat.manifest?.materializedAt ?? null,
+						trackedFiles,
+					},
 					qmd: qmdOk,
 					collection: collectionOk,
 					embeddings,
