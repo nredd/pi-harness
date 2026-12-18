@@ -1,26 +1,36 @@
 # @nredd/pi-compact-tools
 
-Render-only stock Pi `1.10.0` extension that compresses tool rows into one-line summaries and rolls consecutive compact tool calls between assistant prose messages into collapsible activity cards. Errored and image-bearing tool calls detach automatically so failures and images are never hidden, and expanding a row or card opens the native renderer where available.
+Render-only stock Pi `1.10.0` extension that compresses tool rows into one-line summaries, rolls consecutive compact tool calls between assistant prose messages into collapsible activity cards, suppresses empty hidden-thinking placeholders, surfaces live streaming reasoning headlines in the working indicator, and compacts expanded `assistant-thinking` Markdown without mutating session messages or `thinkingSignature`. Errored and image-bearing tool calls detach automatically so failures and images are never hidden, and expanding a row or card opens the native renderer where available.
 
-The harness preset loads this package from its installed checkout. Use `/compact-tools` (or `/compact-tools show|reload|group on|off|verbosity low|medium|high|preset quiet|balanced|verbose`) to inspect and adjust settings.
+The harness preset loads this package from its installed checkout. Use `/compact-tools` (or `/compact-tools show|reload|group on|off|verbosity low|medium|high|thinking compact|native|preset quiet|balanced|verbose`) to inspect and adjust settings.
 
 ## Defaults and `verbosity`
 
-Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, and `grouping: { enabled: true, kinds: ["*"] }`:
+Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:
 
-- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines); `Agent`, `SubagentWorkflow`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, `request_plan_review`, `get_subagent_result`, `steer_subagent`, and `stop_subagent` stay on their `native` renderers; all other stock and harness tools resolve to `compact` and participate in inter-message activity grouping.
-- `verbosity: "low"`: `edit` and subagent helper calls (`get_subagent_result`, `steer_subagent`, `stop_subagent`) also compress to `compact` and join inter-message activity cards; `Agent`, `SubagentWorkflow`, and plan-mode tools stay `native`. Errors still detach and surface standalone.
-- `verbosity: "high"`: all tools resolve to `native` unless explicitly overridden under `tools`.
+- `verbosity: "medium"` (default): `edit` uses `diff` (title plus up to two changed lines); `Agent`, `SubagentWorkflow`, `plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`, and `request_plan_review` stay on their `native` renderers; all other stock and harness tools (including `codemode`, `get_subagent_result`, `steer_subagent`, and `stop_subagent`) resolve to `compact` and participate in inter-message activity grouping.
+- `verbosity: "low"`: `edit` also compresses to `compact` and joins inter-message activity cards; `Agent`, `SubagentWorkflow`, and plan-mode tools stay `native`. Errors still detach and surface standalone.
+- `verbosity: "high"`: all tools resolve to `native` unless explicitly overridden under `tools`, and thinking compaction and live status stay off.
+
+## Thinking Summaries and Live Reasoning Status
+
+Configured via `thinking: { mode: "compact" | "native", liveStatus: boolean }` (also controllable via `/compact-tools thinking compact|native` and the interactive `/compact-tools` settings page):
+
+- **Hidden-thinking suppression**: in `compact` mode (at `low` or `medium` verbosity), calls `ctx.ui.setHiddenThinkingLabel("")` so Pi `1.10.0` skips hidden-thinking rows and spacers when `hideThinkingBlock: true`. Switching to `native` or `verbosity: "high"` restores `undefined`.
+- **Live reasoning status**: while streaming thinking with `liveStatus: true` (and before visible assistant text or tool calls appear), extracts the latest `**Heading**` or opening sentence and updates Pi's editor border via `ctx.ui.setWorkingMessage(...)`, resetting automatically on `text_start`/`text_delta`/`toolcall_start`, `message_end`, `agent_end`, and `session_shutdown`.
+- **Expanded thinking Markdown**: registers a read-only `assistant-thinking` Markdown transformer via `pi.registerMarkdownTransformer`. At `medium` verbosity, bare multi-part `**Heading**` summaries collapse onto one line (`**Step 1** · **Step 2**`) and `**Heading**\n\nBody` padding tightens while preserving full reasoning text; at `low` verbosity, parts collapse to `**Heading** — first clause…`; in `native` mode or `high` verbosity, Markdown passes through unchanged.
+- **Presets**: `quiet` and `balanced` use `{ mode: "compact", liveStatus: true }`; `verbose` uses `{ mode: "native", liveStatus: false }`.
 
 ## Harness Tool Summaries
 
 Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `powershell` -- preferring `toolSummary` over raw `command` and showing `ctrl+b bg` while running when `canBackground` is set) and harness tools:
 
+- **Codemode & subagent helpers**: `codemode` (leading `//` comment, distinct `tools.<name>(` calls, or first code line; `N calls` / `N failed` stats; strips boilerplate `Script (completed|failed)` / `Wall time` / `Output:` envelope from previews), `get_subagent_result`, `steer_subagent`, `stop_subagent` (`@handle` or `agent_id` target; `waiting…`/`checking…`/status or `steered`/`stopped`)
 - **Planning & orchestration**: `update_steps` (`steps · N/M done · <active title>`), `manage_task`, `schedule`, `monitor_start`, `monitor_read`, `monitor_stop`, `goal_update`, `orchestrator_checkpoint`
 - **Git & GitHub**: `git_status`, `git_diff`, `git_log`, `git_show`, `git_commit`, `git_worktree_*`, `gh_*`
 - **Language & remote tools**: `cargo_*`, `py_*`, `ssh_exec`, `ssh_pull`, `ssh_push`, `resource_snapshot`
 - **Memory & scratchpad**: `memory_write`, `memory_read`, `memory_search`, `memory_forget`, `memory_restore`, `memory_status`, `memory_consolidate`, `scratchpad`
-- **Web, capabilities & routing**: `web_search`, `fetch_content`, `get_search_content`, `source_check`, `search_tools`, `list_capabilities`, `promote_tools`, `demote_tools`, `subscription_usage`
+- **Web, capabilities & routing**: `web_search`, `fetch_content`, `get_search_content` (readable `url`/`query`/`title` or 8-char `responseId`, string or array `findText`, `@offset`, and `matchCount`/`resultCount`/`returnedChars` stats), `source_check`, `search_tools`, `list_capabilities`, `promote_tools`, `demote_tools`, `subscription_usage`
 
 ## Configuration Path
 

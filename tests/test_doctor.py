@@ -592,10 +592,12 @@ def test_explicit_profile_needs_no_copy_of_its_chain_in_subagents(home: Path) ->
                 "verbosity": "medium",
                 "default": {"mode": "compact"},
                 "grouping": {"enabled": True},
+                "thinking": {"mode": "compact", "liveStatus": True},
             },
             1,
         ),
-        ({"default": {}, "grouping": {}}, 1),
+        ({"default": {}, "grouping": {}, "thinking": {}}, 1),
+        ({"thinking": {"mode": "native", "liveStatus": False}}, 1),
     ],
 )
 def test_compact_tools_doctor_accepts_valid_configs(home: Path, payload: dict, expected: int) -> None:
@@ -614,6 +616,9 @@ def test_compact_tools_doctor_accepts_valid_configs(home: Path, payload: dict, e
         ({"default": {"mode": "bogus"}}, "invalid compact-tools default mode"),
         ({"grouping": True}, "invalid compact-tools grouping section"),
         ({"grouping": {"enabled": "yes"}}, "invalid compact-tools grouping enabled flag"),
+        ({"thinking": "compact"}, "invalid compact-tools thinking section"),
+        ({"thinking": {"mode": "verbose"}}, "invalid compact-tools thinking mode"),
+        ({"thinking": {"liveStatus": "yes"}}, "invalid compact-tools thinking liveStatus flag"),
     ],
 )
 def test_compact_tools_doctor_rejects_invalid_configs(home: Path, payload: dict, reason: str) -> None:

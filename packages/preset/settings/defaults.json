@@ -5,7 +5,7 @@
 		"tuiMode": "fullscreen",
 		"fullscreenExitOutput": "resume-hint",
 		"enableAnalytics": false,
-		"hideThinkingBlock": false,
+		"hideThinkingBlock": true,
 		"outputPad": 0,
 		"quietStartup": "header",
 		"compaction": { "enabled": true },
@@ -189,6 +189,7 @@
 		"language": "en",
 		"verbosity": "medium",
 		"default": { "mode": "compact" },
-		"grouping": { "enabled": true }
+		"grouping": { "enabled": true },
+		"thinking": { "mode": "compact", "liveStatus": true }
 	}
 }

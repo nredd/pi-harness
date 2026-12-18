@@ -17,6 +17,7 @@ export interface CompactRuntime {
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
 	leafId: string | null | undefined;
+	lastWorkingHeadline: string | undefined;
 }
 
 /** Allocate an isolated empty runtime for a session registration or test. */
@@ -35,6 +36,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		sessionManager: undefined,
 		compactionId: undefined,
 		leafId: undefined,
+		lastWorkingHeadline: undefined,
 	};
 }
 

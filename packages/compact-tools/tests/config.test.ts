@@ -33,6 +33,8 @@ test("invalid config fields warn and retain valid defaults", () => {
 			{ grouping: { enabled: "yes", kinds: [2, " "] } },
 			{ grouping: { kinds: "read" }, previewMaxChars: -1, language: "invalid" },
 			{ default: { mode: "bad" }, tools: null, grouping: { enabled: null, kinds: [] }, previewMaxChars: 0 },
+			{ thinking: "compact" },
+			{ thinking: { mode: "verbose", liveStatus: "yes" } },
 			{
 				default: { mode: 3 },
 				tools: { x: { mode: "preview" } },
@@ -58,11 +60,16 @@ test("default medium verbosity uses AGY defaults and inter-message grouping", ()
 	assert.equal(config.verbosity, "medium");
 	assert.equal(config.default.mode, "compact");
 	assert.deepEqual(config.grouping.kinds, ["*"]);
+	assert.deepEqual(config.thinking, { mode: "compact", liveStatus: true });
 
 	assert.equal(resolvePolicy("read").density, "compact");
 	assert.equal(resolvePolicy("edit").density, "diff");
 	assert.equal(resolvePolicy("bash").density, "compact");
 	assert.equal(resolvePolicy("powershell").density, "compact");
+	assert.equal(resolvePolicy("codemode").density, "compact");
+	assert.equal(resolvePolicy("get_subagent_result").density, "compact");
+	assert.equal(resolvePolicy("steer_subagent").density, "compact");
+	assert.equal(resolvePolicy("stop_subagent").density, "compact");
 	assert.equal(resolvePolicy("git_status").density, "compact");
 	assert.equal(resolvePolicy("search_tools").density, "compact");
 	assert.equal(resolvePolicy("web_search").density, "compact");
@@ -75,9 +82,6 @@ test("default medium verbosity uses AGY defaults and inter-message grouping", ()
 		"plan_mode_complete",
 		"exit_plan_mode",
 		"request_plan_review",
-		"get_subagent_result",
-		"steer_subagent",
-		"stop_subagent",
 	]) {
 		assert.equal(resolvePolicy(name).density, "native", name);
 		assert.equal(isGroupKind(name), false, name);
@@ -85,6 +89,10 @@ test("default medium verbosity uses AGY defaults and inter-message grouping", ()
 
 	assert.equal(isGroupKind("read"), true);
 	assert.equal(isGroupKind("bash"), true);
+	assert.equal(isGroupKind("codemode"), true);
+	assert.equal(isGroupKind("get_subagent_result"), true);
+	assert.equal(isGroupKind("steer_subagent"), true);
+	assert.equal(isGroupKind("stop_subagent"), true);
 	assert.equal(isGroupKind("git_status"), true);
 	assert.equal(isGroupKind("edit"), false, "edit uses diff at medium verbosity");
 });
@@ -425,13 +433,30 @@ test("describeConfig reports grouping, verbosity, modes and path", () => {
 
 	const off = createDefaultConfig();
 	off.grouping.enabled = false;
+	off.thinking = { mode: "native", liveStatus: false };
 	off.default = {};
 	off.tools.read = {};
 	off.tools.bash = { mode: "preview" };
 	const offText = describeConfig(off, "/tmp/off.json").join("\n");
 	assert.match(offText, /grouping off/);
+	assert.match(offText, /thinking=native\(live=off\)/);
 	assert.match(offText, /default=unset/);
 	assert.match(offText, /read=unset/);
+
+	const thinkingDir = makeOwnedTempDir("compact-thinking-valid-");
+	try {
+		const path = getConfigPath(thinkingDir.dir);
+		writeFileSync(path, JSON.stringify({ thinking: { mode: "native", liveStatus: false } }));
+		const loaded = loadConfig(thinkingDir.dir);
+		assert.equal(loaded.warning, undefined);
+		assert.deepEqual(loaded.config.thinking, { mode: "native", liveStatus: false });
+		writeFileSync(path, JSON.stringify({ thinking: {} }));
+		const emptyThinking = loadConfig(thinkingDir.dir);
+		assert.equal(emptyThinking.warning, undefined);
+		assert.deepEqual(emptyThinking.config.thinking, { mode: "compact", liveStatus: true });
+	} finally {
+		thinkingDir.remove();
+	}
 
 	const dir = makeOwnedTempDir("pi-compact-save-default-").dir;
 	const previous = process.env.PI_CODING_AGENT_DIR;

@@ -71,6 +71,7 @@ export interface MemberDerived {
 	args: unknown;
 	cwd: string;
 	toolName: string;
+	details: unknown;
 	target: string;
 }
 

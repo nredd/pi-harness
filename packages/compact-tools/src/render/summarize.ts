@@ -526,8 +526,95 @@ function listTarget(items: readonly string[]): string {
 	return items.length === 1 ? first : `${first} +${items.length - 1}`;
 }
 
-function harnessTarget(toolName: string, record: Record<string, unknown>, cwd: string): string | undefined {
+const CODEMODE_CALL_RE = /\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+const SUBAGENT_STATUS_RE = /\bStatus:\s*([a-z][a-z_-]*)/i;
+
+function codemodeTarget(record: Record<string, unknown>, details: Record<string, unknown>): string {
+	const code = typeof record.code === "string" ? record.code : "";
+	const nonEmptyLines = code
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	let firstIndex = 0;
+	while (firstIndex < nonEmptyLines.length && /^\/\/\s*@options:/i.test(nonEmptyLines[firstIndex] as string)) {
+		firstIndex++;
+	}
+	const firstLine = nonEmptyLines[firstIndex];
+	if (firstLine?.startsWith("//")) {
+		const comment = sanitizeLabel(firstLine.replace(/^\/\/\s*/, ""));
+		if (comment) return comment;
+	}
+
+	const detailCalls = Array.isArray(details.calls)
+		? details.calls.map((call) => sanitizeLabel(recordOf(call)?.name)).filter(Boolean)
+		: [];
+	if (detailCalls.length > 0) return listTarget([...new Set(detailCalls)]);
+
+	const codeCalls = [...new Set(Array.from(code.matchAll(CODEMODE_CALL_RE), (match) => match[1] as string))];
+	if (codeCalls.length > 0) return listTarget(codeCalls);
+
+	return firstLine ? sanitizeLabel(firstLine) : "";
+}
+
+function codemodeStats(details: Record<string, unknown>, running: boolean): string {
+	if (running) return "running…";
+	const calls = Array.isArray(details.calls)
+		? details.calls.map(recordOf).filter((call): call is Record<string, unknown> => call !== undefined)
+		: [];
+	const base = `${capCount(calls.length)} ${plural(calls.length, "call", "calls")}`;
+	const failed = calls.filter((call) => call.status === "error").length;
+	return failed > 0 ? `${base} · ${capCount(failed)} failed` : base;
+}
+
+function codemodePreviewLines(lines: readonly string[]): readonly string[] {
+	let index = 0;
+	if (index < lines.length && /^Script (?:completed|failed)\b/.test(lines[index] as string)) index++;
+	if (index < lines.length && /^Wall time:? /.test(lines[index] as string)) index++;
+	if (index < lines.length && /^Output:$/.test(lines[index] as string)) index++;
+	return lines.slice(index);
+}
+
+function subagentTarget(record: Record<string, unknown>, details: Record<string, unknown>): string {
+	const handle = firstText(details, ["agentHandle"]);
+	if (handle) return handle.startsWith("@") ? handle : `@${handle}`;
+	return firstText(record, ["agent_id"]);
+}
+
+function subagentResultStatus(details: Record<string, unknown>, lines: readonly string[]): string {
+	const fromDetails = firstText(details, ["status"]);
+	if (fromDetails) return fromDetails.toLowerCase();
+	for (const line of lines) {
+		const match = SUBAGENT_STATUS_RE.exec(line);
+		if (match?.[1]) return match[1].toLowerCase();
+	}
+	return "done";
+}
+
+function searchContentTarget(record: Record<string, unknown>, details: Record<string, unknown>): string {
+	const readable = firstText(record, ["url", "query", "title"]) || firstText(details, ["title", "url", "query"]);
+	const responseId = firstText(record, ["responseId"]);
+	const primary = readable || (responseId.length > 8 ? responseId.slice(0, 8) : responseId);
+
+	const findValue =
+		typeof record.findText === "string" ? sanitizeLabel(record.findText) : listTarget(stringList(record.findText));
+	const offset = numeric(record.offset);
+	const offsetPart = offset !== undefined && offset > 0 ? `@${offset}` : "";
+	return [primary, findValue ? quoted(findValue) : "", offsetPart].filter(Boolean).join(" ");
+}
+
+function harnessTarget(
+	toolName: string,
+	record: Record<string, unknown>,
+	cwd: string,
+	details: Record<string, unknown>,
+): string | undefined {
 	switch (toolName) {
+		case "codemode":
+			return codemodeTarget(record, details);
+		case "get_subagent_result":
+		case "steer_subagent":
+		case "stop_subagent":
+			return subagentTarget(record, details);
 		case "update_steps":
 			return "steps";
 		case "manage_task":
@@ -595,11 +682,8 @@ function harnessTarget(toolName: string, record: Record<string, unknown>, cwd: s
 		}
 		case "fetch_content":
 			return firstText(record, ["url"]) || listTarget(stringList(record.urls));
-		case "get_search_content": {
-			const id = firstText(record, ["responseId"]);
-			const find = firstText(record, ["findText", "query", "url"]);
-			return [id, find ? quoted(find) : ""].filter(Boolean).join(" ");
-		}
+		case "get_search_content":
+			return searchContentTarget(record, details);
 		case "source_check":
 			return firstText(record, ["url", "claim", "query"]);
 		case "search_tools": {
@@ -648,6 +732,15 @@ function harnessStats(
 	running: boolean,
 ): string | undefined {
 	switch (toolName) {
+		case "codemode":
+			return codemodeStats(details, running);
+		case "get_subagent_result":
+			if (running) return record.wait === true ? "waiting…" : "checking…";
+			return subagentResultStatus(details, lines);
+		case "steer_subagent":
+			return running ? "steering…" : "steered";
+		case "stop_subagent":
+			return running ? "stopping…" : "stopped";
 		case "update_steps":
 			return summarizeSteps(record);
 		case "manage_task":
@@ -705,8 +798,16 @@ function harnessStats(
 			return running ? "searching…" : lineCountStats(lines, "line", "lines");
 		case "fetch_content":
 			return running ? "fetching…" : lineCountStats(lines, "line", "lines");
-		case "get_search_content":
-			return running ? "reading…" : lineCountStats(lines, "line", "lines");
+		case "get_search_content": {
+			if (running) return "reading…";
+			const matchCount = numeric(details.matchCount);
+			if (matchCount !== undefined) return `${capCount(matchCount)} ${plural(matchCount, "match", "matches")}`;
+			const resultCount = numeric(details.resultCount);
+			if (resultCount !== undefined) return `${capCount(resultCount)} ${plural(resultCount, "result", "results")}`;
+			const returnedChars = numeric(details.returnedChars);
+			if (returnedChars !== undefined) return `${returnedChars} ${plural(returnedChars, "char", "chars")}`;
+			return lineCountStats(lines, "line", "lines");
+		}
 		case "source_check":
 			return running ? "checking…" : "checked";
 		case "search_tools": {
@@ -755,7 +856,7 @@ function harnessStats(
 }
 
 /** Extract the compact primary target label for a tool call. */
-export function targetOf(toolName: string, args: unknown, cwd: string): string {
+export function targetOf(toolName: string, args: unknown, cwd: string, details: Record<string, unknown> = {}): string {
 	const record = objectOf(args);
 	switch (toolName) {
 		case "read":
@@ -775,7 +876,7 @@ export function targetOf(toolName: string, args: unknown, cwd: string): string {
 		case "ls":
 			return displayPath(record.path, cwd) || ".";
 		default: {
-			const harness = harnessTarget(toolName, record, cwd);
+			const harness = harnessTarget(toolName, record, cwd, details);
 			if (harness !== undefined) return harness;
 			const value = firstStringArg(args);
 			return value ? sanitizeLabel(value) : "";
@@ -814,7 +915,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 	// Counters read the full result, previews stay inside previewMaxChars. Only a
 	// settled row may be cached: streaming output mutates the result in place.
 	const statsSource = statsContent(result, !running);
-	const target = targetOf(toolName, args, context.cwd);
+	const target = targetOf(toolName, args, context.cwd, resultDetails);
 	const wantsPreview = policy.density === "preview" || policy.density === "diff";
 
 	let stats: string | undefined;
@@ -824,7 +925,8 @@ export function buildSummary(input: SummarizeInput): Summary {
 	let status: Summary["status"];
 
 	if (state.isError && result) {
-		preview = lines[0] ?? text.split(/\r?\n/).find(Boolean) ?? "failed";
+		const errorLines = toolName === "codemode" ? codemodePreviewLines(lines) : lines;
+		preview = errorLines[0] ?? lines[0] ?? text.split(/\r?\n/).find(Boolean) ?? "failed";
 		previewKind = "error";
 		if (toolName === "bash" || toolName === "powershell") {
 			const code = parseExitCode(statsSource.text);
@@ -917,8 +1019,9 @@ export function buildSummary(input: SummarizeInput): Summary {
 		default: {
 			stats = harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
+			const bodyLines = toolName === "codemode" ? codemodePreviewLines(lines) : lines;
 			preview =
-				lines[0] ??
+				bodyLines[0] ??
 				(images > 0 ? `[${images} ${plural(images, "image", "images")}]` : result ? "[no output]" : undefined);
 			previewKind = "normal";
 			break;

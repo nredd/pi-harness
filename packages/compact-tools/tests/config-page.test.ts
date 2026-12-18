@@ -15,6 +15,7 @@ test("config page preset keeps grouping, preview limit, language and custom tool
 	const next = applyConfigChange(base, "preset", "verbose");
 	assert.equal(next.config.default.mode, "preview");
 	assert.equal(next.config.verbosity, "medium");
+	assert.deepEqual(next.config.thinking, { mode: "native", liveStatus: false });
 	assert.equal(next.config.language, "en");
 	assert.equal(next.config.grouping.enabled, false);
 	assert.equal(next.config.previewMaxChars, 128);
@@ -23,6 +24,7 @@ test("config page preset keeps grouping, preview limit, language and custom tool
 
 	const quiet = applyConfigChange(base, "preset", "quiet");
 	assert.equal(quiet.config.verbosity, "low");
+	assert.deepEqual(quiet.config.thinking, { mode: "compact", liveStatus: true });
 	assert.equal(quiet.regroup, true);
 });
 
@@ -45,12 +47,15 @@ test("config page grouping off asks for a regrouping pass", () => {
 	assert.equal(next.regroup, true);
 });
 
-test("config page can set default, per-tool mode and preview limit", () => {
+test("config page can set default, thinking, per-tool mode and preview limit", () => {
 	let config = applyConfigChange(createDefaultConfig(), "default", "compact").config;
+	config = applyConfigChange(config, "thinkingMode", "native").config;
+	config = applyConfigChange(config, "thinkingLiveStatus", "off").config;
 	config = applyConfigChange(config, "tool:read", "native").config;
 	config = applyConfigChange(config, "previewMaxChars", "128").config;
 
 	assert.equal(config.default.mode, "compact");
+	assert.deepEqual(config.thinking, { mode: "native", liveStatus: false });
 	assert.equal(config.tools.read?.mode, "native");
 	assert.equal(config.previewMaxChars, 128);
 });
@@ -58,6 +63,8 @@ test("config page can set default, per-tool mode and preview limit", () => {
 test("config page rejects invalid values", () => {
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "preset", "wat"));
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "grouping", "wat"));
+	assert.throws(() => applyConfigChange(createDefaultConfig(), "thinkingMode", "wat"));
+	assert.throws(() => applyConfigChange(createDefaultConfig(), "thinkingLiveStatus", "wat"));
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "tool:", "compact"));
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "default", "wat"));
 	assert.throws(() => applyConfigChange(createDefaultConfig(), "tool:read", "wat"));

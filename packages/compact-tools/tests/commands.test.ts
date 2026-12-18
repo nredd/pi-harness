@@ -92,10 +92,18 @@ test("registered command completes options and delegates its handler", async () 
 	assert.deepEqual(command.getArgumentCompletions?.("verbosity m"), [
 		{ value: "verbosity medium", label: "verbosity medium" },
 	]);
+	assert.deepEqual(command.getArgumentCompletions?.("thinking c"), [
+		{ value: "thinking compact", label: "thinking compact" },
+	]);
 	assert.equal(command.getArgumentCompletions?.("missing"), null);
 	const { ctx, messages } = makeContext();
 	await command.handler("show", ctx);
 	assert.match(messages[0]?.message ?? "", /grouping on/);
+	assert.match(messages[0]?.message ?? "", /thinking=compact\(live=on\)/);
+	await command.handler("thinking native", ctx);
+	assert.match(messages.at(-1)?.message ?? "", /Thinking set to native/);
+	await command.handler("thinking bogus", ctx);
+	assert.equal(messages.at(-1)?.type, "warning");
 });
 
 test("reload reports malformed config and changes requiring a restart", async () => {
@@ -156,9 +164,6 @@ test("verbosity command switches between low, medium, and high", async () => {
 	await handleCompactCommand("verbosity low", ctx);
 	assert.equal(resolvePolicy("edit").density, "compact");
 	assert.equal(resolvePolicy("get_subagent_result").density, "compact");
-	assert.equal(messages.at(-1)?.type, "warning");
-
-	await handleCompactCommand("verbosity low", ctx);
 	assert.equal(messages.at(-1)?.type, "info");
 
 	await handleCompactCommand("verbosity high", ctx);
@@ -167,6 +172,7 @@ test("verbosity command switches between low, medium, and high", async () => {
 
 	await handleCompactCommand("verbosity medium", ctx);
 	assert.equal(resolvePolicy("edit").density, "diff");
+	assert.equal(messages.at(-1)?.type, "warning");
 
 	await handleCompactCommand("verbosity invalid", ctx);
 	assert.equal(messages.at(-1)?.type, "warning");
@@ -184,11 +190,15 @@ test("preset quiet keeps grouping and changes densities", async () => {
 });
 
 test("preset verbose shows previews for known tools", async () => {
-	const { ctx } = makeContext();
+	const { ctx, messages } = makeContext();
 	await handleCompactCommand("preset verbose", ctx);
 	assert.equal(resolvePolicy("read").density, "preview");
 	assert.equal(resolvePolicy("bash").density, "preview");
 	assert.equal(resolvePolicy("Agent").density, "native");
+
+	await handleCompactCommand("verbosity high", ctx);
+	await handleCompactCommand("preset balanced", ctx);
+	assert.equal(messages.at(-1)?.type, "warning");
 });
 
 test("config page falls back to a warning when the UI cannot mount it", async () => {

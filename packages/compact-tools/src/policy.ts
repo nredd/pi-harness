@@ -4,7 +4,6 @@ import {
 	getConfig,
 	NATIVE_DEFAULT_TOOLS,
 	normalizeDisplayMode,
-	SUBAGENT_HELPER_TOOLS,
 	type ToolConfig,
 	type Verbosity,
 } from "./config.ts";
@@ -24,7 +23,6 @@ export interface ToolPolicy {
 }
 
 const NATIVE_DEFAULT_SET = new Set<string>(NATIVE_DEFAULT_TOOLS);
-const SUBAGENT_HELPER_SET = new Set<string>(SUBAGENT_HELPER_TOOLS);
 
 function fromToolConfig(config: ToolConfig | undefined, toolName: string): ToolPolicy | undefined {
 	if (!config?.mode) return undefined;
@@ -39,10 +37,7 @@ function fromToolConfig(config: ToolConfig | undefined, toolName: string): ToolP
 export function defaultPolicyFor(toolName: string, verbosity: Verbosity, fallbackMode?: string): ToolPolicy {
 	if (verbosity === "high") return { density: "native" };
 	if (NATIVE_DEFAULT_SET.has(toolName)) return { density: "native" };
-	if (verbosity === "medium") {
-		if (toolName === "edit") return { density: "diff" };
-		if (SUBAGENT_HELPER_SET.has(toolName)) return { density: "native" };
-	}
+	if (verbosity === "medium" && toolName === "edit") return { density: "diff" };
 	const density = normalizeDisplayMode(fallbackMode ?? "compact") ?? "compact";
 	return { density: density === "diff" && toolName !== "edit" ? "preview" : density };
 }

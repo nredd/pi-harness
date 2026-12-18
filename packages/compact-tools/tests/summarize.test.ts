@@ -1045,3 +1045,161 @@ test("bash and powershell prefer toolSummary and append ctrl+b bg when canBackgr
 	);
 	assert.equal(runningNonBackgroundable.stats, "running 2.5s");
 });
+
+test("codemode, subagent helper, and get_search_content summaries cover targets, stats, and previews", () => {
+	// codemode targets: leading comment (after @options), details.calls, code tools.<name>(, line 1, empty.
+	assert.equal(
+		summary(
+			"codemode",
+			{ code: '// @options: {"timeout": 10}\n// Check git status and branch\nconst x = await tools.git_status({});' },
+			state({ hasResult: false }),
+		).target,
+		"Check git status and branch",
+	);
+	assert.equal(
+		summary(
+			"codemode",
+			{ code: "const a = await tools.read({});" },
+			state({
+				result: result("ok", {
+					calls: [
+						{ name: "git_diff", status: "ok" },
+						{ name: "git_log", status: "ok" },
+					],
+				}),
+			}),
+		).target,
+		"git_diff +1",
+	);
+	assert.equal(
+		summary(
+			"codemode",
+			{
+				code: "await tools.read({ path: 'a' });\nawait tools.grep({ pattern: 'x' });\nawait tools.read({ path: 'b' });",
+			},
+			state({ hasResult: false }),
+		).target,
+		"read +1",
+	);
+	assert.equal(
+		summary("codemode", { code: "const total = 1 + 2;\nconsole.log(total);" }, state({ hasResult: false })).target,
+		"const total = 1 + 2;",
+	);
+	assert.equal(summary("codemode", { code: "//   \nconst y = 2;" }, state({ hasResult: false })).target, "//");
+	assert.equal(summary("codemode", {}, state({ hasResult: false })).target, "");
+
+	// codemode stats and envelope stripping in previews and errors.
+	assert.equal(summary("codemode", { code: "1" }, state({ hasResult: false })).stats, "running…");
+	assert.equal(summary("codemode", { code: "1" }, state({ result: result("ok") })).stats, "0 calls");
+	const codemodeOk = summary(
+		"codemode",
+		{ code: "1" },
+		state({
+			result: result("Script completed\nWall time: 0.4s\nOutput:\nactual output\nline 2", {
+				calls: [
+					{ name: "read", status: "ok" },
+					{ name: "grep", status: "error" },
+				],
+			}),
+		}),
+		{ density: "preview" },
+	);
+	assert.equal(codemodeOk.stats, "2 calls · 1 failed");
+	assert.equal(codemodeOk.preview, "actual output");
+
+	const codemodeErr = summary(
+		"codemode",
+		{ code: "1" },
+		state({
+			isError: true,
+			result: result("Script failed\nWall time 0.1 seconds\nOutput:\nReferenceError: x is not defined"),
+		}),
+		{ density: "preview" },
+	);
+	assert.equal(codemodeErr.preview, "ReferenceError: x is not defined");
+
+	// Subagent helper tools.
+	assert.equal(
+		summary("get_subagent_result", { agent_id: "worker-1", wait: true }, state({ hasResult: false })).stats,
+		"waiting…",
+	);
+	assert.equal(
+		summary("get_subagent_result", { agent_id: "worker-1" }, state({ hasResult: false })).stats,
+		"checking…",
+	);
+	assert.equal(
+		summary("get_subagent_result", { agent_id: "worker-1" }, state({ hasResult: false })).target,
+		"worker-1",
+	);
+	const subagentFromHandle = summary(
+		"get_subagent_result",
+		{ agent_id: "uuid-1234" },
+		state({
+			result: result("Agent: uuid-1234\nType: Explore | Status: completed | Tool uses: 3", {
+				agentHandle: "explore-1",
+			}),
+		}),
+	);
+	assert.equal(subagentFromHandle.target, "@explore-1");
+	assert.equal(subagentFromHandle.stats, "completed");
+
+	const subagentFromDetailsStatus = summary(
+		"get_subagent_result",
+		{ agent_id: "uuid-1234" },
+		state({ result: result("ok", { agentHandle: "@reviewer", status: "Running" }) }),
+	);
+	assert.equal(subagentFromDetailsStatus.target, "@reviewer");
+	assert.equal(subagentFromDetailsStatus.stats, "running");
+
+	assert.equal(
+		summary("get_subagent_result", { agent_id: "a1" }, state({ result: result("plain output") })).stats,
+		"done",
+	);
+	assert.equal(summary("steer_subagent", { agent_id: "a1" }, state({ hasResult: false })).stats, "steering…");
+	assert.equal(summary("steer_subagent", { agent_id: "a1" }, state({ result: result("ok") })).stats, "steered");
+	assert.equal(summary("stop_subagent", { agent_id: "a1" }, state({ hasResult: false })).stats, "stopping…");
+	assert.equal(summary("stop_subagent", { agent_id: "a1" }, state({ result: result("ok") })).stats, "stopped");
+
+	// get_search_content targets and stats.
+	assert.equal(
+		summary(
+			"get_search_content",
+			{
+				responseId: "12345678-90ab-cdef-1234-567890abcdef",
+				url: "https://example.com/docs",
+				findText: ["alpha", "beta"],
+				offset: 1200,
+			},
+			state({ result: result("hit", { matchCount: 3 }) }),
+		).target,
+		'https://example.com/docs "alpha +1" @1200',
+	);
+	assert.equal(
+		summary(
+			"get_search_content",
+			{ responseId: "12345678-90ab-cdef-1234-567890abcdef", findText: "needle" },
+			state({ result: result("hit", { matchCount: 3 }) }),
+		).target,
+		'12345678 "needle"',
+	);
+	assert.equal(
+		summary(
+			"get_search_content",
+			{ responseId: "12345678-90ab-cdef" },
+			state({ result: result("hit", { title: "Docs Page", resultCount: 4 }) }),
+		).target,
+		"Docs Page",
+	);
+	assert.equal(
+		summary("get_search_content", { responseId: "r1" }, state({ result: result("hit", { matchCount: 1 }) })).stats,
+		"1 match",
+	);
+	assert.equal(
+		summary("get_search_content", { responseId: "r1" }, state({ result: result("hit", { resultCount: 4 }) })).stats,
+		"4 results",
+	);
+	assert.equal(
+		summary("get_search_content", { responseId: "r1" }, state({ result: result("hit", { returnedChars: 512 }) })).stats,
+		"512 chars",
+	);
+});

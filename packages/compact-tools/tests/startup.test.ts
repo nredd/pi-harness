@@ -5,6 +5,8 @@ import {
 	createReadToolDefinition,
 	type ExtensionAPI,
 	initTheme,
+	type MarkdownTransformer,
+	type MarkdownTransformerOptions,
 	type SessionEntry,
 	type ToolRendererResolver,
 	type ToolRenderers,
@@ -24,18 +26,23 @@ interface MockHost {
 	handlers: Map<string, AnyHandler[]>;
 	getResolver: () => ToolRendererResolver;
 	getCommand: () => (args: string, ctx: CommandContext) => Promise<void> | void;
+	getMarkdownTransformer: () => { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions };
 }
 
 function makeHost(): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
 	let resolver: ToolRendererResolver | undefined;
 	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
+	let markdownRegistration: { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions } | undefined;
 	const target: Record<string, unknown> = {
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},
 		registerCommand(_name: string, opts: { handler: (args: string, ctx: CommandContext) => Promise<void> | void }) {
 			commandHandler = opts.handler;
+		},
+		registerMarkdownTransformer(transformer: MarkdownTransformer, options?: MarkdownTransformerOptions) {
+			markdownRegistration = { transformer, options };
 		},
 		on(name: string, handler: AnyHandler) {
 			const list = handlers.get(name) ?? [];
@@ -56,6 +63,10 @@ function makeHost(): MockHost {
 		getCommand: () => {
 			assert.ok(commandHandler);
 			return commandHandler;
+		},
+		getMarkdownTransformer: () => {
+			assert.ok(markdownRegistration);
+			return markdownRegistration;
 		},
 	};
 }
@@ -506,4 +517,58 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 	// Shutdown clears sessionManager/compactionId/leafId cleanly.
 	for (const handler of host.handlers.get("session_shutdown") ?? []) await handler({}, ctx);
 	callTool(toolDef, { path: "after-shutdown.ts" }, renderCallContext({ toolCallId: "g2", invalidate: () => {} }));
+});
+
+test("registerCompactTools wires thinking label sync, live working status, and assistant-thinking transformer", async () => {
+	const host = makeHost();
+	register(host.pi);
+
+	const labels: (string | undefined)[] = [];
+	const working: (string | undefined)[] = [];
+	const ctx = {
+		hasUI: true,
+		ui: {
+			notify() {},
+			custom: undefined as unknown as CommandContext["ui"]["custom"],
+			setHiddenThinkingLabel(label?: string) {
+				labels.push(label);
+			},
+			setWorkingMessage(message?: string) {
+				working.push(message);
+			},
+		},
+		sessionManager: { buildContextEntries: (): SessionEntry[] => [] },
+	};
+
+	for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+	assert.deepEqual(labels, [""]);
+
+	const registration = host.getMarkdownTransformer();
+	assert.deepEqual(registration.options?.messageTypes, ["assistant-thinking"]);
+	assert.equal(
+		registration.transformer("**Step 1**\n\n**Step 2**", {
+			messageType: "assistant-thinking",
+			isStreaming: false,
+			availableWidth: 80,
+		}),
+		"**Step 1** · **Step 2**",
+	);
+
+	for (const handler of host.handlers.get("message_update") ?? []) {
+		await handler(
+			{
+				assistantMessageEvent: { type: "thinking_delta" },
+				message: { role: "assistant", content: [{ type: "thinking", thinking: "**Inspecting tree**" }] },
+			},
+			ctx,
+		);
+	}
+	assert.deepEqual(working, ["Inspecting tree"]);
+
+	for (const handler of host.handlers.get("message_end") ?? []) await handler({}, ctx);
+	for (const handler of host.handlers.get("agent_end") ?? []) await handler({}, ctx);
+	assert.deepEqual(working, ["Inspecting tree", undefined]);
+
+	await host.getCommand()("thinking native", ctx);
+	assert.deepEqual(labels, ["", undefined]);
 });

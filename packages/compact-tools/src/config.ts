@@ -16,6 +16,16 @@ export type ToolMode = DisplayMode | LegacyDisplayMode | LegacyAliasMode;
 export type UiLanguage = "zh-CN" | "en";
 /** High-level verbosity presets controlling default tool compression and grouping. */
 export type Verbosity = "low" | "medium" | "high";
+/** Supported display modes for assistant thinking summaries. */
+export type ThinkingMode = "compact" | "native";
+
+/** Thinking summary and live reasoning status configuration. */
+export interface ThinkingConfig {
+	/** Display mode for thinking blocks (`compact` or `native`). */
+	mode: ThinkingMode;
+	/** Whether to surface the live streaming reasoning headline in the working indicator. */
+	liveStatus: boolean;
+}
 
 /** Per-tool display override entry. */
 export interface ToolConfig {
@@ -43,6 +53,8 @@ export interface CompactConfig {
 	tools: Record<string, ToolConfig>;
 	/** Grouping behavior for consecutive tool calls between prose messages. */
 	grouping: GroupingConfig;
+	/** Thinking summary rendering and live reasoning status configuration. */
+	thinking: ThinkingConfig;
 	/** Maximum characters retained when generating collapsed previews. */
 	previewMaxChars: number;
 }
@@ -60,11 +72,14 @@ export const PRESET_NAMES = ["balanced", "quiet", "verbose"] as const satisfies 
 export const UI_LANGUAGES = ["zh-CN", "en"] as const satisfies readonly UiLanguage[];
 /** Canonical list of verbosity levels. */
 export const VERBOSITY_LEVELS = ["low", "medium", "high"] as const satisfies readonly Verbosity[];
+/** Canonical list of supported thinking modes. */
+export const THINKING_MODES = ["compact", "native"] as const satisfies readonly ThinkingMode[];
 
 const DISPLAY_MODE_SET = new Set<DisplayMode>(DISPLAY_MODES);
 const LEGACY_DISPLAY_MODE_SET = new Set<LegacyDisplayMode>(LEGACY_DISPLAY_MODES);
 const UI_LANGUAGE_SET = new Set<UiLanguage>(UI_LANGUAGES);
 const VERBOSITY_SET = new Set<Verbosity>(VERBOSITY_LEVELS);
+const THINKING_MODE_SET = new Set<ThinkingMode>(THINKING_MODES);
 
 /** Default grouping kinds: `*` groups all consecutive compact tool calls between prose messages. */
 export const DEFAULT_GROUP_KINDS = ["*"];
@@ -78,9 +93,6 @@ export const NATIVE_DEFAULT_TOOLS: readonly string[] = [
 	"exit_plan_mode",
 	"request_plan_review",
 ];
-
-/** Subagent helper tools that stay native at `medium` verbosity and compress at `low` verbosity. */
-export const SUBAGENT_HELPER_TOOLS: readonly string[] = ["get_subagent_result", "steer_subagent", "stop_subagent"];
 
 /** Return whether `value` is a canonical {@link DisplayMode}. */
 export function isDisplayMode(value: string): value is DisplayMode {
@@ -117,6 +129,11 @@ export function isVerbosity(value: string): value is Verbosity {
 	return VERBOSITY_SET.has(value as Verbosity);
 }
 
+/** Return whether `value` is a supported {@link ThinkingMode}. */
+export function isThinkingMode(value: string): value is ThinkingMode {
+	return THINKING_MODE_SET.has(value as ThinkingMode);
+}
+
 /** Documented default display modes for known stock and harness tools at `medium` verbosity. */
 export const DEFAULT_TOOL_MODES = {
 	read: "compact",
@@ -127,15 +144,16 @@ export const DEFAULT_TOOL_MODES = {
 	edit: "diff",
 	bash: "compact",
 	powershell: "compact",
+	codemode: "compact",
 	Agent: "native",
 	SubagentWorkflow: "native",
 	plan_mode_question: "native",
 	plan_mode_complete: "native",
 	exit_plan_mode: "native",
 	request_plan_review: "native",
-	get_subagent_result: "native",
-	steer_subagent: "native",
-	stop_subagent: "native",
+	get_subagent_result: "compact",
+	steer_subagent: "compact",
+	stop_subagent: "compact",
 	search_tools: "compact",
 	list_capabilities: "compact",
 	promote_tools: "compact",
@@ -156,6 +174,7 @@ export function createDefaultConfig(): CompactConfig {
 		default: { mode: "compact" },
 		tools: {},
 		grouping: { enabled: true, kinds: [...DEFAULT_GROUP_KINDS] },
+		thinking: { mode: "compact", liveStatus: true },
 		previewMaxChars: PREVIEW_MAX_CHARS,
 	};
 }
@@ -295,6 +314,22 @@ function parseConfig(raw: unknown): { config: CompactConfig; warnings: string[] 
 		}
 	}
 
+	const thinking = root.thinking;
+	const thinkingRecord = recordOf(thinking);
+	if (thinking !== undefined && !thinkingRecord) {
+		warnings.push("thinking must be an object");
+	} else if (thinkingRecord) {
+		if (thinkingRecord.mode !== undefined) {
+			if (typeof thinkingRecord.mode === "string" && isThinkingMode(thinkingRecord.mode)) {
+				config.thinking.mode = thinkingRecord.mode;
+			} else {
+				warnings.push(`invalid thinking.mode: ${String(thinkingRecord.mode)}`);
+			}
+		}
+		if (typeof thinkingRecord.liveStatus === "boolean") config.thinking.liveStatus = thinkingRecord.liveStatus;
+		else if (thinkingRecord.liveStatus !== undefined) warnings.push("thinking.liveStatus must be a boolean");
+	}
+
 	const previewMaxChars = root.previewMaxChars;
 	if (previewMaxChars !== undefined) {
 		if (typeof previewMaxChars === "number" && Number.isInteger(previewMaxChars) && previewMaxChars > 0) {
@@ -341,11 +376,13 @@ export function presetConfig(name: PresetName): CompactConfig {
 	if (name === "quiet") {
 		config.verbosity = "low";
 		config.default = { mode: "compact" };
+		config.thinking = { mode: "compact", liveStatus: true };
 		return config;
 	}
 	if (name === "verbose") {
 		config.verbosity = "medium";
 		config.default = { mode: "preview" };
+		config.thinking = { mode: "native", liveStatus: false };
 		return config;
 	}
 	return config;
@@ -410,13 +447,25 @@ export function setVerbosity(verbosity: Verbosity): CompactConfig {
 	return next;
 }
 
+/** Update the active runtime's thinking display mode and return the updated config. */
+export function setThinkingMode(mode: ThinkingMode): CompactConfig {
+	const active = getConfig();
+	const next = {
+		...active,
+		thinking: { ...active.thinking, mode },
+	};
+	currentRuntime().config = next;
+	return next;
+}
+
 /** Format a compact multi-line summary of the active configuration and path. */
 export function describeConfig(config: CompactConfig = getConfig(), path = getConfigPath()): string[] {
 	const tools = Object.entries(config.tools)
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([name, tool]) => `${name}=${tool.mode ?? "unset"}`)
 		.join(" · ");
-	const base = `verbosity=${config.verbosity} · default=${config.default.mode ?? "unset"}`;
+	const thinking = `thinking=${config.thinking.mode}(live=${config.thinking.liveStatus ? "on" : "off"})`;
+	const base = `verbosity=${config.verbosity} · default=${config.default.mode ?? "unset"} · ${thinking}`;
 	const summaryLine = tools ? `${base} · ${tools}` : base;
 	return [
 		`pi-compact-tools · grouping ${config.grouping.enabled ? "on" : "off"} (${config.grouping.kinds.join(", ")})`,

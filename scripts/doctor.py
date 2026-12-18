@@ -40,6 +40,7 @@ MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scra
 COMPACT_LANGUAGES = frozenset({"en", "zh-CN"})
 COMPACT_VERBOSITIES = frozenset({"low", "medium", "high"})
 COMPACT_MODES = frozenset({"compact", "preview", "diff", "native", "line", "count", "stat", "generic"})
+COMPACT_THINKING_MODES = frozenset({"compact", "native"})
 SESSION_KIT_SECTIONS = (
     "titles",
     "rules",
@@ -465,6 +466,16 @@ def compact_tools(agent: Path, enabled: set[str]) -> int:
         require(isinstance(grouping, dict), "invalid compact-tools grouping section")
         if "enabled" in grouping:
             require(isinstance(grouping["enabled"], bool), "invalid compact-tools grouping enabled flag")
+    if "thinking" in cfg:
+        thinking = cfg["thinking"]
+        require(isinstance(thinking, dict), "invalid compact-tools thinking section")
+        if "mode" in thinking:
+            require(thinking["mode"] in COMPACT_THINKING_MODES, "invalid compact-tools thinking mode")
+        if "liveStatus" in thinking:
+            require(
+                isinstance(thinking["liveStatus"], bool),
+                "invalid compact-tools thinking liveStatus flag",
+            )
     return 1
 
 
