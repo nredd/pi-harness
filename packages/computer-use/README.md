@@ -71,6 +71,31 @@ export PI_COMPUTER_USE_WSL_HOST_SHA256='<verified-64-hex-sha256>'
 export PI_COMPUTER_USE_WSL_HOST_LOCK=/mnt/c/Example/shared-input-lease
 ```
 
+Alternatively, user-global `~/.pi/agent/extensions/pi-computer-use.json` (regular non-symlink
+file, never project `.pi/computer-use.json`) can hold a pinned `wsl_host` object provisioned and
+verified by `node scripts/setup-helper.mjs --platform wsl-windows` and applied by
+`make harness-config WSL_HOST=<file>`:
+
+```json
+{
+  "wsl_host": {
+    "enabled": true,
+    "helper": "/mnt/c/Example/helpers/0123456789abcdef/windows-bridge.exe",
+    "sha256": "<verified-64-hex-sha256>",
+    "lock": "/mnt/c/Example/shared-input-lease"
+  }
+}
+```
+
+When `PI_COMPUTER_USE_WSL_HOST=1` is set in the environment, environment variables take
+precedence; setting `PI_COMPUTER_USE_WSL_HOST=0` disables WSL host control for that session.
+User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical path checks,
+per-request SHA-256 verification, diagnostics capability checks, effect-time blocklist
+forwarding, and shared input-lease safety. `/computer-use` reports `wsl_host: enabled (<path>)`
+when active. Run `node scripts/setup-helper.mjs --platform wsl-windows --verify --agent-dir ~/.pi/agent --json`
+(or `--descriptor <file>`) for read-only verification of the pinned binary, PE header, SHA-256
+digest, and lease directory.
+
 The executable must be an explicit canonical regular file at most 64 MiB and match the pin before
 each request. The first diagnostics response must match the Windows protocol and architecture and
 advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.

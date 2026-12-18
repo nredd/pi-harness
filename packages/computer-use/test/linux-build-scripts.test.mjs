@@ -71,9 +71,9 @@ test("Linux build/setup scripts and process lifetime", async () => {
 	assert.ok(!pkg.files.some((file) => file.startsWith("docs/")));
 
 	// Rust and TypeScript must agree on the wire protocol and shared architecture contract.
-	const [protocolRs, architectureTs, linuxDoc] = await Promise.all([
+	const [protocolRs, architectureContract, linuxDoc] = await Promise.all([
 		fs.readFile(path.join(crateDir, "src", "protocol.rs"), "utf8"),
-		fs.readFile(path.join(rootDir, "src", "platform", "architecture.ts"), "utf8"),
+		fs.readFile(path.join(rootDir, "src", "platform", "helper-contract.mjs"), "utf8"),
 		fs.readFile(path.join(rootDir, "README.md"), "utf8"),
 	]);
 	assert.equal(
@@ -83,14 +83,16 @@ test("Linux build/setup scripts and process lifetime", async () => {
 	);
 	assert.equal(
 		nativeSource.match(/"architectureVersion": (\d+)/)?.[1],
-		architectureTs.match(/PLATFORM_ARCHITECTURE_VERSION = (\d+)/)?.[1],
+		architectureContract.match(/PLATFORM_ARCHITECTURE_VERSION = (\d+)/)?.[1],
 		"architecture versions drifted",
 	);
 	const rustInvariants = [
 		...(nativeSource.match(/"invariants": \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z-]+)"/g),
 	].map((match) => match[1]);
 	const tsInvariants = [
-		...(architectureTs.match(/REQUIRED_PLATFORM_INVARIANTS = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z-]+)"/g),
+		...(
+			architectureContract.match(/REQUIRED_PLATFORM_INVARIANTS = (?:Object\.freeze\()?\[([^\]]*)\]/)?.[1] ?? ""
+		).matchAll(/"([a-z-]+)"/g),
 	].map((match) => match[1]);
 	assert.ok(tsInvariants.length > 0);
 	assert.deepEqual(rustInvariants, tsInvariants, "Rust and TS architecture invariants drifted");

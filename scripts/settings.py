@@ -463,13 +463,55 @@ def preferences(
     return shared | choices
 
 
-def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, list, list]:
+def wsl_computer_use_state(
+    agent: Path,
+    previous: dict,
+    state: dict,
+    descriptor: dict | None,
+    *,
+    computer_use: bool | None,
+) -> tuple[bool, dict | None]:
+    """Compute whether computer-use is enabled and any ``extensions/pi-computer-use.json`` update."""
+    ext_dir = agent / "extensions"
+    require(not ext_dir.is_symlink(), "refusing a linked extensions directory")
+    cu_path = ext_dir / "pi-computer-use.json"
+    current = existing(cu_path)
+    if computer_use is False:
+        if "wslHost" in previous:
+            prior = previous["wslHost"]
+            if prior is None:
+                current.pop("wsl_host", None)
+            else:
+                current["wsl_host"] = prior
+            return False, current
+        return False, None
+    if descriptor is not None:
+        if "wslHost" in previous:
+            prior = previous["wslHost"]
+            if prior is None:
+                current.pop("wsl_host", None)
+            else:
+                current["wsl_host"] = prior
+        state["wslHost"] = current.get("wsl_host")
+        current["wsl_host"] = descriptor
+        return True, current
+    raw_host = current.get("wsl_host")
+    active_wsl = isinstance(raw_host, dict) and raw_host.get("enabled") is True
+    if active_wsl and "wslHost" in previous:
+        state["wslHost"] = previous["wslHost"]
+    return (computer_use is True or active_wsl), None
+
+
+def render(
+    agent: Path, access: dict, enterprise: Path | None, *, wsl_host: dict | None = None
+) -> tuple[dict, list, list]:
     """Build one profile without reading project settings or executing provider fields.
 
     Parameters:
         agent (Path): Global Pi agent directory.
         access (dict): Device-specific Plan grants.
         enterprise (Path | None): Active work manifest, absent for personal installs.
+        wsl_host (dict | None): Optional verified WSL2 Windows host helper descriptor.
 
     Returns:
         tuple[dict, list, list]: File contents, checkout package specs and local extras.
@@ -489,6 +531,16 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     )
     require(names(settings.get("enabledModels", [])), "invalid enabledModels list")
     options = settings.get("piHarness", {})
+    computer_use = options.get("computerUse")
+    require(computer_use is None or isinstance(computer_use, bool), "invalid computerUse preference")
+    enable_cu, cu_file = wsl_computer_use_state(agent, previous, state, wsl_host, computer_use=computer_use)
+    if enable_cu:
+        specs = [
+            "computer-use" if isinstance(spec, dict) and spec.get("source") == "computer-use" else spec
+            for spec in specs
+        ]
+    if cu_file is not None:
+        files["extensions/pi-computer-use.json"] = cu_file
     subagents = defaults["subagents"]
     router = options.get("router", {})
     if enterprise or router is False:
@@ -530,13 +582,14 @@ def render(agent: Path, access: dict, enterprise: Path | None) -> tuple[dict, li
     return files, specs, extras
 
 
-def configure(agent: Path, access: dict, link: str) -> None:
+def configure(agent: Path, access: dict, link: str, *, wsl_host: dict | None = None) -> None:
     """Validate the candidate before replacing files on the same volume.
 
     Parameters:
         agent (Path): Destination of the active profile.
         access (dict): Device-specific Plan grants.
         link (str): Stable path Pi will use to load the checkout.
+        wsl_host (dict | None): Optional verified WSL2 Windows host helper descriptor.
 
     Raises:
         Finding: The requested profile conflicts with the installation or changed during validation.
@@ -545,8 +598,14 @@ def configure(agent: Path, access: dict, link: str) -> None:
     require(not agent.is_symlink(), "refusing a linked agent directory")
     manifest = agent / "enterprise.local.json"
     before = {path: path.lstat().st_mtime_ns for path in agent.glob("*.json")}
+    ext_dir = agent / "extensions"
+    if ext_dir.exists(follow_symlinks=False):
+        before[ext_dir] = ext_dir.lstat().st_mtime_ns
+    cu_path = ext_dir / "pi-computer-use.json"
+    if not ext_dir.is_symlink() and cu_path.exists(follow_symlinks=False):
+        before[cu_path] = cu_path.lstat().st_mtime_ns
     enterprise = manifest if manifest in before else None
-    files, specs, extras = render(agent, access, enterprise)
+    files, specs, extras = render(agent, access, enterprise, wsl_host=wsl_host)
     agent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=agent) as directory:
         stage = Path(directory)
@@ -554,8 +613,19 @@ def configure(agent: Path, access: dict, link: str) -> None:
         cfg["packages"] = packages(specs, str(Path.cwd()), staged_extras(extras, link, agent))
         for name, data in files.items():
             existing(agent / name)  # Reject malformed or linked targets before replacing any files.
-            (stage / name).write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-            (stage / name).chmod(0o600)
+            staged = stage / name
+            staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            staged.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+            staged.chmod(0o600)
+        if (
+            "extensions/pi-computer-use.json" not in files
+            and not ext_dir.is_symlink()
+            and cu_path.exists(follow_symlinks=False)
+        ):
+            staged_cu = stage / "extensions/pi-computer-use.json"
+            staged_cu.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            staged_cu.write_text(json.dumps(existing(cu_path), indent=2, allow_nan=False) + "\n")
+            staged_cu.chmod(0o600)
         checks = doctor.run_doctor(
             stage, overlay=enterprise, strict="subscription-router.json" in files, env={}
         )
@@ -569,6 +639,10 @@ def configure(agent: Path, access: dict, link: str) -> None:
             limit = 64 * 1024 if name == "pi-plan-mode.json" else doctor.LIMIT
             require((stage / name).stat().st_size <= limit, "generated file exceeds the read limit")
         watched = files.keys() | {"enterprise.local.json", "personal.local.json"}
+        if "extensions/pi-computer-use.json" in files or (
+            not ext_dir.is_symlink() and cu_path.exists(follow_symlinks=False)
+        ):
+            watched.update({"extensions", "extensions/pi-computer-use.json"})
         if agent / STATE not in before:
             watched.add("subscription-router.json")
             if agent / "pi-plan-mode.json" not in before:
@@ -588,9 +662,12 @@ def replace_files(agent: Path, stage: Path, files: dict) -> None:
     try:
         for name in files:
             path = agent / name
+            require(not path.parent.is_symlink(), "refusing a linked configuration directory")
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if path.exists():
                 if path.read_bytes() == (stage / name).read_bytes() and not path.stat().st_mode & 0o077:
                     continue
+                (original / name).parent.mkdir(parents=True, exist_ok=True)
                 os.link(path, original / name)
             (stage / name).replace(path)
             changed.append(name)
@@ -608,11 +685,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-dir", required=True, type=Path)
     parser.add_argument("--plan-access", type=Path, help="optional trusted directories and safe subcommands")
+    parser.add_argument("--wsl-host", type=Path, help="optional pinned WSL2 Windows host helper descriptor")
     parser.add_argument("--link", default=str(Path.cwd()), help="stable checkout path for Pi package sources")
     args = parser.parse_args(argv)
     try:
+        wsl_host = doctor.verify_wsl_descriptor(args.wsl_host.expanduser()) if args.wsl_host else None
         configure(
-            args.agent_dir.expanduser(), document(args.plan_access) if args.plan_access else {}, args.link
+            args.agent_dir.expanduser(),
+            document(args.plan_access) if args.plan_access else {},
+            args.link,
+            wsl_host=wsl_host,
         )
     except Finding as error:
         LOGGER.error(f"Pi configuration: {error}")

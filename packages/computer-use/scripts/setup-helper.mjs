@@ -245,10 +245,22 @@ export async function reapProcessGroup(pgid, kill = process.kill.bind(process), 
 export async function runCancellable(
 	command,
 	commandArgs,
-	{ kill = process.kill.bind(process), listStates = listGroupStates, spawnChild = spawn } = {},
+	{
+		kill = process.kill.bind(process),
+		listStates = listGroupStates,
+		spawnChild = spawn,
+		stdoutToStderr = false,
+		stderrWrite = (chunk) => process.stderr.write(chunk),
+		env: spawnEnv,
+	} = {},
 ) {
 	await new Promise((resolve, reject) => {
-		const child = spawnChild(command, commandArgs, { stdio: "inherit", detached: true });
+		const child = spawnChild(command, commandArgs, {
+			stdio: stdoutToStderr ? ["ignore", "pipe", "inherit"] : "inherit",
+			detached: true,
+			...(spawnEnv ? { env: spawnEnv } : {}),
+		});
+		if (stdoutToStderr) child.stdout?.on("data", (chunk) => stderrWrite(chunk));
 		let reaping;
 		let reaped = false;
 		let maySignal = isOwnableGroup(child.pid);
@@ -422,6 +434,7 @@ function createSetup(argv, deps) {
 		now,
 		sleep,
 		console,
+		exit,
 	} = deps;
 	const helperAppPath = resolveMacosHelperAppPath({ env, homeDir: os.homedir() });
 	const helperAppExecutablePath = path.join(helperAppPath, "Contents", "MacOS", "bridge");
@@ -439,6 +452,11 @@ function createSetup(argv, deps) {
 		env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
 		"pi-computer-use",
 		"linux-bridge-target",
+	);
+	const windowsBuildTargetDir = path.join(
+		env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
+		"pi-computer-use",
+		"windows-bridge-target",
 	);
 	const helperSourcePaths = [
 		"activity_glow.swift",
@@ -1141,8 +1159,304 @@ function createSetup(argv, deps) {
 		);
 	}
 
+	async function probeWslHelper(helperPath, helperContract, timeoutMs = deps.wslProbeTimeoutMs ?? 10_000) {
+		const { assertWslHostDiagnostics, WINDOWS_HELPER_PROTOCOL_VERSION, WslHelperContractError } = helperContract;
+		const request = `${JSON.stringify({
+			protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION,
+			id: "probe-1",
+			cmd: "diagnostics",
+			args: {},
+		})}\n`;
+		const result = await new Promise((resolve, reject) => {
+			const child = spawn(helperPath, [], {
+				cwd: path.dirname(helperPath),
+				stdio: ["pipe", "pipe", "pipe"],
+				shell: false,
+			});
+			let settled = false;
+			let stdout = Buffer.alloc(0);
+			let stderr = "";
+			const finish = (error, value) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (error) reject(error);
+				else resolve(value);
+			};
+			const timer = setTimeout(() => {
+				child.kill("SIGKILL");
+				finish(new WslHelperContractError("WSL host helper diagnostics probe timed out."));
+			}, timeoutMs);
+			child.stderr?.on("data", (chunk) => {
+				if (stderr.length < 4096) stderr += String(chunk).slice(0, 4096 - stderr.length);
+			});
+			child.stdin?.on("error", () => {});
+			child.on("error", (error) => finish(error));
+			child.stdout?.on("data", (chunk) => {
+				const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+				if (stdout.length + buf.length > 1024 * 1024) {
+					child.kill("SIGKILL");
+					finish(new WslHelperContractError("WSL host helper probe exceeded frame limit."));
+					return;
+				}
+				stdout = Buffer.concat([stdout, buf]);
+				const newline = stdout.indexOf(10);
+				if (newline < 0) return;
+				const line = stdout.subarray(0, newline);
+				const trailing = stdout.subarray(newline + 1);
+				child.stdin?.end();
+				child.kill("SIGTERM");
+				if (trailing.length > 0) {
+					finish(new WslHelperContractError("WSL host helper probe returned unexpected trailing output."));
+					return;
+				}
+				let decoded;
+				let parsed;
+				try {
+					decoded = new TextDecoder("utf-8", { fatal: true }).decode(line);
+					parsed = JSON.parse(decoded);
+				} catch {
+					finish(new WslHelperContractError("WSL host helper probe returned invalid diagnostics JSON."));
+					return;
+				}
+				if (
+					!parsed ||
+					typeof parsed !== "object" ||
+					Array.isArray(parsed) ||
+					parsed.id !== "probe-1" ||
+					parsed.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION ||
+					parsed.ok !== true ||
+					!parsed.result ||
+					typeof parsed.result !== "object" ||
+					Array.isArray(parsed.result)
+				) {
+					finish(new WslHelperContractError("WSL host helper probe returned an invalid diagnostics envelope."));
+					return;
+				}
+				finish(undefined, parsed.result);
+			});
+			child.on("close", (code) => {
+				if (!settled) {
+					const detail = stderr.trim();
+					finish(
+						new WslHelperContractError(
+							`WSL host helper probe failed (exit ${code ?? "unknown"})${detail ? `: ${detail}` : "."}`,
+						),
+					);
+				}
+			});
+			child.stdin?.write(request);
+		});
+		assertWslHostDiagnostics(result, { requireEffectTimeBlocklist: true });
+		return result;
+	}
+
+	async function writeJsonAtomic(filePath, payload, assertNoSymlinkPath) {
+		await assertNoSymlinkPath(filePath, "WSL host output file", fs);
+		await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+		const tempPath = `${filePath}.tmp-${pid}-${now()}`;
+		await fs.writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+		await fs.chmod(tempPath, 0o600);
+		try {
+			await fs.rename(tempPath, filePath);
+		} catch (error) {
+			await fs.rm(tempPath, { force: true }).catch(() => {});
+			throw error;
+		}
+	}
+
+	async function setupWslWindowsHelper() {
+		const helperContract = await import("../src/platform/helper-contract.mjs");
+		const {
+			WSL_HOST_MINGW_GCC,
+			WSL_HOST_WINDOWS_TARGET,
+			assertNoSymlinkPath,
+			detectWsl,
+			inspectWslHostLock,
+			isWslHostPath,
+			validateWslHostDescriptor,
+			verifyWslHelperExecutable,
+			verifyWslHostAgentConfig,
+		} = helperContract;
+
+		if (isPostinstall) {
+			throw new Error("WSL2 Windows helper setup is opt-in and does not run during postinstall.");
+		}
+		if (args.has("--runtime")) {
+			throw new Error("WSL2 Windows helper setup is opt-in and does not run with --runtime.");
+		}
+
+		const jsonOutput = args.has("--json");
+		if (args.has("--verify")) {
+			const agentDir = getArg("--agent-dir");
+			const descriptorPath = getArg("--descriptor");
+			if ((agentDir !== undefined) === (descriptorPath !== undefined)) {
+				throw new Error("WSL2 helper verification requires exactly one of --agent-dir or --descriptor.");
+			}
+			const result = await verifyWslHostAgentConfig({ agentDir, descriptorPath, fsOps: fs });
+			if (jsonOutput) {
+				console.log(JSON.stringify({ ok: result.status !== "fail", ...result }));
+			} else {
+				console.log(`${result.status.toUpperCase()}  ${result.reason}`);
+			}
+			if (result.status === "fail") exit(1);
+			return;
+		}
+
+		if (env.CI || !detectWsl(env)) {
+			throw new Error("WSL host provisioning requires an interactive WSL guest, never CI.");
+		}
+		const destArg = getArg("--dest");
+		if (!isWslHostPath(destArg)) {
+			throw new Error("Option --dest must name a canonical /mnt/<drive>/... directory.");
+		}
+		const lockArg = getArg("--lock") ?? path.join(destArg, "shared-input-lease");
+		if (!isWslHostPath(lockArg)) {
+			throw new Error("Option --lock must name a canonical /mnt/<drive>/... directory.");
+		}
+		const helpersRoot = path.join(destArg, "helpers");
+		if (
+			lockArg === destArg ||
+			lockArg === helpersRoot ||
+			helpersRoot.startsWith(`${lockArg}/`) ||
+			lockArg.startsWith(`${helpersRoot}/`)
+		) {
+			throw new Error("WSL host lock directory must not overlap the helper destination.");
+		}
+		const hasOutput = args.has("--output");
+		const outputArg = getArg("--output");
+		if (hasOutput && (!outputArg || outputArg.startsWith("--"))) {
+			throw new Error("Option --output must name a file path.");
+		}
+
+		await assertNoSymlinkPath(destArg, "WSL host destination directory", fs);
+		await assertNoSymlinkPath(helpersRoot, "WSL host helpers directory", fs);
+		await assertNoSymlinkPath(lockArg, "WSL host input lease", fs);
+		if (outputArg) await assertNoSymlinkPath(outputArg, "WSL host output file", fs);
+
+		const lockParentStat = await fs.lstat(path.dirname(lockArg)).catch(() => undefined);
+		if (lockParentStat) await inspectWslHostLock(lockArg, fs);
+
+		const manifestPath = path.join(windowsCrateDir, "Cargo.toml");
+		if (!(await exists(manifestPath))) {
+			throw new Error(`Missing Windows bridge manifest at ${manifestPath}.`);
+		}
+		try {
+			await fs.access(WSL_HOST_MINGW_GCC, fsConstants.X_OK);
+		} catch {
+			throw new Error(`Missing mingw cross-compiler (${WSL_HOST_MINGW_GCC}).`);
+		}
+
+		let cargoCommand = "cargo";
+		let cargoEnv;
+		try {
+			const { stdout } = await execFile("rustup", ["which", "cargo"], { env });
+			const resolved = stdout.trim();
+			if (resolved) {
+				cargoCommand = resolved;
+				const toolchainBin = path.dirname(resolved);
+				cargoEnv = { ...env, PATH: env.PATH ? `${toolchainBin}${path.delimiter}${env.PATH}` : toolchainBin };
+			}
+		} catch {
+			// Fall back to cargo on PATH when rustup is unavailable.
+		}
+		await runCancellable(
+			cargoCommand,
+			[
+				"build",
+				"--locked",
+				"--release",
+				"--target",
+				WSL_HOST_WINDOWS_TARGET,
+				"--target-dir",
+				windowsBuildTargetDir,
+				"--bin",
+				"windows-bridge",
+				"--manifest-path",
+				manifestPath,
+			],
+			{ stdoutToStderr: true, ...(cargoEnv ? { env: cargoEnv } : {}) },
+		);
+
+		const builtPath = path.join(windowsBuildTargetDir, WSL_HOST_WINDOWS_TARGET, "release", "windows-bridge.exe");
+		const digest = await verifyWslHelperExecutable(builtPath, {
+			requireCanonical: false,
+			requireExecutable: false,
+			requirePeHeader: true,
+			fsOps: fs,
+		});
+
+		await fs.mkdir(destArg, { recursive: true, mode: 0o700 });
+		if ((await fs.realpath(destArg)) !== destArg) {
+			throw new Error("WSL host destination directory must not traverse symlinks.");
+		}
+		await inspectWslHostLock(lockArg, fs);
+
+		const helperDir = path.join(helpersRoot, digest.slice(0, 16));
+		const helperPath = path.join(helperDir, "windows-bridge.exe");
+		const descriptor = validateWslHostDescriptor({
+			enabled: true,
+			helper: helperPath,
+			sha256: digest,
+			lock: lockArg,
+		});
+		await assertNoSymlinkPath(helperDir, "WSL host helper directory", fs);
+		await fs.mkdir(helperDir, { recursive: true, mode: 0o700 });
+		if ((await fs.realpath(helperDir)) !== helperDir) {
+			throw new Error("WSL host helper directory must not traverse symlinks.");
+		}
+
+		let stagedStat;
+		try {
+			stagedStat = await fs.lstat(helperPath);
+		} catch (error) {
+			if (/** @type {{ code?: unknown }} */ (error)?.code !== "ENOENT") throw error;
+		}
+		if (stagedStat) {
+			if (stagedStat.isSymbolicLink()) {
+				throw new Error("WSL host helper must be a canonical file, without symlinks.");
+			}
+			await verifyWslHelperExecutable(helperPath, {
+				expectedSha256: digest,
+				requireCanonical: true,
+				requireExecutable: true,
+				requirePeHeader: true,
+				fsOps: fs,
+			});
+		} else {
+			const tempHelper = `${helperPath}.tmp-${pid}-${now()}`;
+			await fs.copyFile(builtPath, tempHelper);
+			await fs.chmod(tempHelper, 0o700);
+			try {
+				await fs.rename(tempHelper, helperPath);
+			} catch (error) {
+				await fs.rm(tempHelper, { force: true }).catch(() => {});
+				throw error;
+			}
+			await verifyWslHelperExecutable(helperPath, {
+				expectedSha256: digest,
+				requireCanonical: true,
+				requireExecutable: true,
+				requirePeHeader: true,
+				fsOps: fs,
+			});
+		}
+
+		if (!args.has("--skip-probe")) {
+			await probeWslHelper(helperPath, helperContract);
+		}
+		if (outputArg) {
+			await writeJsonAtomic(outputArg, descriptor, assertNoSymlinkPath);
+		}
+		console.log(jsonOutput ? JSON.stringify(descriptor) : descriptor.helper);
+	}
+
 	async function setup() {
 		const explicitPlatform = getArg("--platform");
+		if (explicitPlatform === "wsl-windows") {
+			await setupWslWindowsHelper();
+			return;
+		}
 		if (explicitPlatform === "windows" || (!explicitPlatform && platform === "win32")) {
 			await setupWindowsHelper();
 			return;

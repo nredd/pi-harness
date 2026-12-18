@@ -1643,3 +1643,164 @@ def test_oversize_keybindings_leaves_previous_files_intact(
     before = {p: p.read_bytes() for p in agent.iterdir()}
     assert configure(agent) == 1
     assert before == {p: p.read_bytes() for p in agent.iterdir()}
+
+
+def _wsl_descriptors() -> tuple[dict[str, object], dict[str, object]]:
+    first: dict[str, object] = {
+        "enabled": True,
+        "helper": "/mnt/c/Users/Test/pi-computer-use/helpers/aaaaaaaaaaaaaaaa/windows-bridge.exe",
+        "sha256": "a" * 64,
+        "lock": "/mnt/c/Users/Test/pi-computer-use/shared-input-lease",
+    }
+    return first, {**first, "sha256": "b" * 64}
+
+
+def test_wsl_host_activation_upgrade_preserve_and_opt_out(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_desc, second_desc = _wsl_descriptors()
+    wsl_file = tmp_path / "wsl-host.json"
+    put(wsl_file, first_desc)
+
+    # Real verifier rejects invalid/missing helper path before any writes occur.
+    assert (
+        settings.main(
+            [
+                "--agent-dir",
+                str(agent),
+                "--plan-access",
+                str(agent.parent / "access.json"),
+                "--wsl-host",
+                str(wsl_file),
+                "--link",
+                "~/current",
+            ]
+        )
+        == 1
+    )
+    assert not (agent / "settings.json").exists()
+
+    monkeypatch.setattr(doctor, "verify_wsl_descriptor", get)
+
+    ext_dir = agent / "extensions"
+    ext_dir.mkdir()
+    cu_cfg = ext_dir / "pi-computer-use.json"
+    put(cu_cfg, {"browser_use": False, "blocked_apps": ["Custom.exe"]})
+
+    assert (
+        settings.main(
+            [
+                "--agent-dir",
+                str(agent),
+                "--plan-access",
+                str(agent.parent / "access.json"),
+                "--wsl-host",
+                str(wsl_file),
+                "--link",
+                "~/current",
+            ]
+        )
+        == 0
+    )
+    cfg = get(agent / "settings.json")
+    assert "~/current/packages/computer-use" in cfg["packages"]
+    assert {"source": "~/current/packages/computer-use", "extensions": []} not in cfg["packages"]
+    assert get(cu_cfg) == {"browser_use": False, "blocked_apps": ["Custom.exe"], "wsl_host": first_desc}
+
+    put(wsl_file, second_desc)
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert get(cu_cfg)["wsl_host"] == second_desc
+
+    # Subsequent apply without --wsl-host (e.g. pi-profile switch) preserves active wsl_host & stages it.
+    staged_cu_seen = []
+    monkeypatch.setattr(
+        doctor,
+        "run_doctor",
+        lambda stage, **kwargs: (
+            staged_cu_seen.append((stage / "extensions/pi-computer-use.json").is_file()) or []
+        ),
+    )
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert staged_cu_seen == [True]
+    assert "~/current/packages/computer-use" in get(agent / "settings.json")["packages"]
+    assert get(cu_cfg)["wsl_host"] == second_desc
+
+    # User opt-out via piHarness.computerUse: false disables computer-use and reverts managed wsl_host.
+    put(agent / "settings.json", get(agent / "settings.json") | {"piHarness": {"computerUse": False}})
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert {"source": "~/current/packages/computer-use", "extensions": []} in get(agent / "settings.json")[
+        "packages"
+    ]
+    assert "wsl_host" not in get(cu_cfg)
+    assert get(cu_cfg)["blocked_apps"] == ["Custom.exe"]
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+
+
+def test_wsl_host_restore_errors_concurrent_edit_and_rollback(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, second_desc = _wsl_descriptors()
+    first_desc, _ = _wsl_descriptors()
+    wsl_file = tmp_path / "wsl-host.json"
+    put(wsl_file, first_desc)
+    monkeypatch.setattr(doctor, "verify_wsl_descriptor", get)
+
+    ext_dir = agent / "extensions"
+    ext_dir.mkdir()
+    cu_cfg = ext_dir / "pi-computer-use.json"
+    prior_host = {"enabled": False}
+    put(cu_cfg, {"blocked_apps": ["Custom.exe"], "wsl_host": prior_host})
+    put(agent / "settings.json", {"piHarness": {"computerUse": True}})
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert get(cu_cfg)["wsl_host"] == first_desc
+    put(wsl_file, second_desc)
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 0
+    assert get(cu_cfg)["wsl_host"] == second_desc
+
+    put(agent / "settings.json", {"piHarness": {"computerUse": False}})
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert get(cu_cfg) == {"blocked_apps": ["Custom.exe"], "wsl_host": prior_host}
+
+    put(agent / "settings.json", {"piHarness": {"computerUse": True}})
+    assert settings.main(["--agent-dir", str(agent), "--link", "~/current"]) == 0
+    assert "~/current/packages/computer-use" in get(agent / "settings.json")["packages"]
+
+    put(agent / "settings.json", {"piHarness": {"computerUse": "yes"}})
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 1
+
+    put(agent / "settings.json", {"piHarness": {}})
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            installer,
+            "verify",
+            lambda *_: put(cu_cfg, {"blocked_apps": ["Edited.exe"], "wsl_host": prior_host}),
+        )
+        assert (
+            settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"])
+            == 1
+        )
+    assert get(cu_cfg)["blocked_apps"] == ["Edited.exe"]
+
+    replace = Path.replace
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            Path,
+            "replace",
+            lambda src, dst: (
+                (_ for _ in ()).throw(OSError("disk full"))
+                if dst == agent / "settings.json"
+                else replace(src, dst)
+            ),
+        )
+        assert (
+            settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"])
+            == 1
+        )
+    assert get(cu_cfg) == {"blocked_apps": ["Edited.exe"], "wsl_host": prior_host}
+
+    cu_cfg.unlink()
+    ext_dir.rmdir()
+    real_ext = tmp_path / "real-ext"
+    real_ext.mkdir()
+    ext_dir.symlink_to(real_ext)
+    assert settings.main(["--agent-dir", str(agent), "--wsl-host", str(wsl_file), "--link", "~/current"]) == 1

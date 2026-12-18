@@ -53,7 +53,7 @@ PACKS := $(ROOT)/artifacts/archives
 help:
 	@printf '%s\n' 'make install           Install developer tools and register prek' \
 		'make harness-install PREFIX=<new-directory>   Build HEAD for dotfiles' \
-		'make harness-config AGENT_DIR=<directory> [PLAN_ACCESS=<file>]   Apply the preset offline' \
+		'make harness-config AGENT_DIR=<directory> [PLAN_ACCESS=<file>] [WSL_HOST=<file>]   Apply the preset offline' \
 		'make harness-doctor    Inspect the installed checkout and Pi settings' \
 		'make check             Run every local verification' \
 		'make prek              Run all hooks against all files' \
@@ -69,7 +69,7 @@ harness-install:
 
 harness-config:
 	@test -n "$(AGENT_DIR)" || { echo 'Set AGENT_DIR to the destination Pi agent directory' >&2; exit 2; }
-	@.venv/bin/python -EsB -m scripts.settings --agent-dir "$(AGENT_DIR)" $(if $(PLAN_ACCESS),--plan-access "$(PLAN_ACCESS)") $(if $(LINK),--link "$(LINK)")
+	@.venv/bin/python -EsB -m scripts.settings --agent-dir "$(AGENT_DIR)" $(if $(PLAN_ACCESS),--plan-access "$(PLAN_ACCESS)") $(if $(WSL_HOST),--wsl-host "$(WSL_HOST)") $(if $(LINK),--link "$(LINK)")
 
 harness-doctor:
 	@.venv/bin/python -IB scripts/doctor.py $(DOCTOR_ARGS)
