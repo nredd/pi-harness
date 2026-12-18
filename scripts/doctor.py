@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from jsonschema import Draft7Validator
+from jsonschema import Draft7Validator, Draft202012Validator
 
 PI = Path("node_modules/@earendil-works/pi-coding-agent")
 ROUTER_SCHEMA = (
@@ -115,6 +115,32 @@ def settings_keys(settings: dict, schema: Path) -> int:
     )
     require(isinstance(settings.get("piHarness", {}), dict), "invalid harness settings")
     return len(settings)
+
+
+def keybindings(agent: Path, schema: Path) -> int:
+    """Validate an existing keybindings file against Pi's shipped schema."""
+    path = agent / "keybindings.json"
+    if not path.exists(follow_symlinks=False):
+        return 0
+    require(not path.is_symlink(), "refusing a linked keybindings file")
+    data = document(path)
+    require(all(key and key == key.strip() for key in data), "invalid keybinding name")
+    # Python's jsonschema uses re.search, where `$` matches before a trailing newline unlike ECMA-262.
+    require(
+        all(
+            "\n" not in item
+            for key, value in data.items()
+            if key != "$schema"
+            for item in (value if isinstance(value, list) else [value])
+            if isinstance(item, str)
+        ),
+        "invalid keybindings configuration",
+    )
+    require(
+        Draft202012Validator(document(schema)).is_valid(data),
+        "invalid keybindings configuration",
+    )
+    return len(data) or 1
 
 
 def profile(path: Path) -> dict:
@@ -362,6 +388,7 @@ def run_doctor(
 
     check("stock-pi", stock)
     check("settings-keys", load_settings, required=strict)
+    check("keybindings", lambda: keybindings(agent, PI / "schemas/keybindings.schema.json"))
     check("owned-integrity", load_packages, required=strict)
     check("enterprise-manifest", load_enterprise)
     check("router-startup", lambda: router(agent, settings, enabled))

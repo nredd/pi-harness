@@ -215,10 +215,12 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
   All baseline `alwaysActive` tools also enter `neverDefer` alongside the extra entries listed there.
+  Default keybindings (`tui.altScreen.previousPrompt`, `tui.altScreen.nextPrompt`, `app.message.dequeue`)
+  merge into `keybindings.json` only when missing, preserving user overrides and `$schema`.
 - `licenses/`, `NOTICE.md`: license texts and the theme change notices
 
 Not included: global instructions (`AGENTS.md`), LAN, hardware, account, or credential details,
-private manifests, keybindings, and the machine skills `chezmoi-sync` and
+private manifests, and the machine skills `chezmoi-sync` and
 the home-automation skills. Those stay in dotfiles.
 
 ## Licenses
