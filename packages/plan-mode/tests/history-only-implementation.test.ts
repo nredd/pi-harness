@@ -34,7 +34,7 @@ test("issue 302: history-only implementation stays ordinary context when Plan Mo
 
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
-	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "custom", "plan_mode_question", "plan_mode_complete"]);
+	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 
 	const beforeStart = mock.handlers.get("before_agent_start")?.[0];
 	assert.ok(beforeStart);

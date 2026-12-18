@@ -50,6 +50,11 @@ test("model entry settings accept only booleans, default on, and opt-out does no
 		modelPlanEntry: true,
 	});
 	assert.equal(normalizePlanModeSettings({ modelPlanEntry: "false" }), undefined);
+	assert.deepEqual(normalizePlanModeSettings({ modelPlanEntryConfirm: false }), {
+		thinkingLevel: "inherit",
+		modelPlanEntryConfirm: false,
+	});
+	assert.equal(normalizePlanModeSettings({ modelPlanEntryConfirm: "false" }), undefined);
 	const f = await fixture({}, undefined, false);
 	assert.equal(f.mock.pi.getActiveTools().includes("plan_mode_enter"), false);
 	assert.match((await f.enter()).content[0]?.text ?? "", /disabled/);
@@ -283,4 +288,78 @@ test("settled entry uses helper admission without activating hidden helpers", as
 	);
 	assert.deepEqual(f.mock.pi.getActiveTools(), ["read", "plan_mode_enter"]);
 	assert.equal(f.mock.sentUserMessages.length, 0);
+});
+
+test("modelPlanEntryConfirm: false allows implicit plan_mode_enter without a blocking confirm modal", async () => {
+	let confirms = 0;
+	const mock = createPlanPi({ activeTools: ["read", "write", "plan_mode_enter"] });
+	const context = createPlanContext({
+		hasUI: false,
+		mode: "print",
+		confirm: async () => {
+			confirms++;
+			return false;
+		},
+	});
+	planMode(mock.pi, {
+		readSettings: async () => ({
+			kind: "loaded",
+			settings: { thinkingLevel: "inherit", modelPlanEntry: true, modelPlanEntryConfirm: false },
+		}),
+	});
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+	await mock.handlers.get("before_agent_start")?.[0]?.({ messageType: "user", prompt: "Refactor module" }, context.ctx);
+	const enterTool = mock.tools.get("plan_mode_enter");
+	assert.ok(enterTool);
+	const result = (await enterTool.execute(
+		"1",
+		{ reason: "Multi-file refactor" },
+		undefined,
+		undefined,
+		context.ctx,
+	)) as {
+		content: { text: string }[];
+		terminate?: boolean;
+	};
+	assert.equal(confirms, 0);
+	assert.equal(result.terminate, true);
+	await mock.handlers.get("agent_settled")?.[0]?.({ aborted: false }, context.ctx);
+	assert.equal(mock.sentUserMessages.at(-1)?.content, "Refactor module");
+});
+
+test("plan_mode_enter skips confirmation modal when /plan auto execution mode is active", async () => {
+	let confirms = 0;
+	const mock = createPlanPi({ activeTools: ["read", "write", "plan_mode_enter"] });
+	const context = createPlanContext({
+		hasUI: true,
+		mode: "tui",
+		confirm: async () => {
+			confirms++;
+			return false;
+		},
+		sessionManager: {
+			getBranch: () => [
+				{
+					type: "custom",
+					customType: "plan-mode-state",
+					data: { enabled: false, executionMode: "auto" },
+				},
+			],
+			getSessionId: () => "auto-entry",
+		},
+	});
+	planMode(mock.pi, {
+		readSettings: async () => ({ kind: "loaded", settings: { thinkingLevel: "inherit", modelPlanEntry: true } }),
+	});
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, context.ctx);
+	await mock.handlers.get("before_agent_start")?.[0]?.({ messageType: "user", prompt: "Add endpoint" }, context.ctx);
+	const enterTool = mock.tools.get("plan_mode_enter");
+	assert.ok(enterTool);
+	const result = (await enterTool.execute("1", { reason: "Multi-file" }, undefined, undefined, context.ctx)) as {
+		terminate?: boolean;
+	};
+	assert.equal(confirms, 0);
+	assert.equal(result.terminate, true);
+	await mock.handlers.get("agent_settled")?.[0]?.({ aborted: false }, context.ctx);
+	assert.equal(mock.sentUserMessages.at(-1)?.content, "Add endpoint");
 });

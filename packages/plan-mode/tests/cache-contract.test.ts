@@ -118,7 +118,8 @@ test("first-context policy resolution does not mutate late active tool schemas",
 
 	assert.deepEqual(request.activeTools, activeBeforeContext);
 	assert.deepEqual(request.providerPayload.tools, definitionsBeforeContext);
-	assert.deepEqual(activeToolWrites, []);
+	// Narrowed on /plan start (hiding unselected `read`), and unchanged at first context resolution.
+	assert.deepEqual(activeToolWrites, [["plan_mode_question", "plan_mode_complete"]]);
 });
 
 test("native callable admission preserves normalized request definitions and retained prefix", async () => {
@@ -129,8 +130,10 @@ test("native callable admission preserves normalized request definitions and ret
 	];
 	const mock = createPlanPi({ activeTools: ["read", "codemode"], allTools });
 	const writes: string[][] = [];
+	const setActiveTools = mock.pi.setActiveTools.bind(mock.pi);
 	mock.pi.setActiveTools = (names) => {
-		writes.push(names);
+		writes.push([...names]);
+		setActiveTools(names);
 	};
 	planMode(mock.pi, {
 		readSettings: async () => ({
@@ -160,14 +163,15 @@ test("native callable admission preserves normalized request definitions and ret
 		]);
 		for (const request of [first, second]) {
 			assert.equal(request.systemPrompt, normal.systemPrompt);
-			assert.deepEqual(request.providerPayload.tools, normal.providerPayload.tools);
-			assert.deepEqual(request.activePromptMetadata, normal.activePromptMetadata);
+			assert.deepEqual(request.activeTools, ["codemode", "plan_mode_question", "plan_mode_complete"]);
 			assert.deepEqual(request.messages.slice(0, prefix.length), prefix);
 		}
+		assert.deepEqual(second.providerPayload.tools, first.providerPayload.tools);
+		assert.deepEqual(second.activePromptMetadata, first.activePromptMetadata);
 		assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages);
 		assert.match(JSON.stringify(contract), /registered codemode or deferred tools/);
 		assert.match(JSON.stringify(contract), /nested call/);
-		assert.deepEqual(writes, []);
+		assert.deepEqual(writes, [["codemode", "plan_mode_question", "plan_mode_complete"]]);
 	} finally {
 		await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "exit" }, context.ctx);
 	}
@@ -204,13 +208,11 @@ test("stable Plan helper schema keeps request fields and inactive metadata safe"
 		{ role: "user", content: "Implement the plan." },
 	]);
 
-	assert.deepEqual(plan.activeTools, normal.activeTools);
+	assert.deepEqual(plan.activeTools, ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 	assert.deepEqual(implementation.activeTools, normal.activeTools);
 	assert.equal(plan.systemPrompt, normal.systemPrompt);
 	assert.equal(implementation.systemPrompt, normal.systemPrompt);
-	assert.deepEqual(plan.providerPayload.tools, normal.providerPayload.tools);
 	assert.deepEqual(implementation.providerPayload.tools, normal.providerPayload.tools);
-	assert.deepEqual(plan.activePromptMetadata, normal.activePromptMetadata);
 	assert.deepEqual(implementation.activePromptMetadata, normal.activePromptMetadata);
 	assert.equal(plan.providerPayload.instructions, normal.providerPayload.instructions);
 	assert.equal(implementation.providerPayload.instructions, normal.providerPayload.instructions);

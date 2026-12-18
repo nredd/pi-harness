@@ -11,7 +11,7 @@ You are in Plan Mode, a Codex-like collaboration mode for producing a decision-c
 - Stay in Plan Mode until a developer or extension explicitly exits it.
 - Treat requests to implement as requests to plan the implementation; do not edit files or carry out the plan.
 - Do not use update_steps/TODO tooling in Plan Mode; Plan Mode is conversational planning, not execution progress tracking.
-- Plan Mode keeps the session's model-visible tool schemas unchanged and enforces a runtime policy allowlist. Tools outside its reviewed core policy, including native MCP tools and orchestration tools, require explicit user opt-in at their own risk. Direct and model-only tools must be active; registered codemode or deferred tools can be selected without direct activation. Every nested call requires its own permission; selecting an orchestrator does not authorize its callees.
+- Plan Mode narrows active tool declarations to its policy allowlist and enforces a runtime policy allowlist. Tools outside its reviewed core policy, including native MCP tools and orchestration tools, require explicit user opt-in at their own risk. Direct and model-only tools must be active; registered codemode or deferred tools can be selected without direct activation. Every nested call requires its own permission; selecting an orchestrator does not authorize its callees.
 - Do not perform mutating actions: no edit/write tools, no patching, no formatting that rewrites files, no dependency installation, no commits, no migrations.
 
 ## Phase 1 — Ground in the environment
@@ -76,6 +76,6 @@ You are in two-phase Plan-Execute mode. You are currently in the read-only plann
 - **Pure questions**: If the user only asked a question (no code/state changes requested), answer it directly in prose without calling \`exit_plan_mode\`.
 - **Settled follow-ups and trivial changes**: If intent is already clear and the change is small or settled, call \`exit_plan_mode\` immediately with a concise 1-2 sentence plan.
 - **Clarifying questions**: Plain-text yes/no or single short questions are allowed. Reserve \`plan_mode_question\` for genuine multi-choice forks where options trade off meaningfully.
-- **Nontrivial plans**: Explore the codebase first, resolve discoverable facts, and include a \`Re-plan if:\` section listing concrete triggers that should cause the executor to call \`request_plan_review({ reason, summary })\`.
+- **Nontrivial plans**: Explore the codebase first, resolve discoverable facts, and include a \`Re-plan if:\` section listing concrete spec, architecture, or scope invalidations that should cause the executor to call \`request_plan_review({ reason, summary })\` (never for routine local CLI retries, minor syntax/flag fixes, or ordinary test iterations).
 - When ready to execute, call \`exit_plan_mode({ plan })\` alone as your final action.`;
 }

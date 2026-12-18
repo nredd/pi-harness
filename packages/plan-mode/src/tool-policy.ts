@@ -148,6 +148,20 @@ export const SSH_EXEC_TOOL_NAME = "ssh_exec";
 /** The background-task manager tool Plan mode gates to read-only inspection actions. */
 export const MANAGE_TASK_TOOL_NAME = "manage_task";
 
+/** Pi's read-only built-in tool discovery helper. */
+export const TOOL_SEARCH_TOOL_NAME = "tool_search";
+
+/**
+ * Pi's built-in read-only `tool_search` helper (`source: "builtin"`, `path: "builtin:tool_search"`
+ * or legacy omitted path, even when `exposure: "model-only"`). Calling `tool_search` only declares
+ * schemas; Plan's frozen policy still gates every declared tool independently at execution time.
+ */
+export function isBuiltinToolSearchTool(tool: ToolInfo): boolean {
+	const source = tool.sourceInfo;
+	if (tool.name !== TOOL_SEARCH_TOOL_NAME || source?.source !== "builtin") return false;
+	return !source.path || source.path === `builtin:${TOOL_SEARCH_TOOL_NAME}`;
+}
+
 function isSessionKitSource(sourceInfo: NonNullable<ToolInfo["sourceInfo"]>): boolean {
 	const source = sourceInfo.source;
 	const path = sourceInfo.path;
@@ -230,6 +244,7 @@ export function isDefaultAdmittedExtensionTool(tool: ToolInfo) {
 
 export function classifyPlanModeTool(tool: ToolInfo): PlanModeToolPolicy {
 	if (!tool.sourceInfo?.source) return "blocked";
+	if (isBuiltinToolSearchTool(tool)) return "read-only";
 	if (isPlanSessionKitBashTool(tool)) return "limited";
 	if (isDefaultAdmittedExtensionTool(tool)) return "read-only";
 	if (!isBuiltinTool(tool)) return "user-opt-in";

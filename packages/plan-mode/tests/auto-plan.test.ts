@@ -13,8 +13,11 @@ import { formatAutoImplementationHandoff } from "../src/fresh-implementation.ts"
 import { createModeContractMessage, modeContractContent, modeContractFromMessage } from "../src/mode-contract.ts";
 import { PLAN_APPROVED_EVENT, type PlanApprovedPayload } from "../src/plan-approval.ts";
 import planMode, { buildAutoPlanModePrompt } from "../src/plan-mode.ts";
+import { AUTO_HANDOFF_MESSAGE_TYPE, AUTO_REVIEW_MESSAGE_TYPE } from "../src/presentation.ts";
 import { restorePlanModeState } from "../src/state.ts";
+import { toolPolicyLabel } from "../src/tool-selection.ts";
 import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
+import { nativeTool } from "./fixtures/tool-exposure-support.ts";
 
 type ToolCallHook = (...args: unknown[]) => Promise<ToolCallEventResult | undefined>;
 
@@ -207,13 +210,17 @@ test("/plan auto full two-phase lifecycle: plan -> exit_plan_mode -> execute -> 
 	const ctxResult = (await contextHook({ messages: [] }, context.ctx)) as { messages: unknown[] };
 	assert.equal(modeContractFromMessage(ctxResult.messages[0]), "plan-auto");
 
-	// exit_plan_mode in auto mode approves plan, restores executor model, enters executing phase, and sends handoff.
+	// exit_plan_mode in auto mode approves plan, restores executor model, enters executing phase, and sends steer handoff custom message.
 	const planText = "# Build Feature X\n\nImplement X.\n\n## Re-plan if:\n- Existing tests fail\n- API mismatch";
 	const exitResult = await exitTool.execute("2", { plan: planText }, undefined, undefined, context.ctx);
 	assert.equal(exitResult.terminate, true);
-	const autoHandoff = String(mock.sentUserMessages.at(-1)?.content);
+	const handoffSent = mock.sentMessages.at(-1);
+	assert.equal(handoffSent?.message.customType, AUTO_HANDOFF_MESSAGE_TYPE);
+	assert.deepEqual(handoffSent?.options, { triggerTurn: true, deliverAs: "steer" });
+	const autoHandoff = String(handoffSent?.message.content);
 	assert.match(autoHandoff, /request_plan_review\(\{ reason, summary \}\)/);
 	assert.match(autoHandoff, /Re-plan if:\n- Existing tests fail\n- API mismatch/);
+	assert.match(autoHandoff, /ordinary local CLI retries/i);
 	await beforeAgentStart({ prompt: "execute" }, context.ctx);
 	assert.deepEqual(selectedModels.at(-1), defaultModel);
 	assert.equal(approvals.length, 1);
@@ -245,8 +252,11 @@ test("/plan auto full two-phase lifecycle: plan -> exit_plan_mode -> execute -> 
 	assert.equal(reviewResult.terminate, true);
 	await beforeAgentStart({ prompt: "review" }, context.ctx);
 	assert.deepEqual(selectedModels.at(-1), deepModel);
-	assert.match(String(mock.sentUserMessages.at(-1)?.content), /\[plan review\]/);
-	assert.match(String(mock.sentUserMessages.at(-1)?.content), /API mismatch/);
+	const reviewSent = mock.sentMessages.at(-1);
+	assert.equal(reviewSent?.message.customType, AUTO_REVIEW_MESSAGE_TYPE);
+	assert.deepEqual(reviewSent?.options, { triggerTurn: true, deliverAs: "steer" });
+	assert.match(String(reviewSent?.message.content), /\[plan review\]/);
+	assert.match(String(reviewSent?.message.content), /API mismatch/);
 	assert.deepEqual(querySnapshot(mock.bus)?.phase, "review");
 
 	// Exit review back to execution, then send a new user message via input hook -> re-enters planning on @deep!
@@ -485,4 +495,211 @@ test("/plan auto protects mid-run user steers and slash commands, and auto-idles
 	await mock.handlers.get("session_shutdown")?.[0]?.({}, context.ctx);
 	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: [{ status: "done" }] });
 	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
+});
+
+test("/plan auto workflowGeneration guard neutralizes stale handoff/review messages and handles sendMessage errors", async () => {
+	const mock = createPlanPi({
+		activeTools: ["read", "bash", "edit", "write", "update_steps"],
+		allTools: [
+			builtinTool("read"),
+			builtinTool("bash"),
+			builtinTool("edit"),
+			builtinTool("write"),
+			extensionTool("update_steps"),
+		],
+	});
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const context = createPlanContext({ hasUI: true });
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
+	const exitTool = mock.tools.get(EXIT_PLAN_MODE_TOOL_NAME);
+	const reviewTool = mock.tools.get(REQUEST_PLAN_REVIEW_TOOL_NAME);
+	assert.ok(contextHook && exitTool && reviewTool);
+
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+	await mock.commands.get("plan")?.handler("auto Build X", context.ctx);
+	await exitTool.execute("1", { plan: "# X\n\nDo it." }, undefined, undefined, context.ctx);
+	const handoffMsg = mock.sentMessages.at(-1)?.message as {
+		customType: string;
+		content: string;
+		details: { generation: number };
+	};
+	assert.equal(handoffMsg.customType, AUTO_HANDOFF_MESSAGE_TYPE);
+	const liveHandoff = { role: "custom", ...handoffMsg };
+
+	// Matching generation (and legacy/detail-less handoff during executing phase) passes through unchanged.
+	const liveCtx = (await contextHook({ messages: [liveHandoff] }, context.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.match(String(liveCtx.messages.at(-1)?.content), /Implement this approved plan/);
+	const noDetailsCtx = (await contextHook({ messages: [{ ...liveHandoff, details: undefined }] }, context.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.match(String(noDetailsCtx.messages.at(-1)?.content), /Implement this approved plan/);
+
+	// Once all steps finish (advancing workflowGeneration and clearing phase), the same handoff is neutralized.
+	mock.bus.emit("pi-harness:steps:v1:changed", { sessionId: "test-session", steps: [{ status: "done" }] });
+	const staleCtx = (await contextHook({ messages: [liveHandoff] }, context.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.equal(staleCtx.messages.at(-1)?.content, "[Plan mode transition superseded; no action needed.]");
+
+	// Re-enter planning -> execute -> request_plan_review -> live review passes through, then exit -> stale review neutralized.
+	await mock.commands.get("plan")?.handler("auto Build Y", context.ctx);
+	await exitTool.execute("2", { plan: "# Y\n\nDo Y." }, undefined, undefined, context.ctx);
+	await reviewTool.execute("3", { reason: "Scope", summary: "Need change" }, undefined, undefined, context.ctx);
+	const reviewMsg = mock.sentMessages.at(-1)?.message as {
+		customType: string;
+		content: string;
+		details: { generation: number };
+	};
+	assert.equal(reviewMsg.customType, AUTO_REVIEW_MESSAGE_TYPE);
+	const liveReview = { role: "custom", ...reviewMsg };
+	const liveReviewCtx = (await contextHook({ messages: [liveReview] }, context.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.match(String(liveReviewCtx.messages.at(-1)?.content), /\[plan review\]/);
+
+	// Stale generation on review message while still in review phase is also neutralized.
+	const staleGenReview = { ...liveReview, details: { ...reviewMsg.details, generation: 1 } };
+	const staleGenCtx = (await contextHook({ messages: [staleGenReview] }, context.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.equal(staleGenCtx.messages.at(-1)?.content, "[Plan mode transition superseded; no action needed.]");
+
+	// sendAutoTransitionMessage reports sendMessage errors without throwing.
+	const realSendMessage = mock.pi.sendMessage.bind(mock.pi);
+	mock.pi.sendMessage = (message, options) => {
+		if (message.customType === AUTO_HANDOFF_MESSAGE_TYPE) throw new Error("queue full");
+		realSendMessage(message, options);
+	};
+	await exitTool.execute("4", { plan: "# Z\n\nDo Z." }, undefined, undefined, context.ctx);
+	assert.ok(context.notifications.some((n) => n.message.includes("queue full")));
+});
+
+test("Plan mode narrows active tools, admits tool_search, preserves mid-Plan web_enable additions, and handles missing setActiveTools", async () => {
+	const toolSearch = nativeTool("tool_search", "model-only", "tool_search");
+	assert.equal(toolPolicyLabel(toolSearch), "built-in read-only");
+	const webEnable = extensionTool("web_enable");
+	const webSearch = extensionTool("web_search");
+	const codemode = nativeTool("codemode", "model-only", "codemode");
+
+	const mock = createPlanPi({
+		activeTools: ["read", "bash", "edit", "write", "codemode", "update_steps", "tool_search", "web_enable"],
+		allTools: [
+			builtinTool("read"),
+			builtinTool("bash"),
+			builtinTool("edit"),
+			builtinTool("write"),
+			codemode,
+			extensionTool("update_steps"),
+			toolSearch,
+			webEnable,
+			webSearch,
+		],
+	});
+	planMode(mock.pi, {
+		readSettings: async () => ({
+			kind: "loaded" as const,
+			settings: { thinkingLevel: "inherit" as const, defaultPlanTools: ["read", "bash"] },
+		}),
+	});
+	const context = createPlanContext({ hasUI: true });
+	const exitTool = mock.tools.get(EXIT_PLAN_MODE_TOOL_NAME);
+	assert.ok(exitTool);
+
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+
+	// Blocked/unselected tools are hidden; admitted tools + tool_search + web_enable + helpers remain active.
+	const activeInPlan = mock.pi.getActiveTools();
+	assert.ok(activeInPlan.includes("read"));
+	assert.ok(activeInPlan.includes("bash"));
+	assert.ok(activeInPlan.includes("tool_search"));
+	assert.ok(activeInPlan.includes("web_enable"));
+	assert.ok(!activeInPlan.includes("edit"));
+	assert.ok(!activeInPlan.includes("write"));
+	assert.ok(!activeInPlan.includes("codemode"));
+	assert.ok(!activeInPlan.includes("update_steps"));
+
+	// Simulate web_enable activating web_search mid-Plan.
+	mock.pi.setActiveTools([...mock.pi.getActiveTools(), "web_search"]);
+
+	// Handoff restores pre-Plan tools AND preserves web_search activated during Plan.
+	await exitTool.execute("1", { plan: "# Done\n\nShip." }, undefined, undefined, context.ctx);
+	const restored = mock.pi.getActiveTools();
+	assert.ok(restored.includes("edit"));
+	assert.ok(restored.includes("write"));
+	assert.ok(restored.includes("codemode"));
+	assert.ok(restored.includes("update_steps"));
+	assert.ok(restored.includes("web_search"));
+
+	// Unavailable or throwing setActiveTools falls back safely without crashing.
+	mock.pi.setActiveTools = () => {
+		throw new Error("host read-only");
+	};
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+	await mock.commands.get("plan")?.handler("exit", context.ctx);
+
+	(mock.pi as unknown as { setActiveTools?: unknown }).setActiveTools = undefined;
+	await mock.commands.get("plan")?.handler("auto", context.ctx);
+	await mock.handlers.get("session_shutdown")?.[0]?.({}, context.ctx);
+});
+
+test("resumed clear-on-start auto handoff survives first context_with_system and pre-context tool activation survives exit", async () => {
+	// 1. Resumed clear-on-start auto handoff must not be neutralized when clearActiveImplementation runs.
+	const resumeMock = createPlanPi({ activeTools: ["read", "bash"] });
+	planMode(resumeMock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const resumeCtx = createPlanContext({
+		hasUI: true,
+		sessionManager: {
+			getSessionId: () => "resume-auto",
+			getBranch: () => [
+				{
+					type: "custom",
+					customType: "plan-mode-state",
+					data: {
+						enabled: false,
+						executionMode: "auto",
+						phase: "executing",
+						activeImplementation: {
+							id: "impl-1",
+							plan: "# Ship\n\nDo it.",
+							source: EXIT_PLAN_MODE_TOOL_NAME,
+							startedAt: 1,
+							retention: "clear-on-start",
+						},
+					},
+				},
+			],
+		},
+	});
+	await resumeMock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, resumeCtx.ctx);
+	const handoff = {
+		role: "custom",
+		customType: AUTO_HANDOFF_MESSAGE_TYPE,
+		content: "Plan mode is now disabled. Implement this approved plan now.",
+		display: true,
+		details: { generation: 2, plan: "# Ship\n\nDo it." },
+	};
+	const res = (await resumeMock.handlers.get("context_with_system")?.[0]?.({ messages: [handoff] }, resumeCtx.ctx)) as {
+		messages: Array<{ content?: string }>;
+	};
+	assert.match(String(res.messages.at(-1)?.content), /Implement this approved plan/);
+
+	// 2. Mid-Plan activation before first context_with_system is preserved on exit even after policy re-narrowing.
+	const webEnable = extensionTool("web_enable");
+	const webSearch = extensionTool("web_search");
+	const mock = createPlanPi({
+		activeTools: ["read", "edit", "web_enable"],
+		allTools: [builtinTool("read"), builtinTool("edit"), webEnable, webSearch],
+	});
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const ctx = createPlanContext({ hasUI: true });
+	await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, ctx.ctx);
+	await mock.commands.get("plan")?.handler("start", ctx.ctx);
+	mock.pi.setActiveTools([...mock.pi.getActiveTools(), "web_search"]);
+	await mock.handlers.get("context_with_system")?.[0]?.({ messages: [] }, ctx.ctx);
+	await mock.commands.get("plan")?.handler("exit", ctx.ctx);
+	assert.ok(mock.pi.getActiveTools().includes("edit"));
+	assert.ok(mock.pi.getActiveTools().includes("web_search"));
 });

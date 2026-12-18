@@ -27,7 +27,8 @@ import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
-import { WakeupOutbox } from "./wakeup-outbox.ts";
+import { WAKEUP_MESSAGE_TYPE, WakeupOutbox } from "./wakeup-outbox.ts";
+import { renderWakeupMessage } from "./wakeup-view.ts";
 
 /** Runtime overrides for testing the tasks module. */
 export interface TasksRuntimeOptions {
@@ -46,6 +47,7 @@ function textResult(out: string, details?: unknown, isError = false) {
 /** Register the unified task engine, extended `bash`, `manage_task`, `schedule`, and wakeup outbox. */
 export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): void {
 	registerChildIdentity(pi);
+	pi.registerMessageRenderer(WAKEUP_MESSAGE_TYPE, renderWakeupMessage);
 	const shared = coordination(pi);
 	let engine: TaskEngine | undefined;
 	let activeSessionId = "";

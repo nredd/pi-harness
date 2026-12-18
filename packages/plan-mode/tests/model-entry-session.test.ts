@@ -42,7 +42,11 @@ for (const mode of ["tui", "rpc"] as const) {
 					.filter((entry) => entry.type === "custom_message" && entry.customType === MODE_CONTRACT_MESSAGE_TYPE),
 			).toHaveLength(1);
 			expect(confirms).toEqual(["Enter Plan mode? Plan mode requested: Multi-file migration"]);
-			expect(harness.session.getActiveToolNames()).toEqual(tools);
+			expect(harness.session.getActiveToolNames()).toEqual(
+				tools.filter(
+					(name) => name !== "edit" && name !== "write" && name !== "request_plan_review" && name !== "plan_mode_enter",
+				),
+			);
 			expect(settled(harness, "plan_mode_enter")[0]?.result.terminate).toBe(true);
 			expect(state(harness).enabled).toBe(true);
 		} finally {
