@@ -12,3 +12,117 @@ export const SUBAGENT_FAILED_EVENT = "subagents:failed";
 export const SUBAGENT_ANNOUNCE_SURVIVORS_EVENT = "subagents:announce_survivors";
 /** A background agent still running for a different session than the one that asked. */
 export const SUBAGENT_OTHER_SESSION_SURVIVOR_EVENT = "subagents:other_session_survivor";
+
+/** Channel emitted when the active steps checklist changes. */
+export const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
+/** Channel queried to fetch the current steps snapshot. */
+export const STEPS_QUERY_EVENT = "pi-harness:steps:v1:query";
+/** Channel emitted when the external task roster changes. */
+export const TASKS_CHANGED_EVENT = "pi-harness:tasks:v1:changed";
+/** Channel queried to fetch the current external tasks snapshot. */
+export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
+/** Channel emitted to hand a completion wakeup notice to session-kit. */
+export const WAKEUP_ENQUEUE_EVENT = "pi-harness:wakeup:v1:enqueue";
+
+/** Lifecycle status of one step in the active checklist. */
+export type StepStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+/** One step entry in the checklist snapshot. */
+export interface StepItem {
+	title: string;
+	status: StepStatus;
+}
+
+/** Session-scoped snapshot of steps emitted on `pi-harness:steps:v1:changed`. */
+export interface StepsSnapshot {
+	version: 1;
+	sessionId: string;
+	steps: readonly StepItem[];
+	updatedAt: number;
+}
+
+/** Query payload for `pi-harness:steps:v1:query`. */
+export interface StepsQueryPayload {
+	version: 1;
+	sessionId?: string;
+	reply: (snapshot: StepsSnapshot | undefined) => void;
+}
+
+/** Category of an external task reported by session-kit. */
+export type ExternalTaskKind = "command" | "monitor" | "schedule";
+
+/** Lifecycle status of an external task reported by session-kit. */
+export type ExternalTaskStatus = "running" | "matched" | "completed" | "failed" | "stopped";
+
+/** Immutable snapshot of one external task. */
+export interface ExternalTaskSnapshot {
+	id: string;
+	kind: ExternalTaskKind;
+	title: string;
+	status: ExternalTaskStatus;
+	isDaemon?: boolean;
+	hasPty?: boolean;
+	startedAt: number;
+	endedAt?: number;
+	summary: string;
+	stats?: string;
+	todoTitles?: readonly string[];
+}
+
+/** Live inspection and control handle for an external task. */
+export interface ExternalTaskControls {
+	readOutput: (maxLines?: number) => { lines: readonly string[]; status: ExternalTaskStatus; summary: string };
+	sendInput?: (data: string) => Promise<void> | void;
+	stop: () => Promise<void> | void;
+}
+
+/** Session-scoped payload emitted on `pi-harness:tasks:v1:changed`. */
+export interface TasksChangedPayload {
+	version: 1;
+	sessionId: string;
+	tasks: readonly ExternalTaskSnapshot[];
+	getControls: (taskId: string) => ExternalTaskControls | undefined;
+}
+
+/** Query payload for `pi-harness:tasks:v1:query`. */
+export interface TasksQueryPayload {
+	version: 1;
+	sessionId?: string;
+	reply: (state: TasksChangedPayload | undefined) => void;
+}
+
+/** Structured wakeup notice emitted on `pi-harness:wakeup:v1:enqueue`. */
+export interface WakeupNotice {
+	version: 1;
+	sessionId: string;
+	senderId: string;
+	kind: "command" | "monitor" | "schedule" | "subagent";
+	priority?: "normal" | "high";
+	timestamp: number;
+	content: string;
+}
+
+/** Envelope emitted on `pi-harness:wakeup:v1:enqueue`. */
+export interface WakeupEnqueuePayload {
+	notice: WakeupNotice;
+	handled?: () => void;
+}
+
+/** Validate an incoming `pi-harness:steps:v1` payload at the event-bus boundary. */
+export function isStepsSnapshot(value: unknown): value is StepsSnapshot {
+	if (!value || typeof value !== "object") return false;
+	const candidate = value as Partial<StepsSnapshot>;
+	return candidate.version === 1 && typeof candidate.sessionId === "string" && Array.isArray(candidate.steps);
+}
+
+/** Validate an incoming `pi-harness:tasks:v1` payload at the event-bus boundary. */
+export function isTasksChangedPayload(value: unknown): value is TasksChangedPayload {
+	if (!value || typeof value !== "object") return false;
+	const candidate = value as Partial<TasksChangedPayload>;
+	return (
+		candidate.version === 1 &&
+		typeof candidate.sessionId === "string" &&
+		Array.isArray(candidate.tasks) &&
+		typeof candidate.getControls === "function"
+	);
+}

@@ -26,6 +26,14 @@ import { hasAgentBadge, renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent, markConsumed } from "../agent-manager.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { RunningDetached } from "../detached-results.ts";
+import type {
+	ExternalTaskControls,
+	ExternalTaskSnapshot,
+	ExternalTaskStatus,
+	StepItem,
+	StepsSnapshot,
+	TasksChangedPayload,
+} from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
@@ -51,6 +59,7 @@ import {
 	fleetAlert,
 	MAX_COMPACT_ALERT_COUNT,
 } from "./fleet-state.ts";
+import { externalTaskStyle, StepsChecklistViewer, stepStatusStyle, TaskOutputViewer } from "./task-viewer.ts";
 
 /** Matches the todo/monitor disclosure shortcut family; arrows keep their navigation roles. */
 export const FLEET_COLLAPSE_KEY = "ctrl+shift+a";
@@ -124,10 +133,33 @@ export interface FleetWorkflow {
 	observationKey?: object;
 }
 
+/** An active scheduled subagent job projected into the Fleet roster. */
+export interface FleetScheduledAgent {
+	id: string;
+	name: string;
+	schedule: string;
+	subagentType: string;
+	nextRun?: string;
+	quotaParked?: boolean;
+	lastStatus?: string;
+	runCount: number;
+}
+
+/** Optional unified deck items included in the collapsed summary bar. */
+export interface FleetSummaryExtras {
+	steps?: readonly StepItem[];
+	externalTasks?: readonly ExternalTaskSnapshot[];
+	scheduled?: readonly FleetScheduledAgent[];
+}
+
 type MainEntry = { kind: "main" };
+type StepsEntry = { kind: "steps"; steps: readonly StepItem[] };
 type AgentEntry = { kind: "agent"; record: AgentRecord };
 type WorkflowEntry = { kind: "workflow"; workflow: FleetWorkflow };
-type FleetEntry = MainEntry | WorkflowEntry | AgentEntry;
+type ScheduledAgentEntry = { kind: "scheduled"; job: FleetScheduledAgent };
+type ExternalTaskEntry = { kind: "task"; task: ExternalTaskSnapshot };
+type RosterRow = StepsEntry | WorkflowEntry | AgentEntry | ScheduledAgentEntry | ExternalTaskEntry;
+type FleetEntry = MainEntry | RosterRow;
 
 /** `11s` — integer seconds, no decimal/suffix (matches Claude Code, unlike formatMs). */
 export function formatFleetElapsed(ms: number): string {
@@ -227,13 +259,48 @@ function workflowBucket(status: FleetWorkflow["status"]): StateBucket {
 	}
 }
 
+/** The bucket an external task counts under in an overflow summary. */
+function externalTaskBucket(status: ExternalTaskStatus): StateBucket {
+	switch (status) {
+		case "running":
+			return "running";
+		case "matched":
+		case "completed":
+			return "done";
+		case "failed":
+			return "failed";
+		case "stopped":
+			return "stopped";
+	}
+}
+
+/** The bucket a roster row counts under in an overflow summary. */
+function rowBucket(row: RosterRow): StateBucket {
+	switch (row.kind) {
+		case "workflow":
+			return workflowBucket(row.workflow.status);
+		case "agent":
+			return agentState(row.record.status).bucket;
+		case "steps":
+			return row.steps.some((s) => s.status === "failed")
+				? "failed"
+				: row.steps.some((s) => s.status === "in_progress")
+					? "running"
+					: "done";
+		case "scheduled":
+			return row.job.quotaParked ? "paused" : "queued";
+		case "task":
+			return externalTaskBucket(row.task.status);
+	}
+}
+
 const BUCKET_ORDER: readonly StateBucket[] = ["running", "queued", "paused", "failed", "stopped", "done"];
 
 /** `3 running, 1 failed` for the rows an indicator hides. */
-function summarizeHidden(rows: readonly (WorkflowEntry | AgentEntry)[]): string {
+function summarizeHidden(rows: readonly RosterRow[]): string {
 	const counts = new Map<StateBucket, number>();
 	for (const row of rows) {
-		const bucket = row.kind === "workflow" ? workflowBucket(row.workflow.status) : agentState(row.record.status).bucket;
+		const bucket = rowBucket(row);
 		counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
 	}
 	return BUCKET_ORDER.filter((b) => counts.has(b))
@@ -250,7 +317,11 @@ export function renderFleetSummary(
 	width: number,
 	theme: Theme,
 	overflowFailures = 0,
+	extras?: FleetSummaryExtras,
 ): string {
+	const steps = extras?.steps ?? [];
+	const externalTasks = extras?.externalTasks ?? [];
+	const scheduled = extras?.scheduled ?? [];
 	const rows: (AgentEntry | WorkflowEntry)[] = [
 		...agents.map((record) => ({ kind: "agent" as const, record })),
 		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
@@ -260,7 +331,9 @@ export function renderFleetSummary(
 			row.kind === "agent"
 				? agentState(row.record.status).bucket === "failed"
 				: workflowBucket(row.workflow.status) === "failed",
-		).length + overflowFailures;
+		).length +
+		externalTasks.filter((task) => task.status === "failed").length +
+		overflowFailures;
 	const paused = workflows.filter((run) => run.status === "paused").length;
 	const fallback = agents.filter(hasFallback).length;
 	// Actionable counts lead. Cap ONLY compact counts, then remove spaces before
@@ -289,10 +362,37 @@ export function renderFleetSummary(
 	}
 	const flag = theme.fg(failed ? "error" : "warning", flagText);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
-	const summary =
-		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
-		"0 running";
-	const text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+	let text: string;
+	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
+		const doneSteps = steps.filter((s) => s.status === "done").length;
+		const currentStep = steps.find((s) => s.status === "in_progress");
+		const stepBadge =
+			steps.length > 0
+				? currentStep
+					? `[${doneSteps}/${steps.length}] ${currentStep.title}`
+					: `[${doneSteps}/${steps.length}] steps`
+				: "";
+		const agentCount = agents.length + workflows.length;
+		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
+		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
+		const scheduleCount = externalTasks.filter((t) => t.kind === "schedule").length + scheduled.length;
+		const parts = [
+			stepBadge,
+			agentCount > 0 ? `${agentCount} agent${agentCount === 1 ? "" : "s"}` : "",
+			cmdCount > 0 ? `${cmdCount} cmd${cmdCount === 1 ? "" : "s"}` : "",
+			monitorCount > 0 ? `${monitorCount} monitor${monitorCount === 1 ? "" : "s"}` : "",
+			scheduleCount > 0 ? `${scheduleCount} schedule${scheduleCount === 1 ? "" : "s"}` : "",
+			parked > 0 ? `${parked} parked` : "",
+			cost,
+			`${FLEET_COLLAPSE_KEY} to expand`,
+		].filter(Boolean);
+		text = parts.join(" · ");
+	} else {
+		const summary =
+			[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
+			"0 running";
+		text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+	}
 	return withLeadingFlag("", alerts.length ? flag : "", theme.fg("dim", text), width);
 }
 
@@ -336,6 +436,17 @@ export class FleetList {
 	 * minus the close handle, because that overlay belongs to the extension.
 	 */
 	private viewingWorkflowId: string | undefined;
+	/** Active steps checklist from `pi-harness:steps:v1`. */
+	private steps: readonly StepItem[] = [];
+	/** External tasks and control lookup from `pi-harness:tasks:v1`. */
+	private externalTaskSnapshots: readonly ExternalTaskSnapshot[] = [];
+	private externalTaskControls: ((taskId: string) => ExternalTaskControls | undefined) | undefined;
+	/** Active scheduled subagents injected from `SubagentScheduler`. */
+	private scheduledSource: () => readonly FleetScheduledAgent[] = () => [];
+	private openScheduled: ((id: string) => Promise<void> | void) | undefined;
+	/** Set while the steps or external task overlay is open. */
+	private viewingTaskId: string | undefined;
+	private viewingSteps = false;
 
 	private manager: AgentManager;
 	private agentActivity: Map<string, AgentActivity>;
@@ -405,9 +516,14 @@ export class FleetList {
 		this.options = options;
 	}
 
+	/** True while any viewer or inspector overlay owns the keyboard. */
+	private hasOpenOverlay(): boolean {
+		return Boolean(this.viewerClose || this.viewingWorkflowId || this.viewingTaskId || this.viewingSteps);
+	}
+
 	/** UI-only disclosure; never claims a dialog's key or touches running work. */
 	toggleCollapse(): void {
-		if (!this.enabled || !this.ui || this.viewerClose || this.viewingWorkflowId || !this.editorHasFocus()) return;
+		if (!this.enabled || !this.ui || this.hasOpenOverlay() || !this.editorHasFocus()) return;
 		this.journal.collapsed = this.active ? true : !this.journal.collapsed;
 		this.disclosureTimer?.cancel();
 		this.disclosureTimer = this.clock.setTimeout(() => this.flushState(), FLEET_DISCLOSURE_SETTLE_MS);
@@ -451,6 +567,23 @@ export class FleetList {
 		this.parkedSource = source;
 	}
 
+	/** Update the active steps checklist snapshot from `pi-harness:steps:v1`. */
+	setSteps(snapshot: StepsSnapshot | undefined): void {
+		this.steps = snapshot?.steps ?? [];
+	}
+
+	/** Update external tasks and controls from `pi-harness:tasks:v1`. */
+	setExternalTasks(payload: TasksChangedPayload | undefined): void {
+		this.externalTaskSnapshots = payload?.tasks ?? [];
+		this.externalTaskControls = payload?.getControls;
+	}
+
+	/** Wire active scheduled subagents into the navigable roster. */
+	setScheduledSource(source: () => readonly FleetScheduledAgent[], open?: (id: string) => Promise<void> | void): void {
+		this.scheduledSource = source;
+		this.openScheduled = open;
+	}
+
 	/** Inject what the stop-all chord stops, without coupling the fleet to workflows or orphans. */
 	setStopAll(stop: () => { agents: number; workflows: number }): void {
 		this.stopAll = stop;
@@ -473,10 +606,21 @@ export class FleetList {
 		}
 		this.stopAllArmedAt = undefined;
 		const { agents, workflows } = this.stopAll();
-		this.ui?.notify(
-			agents + workflows === 0 ? "Nothing was running." : `Stopped ${agents} agent(s) and ${workflows} workflow(s).`,
-			"info",
-		);
+		let tasks = 0;
+		for (const task of this.externalTasks()) {
+			if (task.status !== "running") continue;
+			const controls = this.externalTaskControls?.(task.id);
+			if (!controls) continue;
+			tasks++;
+			void Promise.resolve(controls.stop()).catch(() => {});
+		}
+		const message =
+			agents + workflows + tasks === 0
+				? "Nothing was running."
+				: tasks > 0
+					? `Stopped ${agents} agent(s), ${workflows} workflow(s), and ${tasks} task(s).`
+					: `Stopped ${agents} agent(s) and ${workflows} workflow(s).`;
+		this.ui?.notify(message, "info");
 		this.update();
 	}
 
@@ -529,6 +673,8 @@ export class FleetList {
 		// No handle to close the workflow inspector with, but the list is going
 		// away — leaving the id set would keep it swallowing input forever.
 		this.viewingWorkflowId = undefined;
+		this.viewingTaskId = undefined;
+		this.viewingSteps = false;
 		if (this.ui && this.widgetRegistered) this.ui.setWidget(FLEET_KEY, undefined);
 		this.widgetRegistered = false;
 		this.component = undefined;
@@ -545,8 +691,11 @@ export class FleetList {
 		// an openable row yet. Navigation still uses the openable roster only.
 		const hasRows =
 			this.enabled &&
-			(this.agentRecords(true).length > 0 ||
+			(this.steps.length > 0 ||
+				this.agentRecords(true).length > 0 ||
 				this.workflows().length > 0 ||
+				this.scheduledAgents().length > 0 ||
+				this.externalTasks().length > 0 ||
 				this.journal.count > 0 ||
 				this.parkedSource() > 0);
 
@@ -735,6 +884,24 @@ export class FleetList {
 			.sort((a, b) => a.startedAt - b.startedAt);
 	}
 
+	/** Active scheduled subagents projected from the scheduler. */
+	private scheduledAgents(): readonly FleetScheduledAgent[] {
+		return this.scheduledSource();
+	}
+
+	/** Live external tasks plus recently settled ones lingering for 4s. */
+	private externalTasks(): ExternalTaskSnapshot[] {
+		const now = this.clock.now();
+		return this.externalTaskSnapshots
+			.filter(
+				(task) =>
+					task.status === "running" ||
+					task.id === this.viewingTaskId ||
+					(task.endedAt != null && now - task.endedAt < FINISHED_LINGER_MS),
+			)
+			.sort((a, b) => a.startedAt - b.startedAt);
+	}
+
 	/**
 	 * Runs sit above the agents rather than interleaved by start time: a run owns
 	 * most of the agents under it, so listing the container first is what makes
@@ -743,8 +910,11 @@ export class FleetList {
 	private roster(): FleetEntry[] {
 		return [
 			{ kind: "main" },
+			...(this.steps.length > 0 ? [{ kind: "steps" as const, steps: this.steps }] : []),
 			...this.workflows().map((workflow) => ({ kind: "workflow" as const, workflow })),
 			...this.agentRecords().map((record) => ({ kind: "agent" as const, record })),
+			...this.scheduledAgents().map((job) => ({ kind: "scheduled" as const, job })),
+			...this.externalTasks().map((task) => ({ kind: "task" as const, task })),
 		];
 	}
 
@@ -765,7 +935,7 @@ export class FleetList {
 		// While an overlay is open, let it own all input. Checked before the focus
 		// test below, which would otherwise read the dialog holding the keyboard as
 		// "the user left the list" and reset the selection out from under it.
-		if (this.viewerClose || this.viewingWorkflowId) return undefined;
+		if (this.hasOpenOverlay()) return undefined;
 		// Input listeners fire BEFORE the focused component, and dialogs
 		// (ctx.ui.select/confirm/input, pi's own menus) swap the prompt editor out
 		// while getEditorText() still reads the detached — empty — editor. So when
@@ -861,6 +1031,69 @@ export class FleetList {
 			this.deactivate();
 			return;
 		}
+		if (entry.kind === "steps") {
+			this.viewingSteps = true;
+			let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
+			void ui
+				.custom<undefined>(
+					(tui, theme, keybindings, done) => {
+						overlayOptions = getConversationOverlayOptions(tui);
+						this.viewerClose = () => done(undefined);
+						return new StepsChecklistViewer(tui, () => this.steps, theme, done, keybindings);
+					},
+					{
+						overlay: true,
+						overlayOptions: () => overlayOptions,
+					},
+				)
+				.then(
+					() => this.clearViewer(),
+					() => this.clearViewer(),
+				);
+			return;
+		}
+		if (entry.kind === "scheduled") {
+			if (this.openScheduled) {
+				this.viewingWorkflowId = `scheduled:${entry.job.id}`;
+				void Promise.resolve(this.openScheduled(entry.job.id)).then(
+					() => this.clearViewer(),
+					() => this.clearViewer(),
+				);
+			} else {
+				ui.notify(`Scheduled "${entry.job.name}" (${entry.job.schedule}).`, "info");
+			}
+			return;
+		}
+		if (entry.kind === "task") {
+			const taskId = entry.task.id;
+			this.viewingTaskId = taskId;
+			let overlayOptions = getConversationOverlayOptions({ mode: "regular" });
+			void ui
+				.custom<undefined>(
+					(tui, theme, _keybindings, done) => {
+						overlayOptions = getConversationOverlayOptions(tui);
+						this.viewerClose = () => done(undefined);
+						return new TaskOutputViewer(
+							tui,
+							() => this.externalTaskSnapshots.find((t) => t.id === taskId),
+							() => this.externalTaskControls?.(taskId),
+							theme,
+							done,
+							(message, type) => this.ui?.notify(message, type),
+							this.clock,
+						);
+					},
+					{
+						overlay: true,
+						overlayOptions: () => overlayOptions,
+					},
+				)
+				.then(
+					() => this.clearViewer(),
+					() => this.clearViewer(),
+				);
+			return;
+		}
 		if (entry.kind === "workflow") {
 			if (!this.workflowSource?.().some((run) => run.id === entry.workflow.id) || !this.openWorkflow) {
 				ui.notify(`workflow: ${entry.workflow.name} (${entry.workflow.status}).`, "error");
@@ -939,11 +1172,18 @@ export class FleetList {
 		// still feels natural if the list reordered (an earlier agent finished)
 		// while the overlay was open. If that agent is gone, leave the index for
 		// update()'s clamp to settle.
-		const viewed = this.viewingAgentId ?? this.viewingWorkflowId;
-		if (viewed !== undefined) {
-			const idx = this.roster().findIndex((e) =>
-				e.kind === "agent" ? e.record.id === viewed : e.kind === "workflow" ? e.workflow.id === viewed : false,
-			);
+		const viewed = this.viewingAgentId ?? this.viewingWorkflowId ?? this.viewingTaskId;
+		if (this.viewingSteps) {
+			const idx = this.roster().findIndex((e) => e.kind === "steps");
+			if (idx >= 0) this.selectedIndex = idx;
+		} else if (viewed !== undefined) {
+			const idx = this.roster().findIndex((e) => {
+				if (e.kind === "agent") return e.record.id === viewed;
+				if (e.kind === "workflow") return e.workflow.id === viewed;
+				if (e.kind === "task") return e.task.id === viewed;
+				if (e.kind === "scheduled") return `scheduled:${e.job.id}` === viewed;
+				return false;
+			});
 			if (idx >= 0) this.selectedIndex = idx;
 		}
 		if (acknowledge && this.viewingAgentId) {
@@ -960,13 +1200,23 @@ export class FleetList {
 		this.viewerClose = undefined;
 		this.viewingAgentId = undefined;
 		this.viewingWorkflowId = undefined;
+		this.viewingTaskId = undefined;
+		this.viewingSteps = false;
 		this.update();
 	}
 
 	// ---- Rendering ----
 
+	private summaryExtras(): FleetSummaryExtras {
+		return {
+			steps: this.steps,
+			externalTasks: this.externalTasks(),
+			scheduled: this.scheduledAgents(),
+		};
+	}
+
 	private renderBar(width: number, theme: Theme): string[] {
-		const rows = this.roster().slice(1) as (WorkflowEntry | AgentEntry)[];
+		const rows = this.roster().slice(1) as RosterRow[];
 		if ((this.journal.collapsed && !this.active) || rows.length === 0) {
 			return [
 				renderFleetSummary(
@@ -977,6 +1227,7 @@ export class FleetList {
 					width,
 					theme,
 					this.journal.overflowCount,
+					this.summaryExtras(),
 				),
 			];
 		}
@@ -999,6 +1250,7 @@ export class FleetList {
 						width,
 						theme,
 						this.journal.overflowCount,
+						this.summaryExtras(),
 					)
 				: truncateToWidth(`  ${theme.fg("dim", hint)}`, width),
 		);
@@ -1051,12 +1303,7 @@ export class FleetList {
 		}
 		for (let a = start; a < start + visible; a++) {
 			const row = rows[a]!;
-			lines.push(
-				row.kind === "workflow"
-					? this.renderWorkflowRow(a + 1, sel, row.workflow, width, theme)
-					: // Every agent row's cells were computed above.
-						this.renderAgentRow(a + 1, sel, row.record, width, theme, cells.get(row.record)!, colWidths),
-			);
+			lines.push(this.renderRosterRow(a + 1, sel, row, width, theme, cells, colWidths));
 		}
 		if (hiddenBelow > 0) {
 			lines.push(
@@ -1079,6 +1326,87 @@ export class FleetList {
 
 	private bullet(rosterIndex: number, sel: number, theme: Theme): string {
 		return rosterIndex === sel ? theme.fg("accent", "●") : theme.fg("dim", "○");
+	}
+
+	private renderRosterRow(
+		rosterIndex: number,
+		sel: number,
+		row: RosterRow,
+		width: number,
+		theme: Theme,
+		cells: Map<AgentRecord, string[]>,
+		colWidths: number[],
+	): string {
+		switch (row.kind) {
+			case "steps":
+				return this.renderStepsRow(rosterIndex, sel, row.steps, width, theme);
+			case "workflow":
+				return this.renderWorkflowRow(rosterIndex, sel, row.workflow, width, theme);
+			case "agent":
+				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, colWidths);
+			case "scheduled":
+				return this.renderScheduledRow(rosterIndex, sel, row.job, width, theme);
+			case "task":
+				return this.renderExternalTaskRow(rosterIndex, sel, row.task, width, theme);
+		}
+	}
+
+	private renderStepsRow(
+		rosterIndex: number,
+		sel: number,
+		steps: readonly StepItem[],
+		width: number,
+		theme: Theme,
+	): string {
+		const selected = rosterIndex === sel;
+		const done = steps.filter((s) => s.status === "done").length;
+		const active = steps.find((s) => s.status === "in_progress");
+		const kind = theme.fg(selected ? "text" : "muted", "steps");
+		const label = active ? `[${done}/${steps.length}] ${active.title}` : `[${done}/${steps.length}] checklist`;
+		const title = selected ? theme.fg("text", label) : label;
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${title}`;
+		const activeStyle = stepStatusStyle(active ? "in_progress" : done === steps.length ? "done" : "pending");
+		const stats = `${theme.fg(activeStyle.color, activeStyle.glyph)} ${done}/${steps.length} done`;
+		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
+	}
+
+	private renderScheduledRow(
+		rosterIndex: number,
+		sel: number,
+		job: FleetScheduledAgent,
+		width: number,
+		theme: Theme,
+	): string {
+		const selected = rosterIndex === sel;
+		const kind = theme.fg(selected ? "text" : "muted", "schedule");
+		const label = `${job.name} (${job.schedule})`;
+		const name = selected ? theme.fg("text", label) : label;
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${name}`;
+		const state = job.quotaParked ? "parked" : job.nextRun ? `next ${job.nextRun}` : "scheduled";
+		const stats = `${job.subagentType} · ${state}`;
+		return rightAlign(left, selected ? theme.fg("text", stats) : theme.fg("dim", stats), width);
+	}
+
+	private renderExternalTaskRow(
+		rosterIndex: number,
+		sel: number,
+		task: ExternalTaskSnapshot,
+		width: number,
+		theme: Theme,
+	): string {
+		const selected = rosterIndex === sel;
+		const kind = theme.fg(selected ? "text" : "muted", task.kind);
+		const label = task.isDaemon ? `${task.title} [daemon]` : task.title;
+		const name = selected ? theme.fg("text", label) : label;
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${name}`;
+		const style = externalTaskStyle(task.status);
+		const elapsed = formatFleetElapsed((task.endedAt ?? this.clock.now()) - task.startedAt);
+		const stats = [
+			theme.fg(style.color, `${style.glyph} ${style.label}`),
+			...(task.stats ? [task.stats] : []),
+			elapsed,
+		].join(" · ");
+		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
 	}
 
 	/**

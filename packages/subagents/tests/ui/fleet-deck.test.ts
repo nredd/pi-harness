@@ -1,0 +1,769 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { toolCalls } from "@nredd/pi-test-lib/faux";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { AgentManager } from "../../src/agent-manager.ts";
+import type { Clock, TimerHandle } from "../../src/clock.ts";
+import { type OutboxMessage, tryForwardWakeup } from "../../src/completion-outbox.ts";
+import {
+	type ExternalTaskControls,
+	type ExternalTaskSnapshot,
+	isStepsSnapshot,
+	isTasksChangedPayload,
+	STEPS_CHANGED_EVENT,
+	STEPS_QUERY_EVENT,
+	type StepItem,
+	type StepsQueryPayload,
+	type StepsSnapshot,
+	SUBAGENT_COMPLETED_EVENT,
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksQueryPayload,
+	WAKEUP_ENQUEUE_EVENT,
+	type WakeupEnqueuePayload,
+} from "../../src/events.ts";
+import { createSubagentsExtension } from "../../src/index.ts";
+import type { AgentRecord } from "../../src/types.ts";
+import {
+	FLEET_COLLAPSE_KEY,
+	FleetList,
+	type FleetScheduledAgent,
+	type FleetUICtx,
+	renderFleetSummary,
+	STOP_ALL_KEY,
+} from "../../src/ui/fleet-list.ts";
+import { bootPi } from "../fixtures/boot-extension.ts";
+import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
+
+const theme = {
+	fg: (_color: string, text: string) => text,
+	bold: (text: string) => text,
+};
+
+class ManualClock implements Clock {
+	t = 10_000;
+	now(): number {
+		return this.t;
+	}
+	setTimeout(_fn: () => void, _ms: number): TimerHandle {
+		return { cancel() {} };
+	}
+	setInterval(_fn: () => void, _ms: number): TimerHandle {
+		return { cancel() {} };
+	}
+}
+
+function makeAgent(id: string, status: AgentRecord["status"] = "running"): AgentRecord {
+	return {
+		id,
+		type: "worker",
+		description: `Agent ${id}`,
+		status,
+		startedAt: 1_000,
+		toolUses: 0,
+		compactionCount: 0,
+		depth: 1,
+		lifetimeUsage: { input: 0, output: 0, cacheWrite: 0, cost: 0 },
+		session: {} as AgentRecord["session"],
+	};
+}
+
+function makeTask(id: string, overrides: Partial<ExternalTaskSnapshot> = {}): ExternalTaskSnapshot {
+	return {
+		id,
+		kind: "command",
+		title: `task ${id}`,
+		status: "running",
+		startedAt: 1_000,
+		summary: "running",
+		...overrides,
+	};
+}
+
+function createFleetHarness(agents: AgentRecord[] = []) {
+	const clock = new ManualClock();
+	const manager = {
+		listAgents: () => agents,
+		abort: vi.fn(() => true),
+		steer: vi.fn(),
+	} as unknown as AgentManager;
+	const fleet = new FleetList(
+		manager,
+		new Map(),
+		() => false,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		() => false,
+		() => [],
+		clock,
+	);
+
+	let widgetFactory:
+		| ((tui: unknown, th: typeof theme) => { render(w: number): string[]; invalidate(): void; dispose?(): void })
+		| undefined;
+	let inputHandler: ((data: string) => { consume?: boolean; data?: string } | undefined) | undefined;
+	const customCalls: Array<{
+		factory: (
+			tui: unknown,
+			th: typeof theme,
+			kb: unknown,
+			done: (r: undefined) => void,
+		) => {
+			render(w: number): string[];
+			invalidate(): void;
+			dispose?(): void;
+		};
+		resolve: () => void;
+		reject: () => void;
+	}> = [];
+	const notify = vi.fn();
+	const ui: FleetUICtx = {
+		setWidget(_key, content) {
+			widgetFactory = typeof content === "function" ? content : undefined;
+		},
+		onTerminalInput(handler) {
+			inputHandler = handler;
+			return () => {
+				inputHandler = undefined;
+			};
+		},
+		getEditorText: () => "",
+		notify,
+		custom(factory, options) {
+			if (typeof options?.overlayOptions === "function") options.overlayOptions();
+			return new Promise((resolve, reject) => {
+				customCalls.push({
+					factory: factory as (typeof customCalls)[number]["factory"],
+					resolve: () => resolve(undefined as never),
+					reject: () => reject(new Error("closed")),
+				});
+			});
+		},
+	};
+	fleet.setUICtx(ui);
+	const render = (width = 120) => {
+		if (!widgetFactory) return undefined;
+		return widgetFactory({ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" }, theme).render(width);
+	};
+	return { fleet, clock, ui, notify, customCalls, render, sendKey: (data: string) => inputHandler?.(data) };
+}
+
+describe("event contract boundary guards", () => {
+	it("validates StepsSnapshot and TasksChangedPayload shapes", () => {
+		expect(isStepsSnapshot(undefined)).toBe(false);
+		expect(isStepsSnapshot("nope")).toBe(false);
+		expect(isStepsSnapshot({ version: 2, sessionId: "s", steps: [] })).toBe(false);
+		expect(isStepsSnapshot({ version: 1, sessionId: 1, steps: [] })).toBe(false);
+		expect(isStepsSnapshot({ version: 1, sessionId: "s", steps: "bad" })).toBe(false);
+		expect(isStepsSnapshot({ version: 1, sessionId: "s", steps: [], updatedAt: 1 })).toBe(true);
+
+		expect(isTasksChangedPayload(null)).toBe(false);
+		expect(isTasksChangedPayload({ version: 2, sessionId: "s", tasks: [], getControls: () => undefined })).toBe(false);
+		expect(isTasksChangedPayload({ version: 1, sessionId: "s", tasks: [], getControls: "no" })).toBe(false);
+		expect(isTasksChangedPayload({ version: 1, sessionId: "s", tasks: [], getControls: () => undefined })).toBe(true);
+	});
+});
+
+describe("renderFleetSummary unified deck", () => {
+	it("combines active step badge and compact live counts (singular and plural)", () => {
+		const steps: StepItem[] = [
+			{ title: "Setup", status: "done" },
+			{ title: "Run tests", status: "in_progress" },
+			{ title: "Deploy", status: "pending" },
+		];
+		const tasks: ExternalTaskSnapshot[] = [
+			makeTask("c1", { kind: "command" }),
+			makeTask("m1", { kind: "monitor" }),
+			makeTask("s1", { kind: "schedule", status: "failed" }),
+		];
+		const line = stripTerminalSequences(
+			renderFleetSummary([makeAgent("a1"), makeAgent("a2")], [], 1, false, 200, theme, 0, {
+				steps,
+				externalTasks: tasks,
+			}),
+		);
+		expect(line).toBe(
+			`[1 failed, 1 parked] [1/3] Run tests · 2 agents · 1 cmd · 1 monitor · 1 schedule · 1 parked · ${FLEET_COLLAPSE_KEY} to expand`,
+		);
+
+		// Plural counts + no in_progress step falls back to `[done/total] steps`.
+		const line2 = stripTerminalSequences(
+			renderFleetSummary([makeAgent("a1")], [], 0, false, 200, theme, 0, {
+				steps: [{ title: "All done", status: "done" }],
+				externalTasks: [
+					makeTask("c1", { kind: "command" }),
+					makeTask("c2", { kind: "command" }),
+					makeTask("m1", { kind: "monitor" }),
+					makeTask("m2", { kind: "monitor" }),
+				],
+				scheduled: [
+					{ id: "j1", name: "nightly", schedule: "0 0 * * *", subagentType: "worker", runCount: 0 },
+					{ id: "j2", name: "hourly", schedule: "0 * * * *", subagentType: "worker", runCount: 1 },
+				],
+			}),
+		);
+		expect(line2).toBe(`[1/1] steps · 1 agent · 2 cmds · 2 monitors · 2 schedules · ${FLEET_COLLAPSE_KEY} to expand`);
+
+		// External tasks only (no steps, no agents).
+		const line3 = stripTerminalSequences(
+			renderFleetSummary([], [], 0, false, 200, theme, 0, {
+				externalTasks: [makeTask("c1", { kind: "command" })],
+			}),
+		);
+		expect(line3).toBe(`1 cmd · ${FLEET_COLLAPSE_KEY} to expand`);
+	});
+});
+
+describe("FleetList unified deck navigation, overlays, lingering, and stop-all", () => {
+	it("auto-hides when empty and shows/expands steps, scheduled agents, and external tasks with 4s linger", async () => {
+		const h = createFleetHarness();
+		h.fleet.update();
+		expect(h.render()).toBeUndefined();
+
+		const stepsSnapshot: StepsSnapshot = {
+			version: 1,
+			sessionId: "s1",
+			updatedAt: h.clock.now(),
+			steps: [
+				{ title: "Build", status: "done" },
+				{ title: "Test", status: "in_progress" },
+			],
+		};
+		const scheduled: FleetScheduledAgent[] = [
+			{ id: "job-1", name: "lint", schedule: "*/5 * * * *", subagentType: "worker", nextRun: "in 5m", runCount: 1 },
+			{ id: "job-2", name: "parked-job", schedule: "+10m", subagentType: "worker", quotaParked: true, runCount: 0 },
+			{ id: "job-3", name: "plain-job", schedule: "0 9 * * *", subagentType: "worker", runCount: 0 },
+		];
+		const stopCmd = vi.fn();
+		const stopFail = vi.fn(() => Promise.reject(new Error("stop failed")));
+		const controlsMap = new Map<string, ExternalTaskControls>([
+			[
+				"cmd-1",
+				{
+					readOutput: () => ({ lines: ["hello"], status: "running", summary: "ok" }),
+					stop: stopCmd,
+				},
+			],
+			[
+				"mon-1",
+				{
+					readOutput: () => ({ lines: [], status: "running", summary: "watching" }),
+					stop: stopFail,
+				},
+			],
+		]);
+		const tasks: ExternalTaskSnapshot[] = [
+			makeTask("cmd-1", { kind: "command", title: "dev server", isDaemon: true, stats: "pid 1", startedAt: 9_000 }),
+			makeTask("mon-1", { kind: "monitor", title: "watch ci", status: "running", startedAt: 9_500 }),
+			makeTask("no-ctrl", { kind: "command", title: "uncontrolled", status: "running", startedAt: 9_600 }),
+			makeTask("done-linger", {
+				kind: "command",
+				title: "recent build",
+				status: "completed",
+				startedAt: 5_000,
+				endedAt: 8_000,
+			}),
+			makeTask("done-expired", {
+				kind: "command",
+				title: "old build",
+				status: "completed",
+				startedAt: 1_000,
+				endedAt: 2_000,
+			}),
+		];
+
+		h.fleet.setSteps(stepsSnapshot);
+		h.fleet.setScheduledSource(() => scheduled);
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks,
+			getControls: (id) => controlsMap.get(id),
+		});
+		h.fleet.update();
+
+		// Collapsed summary bar.
+		const collapsed = h.render(140)!;
+		expect(collapsed).toHaveLength(1);
+		expect(collapsed[0]).toContain("[1/2] Test");
+		expect(collapsed[0]).toContain("3 cmds");
+		expect(collapsed[0]).toContain("1 monitor");
+		expect(collapsed[0]).toContain("3 schedules");
+
+		// Activate drawer with ↓ and navigate through rows (also exercises overflow summarizeHidden).
+		h.sendKey("\x1b[B"); // down -> active, selectedIndex = 0 (main)
+		const expanded = h.render(120)!.join("\n");
+		expect(expanded).toContain("steps");
+		expect(expanded).toContain("[1/2] Test");
+		expect(expanded).toContain("schedule");
+		expect(expanded).toContain("lint (*/5 * * * *)");
+		expect(expanded).toContain("next in 5m");
+		expect(expanded).toContain("parked");
+		expect(expanded).toContain("plain-job");
+		expect(expanded).toContain("scheduled");
+		expect(expanded).toContain("↓ 4 more:");
+
+		// Scroll down to reveal external tasks and exercise top overflow summary (steps/scheduled).
+		for (let i = 0; i < 8; i++) h.sendKey("\x1b[B");
+		const scrolled = h.render(120)!.join("\n");
+		expect(scrolled).toContain("↑ ");
+		expect(scrolled).toContain("dev server [daemon]");
+		expect(scrolled).toContain("recent build");
+		expect(scrolled).not.toContain("old build");
+
+		// Press Enter on the last external task (`uncontrolled`) -> opens TaskOutputViewer.
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(1);
+		// While overlay is open, toggleCollapse and keys are ignored.
+		h.fleet.toggleCollapse();
+		expect(h.sendKey("\x1b[B")).toBeUndefined();
+		const taskOverlay = h.customCalls[0]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			() => h.customCalls[0]!.resolve(),
+		);
+		expect(taskOverlay.render(80).join("\n")).toContain("uncontrolled");
+		h.customCalls[0]!.resolve();
+		await Promise.resolve();
+
+		// Open cmd-1 (which has controls) and press `k` inside TaskOutputViewer to exercise notify callback + dispose viewerClose.
+		h.sendKey("\x1b[A"); // up -> mon-1
+		h.sendKey("\x1b[A"); // up -> cmd-1
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(2);
+		const cmdDone = vi.fn(() => h.customCalls[1]!.resolve());
+		const cmdOverlay = h.customCalls[1]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			cmdDone,
+		) as { render(w: number): string[]; handleInput?(data: string): void; dispose?(): void };
+		cmdOverlay.handleInput?.("k");
+		await Promise.resolve();
+		expect(h.notify).toHaveBeenCalledWith('Stopped "dev server".', "info");
+		cmdDone();
+		await Promise.resolve();
+
+		// Double-press ctrl+shift+k stops running external tasks too.
+		stopCmd.mockClear();
+		h.fleet.setStopAll(() => ({ agents: 1, workflows: 0 }));
+		h.sendKey("\x1b[75;6u"); // ctrl+shift+k first press (arms)
+		h.sendKey("\x1b[75;6u"); // ctrl+shift+k second press (executes)
+		expect(stopCmd).toHaveBeenCalledTimes(1);
+		expect(stopFail).toHaveBeenCalledTimes(1);
+		expect(h.notify).toHaveBeenLastCalledWith("Stopped 1 agent(s), 0 workflow(s), and 2 task(s).", "info");
+
+		// Test STOP_ALL_KEY constant export is wired.
+		expect(STOP_ALL_KEY).toBe("ctrl+shift+k");
+
+		// Clearing all sources auto-hides the widget.
+		h.fleet.setSteps(undefined);
+		h.fleet.setExternalTasks(undefined);
+		h.fleet.setScheduledSource(() => []);
+		h.fleet.update();
+		expect(h.render()).toBeUndefined();
+		h.fleet.dispose();
+	});
+
+	it("opens StepsChecklistViewer, ScheduledAgent action/fallback, and handles overlay reject paths", async () => {
+		const h = createFleetHarness();
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [
+				{ title: "Done step", status: "done" },
+				{ title: "Failed step", status: "failed" },
+			],
+		});
+		const openScheduled = vi.fn<(_id: string) => Promise<void>>(() => Promise.reject(new Error("cancelled")));
+		h.fleet.setScheduledSource(
+			() => [{ id: "j1", name: "cron-a", schedule: "5m", subagentType: "worker", runCount: 0 }],
+			openScheduled,
+		);
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s1",
+			tasks: [
+				makeTask("t-matched", { status: "matched", endedAt: 9_000, startedAt: 1_000 }),
+				makeTask("t-run-1", { status: "running", startedAt: 2_000 }),
+				makeTask("t-run-2", { status: "running", startedAt: 3_000 }),
+				makeTask("t-stopped", { status: "stopped", endedAt: 9_000, startedAt: 4_000 }),
+				makeTask("t-failed", { status: "failed", endedAt: 9_000, startedAt: 5_000 }),
+			],
+			getControls: () => undefined,
+		});
+		h.fleet.update();
+
+		// Activate and select StepsEntry (index 1).
+		h.sendKey("\x1b[B"); // active, index 0
+		h.sendKey("\x1b[B"); // index 1 = steps
+		expect(h.render(120)!.join("\n")).toContain("[1/2] checklist");
+		// Overflow below includes t-failed, t-stopped, t-run-1, t-run-2 -> exercises externalTaskBucket("failed").
+		expect(h.render(120)!.join("\n")).toContain("1 failed");
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(1);
+		const stepsDone = vi.fn(() => h.customCalls[0]!.resolve());
+		const stepsOverlay = h.customCalls[0]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			stepsDone,
+		);
+		expect(stepsOverlay.render(60).join("\n")).toContain("Done step");
+		// Resolve path when steps were cleared before close (idx === -1).
+		h.fleet.setSteps(undefined);
+		stepsDone();
+		await Promise.resolve();
+
+		// Re-add failed steps, open and reject path, and scroll past steps so failed steps sits in top overflow.
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 2,
+			steps: [
+				{ title: "Done step", status: "done" },
+				{ title: "Failed step", status: "failed" },
+			],
+		});
+		h.fleet.update();
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(2);
+		h.customCalls[1]!.reject();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Scroll down to put failed steps in top overflow (exercises rowBucket(steps) -> "failed").
+		for (let i = 0; i < 6; i++) h.sendKey("\x1b[B");
+		expect(h.render(120)!.join("\n")).toContain("↑ ");
+
+		// Switch steps to all-done and keep in top overflow (exercises rowBucket(steps) -> "done").
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 3,
+			steps: [{ title: "Only", status: "done" }],
+		});
+		h.fleet.update();
+		expect(h.render(120)!.join("\n")).toContain("↑ ");
+
+		// Move back up to steps (index 1) -> render all-done steps row.
+		for (let i = 0; i < 6; i++) h.sendKey("\x1b[A");
+		expect(h.render(120)!.join("\n")).toContain("1/1 done");
+
+		// Select ScheduledAgentEntry (index 2) -> renders selected scheduled row!
+		h.sendKey("\x1b[B");
+		expect(h.render(120)!.join("\n")).toContain("cron-a (5m)");
+		// Resolve path for openScheduled.
+		openScheduled.mockImplementationOnce(() => Promise.resolve());
+		h.sendKey("\r");
+		expect(openScheduled).toHaveBeenCalledWith("j1");
+		await Promise.resolve();
+
+		// Reject path for openScheduled.
+		h.sendKey("\r");
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Without openScheduled callback, notifies info.
+		h.fleet.setScheduledSource(() => [
+			{ id: "j1", name: "cron-a", schedule: "5m", subagentType: "worker", runCount: 0 },
+		]);
+		h.sendKey("\r");
+		expect(h.notify).toHaveBeenCalledWith('Scheduled "cron-a" (5m).', "info");
+
+		// Rejecting TaskOutputViewer also clears viewing state cleanly, and dispose closes an open viewer.
+		h.sendKey("\x1b[B"); // index 3 = t-matched
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(3);
+		h.customCalls[2]!.reject();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Open again and dispose while open -> exercises viewerClose() on Steps/Task overlays.
+		h.sendKey("\r");
+		expect(h.customCalls).toHaveLength(4);
+		const disposeDone = vi.fn();
+		h.customCalls[3]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			disposeDone,
+		);
+		h.fleet.dispose();
+		expect(disposeDone).toHaveBeenCalledWith(undefined);
+
+		// Also cover viewerClose() when disposing while StepsChecklistViewer is open.
+		const h2 = createFleetHarness();
+		h2.fleet.setSteps({ version: 1, sessionId: "s2", updatedAt: 1, steps: [{ title: "S", status: "pending" }] });
+		h2.fleet.update();
+		h2.sendKey("\x1b[B"); // main
+		h2.sendKey("\x1b[B"); // steps
+		h2.sendKey("\r");
+		const stepsDisposeDone = vi.fn();
+		h2.customCalls[0]!.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			stepsDisposeDone,
+		);
+		h2.fleet.dispose();
+		expect(stepsDisposeDone).toHaveBeenCalledWith(undefined);
+	});
+});
+
+describe("tryForwardWakeup", () => {
+	function makeOutboxMessage(status: OutboxMessage["details"]["status"]): OutboxMessage {
+		return {
+			content: "<task-notification>done</task-notification>",
+			details: {
+				id: "agent-1",
+				description: "test",
+				status,
+				toolUses: 1,
+				turnCount: 1,
+				totalTokens: 10,
+				totalCost: 0,
+				durationMs: 100,
+				resultPreview: "ok",
+			},
+		};
+	}
+
+	it("returns false when no listener handles the wakeup and true when handled() is invoked", () => {
+		const emitted: Array<{ channel: string; payload: unknown }> = [];
+		const noListener = tryForwardWakeup(
+			(channel, payload) => emitted.push({ channel, payload }),
+			makeOutboxMessage("completed"),
+			"sess-1",
+			1234,
+		);
+		expect(noListener).toBe(false);
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]!.channel).toBe(WAKEUP_ENQUEUE_EVENT);
+		const payload = emitted[0]!.payload as WakeupEnqueuePayload;
+		expect(payload.notice).toEqual({
+			version: 1,
+			sessionId: "sess-1",
+			senderId: "agent-1",
+			kind: "subagent",
+			priority: "normal",
+			timestamp: 1234,
+			content: "<task-notification>done</task-notification>",
+		});
+
+		let seenPriority: string | undefined;
+		const handled = tryForwardWakeup(
+			(_channel, raw) => {
+				const p = raw as WakeupEnqueuePayload;
+				seenPriority = p.notice.priority;
+				p.handled?.();
+			},
+			makeOutboxMessage("error"),
+			"sess-1",
+			5678,
+		);
+		expect(handled).toBe(true);
+		expect(seenPriority).toBe("high");
+
+		let abortedPriority: string | undefined;
+		tryForwardWakeup(
+			(_channel, raw) => {
+				abortedPriority = (raw as WakeupEnqueuePayload).notice.priority;
+			},
+			makeOutboxMessage("aborted"),
+			"sess-1",
+			5679,
+		);
+		expect(abortedPriority).toBe("high");
+	});
+});
+
+describe("extension cross-package events wiring", () => {
+	it("subscribes and queries steps/tasks on session_start, session_tree, and session_compact", async () => {
+		const homeDir = makeTestTempDir("fleet-deck-home-", onTestFinished);
+		mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+		writeFileSync(join(homeDir, ".pi", "agent", "subagents.json"), JSON.stringify({ scheduling: true }));
+		const { pi, handlers, bus, tools } = bootPi({}, { deliverEvents: true });
+		createSubagentsExtension({ homeDir })(pi);
+
+		let stepsQueryCount = 0;
+		let tasksQueryCount = 0;
+		const unsubStepsQuery = bus.on(STEPS_QUERY_EVENT, (raw) => {
+			stepsQueryCount++;
+			const q = raw as StepsQueryPayload;
+			q.reply({
+				version: 1,
+				sessionId: "sess-a",
+				updatedAt: Date.now(),
+				steps: [{ title: "Verify", status: "in_progress" }],
+			});
+		});
+		const unsubTasksQuery = bus.on(TASKS_QUERY_EVENT, (raw) => {
+			tasksQueryCount++;
+			const q = raw as TasksQueryPayload;
+			q.reply({
+				version: 1,
+				sessionId: "sess-a",
+				tasks: [makeTask("cmd-9")],
+				getControls: () => undefined,
+			});
+		});
+
+		let renderedWidget: (() => string[]) | undefined;
+		const inputHandlers: Array<(data: string) => { consume?: boolean; data?: string } | undefined> = [];
+		const select = vi.fn(async () => undefined);
+		const ctx = {
+			hasUI: true,
+			cwd: homeDir,
+			mode: "tui",
+			model: { provider: "anthropic", id: "claude-sonnet-4-20250514", name: "Sonnet" },
+			modelRegistry: { getAll: () => [], getAvailable: () => [] },
+			sessionManager: {
+				getSessionId: () => "sess-a",
+				getBranch: () => [],
+				getSessionFile: () => undefined,
+			},
+			ui: {
+				setWidget(key: string, content: unknown) {
+					if (key !== "fleet") return;
+					if (typeof content === "function") {
+						renderedWidget = () =>
+							(content as (t: unknown, th: typeof theme) => { render(w: number): string[] })(
+								{ requestRender: vi.fn(), terminal: { rows: 24 } },
+								theme,
+							).render(120);
+					} else {
+						renderedWidget = undefined;
+					}
+				},
+				onTerminalInput(handler: (data: string) => { consume?: boolean; data?: string } | undefined) {
+					inputHandlers.push(handler);
+					return () => {};
+				},
+				getEditorText: () => "",
+				notify: vi.fn(),
+				setStatus: vi.fn(),
+				select,
+				confirm: vi.fn(async () => false),
+				custom: vi.fn(),
+				addAutocompleteProvider: vi.fn(),
+			},
+		};
+
+		try {
+			await handlers.get("session_start")?.({}, ctx);
+			expect(stepsQueryCount).toBe(1);
+			expect(tasksQueryCount).toBe(1);
+			expect(renderedWidget?.()[0]).toContain("[0/1] Verify");
+			expect(renderedWidget?.()[0]).toContain("1 cmd");
+
+			// Live changed events update the widget; invalid or wrong-session payloads are ignored.
+			bus.emit(STEPS_CHANGED_EVENT, "invalid");
+			bus.emit(STEPS_CHANGED_EVENT, { version: 1, sessionId: "other-sess", steps: [], updatedAt: 1 });
+			bus.emit(TASKS_CHANGED_EVENT, null);
+			bus.emit(TASKS_CHANGED_EVENT, {
+				version: 1,
+				sessionId: "other-sess",
+				tasks: [],
+				getControls: () => undefined,
+			});
+			expect(renderedWidget?.()[0]).toContain("[0/1] Verify");
+
+			bus.emit(STEPS_CHANGED_EVENT, {
+				version: 1,
+				sessionId: "sess-a",
+				steps: [{ title: "Shipped", status: "done" }],
+				updatedAt: 2,
+			});
+			bus.emit(TASKS_CHANGED_EVENT, {
+				version: 1,
+				sessionId: "sess-a",
+				tasks: [makeTask("mon-2", { kind: "monitor" })],
+				getControls: () => undefined,
+			});
+			expect(renderedWidget?.()[0]).toContain("[1/1] steps");
+			expect(renderedWidget?.()[0]).toContain("1 monitor");
+
+			// session_tree and session_compact re-query both channels.
+			await handlers.get("session_tree")?.({}, ctx);
+			await handlers.get("session_compact")?.({}, ctx);
+			expect(stepsQueryCount).toBe(3);
+			expect(tasksQueryCount).toBe(3);
+
+			// Zero listeners degrade cleanly.
+			unsubStepsQuery();
+			unsubTasksQuery();
+			await handlers.get("session_compact")?.({}, ctx);
+			expect(renderedWidget).toBeUndefined();
+
+			// Schedule an agent job -> projected into FleetList, Enter opens showSchedulesMenu.
+			const agentTool = tools.get("Agent");
+			const schedRes = await agentTool?.execute(
+				"tc-sched-1",
+				{
+					subagent_type: "general-purpose",
+					description: "scheduled check",
+					prompt: "check status",
+					schedule: "1h",
+					name: "yearly-check",
+				},
+				undefined,
+				undefined,
+				ctx,
+			);
+			expect(schedRes?.content?.[0]?.text).toContain("Scheduled");
+			expect(renderedWidget?.()[0]).toContain("1 schedule");
+			// Activate drawer, select the scheduled job, press Enter -> invokes showSchedulesMenu (calls ctx.ui.select).
+			const fleetInput = inputHandlers[0];
+			fleetInput?.("\x1b[B"); // active, main
+			fleetInput?.("\x1b[B"); // scheduled job
+			fleetInput?.("\r");
+			await Promise.resolve();
+			expect(select).toHaveBeenCalled();
+		} finally {
+			await handlers.get("session_shutdown")?.({ reason: "quit" }, ctx);
+		}
+	});
+
+	it("hands off background completion delivery to session-kit when wakeup is handled", async () => {
+		const fixture = new ScenarioSession();
+		try {
+			fixture.physical("fauxchild", "child", [answer("CHILD DONE")]);
+			const received: WakeupEnqueuePayload[] = [];
+			let resolveCompleted!: () => void;
+			const completed = new Promise<void>((resolve) => {
+				resolveCompleted = resolve;
+			});
+			const h = await fixture.start({
+				factories: [
+					(pi) => {
+						pi.events.on(SUBAGENT_COMPLETED_EVENT, () => resolveCompleted());
+						pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
+							const payload = raw as WakeupEnqueuePayload;
+							received.push(payload);
+							payload.handled?.();
+						});
+					},
+				],
+			});
+			h.setResponses([toolCalls(spawn("bg wake", { model: "fauxchild/child" })), answer("SPAWNED")]);
+			await h.session.prompt("go");
+			await completed;
+			fixture.clock.advance(500);
+			expect(received.length).toBeGreaterThanOrEqual(1);
+			expect(received[0]!.notice.kind).toBe("subagent");
+			const notifications = h.session.messages.filter(
+				(m) => "customType" in m && m.customType === "subagent-notification",
+			);
+			expect(notifications).toHaveLength(0);
+		} finally {
+			await fixture.dispose();
+		}
+	});
+});

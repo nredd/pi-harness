@@ -88,7 +88,7 @@ import {
 } from "./agent-types.ts";
 import { inChildSessionContext } from "./child-context.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { CompletionOutbox } from "./completion-outbox.ts";
+import { CompletionOutbox, tryForwardWakeup } from "./completion-outbox.ts";
 import { agentNotFound, createStopActions, isLiveWorkflow, registerControlTools } from "./control-tools.ts";
 import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
@@ -105,12 +105,20 @@ import {
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	isStepsSnapshot,
+	isTasksChangedPayload,
+	STEPS_CHANGED_EVENT,
+	STEPS_QUERY_EVENT,
+	type StepsSnapshot,
 	SUBAGENT_ANNOUNCE_SURVIVORS_EVENT,
 	SUBAGENT_COMPLETED_EVENT,
 	SUBAGENT_CREATED_EVENT,
 	SUBAGENT_FAILED_EVENT,
 	SUBAGENT_OTHER_SESSION_SURVIVOR_EVENT,
 	SUBAGENT_STARTED_EVENT,
+	TASKS_CHANGED_EVENT,
+	TASKS_QUERY_EVENT,
+	type TasksChangedPayload,
 } from "./events.ts";
 import { GroupJoinManager } from "./group-join.ts";
 import { resolveAgentDir } from "./home-paths.ts";
@@ -250,7 +258,7 @@ import {
 	getConversationOverlayOptions,
 	type ViewerBackgroundAction,
 } from "./ui/conversation-viewer.ts";
-import { FleetList, type FleetUICtx, type FleetWorkflow } from "./ui/fleet-list.ts";
+import { FleetList, type FleetScheduledAgent, type FleetUICtx, type FleetWorkflow } from "./ui/fleet-list.ts";
 import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "./ui/fleet-state.ts";
 import { renderNotification } from "./ui/notification-view.ts";
 import { showSchedulesMenu } from "./ui/schedule-menu.ts";
@@ -748,15 +756,23 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// the result (get_subagent_result, rpc consume) cancels it before it is sent.
 	const outbox = new CompletionOutbox(
 		(message) => {
-			pi.sendMessage<NotificationDetails>(
-				{
-					customType: "subagent-notification",
-					content: message.content,
-					display: true,
-					details: message.details,
-				},
-				{ deliverAs: "steer", triggerTurn: true },
+			const handedOff = tryForwardWakeup(
+				(channel, payload) => pi.events.emit(channel, payload),
+				message,
+				currentCtx?.sessionManager?.getSessionId?.() ?? "",
+				clock.now(),
 			);
+			if (!handedOff) {
+				pi.sendMessage<NotificationDetails>(
+					{
+						customType: "subagent-notification",
+						content: message.content,
+						display: true,
+						details: message.details,
+					},
+					{ deliverAs: "steer", triggerTurn: true },
+				);
+			}
 			for (const id of message.noticed ?? []) {
 				const record = manager.getRecord(id);
 				// A resume started since: that run's notice says nothing about this one.
@@ -1382,6 +1398,31 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// --- Cross-extension RPC via pi.events ---
 	let currentCtx: ExtensionContext | undefined;
 	let unwatchFleetSchedules: (() => void) | undefined;
+	let unwatchExternalSteps: (() => void) | undefined;
+	let unwatchExternalTasks: (() => void) | undefined;
+
+	function syncExternalDeck(ctx: ExtensionContext): void {
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		let stepsReply: StepsSnapshot | undefined;
+		pi.events.emit(STEPS_QUERY_EVENT, {
+			version: 1,
+			sessionId,
+			reply: (snapshot: StepsSnapshot | undefined) => {
+				stepsReply = snapshot;
+			},
+		});
+		fleet.setSteps(isStepsSnapshot(stepsReply) ? stepsReply : undefined);
+
+		let tasksReply: TasksChangedPayload | undefined;
+		pi.events.emit(TASKS_QUERY_EVENT, {
+			version: 1,
+			sessionId,
+			reply: (state: TasksChangedPayload | undefined) => {
+				tasksReply = state;
+			},
+		});
+		fleet.setExternalTasks(isTasksChangedPayload(tasksReply) ? tasksReply : undefined);
+	}
 	// RPC handlers + the `subagents:ready` broadcast are wired on `session_start`
 	// (a bound lifecycle event), not at factory time. pi runs every extension
 	// factory before the `extensions:` filter and only fires lifecycle events for
@@ -1503,7 +1544,22 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			fleet.setUICtx(ctx.ui as any);
 			watchHandoffKey(ctx.ui);
 			unwatchFleetSchedules ??= pi.events.on("subagents:scheduled", () => fleet.update());
+			unwatchExternalSteps ??= pi.events.on(STEPS_CHANGED_EVENT, (payload) => {
+				if (!isStepsSnapshot(payload)) return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				fleet.setSteps(payload);
+				fleet.update();
+			});
+			unwatchExternalTasks ??= pi.events.on(TASKS_CHANGED_EVENT, (payload) => {
+				if (!isTasksChangedPayload(payload)) return;
+				const activeSessionId = currentCtx?.sessionManager?.getSessionId?.();
+				if (activeSessionId && payload.sessionId && payload.sessionId !== activeSessionId) return;
+				fleet.setExternalTasks(payload);
+				fleet.update();
+			});
 		}
+		syncExternalDeck(ctx);
 		manager.clearCompleted(true);
 		const sessionFile = ctx.sessionManager?.getSessionFile?.();
 		if (sessionFile) {
@@ -1901,6 +1957,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		fleet.dispose();
 		unwatchFleetSchedules?.();
 		unwatchFleetSchedules = undefined;
+		unwatchExternalSteps?.();
+		unwatchExternalSteps = undefined;
+		unwatchExternalTasks?.();
+		unwatchExternalTasks = undefined;
 		unsubHandoffKey?.();
 		unsubHandoffKey = undefined;
 		handoffKeyUi = undefined;
@@ -2057,6 +2117,25 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	fleet.setParkedSource(
 		() => scheduler.list().filter((job) => job.enabled && job.quotaParked && job.lastStatus !== "running").length,
 	);
+	fleet.setScheduledSource(
+		() =>
+			scheduler
+				.list()
+				.filter((job) => job.enabled && !job.quotaParked)
+				.map(
+					(job): FleetScheduledAgent => ({
+						id: job.id,
+						name: job.name,
+						schedule: job.schedule,
+						subagentType: job.subagent_type,
+						nextRun: scheduler.getNextRun(job.id),
+						quotaParked: job.quotaParked,
+						lastStatus: job.lastStatus,
+						runCount: job.runCount,
+					}),
+				),
+		() => showSchedulesMenu(currentCtx as unknown as ExtensionCommandContext, scheduler),
+	);
 	const stopActions = createStopActions(
 		manager,
 		() => currentCtx,
@@ -2075,6 +2154,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 	pi.on("session_tree", (_event, ctx) => {
 		restoreFleetDisclosure(ctx);
+		syncExternalDeck(ctx);
+		fleet.update();
+	});
+	pi.on("session_compact", (_event, ctx) => {
+		syncExternalDeck(ctx);
 		fleet.update();
 	});
 	/** What the Agent tool row reads at render time, so its summary stays live. */
@@ -2614,14 +2698,18 @@ Terse command-style prompts produce shallow, generic work.
 			// wraps, so closing here would leave that padding untinted, and HTML export closes
 			// any open span per line anyway. No badge means no tint, so an uncolored agent
 			// renders exactly the line it always did.
+			const isExportSnapshot = Boolean(
+				context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent,
+			);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const rowBackground = hasAgentBadge(subagentType)
-				? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
-				: "";
+			const rowBackground =
+				hasAgentBadge(subagentType) && !isExportSnapshot
+					? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
+					: "";
 			const desc = typeof args.description === "string" ? args.description : "";
 			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: "toolTitle",
-				restoreBackground: rowBackground,
+				restoreBackground: rowBackground || undefined,
 				bold: true,
 			});
 			const requestedName = typeof args.name === "string" ? args.name : undefined;
