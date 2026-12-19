@@ -114,6 +114,20 @@ function trimBlank(lines: readonly string[]): string[] {
  * first; the clipped line count is added back to keep the overflow number exact.
  */
 const BODY_CLIP_MARGIN = 8;
+/**
+ * Wide enough that a host renderer wraps nothing: its row count at this width is
+ * the number of lines it drew, whatever the terminal width.
+ */
+const UNWRAPPED_WIDTH = 4096;
+
+/** The rows of one member body and what the hidden-line count needs beside them. */
+interface BodyLines {
+	lines: string[];
+	/** Source lines clipped away before rendering. */
+	extra: number;
+	/** Rows in `lines` that only exist because a longer line wrapped. */
+	wrapped: number;
+}
 
 function clippedResult(
 	result: NonNullable<GroupMember["state"]["result"]>,
@@ -147,13 +161,8 @@ function clippedResult(
 	return extra > 0 ? { result: { ...result, content }, extra } : { result, extra: 0 };
 }
 
-function renderBaseLines(
-	member: GroupMember,
-	theme: Theme,
-	width: number,
-	maxLines: number,
-): { lines: string[]; extra: number } {
-	if (!member.state.result) return { lines: [], extra: 0 };
+function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLines: number): BodyLines {
+	if (!member.state.result) return { lines: [], extra: 0, wrapped: 0 };
 	const prepared = clippedResult(member.state.result, maxLines + BODY_CLIP_MARGIN);
 	const base: ToolRenderers | undefined = member.base;
 	if (base?.renderResult) {
@@ -173,7 +182,12 @@ function renderBaseLines(
 			const lines = trimBlank(component.render(Math.max(1, width)));
 			// A host renderer that cannot read this tool's result shape draws an empty
 			// block here too; fall through to the text instead of leaving the body blank.
-			if (lines.length > 0) return { lines, extra: prepared.extra };
+			if (lines.length > 0) {
+				// Wrapping decides whether the body is cut, never how many lines the hint
+				// reports hidden: a wrapped row is not a line of the output.
+				const drawn = lines.length > maxLines ? trimBlank(component.render(UNWRAPPED_WIDTH)).length : lines.length;
+				return { lines, extra: prepared.extra, wrapped: Math.max(0, lines.length - drawn) };
+			}
 		} catch {
 			// Fall through to plain result text.
 		}
@@ -187,10 +201,10 @@ function renderBaseLines(
 		const kept = Number.isFinite(limit) ? diffLines.slice(0, limit) : diffLines;
 		const lines = trimBlank(kept);
 		if (lines.length > 0) {
-			return { lines, extra: diffLines.length - kept.length };
+			return { lines, extra: diffLines.length - kept.length, wrapped: 0 };
 		}
 	}
-	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra };
+	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, wrapped: 0 };
 }
 
 function hasText(value: string | undefined): value is string {
@@ -394,10 +408,14 @@ function groupBackground(members: readonly GroupMember[]): ThemeBg {
 	return pending ? "toolPendingBg" : "toolSuccessBg";
 }
 
-/** The widest whole hint that fits: the invitation, then the count, then a bare `+N`. */
+/**
+ * The widest whole hint that fits: the invitation, then the count, then a bare `+N`.
+ * A body cut inside its last wrapped line hides no whole line, so it shows no number.
+ */
 function overflowHint(hidden: number, width: number): string {
-	const count = `… ${hidden} more ${hidden === 1 ? "line" : "lines"}`;
-	const short = `+${hidden}`;
+	const counted = hidden > 0;
+	const count = counted ? `… ${hidden} more ${hidden === 1 ? "line" : "lines"}` : "… more";
+	const short = counted ? `+${hidden}` : "…";
 	return [`${count} · click to expand`, count].find((text) => visibleWidth(text) <= width) ?? short;
 }
 
@@ -483,7 +501,8 @@ function memberView(
 		lines.push(paintRow(theme, background, `    ${line}`, prefix, innerWidth, width));
 	}
 	if (truncated && !bodyExpanded) {
-		const hidden = totalBodyLines - MAX_VISIBLE_BODY_LINES;
+		// Four rows show at most four lines, so this never exceeds what is really hidden.
+		const hidden = totalBodyLines - body.wrapped - MAX_VISIBLE_BODY_LINES;
 		lines.push(
 			paintRow(
 				theme,

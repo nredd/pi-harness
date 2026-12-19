@@ -1678,6 +1678,92 @@ test("the overflow hint stays whole at narrow widths and keeps its click target"
 	);
 });
 
+/** An expanded run of two reads drawn by a wrapping host renderer; returns the first. */
+async function wrappedRead(content: AgentToolResult<unknown>["content"], args: Record<string, unknown> = {}) {
+	resetGrouping();
+	const wrapping: ToolRenderers = {
+		renderCall: () => new Text("call", 0, 0),
+		renderResult: (result: AgentToolResult<unknown>) =>
+			new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), 0, 0),
+	};
+	const definition = resolver("read", () => wrapping);
+	const first = createComponent("read", { path: "notes.md", ...args }, { content, details: {} }, { definition });
+	createComponent(
+		"read",
+		{ path: "peer.md" },
+		{ content: [{ type: "text", text: "peer" }], details: {} },
+		{ definition },
+	);
+	await tick();
+	first.setExpanded(true);
+	return first;
+}
+
+const hintRows = (lines: readonly string[]) => lines.filter((line) => /^(…|\+\d)/.test(line));
+const bullets = (count: number, words: number) =>
+	Array.from({ length: count }, (_, index) => `- item ${index + 1} ${"wrapped words ".repeat(words)}end`).join("\n");
+
+test("the hidden count of a wrapped body is in source lines at every width", async () => {
+	// 24 lines of about 180 cells: each wraps into two to five rows at these widths.
+	const file = await wrappedRead([{ type: "text", text: bullets(24, 12) }]);
+	for (const width of [140, 80, 54]) {
+		const lines = plain(file.render(width));
+		assert.deepEqual(hintRows(lines), ["… 20 more lines · click to expand"], `width ${width}`);
+		assert.ok(lines.some((line) => line.startsWith("- item 1 ")));
+	}
+	// Wide enough that nothing wraps: the same number.
+	assert.deepEqual(hintRows(plain(file.render(400))), ["… 20 more lines · click to expand"]);
+
+	const collapsed = plain(file.render(80));
+	const target = collapsed.indexOf("… 20 more lines · click to expand");
+	assert.equal(file.handleMouse(leftClick(target, collapsed.length))?.handled, true);
+	const opened = plain(file.render(80));
+	assert.deepEqual(hintRows(opened), []);
+	assert.equal(opened.filter((line) => line.startsWith("- item ")).length, 24);
+});
+
+test("a partial read counts its text lines and an image result has no hint", async () => {
+	const trailer = "[10 more lines in file. Use offset=17 to continue.]";
+	const partial = await wrappedRead([{ type: "text", text: `${bullets(6, 12)}\n\n${trailer}` }], {
+		offset: 11,
+		limit: 6,
+	});
+	// Six lines, a blank and the trailer: eight source lines, four shown at most.
+	for (const width of [140, 80, 54]) {
+		assert.deepEqual(hintRows(plain(partial.render(width))), ["… 4 more lines · click to expand"], `width ${width}`);
+	}
+
+	const image = await wrappedRead([
+		{ type: "text", text: `Read image file [image/png]\n${bullets(5, 12)}` },
+		{ type: "image", data: "AAAA", mimeType: "image/png" },
+	]);
+	// An image result leaves the run and keeps the host block, which cuts nothing.
+	for (const width of [140, 54]) {
+		const lines = plain(image.render(width));
+		assert.deepEqual(hintRows(lines), [], `width ${width}`);
+		assert.ok(lines.some((line) => line.startsWith("- item 5 ")));
+	}
+});
+
+test("a body that fits has no hint and one cut inside a wrapped line shows no number", async () => {
+	const fits = await wrappedRead([{ type: "text", text: "one\ntwo\nthree\nfour" }]);
+	assert.deepEqual(hintRows(plain(fits.render(80))), []);
+	assert.ok(plain(fits.render(80)).includes("four"));
+
+	// Three long lines wrap past four rows at 54 columns but hide no whole line.
+	const short = await wrappedRead([{ type: "text", text: bullets(3, 12) }]);
+	assert.deepEqual(hintRows(plain(short.render(400))), []);
+	assert.deepEqual(hintRows(plain(short.render(54))), ["… more · click to expand"]);
+	assert.deepEqual(hintRows(plain(short.render(29))), ["… more"]);
+	assert.deepEqual(hintRows(plain(short.render(11))), ["…"]);
+
+	const narrow = plain(short.render(54));
+	assert.equal(short.handleMouse(leftClick(narrow.indexOf("… more · click to expand"), narrow.length))?.handled, true);
+	const opened = plain(short.render(54));
+	assert.deepEqual(hintRows(opened), []);
+	assert.ok(opened.some((line) => line.startsWith("- item 3 ")));
+});
+
 test("a long checklist title leaves room for its disclosure arrow", async () => {
 	const first = await checklistGroup(6, "Steps [5/6]", 6, "Reconcile the generated fixtures with the updated schema");
 	const lines = plain(first.render(78));
