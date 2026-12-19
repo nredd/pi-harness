@@ -8,11 +8,14 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
+	isQuietAgentRow,
 	isRowLive,
 	keepRowTicking,
 	keepTicking,
+	QuietAgentRow,
 } from "../../src/ui/agent-row.ts";
 import type { AgentActivity, AgentDetails } from "../../src/ui/agent-widget.ts";
 
@@ -416,5 +419,102 @@ describe("AgentRowShell and agentRowBgToken", () => {
 		const narrow = new AgentRowShell(new AgentCallView("abcdef", undefined, theme), 1, (line) => line);
 		expect(narrow.render(2)).toHaveLength(1);
 		expect(visibleWidth(narrow.render(1)[0]!)).toBeLessThanOrEqual(1);
+	});
+});
+
+describe("quiet Agent rows", () => {
+	// Real escape codes, so widths are measured as a terminal would; `show` names them afterwards.
+	const tones = ["muted", "accent", "dim", "success", "error"];
+	const tagged = {
+		fg: (color: string, text: string) => `\u001b[38;5;${tones.indexOf(color)}m${text}\u001b[39m`,
+		bold: (s: string) => s,
+	};
+	const show = (line: string | undefined) =>
+		tones
+			.reduce((text, tone, index) => text.replaceAll(`\u001b[38;5;${index}m`, `<${tone}>`), line ?? "")
+			.replaceAll("\u001b[39m", "</>")
+			.trimEnd();
+	const muted = (text: string) => `<muted>${text}</>`;
+	/** A quiet row as the `Agent` tool builds it: muted words, the name as the accent. */
+	function quietRow(details: AgentDetails, record: AgentRecord | undefined, identity = " @reader") {
+		return new AgentRowShell(
+			new QuietAgentRow(
+				new AgentCallView(
+					() => ({
+						marker: "▸",
+						target: tagged.fg("accent", "Explore") + tagged.fg("muted", identity),
+						description: tagged.fg("muted", "Count test files"),
+						tone: (text) => tagged.fg("muted", text),
+					}),
+					undefined,
+					tagged,
+					(width) => agentRowSummary(details, live(record), tagged, NOW, width),
+				),
+			),
+			1,
+		);
+	}
+	const plain = (line: string | undefined) => show(line).replace(/<\/?\w*>/g, "");
+
+	it("is quiet only while collapsed and not failed", () => {
+		expect(isQuietAgentRow({})).toBe(true);
+		expect(isQuietAgentRow({ expanded: false, isError: false })).toBe(true);
+		expect(isQuietAgentRow({ expanded: true })).toBe(false);
+		expect(isQuietAgentRow({ isError: true })).toBe(false);
+	});
+
+	it("indents by two columns from 32 columns up and forwards invalidation", () => {
+		const invalidate = vi.fn();
+		const row = new QuietAgentRow({ render: (width) => [`w${width}`, "next"], invalidate });
+		expect(row.render(32)).toEqual(["  w30", "  next"]);
+		expect(row.render(31)).toEqual(["w31", "next"]);
+		row.invalidate();
+		expect(invalidate).toHaveBeenCalledOnce();
+	});
+
+	it("draws running, settled, failed and resumed rows muted with one accent at 140, 80 and 54 columns", () => {
+		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "13.8k token" });
+		const failed = makeDetails({ status: "error", error: "timeout", durationMs: 4_000, tokens: "" });
+		const head = `   ${muted("▸ Interacted with ")}<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
+		const short = `   ${muted("▸ ")}<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
+		const stats = "<success>✓</> <dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k token</>";
+		expect(show(quietRow(settled, undefined).render(140)[0])).toBe(head + stats);
+		for (const width of [140, 80]) {
+			expect(show(quietRow(failed, undefined).render(width)[0])).toBe(
+				`${head}<error>✗</> <dim>error: timeout</> <dim>·</> <dim>4s</>`,
+			);
+		}
+		// Crowded, `Interacted with` gives way first, then whole statistics; what remains keeps its tones.
+		expect(show(quietRow(settled, undefined).render(80)[0])).toBe(short + stats);
+		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(
+			`   ${muted("▸ ")}<accent>Explore</>${muted(" @reader")}  <muted>Co\u001b[0m…\u001b[0m${muted(" · ")}${stats}`,
+		);
+		const running = quietRow(makeDetails({ status: "running" }), makeRecord());
+		const resumed = quietRow(settled, undefined, " agent-1");
+		const rows = (row: AgentRowShell) =>
+			[140, 80, 54].map((width) => {
+				const [line = ""] = row.render(width);
+				expect(visibleWidth(line)).toBe(width);
+				return plain(line).replace(/[\u2800-\u28ff]/u, "*");
+			});
+		expect(rows(running)).toEqual([
+			"   ▸ Interacted with Explore @reader  Count test files · * thinking… · 12s · 3.2k token",
+			"   ▸ Explore @reader  Count test files · * thinking… · 12s · 3.2k token",
+			"   ▸ Explore @reader · * thinking… · 12s · 3.2k token",
+		]);
+		expect(show(running.render(140)[0])).toMatch(/<accent>\S<\/> <dim>thinking…<\/>/);
+		expect(rows(resumed)).toEqual([
+			"   ▸ Interacted with Explore agent-1  Count test files · ✓ done · 3s · 13.8k token",
+			"   ▸ Explore agent-1  Count test files · ✓ done · 3s · 13.8k token",
+			"   ▸ Explore agent-1  Co\u001b[0m…\u001b[0m · ✓ done · 3s · 13.8k token",
+		]);
+	});
+
+	it("paints only the rows that keep a block, through a clipped ellipsis", () => {
+		const paint = agentRowPaint(
+			{ bg: (token, text) => `[${token}]${text}[/]`, getBgAnsi: (token) => `[${token}]` },
+			"toolErrorBg",
+		);
+		expect(paint("a\u001b[0m…\u001b[0m b")).toBe("[toolErrorBg]a\u001b[0m[toolErrorBg]…\u001b[0m[toolErrorBg] b[/]");
 	});
 });

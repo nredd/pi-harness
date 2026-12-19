@@ -230,10 +230,17 @@ describe("Agent interaction rendering", () => {
 });
 
 describe("Agent tool — ctrl+b hint on a running foreground call", () => {
-	it("renders a 1-line self-shelled collapsed bar through stock Pi and retains expanded and error output", () => {
+	it("renders a 1-line quiet collapsed row through stock Pi and keeps the block for expanded and error output", () => {
 		initTheme("dark", false);
 		const tool = agentTool();
 		expect(tool.renderShell).toBe("self");
+		// The theme stock Pi hands the renderer, to name the colors the row is expected to use.
+		let stock = theme;
+		const renderCall = tool.renderCall;
+		tool.renderCall = (args: unknown, hostTheme: typeof theme, context: unknown) => {
+			stock = hostTheme;
+			return renderCall.call(tool, args, hostTheme, context);
+		};
 
 		const component = new ToolExecutionComponent(
 			"Agent",
@@ -270,31 +277,41 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
-		// Host adds 1 transparent spacer above the tool row; the self-shelled Agent bar itself is 1 line tall.
+		// Host adds 1 transparent spacer above the tool row; the self-shelled Agent row itself is 1 line tall.
+		// It is a quiet line like collapsed tool activity: the padding column, a two-column indent,
+		// no background, one muted foreground around the accented agent name.
+		const tinted = (line: string) => line.includes("\u001b[48;");
 		const collapsedRaw = component.render(120);
 		expect(collapsedRaw).toHaveLength(2);
 		expect(collapsedRaw[0]).toBe("");
-		const collapsedPlain = stripTerminalSequences(collapsedRaw[1]!);
-		expect(collapsedPlain.startsWith(" ▸ Interacted with")).toBe(true);
-		expect(collapsedPlain).toContain("@reviewer");
-		expect(collapsedPlain).toContain("done");
-		expect(collapsedPlain).not.toContain("the full report");
-		for (const width of [40, 54, 80, 140]) {
-			const row = stripTerminalSequences(component.render(width)[1]!);
-			expect(row).toContain("@reviewer");
-			expect(row).toContain("✓ done · 2s");
-			if (width >= 80) expect(row).toContain("Review change");
+		expect(tinted(collapsedRaw[1]!)).toBe(false);
+		expect(collapsedRaw[1]!.startsWith(`   ${stock.fg("muted", "▸ Interacted with ")}`)).toBe(true);
+		expect(collapsedRaw[1]).toContain(
+			`${stock.fg("accent", stock.bold("Agent"))}${stock.fg("muted", " @reviewer")}  ${stock.fg("muted", "Review change")}${stock.fg("muted", " · ")}`,
+		);
+		for (const [width, row] of [
+			[140, "   ▸ Interacted with Agent @reviewer  Review change · ✓ done · 2s"],
+			[80, "   ▸ Interacted with Agent @reviewer  Review change · ✓ done · 2s"],
+			[54, "   ▸ Agent @reviewer  Review change · ✓ done · 2s"],
+			[40, "   ▸ Agent @reviewer  Re… · ✓ done · 2s"],
+			// Below 32 inner columns the indent goes back to the text.
+			[30, " ▸ Agent @reviewer · ✓ done"],
+		] as const) {
+			const [, line = ""] = component.render(width);
+			expect(stripTerminalSequences(line).trimEnd(), String(width)).toBe(row);
+			expect(tinted(line), String(width)).toBe(false);
 		}
 
 		// Horizontal outputPad changes indentation without adding vertical padding lines.
 		component.setOutputPad(3);
 		const paddedRaw = component.render(120);
 		expect(paddedRaw).toHaveLength(2);
-		expect(stripTerminalSequences(paddedRaw[1]!).startsWith("   ▸ Interacted with")).toBe(true);
+		expect(stripTerminalSequences(paddedRaw[1]!).startsWith("     ▸ Interacted with")).toBe(true);
 		component.setOutputPad(1);
 
 		// Expanded view shows prompt, metadata tags, transcript link, and result without blank padding rows.
 		component.setExpanded(true);
+		expect(component.render(120).slice(1).every(tinted)).toBe(true);
 		const expandedLines = component.render(120).slice(1).map(stripTerminalSequences);
 		expect(expandedLines.every((line) => line.trim().length > 0)).toBe(true);
 		const expandedText = expandedLines.join("\n");
@@ -313,6 +330,7 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
+		expect(component.render(120).slice(1).every(tinted)).toBe(true);
 		const errorLines = component.render(120).slice(1).map(stripTerminalSequences);
 		expect(errorLines).toHaveLength(2);
 		expect(errorLines[0]!.startsWith(" ▸ Interacted with")).toBe(true);
@@ -326,9 +344,11 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			},
 			false,
 		);
+		expect(component.render(120).slice(1).some(tinted)).toBe(false);
 		const queuedLines = component.render(120).slice(1).map(stripTerminalSequences);
 		expect(queuedLines).toHaveLength(2);
-		expect(queuedLines[1]!.startsWith(" queued behind limit")).toBe(true);
+		expect(queuedLines[0]!.startsWith("   ▸ Interacted with")).toBe(true);
+		expect(queuedLines[1]!.startsWith("   queued behind limit")).toBe(true);
 	});
 	it("normalizes @resume handles, rejects invalid references, and clears shared summary on error", () => {
 		const tool = agentTool();

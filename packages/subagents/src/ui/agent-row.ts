@@ -42,8 +42,17 @@ export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolea
 }
 
 /**
- * Painter for the `Agent` row tint. Truncation writes a full ANSI reset on both sides of
- * its ellipsis, so the tint is restored after each one and reaches the right edge.
+ * Whether an `Agent` row is a quiet line on the transcript background, like collapsed
+ * tool activity. A failed or blocked call and an expanded card keep their tinted block.
+ */
+export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean }): boolean {
+	return !context.expanded && !context.isError;
+}
+
+/**
+ * Painter for the tint of an `Agent` row that keeps its block (failed, blocked or expanded).
+ * Truncation writes a full ANSI reset on both sides of its ellipsis, so the tint is restored
+ * after each one and reaches the right edge.
  */
 export function agentRowPaint(
 	theme: { bg(token: AgentRowBgToken, text: string): string; getBgAnsi(token: AgentRowBgToken): string },
@@ -76,6 +85,30 @@ export class AgentRowShell extends Box {
 	override render(width: number): readonly string[] {
 		const lines = super.render(width);
 		return width < this.padX * 2 + 1 ? lines.map((line) => truncateToWidth(line, width, "")) : lines;
+	}
+}
+
+/** Narrower rows give the indent back to the text, as collapsed tool activity does. */
+const QUIET_INDENT_MIN_WIDTH = 32;
+
+/**
+ * The indent of a quiet `Agent` row: two columns inside the shell padding, so its
+ * disclosure arrow sits in the same column as collapsed tool activity.
+ */
+export class QuietAgentRow implements Component {
+	private readonly inner: Component;
+
+	constructor(inner: Component) {
+		this.inner = inner;
+	}
+
+	render(width: number): string[] {
+		const indent = width >= QUIET_INDENT_MIN_WIDTH ? "  " : "";
+		return this.inner.render(width - indent.length).map((line) => indent + line);
+	}
+
+	invalidate(): void {
+		this.inner.invalidate();
 	}
 }
 
@@ -324,7 +357,8 @@ export class AgentResultView implements Component {
 	}
 }
 
-type AgentHeading = { marker: string; target: string; description: string };
+/** `tone` colors the row's own words and separators; a quiet row passes the muted foreground. */
+type AgentHeading = { marker: string; target: string; description: string; tone?: (text: string) => string };
 
 /**
  * The call half: renders a static or lazy header (`Interacted with …`), optional
@@ -355,16 +389,17 @@ export class AgentCallView implements Component {
 		const summary = this.summary?.();
 		if (typeof header === "string") return truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width);
 
-		const full = `${header.marker} Interacted with ${header.target}`;
+		const tone = header.tone ?? ((text: string) => text);
+		const full = `${tone(`${header.marker} Interacted with `)}${header.target}`;
 		let title = full;
 		let suffix = "";
 		if (summary) {
 			const detail = header.description ? "  " + header.description : "";
-			if (visibleWidth(full + detail + " · " + summary) > width) title = `${header.marker} ${header.target}`;
+			if (visibleWidth(full + detail + " · " + summary) > width) title = `${tone(`${header.marker} `)}${header.target}`;
 			// A short verdict fits even if the target needs to be abbreviated.
 			const stateWidth = Math.min(visibleWidth("✓ done"), visibleWidth(summary));
 			title = truncateToWidth(title, Math.max(0, width - 3 - stateWidth), "…");
-			const separator = title ? " · " : "";
+			const separator = title ? tone(" · ") : "";
 			const space = width - visibleWidth(title + separator);
 			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
 			if (fitted) suffix = separator + fitted;

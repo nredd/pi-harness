@@ -504,16 +504,23 @@ it.each([
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};
 	assertRows();
+	// Collapsed, the Agent row is a quiet line: the padding column, then the two-column indent
+	// of collapsed tool activity, live and after reload.
+	const quietRow = () => expect(host.viewport()[rowOf(host, /✓ done/)]).toMatch(/^ {3}▸ \S/);
+	quietRow();
 	expect(rendered.has(loads)).toBe(true);
 	const before = loads;
 	await reload(host);
 	expect(loads).toBeGreaterThan(before);
 	expect(rendered.has(loads)).toBe(true);
 	assertRows();
+	quietRow();
 	expect(host.viewport().join("\n")).not.toContain("historical child prompt");
 	host.input("\x0f");
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("historical child prompt");
+	// Expanded, the row is a card again and its header sits at the padding column.
+	expect(host.viewport()[rowOf(host, /✓ done/)]).toMatch(/^ ▾ \S/);
 	for (const width of [40, columns]) {
 		host.resize(width, 90);
 		await host.settle();
