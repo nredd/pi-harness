@@ -40,23 +40,30 @@ const SHORT_WEEKDAY_INDEX: Readonly<Record<string, number>> = {
 	Sat: 6,
 };
 
-/** Conservative token/request defaults for collectorless subscription OAuth providers (never `usd`). */
+/**
+ * Assumed token/request allowances for collectorless subscription OAuth providers (never `usd`).
+ *
+ * No provider reports these and none of the numbers is a provider figure: each is a deliberately low guess. A
+ * guess that is too low costs only a pessimistic display, because estimated windows never block (they soft-cap
+ * at 99%) and always rank below measured usage; a guess that is too high would misstate headroom nobody has
+ * confirmed. Declare `providers.<id>.windows` to replace them with real limits.
+ */
 export const DEFAULT_VIRTUAL_WINDOWS: Readonly<Record<string, readonly WindowConfig[]>> = Object.freeze({
 	"google-ai-ultra": Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 2_000_000 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 2_000 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },
+		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 200 },
 	] satisfies WindowConfig[]),
 	xai: Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 100 },
-		{ name: "24h", kind: "rolling", durationMinutes: 1_440, unit: "tokens", scope: "provider", limits: 4_000_000 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 10 },
+		{ name: "24h", kind: "rolling", durationMinutes: 1_440, unit: "tokens", scope: "provider", limits: 400_000 },
 	] satisfies WindowConfig[]),
 	"github-copilot": Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 150 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 1_500 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 15 },
+		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 150 },
 	] satisfies WindowConfig[]),
 	openai: Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 2_000_000 },
-		{ name: "7d", kind: "rolling", durationMinutes: 10_080, unit: "tokens", scope: "provider", limits: 15_000_000 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },
+		{ name: "7d", kind: "rolling", durationMinutes: 10_080, unit: "tokens", scope: "provider", limits: 1_500_000 },
 	] satisfies WindowConfig[]),
 });
 

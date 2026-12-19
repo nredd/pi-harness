@@ -551,6 +551,9 @@ async function generateExitSummary(ctx: ExtensionContext, pi: ExtensionAPI): Pro
 				model: response.model,
 				stopReason: response.stopReason,
 				...(response.errorMessage ? { errorMessage: response.errorMessage } : {}),
+				// The router's local quota ledger counts a request reported without usage as zero tokens.
+				usage: response.usage,
+				timestamp: response.timestamp,
 			});
 		}
 

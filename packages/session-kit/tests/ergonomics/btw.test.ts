@@ -181,7 +181,20 @@ describe("/btw", () => {
 
 		await host.rec.commands.get("btw")?.handler("virtual question", host.ctx);
 		expect(admits).toHaveLength(0);
-		expect(outcomes).toEqual([{ provider: "anthropic", model: "claude-sonnet-4-6", stopReason: "stop" }]);
+		expect(outcomes).toEqual([
+			{
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				stopReason: "stop",
+				usage: {
+					input: usage.input,
+					output: usage.output,
+					cacheRead: usage.cacheRead,
+					cacheWrite: usage.cacheWrite,
+					cost: { total: usage.cost.total },
+				},
+			},
+		]);
 		expect(host.rec.usages).toEqual([{ kind: "btw", provider: "anthropic", model: "claude-sonnet-4-6", usage }]);
 		// /btw MUST NOT set blocked on ctx.ui.custom
 		const customOpts = host.custom.mock.calls[0]?.[1] as Record<string, unknown> | undefined;

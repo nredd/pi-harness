@@ -297,7 +297,20 @@ describe("titles agent_end", () => {
 		for (const h of rec.handlers.get("agent_end") ?? []) await h({ messages: [] }, ctx as never);
 		expect(streamSimple.mock.calls[0]?.[0]).toMatchObject({ provider: "openai-codex", id: "gpt-6-luna" });
 		expect(setSessionName).toHaveBeenCalledWith("Admitted Fallback Title");
-		expect(outcomes).toEqual([{ provider: "openai-codex", model: "gpt-6-luna", stopReason: "stop" }]);
+		expect(outcomes).toEqual([
+			{
+				provider: "openai-codex",
+				model: "gpt-6-luna",
+				stopReason: "stop",
+				usage: {
+					input: usage.input,
+					output: usage.output,
+					cacheRead: usage.cacheRead,
+					cacheWrite: usage.cacheWrite,
+					cost: { total: usage.cost.total },
+				},
+			},
+		]);
 		expect(rec.usages).toEqual([{ kind: "title", provider: "openai-codex", model: "gpt-6-luna", usage }]);
 
 		// Virtual model (@fast -> router/fast) without auth + fallback to model.provider/model.id when response omits them
