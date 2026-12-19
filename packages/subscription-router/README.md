@@ -372,6 +372,20 @@ To replace an assumption with a known limit, declare `providers.<id>.windows` (s
 [the example](examples/providers.json)). Declared windows are `observed`: they rank on the measured
 scale and hard-block at 100%.
 
+#### What the ledger counts
+
+The ledger sees a session's own responses (`message_end`) and nested or background calls that another
+extension reports on the `router:outcome` event: `{ provider, model, stopReason, errorMessage?, usage?,
+timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheWrite, cost: { total } }`.
+
+- Every tracked response counts as one request with the usage it reports. A reporter that omits `usage`
+  gets a request with zero tokens and zero cost; nothing is estimated in its place. Send `usage` for titles,
+  summaries and other direct model calls, or their tokens never reach a token window.
+- An aborted request counts only when it reports billable tokens, and never clears an allowance clamp.
+- A failed request counts nothing; a terminal allowance error clamps the group instead.
+- `messageRef` is the response object. The same object reported again (a child's response seen by its own
+  session and forwarded by its parent) adds only usage it newly reports, never a second request.
+
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
 by `Intl`. Configs that omit `providers` keep their existing behavior. `providers` is now a

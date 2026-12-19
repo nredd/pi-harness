@@ -351,7 +351,20 @@ describe("/handoff", () => {
 
 		await host.rec.commands.get("handoff")?.handler("", host.ctx);
 		expect(admits).toHaveLength(0);
-		expect(outcomes).toEqual([{ provider: "openai-codex", model: "gpt-6-luna", stopReason: "stop" }]);
+		expect(outcomes).toEqual([
+			{
+				provider: "openai-codex",
+				model: "gpt-6-luna",
+				stopReason: "stop",
+				usage: {
+					input: usage.input,
+					output: usage.output,
+					cacheRead: usage.cacheRead,
+					cacheWrite: usage.cacheWrite,
+					cost: { total: usage.cost.total },
+				},
+			},
+		]);
 		expect(host.rec.usages).toEqual([{ kind: "handoff", provider: "openai-codex", model: "gpt-6-luna", usage }]);
 		expect(host.custom.mock.calls[0]?.[1]).toEqual({
 			overlay: true,

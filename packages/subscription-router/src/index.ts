@@ -100,7 +100,8 @@ interface Shared {
 	cooldowns: AllowanceCooldown;
 	virtualUsage: VirtualUsageLedger;
 	diversity: DiversityQueue;
-	observedMessages: WeakSet<object>;
+	/** Usage already ledgered per observed message object, so a repeat adds only what it newly reports. */
+	observedUsage: WeakMap<object, { tokens: number; usd: number }>;
 	view?: ViewStore;
 }
 
@@ -149,21 +150,21 @@ function shared(): Shared {
 		const cooldowns = new AllowanceCooldown();
 		const virtualUsage = new VirtualUsageLedger(new FileVirtualUsageStore(agentDir));
 		const diversity = new DiversityQueue();
-		const observedMessages = new WeakSet<object>();
+		const observedUsage: Shared["observedUsage"] = new WeakMap();
 		host[SHARED_KEY] = {
 			usage,
 			tracker,
 			cooldowns,
 			virtualUsage,
 			diversity,
-			observedMessages,
+			observedUsage,
 			view: bindViewStore(agentDir, usage),
 		};
 	}
 	host[SHARED_KEY].cooldowns ??= new AllowanceCooldown();
 	host[SHARED_KEY].virtualUsage ??= new VirtualUsageLedger(new FileVirtualUsageStore(getAgentDir()));
 	host[SHARED_KEY].diversity ??= new DiversityQueue();
-	host[SHARED_KEY].observedMessages ??= new WeakSet<object>();
+	host[SHARED_KEY].observedUsage ??= new WeakMap();
 	return host[SHARED_KEY] as Shared;
 }
 
@@ -309,7 +310,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
 					virtualUsage: options.virtualUsage ?? new VirtualUsageLedger(undefined, now),
 					diversity: options.diversity ?? new DiversityQueue(now),
-					observedMessages: new WeakSet<object>(),
+					observedUsage: new WeakMap(),
 				}
 			: shared();
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
@@ -508,6 +509,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			].join("\n");
 		});
 
+		/**
+		 * Account one physical response. Every tracked request counts once with the usage it reports; a response
+		 * that reports none counts as a request with nothing estimated (#1863). An aborted request counts only when
+		 * it reports billable usage, and is never evidence that an allowance recovered. A repeat of the same
+		 * `messageRef` adds only usage it newly reports, never another request.
+		 */
 		const observeOutcome = (
 			message: {
 				provider: string;
@@ -520,13 +527,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 			ctx: RegistryContext,
 		): boolean | undefined => {
-			if (message.stopReason === "aborted") return undefined;
-			if (message.stopReason === "error" && isProviderDenied(message.errorMessage)) {
-				return router.denyProvider(message.provider);
-			}
+			const failed = message.stopReason === "error";
+			if (failed && isProviderDenied(message.errorMessage)) return router.denyProvider(message.provider);
+			const aborted = message.stopReason === "aborted";
+			const rawCost = message.usage?.cost?.total;
+			let tokens = billableTokens(message.usage);
+			let usd = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0;
+			if (aborted && tokens === 0) return undefined;
+			let requests = 1;
 			if (message.messageRef) {
-				if (state.observedMessages.has(message.messageRef)) return undefined;
-				state.observedMessages.add(message.messageRef);
+				const seen = state.observedUsage.get(message.messageRef);
+				if (seen && (failed || (tokens <= seen.tokens && usd <= seen.usd))) return undefined;
+				state.observedUsage.set(message.messageRef, {
+					tokens: Math.max(tokens, seen?.tokens ?? 0),
+					usd: Math.max(usd, seen?.usd ?? 0),
+				});
+				if (seen) {
+					requests = 0;
+					tokens = Math.max(0, tokens - seen.tokens);
+					usd = Math.max(0, usd - seen.usd);
+				}
 			}
 			const env = routeEnv(ctx, declarations);
 			const resolved = env.resolve({ provider: message.provider, id: message.model });
@@ -537,7 +557,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				subOAuth ? new Set([message.provider]) : undefined,
 			);
 			const hasDeclaredWindows = declarations[message.provider]?.windows !== undefined;
-			if (message.stopReason === "error") {
+			if (failed) {
 				if (!groupHasCollector(message.provider, subOAuth ? new Set([message.provider]) : new Set())) {
 					const observedAt = now();
 					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
@@ -551,22 +571,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const isVirtualTracked =
 				hasDeclaredWindows ||
 				(autoEnabled && subOAuth && !groupHasCollector(message.provider, new Set([message.provider])));
-			if (subOAuth || hasDeclaredWindows) {
+			if (!aborted && (subOAuth || hasDeclaredWindows)) {
 				cooldowns.clear(group);
 				virtualUsage.clearClamp(group);
 			}
 			if (isVirtualTracked) {
 				const at =
 					typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
-				const rawCost = message.usage?.cost?.total;
-				virtualUsage.record({
-					quotaGroup: group,
-					modelId: message.model,
-					at,
-					requests: 1,
-					tokens: billableTokens(message.usage),
-					usd: typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0,
-				});
+				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd });
 			}
 			return undefined;
 		};
