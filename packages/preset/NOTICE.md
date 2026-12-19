@@ -34,13 +34,14 @@ the theme JSON. This file and `licenses/` are the notice. Redistribute them with
     palette entries dropped
   - added locally derived backgrounds for the user message and tool states, and the export info
     panel (the Local row below)
+  - added local `dimText` and `mutedText` shades for footer hints and tool details
   - set `$schema` to Pi's published theme schema
 
 Colors in the theme file, by origin (the `Upstream` row is checked against `storm.lua` by hand;
 tests check that this list and the file agree):
 
 - Upstream: `#24283b`, `#1f2335`, `#1b1e2d`, `#292e42`, `#c0caf5`, `#a9b1d6`, `#565f89`, `#545c7e`, `#3b4261`, `#7aa2f7`, `#7dcfff`, `#9ece6a`, `#bb9af7`, `#ff007c`, `#9d7cd8`, `#ff9e64`, `#f7768e`, `#e0af68`
-- Local: `#2e3452`, `#302c22`, `#1d3330`, `#3d2432`, `#332d1f`
+- Local: `#2e3452`, `#302c22`, `#1d3330`, `#3d2432`, `#332d1f`, `#8b96ba`, `#939fc6`
 
 The `Local` colors are hand-blended tints, not values from the source palette.
 
