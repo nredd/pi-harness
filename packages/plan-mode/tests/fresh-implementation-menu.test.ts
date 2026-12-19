@@ -30,7 +30,7 @@ const AVAILABLE_MODELS = [
 	{ provider: "provider-two", id: "model-two", name: "Beta specialist" },
 ];
 
-test("the ready-plan chooser is compact and opens its selected action", async () => {
+test("the ready-plan chooser lists its actions without policy copy and opens the selected one", async () => {
 	let screen = "";
 	let implemented = 0;
 	const context = createPlanContext({
@@ -55,9 +55,24 @@ test("the ready-plan chooser is compact and opens its selected action", async ()
 	);
 
 	assert.equal(implemented, 1);
-	assert.equal(screen.split("\n").length, 3);
-	assert.match(screen, /Show latest proposed plan.*Implement here.*Start fresh and implement.*Export plan…/u);
-	assert.match(screen, /Save for later.*Stay in Plan mode.*Discard plan and exit/u);
+	// A heading, eight actions and the three gaps between their groups.
+	assert.deepEqual(
+		screen.split("\n").map((line) => line.slice(0, 30).trimEnd()),
+		[
+			"Plan ready",
+			"› 1  Show latest proposed plan",
+			"",
+			"  2  Implement here",
+			"  3  Start fresh and implement",
+			"",
+			"  4  Export plan…",
+			"  5  Edit plan…",
+			"  6  Save for later",
+			"",
+			"  7  Stay in Plan mode",
+			"  8  Discard plan and exit",
+		],
+	);
 	assert.equal(screen.includes("Continue in this session"), false);
 	assert.equal(screen.includes("planning conversation"), false);
 });

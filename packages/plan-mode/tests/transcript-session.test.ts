@@ -126,3 +126,110 @@ test("Show reads a proposal without posting it or expanding the rest of the tran
 		fixture.cleanup();
 	}
 });
+
+test("The ready chooser lists its actions down the screen and takes the reminder's place", async () => {
+	const fixture = new SessionFixture();
+	const opened = deferred<void>();
+	const observe: ExtensionFactory = (pi) => {
+		pi.on("session_start", (_event, ctx) => {
+			const custom = ctx.ui.custom.bind(ctx.ui);
+			ctx.ui.custom = (factory, options) =>
+				custom((...args) => {
+					const component = factory(...args);
+					opened.resolve();
+					return component;
+				}, options);
+		});
+	};
+	const host = await createInteractiveHarness({
+		cwd: fixture.root,
+		columns: 80,
+		rows: 40,
+		allowedToolNames: ["plan_mode_question", "plan_mode_complete"],
+		settings: { retry: { enabled: false } },
+		extensionFactories: [planFactory, observe],
+	});
+	const REMINDER = "Plan ready — /plan to implement, save, revise, or exit";
+	/** The chooser's painted rows, from its heading down. */
+	const chooser = (count: number) => {
+		const rows = host.viewport().map((row) => row.trimEnd());
+		const start = rows.findIndex((row) => /^Plan ready(?: \d\/8)? {2,}↑↓ move/u.test(row));
+		expect(start, rows.join("\n")).toBeGreaterThanOrEqual(0);
+		return rows.slice(start, start + count);
+	};
+	try {
+		await host.harness.session.prompt("/plan start");
+		host.harness.setResponses([complete("Tiny plan")]);
+		const run = host.harness.session.prompt("go");
+		await opened.promise;
+		await host.settle();
+		expect(chooser(13)).toEqual([
+			"Plan ready            ↑↓ move · 1-8 pick · enter select · esc stay · ctrl+g edit",
+			"› 1  Show latest proposed plan   Read the plan in a viewer",
+			"",
+			"  2  Implement here              Build in this session, keeping the conversation",
+			"  3  Start fresh and implement   Build in a new session with only the plan",
+			"",
+			"  4  Export plan…                Write the plan to a Markdown file",
+			"  5  Edit plan…                  Revise the plan in your editor",
+			"  6  Save for later              Keep the plan and leave Plan mode",
+			"",
+			"  7  Stay in Plan mode           Keep the plan and continue planning",
+			"  8  Discard plan and exit       Drop the plan and leave Plan mode",
+			fixture.root.slice(0, 80),
+		]);
+		// The chooser is the one readiness cue while it is open.
+		expect(host.viewport().join("\n")).not.toContain(REMINDER);
+		// Ten rows leave six under one transcript row and above the footer: the list scrolls beneath its
+		// heading, and the host clips nothing off the bottom.
+		host.resize(80, 10);
+		await host.settle();
+		const below = (rows: string[]) => rows.map((row) => row.slice(0, 30).trimEnd());
+		expect(below(chooser(7))).toEqual([
+			"Plan ready 1/8        ↑↓ move",
+			"› 1  Show latest proposed plan",
+			"  2  Implement here",
+			"  3  Start fresh and implement",
+			"  4  Export plan…",
+			"  5  Edit plan…",
+			fixture.root.slice(0, 30),
+		]);
+		for (let press = 0; press < 3; press++) host.input("\x1b[B");
+		await host.settle();
+		expect(below(chooser(6)).slice(1)).toEqual([
+			"  1  Show latest proposed plan",
+			"  2  Implement here",
+			"  3  Start fresh and implement",
+			"› 4  Export plan…",
+			"  5  Edit plan…",
+		]);
+		// A digit runs its row, except the one that discards the plan: that row is only selected.
+		host.input("8");
+		await host.settle();
+		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
+		expect(below(chooser(7))).toEqual([
+			"Plan ready 8/8        ↑↓ move",
+			"  4  Export plan…",
+			"  5  Edit plan…",
+			"  6  Save for later",
+			"  7  Stay in Plan mode",
+			"› 8  Discard plan and exit",
+			fixture.root.slice(0, 30),
+		]);
+		expect(host.wrappedRows()).toEqual([]);
+		// A click past the end of a row's text still picks that row.
+		const stay = host.viewport().findIndex((row) => row.startsWith("  7  Stay in Plan mode"));
+		await host.click(78, stay);
+		await run;
+		await host.settle();
+		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
+		expect(state(host.harness).enabled).toBe(true);
+		expect(state(host.harness).awaitingAction).toBe(true);
+		// Dismissed, the chooser hands the cue back to the reminder.
+		expect(host.viewport().join("\n")).toContain(REMINDER);
+		expect(host.viewport().join("\n")).not.toContain("Discard plan and exit");
+	} finally {
+		await host.dispose();
+		fixture.cleanup();
+	}
+});

@@ -7,7 +7,7 @@ Maintained fork of [`@narumitw/pi-plan-mode`](https://github.com/narumiruna/pi-e
 Differences from upstream. The presentational ones come first; the ready-plan flow, decline gate, and bash policy changes follow:
 
 - "Planning" and "implementing" (Plan mode on with no plan ready yet, and actively implementing an approved plan) have no above-editor widget at all -- no `Plan mode — ...` / `Implementing plan — ...` line, no divider. Both are steady states with nothing pending, so the widget only duplicated the footer. The only indicator is the footer status chip, colored with the theme's `accent` role like Codex's `Plan mode` footer badge, instead of upstream's plain unstyled text. The tool policy is still reachable via `/plan` and `/plan settings`.
-- Ready and saved plans get a one-line reminder above the editor. When a plan settles, the interactive `Plan ready` chooser takes the reminder's place, so readiness shows once. Its actions line up in one, two or four columns as the terminal grows, and the selected one is marked `›` in the accent color. The heading names the keys: arrows or Tab move, Enter or Space selects, Escape stays in Plan mode, `Ctrl+G` edits. You can also click a label. The first action shows the plan for review. Dismissing the chooser restores the reminder for the current plan.
+- Ready and saved plans get a one-line reminder above the editor. When a plan settles, the interactive `Plan ready` chooser takes the reminder's place, so readiness shows once. It lists one action per row at every width, grouped as review, implement, keep and leave, each with a short dim description when the terminal is at least 80 columns wide. The selected row is marked `›` in the accent color, or in the error color on `Discard plan and exit`. The heading names the keys: up, down or Tab move, a digit runs that row, Enter or Space selects, Escape stays in Plan mode, `Ctrl+G` edits. You can also click anywhere on a row. The first action shows the plan for review. Dismissing the chooser restores the reminder for the current plan.
 - Plan tool rows (`plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`) use `renderShell: "self"` with horizontal-only shading (`Box(outputPad, 0, paint)`, zero vertical padding) and toggle expansion with `Ctrl+O`:
   - `plan_mode_question` shows the headers while waiting, then the answers (`▸ plan question · Scope → Small · Tests → Full`) or `cancelled`. Only distinct causes add detail, such as `cancelled (UI unavailable)`. Expand to see questions, choices and notes. The tool payload retains its original reason code.
   - `plan_mode_complete` and `exit_plan_mode` show `▸ plan proposed · <planTitle>` when collapsed. Expand a completed plan to see `▾ plan proposed` and the full Markdown body with its own title. Errors, other tool output, exports and the tool response keep their text.
@@ -85,7 +85,7 @@ Install only from sources you trust because Pi extensions run with Pi's permissi
 ## 🚀 Quick start
 
 Run `/plan` to open the state-aware menu, then start Plan mode and ask the agent to inspect and design the change.
-Run `/plan <prompt>` when the first planning request is already known. When the plan is ready, Pi opens a compact action chooser after the run settles; review the completed plan above it, then use the keyboard or click an action cell.
+Run `/plan <prompt>` when the first planning request is already known. When the plan is ready, Pi opens the ready-plan action list after the run settles; review the completed plan above it, then use the keyboard or click an action row.
 
 ## 🗺️ How it works
 
@@ -96,7 +96,7 @@ flowchart LR
     start["Start: /plan or /plan with a prompt"]
     start --> explore["Explore safely: inspect and clarify"]
     explore --> complete["Complete the plan with plan_mode_complete"]
-    complete --> review["After settlement: compact ready-plan actions"]
+    complete --> review["After settlement: ready-plan action list"]
     review -->|Revise| explore
     review -->|Implement here| current["Current session: planning context retained"]
     review -->|Start fresh| fresh["Fresh session: approved plan transferred"]
@@ -118,7 +118,7 @@ sequenceDiagram
     Plan->>User: Ask material questions when needed
     User-->>Plan: Answer or refine the request
     Plan->>Pi: Submit the complete plan
-    Pi-->>User: Show compact ready-plan action cells after settlement
+    Pi-->>User: Show the ready-plan action list after settlement
     User->>Pi: Review and choose with keyboard or mouse
     alt Implement here
         Pi->>Work: Restore Normal mode in the current session
@@ -820,7 +820,9 @@ See [Planning and implementation](#-planning-and-implementation) for the first-r
 
 After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit.
 
-The fullscreen chooser has no policy or reinjection copy. It packs `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` into responsive action cells. Use arrows or Tab to select, Enter to confirm, or click a cell. Escape runs `Stay in Plan mode` (the plan is kept); Ctrl+C closes the chooser with no action; Ctrl+G runs `Edit plan…`. Only `Discard plan and exit` discards the plan. Narrow terminals wrap cells safely. RPC retains the same description-free selector fallback.
+The fullscreen chooser has no policy or reinjection copy. It lists `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` one per row, numbered 1 to 8, with a blank row between the review, implement, keep and leave groups. Use up, down or Tab to select and Enter or Space to confirm, press a row's digit to run it, or click anywhere on a row. Escape runs `Stay in Plan mode` (the plan is kept); Ctrl+C closes the chooser with no action; Ctrl+G runs `Edit plan…`. Only `Discard plan and exit` discards the plan: its row turns the error color when selected, and its digit selects it without running it, so discarding always takes a confirm or a click.
+
+From 80 columns each row carries a one-line description; below that the descriptions go as a set. Below 30 columns the digits go too and labels wrap between words under an indent, with every wrapped row still a click target. When the terminal is too short for the whole list, the chooser gives up the group spacing, then the hint row, then scrolls under a `Plan ready 3/8` heading so the selected row stays in view. It sizes itself for the one transcript row and the three footer rows the host keeps; widgets other extensions add around the editor are not counted. RPC retains its description-free selector fallback.
 
 The stored plan and ready state remain intact until the selected action completes. `/plan` still opens the state-aware management menu when needed.
 

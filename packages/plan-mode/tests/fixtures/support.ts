@@ -184,10 +184,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function selectedKitRow(lines: readonly string[]): string | undefined {
-	const line = lines.find((candidate) => /^(?:→ |.*› )/u.test(candidate));
+	const line = lines.find((candidate) => /^(?:→ |› (?:\d {2})?)/u.test(candidate));
 	if (!line) return undefined;
 	return line
-		.replace(/^(?:→ |.*› )/u, "")
+		.replace(/^(?:→ |› (?:\d {2})?)/u, "")
 		.replace(/^\[(?:x| |-)\]\s+/u, "")
 		.split(/\s{2,}/u)[0]
 		?.trim();
