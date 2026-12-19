@@ -5,7 +5,7 @@ import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
 import planMode, { completePlanArguments } from "../src/plan-mode.ts";
-import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
+import { createCustomSelectorHarness, createPlanContext, createPlanPi, selectedKitRow } from "./fixtures/support.ts";
 
 const PLAN = "# Exported plan\n\n1. Keep the exact plan.\n2. Make it readable to the agent.";
 const STATE_ENTRY_TYPE = "plan-mode-state";
@@ -493,27 +493,12 @@ function containsTerminalControl(value: string) {
 }
 
 function chooseExportMenu(harness: ReturnType<typeof createCustomSelectorHarness>) {
-	if (harness.render().join("\n").includes("[ Export plan… ]")) {
-		for (let index = 0; index < 3; index += 1) harness.handleInput("tui.select.down");
-		harness.handleInput("tui.select.confirm");
-		return;
-	}
 	for (let index = 0; index < 10; index += 1) {
-		if (selectedMenuLabel(harness.render()).startsWith("Export plan")) break;
+		if (selectedKitRow(harness.render())?.startsWith("Export plan")) break;
 		harness.handleInput("tui.select.down");
 	}
-	assert.match(selectedMenuLabel(harness.render()), /^Export plan/u);
+	assert.match(selectedKitRow(harness.render()) ?? "", /^Export plan/u);
 	harness.handleInput("tui.select.confirm");
-}
-
-function selectedMenuLabel(lines: readonly string[]) {
-	const line = lines.find((candidate) => candidate.startsWith("→ ") || candidate.startsWith("› "));
-	return line
-		? (line
-				.slice(2)
-				.split(/\s{2,}/u)[0]
-				?.trim() ?? "")
-		: "";
 }
 
 test("RPC export menu exposes and uses the configured default", async () => {

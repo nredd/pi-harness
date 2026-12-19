@@ -1,5 +1,5 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 export const READY_PLAN_ACTIONS = [
 	"show",
@@ -25,6 +25,28 @@ const READY_PLAN_LABELS: Record<ReadyPlanAction, string> = {
 	exit: "Discard plan and exit",
 };
 
+// Reserve room for a cursor, the longest label, and a gap between columns.
+const COLUMN_WIDTH = 4 + Math.max(...Object.values(READY_PLAN_LABELS).map((label) => visibleWidth(label)));
+
+function heading(width: number, theme: Theme, keybindings: KeybindingsManager): string[] {
+	const title = theme.bold("Plan ready");
+	// Ctrl+C closes without selecting Stay and Ctrl+G always opens the editor.
+	const available = (key: string) => key !== "ctrl+c" && key !== "ctrl+g";
+	const confirm = keybindings.getKeys("tui.select.confirm").find(available) ?? "space";
+	const cancelKey = keybindings.getKeys("tui.select.cancel").find(available);
+	const cancel = cancelKey === "escape" ? "esc" : cancelKey;
+	const hints = ["←→ move", `${confirm} select`];
+	if (cancel) hints.push(`${cancel} stay`);
+	const controls = hints.join(" · ");
+	const full = `${controls} · ctrl+g edit`;
+	const room = width - visibleWidth(title);
+	const help = visibleWidth(full) + 4 <= room ? full : controls;
+	const gap = room - visibleWidth(help);
+	if (gap >= 4) return [title + " ".repeat(gap) + theme.fg("dim", help)];
+	const narrow = visibleWidth(controls) <= width ? controls : ["←→", confirm, cancel].filter(Boolean).join("  ");
+	return [truncateToWidth(title, width), ...wrapTextWithAnsi(theme.fg("dim", narrow), width)];
+}
+
 /**
  * Shows the compact ready-plan action chooser used in fullscreen TUI sessions.
  *
@@ -36,7 +58,7 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 	if (ctx.mode !== "tui" || !ctx.hasUI) return undefined;
 
 	return ctx.ui.custom<ReadyPlanAction | undefined>(
-		(tui, _theme, keybindings, done) => {
+		(tui, theme, keybindings, done) => {
 			let selected = 0;
 			let closed = false;
 			let cells: Array<{ action: ReadyPlanAction; x: number; y: number; width: number }> = [];
@@ -54,40 +76,26 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 
 			return {
 				render(width: number) {
-					const lines = ["Proposed plan ready"];
 					cells = [];
+					if (width <= 0) return [];
+					const lines = heading(width, theme, keybindings);
+					const columns = width >= 4 * COLUMN_WIDTH ? 4 : width >= 2 * COLUMN_WIDTH ? 2 : 1;
+					const stride = Math.floor(width / columns);
 					let row = "";
-					let rowCells: Array<{ action: ReadyPlanAction; x: number; width: number }> = [];
-					const flush = () => {
-						if (!row) return;
-						const y = lines.length;
-						lines.push(row);
-						cells.push(...rowCells.map((cell) => ({ ...cell, y })));
-						row = "";
-						rowCells = [];
-					};
-
 					for (const [index, action] of READY_PLAN_ACTIONS.entries()) {
-						const marker = index === selected ? "›" : " ";
-						const cell = `${marker}[ ${READY_PLAN_LABELS[action]} ]`;
-						const cellWidth = visibleWidth(cell);
-						const separator = row ? "  " : "";
-						if (row && visibleWidth(row) + visibleWidth(separator) + cellWidth > width) flush();
-						if (cellWidth > width) {
-							flush();
-							const y = lines.length;
-							const wrapped = wrapTextWithAnsi(cell, Math.max(1, width));
-							lines.push(...wrapped);
-							cells.push(
-								...wrapped.map((_line, offset) => ({ action, x: 0, y: y + offset, width: Math.max(1, width) })),
-							);
-							continue;
+						const label = READY_PLAN_LABELS[action];
+						const cell = index === selected ? theme.fg("accent", theme.bold(`› ${label}`)) : `  ${label}`;
+						const x = (index % columns) * stride;
+						// Only a single column can wrap. Limit hit targets to the text on each row.
+						for (const line of wrapTextWithAnsi(cell, width)) {
+							const left = x === 0 ? "" : row;
+							if (x === 0) lines.push("");
+							const y = lines.length - 1;
+							row = left + " ".repeat(x - visibleWidth(left)) + line;
+							lines[y] = row;
+							cells.push({ action, x, y, width: visibleWidth(line) });
 						}
-						const x = visibleWidth(row) + visibleWidth(separator);
-						row += separator + cell;
-						rowCells.push({ action, x, width: cellWidth });
 					}
-					flush();
 					return lines;
 				},
 				invalidate() {},

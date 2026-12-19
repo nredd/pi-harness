@@ -9,6 +9,7 @@ import {
 } from "./implementation-models.ts";
 import { deferPlanEdit, editPlanThenReopen, type PlanEditOption } from "./plan-edit.ts";
 import { type PlanExportDestinationProvider, planExportInputScreen } from "./plan-export-screen.ts";
+import { setReadyPlanReminder } from "./presentation.ts";
 import { chooseReadyPlanAction } from "./ready-plan-chooser.ts";
 import { IMPLEMENTATION_THINKING_LEVELS, type PlanModeFixedThinkingLevel } from "./settings.ts";
 import type { ImplementationRuntimeSelection } from "./state.ts";
@@ -163,7 +164,10 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPlanMenuOptions): Promise<void> {
 	let start: "ready" | "fresh" | "export" = "ready";
 	if (ctx.mode === "tui" && ctx.hasUI) {
-		const action = await chooseReadyPlanAction(ctx);
+		setReadyPlanReminder(ctx, false);
+		const action = await chooseReadyPlanAction(ctx).finally(() => {
+			if (!options.signal.aborted && options.isCurrent()) setReadyPlanReminder(ctx, true);
+		});
 		if (!action || options.signal.aborted || !options.isCurrent()) return;
 		if (action === "edit") {
 			if (await editPlanThenReopen(options)) await showReadyPlanMenu(ctx, options);

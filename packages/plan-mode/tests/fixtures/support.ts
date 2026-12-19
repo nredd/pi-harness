@@ -183,11 +183,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function selectedKitRow(lines: readonly string[]): string | undefined {
-	const line = lines.find((candidate) => candidate.startsWith("→ ") || candidate.startsWith("› "));
+export function selectedKitRow(lines: readonly string[]): string | undefined {
+	const line = lines.find((candidate) => /^(?:→ |.*› )/u.test(candidate));
 	if (!line) return undefined;
 	return line
-		.slice(2)
+		.replace(/^(?:→ |.*› )/u, "")
 		.replace(/^\[(?:x| |-)\]\s+/u, "")
 		.split(/\s{2,}/u)[0]
 		?.trim();

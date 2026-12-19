@@ -55,14 +55,13 @@ export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState, to
 	// an above-editor line would just duplicate the footer. Only "ready" and
 	// "saved" -- states with a concrete pending action -- get a widget line.
 	void toolSummary;
-	let lines: string[] | undefined;
-	if (state.enabled && state.latestPlan) {
-		lines = ["Plan ready — /plan to implement, save, revise, or exit"];
-	} else if (state.savedPlan) {
-		lines = ["Plan saved — /plan to show, implement, or clear"];
-	}
+	if (state.enabled && state.latestPlan) return setReadyPlanReminder(ctx, true);
+	publishPlanModeWidget(ctx, state.savedPlan ? ["Plan saved — /plan to show, implement, or clear"] : undefined);
+}
 
-	publishPlanModeWidget(ctx, lines);
+/** Only show the idle /plan reminder when the actions aren't already on screen. */
+export function setReadyPlanReminder(ctx: ExtensionContext, visible: boolean) {
+	publishPlanModeWidget(ctx, visible ? ["Plan ready — /plan to implement, save, revise, or exit"] : undefined);
 }
 
 export function renderPlanModeWidget(lines: readonly string[], theme: Theme, width: number): string[] {
