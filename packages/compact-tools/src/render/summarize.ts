@@ -364,12 +364,14 @@ function readStats(
 		Math.min(total ?? Number.POSITIVE_INFINITY, notice?.end ?? header?.end ?? start + visible - 1),
 	);
 
+	// One line names its position once: `L7`, not `7-7`.
+	const range = start === end ? `L${start}` : `${start}-${end}`;
 	if (total !== undefined && total > 0) {
 		if (start <= 1 && end >= total) return `${total} ${plural(total, "line", "lines")}`;
-		return `${start}-${end}/${total}`;
+		return `${range}/${total}`;
 	}
 	if (start <= 1) return `${visible} ${plural(visible, "line", "lines")}`;
-	return `${start}-${end}`;
+	return range;
 }
 
 /**

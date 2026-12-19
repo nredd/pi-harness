@@ -2359,3 +2359,27 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	assert.ok(memberOf("settled-non-snapshot"));
 	resetGrouping();
 });
+
+test("a one-line read names its line once in the collapsed row and the expanded member", async () => {
+	resetGrouping();
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
+	const oneLine = { content: [{ type: "text", text: "first\n\n[215 more lines in file. Use offset=2 to continue.]" }] };
+	const single = createComponent("read", { path: "a.ts", limit: 1 }, oneLine, { definition });
+	assert.equal(plain(single.render(80))[1], "▸ read a.ts · L1/216");
+
+	createComponent(
+		"read",
+		{ path: "b.ts", offset: 7, limit: 1 },
+		{ content: [{ type: "text", text: "seventh" }] },
+		{
+			definition,
+		},
+	);
+	await tick();
+	single.setExpanded(true);
+	const lines = plain(single.render(80));
+	assert.ok(lines.includes("✓ read a.ts · L1/216"), lines.join("\n"));
+	assert.ok(lines.includes("✓ read b.ts · L7"), lines.join("\n"));
+	// The continuation notice Pi appended stays in the expanded body.
+	assert.ok(lines.some((line) => line.includes("215 more lines in file")));
+});
