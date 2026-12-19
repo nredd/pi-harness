@@ -109,6 +109,8 @@ interface LiveFires {
 	fires: Set<string>;
 	/** The subset of `fires` whose agent was spawned (the rest are pending admissions). */
 	spawned: Set<string>;
+	/** Latest `claimId` held by this process for this job, passed to `renewLease`. */
+	claimId: string;
 	lease?: TimerHandle;
 }
 
@@ -125,24 +127,22 @@ function runKey(store: ScheduleStore, jobId: string): string {
 	return `${store.path}\0${jobId}`;
 }
 
-let fireSeq = 0;
-
 /** Another process holds the claim: this process's settling must not touch the owner or status. */
 function lostClaim(job: ScheduledSubagent): boolean {
 	return job.runOwner !== undefined && job.runOwner.pid !== process.pid;
 }
 
 /** Register a claimed fire; the first one for a job starts its lease renewal. */
-function holdFire(store: ScheduleStore, clock: Clock, jobId: string): string {
-	const token = `fire-${++fireSeq}`;
+function holdFire(store: ScheduleStore, clock: Clock, jobId: string, claimId: string): string {
+	const token = nanoid();
 	const key = runKey(store, jobId);
-	const entry = liveRuns().get(key) ?? { fires: new Set<string>(), spawned: new Set<string>() };
+	const entry = liveRuns().get(key) ?? { fires: new Set<string>(), spawned: new Set<string>(), claimId };
 	entry.fires.add(token);
 	liveRuns().set(key, entry);
 	if (!entry.lease) {
 		entry.lease = clock.setInterval(() => {
 			try {
-				store.renewLease(jobId, { pid: process.pid, leaseUntil: clock.now() + LEASE_MS });
+				store.renewLease(jobId, { pid: process.pid, leaseUntil: clock.now() + LEASE_MS, claimId: entry.claimId });
 			} catch {
 				/* a failed renewal is retried next tick; the lease only lapses after LEASE_MS */
 			}
@@ -216,9 +216,9 @@ export class SubagentScheduler {
 
 		for (const job of store.list()) {
 			if (job.enabled) {
-				// A park this process still has a budget for (a re-bind) keeps counting elapsed time; only a
-				// park with none is a genuine restart restore, trusting just its persisted target as a floor.
-				this.scheduleJob(job, this.carriedTiming(job) ?? { kind: "revalidate", floored: true });
+				// A park this process still has a budget for (a re-bind) keeps counting elapsed time; a
+				// park with none is a restart restore, which `quotaArming(undefined)` revalidates with floor.
+				this.scheduleJob(job, this.carriedTiming(job));
 			}
 			this.reapOrphan(store, { ...job, ...store.get(job.id) });
 		}
@@ -320,7 +320,10 @@ export class SubagentScheduler {
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
-		this.scheduleJob(job, timing); // buildJob always creates an enabled job
+		const initialTiming =
+			timing ??
+			(job.quotaParked ? { kind: "wait", waitMs: new Date(job.schedule).getTime() - this.clock.now() } : undefined);
+		this.scheduleJob(job, initialTiming); // buildJob always creates an enabled job
 		this.emit({ type: "added", job });
 		return job;
 	}
@@ -343,12 +346,25 @@ export class SubagentScheduler {
 	updateJob(id: string, patch: Partial<ScheduledSubagent>, timing?: ParkTiming): ScheduledSubagent | undefined {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
-		const updated = store.update(id, (job) =>
-			patch.schedule !== undefined && patch.schedule !== job.schedule ? { ...patch, lastSlot: undefined } : patch,
-		);
+		let scheduleChanged = false;
+		const updated = store.update(id, (job) => {
+			if (patch.schedule !== undefined && patch.schedule !== job.schedule) {
+				scheduleChanged = true;
+				return { ...patch, lastSlot: undefined };
+			}
+			return patch;
+		});
 		if (!updated) return undefined;
 		this.unscheduleJob(id);
-		if (updated.enabled) this.scheduleJob(updated, timing ?? this.carriedTiming(updated));
+		if (updated.enabled) {
+			const nextTiming =
+				timing ??
+				this.carriedTiming(updated) ??
+				(scheduleChanged && updated.quotaParked
+					? { kind: "wait", waitMs: new Date(updated.schedule).getTime() - this.clock.now() }
+					: undefined);
+			this.scheduleJob(updated, nextTiming);
+		}
 		this.emit({ type: "updated", job: updated });
 		return updated;
 	}
@@ -418,14 +434,15 @@ export class SubagentScheduler {
 			} else if (job.scheduleType === "once") {
 				const target = new Date(job.schedule).getTime();
 				const fire = (revalidate?: Revalidation): void => {
-					this.executeJob(job.id, { at: target, schedule: job.schedule }, revalidate);
-					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule). A fire still waiting on
-					// admission is disabled when it concludes instead: cancelling it (stop, edit, quit) must
-					// leave the job armed for the next session, not disabled and never fired.
-					if ((this.admissions.get(job.id)?.size ?? 0) === 0) this.disableFired(store, job);
+					const claimed = this.executeJob(job.id, { at: target, schedule: job.schedule }, revalidate);
+					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule). Only the claimant may
+					// disable it, and a fire still waiting on admission is disabled when it concludes instead:
+					// cancelling it (stop, edit, quit) must leave the job armed for the next session, not disabled
+					// and never fired.
+					if (claimed && (this.admissions.get(job.id)?.size ?? 0) === 0) this.disableFired(store, job);
 				};
 				const arming = job.quotaParked
-					? this.quotaArming(parkTiming, target)
+					? this.quotaArming(parkTiming)
 					: { delay: target - this.clock.now(), timing: undefined };
 				if (arming.delay > 0) {
 					if (arming.timing)
@@ -459,24 +476,21 @@ export class SubagentScheduler {
 
 	/**
 	 * The single arming rule for a quota park (first park, re-park, restart, edit, re-enable).
-	 * A restart, or a wait that is already spent, is a re-admission after the warm-up delay with
-	 * `refresh`, never an error and never a spawn without asking the router. Otherwise the wait
-	 * counts against elapsed time, from `timing` or else from the persisted timestamp. A spent live
-	 * wait stays unfloored (`floored: false`); only a restart restore keeps the persisted target.
+	 * A restart, a re-enabled park with no retained budget, or a wait that is already spent, is a
+	 * re-admission after the warm-up delay with `refresh`, never an error and never a spawn without
+	 * asking the router. Otherwise the wait counts against elapsed time from `timing`. A spent live
+	 * wait stays unfloored (`floored: false`); a restart or unbudgeted restore keeps the persisted target.
 	 */
-	private quotaArming(timing: ParkTiming | undefined, target: number): { delay: number; timing?: ParkTiming } {
-		if (timing?.kind === "revalidate") return { delay: PARKED_RESUME_DELAY_MS, timing };
-		const delay = timing?.kind === "wait" ? timing.waitMs : target - this.clock.now();
-		if (delay > 0) return { delay, timing };
-		const spent: Revalidation = { kind: "revalidate", floored: false };
-		return { delay: PARKED_RESUME_DELAY_MS, timing: spent };
+	private quotaArming(timing: ParkTiming | undefined): { delay: number; timing: ParkTiming } {
+		if (!timing) return { delay: PARKED_RESUME_DELAY_MS, timing: { kind: "revalidate", floored: true } };
+		if (timing.kind === "revalidate") return { delay: PARKED_RESUME_DELAY_MS, timing };
+		if (timing.waitMs > 0) return { delay: timing.waitMs, timing };
+		return { delay: PARKED_RESUME_DELAY_MS, timing: { kind: "revalidate", floored: false } };
 	}
 
-	/** Disable a fired one-shot (repeating jobs keep their schedule) unless another process re-parked or edited it meanwhile. */
+	/** Disable a fired one-shot unless another process re-parked or edited it meanwhile. */
 	private disableFired(store: ScheduleStore, job: ScheduledSubagent): void {
-		if (job.scheduleType !== "once") return;
-		store.update(job.id, (fresh) => (fresh.schedule === job.schedule ? { enabled: false } : {}));
-		const updated = store.get(job.id);
+		const updated = store.update(job.id, (fresh) => (fresh.schedule === job.schedule ? { enabled: false } : {}));
 		if (updated) this.emit({ type: "updated", job: updated });
 	}
 
@@ -614,29 +628,32 @@ export class SubagentScheduler {
 	/**
 	 * Fire a job: persist running state, spawn (bypassing the concurrency
 	 * queue), persist completion. Fire-and-forget: the timer tick returns
-	 * immediately so other jobs keep firing.
+	 * immediately so other jobs keep firing. Returns `true` only when
+	 * `ScheduleStore.claim` succeeded for this fire.
 	 */
-	private executeJob(id: string, slot: FireSlot, revalidate?: Revalidation): void {
+	private executeJob(id: string, slot: FireSlot, revalidate?: Revalidation): boolean {
 		const store = this.store;
 		const pi = this.pi;
 		const ctx = this.ctx;
 		const manager = this.manager;
 		const scheduled = this.scheduled.get(id);
-		if (!store || !pi || !ctx || !manager || !scheduled) return;
+		if (!store || !pi || !ctx || !manager || !scheduled) return false;
 		const job = store.get(id);
-		if (!job?.enabled) return;
+		if (!job?.enabled) return false;
 		if (this.pastDeadline(job)) {
 			this.expireJob(job);
-			return;
+			return false;
 		}
 
 		// Claim the fire under the store lock: another process on this session may have
 		// fired this slot, or disabled, edited or removed the job since our cache loaded. The claim writes
 		// "running" and the owner in one write; a lost claim skips the fire.
 		const now = this.clock.now();
-		const claim = store.claim(id, { pid: process.pid, leaseUntil: now + LEASE_MS }, now, slot);
-		if (!claim) return;
-		const token = holdFire(store, this.clock, id);
+		const claimId = liveRuns().get(runKey(store, id))?.claimId ?? nanoid();
+		const recoverPark = revalidate !== undefined && !this.hasLiveRun(store, id);
+		const claim = store.claim(id, { pid: process.pid, leaseUntil: now + LEASE_MS, claimId }, now, slot, recoverPark);
+		if (!claim) return false;
+		const token = holdFire(store, this.clock, id, claimId);
 
 		// A fire that overlaps a pending admission inherits its prior status.
 		const previous = this.pendingRuns.get(id);
@@ -652,10 +669,14 @@ export class SubagentScheduler {
 		} catch (err) {
 			this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
 			this.emit({ type: "error", jobId: id, error: err instanceof Error ? err.message : String(err) });
-			return;
+			return true;
 		}
-		if (!selection) return;
-		this.dispatchFire({ store, pi, ctx, manager }, { id, job, scheduled, token, prior, selection, revalidate });
+		if (!selection) return true;
+		this.dispatchFire(
+			{ store, pi, ctx, manager },
+			{ id, job, scheduled, token, claimId, prior, selection, revalidate },
+		);
+		return true;
 	}
 
 	/**
@@ -700,6 +721,7 @@ export class SubagentScheduler {
 			job,
 			scheduled,
 			token,
+			claimId,
 			prior,
 			selection,
 			revalidate,
@@ -708,6 +730,7 @@ export class SubagentScheduler {
 			job: ScheduledSubagent;
 			scheduled: object;
 			token: string;
+			claimId: string;
 			prior: ScheduledSubagent["lastStatus"];
 			selection: ModelSelection;
 			/** Set when a quota park is being asked again (restart, or a spent wait). */
@@ -716,25 +739,61 @@ export class SubagentScheduler {
 	): void {
 		const { store, pi, ctx } = session;
 		const refresh = revalidate !== undefined;
+		const rollbackClaim = (fires: number): void => {
+			store.update(id, (fresh) =>
+				fresh.lastStatus === "running" && fresh.runOwner?.claimId === claimId
+					? { lastStatus: prior, lastSlot: undefined, ...(fires === 0 ? { runOwner: undefined } : {}) }
+					: {},
+			);
+		};
+		const failClaim = (error: string): void => {
+			const { fires } = releaseFire(store, id, token);
+			const updated = store.commitClaim(id, claimId, job.schedule, {
+				...(job.scheduleType === "once" ? { enabled: false } : {}),
+				lastRun: new Date(this.clock.now()).toISOString(),
+				lastStatus: "error",
+				...(fires === 0 ? { runOwner: undefined } : {}),
+			});
+			if (!updated) {
+				rollbackClaim(fires);
+				return;
+			}
+			this.parkBudgets.delete(id);
+			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
+			this.emit({ type: "error", jobId: id, error });
+		};
+
 		// The one place a fire turns into a spawn, a re-park or an error, whether or not it was
 		// admitted. A restart restore has no proof an admit is fresh (inferred
 		// marks are memory-only, a warm-up read can fail open, a model-less job is never asked),
 		// so only a fresh refusal with its own wait overrides the saved target, which stays a
 		// floor while it is still ahead.
 		const conclude = (block: QuotaBlock | undefined): void => {
-			this.disableFired(store, job);
 			const plan = block ? parkPlan(block, this.clock.now()) : undefined;
 			if (block && !plan) {
 				// Refused and it cannot wait (`wait: false`, no reset, or a reset already past):
 				// only an explicit admission may spawn, so persist the failure instead of
 				// starting on an exhausted provider.
-				this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
-				this.emit({ type: "error", jobId: id, error: `${describeBlock(block)} The agent was not started.` });
+				failClaim(`${describeBlock(block)} The agent was not started.`);
 				return;
 			}
 			const park = plan ?? (revalidate?.floored ? this.savedFloor(job) : undefined);
-			if (park) this.repark(store, id, park, token);
-			else this.spawnJob(session, id, selection, token);
+			if (park) {
+				this.repark(store, job, park, token, claimId, rollbackClaim);
+				return;
+			}
+			const updated = store.commitClaim(
+				id,
+				claimId,
+				job.schedule,
+				job.scheduleType === "once" ? { enabled: false } : {},
+			);
+			if (!updated) {
+				rollbackClaim(releaseFire(store, id, token).fires);
+				return;
+			}
+			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
+			this.spawnJob(session, updated, selection, token);
 		};
 
 		// A quota-parked job re-asks the router before starting: the window it
@@ -744,7 +803,7 @@ export class SubagentScheduler {
 		// A revalidation settles asynchronously even with nothing to ask (a model-less park), so its
 		// floor and its disable run through the same cancellable path as an admission.
 		if (!asks && !refresh) {
-			this.spawnJob(session, id, selection, token);
+			this.spawnJob(session, job, selection, token);
 			return;
 		}
 		const options: AdmissionOptions = { clock: this.clock, refresh };
@@ -761,14 +820,7 @@ export class SubagentScheduler {
 				const { fires } = releaseFire(store, id, token);
 				if (this.pendingRuns.get(id)?.token !== controller) return;
 				this.pendingRuns.delete(id);
-				if (store.get(id)?.lastStatus === "running") {
-					store.update(id, (job) =>
-						// The slot was never spent: free it so the re-armed job can claim it again.
-						lostClaim(job)
-							? {}
-							: { lastStatus: prior, lastSlot: undefined, ...(fires === 0 ? { runOwner: undefined } : {}) },
-					);
-				}
+				rollbackClaim(fires);
 			},
 			{ once: true },
 		);
@@ -789,9 +841,7 @@ export class SubagentScheduler {
 			.catch((error) => {
 				if (this.store !== store || this.scheduled.get(id) !== scheduled) return;
 				settle();
-				this.disableFired(store, job);
-				this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
-				this.emit({ type: "error", jobId: id, error: error instanceof Error ? error.message : String(error) });
+				failClaim(error instanceof Error ? error.message : String(error));
 			})
 			.finally(() => {
 				admissions.delete(controller);
@@ -807,39 +857,44 @@ export class SubagentScheduler {
 	}
 
 	/**
-	 * Re-arm a quota-parked one-shot at `plan` instead of starting it.
-	 * A job removed while admission was pending stays removed: `updateJob` is a
-	 * no-op for an unknown id.
+	 * Re-arm a quota-parked one-shot at `plan` instead of starting it, only if
+	 * this fire still owns the claim on the unchanged, still-enabled schedule.
 	 */
-	private repark(store: ScheduleStore, id: string, plan: ParkPlan, token: string): void {
-		releaseFire(store, id, token);
-		this.updateJob(
-			id,
-			{
-				enabled: true,
-				schedule: new Date(plan.startAt).toISOString(),
-				lastStatus: undefined,
-				lastSlot: undefined,
-				runOwner: undefined,
-				quotaParked: true,
-			},
-			{ kind: "wait", waitMs: plan.waitMs },
-		);
+	private repark(
+		store: ScheduleStore,
+		job: ScheduledSubagent,
+		plan: ParkPlan,
+		token: string,
+		claimId: string,
+		onLoss: (fires: number) => void,
+	): void {
+		const updated = store.commitClaim(job.id, claimId, job.schedule, {
+			enabled: true,
+			schedule: new Date(plan.startAt).toISOString(),
+			lastStatus: undefined,
+			lastSlot: undefined,
+			runOwner: undefined,
+			quotaParked: true,
+		});
+		const { fires } = releaseFire(store, job.id, token);
+		if (!updated) {
+			onLoss(fires);
+			return;
+		}
+		this.unscheduleJob(job.id);
+		this.scheduleJob(updated, { kind: "wait", waitMs: plan.waitMs });
+		this.emit({ type: "updated", job: updated });
 	}
 
 	/** Spawn a fired job (bypassing the concurrency queue) and persist its outcome. */
 	private spawnJob(
 		{ store, pi, ctx, manager }: BoundSession,
-		id: string,
+		job: ScheduledSubagent,
 		selection: ModelSelection,
 		token: string,
 	): void {
+		const id = job.id;
 		this.parkBudgets.delete(id);
-		const job = store.get(id);
-		if (!job) {
-			releaseFire(store, id, token);
-			return;
-		}
 
 		let agentId: string;
 		try {
