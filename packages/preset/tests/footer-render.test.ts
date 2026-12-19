@@ -421,6 +421,16 @@ it("keeps context and the route outcome together before optional counters across
 		}
 		expect(f.component.render(180)[1]).toContain("deep • high -> (example-provider) example-model • low (aborted)");
 		expect(f.component.render(54)[1]).toContain("deep -> example-model (aborted)");
+		// Optional counters go first, one at a time. The route is shortened only after that.
+		const plain = (width: number) => stripTerminalSequences(f.component.render(width)[1]!).replace(/ {2,}/, " | ");
+		expect([116, 100, 92, 88, 80, 54].map(plain)).toEqual([
+			"↑100 ↓20 R300 W40 CH68.2% $0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"CH68.2% $0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"$0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"95.5%/128k (auto) | deep -> example-model (aborted)",
+			"95.5%/128k (auto) | deep -> example-model (aborted)",
+		]);
 		// Like Pi's Theme.fg, a nested warning resets the foreground to the terminal default.
 		const dim = "\x1b[38;5;8m";
 		const reset = "\x1b[39m";
@@ -436,6 +446,13 @@ it("keeps context and the route outcome together before optional counters across
 				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf(reset));
 				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf("\x1b[0m"));
 			}
+		}
+		// A clipped branch or project keeps the session name inside the dim paint.
+		for (const width of [26, 10]) {
+			const location = f.component.render(width)[0]!;
+			expect(location).toContain("…");
+			expect(location).not.toContain("\x1b[0m");
+			expect(location.indexOf(reset)).toBe(location.length - reset.length);
 		}
 	} finally {
 		f.component.dispose?.();

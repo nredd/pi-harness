@@ -82,8 +82,10 @@ function locationLabel(
 	if (fullWidth <= width && visibleWidth(short) + reserved > width) return full;
 	if (visibleWidth(short) <= width) return short;
 	const space = width - visibleWidth(project + session) - 3;
-	if (branch && space > 1) return `${project} (${truncateToWidth(branch, space, "…")})${session}`;
-	return truncateToWidth(project + session, width, "…");
+	// The helper wraps its ellipsis in resets, which would end the caller's paint early.
+	const clip = (text: string, cells: number) => stripTerminalSequences(truncateToWidth(text, cells, "…"));
+	if (branch && space > 1) return `${project} (${clip(branch, space)})${session}`;
+	return clip(project + session, width);
 }
 
 type UsageTotals = {
@@ -278,6 +280,7 @@ export function createExpandedFooter(
 							autoSuffix = pi.getSettings().compaction?.enabled === false ? "" : " (auto)";
 						} catch (error) {
 							// Pi can drain a queued frame after invalidating this footer's extension.
+							// subagents (`STALE_CTX_RE`) and plan-mode match the same Pi message.
 							if (
 								error instanceof Error &&
 								/extension ctx is stale after session replacement or reload/i.test(error.message)
@@ -418,14 +421,15 @@ export function createExpandedFooter(
 
 						function compactLine(): string {
 							const parts = buildParts("compact");
-							const usage = parts.join(" ");
 							const brief = modelName + (physical ? ` -> ${physical.model}` : "") + status;
-							// Keep whole counters or drop them. Never leave half a provider or a dangling arrow.
-							const line =
-								fit(usage) ??
-								statsRow(usage, brief) ??
-								statsRow(parts.slice(-2).join(" "), brief) ??
-								statsRow(contextSegmentPlain, brief);
+							// Drop whole counters from the left, context last, before shortening the route.
+							// Never leave half a provider or a dangling arrow.
+							const tiers = parts.map((_, index) => parts.slice(index).join(" "));
+							for (const tier of tiers) {
+								const row = fit(tier);
+								if (row) return row;
+							}
+							const line = statsRow(contextSegmentPlain, brief);
 							if (line) return line;
 
 							// On the smallest displays preserve the outcome even if the model cannot fit.
@@ -454,7 +458,7 @@ export function createExpandedFooter(
 								now: clock.now(),
 								timeZone: options.timeZone,
 							}))
-								lines.push(truncateToWidth(row, width, theme.fg("dim", "...")));
+								lines.push(truncateToWidth(row, width, theme.fg("dim", "…")));
 						}
 
 						if (statuses && !combined) lines.push(truncateToWidth(statuses, width, theme.fg("dim", "…")));
