@@ -332,6 +332,9 @@ With `@narumitw/pi-statusline`, this appears in the extension status area:
 - `plan ready`: A completed plan is stored until you implement it, export it, save it, continue planning, or exit Plan mode.
 - `plan saved`: One completed plan is stored outside model context in the current session until you implement or clear it.
 - `plan implementing`: The exact accepted plan is guaranteed under **Through first implementation run** or **Until manually cleared**.
+- `plan auto`: Automatic planning is active or the executor is idle between runs.
+- `plan review`: The planner is reviewing an execution request.
+- `plan executing`: The executor is running. The collapsed handoff shows `Executing approved plan` below the proposal. Press `ctrl+o` for the full handoff.
 
 You can also exit directly.
 Before implementation, direct exit discards the latest proposed plan; while a plan is saved, it clears that saved plan.
