@@ -14,6 +14,10 @@ import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import { compactThinkingMarkdown, registerThinkingEvents, syncThinkingUi, type ThinkingHost } from "./thinking.ts";
 
+function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
+	return typeof value === "function";
+}
+
 function syncTranscriptGroups(sessionManager: TranscriptSource): void {
 	// Pi rebuilds the chat before session_start on /reload, and switches
 	// (resume/fork/session_tree) can render the new transcript before this
@@ -37,6 +41,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	const runtime = createRuntime();
 	// Pi binds getSettings after extension registration. Read it only for cache notices.
 	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
+	runtime.showCacheMisses = () => pi.getSettings().notices?.cacheMisses === true;
 	withRuntime(runtime, () => {
 		// Pi loads extensions (and this factory) before it rebuilds the transcript on
 		// /reload, while session_start runs after that rebuild. Loading the config here
@@ -101,8 +106,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
 			// Answered by the subagents extension. Keep the channel name in step with it.
 			runtime.entryRenderers.clear();
-			pi.events.emit("pi-harness:entry-renderers:v1:query", (type: string, visible: (data: unknown) => boolean) => {
-				runtime.entryRenderers.set(type, visible);
+			pi.events.emit("pi-harness:entry-renderers:v1:query", (type: unknown, visible: unknown) => {
+				// Any loaded extension can answer. Keep only a usable registration.
+				if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
 			});
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");

@@ -1289,25 +1289,32 @@ describe("--subagents-workflow-file", () => {
 		query?.(null);
 		const visible = new Map<string, (data: unknown) => boolean>();
 		query?.((type: string, predicate: (data: unknown) => boolean) => visible.set(type, predicate));
-		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(undefined)).toBe(false);
-		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.({ name: "from-file" })).toBe(true);
-
 		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-		const rendered = renderer(
-			{
-				data: {
-					name: "from-file",
-					status: "completed",
-					startTime: 0,
-					endTime: 1000,
-					agentCount: 1,
-					totalTokens: 0,
-					progress: [{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" }],
-				},
-			},
-			{ expanded: false },
-			theme,
-		);
+		const data = {
+			name: "from-file",
+			status: "completed",
+			startTime: 0,
+			endTime: 1000,
+			agentCount: 1,
+			totalTokens: 0,
+			progress: [{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" }],
+		};
+		// A session file can hold anything. A payload the card cannot draw is neither visible nor rendered.
+		const malformed: unknown[] = [
+			undefined,
+			null,
+			"from-file",
+			{ name: "from-file" },
+			...Object.keys(data)
+				.filter((key) => key !== "endTime")
+				.map((key) => ({ ...data, [key]: undefined })),
+		];
+		for (const broken of malformed) {
+			expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(broken)).toBe(false);
+			expect(renderer({ data: broken }, { expanded: false }, theme)).toBeUndefined();
+		}
+		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(data)).toBe(true);
+		const rendered = renderer({ data }, { expanded: false }, theme);
 
 		const text = String(rendered.text ?? "");
 		expect(text).toContain("from-file");

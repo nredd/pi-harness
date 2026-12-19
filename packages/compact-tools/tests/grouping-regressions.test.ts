@@ -281,6 +281,89 @@ for (const timing of [
 	});
 }
 
+for (const scenario of ["aborted", "image"]) {
+	test(`regrouping keeps a call that already shows its ${scenario} result out of the run`, async () => {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const entries = [assistantCall("a", "b")];
+		const source = {
+			buildContextEntries: () => entries,
+			getEntry: (id: string) => entries.find((entry) => entry.id === id),
+			getLeafId: () => entries.at(-1)?.id ?? null,
+		};
+		bindTranscriptSource(source, entries);
+		try {
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			const call = { type: "toolCall" as const, id: "c", name: "read", arguments: { path: "c.ts" } };
+			const message = { role: "assistant", content: [call] };
+			harness.emit("message_update", { message });
+			const shown = new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd);
+			if (scenario === "aborted") {
+				// Pi fails the pending row itself and saves the message without a result.
+				shown.updateResult(
+					{ content: [{ type: "text", text: "Operation aborted" }], details: {}, isError: true },
+					false,
+				);
+				harness.emit("message_end", { message });
+				const saved = assistantMessage([call]) as Extract<SessionEntry, { type: "message" }>;
+				entries.push({ ...saved, message: { ...saved.message, stopReason: "aborted" } } as SessionEntry);
+			} else {
+				const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
+				shown.updateResult({ content: [image], details: {}, isError: false }, true);
+			}
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /2 calls/);
+
+			regroupFromTranscript(source);
+			repaintRenderedRows();
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /2 calls/);
+			assert.match(plain(shown.render(100)).join(""), /read c.ts/);
+		} finally {
+			resetGrouping({ repaint: false });
+			clearRenderedRows();
+		}
+	});
+}
+
+test("a density change leaves the native row alone and groups the calls below it", async () => {
+	resetGrouping({ repaint: false });
+	clearRenderedRows();
+	const entries = [assistantCall("a")];
+	const source = {
+		buildContextEntries: () => entries,
+		getEntry: (id: string) => entries.find((entry) => entry.id === id),
+		getLeafId: () => entries.at(-1)?.id ?? null,
+	};
+	bindTranscriptSource(source, entries);
+	try {
+		// Pi fixed this row's renderer when it created it, before the density changed.
+		const native = new ToolExecutionComponent(
+			"read",
+			"a",
+			{ path: "a.ts" },
+			{},
+			asRenderers(createReadToolDefinition(cwd)),
+			ui,
+			cwd,
+		);
+		native.updateResult({ ...readResult("a.ts"), isError: false }, false);
+		regroupFromTranscript(source);
+		harness.emit("message_start", { message: { role: "assistant", content: [] } });
+		const first = row("read", "b", { path: "b.ts" }, readDefinition);
+		const second = row("read", "c", { path: "c.ts" }, readDefinition);
+		await tick();
+		assert.match(plain(first.render(100)).join(""), /2 calls/);
+		assert.deepEqual(second.render(100), []);
+		assert.doesNotMatch(plain(native.render(100)).join(""), /calls/);
+	} finally {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+	}
+});
+
 for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"]) {
 	test(`regrouping during a call preserves the live rows and the next turn (${scenario})`, async () => {
 		resetGrouping({ repaint: false });

@@ -200,6 +200,28 @@ test("errored historical tool results detach while keeping valid prefix and suff
 	);
 });
 
+test("the calls of an interrupted assistant message stay standalone", () => {
+	resetTestConfig();
+	for (const stopReason of ["aborted", "error"]) {
+		const interrupted = entry({ ...calls(["c", "d"]), stopReason }, 3);
+		const plan = planHistoricalGroups([
+			entry(calls(["a", "b"]), 0),
+			entry(result("a"), 1),
+			entry(result("b"), 2),
+			interrupted,
+		]);
+		assert.deepEqual(tails(plan), [[false, ["a", "b"]]]);
+		assert.equal(plan.toolCallIds.size, 4);
+	}
+});
+
+test("a regroup leaves rows Pi drew natively out of every run", () => {
+	resetTestConfig();
+	const entries = [entry(calls(["a"]), 0), entry(calls(["b", "c"]), 1)];
+	assert.deepEqual(tails(planHistoricalGroups(entries, {}, (id) => id === "a")), [[true, ["b", "c"]]]);
+	assert.deepEqual(tails(planHistoricalGroups(entries, {}, (id) => id === "b")), [[true, ["c"]]]);
+});
+
 test("historical compaction is a boundary", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a"]), 0), compaction(), entry(calls(["b"]), 31)]);

@@ -29,7 +29,10 @@ interface MockHost {
 	getMarkdownTransformer: () => { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions };
 }
 
-function makeHost(notices: { cacheWarming?: boolean } = {}, cards = false): MockHost {
+function makeHost(
+	notices: { cacheWarming?: boolean; cacheMisses?: boolean } = {},
+	cards: boolean | [unknown, unknown][] = false,
+): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
 	let resolver: ToolRendererResolver | undefined;
 	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
@@ -37,8 +40,10 @@ function makeHost(notices: { cacheWarming?: boolean } = {}, cards = false): Mock
 	const target: Record<string, unknown> = {
 		getSettings: () => ({ notices }),
 		events: {
-			emit(channel: string, register: (type: string, visible: (data: unknown) => boolean) => void) {
-				if (cards && channel === "pi-harness:entry-renderers:v1:query") register("sample:card", Boolean);
+			emit(channel: string, register: (type: unknown, visible: unknown) => void) {
+				if (channel !== "pi-harness:entry-renderers:v1:query") return;
+				const answers = cards === true ? [["sample:card", Boolean]] : cards || [];
+				for (const [type, visible] of answers) register(type, visible);
 			},
 		},
 		registerToolRenderer(fn: ToolRendererResolver) {
@@ -336,7 +341,16 @@ function assistantEntry(id: string, parentId: string | null, calls: [string, str
 }
 
 test("session start asks loaded extensions which custom entries paint a row", async () => {
-	for (const cards of [false, true]) {
+	// Any extension can answer the query, so an unusable registration is ignored.
+	const malformed: [unknown, unknown][] = [
+		[123, Boolean],
+		["sample:card", "yes"],
+	];
+	for (const [cards, expected] of [
+		[false, /3 calls/],
+		[true, /2 calls/],
+		[malformed, /3 calls/],
+	] as [boolean | [unknown, unknown][], RegExp][]) {
 		const host = makeHost({}, cards);
 		register(host.pi);
 		const card = { type: "custom", customType: "sample:card", timestamp: "2026-01-01T00:00:00.000Z" } as const;
@@ -351,7 +365,7 @@ test("session start asks loaded extensions which custom entries paint a row", as
 		for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
 		const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
 		const head = callTool(tool, { path: "a" }, renderCallContext({ toolCallId: "a" }));
-		assert.match(head.render(100).map(stripTerminalSequences).join(""), cards ? /2 calls/ : /3 calls/);
+		assert.match(head.render(100).map(stripTerminalSequences).join(""), expected);
 	}
 });
 
@@ -411,6 +425,55 @@ for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 		assert.match(next.render(100).map(stripTerminalSequences).join(""), /read next/);
 	});
 }
+
+test("each completed turn keeps its own count while cache-miss notices are enabled", async () => {
+	const tool = (host: MockHost) =>
+		host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const text = (host: MockHost, id: string) =>
+		callTool(tool(host), { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences)
+			.join("");
+	const emit = async (host: MockHost, name: string, event: unknown, ctx: unknown) => {
+		for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+	};
+	const turn = (stopReason: string) => ({ message: { role: "assistant", content: [], stopReason } });
+
+	for (const [cacheMisses, stopReason, expected] of [
+		[false, "toolUse", /2 calls/],
+		[true, "toolUse", /read a/],
+		// Pi never draws the notice under an interrupted turn.
+		[true, "aborted", /2 calls/],
+	] as [boolean, string, RegExp][]) {
+		const entries: SessionEntry[] = [];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		const live = makeHost({ cacheMisses });
+		register(live.pi);
+		await emit(live, "session_start", {}, ctx);
+		await emit(live, "message_start", turn(stopReason), ctx);
+		text(live, "a");
+		await emit(live, "message_end", turn(stopReason), ctx);
+		await emit(live, "message_start", turn("toolUse"), ctx);
+		text(live, "b");
+		assert.match(text(live, "a"), expected);
+	}
+
+	const entries: SessionEntry[] = [assistantEntry("m1", null, [["a", "a"]]), assistantEntry("m2", "m1", [["b", "b"]])];
+	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+	for (const [cacheMisses, expected] of [
+		[false, /2 calls/],
+		[true, /read a/],
+	] as [boolean, RegExp][]) {
+		const replay = makeHost({ cacheMisses });
+		register(replay.pi);
+		await emit(replay, "session_start", {}, ctx);
+		assert.match(text(replay, "a"), expected);
+		// The last turn ended its own run too, so the next call starts another.
+		await emit(replay, "message_start", turn("toolUse"), ctx);
+		text(replay, "c");
+		assert.match(text(replay, "b"), cacheMisses ? /read b/ : /^$/);
+	}
+});
 
 test("cache warming splits live and restored rows only while transcript notices are enabled", async () => {
 	const notices: { cacheWarming?: boolean } = {};

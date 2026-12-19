@@ -29,6 +29,7 @@ function makeResolver() {
 	const handlers = new Map<string, EventHandler>();
 	const target: Record<string, unknown> = {
 		events: { emit() {} },
+		getSettings: () => ({}),
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},

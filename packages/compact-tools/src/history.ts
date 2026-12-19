@@ -6,6 +6,7 @@ import { recordOf } from "./util.ts";
 /** The host decides which notices to show. Loaded extensions own their entry renderers. */
 export interface TranscriptVisibility {
 	showCacheWarming?: () => boolean;
+	showCacheMisses?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
 }
 
@@ -106,6 +107,20 @@ export function messageBreaksGroup(message: unknown): boolean {
 	});
 }
 
+/** Pi fails every call of an interrupted assistant message without saving a result. */
+export function turnFailed(message: unknown): boolean {
+	const stopReason = recordOf(message)?.stopReason;
+	return stopReason === "aborted" || stopReason === "error";
+}
+
+/**
+ * Pi can add a cache-miss notice below the rows of any completed turn. It keeps
+ * that decision to itself, so every such turn ends the run while the notices are on.
+ */
+export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility): boolean {
+	return recordOf(message)?.role === "assistant" && !turnFailed(message) && visibility.showCacheMisses?.() === true;
+}
+
 /** Whether a non-message entry puts visible content between tool rows. */
 export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisibility): boolean {
 	if (entry.type === "custom_message") return entry.display;
@@ -116,11 +131,13 @@ export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisi
 
 /**
  * Rebuild grouping from the compacted history Pi actually renders. The caller
- * must pass sessionManager.buildContextEntries(), not the raw branch.
+ * must pass sessionManager.buildContextEntries(), not the raw branch. A regroup
+ * of rows already on screen names the ones Pi drew natively, which cannot join a run.
  */
 export function planHistoricalGroups(
 	entries: readonly SessionEntry[],
 	visibility: TranscriptVisibility = {},
+	nativeRow?: (toolCallId: string) => boolean,
 ): HistoricalPlan {
 	const toolCallIds = new Set<string>();
 	const groupsByKey = new Map<number, PlannedGroup>();
@@ -146,11 +163,12 @@ export function planHistoricalGroups(
 		if (record.role === "assistant") {
 			const content = record.content;
 			if (!Array.isArray(content)) continue;
+			const failed = turnFailed(message);
 			for (const part of content) {
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
 
-				if (!isGroupKind(part.name)) {
+				if (failed || !isGroupKind(part.name) || nativeRow?.(part.id)) {
 					current = endRun(current);
 					continue;
 				}
@@ -174,6 +192,7 @@ export function planHistoricalGroups(
 				groupByToolCallId.set(part.id, current);
 				noteTimestamp(current, timestamp);
 			}
+			if (noticeMayFollow(message, visibility)) current = endRun(current);
 			continue;
 		}
 

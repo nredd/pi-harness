@@ -423,9 +423,21 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text
 	return new Text(styleWorkflowCardLines(layoutWorkflowCard(input), theme).join("\n"), 0, 0);
 }
 
-/** Whether the entry renderer puts a workflow card in the transcript. */
-export function hasWorkflowCard(data: WorkflowEntryData | undefined): data is WorkflowEntryData {
-	return Boolean(data);
+/**
+ * Whether the entry renderer puts a workflow card in the transcript. The data
+ * comes back from a session file, so check every field the card reads.
+ */
+export function hasWorkflowCard(data: unknown): data is WorkflowEntryData {
+	if (typeof data !== "object" || data === null) return false;
+	const entry = data as Partial<Record<keyof WorkflowEntryData, unknown>>;
+	return (
+		typeof entry.name === "string" &&
+		typeof entry.status === "string" &&
+		typeof entry.startTime === "number" &&
+		typeof entry.agentCount === "number" &&
+		typeof entry.totalTokens === "number" &&
+		Array.isArray(entry.progress)
+	);
 }
 
 /**
@@ -433,10 +445,10 @@ export function hasWorkflowCard(data: WorkflowEntryData | undefined): data is Wo
  *
  * The same layout the tool result uses, not a second one — the only difference
  * is `showToolTitle`, because a session entry stands alone and nothing above it
- * says what it is. Returns undefined for an entry with no data, which is what
- * pi's renderer contract wants for "nothing to draw".
+ * says what it is. Returns undefined for an entry with missing or malformed data,
+ * which is what pi's renderer contract wants for "nothing to draw".
  */
-export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, theme: Theme): Text | undefined {
+export function renderWorkflowEntryCard(data: unknown, theme: Theme): Text | undefined {
 	if (!hasWorkflowCard(data)) return undefined;
 	return renderWorkflowCard(
 		{

@@ -16,7 +16,7 @@ import {
 	isHistoricalCall,
 	memberOf,
 	noteResult,
-	syncBoundaryCompaction,
+	syncTranscriptBoundaries,
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
@@ -201,7 +201,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				if (!context.lastComponent) {
-					syncBoundaryCompaction();
+					syncTranscriptBoundaries();
 				}
 				trackRenderedRow(context.toolCallId, context.invalidate);
 				// Only the first paint of a row may register a call. Pi re-runs renderCall on
@@ -293,7 +293,10 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				state.renderedWithResult = false;
 
 				const hasImage = result.content.some((part) => part.type === "image");
-				if (changed) noteResult(member, hasImage, context.isError);
+				// A regroup rebinds a row that already shows its image or failure.
+				if (changed || ((hasImage || context.isError) && member?.group)) {
+					noteResult(member, hasImage, context.isError);
+				}
 
 				const group = activeGroup(member);
 				if (group) return ZERO;
