@@ -1,5 +1,6 @@
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { keyHint, keyText } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it } from "vitest";
 import type { WakeupNotice } from "../../src/contracts.ts";
@@ -14,6 +15,10 @@ function fakeTheme(): Theme {
 		fg: (role: string, text: string) => `[${role}]${text}[/${role}]`,
 		bold: (text: string) => `[b]${text}[/b]`,
 	} as unknown as Theme;
+}
+
+function plainTheme(): Theme {
+	return { fg: (_role: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
 }
 
 function makeNotice(overrides: Partial<WakeupNotice> = {}): WakeupNotice {
@@ -95,6 +100,79 @@ describe("wakeup-view", () => {
 				theme,
 			),
 		).toBe("[accent]⚡[/accent] [b]2 wakeups[/b] [dim]·[/dim] a [dim](command)[/dim][dim], [/dim]unknown");
+	});
+
+	it("folds repeated sender labels without dropping any notices or urgency", () => {
+		const notices = ["first", "second", "third", "exit"].map((content) =>
+			makeNotice({ content, priority: content === "third" ? "high" : "normal" }),
+		);
+		const message = makeMessage({ details: { notices } });
+		const collapsed = renderWakeupMessage(message, BASE_OPTIONS, plainTheme());
+		expect(collapsed.render(54)).toEqual(["⚡ 4 wakeups · cmd-5 (command)"]);
+		expect(collapsed.render(28)).toEqual(["⚡ 4 wakeups · cmd-5"]);
+		expect(collapsed.render(16)).toEqual(["⚡ 4 wakeups"]);
+		expect(collapsed.render(8).map(stripTerminalSequences)).toEqual(["⚡ 4 wa…"]);
+		collapsed.invalidate();
+		expect(collapsed.render(54)).toEqual(["⚡ 4 wakeups · cmd-5 (command)"]);
+		const expanded = renderWakeupMessage(message, { ...BASE_OPTIONS, expanded: true }, fakeTheme()).render(160);
+		expect(expanded[0]).toBe("[warning]⚡[/warning] [b]4 wakeups[/b] [dim]·[/dim] cmd-5 [dim](command)[/dim]");
+		expect(expanded.filter((line) => line.includes("[Message]"))).toHaveLength(4);
+		expect(expanded.filter((_, index) => index > 0 && index % 2 === 0)).toEqual([
+			"  first",
+			"  second",
+			"  third",
+			"  exit",
+		]);
+	});
+
+	it("keeps sender and kind pairs distinct in first-seen order", () => {
+		const a = makeNotice({ senderId: "item" });
+		const b = makeNotice({ senderId: "item", kind: "schedule" });
+		const c = makeNotice({ senderId: "next" });
+		expect(formatWakeupSummary([a, b, c, a], "normal", fakeTheme())).toBe(
+			"[accent]⚡[/accent] [b]4 wakeups[/b] [dim]·[/dim] item [dim](command)[/dim] [dim]×2[/dim][dim], [/dim]item [dim](schedule)[/dim][dim], [/dim]next [dim](command)[/dim]",
+		);
+	});
+
+	it("folds senders and kinds that read the same once styling and padding are removed", () => {
+		const plain = makeNotice({ senderId: "next" });
+		const styled = makeNotice({ senderId: "\x1b[33mnext\x1b[0m ", kind: " command\x1b[0m" as WakeupNotice["kind"] });
+		const other = makeNotice({ senderId: "other" });
+		const blank = makeNotice({ senderId: " " });
+		const unknown = makeNotice({ senderId: "unknown" });
+		const theme = plainTheme();
+		expect(formatWakeupSummary([styled, plain, styled, plain], "normal", theme)).toBe("⚡ 4 wakeups · next (command)");
+		expect(formatWakeupSummary([other, styled, other, plain, blank, unknown], "normal", theme)).toBe(
+			"⚡ 6 wakeups · other (command) ×2, next (command) ×2, unknown (command) ×2",
+		);
+	});
+
+	it("keeps a sender prefix and the count of other sources in a narrow summary", () => {
+		const long = makeNotice({ senderId: "nightly-dependency-audit", kind: "schedule" });
+		const theme = plainTheme();
+		const render = (notices: WakeupNotice[], width: number) =>
+			renderWakeupMessage(makeMessage({ details: { notices } }), BASE_OPTIONS, theme)
+				.render(width)
+				.map(stripTerminalSequences);
+		expect(render([long], 47)).toEqual(["⚡ Wakeup · nightly-dependency-audit (schedule)"]);
+		expect(render([long], 46)).toEqual(["⚡ Wakeup · nightly-dependency-audit"]);
+		expect(render([long], 36)).toEqual(["⚡ Wakeup · nightly-dependency-audit"]);
+		expect(render([long], 35)).toEqual(["⚡ Wakeup · nightly-dependency-aud…"]);
+		expect(render([long], 18)).toEqual(["⚡ Wakeup · night…"]);
+		expect(render([long], 17)).toEqual(["⚡ Wakeup"]);
+
+		const mixed = [long, makeNotice(), long, makeNotice({ senderId: "cmd-6" })];
+		expect(render(mixed, 42)).toEqual(["⚡ 4 wakeups · nightly-dependency-audit +2"]);
+		expect(render(mixed, 24)).toEqual(["⚡ 4 wakeups · night… +2"]);
+		expect(render(mixed, 23)).toEqual(["⚡ 4 wakeups"]);
+
+		// A short sender is shown whole or not at all.
+		const short = [makeNotice({ senderId: "a" }), makeNotice({ senderId: "b" })];
+		expect(render(short, 19)).toEqual(["⚡ 2 wakeups · a +1"]);
+		expect(render(short, 18)).toEqual(["⚡ 2 wakeups"]);
+		for (let width = 1; width <= 60; width++) {
+			expect(visibleWidth(render(mixed, width)[0] ?? "")).toBeLessThanOrEqual(width);
+		}
 	});
 
 	it("expands to show structured [Message] headers and full output lines", () => {
