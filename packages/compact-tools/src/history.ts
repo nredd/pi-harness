@@ -117,11 +117,12 @@ export function turnFailed(message: unknown): boolean {
 /**
  * Pi can add a notice below the rows of any completed turn. It keeps that
  * decision to itself, so every such turn ends the run while a notice setting is on.
- * A rebuilt transcript shows the cache-miss notice again but not the reasoning-drop one.
+ * When Pi rebuilds the chat it draws the cache-miss notice again but not the
+ * reasoning-drop one, so that notice counts only for rows still on screen.
  */
-export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility, live = false): boolean {
+export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility, onScreen: boolean): boolean {
 	if (recordOf(message)?.role !== "assistant" || turnFailed(message)) return false;
-	return visibility.showCacheMisses?.() === true || (live && visibility.showReasoningDrops?.() === true);
+	return visibility.showCacheMisses?.() === true || (onScreen && visibility.showReasoningDrops?.() === true);
 }
 
 /** Whether a non-message entry puts visible content between tool rows. */
@@ -135,7 +136,8 @@ export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisi
 /**
  * Rebuild grouping from the compacted history Pi actually renders. The caller
  * must pass sessionManager.buildContextEntries(), not the raw branch. A regroup
- * of rows already on screen names the ones Pi drew natively, which cannot join a run.
+ * of a chat Pi did not rebuild passes `nativeRow`. Its rows and notices are still
+ * on screen as drawn, and the rows it names were drawn natively and cannot join a run.
  */
 export function planHistoricalGroups(
 	entries: readonly SessionEntry[],
@@ -195,7 +197,7 @@ export function planHistoricalGroups(
 				groupByToolCallId.set(part.id, current);
 				noteTimestamp(current, timestamp);
 			}
-			if (noticeMayFollow(message, visibility)) current = endRun(current);
+			if (noticeMayFollow(message, visibility, nativeRow !== undefined)) current = endRun(current);
 			continue;
 		}
 

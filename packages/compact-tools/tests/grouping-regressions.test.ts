@@ -328,6 +328,38 @@ for (const scenario of ["aborted", "image"]) {
 	});
 }
 
+test("an in-place regroup keeps the runs a reasoning-drop notice separated", async () => {
+	for (const [reasoningDrops, expected] of [
+		[false, /2 calls/],
+		[true, /read a.ts/],
+	] as [boolean, RegExp][]) {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const entries = [assistantCall("a"), assistantCall("b")];
+		const source = {
+			buildContextEntries: () => entries,
+			getEntry: (id: string) => entries.find((entry) => entry.id === id),
+			getLeafId: () => entries.at(-1)?.id ?? null,
+		};
+		bindTranscriptSource(source, entries);
+		currentRuntime().showReasoningDrops = () => reasoningDrops;
+		try {
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			const below = row("read", "b", { path: "b.ts" }, readDefinition);
+			// The chat is not rebuilt, so a notice Pi drew under the first turn is still there.
+			regroupFromTranscript(source);
+			repaintRenderedRows();
+			await tick();
+			assert.match(plain(head.render(100)).join(""), expected);
+			assert.equal(below.render(100).length > 0, reasoningDrops);
+		} finally {
+			currentRuntime().showReasoningDrops = undefined;
+			resetGrouping({ repaint: false });
+			clearRenderedRows();
+		}
+	}
+});
+
 test("a density change leaves the native row alone and groups the calls below it", async () => {
 	resetGrouping({ repaint: false });
 	clearRenderedRows();
