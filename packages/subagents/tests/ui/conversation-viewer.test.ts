@@ -65,6 +65,8 @@ function mockSession(messages: any[] = []) {
 	} as any;
 }
 
+const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
 function mockRecord(overrides: Partial<AgentRecord> = {}): AgentRecord {
 	return {
 		id: "test-1",
@@ -455,9 +457,6 @@ describe("ConversationViewer", () => {
 	});
 
 	describe("Markdown rendering", () => {
-		/** ANSI stripped, so an assertion is about the text and not the styling. */
-		const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
-
 		function viewerFor(
 			messages: any[],
 			mode?: "off" | "assistant" | "all",
@@ -1067,6 +1066,18 @@ describe("ConversationViewer", () => {
 			const viewer = backgroundViewer(mockRecord({ status: "running", blocking: true }), undefined);
 			expect(viewer.render(W).join("\n")).not.toContain("b bg");
 			expect(() => viewer.handleInput("b")).not.toThrow();
+		});
+
+		it("keeps the stop confirmation while dropping lower-priority actions", () => {
+			const viewer = backgroundViewer(mockRecord({ status: "running" }), oneShotAction());
+			viewer.handleInput("x");
+			for (const width of [30, 24, 80]) {
+				const lines = viewer.render(width);
+				const footer = strip(lines[lines.length - 2]!);
+				expect(footer).toContain("x again to STOP");
+				expect(footer).toContain("Esc");
+				if (width === 80) expect(footer).toContain("Enter steer · b bg · x again to STOP");
+			}
 		});
 
 		it("keeps the footer within width at 80 columns with every action showing", () => {

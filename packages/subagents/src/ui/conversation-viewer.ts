@@ -639,6 +639,17 @@ export class ConversationViewer implements Component, Focusable {
 		} else {
 			lines.push(hrMid);
 		}
+		// Keep complete controls. A clipped shortcut is neither legible nor clickable.
+		const align = (left: string, right: string) => {
+			const gap = innerW - visibleWidth(left) - visibleWidth(right);
+			return gap > 0 ? left + " ".repeat(gap) + right : undefined;
+		};
+		const escapeHint = (label: string, reserve = 0) => {
+			if (innerW < 3) return "";
+			const text = innerW < label.length + reserve ? "Esc" : label;
+			footerActions.push({ label: text, key: "\x1b" });
+			return text;
+		};
 		if (this.composer) {
 			// Composer row: the Input renders its own `> ` prompt and cursor.
 			this.composer.focused = this.focused;
@@ -646,15 +657,11 @@ export class ConversationViewer implements Component, Focusable {
 			lines.push(row(this.composer.render(innerW)[0]!));
 			const active = this.canSteer();
 			if (active) footerActions.push({ label: "Enter send", key: "\r" });
-			footerActions.push({ label: active ? "Esc cancel" : "Esc discard", key: "\x1b" });
+			const cancel = th.fg("dim", escapeHint(active ? "Esc cancel" : "Esc discard"));
 			const composeHint = th.fg("dim", footerActions.map((action) => action.label).join(" · "));
 			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", "✎ unsent");
-			const composeGap = Math.max(1, innerW - visibleWidth(composeLeft) - visibleWidth(composeHint));
-			lines.push(row(composeLeft + " ".repeat(composeGap) + composeHint));
+			lines.push(row(align(composeLeft, composeHint) ?? (visibleWidth(composeHint) <= innerW ? composeHint : cancel)));
 		} else {
-			// Actions on the left, navigation on the right. The scroll hint keeps its
-			// full key list so the less-obvious bindings stay discoverable; it leads
-			// the right group so "Esc close" is the only part that truncates first.
 			const sep = th.fg("dim", " · ");
 			if (this.canSteer()) footerActions.push({ label: "Enter steer", key: "\r" });
 			// Abbreviated for the same reason as the Markdown group below.
@@ -663,12 +670,12 @@ export class ConversationViewer implements Component, Focusable {
 				footerActions.push({ label: this.stopArmed ? "x again to STOP" : "x stop", key: "x" });
 			}
 			// Abbreviated (`raw`/`md`/`md+`) because the idle footer is already full
-			// at 80 columns with steer + stop present, and this group has no
-			// degradation step below "drop the line-count readout".
+			// at 80 columns with steer + stop present.
 			footerActions.push({ label: `m ${MARKDOWN_MODE_LABELS[this.markdownMode()]}`, key: "m" });
 			const actions = footerActions.map((a) => th.fg(a.key === "x" && this.stopArmed ? "error" : "dim", a.label));
-			footerActions.push({ label: "Esc close", key: "\x1b" });
-			const footerRight = th.fg("dim", "↑↓ scroll · PgUp/PgDn or Shift+↑↓ · Esc close");
+			const confirmation = actions[footerActions.findIndex((action) => action.key === "x" && this.stopArmed)];
+			const close = th.fg("dim", escapeHint("Esc close", confirmation ? visibleWidth(confirmation) + 1 : 0));
+			const navigation = th.fg("dim", "↑↓ scroll · PgUp/PgDn or Shift+↑↓ · ") + close;
 
 			// Prepend the line-count/scroll-% readout only when there's spare width —
 			// it's the first thing dropped so it never crowds out the hints.
@@ -678,11 +685,21 @@ export class ConversationViewer implements Component, Focusable {
 					: `${Math.round(((visibleStart + viewportHeight) / contentLines.length) * 100)}%`;
 			const count = th.fg("dim", `${contentLines.length} lines · ${scrollPct}`);
 			const withCount = [count, ...actions].join(sep);
-			const footerLeft =
-				visibleWidth(withCount) + visibleWidth(footerRight) + 1 <= innerW ? withCount : actions.join(sep);
-
-			const footerGap = Math.max(1, innerW - visibleWidth(footerLeft) - visibleWidth(footerRight));
-			lines.push(row(footerLeft + " ".repeat(footerGap) + footerRight));
+			// Keep the confirmation under the pointer while the preceding controls fit.
+			while (actions.length && !align(actions.join(sep), close)) {
+				if (actions.at(-1) === confirmation) actions.shift();
+				else actions.pop();
+			}
+			const left = actions.join(sep);
+			lines.push(
+				row(
+					align(withCount, navigation) ??
+						align(left, navigation) ??
+						align(left, th.fg("dim", "↑↓ scroll · ") + close) ??
+						align(left, close) ??
+						close,
+				),
+			);
 		}
 		if (!this.fullscreen) {
 			lines.push(hrBot);

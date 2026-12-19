@@ -3,6 +3,7 @@ import {
 	Input,
 	ScrollView,
 	type ScrollViewScrollbar,
+	stripTerminalSequences,
 	type Terminal,
 	Text,
 	type TUI,
@@ -421,6 +422,58 @@ describe("fullscreen conversation observer", () => {
 		mouse({ type: "release", button: "left", x: 80, y: 2 });
 		mouse({ type: "drag", button: "left", x: 80, y: 19 });
 		expect(render().join("\n")).toContain("row-000");
+	});
+
+	it("keeps whole actions and an exit as the observer narrows and widens", () => {
+		const { render, click, terminal, viewer, done, stop, steer } = setup();
+		const footer = () => stripTerminalSequences(render().at(-1)!).trim();
+		expect(footer()).toContain("PgUp/PgDn or Shift+↑↓ · Esc close");
+		terminal.columns = 54;
+		expect(footer()).toContain("↑↓ scroll · Esc close");
+		terminal.columns = 40;
+		expect(footer()).toMatch(/^Enter steer · x stop · m md +Esc close$/);
+		terminal.columns = 29;
+		expect(footer()).toMatch(/^Enter steer +Esc close$/);
+		click("Enter steer");
+		expect(footer()).toBe("Enter send · Esc cancel");
+		viewer.handleInput("draft");
+		click("Esc cancel");
+		expect(steer).not.toHaveBeenCalled();
+		viewer.handleInput("x");
+		expect(footer()).toMatch(/^x again to STOP +Esc close$/);
+		click("Esc close");
+		expect(stop).not.toHaveBeenCalled();
+		expect(done).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the unsent marker, then a whole discard action, as the observer narrows", () => {
+		const { render, click, terminal, viewer, record } = setup();
+		const footer = () => stripTerminalSequences(render().at(-1)!).trim();
+		click("Enter steer");
+		viewer.handleInput("draft");
+		record.status = "completed";
+		terminal.columns = 29;
+		expect(footer()).toMatch(/^✎ unsent +Esc discard$/);
+		terminal.columns = 16;
+		expect(footer()).toBe("Esc discard");
+		terminal.columns = 8;
+		expect(footer()).toBe("Esc");
+		click("Esc");
+		expect(render().join("\n")).not.toContain("draft");
+	});
+
+	it("never shows a partial viewer action, even below the width of a full exit hint", () => {
+		const { render, terminal, viewer } = setup();
+		for (const composing of [false, true]) {
+			if (composing) viewer.handleInput("\r");
+			for (let width = 1; width <= 120; width++) {
+				terminal.columns = width;
+				const footer = stripTerminalSequences(render().at(-1)!).trim();
+				expect(footer, String(width)).not.toMatch(/\.\.\.|…/);
+				if (width < 4) expect(footer, String(width)).toBe("");
+				if (width >= 5) expect(footer).toContain("Esc");
+			}
+		}
 	});
 
 	it("clicks steer, sends only to the child, and closes without stopping it", () => {
