@@ -1,6 +1,14 @@
 import type { SessionEntry, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { planImageDetach } from "./detach.ts";
-import { entryBreaksGroup, isToolCall, messageBreaksGroup, noticeMayFollow, planHistoricalGroups } from "./history.ts";
+import {
+	callsReadyAt,
+	entryBreaksGroup,
+	isToolCall,
+	messageBreaksGroup,
+	noticeMayFollow,
+	planHistoricalGroups,
+	resultAt,
+} from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
 import { type AssistantStream, type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
@@ -15,8 +23,6 @@ import { recordOf } from "./util.ts";
 export interface ToolGroup {
 	id: number;
 	members: GroupMember[];
-	startedAt: number;
-	endedAt?: number;
 	closed: boolean;
 }
 
@@ -25,7 +31,10 @@ export interface GroupMember {
 	id: string;
 	toolName: string;
 	args: unknown;
+	/** When the call could start. Provisional until its assistant message ends. */
 	startedAt: number;
+	/** When its result was created. Provisional until the result message arrives. */
+	finishedAt?: number;
 	base?: ToolRenderers;
 	state: RowState;
 	context?: ToolRenderContext;
@@ -164,8 +173,6 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 		const group: ToolGroup = {
 			id: runtime.nextGroupId++,
 			members: [],
-			startedAt: seed.startedAt,
-			endedAt: seed.endedAt,
 			closed: !seed.open,
 		};
 		if (seed.open) runtime.currentGroup = group;
@@ -181,6 +188,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			member.detached = false;
 			member.args = seedMember.args;
 			member.startedAt = seedMember.startedAt;
+			member.finishedAt = seedMember.finishedAt;
 			group.members.push(member);
 			runtime.members.set(member.id, member);
 		}
@@ -206,7 +214,6 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	// Replay in display order before restoring the execution deduplication map.
 	if (stream && stream.phase !== "ended") {
 		if (stream.phase === "separated") closeGroup();
-		stream.previousEnd = runtime.currentGroup?.endedAt;
 		for (const call of stream.calls.values()) {
 			// An unsaved native row is absent from the plan. It still cannot paint a group,
 			// and the stream keeps later events for it out of the next run.
@@ -299,19 +306,13 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	}
 
 	if (!runtime.currentGroup || runtime.currentGroup.closed) {
-		runtime.currentGroup = {
-			id: runtime.nextGroupId++,
-			members: [],
-			startedAt: Date.now(),
-			closed: false,
-		};
+		runtime.currentGroup = { id: runtime.nextGroupId++, members: [], closed: false };
 	}
 
 	const group = runtime.currentGroup;
 	const member = makeMember(toolCallId, toolName, args);
 	member.group = group;
 	group.members.push(member);
-	group.endedAt = undefined;
 	runtime.members.set(toolCallId, member);
 	requestHeadRender(group);
 	return member;
@@ -402,13 +403,10 @@ export function noteResult(member: GroupMember | undefined, hasImage: boolean, i
 		detachFrom(member);
 		return;
 	}
-	const group = member.group;
-	if (!group) return;
-	// A streaming result that is not settled yet must not freeze the run's end time.
-	if (group.endedAt === undefined && group.members.every((candidate) => isSettled(candidate.state))) {
-		group.endedAt = Date.now();
-	}
-	requestHeadRender(group);
+	// A streaming result is not the end of the call, and a restored row is painted long after it.
+	// The result message sets the exact time.
+	if (!member.restored && isSettled(member.state)) member.finishedAt ??= Date.now();
+	requestHeadRender(member.group);
 }
 
 /** Close the currently open live tool group so subsequent calls start a new run. */
@@ -441,22 +439,12 @@ export function detachFrom(member: GroupMember): void {
 	if (!detach.keepPrefix) {
 		for (const candidate of group.members) removeMember(candidate);
 	}
-	if (group.endedAt === undefined && group.members.every((candidate) => isSettled(candidate.state))) {
-		group.endedAt = Date.now();
-	}
 	group.closed = true;
 
 	let next: ToolGroup | undefined;
-	const [first] = detach.rest;
-	if (first) {
+	if (detach.rest.length > 0) {
 		const rest = [...detach.rest];
-		next = {
-			id: runtime.nextGroupId++,
-			members: rest,
-			startedAt: first.startedAt,
-			endedAt: rest.every((candidate) => isSettled(candidate.state)) ? Date.now() : undefined,
-			closed: !wasCurrent,
-		};
+		next = { id: runtime.nextGroupId++, members: rest, closed: !wasCurrent };
 		for (const candidate of rest) {
 			candidate.group = next;
 			candidate.detached = false;
@@ -704,15 +692,34 @@ function breakBeforeTurn(stream: AssistantStream): void {
 	const below: ToolGroup = {
 		id: runtime.nextGroupId++,
 		members: group.members.splice(group.members.indexOf(first)),
-		startedAt: first.startedAt,
 		closed: group.closed,
 	};
 	for (const member of below.members) member.group = below;
 	if (runtime.currentGroup === group) runtime.currentGroup = below;
-	group.endedAt = stream.previousEnd;
 	group.closed = true;
 	scheduleInvalidate(group.members[0]);
 	scheduleInvalidate(first);
+}
+
+/**
+ * Time a run by the saved messages, not by when rows were painted: a call can
+ * appear long before its turn ends, and a replay only has the messages.
+ */
+function noteMessageTimes(message: unknown): void {
+	const record = recordOf(message);
+	if (record?.role === "assistant" && Array.isArray(record.content)) {
+		const startedAt = callsReadyAt(message, Date.now());
+		for (const part of record.content) {
+			const member = isToolCall(part) ? memberOf(part.id) : undefined;
+			if (member) member.startedAt = startedAt;
+		}
+	} else if (record?.role === "toolResult" && typeof record.toolCallId === "string") {
+		const member = memberOf(record.toolCallId);
+		if (!member) return;
+		member.finishedAt = resultAt(message, Date.now());
+		// A run that already closed shows its duration, which this result may extend.
+		requestHeadRender(member.group);
+	}
 }
 
 /** Public Pi events keep grouping boundaries independent of render order. */
@@ -748,7 +755,6 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 				phase: brokeGroup ? "separated" : "joining",
 				nextBlock: 0,
 				calls: new Map(),
-				previousEnd: runtime.currentGroup?.endedAt,
 			};
 		}
 	});
@@ -771,7 +777,9 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		}
 	});
 	pi.on("message_end", (event, ctx) => {
-		if (ctx?.hasUI === false || recordOf(event.message)?.role !== "assistant") return;
+		if (ctx?.hasUI === false) return;
+		noteMessageTimes(event.message);
+		if (recordOf(event.message)?.role !== "assistant") return;
 		const stream = currentRuntime().stream;
 		if (!stream) return;
 		// An entry can arrive after the last delta but before this turn is saved.

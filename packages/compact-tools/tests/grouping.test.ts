@@ -329,7 +329,7 @@ test("an image result leaves later members grouped when at least two remain", as
 	assert.equal(activeGroup(third)?.members.length, 3);
 });
 
-test("a later live group keeps its own start time and closes when results already exist", async () => {
+test("a later live group keeps the times of its own calls", async () => {
 	resetGrouping();
 	beginTool("a", "read", {});
 	const image = beginTool("b", "read", {});
@@ -346,8 +346,10 @@ test("a later live group keeps its own start time and closes when results alread
 
 	const next = activeGroup(third);
 	assert.ok(next);
-	assert.equal(next.startedAt, 2_000);
-	assert.equal(typeof next.endedAt, "number");
+	assert.deepEqual(
+		next.members.map((member) => member.startedAt),
+		[2_000, 2_100],
+	);
 });
 
 test("close preserves the historical group for its head", () => {

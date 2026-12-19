@@ -1046,8 +1046,9 @@ test("group duration uses the shared minute formatting", async () => {
 	const group = memberOf(callIdOf(a))?.group;
 	assert.ok(group);
 	group.closed = true;
-	group.endedAt = Date.now();
-	group.startedAt = group.endedAt - 119_600;
+	const [head, last] = group.members;
+	assert.ok(head && last);
+	last.finishedAt = head.startedAt + 119_600;
 
 	const line = plain(a.render(78))[1];
 	assert.match(line ?? "", /· 2m 0s$/);
@@ -1117,7 +1118,7 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	assert.ok(okMember && errMember);
 	okMember.detached = false;
 	errMember.detached = false;
-	const syntheticGroup = { id: 77, members: [okMember, errMember], startedAt: 0, closed: true };
+	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true };
 	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
 	const cardLines = plain(card.render(78));
 	assert.equal(cardLines.length, 2);
@@ -1366,7 +1367,7 @@ test("a failed and pending group shows both states", async () => {
 	assert.ok(failedMember && pendingMember);
 	failedMember.detached = false;
 	pendingMember.detached = false;
-	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], startedAt: 0, closed: false };
+	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], closed: false };
 	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
 	const line = plain(card.render(78))[0] ?? "";
 	assert.equal(line, "▸ 2 calls · read · 1 failed · 1 running · src/a.ts +1");
@@ -1975,7 +1976,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	assert.ok(headMember && secondMember);
 	headMember.detached = false;
 	secondMember.detached = false;
-	const syntheticGroup = { id: 88, members: [headMember, secondMember], startedAt: 0, closed: true };
+	const syntheticGroup = { id: 88, members: [headMember, secondMember], closed: true };
 	const collapsed = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78));
 	assert.ok(collapsed.some((line) => line.includes("✗ read · failed")));
 
@@ -2025,7 +2026,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	assert.equal(rawDef, editNoBase);
 
 	// GroupCard.render() needs theme from initTheme; pass the same minimal theme shape used in summarize tests.
-	const singleGroup = { id: 99, members: [], startedAt: 0, closed: true };
+	const singleGroup = { id: 99, members: [], closed: true };
 	const card = new GroupCard(singleGroup, cardTheme, true, 0, () => {});
 	assert.deepEqual(card.render(78), []);
 	assert.equal(card.handleMouse({ type: "move", button: "left", x: 0, y: 0 } as unknown as TuiMouseEvent), undefined);

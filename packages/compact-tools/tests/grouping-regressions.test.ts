@@ -1194,9 +1194,10 @@ test("header sections fit the real row width in priority order", async () => {
 
 	pending.updateResult({ content: [{ type: "text", text: "a.ts:1:x" }], details: {}, isError: false }, false);
 	closeGroup();
-	const group = memberOf("p1")?.group;
-	assert.ok(group);
-	group.endedAt = group.startedAt + 2500;
+	const [first, last] = [memberOf("p1"), memberOf("p2")];
+	assert.ok(first && last);
+	first.finishedAt = first.startedAt;
+	last.finishedAt = first.startedAt + 2500;
 	await tick();
 	assert.deepEqual(rows([14, 20, 40, 54, 80]), [
 		" ▸ 2 calls",
@@ -1211,4 +1212,105 @@ test("header sections fit the real row width in priority order", async () => {
 		" ▾ 2 calls · read 1 · grep 1 · docs/guide/… +1 · 2.5s",
 	]);
 	assert.ok(head.render(54).length > 3, "the expanded card still lists its members");
+});
+
+test("a settled bar reports the same duration live and after replay", async () => {
+	resetGrouping({ repaint: false });
+	const base = Date.parse("2026-12-12T00:00:00.000Z");
+	const turn = (ids: string[], startedAt: number, durationMs: number) => ({
+		role: "assistant",
+		content: ids.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } })),
+		stopReason: "toolUse",
+		timestamp: base + startedAt,
+		durationMs,
+	});
+	const done = (id: string, at: number) => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "read",
+		content: readResult(`${id}.ts`).content,
+		isError: false,
+		timestamp: base + at,
+	});
+	const entries: SessionEntry[] = [];
+	// Entries are written late: the stored message times alone must set the span.
+	const save = (message: unknown, writtenAt: number) =>
+		entries.push({
+			type: "message",
+			id: `d${entries.length}`,
+			parentId: entries.at(-1)?.id ?? null,
+			timestamp: new Date(base + writtenAt).toISOString(),
+			message,
+		} as unknown as SessionEntry);
+	try {
+		// The first call is on screen long before its paused response ends.
+		const first = turn(["d1"], 0, 20_000);
+		harness.emit("message_start", { message: { ...first, content: [] } });
+		harness.emit("message_update", { message: first });
+		const head = row("read", "d1", { path: "d1.ts" }, readDefinition);
+		harness.emit("message_end", { message: first });
+		save(first, 20_900);
+		harness.emit("message_end", { message: done("d1", 21_000) });
+		save(done("d1", 21_000), 21_700);
+
+		const second = turn(["d2"], 22_000, 3000);
+		harness.emit("message_start", { message: { ...second, content: [] } });
+		harness.emit("message_update", { message: second });
+		row("read", "d2", { path: "d2.ts" }, readDefinition);
+		harness.emit("message_end", { message: second });
+		save(second, 25_400);
+		await tick();
+		const header = () => plain(head.render(100))[1];
+		assert.equal(header(), "▸ 2 calls · read · d1.ts +1", "an open run shows no duration");
+
+		// The run closes before the last result message arrives, which then extends it.
+		closeGroup();
+		await tick();
+		const headMember = memberOf("d1");
+		assert.ok(headMember);
+		const invalidate = headMember.invalidate;
+		let repaints = 0;
+		headMember.invalidate = () => {
+			repaints++;
+			invalidate?.();
+		};
+		harness.emit("message_end", { message: done("d2", 28_300) });
+		save(done("d2", 28_300), 28_900);
+		harness.emit("message_end", { message: done("unknown", 99_000) });
+		harness.emit("message_end", { message: { role: "toolResult" } });
+		harness.emit("message_end", { message: { role: "assistant", content: " ", timestamp: base, durationMs: 1 } });
+		harness.emit("message_end", { message: turn(["never-drawn"], 0, 1) });
+		await tick();
+		assert.equal(repaints, 1, "the closed bar repaints for the late result");
+		assert.equal(header(), "▸ 2 calls · read · d1.ts +1 · 8.3s");
+
+		save({ role: "user", content: "next", timestamp: base + 30_000 }, 30_000);
+		resetGrouping({ repaint: false });
+		seedHistoricalGroups(entries);
+		const replayed = new ToolExecutionComponent("read", "d1", { path: "d1.ts" }, {}, readDefinition, ui, cwd);
+		replayed.updateResult({ ...readResult("d1.ts"), isError: false }, false);
+		assert.equal(plain(replayed.render(100))[1], "▸ 2 calls · read · d1.ts +1 · 8.3s");
+
+		// On /reload Pi paints the rows before the transcript is seeded.
+		resetGrouping({ repaint: false });
+		const repainted = row("read", "d1", { path: "d1.ts" }, readDefinition);
+		row("read", "d2", { path: "d2.ts" }, readDefinition);
+		seedHistoricalGroups(entries, { preserveMembers: true });
+		await tick();
+		assert.equal(plain(repainted.render(100))[1], "▸ 2 calls · read · d1.ts +1 · 8.3s");
+	} finally {
+		harness.emit("session_shutdown", {});
+	}
+});
+
+test("a closed bar with a call still running shows no duration", async () => {
+	resetGrouping();
+	const head = row("read", "u1", { path: "u1.ts" }, readDefinition);
+	new ToolExecutionComponent("read", "u2", { path: "u2.ts" }, {}, readDefinition, ui, cwd).render(80);
+	const first = memberOf("u1");
+	assert.ok(first);
+	first.finishedAt = first.startedAt + 4000;
+	closeGroup();
+	await tick();
+	assert.equal(plain(head.render(100))[1], "▸ 2 calls · read · u1.ts +1");
 });

@@ -9,6 +9,7 @@ import {
 	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
+import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
@@ -189,11 +190,8 @@ function hasText(value: string | undefined): value is string {
 	return Boolean(value?.trim());
 }
 
-function groupDuration(group: ToolGroup): string | undefined {
-	// Only a finished run reports its total; while it is open the header shows
-	// running/pending state instead of a number that keeps changing.
-	if (!group.closed || group.endedAt === undefined) return undefined;
-	const elapsed = group.endedAt - group.startedAt;
+function groupDuration(members: readonly GroupMember[]): string | undefined {
+	const elapsed = runSpan(members);
 	if (!Number.isFinite(elapsed) || elapsed < 1) return undefined;
 	return formatDuration(elapsed);
 }
@@ -289,7 +287,8 @@ function groupTitle(
 		if (member.state.isError) failures++;
 		else if (isSettled(member.state)) passed++;
 	}
-	const running = group.closed ? [] : pendingMembers(members);
+	const unsettled = pendingMembers(members);
+	const running = group.closed ? [] : unsettled;
 	const pending = running.length;
 	const active = activeMember(running);
 	// While the run grows, the count stays put and the work in progress follows it.
@@ -311,7 +310,9 @@ function groupTitle(
 	};
 	const failed = failures > 0 ? fit(theme.fg("error", `${failures} failed`)) : undefined;
 	const live = pending > 0 ? fit(theme.fg("muted", pending === count ? "running…" : `${pending} running`)) : undefined;
-	const duration = groupDuration(group);
+	// Only a finished run reports its total; while it is open the header shows
+	// running/pending state instead of a number that keeps changing.
+	const duration = group.closed && unsettled.length === 0 ? groupDuration(members) : undefined;
 	const elapsed = duration ? fit(theme.fg("muted", duration)) : undefined;
 	const succeeded = failed && passed > 0 ? fit(theme.fg("success", `${passed} passed`)) : undefined;
 	const kinds = fit(theme.fg("accent", theme.bold(groupCounts(members))));
