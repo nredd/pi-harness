@@ -430,13 +430,22 @@ test("/plan auto protects mid-run user steers and slash commands, and auto-idles
 	});
 	assert.equal(querySnapshot(mock.bus)?.phase, "planning");
 
+	idle = false;
 	await exitTool.execute("1", { plan: "# Upgrade\n\nDo work." }, undefined, undefined, context.ctx);
 	await beforeAgentStart({ prompt: "execute" }, context.ctx);
 	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
 	assert.match(String(context.statuses.get("plan-mode")), /plan executing/);
 
-	// Mid-run user steer (!ctx.isIdle()) does NOT re-enter Plan mode.
+	// An idle footer must not imply work is running, even without a checklist.
+	idle = true;
+	await mock.handlers.get("agent_settled")?.[0]?.({ aborted: false }, context.ctx);
+	assert.match(String(context.statuses.get("plan-mode")), /plan auto/);
+	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
 	idle = false;
+	await mock.handlers.get("agent_start")?.[0]?.({}, context.ctx);
+	assert.match(String(context.statuses.get("plan-mode")), /plan executing/);
+
+	// Mid-run user steer (!ctx.isIdle()) does NOT re-enter Plan mode.
 	await inputHook({ text: "Use helper foo instead", source: "interactive" }, context.ctx);
 	assert.equal(querySnapshot(mock.bus)?.phase, "executing");
 	assert.deepEqual(selectedModels.at(-1), defaultModel);
@@ -674,6 +683,7 @@ test("resumed clear-on-start auto handoff survives first context_with_system and
 		},
 	});
 	await resumeMock.handlers.get("session_start")?.[0]?.({ reason: "resume" }, resumeCtx.ctx);
+	assert.match(String(resumeCtx.statuses.get("plan-mode")), /plan auto/);
 	const handoff = {
 		role: "custom",
 		customType: AUTO_HANDOFF_MESSAGE_TYPE,

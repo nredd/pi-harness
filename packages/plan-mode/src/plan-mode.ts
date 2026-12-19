@@ -1153,6 +1153,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	pi.on("agent_start", (_event, ctx) => {
 		headlessTurns.runStarted();
 		if (currentSession !== ctx.sessionManager) return;
+		refreshAutoExecutionStatus(ctx);
 		if (pendingRuntimeAdmissionSession === ctx.sessionManager) {
 			pendingRuntimeAdmissionSession = undefined;
 		}
@@ -1218,6 +1219,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
+		if (currentSession === ctx.sessionManager) refreshAutoExecutionStatus(ctx);
 		// Aborting after the final assistant need not produce an aborted assistant message.
 		if (event.aborted) pendingModelEntry = undefined;
 		const entry = pendingModelEntry;
@@ -2662,6 +2664,11 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	function updateUi(ctx: ExtensionContext) {
 		updatePlanModeUi(ctx, state, formatToolSummary);
+	}
+
+	// The workflow can stay in execution between runs, even without a checklist.
+	function refreshAutoExecutionStatus(ctx: ExtensionContext) {
+		if (state.executionMode === "auto" && state.phase === "executing") updateUi(ctx);
 	}
 
 	function clearUi(ctx: ExtensionContext) {

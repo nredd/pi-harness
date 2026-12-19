@@ -162,25 +162,14 @@ export function renderPlanMessage(message: PlanMessage, options: MessageRenderOp
 }
 
 /**
- * Message renderer for `plan-mode-auto-handoff`. Collapsed shows a compact 1-line pill
- * (`Executing approved plan · <title>`); expanded renders the full handoff Markdown.
+ * The proposal already names the plan. Keep the collapsed handoff to the action
+ * and show the complete Markdown when expanded.
  */
 export function renderAutoHandoffMessage(message: PlanMessage, options: MessageRenderOptions, theme: Theme): Component {
 	if (options.expanded) {
 		return new Markdown(messageText(message.content), options.outputPad, 0, getMarkdownTheme());
 	}
-	const details = message.details;
-	const rawTitle =
-		isRecord(details) && typeof details.title === "string" && details.title.trim()
-			? details.title.trim()
-			: isRecord(details) && typeof details.plan === "string"
-				? planTitle(details.plan)
-				: "plan";
-	const heading = sanitizePlanModeWidgetLine(rawTitle).trim();
-	const line =
-		heading && heading !== "plan"
-			? `${theme.fg("accent", "Executing approved plan")}${theme.fg("muted", " · ")}${heading}`
-			: theme.fg("accent", "Executing approved plan");
+	const line = theme.fg("accent", "Executing approved plan");
 	return { render: (width: number) => [truncateToWidth(line, Math.max(1, width))], invalidate() {} };
 }
 
@@ -257,7 +246,7 @@ function formatStatus(state: PlanModeState, ctx: ExtensionContext) {
 	} else if (state.savedPlan) {
 		text = "plan saved";
 	} else if (state.executionMode === "auto" && state.phase === "executing") {
-		text = "plan executing";
+		text = ctx.isIdle() ? "plan auto" : "plan executing";
 	} else if (state.activeImplementation) {
 		text = "plan implementing";
 	}

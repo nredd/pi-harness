@@ -238,9 +238,7 @@ test("auto-handoff and auto-review renderers collapse to 1-line pills and expand
 		liveTheme,
 	);
 	handoffWithTitle.invalidate();
-	assert.deepEqual(handoffWithTitle.render(120), [
-		"[accent]Executing approved plan[/accent][muted] · [/muted]Ship feature",
-	]);
+	assert.deepEqual(handoffWithTitle.render(120), ["[accent]Executing approved plan[/accent]"]);
 
 	const handoffFromPlan = renderAutoHandoffMessage(
 		planMessage({
@@ -251,9 +249,7 @@ test("auto-handoff and auto-review renderers collapse to 1-line pills and expand
 		options,
 		liveTheme,
 	);
-	assert.deepEqual(handoffFromPlan.render(120), [
-		"[accent]Executing approved plan[/accent][muted] · [/muted]Derived Heading",
-	]);
+	assert.deepEqual(handoffFromPlan.render(120), ["[accent]Executing approved plan[/accent]"]);
 
 	const handoffGeneric = renderAutoHandoffMessage(
 		planMessage({ customType: AUTO_HANDOFF_MESSAGE_TYPE, content: "Body", details: undefined }),
