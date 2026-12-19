@@ -23,6 +23,14 @@ import type { ToolRenderContext } from "./context.ts";
 /** Visual styling category for a collapsed preview row. */
 export type PreviewKind = "normal" | "diff" | "error" | "success" | "muted";
 
+interface Checklist {
+	done: number;
+	total: number;
+	title: string;
+	failed: number;
+	skipped: number;
+}
+
 /** Structured one-line title and optional preview summary for a tool call. */
 export interface Summary {
 	/** Registered tool name. */
@@ -31,6 +39,8 @@ export interface Summary {
 	target: string;
 	/** Optional compact metrics or running status shown after `·`. */
 	stats?: string;
+	/** Checklist fields are fitted again at the final member or standalone width. */
+	checklist?: Checklist;
 	/** Optional single-line preview body. */
 	preview?: string;
 	/** Optional multi-line preview body (used for `edit` diff previews). */
@@ -509,15 +519,34 @@ function writeStats(args: unknown): string | undefined {
 	return `+${lines} ${plural(lines, "line", "lines")} · ${formatBytes(Buffer.byteLength(content, "utf8"))}`;
 }
 
-function summarizeSteps(record: Record<string, unknown>): string {
+function checklistOf(record: Record<string, unknown>): Checklist {
 	const steps = Array.isArray(record.steps) ? record.steps.map(recordOf).filter((step) => step !== undefined) : [];
-	if (steps.length === 0) return "0 steps";
 	const isDone = (step: Record<string, unknown>): boolean => step.status === "completed" || step.status === "done";
 	const done = steps.filter(isDone).length;
-	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => !isDone(step));
-	const activeTitle = active ? firstText(active, ["title", "content", "label"]) : "";
-	const progress = `${done}/${steps.length} done`;
-	return activeTitle ? `${progress} · ${activeTitle}` : progress;
+	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => step.status === "pending");
+	return {
+		done,
+		total: steps.length,
+		title: active ? firstText(active, ["title", "content", "label"]) : "",
+		failed: steps.filter((step) => step.status === "failed").length,
+		skipped: steps.filter((step) => step.status === "skipped").length,
+	};
+}
+
+function stepStats({ done, total, title, failed, skipped }: Checklist, width = Number.POSITIVE_INFINITY): string {
+	const count = total ? `${done}/${total}` : "0";
+	const progress = total ? `${count} done` : "0 steps";
+	const flags = [failed && `✗${failed}`, skipped && `⊘${skipped}`].filter(Boolean);
+	const compact = [progress, ...flags].join(" ");
+	if (title) {
+		// Reserve the separator and at least two cells of the title after all outcomes.
+		if (visibleWidth(compact) + 5 <= width) return `${compact} · ${title}`;
+	} else {
+		const full = [progress, failed && `${failed} failed`, skipped && `${skipped} skipped`].filter(Boolean).join(" · ");
+		if (visibleWidth(full) <= width) return full;
+	}
+	const options = [[compact], [count, ...flags], [count, flags[0]], [count]];
+	return options.map((parts) => parts.filter(Boolean).join(" ")).find((text) => visibleWidth(text) <= width) ?? "";
 }
 
 function listTarget(items: readonly string[]): string {
@@ -616,7 +645,7 @@ function harnessTarget(
 		case "stop_subagent":
 			return subagentTarget(record, details);
 		case "update_steps":
-			return "steps";
+			return "";
 		case "manage_task":
 			return [firstText(record, ["action", "Action"]), firstText(record, ["taskId", "TaskId", "id"])]
 				.filter(Boolean)
@@ -741,8 +770,6 @@ function harnessStats(
 			return running ? "steering…" : "steered";
 		case "stop_subagent":
 			return running ? "stopping…" : "stopped";
-		case "update_steps":
-			return summarizeSteps(record);
 		case "manage_task":
 			return running ? "managing…" : "done";
 		case "schedule":
@@ -919,6 +946,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 	const wantsPreview = policy.density === "preview" || policy.density === "diff";
 
 	let stats: string | undefined;
+	let checklist: Checklist | undefined;
 	let preview: string | undefined;
 	let previewLines: string[] | undefined;
 	let previewKind: PreviewKind = "normal";
@@ -1017,7 +1045,10 @@ export function buildSummary(input: SummarizeInput): Summary {
 			break;
 		}
 		default: {
-			stats = harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
+			if (toolName === "update_steps") checklist = checklistOf(objectOf(args));
+			stats = checklist
+				? stepStats(checklist)
+				: harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
 			const bodyLines = toolName === "codemode" ? codemodePreviewLines(lines) : lines;
 			preview =
@@ -1035,7 +1066,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 		preview = toolName === "edit" ? undefined : "(no output)";
 	}
 
-	return { toolName, target, stats, preview, previewLines, previewKind, status };
+	return { toolName, target, stats, checklist, preview, previewLines, previewKind, status };
 }
 
 function marker(theme: Theme, expanded: boolean, error: boolean, status: Summary["status"]): string {
@@ -1053,8 +1084,18 @@ function fitTarget(toolName: string, target: string, width: number): string {
 }
 
 function renderTitle(theme: Theme, summary: Summary, width: number, mark: string, statsText: string): string {
-	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
+	// A checklist has no separate target. Let the title yield before the name and count.
+	if (summary.checklist) {
+		const available = width - visibleWidth(name) - 3;
+		const stats =
+			summary.stats && visibleWidth(summary.stats) <= available
+				? summary.stats
+				: stepStats(summary.checklist, available);
+		const label = stats ? `${name} ${theme.fg("muted", `· ${stats}`)}` : name;
+		return truncateToWidth(label, width, "…", false);
+	}
+	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
 	const target = fitTarget(summary.toolName, summary.target, targetWidth);
 	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");

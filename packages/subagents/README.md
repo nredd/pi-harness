@@ -264,11 +264,10 @@ Failed/parked/paused-workflow/fallback counts lead in a shared, uncut flag; at n
 
 At an empty prompt, `↓` or `←` temporarily reveals the list and starts navigation. `Esc`, selecting `main`, or typing returns to the explicit disclosure choice; dialogs and conversation overlays keep their keys. `ctrl+shift+a` while navigating collapses and returns to the editor. The separate above-editor activity widget (`widgetMode`) and transcript/result/notice renderers are unchanged.
 
-Expanded, the existing navigable list renders **below** the editor:
+The expanded list sits below the editor. The steps row shows the active title with a single right-aligned progress count. Long titles shorten to fit, and narrower views use shorter keyboard hints.
 
 ```
-  esc to interrupt · ← for tasks · ↓ to manage · ctrl+shift+a to collapse
-
+  ← for tasks · ↓ to manage · ctrl+shift+a to collapse
   ● main
   ○ workflow         audit-src                    12/40 agents · 32s · ↓ 26.4k tokens
   ○ general-purpose  Sleep then report 1          ▶ running · 11s · ↓ 13.1k tokens

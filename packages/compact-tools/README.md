@@ -26,7 +26,7 @@ Configured via `thinking: { mode: "compact" | "native", liveStatus: boolean }` (
 Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `powershell` -- preferring `toolSummary` over raw `command` and showing `ctrl+b bg` while running when `canBackground` is set) and harness tools:
 
 - **Codemode & subagent helpers**: `codemode` (leading `//` comment, distinct `tools.<name>(` calls, or first code line; `N calls` / `N failed` stats; strips boilerplate `Script (completed|failed)` / `Wall time` / `Output:` envelope from previews), `get_subagent_result`, `steer_subagent`, `stop_subagent` (`@handle` or `agent_id` target; `waiting…`/`checking…`/status or `steered`/`stopped`)
-- **Planning & orchestration**: `update_steps` (`steps · N/M done · <active title>`), `manage_task`, `schedule`, `monitor_start`, `monitor_read`, `monitor_stop`, `goal_update`, `orchestrator_checkpoint`
+- **Planning & orchestration**: `update_steps` (`N/M done` with failed and skipped counts before the active or next pending title, using full outcome labels when settled), `manage_task`, `schedule`, `monitor_start`, `monitor_read`, `monitor_stop`, `goal_update`, `orchestrator_checkpoint`
 - **Git & GitHub**: `git_status`, `git_diff`, `git_log`, `git_show`, `git_commit`, `git_worktree_*`, `gh_*`
 - **Language & remote tools**: `cargo_*`, `py_*`, `ssh_exec`, `ssh_pull`, `ssh_push`, `resource_snapshot`
 - **Memory & scratchpad**: `memory_write`, `memory_read`, `memory_search`, `memory_forget`, `memory_restore`, `memory_status`, `memory_consolidate`, `scratchpad`
