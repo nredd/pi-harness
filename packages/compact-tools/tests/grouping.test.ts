@@ -131,6 +131,31 @@ test("user/custom/assistant text closes the run, tool-result messages do not", (
 	assert.notEqual(c?.group, memberOf("a")?.group);
 });
 
+test("assistant prose and visible custom messages break once, hidden messages pass through", () => {
+	resetGrouping();
+	const handlers = new Map<GroupingEventName, GroupingHandler>();
+	registerGroupingEvents({ on: (name, handler) => handlers.set(name, handler) });
+	const start = (message: unknown) => handlers.get("message_start")?.({ message });
+	const update = (content: unknown) => handlers.get("message_update")?.({ message: { role: "assistant", content } });
+	const a = beginTool("a", "read", {});
+	start({ role: "custom", display: false });
+	assert.equal(beginTool("b", "read", {})?.group, activeGroup(a));
+	start({ role: "custom", display: true });
+	assert.equal(a?.group?.closed, true);
+
+	const call = { type: "toolCall", id: "c", name: "read", arguments: {} };
+	start({ role: "assistant", content: [] });
+	update([call]);
+	update([call, { type: "text", text: "Late text" }]);
+	const c = beginTool("c", "read", {});
+	assert.equal(beginTool("d", "read", {})?.group, activeGroup(c));
+	start({ role: "assistant", content: "Next" });
+	const e = beginTool("e", "read", {});
+	update("Next sentence.");
+	assert.equal(c?.group?.closed, true);
+	assert.equal(beginTool("f", "read", {})?.group, activeGroup(e));
+});
+
 test("streaming assistant text closes the run once and tolerates later updates", () => {
 	resetGrouping();
 	const handlers = new Map<GroupingEventName, GroupingHandler>();

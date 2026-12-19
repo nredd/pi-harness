@@ -108,6 +108,8 @@ import {
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	ENTRY_RENDERERS_QUERY_EVENT,
+	isEntryRenderersQuery,
 	isStepsSnapshot,
 	isTasksChangedPayload,
 	isUiOpenPayload,
@@ -270,7 +272,7 @@ import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "./ui/fleet-state.ts";
 import { renderNotification } from "./ui/notification-view.ts";
 import { showSchedulesMenu } from "./ui/schedule-menu.ts";
 import { selectItem } from "./ui/select-item.ts";
-import { renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
+import { hasWorkflowCard, renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
 	addUsage,
@@ -685,6 +687,10 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
 		renderWorkflowEntryCard(entry.data, theme),
 	);
+	// Asked by compact-tools at session start.
+	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
+		if (isEntryRenderersQuery(query)) query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+	});
 
 	// Registered at activation; READ from session_start. The host applies CLI
 	// values after every extension factory has run, so `getFlag` here would only
@@ -1998,6 +2004,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached?.();
 		unwatchDetached = undefined;
 		unwatchTiers();
+		unwatchEntryRenderers();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();

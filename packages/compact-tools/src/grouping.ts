@@ -1,10 +1,11 @@
 import type { SessionEntry, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { planImageDetach } from "./detach.ts";
-import { messageBreaksGroup, planHistoricalGroups } from "./history.ts";
+import { entryBreaksGroup, isToolCall, messageBreaksGroup, noticeMayFollow, planHistoricalGroups } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
-import { currentRuntime, withRuntime } from "./runtime.ts";
+import { type AssistantStream, type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
+import { recordOf } from "./util.ts";
 
 /**
  * A consecutive run of exploration tools. Only the first member (the head) paints;
@@ -32,6 +33,8 @@ export interface GroupMember {
 	group?: ToolGroup;
 	detached: boolean;
 	hasImage: boolean;
+	/** Read from the saved transcript, so it can never be running. */
+	restored?: boolean;
 	/** Expanded-group-only: the member's long body is expanded on demand. */
 	bodyExpanded?: boolean;
 	/** Painted rows for one member, reused while nothing they depend on changed. */
@@ -82,6 +85,7 @@ export type GroupingEventName =
 	| "tool_execution_end"
 	| "message_start"
 	| "message_update"
+	| "message_end"
 	| "session_shutdown";
 
 /** Structural subset of Pi event payloads inspected by grouping handlers. */
@@ -120,23 +124,33 @@ export interface HistoricalSeedOptions {
 	 * is the only way to correct groups without asking Pi to redraw the chat.
 	 */
 	preserveMembers?: boolean;
+	/** A live settings command must retain the calls that Pi has not saved yet. */
+	stream?: AssistantStream;
+	/**
+	 * The rows stay on screen with the renderer Pi gave them. One drawn natively
+	 * cannot paint a group, so it must not head or join a run.
+	 */
+	inPlace?: boolean;
 }
 
 /**
  * Seed the registry from the compacted history Pi is about to render. Only
- * complete runs are materialized; every other historical call is recorded in
+ * complete runs and the trailing run are materialized. The trailing run stays
+ * open, so the next call joins it as it would on replay. Every other call is recorded in
  * `historicalIds`, so beginTool() renders it standalone instead of folding it
  * into a new run.
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
-	const plan = planHistoricalGroups(entries);
+	const { stream } = options;
+	const nativeRow = options.inPlace ? (id: string) => !runtime.renderedRows.has(id) : undefined;
+	const plan = planHistoricalGroups(entries, runtime, nativeRow);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
 		existing = new Map(runtime.members);
 		runtime.currentGroup = undefined;
-		runtime.breakingMessage = undefined;
+		runtime.stream = undefined;
 		for (const member of runtime.members.values()) {
 			member.group = undefined;
 			member.detached = false;
@@ -152,14 +166,17 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			members: [],
 			startedAt: seed.startedAt,
 			endedAt: seed.endedAt,
-			closed: true,
+			closed: !seed.open,
 		};
+		if (seed.open) runtime.currentGroup = group;
 
 		for (const seedMember of seed.members) {
 			const member =
 				existing?.get(seedMember.id) ??
 				makeMember(seedMember.id, seedMember.toolName, seedMember.args, seedMember.startedAt);
 			member.toolName = seedMember.toolName;
+			// The active turn's calls are saved before they finish executing.
+			member.restored = !stream?.calls.has(seedMember.id);
 			member.group = group;
 			member.detached = false;
 			member.args = seedMember.args;
@@ -172,7 +189,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	runtime.historicalIds.clear();
 	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
 	for (const id of runtime.renderedRows.keys()) {
-		if (!plan.toolCallIds.has(id)) runtime.renderedRows.delete(id);
+		if (!plan.toolCallIds.has(id) && !stream?.calls.has(id)) runtime.renderedRows.delete(id);
 	}
 
 	if (existing) {
@@ -185,6 +202,19 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			if (runtime.members.has(id)) member.invalidate?.();
 		}
 	}
+
+	// Replay in display order before restoring the execution deduplication map.
+	if (stream && stream.phase !== "ended") {
+		if (stream.phase === "separated") closeGroup();
+		stream.previousEnd = runtime.currentGroup?.endedAt;
+		for (const call of stream.calls.values()) {
+			// An unsaved native row is absent from the plan. It still cannot paint a group,
+			// and the stream keeps later events for it out of the next run.
+			if (nativeRow?.(call.id)) closeGroup();
+			else beginTool(call.id, call.name, call.arguments);
+		}
+	}
+	runtime.stream = stream;
 }
 
 function scheduleInvalidate(member: GroupMember | undefined): void {
@@ -250,7 +280,7 @@ function scheduleGroupInvalidate(group: ToolGroup): void {
  * run; any other tool closes it. Idempotent for renderers called more than once.
  */
 export function beginTool(toolCallId: string, toolName: string, args: unknown): GroupMember | undefined {
-	syncBoundaryCompaction();
+	syncTranscriptBoundaries();
 	const runtime = currentRuntime();
 	const existing = runtime.members.get(toolCallId);
 	if (existing) {
@@ -261,7 +291,7 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	// A restored row repaints through renderCall again (settings toggles walk every
 	// chat child); it must keep rendering standalone or in its seeded group instead of
 	// being adopted by whatever live run happens to be open.
-	if (runtime.historicalIds.has(toolCallId)) return undefined;
+	if (runtime.historicalIds.has(toolCallId) || runtime.stream?.calls.has(toolCallId)) return undefined;
 
 	if (!isGroupKind(toolName)) {
 		closeGroup();
@@ -466,20 +496,47 @@ function leadingCompactionId(entries: readonly SessionEntry[]): string | undefin
 	return first?.type === "compaction" ? first.id : undefined;
 }
 
-function hasCompactionSince(
+/** Read only the appended entries, oldest first. Missing links and compaction need a context check. */
+function appendedEntries(
 	source: TranscriptSource,
 	leafId: string | null | undefined,
 	previousLeafId: string | null | undefined,
-): boolean {
-	if (!source.getEntry || leafId === undefined) return true;
-	if (leafId === previousLeafId) return false;
+): SessionEntry[] | undefined {
+	if (!source.getEntry || leafId === undefined) return undefined;
+	const entries: SessionEntry[] = [];
 	let cursor: string | null | undefined = leafId;
 	while (cursor && cursor !== previousLeafId) {
 		const entry = source.getEntry(cursor);
-		if (!entry || entry.type === "compaction") return true;
+		if (!entry || entry.type === "compaction") return undefined;
+		entries.push(entry);
 		cursor = entry.parentId;
 	}
-	return false;
+	return entries.reverse();
+}
+
+function applyAppendedEntries(entries: readonly SessionEntry[]): void {
+	const runtime = currentRuntime();
+	const { stream } = runtime;
+	for (const entry of entries) {
+		if (entry.type === "message") {
+			if (entry.message.role === "assistant") {
+				// Later message_end handlers can still insert a card above this turn.
+				// Only persistence puts subsequent entries below the assistant.
+				if (stream) stream.phase = "ended";
+				// Pi saves some rows, such as a user shell run, without a message event.
+			} else if (messageBreaksGroup(entry.message)) closeGroup();
+		} else if (entryBreaksGroup(entry, runtime)) {
+			if (entry.type === "custom" && stream && stream.phase !== "ended") breakBeforeTurn(stream);
+			else closeGroup();
+		}
+	}
+}
+
+/** The notice settings that decide where runs end. */
+function noticeFlags(runtime: CompactRuntime): string {
+	return [runtime.showCacheWarming, runtime.showCacheMisses, runtime.showReasoningDrops]
+		.map((shown) => (shown?.() ? "1" : "0"))
+		.join("");
 }
 
 /** Track the active transcript source and latest compaction boundary for this runtime. */
@@ -487,36 +544,91 @@ export function bindTranscriptSource(source: TranscriptSource, entries: readonly
 	const runtime = currentRuntime();
 	runtime.sessionManager = source;
 	runtime.compactionId = leadingCompactionId(entries);
+	// Callers bind when Pi rebuilds the chat, which draws the summary first.
+	runtime.aboveSummary = undefined;
+	runtime.noticeFlags = noticeFlags(runtime);
 	runtime.leafId = source.getLeafId?.();
 }
 
+/**
+ * When a compaction arrives while the chat is live, Pi redraws the retained
+ * entries saved before it above the summary and the ones saved after it below.
+ * Undefined when the branch cannot be walked back to the compaction.
+ */
+function retainedAboveSummary(
+	source: TranscriptSource,
+	entries: readonly SessionEntry[],
+	leafId: string | null | undefined,
+): ReadonlySet<string> | undefined {
+	if (!source.getEntry || !leafId) return undefined;
+	const below = new Set<string>();
+	for (let cursor: string | null = leafId; cursor !== entries[0]?.id; ) {
+		const entry = source.getEntry(cursor);
+		if (!entry?.parentId) return undefined;
+		below.add(cursor);
+		cursor = entry.parentId;
+	}
+	return new Set(
+		entries
+			.slice(1)
+			.filter((entry) => !below.has(entry.id))
+			.map((entry) => entry.id),
+	);
+}
+
+/** Put the context entries in the order their rows are on screen. */
+function inDisplayOrder(entries: readonly SessionEntry[]): readonly SessionEntry[] {
+	const above = currentRuntime().aboveSummary;
+	const [summary, ...retained] = entries;
+	if (!above?.size || !summary) return entries;
+	return [
+		...retained.filter((entry) => above.has(entry.id)),
+		summary,
+		...retained.filter((entry) => !above.has(entry.id)),
+	];
+}
+
 /** Reset live grouping and rendered row callbacks after a compaction boundary. */
-export function applyCompactionReset(source: TranscriptSource, entries: readonly SessionEntry[]): void {
+export function applyCompactionReset(
+	source: TranscriptSource,
+	entries: readonly SessionEntry[],
+	aboveSummary?: ReadonlySet<string>,
+): void {
 	bindTranscriptSource(source, entries);
+	currentRuntime().aboveSummary = aboveSummary;
 	resetGrouping({ repaint: false });
 	clearRenderedRows();
-	seedHistoricalGroups(entries, { preserveMembers: false });
+	seedHistoricalGroups(inDisplayOrder(entries), { preserveMembers: false });
 }
 
 /**
- * Detect boundary compaction (`_commitBoundaryDrafts`) that rebuilt chat rows
- * via `entry_appended` without firing `session_compact`, and reseed groups
- * before a recreated or newly started row attaches to stale pre-compaction state.
+ * Bring grouping up to date with the transcript. Appended entries close or split
+ * the live run where they draw something. Boundary compaction
+ * (`_commitBoundaryDrafts`) rebuilds chat rows via `entry_appended` without firing
+ * `session_compact`, so reseed before a recreated or newly started row attaches
+ * to stale pre-compaction state.
  */
-export function syncBoundaryCompaction(): void {
+export function syncTranscriptBoundaries(): void {
 	const runtime = currentRuntime();
 	const source = runtime.sessionManager;
 	if (!source) return;
+	// Pi rebuilds the chat when a notice setting changes and sends extensions no event.
+	if (noticeFlags(runtime) !== runtime.noticeFlags) {
+		applyCompactionReset(source, source.buildContextEntries());
+		return;
+	}
 	const leafId = source.getLeafId?.();
-	if (!hasCompactionSince(source, leafId, runtime.leafId)) {
+	const appended = appendedEntries(source, leafId, runtime.leafId);
+	if (appended) {
 		runtime.leafId = leafId;
+		applyAppendedEntries(appended);
 		return;
 	}
 	const entries = source.buildContextEntries();
 	const compactionId = leadingCompactionId(entries);
 	runtime.leafId = leafId;
 	if (!compactionId || compactionId === runtime.compactionId) return;
-	applyCompactionReset(source, entries);
+	applyCompactionReset(source, entries, retainedAboveSummary(source, entries, leafId));
 }
 
 /**
@@ -527,13 +639,14 @@ export function syncBoundaryCompaction(): void {
 export function regroupFromTranscript(source?: TranscriptSource): void {
 	let entries: readonly SessionEntry[] | undefined;
 	try {
+		syncTranscriptBoundaries();
 		entries = source?.buildContextEntries();
 	} catch {
 		// A failed transcript read must not leave the rows in their old grouping:
 		// fall back to a clean reset, which at least renders standalone rows.
 		entries = undefined;
 	}
-	if (entries) seedHistoricalGroups(entries);
+	if (entries) seedHistoricalGroups(inDisplayOrder(entries), { stream: currentRuntime().stream, inPlace: true });
 	else resetGrouping();
 }
 
@@ -550,7 +663,7 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	runtime.headScheduled.clear();
 	runtime.currentGroup = undefined;
 	runtime.nextGroupId = 1;
-	runtime.breakingMessage = undefined;
+	runtime.stream = undefined;
 	if (stale.length === 0) return;
 	// Drop the painted rows before an optional repaint: the members are already
 	// unreachable, and a shutdown reset should not keep their strings alive.
@@ -561,6 +674,46 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 			for (const member of stale) member.invalidate?.();
 		});
 	});
+}
+
+/**
+ * A rendered entry can land above a paused stream with no further delta. Check
+ * the transcript when the head of the group holding the first streamed call paints.
+ */
+export function syncStreamingGroup(group: ToolGroup): void {
+	const stream = currentRuntime().stream;
+	if (stream?.phase !== "joining") return;
+	const [firstId] = stream.calls.keys();
+	if (firstId !== undefined && memberOf(firstId)?.group === group) syncTranscriptBoundaries();
+}
+
+/** Late prose and rendered custom entries sit above all the calls of the streaming turn. */
+function breakBeforeTurn(stream: AssistantStream): void {
+	if (stream.phase === "separated") return;
+	stream.phase = "separated";
+	const [firstId] = stream.calls.keys();
+	if (firstId === undefined) {
+		closeGroup();
+		return;
+	}
+	const first = memberOf(firstId);
+	const group = first?.group;
+	// A native row or a fresh run already separates these calls from the previous turn.
+	if (!group || group.members[0] === first) return;
+	const runtime = currentRuntime();
+	// Keep the original head bound to the prefix, including during a repaint.
+	const below: ToolGroup = {
+		id: runtime.nextGroupId++,
+		members: group.members.splice(group.members.indexOf(first)),
+		startedAt: first.startedAt,
+		closed: group.closed,
+	};
+	for (const member of below.members) member.group = below;
+	if (runtime.currentGroup === group) runtime.currentGroup = below;
+	group.endedAt = stream.previousEnd;
+	group.closed = true;
+	scheduleInvalidate(group.members[0]);
+	scheduleInvalidate(first);
 }
 
 /** Public Pi events keep grouping boundaries independent of render order. */
@@ -584,31 +737,60 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	});
 	pi.on("message_start", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
-		syncBoundaryCompaction();
-		currentRuntime().breakingMessage = undefined;
-		if (messageBreaksGroup(event.message)) closeGroup();
+		syncTranscriptBoundaries();
+		const brokeGroup = messageBreaksGroup(event.message);
+		if (brokeGroup) closeGroup();
+		// Serial execution interleaves tool results with starts for the same batch.
+		if (recordOf(event.message)?.role === "assistant") {
+			const runtime = currentRuntime();
+			// The previous turn's calls have finished, so its run can end below them.
+			if (runtime.stream?.noticeBelow) closeGroup();
+			runtime.stream = {
+				phase: brokeGroup ? "separated" : "joining",
+				nextBlock: 0,
+				calls: new Map(),
+				previousEnd: runtime.currentGroup?.endedAt,
+			};
+		}
 	});
 	pi.on("message_update", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
-		const runtime = currentRuntime();
-		// The streaming message object is reused across token updates; scanning its
-		// growing content on every token would be quadratic. Closing is idempotent,
-		// so remember the message that already broke the run and skip it.
-		if (event.message === runtime.breakingMessage) return;
-		if (messageBreaksGroup(event.message)) {
-			runtime.breakingMessage = event.message;
-			closeGroup();
+		const stream = currentRuntime().stream;
+		if (!stream) return;
+		// Pi clones each update. Once prose has closed the preceding run, later
+		// deltas belong to the tools already rendering below that prose.
+		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
+		// InteractiveMode paints every call in order before execution. Include
+		// native rows here, since their renderers never invoke beginTool.
+		const content = recordOf(event.message)?.content;
+		if (!Array.isArray(content)) return;
+		while (stream.nextBlock < content.length) {
+			const part: unknown = content[stream.nextBlock++];
+			if (!isToolCall(part)) continue;
+			beginTool(part.id, part.name, part.arguments);
+			stream.calls.set(part.id, part);
 		}
 	});
+	pi.on("message_end", (event, ctx) => {
+		if (ctx?.hasUI === false || recordOf(event.message)?.role !== "assistant") return;
+		const stream = currentRuntime().stream;
+		if (!stream) return;
+		// An entry can arrive after the last delta but before this turn is saved.
+		syncTranscriptBoundaries();
+		// Only the final message carries a stop reason. Pi draws a failure or truncation line for it.
+		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
+		stream.noticeBelow = noticeMayFollow(currentRuntime());
+	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
-	// span several assistant turns; only visible user/assistant text, custom
-	// messages, and non-group tools close the run. Closing here made the first
+	// span several assistant turns; only visible messages, notices and
+	// non-group tools close the run. Closing here made the first
 	// read render alone while the following reads formed a new group.
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (ctx?.hasUI === false) return;
 		const runtime = currentRuntime();
 		runtime.sessionManager = undefined;
 		runtime.compactionId = undefined;
+		runtime.aboveSummary = undefined;
 		runtime.leafId = undefined;
 		resetGrouping({ repaint: false });
 		clearRenderedRows();

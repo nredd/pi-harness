@@ -70,6 +70,10 @@ function result(toolCallId: string, content: unknown[] = [{ type: "text", text: 
 	};
 }
 
+function groupShapes(plan: ReturnType<typeof planHistoricalGroups>): [boolean, string[]][] {
+	return plan.groups.map((group) => [group.open === true, group.members.map((member) => member.id)]);
+}
+
 function compaction(): SessionEntry {
 	return {
 		type: "compaction",
@@ -89,20 +93,54 @@ test("message boundaries tolerate malformed content and recognize visible messag
 		{ role: "assistant", content: null },
 		{ role: "assistant", content: "  " },
 		{ role: "toolResult" },
+		{ role: "custom" },
+		{ role: "custom", display: false },
 	]) {
 		assert.equal(messageBreaksGroup(message), false);
 	}
 	for (const message of [
 		{ role: "user" },
-		{ role: "custom" },
+		{ role: "custom", display: true },
 		{ role: "bashExecution" },
 		{ role: "compactionSummary" },
 		{ role: "branchSummary" },
 		{ role: "assistant", content: "visible" },
 		{ role: "assistant", content: [{ type: "text", text: "visible" }] },
+		// Pi adds a truncation line to any length stop, and an error line to a failure without calls.
+		{ role: "assistant", content: [toolCall("a", "read", {})], stopReason: "length" },
+		{ role: "assistant", content: [], stopReason: "aborted" },
+		{ role: "assistant", content: [{ type: "thinking", thinking: "hm" }], stopReason: "error" },
 	]) {
 		assert.equal(messageBreaksGroup(message), true);
 	}
+	// The rows of a failed turn's calls carry the failure themselves.
+	assert.equal(
+		messageBreaksGroup({ role: "assistant", content: [toolCall("a", "read", {})], stopReason: "error" }),
+		false,
+	);
+	assert.equal(messageBreaksGroup({ role: "assistant", content: [], stopReason: "stop" }), false);
+});
+
+test("a failed or truncated turn without prose separates the runs around it", () => {
+	resetTestConfig();
+	for (const failure of [
+		{ ...assistant([]), stopReason: "error" },
+		{ ...assistant([]), stopReason: "aborted" },
+	]) {
+		const plan = planHistoricalGroups([entry(calls(["a", "b"]), 0), entry(failure, 1), entry(calls(["c", "d"]), 2)]);
+		assert.deepEqual(groupShapes(plan), [
+			[false, ["a", "b"]],
+			[true, ["c", "d"]],
+		]);
+	}
+	const truncated = planHistoricalGroups([
+		entry(calls(["a", "b"]), 0),
+		entry({ ...calls(["c", "d"]), stopReason: "length" }, 1),
+	]);
+	assert.deepEqual(groupShapes(truncated), [
+		[false, ["a", "b"]],
+		[true, ["c", "d"]],
+	]);
 });
 
 test("history ignores malformed, duplicate, and unrelated tool entries", () => {
@@ -152,7 +190,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(calls(["b"]), 3),
 		entry(result("b"), 4),
 	]);
-	assert.equal(withText.groups.length, 0);
+	assert.deepEqual(groupShapes(withText), [[true, ["b"]]]);
 	assert.equal(withText.toolCallIds.size, 2);
 
 	const withBash = planHistoricalGroups([
@@ -171,7 +209,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.equal(withEdit.groups.length, 0);
+	assert.deepEqual(groupShapes(withEdit), [[true, ["b"]]]);
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 
@@ -194,46 +232,89 @@ test("errored historical tool results detach while keeping valid prefix and suff
 	);
 });
 
+test("the calls of an interrupted assistant message stay standalone", () => {
+	resetTestConfig();
+	for (const stopReason of ["aborted", "error"]) {
+		const interrupted = entry({ ...calls(["c", "d"]), stopReason }, 3);
+		const plan = planHistoricalGroups([
+			entry(calls(["a", "b"]), 0),
+			entry(result("a"), 1),
+			entry(result("b"), 2),
+			interrupted,
+		]);
+		assert.deepEqual(groupShapes(plan), [[false, ["a", "b"]]]);
+		assert.equal(plan.toolCallIds.size, 4);
+	}
+});
+
+test("a regroup leaves rows Pi drew natively out of every run", () => {
+	resetTestConfig();
+	const entries = [entry(calls(["a"]), 0), entry(calls(["b", "c"]), 1)];
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "a")), [[true, ["b", "c"]]]);
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "b")), [[true, ["c"]]]);
+});
+
 test("historical compaction is a boundary", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a"]), 0), compaction(), entry(calls(["b"]), 31)]);
-	assert.equal(plan.groups.length, 0);
+	assert.deepEqual(groupShapes(plan), [[true, ["b"]]]);
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
-test("historical custom entries and cache-warming notices are boundaries", () => {
+test("branch summaries only break a run when Pi has a summary to show", () => {
 	resetTestConfig();
-	const custom = {
-		type: "custom",
-		id: "custom-1",
+	const branch = {
+		type: "branch_summary",
+		parentId: null,
+		fromId: "root",
+		timestamp: new Date(BASE_TIME).toISOString(),
+	} as const;
+	const plan = planHistoricalGroups([
+		entry(calls(["a"])),
+		{ ...branch, id: "empty", summary: "" },
+		entry(calls(["b"])),
+		{ ...branch, id: "visible", summary: "Earlier work" },
+		entry(calls(["c"])),
+	]);
+	assert.deepEqual(groupShapes(plan), [
+		[false, ["a", "b"]],
+		[true, ["c"]],
+	]);
+});
+
+test("only visible entries split consecutive calls on replay", () => {
+	resetTestConfig();
+	const meta = {
 		parentId: "entry-1",
 		timestamp: new Date(BASE_TIME + 1000).toISOString(),
-		customType: "test",
-	} as unknown as SessionEntry;
-	const cacheWarm = {
-		type: "usage",
-		id: "usage-1",
-		parentId: "entry-1",
-		timestamp: new Date(BASE_TIME + 2000).toISOString(),
-		kind: "cache_warm",
-	} as unknown as SessionEntry;
-	const plan = planHistoricalGroups([
-		entry(calls(["a", "b"]), 0),
-		custom,
-		entry(calls(["c", "d"]), 3),
-		cacheWarm,
-		entry(calls(["e", "f"]), 4),
-	]);
-	assert.equal(plan.groups.length, 3);
+	};
+	const notice = { ...meta, type: "custom_message", customType: "notice", content: "Progress" } as const;
+	const plan = planHistoricalGroups(
+		[
+			entry(calls(["a"])),
+			entry(result("a")),
+			{ ...meta, type: "custom", id: "state", customType: "preset:footer-request", data: {} },
+			entry(assistant([toolCall("b", "update_steps")])),
+			{ ...meta, type: "custom", id: "steps", customType: "pi-steps-state" },
+			{ ...notice, id: "hidden", display: false },
+			entry({ role: "custom", display: false }),
+			entry(assistant([toolCall("c", "memory_write"), toolCall("d", "update_steps")])),
+			{ ...notice, id: "shown", display: true },
+			entry(calls(["e", "f"])),
+			{ ...meta, type: "custom", id: "card", customType: "sample:card", data: { name: "build" } },
+			entry(calls(["g", "h"])),
+		],
+		{ entryRenderers: new Map([["sample:card", Boolean]]) },
+	);
 	assert.deepEqual(
 		plan.groups.map((group) => group.members.map((member) => member.id)),
 		[
-			["a", "b"],
-			["c", "d"],
+			["a", "b", "c", "d"],
 			["e", "f"],
+			["g", "h"],
 		],
 	);
-	assert.equal(plan.toolCallIds.size, 6);
+	assert.equal(plan.toolCallIds.size, 8);
 });
 
 test("an image in the middle keeps the prefix grouped", () => {
@@ -306,7 +387,7 @@ test("a later group after an image starts at its own first call", () => {
 	assert.ok((plan.groups[1]?.endedAt ?? 0) >= (plan.groups[1]?.startedAt ?? 0));
 });
 
-test("seeded history is reused by beginTool and then hands off to live calls", () => {
+test("seeded history is reused by beginTool and the next live calls join its tail", () => {
 	resetTestConfig();
 	const entries = [
 		entry(calls(["a", "b", "c"]), 0),
@@ -318,15 +399,14 @@ test("seeded history is reused by beginTool and then hands off to live calls", (
 
 	const first = beginTool("a", "read", { path: "a.ts" });
 	assert.equal(activeGroup(first)?.members.length, 3);
-	assert.equal(first?.group?.closed, true);
+	assert.equal(first?.group?.closed, false);
 	assert.equal(beginTool("b", "read", { path: "b.ts" }), memberOf("b"));
 
 	const live = beginTool("live-1", "read", { path: "live.ts" });
-	assert.ok(live?.group);
-	assert.notEqual(live?.group, first?.group);
+	assert.equal(live?.group, first?.group);
 	const live2 = beginTool("live-2", "read", { path: "live2.ts" });
 	assert.equal(live2?.group, live?.group);
-	assert.equal(activeGroup(live)?.members.length, 2);
+	assert.equal(activeGroup(live)?.members.length, 5);
 });
 
 test("preserveMembers rebinds history on members already rendered by Pi", () => {
@@ -349,17 +429,22 @@ test("preserveMembers rebinds history on members already rendered by Pi", () => 
 	assert.equal(memberOf("c")?.group, memberOf("b")?.group);
 });
 
-test("historical standalone calls do not get folded into a new group", () => {
+test("a historical call above prose stays standalone while live calls join the trailing one", () => {
 	resetTestConfig();
 	seedHistoricalGroups([entry(calls(["a"]), 0), entry(text("done"), 1), entry(calls(["b"]), 2)]);
 
 	assert.equal(beginTool("a", "read", {}), undefined);
-	assert.equal(beginTool("b", "read", {}), undefined);
+	assert.equal(memberOf("a"), undefined);
+	const tail = beginTool("b", "read", {});
+	assert.equal(tail?.restored, true);
 	const live = beginTool("live-1", "read", {});
-	assert.ok(live?.group);
-	assert.notEqual(live?.group, memberOf("a")?.group);
+	assert.equal(live?.group, tail?.group);
+	assert.equal(live?.restored, undefined);
 	const live2 = beginTool("live-2", "read", {});
-	assert.equal(live2?.group, live?.group);
+	assert.deepEqual(
+		activeGroup(live2)?.members.map((member) => member.id),
+		["b", "live-1", "live-2"],
+	);
 });
 
 test("grouping off makes historical calls standalone", () => {

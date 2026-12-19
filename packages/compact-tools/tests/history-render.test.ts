@@ -28,6 +28,8 @@ function makeResolver() {
 	let resolver: ToolRendererResolver | undefined;
 	const handlers = new Map<string, EventHandler>();
 	const target: Record<string, unknown> = {
+		events: { emit() {} },
+		getSettings: () => ({}),
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},
@@ -111,7 +113,7 @@ test("session_start seeds historical members that render as a group", () => {
 	}
 });
 
-test("a historical closed group never shows running without results", () => {
+test("a restored group never shows running without results", () => {
 	setConfig(createDefaultConfig());
 	resetGrouping();
 

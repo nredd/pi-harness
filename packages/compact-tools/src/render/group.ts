@@ -2,7 +2,13 @@ import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-ag
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
-import { type GroupMember, isHistoricalCall, type MemberViewCache, type ToolGroup } from "../grouping.ts";
+import {
+	type GroupMember,
+	isHistoricalCall,
+	type MemberViewCache,
+	syncStreamingGroup,
+	type ToolGroup,
+} from "../grouping.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
@@ -211,7 +217,7 @@ function groupCounts(members: readonly GroupMember[]): string {
 }
 
 function pendingCount(members: readonly GroupMember[]): number {
-	return members.filter((member) => !isSettled(member.state)).length;
+	return members.filter((member) => !member.restored && !isSettled(member.state)).length;
 }
 
 function groupTargets(members: readonly GroupMember[]): string[] {
@@ -440,6 +446,8 @@ export class GroupCard implements Component {
 
 	render(width: number): readonly string[] {
 		return withRuntime(this.runtime, () => {
+			// Pi can insert an entry above a paused stream with no message event.
+			syncStreamingGroup(this.group);
 			const members = groupMembers(this.group);
 			this.rowTargets.clear();
 			if (members.length < 2) return [];

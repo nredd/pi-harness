@@ -29,12 +29,24 @@ interface MockHost {
 	getMarkdownTransformer: () => { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions };
 }
 
-function makeHost(): MockHost {
+function makeHost(
+	notices: { cacheWarming?: boolean; cacheMisses?: boolean; reasoningDrops?: boolean } = {},
+	cards: boolean | [unknown, unknown][] = false,
+): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
 	let resolver: ToolRendererResolver | undefined;
 	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
 	let markdownRegistration: { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions } | undefined;
 	const target: Record<string, unknown> = {
+		getSettings: () => ({ notices }),
+		events: {
+			emit(channel: string, query: { version: number; register: (type: unknown, visible: unknown) => void }) {
+				if (channel !== "pi-harness:entry-renderers:v1:query" || query.version !== 1) return;
+				const { register } = query;
+				const answers = cards === true ? [["sample:card", Boolean]] : cards || [];
+				for (const [type, visible] of answers) register(type, visible);
+			},
+		},
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},
@@ -263,6 +275,7 @@ test("scoped registrations isolate config, grouping, rendered rows, and ignore h
 			"tool_execution_end",
 			"message_start",
 			"message_update",
+			"message_end",
 			"session_tree",
 			"session_compact",
 			"session_shutdown",
@@ -297,9 +310,8 @@ test("scoped registrations isolate config, grouping, rendered rows, and ignore h
 	}
 });
 
-test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
-	const host = makeHost();
-	const assistantEntry = (id: string, parentId: string | null, calls: [string, string][]): SessionEntry => ({
+function assistantEntry(id: string, parentId: string | null, calls: [string, string][]): SessionEntry {
+	return {
 		type: "message",
 		id,
 		parentId,
@@ -326,7 +338,239 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 			stopReason: "toolUse",
 			timestamp: Date.parse("2026-12-16T00:00:01.000Z"),
 		},
+	};
+}
+
+test("session start asks loaded extensions which custom entries paint a row", async () => {
+	// Any extension can answer the query, so an unusable registration is ignored.
+	const malformed: [unknown, unknown][] = [
+		[123, Boolean],
+		["sample:card", "yes"],
+	];
+	for (const [cards, expected] of [
+		[false, /3 calls/],
+		[true, /2 calls/],
+		[malformed, /3 calls/],
+	] as [boolean | [unknown, unknown][], RegExp][]) {
+		const host = makeHost({}, cards);
+		register(host.pi);
+		const card = { type: "custom", customType: "sample:card", timestamp: "2026-01-01T00:00:00.000Z" } as const;
+		const entries: SessionEntry[] = [
+			assistantEntry("m1", null, [["a", "a"]]),
+			{ ...card, id: "empty", parentId: "m1" },
+			assistantEntry("m2", "empty", [["b", "b"]]),
+			{ ...card, id: "shown", parentId: "m2", data: { name: "Example" } },
+			assistantEntry("m3", "shown", [["c", "c"]]),
+		];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+		const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+		const head = callTool(tool, { path: "a" }, renderCallContext({ toolCallId: "a" }));
+		assert.match(head.render(100).map(stripTerminalSequences).join(""), expected);
+	}
+});
+
+test("a call after a manual or automatic compaction starts below the summary Pi draws under the kept rows", async () => {
+	const host = makeHost();
+	register(host.pi);
+	const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const text = (id: string) =>
+		callTool(tool, { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences)
+			.join("");
+	const emit = async (name: string, event: unknown) => {
+		for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+	};
+	const summary = { type: "compaction", id: "c1", parentId: null, summary: "Earlier work." } as unknown as SessionEntry;
+	const entries: SessionEntry[] = [
+		summary,
+		assistantEntry("m1", "c1", [
+			["a", "a"],
+			["b", "b"],
+		]),
+	];
+	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+
+	await emit("session_compact", {});
+	await emit("message_start", { message: { role: "assistant", content: [] } });
+	text("b");
+	assert.match(text("c"), /read c/);
+	assert.match(text("a"), /2 calls/);
+
+	// A reload draws the summary first, so the kept run is the tail again.
+	entries.push(assistantEntry("m2", "m1", [["c", "c"]]));
+	await emit("session_start", {});
+	assert.match(text("a"), /3 calls/);
+	assert.equal(text("c"), "");
+});
+
+for (const reseed of ["session_start", "session_tree", "session_compact"]) {
+	test(`a call after ${reseed} joins the retained tail exactly as a replay would`, async () => {
+		const tool = (host: MockHost) =>
+			host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+		const head = (host: MockHost) =>
+			callTool(tool(host), { path: "a" }, renderCallContext({ toolCallId: "a" }))
+				.render(100)
+				.map(stripTerminalSequences)
+				.join("");
+		const emit = async (host: MockHost, name: string, event: unknown, ctx: unknown) => {
+			for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+		};
+
+		for (const [kept, saved] of [
+			[[["a", "a"]], /2 calls/],
+			[
+				[
+					["a", "a"],
+					["b", "b"],
+				],
+				/3 calls/,
+			],
+		] as [[string, string][], RegExp][]) {
+			const entries: SessionEntry[] = [assistantEntry("m1", null, kept)];
+			const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+			const live = makeHost();
+			register(live.pi);
+			await emit(live, reseed, {}, ctx);
+			await emit(live, "message_start", { message: { role: "assistant", content: [] } }, ctx);
+			callTool(tool(live), { path: "next" }, renderCallContext({ toolCallId: "next" }));
+			assert.match(head(live), saved);
+
+			entries.push(assistantEntry("m2", "m1", [["next", "next"]]));
+			const replay = makeHost();
+			register(replay.pi);
+			await emit(replay, "session_start", {}, ctx);
+			assert.match(head(replay), saved);
+		}
+
+		// A visible user message still ends the retained run.
+		const entries: SessionEntry[] = [
+			assistantEntry("m1", null, [
+				["a", "a"],
+				["b", "b"],
+			]),
+		];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		const host = makeHost();
+		register(host.pi);
+		await emit(host, reseed, {}, ctx);
+		await emit(host, "message_start", { message: { role: "user", content: "go on" } }, ctx);
+		const next = callTool(tool(host), { path: "next" }, renderCallContext({ toolCallId: "next" }));
+		assert.match(head(host), /2 calls/);
+		assert.match(next.render(100).map(stripTerminalSequences).join(""), /read next/);
 	});
+}
+
+test("each completed turn keeps its own count while a turn notice is enabled", async () => {
+	const tool = (host: MockHost) =>
+		host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const text = (host: MockHost, id: string) =>
+		callTool(tool(host), { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences)
+			.join("");
+	const emit = async (host: MockHost, name: string, event: unknown, ctx: unknown) => {
+		for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+	};
+	const turn = (stopReason: string) => ({ message: { role: "assistant", content: [], stopReason } });
+
+	for (const [notices, stopReason, expected] of [
+		[{}, "toolUse", /2 calls/],
+		[{ cacheMisses: true }, "toolUse", /read a/],
+		[{ reasoningDrops: true }, "toolUse", /read a/],
+		// Pi draws its own error line for an interrupted turn that made no calls.
+		[{}, "aborted", /read a/],
+	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, string, RegExp][]) {
+		const entries: SessionEntry[] = [];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		const live = makeHost(notices);
+		register(live.pi);
+		await emit(live, "session_start", {}, ctx);
+		// Only the final message carries the stop reason.
+		await emit(live, "message_start", turn("toolUse"), ctx);
+		text(live, "a");
+		await emit(live, "message_end", turn(stopReason), ctx);
+		await emit(live, "message_start", turn("toolUse"), ctx);
+		text(live, "b");
+		assert.match(text(live, "a"), expected);
+	}
+
+	const entries: SessionEntry[] = [assistantEntry("m1", null, [["a", "a"]]), assistantEntry("m2", "m1", [["b", "b"]])];
+	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+	// A rebuild follows the same rule as the live turn, whichever notice Pi redraws.
+	for (const [notices, expected] of [
+		[{}, /2 calls/],
+		[{ reasoningDrops: true }, /read a/],
+		[{ cacheMisses: true }, /read a/],
+	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, RegExp][]) {
+		const cacheMisses = Object.keys(notices).length > 0;
+		const replay = makeHost(notices);
+		register(replay.pi);
+		await emit(replay, "session_start", {}, ctx);
+		assert.match(text(replay, "a"), expected);
+		// The last turn ended its own run too, so the next call starts another.
+		await emit(replay, "message_start", turn("toolUse"), ctx);
+		text(replay, "c");
+		assert.match(text(replay, "b"), cacheMisses ? /read b/ : /^$/);
+	}
+});
+
+test("cache warming splits live and restored rows only while transcript notices are enabled", async () => {
+	const notices: { cacheWarming?: boolean } = {};
+	const host = makeHost(notices);
+	register(host.pi);
+	const entries: SessionEntry[] = [];
+	const ctx = {
+		hasUI: true,
+		ui: { notify() {} },
+		sessionManager: {
+			buildContextEntries: () => entries,
+			getLeafId: () => entries.at(-1)?.id ?? null,
+			getEntry: (id: string) => entries.find((entry) => entry.id === id),
+		},
+	};
+	for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+	const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const render = (id: string) =>
+		callTool(tool, { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences);
+	const warm = (id: string, parentId: string): SessionEntry => ({
+		type: "usage",
+		id,
+		parentId,
+		timestamp: "2026-12-16T00:00:01.000Z",
+		kind: "cache_warm",
+		provider: "test",
+		model: "test",
+		usage: {
+			input: 1,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 1,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	});
+	render("a");
+	entries.push(assistantEntry("m1", null, [["a", "a"]]), warm("u1", "m1"));
+	assert.deepEqual(render("b"), []);
+	entries.push(assistantEntry("m2", "u1", [["b", "b"]]));
+	for (const handler of host.handlers.get("session_tree") ?? []) await handler({}, ctx);
+	assert.match(render("a").join(""), /2 calls/);
+
+	// Pi rebuilds the chat on a notice toggle and sends no event. The recreated row reseeds.
+	notices.cacheWarming = true;
+	assert.match(render("a").join(""), /read a/);
+	assert.match(render("b").join(""), /read b/);
+	render("c");
+	entries.push(assistantEntry("m3", "m2", [["c", "c"]]), warm("u2", "m3"));
+	assert.match(render("d").join(""), /read d/);
+});
+
+test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
+	const host = makeHost();
 	const compactionEntry = (id: string, summary: string): SessionEntry =>
 		({
 			type: "compaction",

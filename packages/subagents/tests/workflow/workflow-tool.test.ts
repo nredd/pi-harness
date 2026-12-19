@@ -1284,28 +1284,73 @@ describe("--subagents-workflow-file", () => {
 		subagentsExtension(booted.pi);
 		const renderer = booted.entryRenderers.get(WORKFLOW_ENTRY_TYPE);
 		expect(renderer, "a custom entry with no renderer is silently dropped by the host").toBeTruthy();
-
+		const query = booted.busHandlers.get("pi-harness:entry-renderers:v1:query");
+		expect(query).toBeDefined();
+		const visible = new Map<string, (data: unknown) => boolean>();
+		const register = (type: string, predicate: (data: unknown) => boolean) => visible.set(type, predicate);
+		for (const malformed of [null, register, { version: 2, register }, { version: 1 }]) query?.(malformed);
+		expect(visible.size).toBe(0);
+		query?.({ version: 1, register });
 		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
-		const rendered = renderer(
-			{
-				data: {
-					name: "from-file",
-					status: "completed",
-					startTime: 0,
-					endTime: 1000,
-					agentCount: 1,
-					totalTokens: 0,
-					progress: [{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" }],
-				},
-			},
-			{ expanded: false },
-			theme,
-		);
+		const data = {
+			name: "from-file",
+			status: "completed",
+			startTime: 0,
+			endTime: 1000,
+			agentCount: 1,
+			totalTokens: 0,
+			progress: [{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" }],
+		};
+		// A session file can hold anything. A payload the card cannot draw is neither visible nor rendered.
+		const malformed: unknown[] = [
+			undefined,
+			null,
+			"from-file",
+			{ name: "from-file" },
+			...Object.keys(data)
+				.filter((key) => key !== "endTime")
+				.map((key) => ({ ...data, [key]: undefined })),
+			// Nested records are read too.
+			...[
+				null,
+				{ type: "workflow_log" },
+				{ type: "workflow_phase", index: 0 },
+				{ type: "workflow_phase", title: "Plan" },
+				{ type: "workflow_agent", index: 0, state: "done" },
+				{ type: "workflow_agent", index: 0, label: "step" },
+				{ type: "other", index: 0 },
+			].map((entry) => ({ ...data, progress: [entry] })),
+			...[
+				"meta",
+				{ description: "no name" },
+				{ name: "from-file", phases: "Plan" },
+				{ name: "from-file", phases: [null] },
+				{ name: "from-file", phases: [{ detail: "no title" }] },
+			].map((meta) => ({ ...data, meta })),
+		];
+		for (const broken of malformed) {
+			expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(broken)).toBe(false);
+			expect(renderer({ data: broken }, { expanded: false }, theme)).toBeUndefined();
+		}
+		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(data)).toBe(true);
+		for (const meta of [{ name: "from-file" }, { name: "from-file", phases: [{ title: "Plan" }] }]) {
+			const progress = [
+				{ type: "workflow_phase", index: 0, title: "Plan" },
+				{ type: "workflow_log", message: "started" },
+				...data.progress,
+			];
+			expect(visible.get(WORKFLOW_ENTRY_TYPE)?.({ ...data, progress, meta })).toBe(true);
+		}
+		const rendered = renderer({ data }, { expanded: false }, theme);
 
 		const text = String(rendered.text ?? "");
 		expect(text).toContain("from-file");
 		expect(text).toContain("step");
 		expect(text).toContain("1/1 agent");
+
+		// A reload keeps the bus, so a shut-down activation must stop answering.
+		await booted.lifecycle.get("session_shutdown")?.({ reason: "reload" } as never, {} as never);
+		expect(booted.busHandlers.has("pi-harness:entry-renderers:v1:query")).toBe(false);
 	});
 });
 

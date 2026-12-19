@@ -1,9 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
 import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
+import type { ToolBlock, TranscriptVisibility } from "./history.ts";
+
+/** Pi sends cloned updates and starts execution after the assistant message ends. */
+export interface AssistantStream {
+	/** A separated stream already has a visible boundary above its calls. */
+	phase: "joining" | "separated" | "ended";
+	/** First content block not yet inspected for a tool row. */
+	nextBlock: number;
+	/** Include native rows so execution and mid-stream regrouping respect the original order. */
+	calls: Map<string, ToolBlock>;
+	previousEnd?: number;
+	/** Pi may have drawn a notice under this turn's rows, so the next turn starts a new run. */
+	noticeBelow?: boolean;
+}
 
 /** Mutable extension state isolated per `registerCompactTools` instance. */
-export interface CompactRuntime {
+export interface CompactRuntime extends TranscriptVisibility {
 	config: CompactConfig | undefined;
 	members: Map<string, GroupMember>;
 	historicalIds: Set<string>;
@@ -13,10 +27,15 @@ export interface CompactRuntime {
 	renderedRows: Map<string, () => void>;
 	currentGroup: ToolGroup | undefined;
 	nextGroupId: number;
-	breakingMessage: unknown;
+	stream?: AssistantStream;
+	entryRenderers: Map<string, (data: unknown) => boolean>;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
+	/** Retained entries Pi drew above the summary of a compaction that arrived live. */
+	aboveSummary: ReadonlySet<string> | undefined;
 	leafId: string | null | undefined;
+	/** Pi's notice settings as the last seed read them. */
+	noticeFlags: string | undefined;
 	lastWorkingHeadline: string | undefined;
 }
 
@@ -26,16 +45,18 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		config,
 		members: new Map(),
 		historicalIds: new Set(),
+		entryRenderers: new Map(),
 		scheduledGroups: new Set(),
 		scheduledMembers: new Set(),
 		headScheduled: new Set(),
 		renderedRows: new Map(),
 		currentGroup: undefined,
 		nextGroupId: 1,
-		breakingMessage: undefined,
 		sessionManager: undefined,
 		compactionId: undefined,
+		aboveSummary: undefined,
 		leafId: undefined,
+		noticeFlags: undefined,
 		lastWorkingHeadline: undefined,
 	};
 }

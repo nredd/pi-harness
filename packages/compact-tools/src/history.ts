@@ -3,6 +3,14 @@ import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
 import { recordOf } from "./util.ts";
 
+/** The host decides which notices to show. Loaded extensions own their entry renderers. */
+export interface TranscriptVisibility {
+	showCacheWarming?: () => boolean;
+	showCacheMisses?: () => boolean;
+	showReasoningDrops?: () => boolean;
+	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
+}
+
 /** Seed data for one member of a historically reconstructed tool group. */
 export interface HistoricalMemberSeed {
 	/** Stable tool call identifier. */
@@ -15,8 +23,10 @@ export interface HistoricalMemberSeed {
 	startedAt: number;
 }
 
-/** Seed data for one complete historical tool group (at least two members). */
+/** Seed data for one historical tool group, including a trailing single call. */
 export interface HistoricalGroupSeed {
+	/** Only the trailing run, with no visible boundary after it, can accept more calls. */
+	open?: boolean;
 	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
 	/** Timestamp (ms) of the first member call. */
@@ -29,7 +39,7 @@ export interface HistoricalGroupSeed {
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
-	/** Only runs of at least two groupable calls; standalone calls are omitted. */
+	/** Runs of two or more calls, plus the trailing unbroken run, which stays open for the next call. */
 	groups: HistoricalGroupSeed[];
 }
 
@@ -37,9 +47,15 @@ interface PlannedGroup extends HistoricalGroupSeed {
 	lastTimestamp: number;
 }
 
-type UnknownRecord = Record<string, unknown>;
+/** Fields needed to replay a streamed call before its message is persisted. */
+export interface ToolBlock {
+	id: string;
+	name: string;
+	arguments?: unknown;
+}
 
-function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
+/** Recognize the tool blocks Pi renders in streamed and persisted assistant messages. */
+export function isToolCall(part: unknown): part is ToolBlock {
 	const record = recordOf(part);
 	return Boolean(
 		record && record.type === "toolCall" && typeof record.id === "string" && typeof record.name === "string",
@@ -78,24 +94,57 @@ export function messageBreaksGroup(message: unknown): boolean {
 	const record = recordOf(message);
 	if (!record) return false;
 	const role = record.role;
-	if (role === "user" || role === "custom" || role === "bashExecution") return true;
+	if (role === "custom") return Boolean(record.display);
+	if (role === "user" || role === "bashExecution") return true;
 	if (role === "compactionSummary" || role === "branchSummary") return true;
 	if (role !== "assistant") return false;
+	// Pi adds a truncation line to the assistant row, above any calls.
+	if (record.stopReason === "length") return true;
 
 	const content = record.content;
 	if (typeof content === "string") return content.trim().length > 0;
 	if (!Array.isArray(content)) return false;
-	return content.some((part) => {
+	const prose = content.some((part) => {
 		const block = recordOf(part);
 		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
 	});
+	// A failed turn with calls shows the failure on their rows. Without calls Pi adds an error line.
+	return prose || (turnFailed(message) && !content.some(isToolCall));
+}
+
+/** Pi fails every call of an interrupted assistant message without saving a result. */
+export function turnFailed(message: unknown): boolean {
+	const stopReason = recordOf(message)?.stopReason;
+	return stopReason === "aborted" || stopReason === "error";
+}
+
+/**
+ * Pi can add a cache-miss or reasoning-drop notice below the rows of any assistant
+ * turn. It keeps that decision to itself, so every turn ends the run while either
+ * setting is on. One rule for live turns, rebuilds and regroups keeps them equal.
+ */
+export function noticeMayFollow(visibility: TranscriptVisibility): boolean {
+	return visibility.showCacheMisses?.() === true || visibility.showReasoningDrops?.() === true;
+}
+
+/** Whether a non-message entry puts visible content between tool rows. */
+export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisibility): boolean {
+	if (entry.type === "custom_message") return entry.display;
+	if (entry.type === "custom") return visibility.entryRenderers?.get(entry.customType)?.(entry.data) === true;
+	if (entry.type === "usage") return entry.kind === "cache_warm" && visibility.showCacheWarming?.() === true;
+	return entry.type === "compaction" || (entry.type === "branch_summary" && Boolean(entry.summary));
 }
 
 /**
  * Rebuild grouping from the compacted history Pi actually renders. The caller
- * must pass sessionManager.buildContextEntries(), not the raw branch.
+ * must pass sessionManager.buildContextEntries(), not the raw branch. A regroup
+ * of rows already on screen names the ones Pi drew natively, which cannot join a run.
  */
-export function planHistoricalGroups(entries: readonly SessionEntry[]): HistoricalPlan {
+export function planHistoricalGroups(
+	entries: readonly SessionEntry[],
+	visibility: TranscriptVisibility = {},
+	nativeRow?: (toolCallId: string) => boolean,
+): HistoricalPlan {
 	const toolCallIds = new Set<string>();
 	const groupsByKey = new Map<number, PlannedGroup>();
 	const groupByToolCallId = new Map<string, PlannedGroup>();
@@ -106,18 +155,10 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 	for (const entry of entries) {
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
-		// These entry types render as an intervening summary, custom entry, or
-		// cache-warming notice between tool rows.
-		if (
-			entry.type === "custom_message" ||
-			entry.type === "custom" ||
-			(entry.type === "usage" && entry.kind === "cache_warm") ||
-			entry.type === "compaction" ||
-			entry.type === "branch_summary"
-		) {
-			current = endRun(current);
+		if (entry.type !== "message") {
+			if (entryBreaksGroup(entry, visibility)) current = endRun(current);
+			continue;
 		}
-		if (entry.type !== "message") continue;
 
 		const message = entry.message;
 		const record = recordOf(message);
@@ -128,11 +169,12 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 		if (record.role === "assistant") {
 			const content = record.content;
 			if (!Array.isArray(content)) continue;
+			const failed = turnFailed(message);
 			for (const part of content) {
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
 
-				if (!isGroupKind(part.name)) {
+				if (failed || !isGroupKind(part.name) || nativeRow?.(part.id)) {
 					current = endRun(current);
 					continue;
 				}
@@ -156,6 +198,7 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 				groupByToolCallId.set(part.id, current);
 				noteTimestamp(current, timestamp);
 			}
+			if (noticeMayFollow(visibility)) current = endRun(current);
 			continue;
 		}
 
@@ -204,8 +247,10 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 
 	const groups: HistoricalGroupSeed[] = [];
 	for (const group of groupsByKey.values()) {
-		if (group.members.length < 2) continue;
+		const open = group === current;
+		if (!open && group.members.length < 2) continue;
 		groups.push({
+			open,
 			members: group.members,
 			startedAt: group.startedAt,
 			endedAt: Math.max(group.startedAt, group.lastTimestamp),

@@ -263,6 +263,16 @@ test("group on rebuilds existing history groups instead of dropping them", async
 		},
 		sessionManager: { buildContextEntries: () => [readCalls("t1", "t2")] },
 	};
+	// A row Pi drew with its native renderer cannot paint a group, so only rows
+	// that registered a compact repaint take part in an in-place regroup.
+	await handleCompactCommand("group on", ctx);
+	assert.equal(memberOf("t1"), undefined);
+	let repainted = 0;
+	trackRenderedRow("t1", () => {
+		repainted += 1;
+	});
+	trackRenderedRow("t2", () => {});
+	setGroupingEnabled(false);
 	// Without a re-seed the rows would stay standalone forever: a repaint never
 	// re-registers a historical member.
 	await handleCompactCommand("group on", ctx);
@@ -272,10 +282,7 @@ test("group on rebuilds existing history groups instead of dropping them", async
 	assert.equal(first.group, second?.group);
 	assert.equal(first.group.members.length, 2);
 
-	let repainted = 0;
-	trackRenderedRow("t1", () => {
-		repainted += 1;
-	});
+	repainted = 0;
 	setGroupingEnabled(false);
 	await handleCompactCommand("group on", ctx);
 	assert.equal(repainted, 1, "group toggle must repaint already-mounted standalone rows");

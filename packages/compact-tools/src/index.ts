@@ -14,6 +14,13 @@ import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import { compactThinkingMarkdown, registerThinkingEvents, syncThinkingUi, type ThinkingHost } from "./thinking.ts";
 
+/** Answered by the subagents extension, which exports the same channel name. */
+const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
+
+function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
+	return typeof value === "function";
+}
+
 function syncTranscriptGroups(sessionManager: TranscriptSource): void {
 	// Pi rebuilds the chat before session_start on /reload, and switches
 	// (resume/fork/session_tree) can render the new transcript before this
@@ -35,6 +42,10 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	// Scope mutable config and grouping state to this factory registration so
 	// concurrent sessions or cached in-process subagents never share row state.
 	const runtime = createRuntime();
+	// Pi binds getSettings after extension registration. Read it only for cache notices.
+	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
+	runtime.showCacheMisses = () => pi.getSettings().notices?.cacheMisses === true;
+	runtime.showReasoningDrops = () => pi.getSettings().notices?.reasoningDrops === true;
 	withRuntime(runtime, () => {
 		// Pi loads extensions (and this factory) before it rebuilds the transcript on
 		// /reload, while session_start runs after that rebuild. Loading the config here
@@ -57,6 +68,8 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 					return pi.on("message_start", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
 				case "message_update":
 					return pi.on("message_update", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "message_end":
+					return pi.on("message_end", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
 				case "session_shutdown":
 					return pi.on("session_shutdown", (_payload, ctx) => withRuntime(runtime, () => handler({}, ctx)));
 			}
@@ -94,6 +107,15 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
+			// All factories are now loaded. Pi has no public entry-renderer lookup.
+			runtime.entryRenderers.clear();
+			pi.events.emit(ENTRY_RENDERERS_QUERY_EVENT, {
+				version: 1,
+				register: (type: unknown, visible: unknown) => {
+					// Any loaded extension can answer. Keep only a usable registration.
+					if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
+				},
+			});
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
 			syncThinkingUi(ctx.ui, result.config);
@@ -113,7 +135,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.
-			applyCompactionReset(ctx.sessionManager, ctx.sessionManager.buildContextEntries());
+			// Pi redraws every retained row above the new summary.
+			const entries = ctx.sessionManager.buildContextEntries();
+			applyCompactionReset(ctx.sessionManager, entries, new Set(entries.slice(1).map((entry) => entry.id)));
 		});
 	});
 }
