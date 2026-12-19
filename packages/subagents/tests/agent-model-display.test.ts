@@ -76,7 +76,7 @@ const MODELS = [
 
 const MODEL_NAMES: Record<string, string> = Object.fromEntries(MODELS.map((m) => [m.id, m.name]));
 
-const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t } as any;
+const theme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t } as any;
 
 function render(tool: any, result: any, expanded = false): string {
 	return tool

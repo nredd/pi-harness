@@ -238,6 +238,8 @@ import {
 	AgentCallView,
 	AgentResultView,
 	type AgentRowLive,
+	AgentRowShell,
+	agentRowBgToken,
 	agentRowSummary,
 	formatInteractionIdentity,
 	keepRowTicking,
@@ -625,6 +627,13 @@ export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryDat
 
 /** Statuses the Agent row has a rendering for. */
 const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steered", "aborted", "stopped", "error"]);
+
+/** Shared render state passed between `Agent.renderCall` and `Agent.renderResult`. */
+interface AgentRowState {
+	agentRowDetails?: AgentDetails;
+	summaryPainted?: boolean;
+	exportSnapshot?: boolean;
+}
 
 export type { Clock, TimerHandle } from "./clock.ts";
 
@@ -2818,23 +2827,25 @@ Terse command-style prompts produce shallow, generic work.
 
 		// ---- Custom rendering: Claude Code style ----
 
+		renderShell: "self",
+
 		renderCall(args, theme, context) {
-			// A badge closes its own background, which would clear the tool block's row tint
-			// for the rest of the line, so the badge restores it. The tint is opened here too:
-			// the TUI's Box paints it, but HTML export takes it from CSS, and restoring a
-			// background the line never opened is what banded the export before. The line is
-			// deliberately left open — Box.applyBackgroundToLine pads to width and *then*
-			// wraps, so closing here would leave that padding untinted, and HTML export closes
-			// any open span per line anyway. No badge means no tint, so an uncolored agent
-			// renders exactly the line it always did.
+			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
+			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
+			// A badge closes its own background, which would clear the row tint for the
+			// rest of the line, so the badge restores it when painted. During /export
+			// HTML snapshots, return the raw call view unwrapped so HTML export CSS owns
+			// padding and block background without leading/trailing space padding or
+			// toolPendingBg (#1782).
+			const state = context.state as AgentRowState | undefined;
 			const isExportSnapshot = Boolean(
-				context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent,
+				(context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) ||
+					state?.exportSnapshot,
 			);
+			if (state && isExportSnapshot) state.exportSnapshot = true;
+			const bgToken = agentRowBgToken(context);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const rowBackground =
-				hasAgentBadge(subagentType) && !isExportSnapshot
-					? theme.getBgAnsi(context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg")
-					: "";
+			const rowBackground = hasAgentBadge(subagentType) && !isExportSnapshot ? theme.getBgAnsi(bgToken) : "";
 			const desc = typeof args.description === "string" ? args.description : "";
 			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: "toolTitle",
@@ -2846,15 +2857,14 @@ Terse command-style prompts produce shallow, generic work.
 			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
 			// Stock Pi renders the call and result separately. Both components share
 			// state, so the call can display the live result on the same line.
-			const state = context.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
-			return new AgentCallView(
+			const callView = new AgentCallView(
 				() => {
 					const record = state?.agentRowDetails?.agentId
 						? agentRowLive.getRecord(state.agentRowDetails.agentId)
 						: undefined;
 					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
 					const identity = formatInteractionIdentity(handle, requestedResume);
-					return `${rowBackground}${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
+					return `${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
 				},
 				prompt,
 				theme,
@@ -2868,35 +2878,47 @@ Terse command-style prompts produce shallow, generic work.
 						}
 					: undefined,
 			);
+			if (isExportSnapshot) return callView;
+			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 		},
 
-		renderResult(result, { expanded }, theme, renderContext) {
+		renderResult(result, { expanded, isPartial }, theme, renderContext) {
 			const details = result.details as AgentDetails | undefined;
-			const state = renderContext.state as { agentRowDetails?: AgentDetails; summaryPainted?: boolean } | undefined;
+			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
 				state.agentRowDetails = renderContext.isError ? undefined : details;
 				state.summaryPainted = false;
 			}
+			const wrapResult = (inner: Text | AgentResultView) =>
+				state?.exportSnapshot
+					? inner
+					: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
+							theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
+						);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument
 			// validation) as `{ content: [reason], details: {} }` with isError set —
 			// no status to render, so show the reason instead of inventing one (#199).
 			if (renderContext.isError || !details?.status) {
-				return new Text(text, 0, 0);
+				return wrapResult(new Text(text, 0, 0));
 			}
 			// Anything else ("queued", or a status added later) has no rendering of
 			// its own — raw text beats guessing at one.
-			if (!AGENT_ROW_STATUSES.has(details.status)) return new Text(text, 0, 0);
+			if (!AGENT_ROW_STATUSES.has(details.status)) {
+				return wrapResult(new Text(text, 0, 0));
+			}
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
-			return new AgentResultView(
-				details,
-				text,
-				expanded,
-				agentRowLive,
-				theme,
-				clock,
-				state ? () => state.summaryPainted === true : false,
+			return wrapResult(
+				new AgentResultView(
+					details,
+					text,
+					expanded,
+					agentRowLive,
+					theme,
+					clock,
+					state ? () => state.summaryPainted === true : false,
+				),
 			);
 		},
 
