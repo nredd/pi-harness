@@ -9,7 +9,13 @@
  */
 
 import type { MessageRenderer, MessageRenderOptions, Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import type { WakeupNotice } from "../contracts.ts";
 
 type WakeupMessage = Parameters<MessageRenderer>[0];
@@ -74,10 +80,47 @@ function extractFallbackText(content: WakeupMessage["content"]): string {
 		.join("\n");
 }
 
+function senderName(id: string): string {
+	return sanitizeWakeupLine(id).trim() || "unknown";
+}
+
 function formatSenderLabel(notice: Pick<WakeupNotice, "senderId" | "kind">, theme: Theme): string {
-	const sender = sanitizeWakeupLine(notice.senderId).trim() || "unknown";
+	const sender = senderName(notice.senderId);
 	const kind = sanitizeWakeupLine(notice.kind).trim();
 	return kind ? `${sender} ${theme.fg("dim", `(${kind})`)}` : sender;
+}
+
+interface WakeupHeading {
+	full: string;
+	short: string;
+	title: string;
+}
+
+function wakeupHeading(
+	notices: readonly Pick<WakeupNotice, "senderId" | "kind">[],
+	priority: "high" | "normal",
+	theme: Theme,
+): WakeupHeading {
+	const icon = priority === "high" ? theme.fg("warning", "⚡") : theme.fg("accent", "⚡");
+	const title = `${icon} ${theme.bold(notices.length > 1 ? `${notices.length} wakeups` : "Wakeup")}`;
+	const dot = ` ${theme.fg("dim", "·")} `;
+	const [firstNotice] = notices;
+	if (!firstNotice) return { full: title, short: title, title };
+	// Pattern matches and the exit of a single command can arrive in one batch.
+	// Fold only the labels so the expanded notices stay in delivery order.
+	const sources = new Map<string, { label: string; count: number }>();
+	for (const notice of notices) {
+		const key = JSON.stringify([notice.senderId, notice.kind]);
+		const source = sources.get(key);
+		if (source) source.count++;
+		else sources.set(key, { label: formatSenderLabel(notice, theme), count: 1 });
+	}
+	const items = Array.from(sources.values(), ({ label, count }) =>
+		sources.size > 1 && count > 1 ? `${label} ${theme.fg("dim", `×${count}`)}` : label,
+	).join(theme.fg("dim", ", "));
+	const sender = senderName(firstNotice.senderId);
+	const short = title + dot + sender + (sources.size > 1 ? ` +${sources.size - 1}` : "");
+	return { full: title + dot + items, short, title };
 }
 
 /** Format the 1-line collapsed wakeup summary header. */
@@ -86,29 +129,23 @@ export function formatWakeupSummary(
 	priority: "high" | "normal",
 	theme: Theme,
 ): string {
-	const icon = priority === "high" ? theme.fg("warning", "⚡") : theme.fg("accent", "⚡");
-	const dot = ` ${theme.fg("dim", "·")} `;
-	const [firstNotice] = notices;
-	if (!firstNotice) return `${icon} ${theme.bold("Wakeup")}`;
-	if (notices.length === 1) {
-		return `${icon} ${theme.bold("Wakeup")}${dot}${formatSenderLabel(firstNotice, theme)}`;
-	}
-	const items = notices.map((notice) => formatSenderLabel(notice, theme)).join(theme.fg("dim", ", "));
-	return `${icon} ${theme.bold(`${notices.length} wakeups`)}${dot}${items}`;
+	return wakeupHeading(notices, priority, theme).full;
 }
 
 class WakeupView implements Component {
-	private readonly first: string;
+	private readonly heading: WakeupHeading;
 	private readonly rest: readonly string[];
 
-	constructor(first: string, rest: readonly string[]) {
-		this.first = first;
+	constructor(heading: WakeupHeading, rest: readonly string[]) {
+		this.heading = heading;
 		this.rest = rest;
 	}
 
 	render(width: number): string[] {
 		const w = Math.max(1, width);
-		return [truncateToWidth(this.first, w), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, w))];
+		const { full, short, title } = this.heading;
+		const line = visibleWidth(full) <= w ? full : visibleWidth(short) <= w ? short : truncateToWidth(title, w, "…");
+		return [line, ...this.rest.flatMap((line) => wrapTextWithAnsi(line, w))];
 	}
 
 	invalidate(): void {
@@ -127,7 +164,7 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 		(isRecord(message.details) && message.details.priority === "high") || notices.some((n) => n.priority === "high")
 			? "high"
 			: "normal";
-	const first = formatWakeupSummary(notices, priority, theme);
+	const heading = wakeupHeading(notices, priority, theme);
 	const rest: string[] = [];
 	if (options.expanded) {
 		if (notices.length > 0) {
@@ -149,5 +186,5 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 			}
 		}
 	}
-	return new WakeupView(first, rest);
+	return new WakeupView(heading, rest);
 }
