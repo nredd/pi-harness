@@ -152,7 +152,16 @@ class WakeupView implements Component {
 
 	render(width: number): string[] {
 		const w = Math.max(1, width);
-		return [this.fitHeading(w), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, w))];
+		// Wrap inside the indent so continuation rows stay under the notice body.
+		// Reserve two cells for a wide glyph before indenting.
+		const indent = " ".repeat(Math.min(2, Math.max(0, w - 2)));
+		const rows = [this.fitHeading(w)];
+		for (const line of this.rest) {
+			for (const part of wrapTextWithAnsi(line, w - indent.length)) {
+				rows.push(indent + (w === 1 ? truncateToWidth(part, w, "…") : part));
+			}
+		}
+		return rows;
 	}
 
 	/** Cutting the full list would split a kind and lose the count of other sources. */
@@ -190,16 +199,16 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 				const noticePriority = notice.priority === "high" ? "high" : "normal";
 				const iso = new Date(notice.timestamp).toISOString();
 				const header = `[Message] sender=${sanitizeWakeupLine(notice.senderId)} kind=${sanitizeWakeupLine(notice.kind)} priority=${noticePriority} timestamp=${iso}`;
-				rest.push(`  ${theme.fg("dim", header)}`);
+				rest.push(theme.fg("dim", header));
 				for (const line of notice.content.split("\n")) {
-					rest.push(`  ${sanitizeWakeupLine(line)}`);
+					rest.push(sanitizeWakeupLine(line));
 				}
 			}
 		} else {
 			const fallback = extractFallbackText(message.content);
 			if (fallback) {
 				for (const line of fallback.split("\n")) {
-					rest.push(`  ${sanitizeWakeupLine(line)}`);
+					rest.push(sanitizeWakeupLine(line));
 				}
 			}
 		}

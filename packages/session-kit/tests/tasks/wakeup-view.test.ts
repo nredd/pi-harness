@@ -197,6 +197,48 @@ describe("wakeup-view", () => {
 		]);
 	});
 
+	it("keeps wrapped metadata and output under the wakeup heading across resizes", () => {
+		const content = 'Background command "Check notifications" (cmd-1) exited with code 0.\n\nREADY';
+		const notice = makeNotice({ content, priority: "high" });
+		const view = renderWakeupMessage(
+			makeMessage({ details: { notices: [notice] } }),
+			{ ...BASE_OPTIONS, expanded: true },
+			plainTheme(),
+		);
+		const wide = view.render(160);
+		expect(wide.slice(1)).toEqual([
+			"  [Message] sender=cmd-5 kind=command priority=high timestamp=2026-01-01T12:00:00.000Z",
+			'  Background command "Check notifications" (cmd-1) exited with code 0.',
+			"  ",
+			"  READY",
+		]);
+		const body = view.render(54).slice(1);
+		expect(body).toEqual([
+			"  [Message] sender=cmd-5 kind=command priority=high",
+			"  timestamp=2026-01-01T12:00:00.000Z",
+			'  Background command "Check notifications" (cmd-1)',
+			"  exited with code 0.",
+			"  ",
+			"  READY",
+		]);
+		expect(view.render(160)).toEqual(wide);
+	});
+
+	it("reserves room for fallback text and wide glyphs in the smallest views", () => {
+		const view = renderWakeupMessage(
+			makeMessage({ content: "one two three\n例", details: undefined }),
+			{ ...BASE_OPTIONS, expanded: true },
+			fakeTheme(),
+		);
+		expect(view.render(9).slice(1)).toEqual(["  one two", "  three", "  例"]);
+		expect(view.render(3).at(-1)).toBe(" 例");
+		expect(view.render(2).at(-1)).toBe("例");
+		expect(view.render(1).map(stripTerminalSequences).at(-1)).toBe("…");
+		for (let width = 1; width <= 54; width++) {
+			expect(view.render(width).every((line) => visibleWidth(line) <= width)).toBe(true);
+		}
+	});
+
 	it("falls back cleanly when details are missing, invalid, or content uses text blocks", () => {
 		const theme = fakeTheme();
 		const collapsed = renderWakeupMessage(
