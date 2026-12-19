@@ -21,6 +21,8 @@ import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targe
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
+/** The `4/6 done` count of a checklist title. */
+const STEPS_PROGRESS_RE = /· (\d+\/\d+) done(?: |$)/;
 const SEPARATOR_WIDTH = 3;
 const TARGET_MAX_WIDTH = 24;
 /** A name clipped below this says too little to earn its cells. */
@@ -424,21 +426,22 @@ function memberView(
 		Math.max(1, innerWidth - 4),
 		bodyExpanded ? Number.POSITIVE_INFINITY : MAX_VISIBLE_BODY_LINES,
 	);
+	// Reserve the disclosure cells before fitting the title: dropping a heading below
+	// must not widen it and change what it shows.
+	const reserve = body.lines.length + body.extra > MAX_VISIBLE_BODY_LINES ? 2 : 0;
+	const titleWidth = Math.max(1, innerWidth - 2 - reserve);
+	const title = renderMemberTitle(theme, memberSummary(member, titleWidth), titleWidth, memberStatus(member));
+	// A checklist result opens with `Steps [4/6]`. When the fitted title already shows
+	// that count, the heading only repeats it and costs a step its preview row.
+	const [heading] = body.lines;
+	if (member.toolName === "update_steps" && heading !== undefined && body.lines.length > 1) {
+		const progress = STEPS_PROGRESS_RE.exec(stripTerminalSequences(title));
+		if (progress && stripTerminalSequences(heading).trim() === `Steps [${progress[1]}]`) body.lines.shift();
+	}
 	const totalBodyLines = body.lines.length + body.extra;
 	const truncated = totalBodyLines > MAX_VISIBLE_BODY_LINES;
 	const marker = truncated ? `${theme.fg(bodyExpanded ? "accent" : "dim", bodyExpanded ? "▾" : "▸")} ` : "";
-	const titleWidth = Math.max(1, innerWidth - 2 - (truncated ? 2 : 0));
-	const summary = memberSummary(member, titleWidth);
-	lines.push(
-		paintRow(
-			theme,
-			background,
-			`  ${marker}${renderMemberTitle(theme, summary, titleWidth, memberStatus(member))}`,
-			prefix,
-			innerWidth,
-			width,
-		),
-	);
+	lines.push(paintRow(theme, background, `  ${marker}${title}`, prefix, innerWidth, width));
 	if (truncated) targets.push(0);
 
 	const visibleBody = truncated && !bodyExpanded ? body.lines.slice(0, MAX_VISIBLE_BODY_LINES) : body.lines;

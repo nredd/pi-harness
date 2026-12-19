@@ -1433,6 +1433,112 @@ test("expanded groups clip across multiple text blocks", async () => {
 	assert.ok(lines.some((line) => line.includes("read b.txt")));
 });
 
+function leftClick(y: number, height: number): TuiMouseEvent {
+	return {
+		type: "click",
+		button: "left",
+		x: 1,
+		y,
+		screenX: 1,
+		screenY: y,
+		width: 78,
+		height,
+		shift: false,
+		alt: false,
+		ctrl: false,
+	};
+}
+
+async function checklistGroup(total: number, heading: string, shown = total, lastTitle = `Task ${total}`) {
+	resetGrouping();
+	const steps = Array.from({ length: total }, (_, i) => ({ title: `Task ${i + 1}`, status: "done" }));
+	if (lastTitle !== `Task ${total}`) steps.splice(-1, 1, { title: lastTitle, status: "in_progress" });
+	const lines = [heading, ...steps.slice(0, shown).map((step) => `  ✓ ${step.title} (done)`)];
+	const first = createComponent(
+		"update_steps",
+		{ steps },
+		{ content: [{ type: "text", text: "updated" }] },
+		{
+			definition: resolveTool("update_steps", () => ({
+				renderResult: () => ({ render: () => lines, invalidate() {} }),
+			})),
+		},
+	);
+	createComponent(
+		"read",
+		{ path: "steps.txt" },
+		{ content: [{ type: "text", text: "Task from file" }] },
+		{ definition: resolveTool("read", () => ({})) },
+	);
+	await tick();
+	first.setExpanded(true);
+	return first;
+}
+
+test("a checklist heading yields its preview row to a step when the title shows the count", async () => {
+	const first = await checklistGroup(6, "\x1b[35mSteps\x1b[0m [6/6]  ");
+	const preview = plain(first.render(78));
+	const start = preview.findIndex((line) => line.startsWith("▸ ✓ update_steps steps · 6/6 done"));
+	assert.deepEqual(preview.slice(start + 1, start + 6), [
+		"✓ Task 1 (done)",
+		"✓ Task 2 (done)",
+		"✓ Task 3 (done)",
+		"✓ Task 4 (done)",
+		"… 2 more lines · click to expand",
+	]);
+	assert.ok(!preview.includes("Steps [6/6]"));
+
+	assert.equal(first.handleMouse(leftClick(start + 5, preview.length))?.handled, true);
+	const full = plain(first.render(78));
+	assert.ok(full.includes("✓ Task 6 (done)"));
+	assert.ok(!full.some((line) => line.includes("more line") || line === "Steps [6/6]"));
+});
+
+test("four steps fit without a disclosure and a clipped title keeps the heading", async () => {
+	const first = await checklistGroup(4, "Steps [4/4]");
+	const lines = plain(first.render(78));
+	assert.ok(lines.includes("✓ update_steps steps · 4/4 done"));
+	assert.ok(lines.includes("✓ Task 4 (done)"));
+	assert.ok(!lines.some((line) => line.includes("more line") || line === "Steps [4/4]"));
+
+	// Below 50 columns the title drops its stats, so the heading is the only count.
+	const narrow = plain(first.render(40));
+	assert.ok(narrow.includes("Steps [4/4]"));
+	assert.ok(narrow.some((line) => line.startsWith("… 1 more line")));
+});
+
+test("a checklist heading with different progress or no steps under it stays", async () => {
+	const stale = await checklistGroup(2, "Steps [1/2]");
+	assert.ok(plain(stale.render(78)).includes("Steps [1/2]"));
+	const bare = await checklistGroup(3, "Steps [3/3]", 0);
+	assert.ok(plain(bare.render(78)).includes("Steps [3/3]"));
+
+	// Another tool can print the same heading under a title that happens to carry the count.
+	resetGrouping();
+	const read = resolveTool("read", () => ({}));
+	const quoted = createComponent(
+		"read",
+		{ path: "notes · 2/2 done" },
+		{ content: [{ type: "text", text: "Steps [2/2]\nfrom the file" }] },
+		{ definition: read },
+	);
+	createComponent("read", { path: "b.txt" }, { content: [{ type: "text", text: "b" }] }, { definition: read });
+	await tick();
+	quoted.setExpanded(true);
+	const lines = plain(quoted.render(78));
+	assert.ok(lines.some((line) => line.startsWith("✓ read notes · 2/2 done")));
+	assert.ok(lines.includes("Steps [2/2]"));
+});
+
+test("a long checklist title leaves room for its disclosure arrow", async () => {
+	const first = await checklistGroup(6, "Steps [5/6]", 6, "Reconcile the generated fixtures with the updated schema");
+	const lines = plain(first.render(78));
+	// The title is fitted two cells short, so the arrow in front of it does not clip its end.
+	assert.equal(lines[2], "▸ ✓… · 5/6 done · Reconcile the generated fixtures with the updated schema");
+	assert.equal(lines[3], "✓ Task 1 (done)");
+	assert.ok(!lines.includes("Steps [5/6]"));
+});
+
 test("expanded groups cap long bodies and open one member on click", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
