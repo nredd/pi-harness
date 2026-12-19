@@ -1,4 +1,4 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ThemeBg } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 
@@ -19,6 +19,17 @@ export function activityLine(theme: Theme, width: number, title: (available: num
 export type LineBuilder = (width: number) => string[];
 /** Callback that paints a single line with row background styling. */
 export type Painter = (text: string) => string;
+
+/**
+ * Paint `text` with the row background. Truncation writes a full ANSI reset on both sides
+ * of its ellipsis, so the tint is restored after each one and reaches the right edge.
+ */
+export function paintBackground(theme: Theme, token: ThemeBg, text: string): string {
+	return theme.bg(
+		token,
+		text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
+	);
+}
 
 /**
  * One or more already-themed lines, painted with the row background and indented by outputPad.

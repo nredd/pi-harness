@@ -100,6 +100,27 @@ describe("custom agent color runtime surfaces", () => {
 			expect(output.slice(0, -"\u001b[49m".length)).not.toContain("\u001b[49m");
 			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
 			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
+			// A clipped description resets every style around its ellipsis; the tint resumes after each reset.
+			const [clipped = ""] = tool
+				.renderCall({ subagent_type: TYPE, description: "Review the entire project ".repeat(6) }, theme, {
+					isPartial: true,
+					isError: false,
+					outputPad: 1,
+				})
+				.render(80);
+			expect(clipped).toMatch(/\u001b\[0m<toolPendingBg>…\u001b\[0m<toolPendingBg> \u001b\[49m$/);
+			const [clippedResult = ""] = tool
+				.renderResult(
+					{
+						content: [{ type: "text", text: "done report" }],
+						details: { displayName: DISPLAY_NAME, subagentType: TYPE, status: "completed" },
+					},
+					{ expanded: false, isPartial: false },
+					theme,
+					{ isError: false, outputPad: 1 },
+				)
+				.render(24);
+			expect(clippedResult).toMatch(/\u001b\[0m<toolSuccessBg>…\u001b\[0m<toolSuccessBg> \u001b\[49m$/);
 			// /export HTML snapshots invoke renderCall with executionStarted=true, argsComplete=true,
 			// isPartial=true, lastComponent=undefined, outputPad=1. Settled exported headers and results
 			// must return unwrapped views (no ANSI row backgrounds, no leading outputPad space, no width padding) (#1782, #1809).

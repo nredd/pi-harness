@@ -242,6 +242,7 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
 	keepRowTicking,
@@ -2901,7 +2902,7 @@ Terse command-style prompts produce shallow, generic work.
 					: undefined,
 			);
 			if (isExportSnapshot) return callView;
-			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
+			return new AgentRowShell(callView, context.outputPad ?? 0, agentRowPaint(theme, bgToken));
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
@@ -2914,8 +2915,10 @@ Terse command-style prompts produce shallow, generic work.
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
-					: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
-							theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
+					: new AgentRowShell(
+							inner,
+							renderContext.outputPad ?? 0,
+							agentRowPaint(theme, agentRowBgToken({ isPartial, isError: renderContext.isError })),
 						);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument

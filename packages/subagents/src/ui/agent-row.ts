@@ -42,6 +42,21 @@ export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolea
 }
 
 /**
+ * Painter for the `Agent` row tint. Truncation writes a full ANSI reset on both sides of
+ * its ellipsis, so the tint is restored after each one and reaches the right edge.
+ */
+export function agentRowPaint(
+	theme: { bg(token: AgentRowBgToken, text: string): string; getBgAnsi(token: AgentRowBgToken): string },
+	token: AgentRowBgToken,
+): (line: string) => string {
+	return (line) =>
+		theme.bg(
+			token,
+			line.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
+		);
+}
+
+/**
  * Horizontal-only self-rendered shell for `Agent` tool rows (`paddingY: 0`):
  * applies `outputPad` horizontal padding and paints the full-width row background
  * tint without adding blank top/bottom padding lines. Clamps rendered lines to

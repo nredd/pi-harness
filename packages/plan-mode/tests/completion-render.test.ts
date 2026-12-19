@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import {
 	normalizePlanModeCompletion,
@@ -12,6 +13,7 @@ import {
 	renderPlanModeCompletionCall,
 } from "../src/completion-tool.ts";
 import planMode from "../src/plan-mode.ts";
+import { renderPlanModeQuestionCall } from "../src/question-tool.ts";
 import { createPlanPi } from "./fixtures/support.ts";
 
 type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -47,6 +49,30 @@ function makeContext(overrides: Partial<ToolRenderContext> = {}): ToolRenderCont
 		...overrides,
 	};
 }
+
+test("a clipped plan or question title keeps the row tint through the ellipsis and right pad", () => {
+	const tint = "\u001b[48;5;22m";
+	const theme = {
+		...makeTheme(),
+		fg: (_token: string, text: string) => `\u001b[38;5;7m${text}\u001b[39m`,
+		bg: (_token: string, text: string) => `${tint}${text}\u001b[49m`,
+		getBgAnsi: () => tint,
+	} as unknown as Theme;
+	const title = "Choose the next feature ".repeat(5);
+	const context = makeContext({ outputPad: 1 });
+	for (const row of [
+		renderPlanModeCompletionCall({ plan: title }, theme, context),
+		renderPlanModeQuestionCall({ questions: [{ header: title }] }, theme, context),
+	]) {
+		const [line = ""] = row.render(44);
+		assert.match(stripVTControlCharacters(line), /^ \u25b8 plan .*\.\.\. $/u);
+		assert.equal(visibleWidth(line), 44);
+		// Every reset is followed by the tint, so no visible cell is left unpainted.
+		assert.equal(line.split("\u001b[0m").length, 3);
+		assert.equal(line.replaceAll(`\u001b[0m${tint}`, "").includes("\u001b[0m"), false);
+		assert.ok(line.startsWith(tint) && line.endsWith(` \u001b[49m`));
+	}
+});
 
 test("completion normalization rejects malformed, empty, and oversized plans", () => {
 	assert.deepEqual(normalizePlanModeCompletion({}), { ok: false, error: "plan must be a string" });

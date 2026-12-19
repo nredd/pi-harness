@@ -132,7 +132,12 @@ function rowPaint(
 ): ((text: string) => string) | undefined {
 	if (!theme || !context || exportSnapshot) return undefined;
 	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
-	return (text: string) => theme.bg(token, text);
+	// Truncation resets every style on both sides of its ellipsis; restore the tint after each reset.
+	return (text: string) =>
+		theme.bg(
+			token,
+			text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
+		);
 }
 
 function shadedBox(child: Component, exportSnapshot: boolean, theme?: Theme, context?: ToolRenderContext): Component {

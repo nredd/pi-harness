@@ -237,7 +237,7 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
-On a crowded row, `Interacted with` and the description yield to the agent and its state.
+On a crowded row, `Interacted with` and the description yield to the agent and its state. A clipped row stays shaded through its ellipsis to the right edge.
 Replay uses the terminal record for that launch id. A launch without a live record or a
 known outcome reads `launched in background` without a spinner or timer.
 

@@ -27,7 +27,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
 import { EmptyFallback } from "./guard.ts";
-import { activityLine, CompactLines } from "./line.ts";
+import { activityLine, CompactLines, paintBackground } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
 import { buildSummary, renderPreviewLines, renderTitleLine } from "./summarize.ts";
@@ -230,7 +230,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
 				}
 
-				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
+				const paint = (text: string) => paintBackground(theme, backgroundToken(context, state), text);
 				const currentPolicy = policy();
 				const summarize = (width: number) =>
 					buildSummary({
@@ -332,7 +332,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					}
 					return new Frame(
 						editEmphasis(toolName, inner),
-						(text) => theme.bg(backgroundToken(context, state), text),
+						(text) => paintBackground(theme, backgroundToken(context, state), text),
 						false,
 						() => true,
 						context.outputPad,
@@ -340,7 +340,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				const currentPolicy = policy();
-				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
+				const paint = (text: string) => paintBackground(theme, backgroundToken(context, state), text);
 				// An export snapshot keeps its block: the page has no transcript rhythm to match.
 				const quiet = () => !state.exportSnapshot && isQuiet(context, state, currentPolicy);
 				// Interactive TUI repaints renderCall with the result and returns [] here;

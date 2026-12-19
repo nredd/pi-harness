@@ -15,7 +15,7 @@ import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts"
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { activityLine } from "./line.ts";
+import { activityLine, paintBackground } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
 
@@ -383,7 +383,7 @@ function paintRow(
 	width: number,
 ): string {
 	const content = truncateToWidth(line, innerWidth, "…", true);
-	return theme.bg(background, truncateToWidth(`${prefix}${content}`, width, "…", true));
+	return paintBackground(theme, background, truncateToWidth(`${prefix}${content}`, width, "…", true));
 }
 
 /**

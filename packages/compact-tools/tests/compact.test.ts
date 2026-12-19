@@ -14,7 +14,14 @@ import {
 	type ToolRendererResolver,
 	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, Text, type TUI, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	stripTerminalSequences,
+	Text,
+	type TUI,
+	type TuiMouseEvent,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
@@ -1213,6 +1220,105 @@ test("only a collapsed compact call that did not fail drops its block", () => {
 	assert.deepEqual(tinted(preview), [true, true]);
 });
 
+/** Columns of `row` drawn outside any background, with the row's visible width. */
+function unshaded(row: string) {
+	let shaded = false;
+	let width = 0;
+	const columns: number[] = [];
+	for (const [index, part] of row.split("\x1b[").entries()) {
+		const end = index === 0 ? 0 : part.indexOf("m") + 1;
+		const code = part.slice(0, end);
+		if (code.startsWith("48;")) shaded = true;
+		else if (code === "0m" || code === "49m") shaded = false;
+		const cells = visibleWidth(part.slice(end));
+		for (let column = width; column < width + cells && !shaded; column++) columns.push(column);
+		width += cells;
+	}
+	return { width, columns };
+}
+
+test("a clipped row keeps its block through the ellipsis and the right edge", async () => {
+	const path = `src/${"directory/".repeat(10)}file.ts`;
+	const output = { content: [{ type: "text", text: "word ".repeat(40) }], details: {} };
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	const clipped = (lines: readonly string[]) => lines.filter((line) => stripTerminalSequences(line).includes("…"));
+	const check = (lines: readonly string[], rows: number) => {
+		assert.equal(lines.length, rows);
+		for (const line of lines) assert.deepEqual(unshaded(line), { width: 44, columns: [] });
+	};
+
+	// A failed call: the title and the error line are both clipped.
+	check(clipped(renderWith("read", { path }, output, { definition: read, error: true, width: 44 })), 2);
+
+	resetGrouping();
+	const plainTool = resolver("mcp/search", () => undefined);
+	check(
+		clipped(renderWith("mcp/search", { query: path }, output, { definition: plainTool, expanded: true, width: 44 })),
+		1,
+	);
+
+	resetGrouping();
+	const config = createDefaultConfig();
+	config.tools.read = { mode: "preview" };
+	setConfig(config);
+	check(
+		clipped(renderWith("read", { path }, output, { definition: resolveTool("read", () => undefined), width: 44 })),
+		2,
+	);
+
+	setConfig(createDefaultConfig());
+	resetGrouping();
+	const head = createComponent("read", { path }, output, { definition: read });
+	createComponent("read", { path: `${path}.bak` }, output, { definition: read });
+	await tick();
+	head.setExpanded(true);
+	const members = head.render(44).filter((line) => stripTerminalSequences(line).includes("✓ read"));
+	check(clipped(members), 2);
+
+	// A host result renderer that clips its own line inside the expanded block.
+	resetGrouping();
+	const clipping: ToolRenderers = {
+		renderCall: () => new Text("call", 0, 0),
+		renderResult: () => ({ render: (width: number) => [truncateToWidth(path, width, "…")], invalidate() {} }),
+	};
+	const custom = resolver("custom-clip", () => clipping);
+	check(clipped(renderWith("custom-clip", {}, output, { definition: custom, expanded: true, width: 44 })), 1);
+
+	// An export snapshot draws the result row once, outside the live transcript.
+	const tint = "\x1b[48;5;1m";
+	const theme = {
+		fg: (_token: string, text: string) => text,
+		bold: (text: string) => text,
+		bg: (_token: string, text: string) => `${tint}${text}\x1b[49m`,
+		getBgAnsi: () => tint,
+	} as unknown as Theme;
+	const context = (isPartial: boolean, state: object) =>
+		({
+			cwd,
+			args: { path },
+			toolCallId: "export-clipped",
+			invalidate: () => {},
+			lastComponent: undefined,
+			state,
+			executionStarted: true,
+			argsComplete: true,
+			isPartial,
+			expanded: false,
+			isError: !isPartial,
+			outputPad: 1,
+		}) as never;
+	const state = {};
+	assert.ok(read?.renderCall && read.renderResult);
+	read.renderCall({ path } as never, theme, context(true, state)).render(44);
+	const snapshot = read.renderResult(
+		output as never,
+		{ expanded: false, isPartial: false },
+		theme,
+		context(false, state),
+	);
+	check(clipped(snapshot.render(44)), 1);
+});
+
 test("the current action stays on one line at every width", async () => {
 	resetGrouping();
 	const first = createComponent(
@@ -1360,6 +1466,7 @@ test("a failed and pending group shows both states", async () => {
 	const cardTheme = {
 		fg: (_color: string, text: string) => text,
 		bg: (_color: string, text: string) => text,
+		getBgAnsi: () => "",
 		bold: (text: string) => text,
 	} as unknown as Theme;
 	const failedMember = memberOf(callIdOf(failed));
