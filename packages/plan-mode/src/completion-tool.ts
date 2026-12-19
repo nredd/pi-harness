@@ -76,9 +76,14 @@ export function planFromCompletionDetails(value: unknown) {
 	return normalized.ok ? normalized.plan : undefined;
 }
 
+/** Wrap a plan in the label that the tool response carries. */
+function proposedPlanMarkdown(plan: string) {
+	return `**Proposed Plan**\n\n${plan}`;
+}
+
 export function planModeCompleted(plan: string) {
 	return {
-		content: [{ type: "text" as const, text: `**Proposed Plan**\n\n${plan}` }],
+		content: [{ type: "text" as const, text: proposedPlanMarkdown(plan) }],
 		details: {
 			version: PLAN_MODE_COMPLETE_VERSION,
 			source: PLAN_MODE_COMPLETE_TOOL_NAME,
@@ -98,6 +103,7 @@ type PlanModeCompletionRenderResult = {
 interface PlanCompletionRowState {
 	hasCall?: boolean;
 	exportSnapshot?: boolean;
+	showingPlan?: boolean;
 	result?: PlanModeCompletionRenderResult;
 }
 
@@ -144,9 +150,10 @@ function singleLineComponent(line: () => string): Component {
 
 function formatCompletionHeader(label: string, detail: string, expanded: boolean, theme?: Theme): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
-	if (!theme) return `${glyph} ${label} \u00b7 ${detail}`;
+	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
+	if (!detail) return `${arrow} ${title}`;
 	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`;
 }
 
@@ -158,7 +165,7 @@ export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResul
 		.trim();
 	if (content) return content;
 	const plan = planFromCompletionDetails(result.details);
-	return plan ? `**Proposed Plan**\n\n${plan}` : "";
+	return plan ? proposedPlanMarkdown(plan) : "";
 }
 
 /** First Markdown heading of the plan, else its first non-empty line, else `plan`. */
@@ -175,7 +182,8 @@ export function planTitle(plan: unknown): string {
 
 /**
  * `renderCall` (`renderShell: "self"`): renders one shaded row with `paddingY: 0`:
- * `▸ plan proposed · <planTitle>` collapsed, `▾ plan proposed · <planTitle>` expanded.
+ * `▸ plan proposed · <planTitle>` collapsed. Expanded above a completed plan it is `▾ plan proposed`
+ * alone, because the Markdown body supplies the title.
  */
 export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = completionRowState(context);
@@ -186,6 +194,7 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 	}
 	const expanded = Boolean(context?.expanded);
 	const header = singleLineComponent(() => {
+		if (expanded && state?.showingPlan) return formatCompletionHeader("plan proposed", "", true, theme);
 		const resultPlan = planFromCompletionDetails(state?.result?.details);
 		if (context?.isError && !resultPlan) {
 			const errorText = state?.result ? planModeCompletionMarkdown(state.result) : "";
@@ -214,20 +223,28 @@ export function renderPlanModeCompletion(
 	context?: ToolRenderContext,
 ): Component {
 	const state = completionRowState(context);
-	if (state) state.result = result;
+	if (state) {
+		state.result = result;
+		state.showingPlan = false;
+	}
 	const expanded = Boolean(options?.expanded);
 	if (!expanded && state?.hasCall && !state.exportSnapshot) {
 		return EMPTY_COMPONENT;
 	}
+	const plan = planFromCompletionDetails(result.details);
 	if (expanded) {
+		const markdown = planModeCompletionMarkdown(result);
+		// Strip only the wrapper we generated. Keep any other tool output intact.
+		const showPlan =
+			plan && state?.hasCall && !state.exportSnapshot && !context?.isError && markdown === proposedPlanMarkdown(plan);
+		if (state) state.showingPlan = Boolean(showPlan);
 		return shadedBox(
-			new Markdown(planModeCompletionMarkdown(result), 0, 0, getMarkdownTheme()),
+			new Markdown(showPlan ? plan : markdown, 0, 0, getMarkdownTheme()),
 			Boolean(state?.exportSnapshot),
 			theme,
 			context,
 		);
 	}
-	const plan = planFromCompletionDetails(result.details);
 	const line = plan
 		? `plan proposed \u00b7 ${planTitle(plan)}`
 		: (planModeCompletionMarkdown(result)

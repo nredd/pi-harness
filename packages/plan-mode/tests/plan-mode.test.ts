@@ -585,6 +585,7 @@ test("completed plans automatically open the ready-plan chooser once", async () 
 		hasUI: true,
 		custom: async () => {
 			modalCalls += 1;
+			assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 			return undefined;
 		},
 	});
@@ -609,9 +610,10 @@ test("completed plans automatically open the ready-plan chooser once", async () 
 test("Plan lifecycle enters with a prompt and hands a valid plan to implementation", async () => {
 	const mock = createPlanPi({ activeTools: ["read", "bash", "custom"] });
 	planMode(mock.pi);
+	const choices = ["Stay in Plan mode", "Implement here"];
 	const context = createPlanContext({
 		hasUI: true,
-		select: async () => "Implement here",
+		select: async () => choices.shift(),
 	});
 	await mock.commands.get("plan")?.handler("design it", context.ctx);
 	assert.deepEqual(mock.sentUserMessages[0], { content: "design it", options: undefined });
@@ -624,7 +626,7 @@ test("Plan lifecycle enters with a prompt and hands a valid plan to implementati
 	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.deepEqual(mock.pi.getActiveTools(), ["read", "bash", "plan_mode_question", "plan_mode_complete"]);
-	assert.equal(mock.sentUserMessages.at(-1)?.content, "design it", "completion does not force an action modal");
+	assert.equal(mock.sentUserMessages.at(-1)?.content, "design it", "staying in Plan mode does not start work");
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
@@ -1118,7 +1120,7 @@ test("plan completion opens the ready menu once after settlement", async () => {
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.equal(selectCalls, 1);
-	assert.equal(mock.sentMessages.length, 2, "the selected ready-plan action can display the completed plan");
+	assert.equal(mock.sentMessages.length, 1, "Stay keeps the plan without posting it");
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 });
 
@@ -1144,7 +1146,7 @@ test("legacy plan completion opens the ready menu once after settlement", async 
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.equal(selectCalls, 1);
-	assert.equal(mock.sentMessages.length, 2);
+	assert.equal(mock.sentMessages.length, 1, "Stay keeps the plan without posting it");
 });
 
 test("settled legacy plan presentation waits for idle without pending messages", async () => {
@@ -1178,7 +1180,7 @@ test("settled legacy plan presentation waits for idle without pending messages",
 	assert.equal(selectCalls, 0);
 	pending = false;
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
-	assert.equal(mock.sentMessages.length, 2);
+	assert.equal(mock.sentMessages.length, 1, "Stay keeps the plan without posting it");
 	assert.equal(selectCalls, 1);
 });
 
@@ -1227,7 +1229,7 @@ test("repeated legacy agent_end events produce one settled presentation", async 
 	await mock.handlers.get("agent_end")?.[0]?.(event, context.ctx);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.equal(selectCalls, 1);
-	assert.equal(mock.sentMessages.length, 2);
+	assert.equal(mock.sentMessages.length, 1, "Stay keeps the plan without posting it");
 });
 
 test("no-UI completion remains ready without opening or duplicating presentation", async () => {

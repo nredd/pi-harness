@@ -9,6 +9,7 @@ import {
 } from "./implementation-models.ts";
 import { deferPlanEdit, editPlanThenReopen, type PlanEditOption } from "./plan-edit.ts";
 import { type PlanExportDestinationProvider, planExportInputScreen } from "./plan-export-screen.ts";
+import { setReadyPlanReminder } from "./presentation.ts";
 import { chooseReadyPlanAction } from "./ready-plan-chooser.ts";
 import { IMPLEMENTATION_THINKING_LEVELS, type PlanModeFixedThinkingLevel } from "./settings.ts";
 import type { ImplementationRuntimeSelection } from "./state.ts";
@@ -32,7 +33,7 @@ interface PlanMenuOptions extends PlanEditOption {
 	hasReadyPlan: boolean;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	finalize(): void;
 	implementHere(): void | Promise<void>;
 	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
@@ -96,7 +97,7 @@ export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuO
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,
@@ -151,7 +152,7 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 	implementationDefaults?: ImplementationRuntimeSelection;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	implementHere(): void | Promise<void>;
 	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
 	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
@@ -163,14 +164,17 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPlanMenuOptions): Promise<void> {
 	let start: "ready" | "fresh" | "export" = "ready";
 	if (ctx.mode === "tui" && ctx.hasUI) {
-		const action = await chooseReadyPlanAction(ctx);
+		setReadyPlanReminder(ctx, false);
+		const action = await chooseReadyPlanAction(ctx).finally(() => {
+			if (!options.signal.aborted && options.isCurrent()) setReadyPlanReminder(ctx, true);
+		});
 		if (!action || options.signal.aborted || !options.isCurrent()) return;
 		if (action === "edit") {
 			if (await editPlanThenReopen(options)) await showReadyPlanMenu(ctx, options);
 			return;
 		}
 		if (action === "show") {
-			options.show();
+			await options.show();
 			return;
 		}
 		if (action === "implement-here") {
@@ -244,7 +248,7 @@ async function runReadyPlanMenu(
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,

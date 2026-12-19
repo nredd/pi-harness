@@ -307,7 +307,7 @@ test("Ready-plan chooser renders at narrow widths and routes explicit choices", 
 				const harness = createCustomSelectorHarness(factory, 80);
 				for (const width of [20, 40, 80]) {
 					const rendered = harness.render(width).join("\n");
-					assert.match(rendered, /Proposed plan ready/u);
+					assert.match(rendered, /Plan ready/u);
 					assert.match(rendered.replace(/\s+/gu, " "), /Show latest proposed plan.*Discard plan and exit/u);
 				}
 				for (let move = 0; move < moves; move += 1) harness.handleInput("tui.select.down");
@@ -410,7 +410,9 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 			getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
 			signal: new AbortController().signal,
 			isCurrent: () => true,
-			show: () => saved.push("show"),
+			show: () => {
+				saved.push("show");
+			},
 			edit: async () => {
 				saved.push("edit");
 			},
@@ -423,6 +425,24 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 	);
 	assert.deepEqual(saved, ["edit", "show"]);
 	assert.equal(titles.length, 2);
+});
+
+test("a dismissed chooser never restores a reminder over another plan or session", async () => {
+	for (const abort of [true, false]) {
+		const lifecycle = new AbortController();
+		let current = true;
+		const context = createPlanContext({
+			mode: "tui",
+			hasUI: true,
+			custom: async () => {
+				context.ctx.ui.setWidget("plan-mode-plan", ["Replacement"]);
+				if (abort) lifecycle.abort();
+				else current = false;
+			},
+		});
+		await showReadyPlanMenu(context.ctx, menuOptions({ signal: lifecycle.signal, isCurrent: () => current }));
+		assert.deepEqual(context.widgets.get("plan-mode-plan"), ["Replacement"]);
+	}
 });
 
 test("Ctrl+G in the ready chooser edits, then reopens the chooser on the edited plan", async () => {

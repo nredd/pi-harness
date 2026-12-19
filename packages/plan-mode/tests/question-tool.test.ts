@@ -169,6 +169,19 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	assert.ok(expandedBodyLines.length > 1);
 	assert.match(expandedBodyLines[0] ?? "", /^\[toolSuccessBg\] Scope: How broad\?/);
 
+	const cancelled = planModeQuestionCancelled(questions, "cancelled", "Cancelled.");
+	const cancelledCtx = makeContext({ expanded: true });
+	const cancelledCall = renderPlanModeQuestionCall({ questions }, theme, cancelledCtx);
+	const body = renderPlanModeQuestion(cancelled, { expanded: true }, theme, cancelledCtx).render(80);
+	assert.match(cancelledCall.render(80)[0] ?? "", /▾ plan question · cancelled/);
+	assert.match(body.join("\n"), /Scope: How broad\?/);
+	assert.doesNotMatch(body.join("\n"), /cancelled/);
+
+	const invalid = planModeQuestionCancelled([], "invalid_input", "Invalid input.");
+	assert.equal(planModeQuestionExpandedText(invalid), "cancelled (invalid input)");
+	assert.deepEqual(renderPlanModeQuestion(invalid, { expanded: true }, theme, cancelledCtx).render(80), []);
+	assert.match(cancelledCall.render(80)[0] ?? "", /cancelled \(invalid input\)/);
+
 	// Export snapshot: no toolPendingBg on call, collapsed result renders cleanly.
 	const exportState = {};
 	const exportCallLines = renderPlanModeQuestionCall(
@@ -193,15 +206,26 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	).render(80);
 	assert.equal(exportCollapsed.length, 1);
 	assert.equal((exportCollapsed[0] ?? "").trim(), collapsed);
+	const snapshot = renderPlanModeQuestion(cancelled, { expanded: true }, theme, makeContext({ state: exportState }));
+	assert.equal(snapshot.render(80).at(-1)?.trim(), "cancelled");
 });
 
-test("plan_mode_question collapses a cancelled question to `cancelled (reason)`", () => {
-	const result = planModeQuestionCancelled(questions, "ui_unavailable", "Unable to ask.");
-	assert.equal(planModeQuestionCollapsedText(result), "cancelled (ui_unavailable)");
-	const expanded = planModeQuestionExpandedText(result);
-	assert.match(expanded, /Scope: How broad\?/);
-	assert.match(expanded, /cancelled \(ui_unavailable\)/);
-	assert.doesNotMatch(expanded, /\{/);
+test("plan_mode_question shows one cancellation and keeps reason codes in the tool payload", () => {
+	for (const [reason, label] of [
+		["cancelled", "cancelled"],
+		["ui_unavailable", "cancelled (UI unavailable)"],
+		["plan_mode_inactive", "cancelled (Plan mode inactive)"],
+		["invalid_input", "cancelled (invalid input)"],
+	] as const) {
+		const result = planModeQuestionCancelled(questions, reason, "Unable to ask.");
+		assert.equal(planModeQuestionCollapsedText(result), label);
+		const expanded = planModeQuestionExpandedText(result);
+		assert.match(expanded, /Scope: How broad\?/);
+		assert.equal(expanded.split("\n").at(-1), label);
+		assert.doesNotMatch(expanded, /\{/);
+		assert.equal(result.details.reason, reason);
+		assert.deepEqual(JSON.parse(result.content[0]?.text ?? ""), { cancelled: true, reason, message: "Unable to ask." });
+	}
 });
 
 test("plan_mode_question renders cancellations without a reason and options without descriptions", () => {

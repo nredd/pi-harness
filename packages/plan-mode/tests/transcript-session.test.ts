@@ -14,18 +14,22 @@ function transcript(rows: string[]): string[] {
 	return rows.slice(start + 1, end);
 }
 
-test("real host renders Plan tools and the proposed plan, and Ctrl+O expands them", async () => {
+test("Show reads a proposal without posting it or expanding the rest of the transcript", async () => {
 	const fixture = new SessionFixture();
 	const questionMounted = deferred<void>();
 	const readyMounted = deferred<void>();
-	let mounts = 0;
+	const fromChooser = deferred<void>();
+	const fromCommand = deferred<void>();
+	const savedMenu = deferred<void>();
+	const fromSavedMenu = deferred<void>();
+	const mounts = [questionMounted, readyMounted, fromChooser, fromCommand, savedMenu, fromSavedMenu];
 	const observe: ExtensionFactory = (pi) => {
 		pi.on("session_start", (_event, ctx) => {
 			const custom = ctx.ui.custom.bind(ctx.ui);
 			ctx.ui.custom = (factory, options) =>
 				custom((...args) => {
 					const component = factory(...args);
-					(mounts++ === 0 ? questionMounted : readyMounted).resolve();
+					mounts.shift()?.resolve();
 					return component;
 				}, options);
 		});
@@ -53,21 +57,36 @@ test("real host renders Plan tools and the proposed plan, and Ctrl+O expands the
 		await readyMounted.promise;
 		await host.settle();
 		expect(host.viewport().join("\n").toLowerCase()).toContain("tiny plan");
+		// Choosing Show should open the document immediately, with tools still collapsed.
+		host.input("\r");
+		await Promise.race([run, fromChooser.promise]);
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("Do the Tiny plan thing.");
 		host.input("\x1b");
 		await run;
 		await host.settle();
 		expect(state(host.harness).enabled).toBe(true);
 		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
 		expect(state(host.harness).awaitingAction).toBe(true);
-		await host.harness.session.prompt("/plan show");
+		const entries = host.harness.sessionManager.getBranch();
+		expect(
+			entries.filter((entry) => entry.type === "custom_message" && entry.customType === "proposed-plan"),
+		).toHaveLength(0);
+		const show = host.harness.session.prompt("/plan show");
+		await Promise.race([show, fromCommand.promise]);
 		await host.settle();
+		expect(host.viewport().join("\n")).toContain("Do the Tiny plan thing.");
+		host.input("\x03");
+		await show;
+		await host.settle();
+		expect(host.harness.sessionManager.getBranch()).toEqual(entries);
 		const collapsed = transcript(host.viewport()).join("\n");
 		// renderShell: "self" collapses each Plan tool to 1 shaded line with zero duplicated result row.
 		expect(collapsed).toMatch(/^ ▸ plan question · Scope → Narrow\s*$/m);
 		expect(collapsed).not.toMatch(/^ Scope → Narrow/m);
 		expect(collapsed).toMatch(/^ ▸ plan proposed · Tiny plan\s*$/m);
 		expect(collapsed).not.toMatch(/^ Tiny plan\s*$/m);
-		expect(collapsed).toMatch(/^Proposed Plan · Tiny plan/m);
+		expect(collapsed).not.toContain("Proposed Plan · Tiny plan");
 		expect(collapsed).not.toContain("Do the Tiny plan thing");
 		// Ctrl+O is stock's expansion toggle: ▾ headers plus full questionnaire and full plan.
 		host.input("\x0f");
@@ -77,13 +96,31 @@ test("real host renders Plan tools and the proposed plan, and Ctrl+O expands the
 		expect(expanded).toContain("Scope: How wide?");
 		expect(expanded).toMatch(/● Narrow -- Smallest diff\./);
 		expect(expanded).toMatch(/○ Wide -- Everything\./);
-		expect(expanded).toMatch(/^ ▾ plan proposed · Tiny plan\s*$/m);
-		const completionIndex = expanded.indexOf("Proposed Plan");
-		const proposalIndex = expanded.indexOf("Proposed Plan", completionIndex + 1);
-		expect(completionIndex, expanded).toBeGreaterThan(0);
-		expect(proposalIndex, expanded).toBeGreaterThan(completionIndex);
-		expect(expanded.slice(completionIndex, proposalIndex)).toContain("- Do the Tiny plan thing.");
-		expect(expanded.slice(proposalIndex)).toContain("- Do the Tiny plan thing.");
+		expect(expanded).toMatch(/^ ▾ plan proposed\s*$/m);
+		expect(expanded).not.toContain("Proposed Plan");
+		expect(expanded.match(/^\s*Tiny plan\s*$/gm), expanded).toHaveLength(1);
+		expect(expanded.match(/- Do the Tiny plan thing\./g)).toHaveLength(1);
+		// Show from a menu opens the viewer in its place, and no menu returns afterwards.
+		await host.harness.session.prompt("/plan save");
+		const menu = host.harness.session.prompt("/plan");
+		await Promise.race([menu, savedMenu.promise]);
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("Show saved plan");
+		host.input("\r");
+		await Promise.race([menu, fromSavedMenu.promise]);
+		await host.settle();
+		const viewer = host.viewport().join("\n");
+		expect(viewer).toContain("Saved Plan");
+		expect(viewer).not.toContain("Show saved plan");
+		host.input("\x1b");
+		await menu;
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain("Show saved plan");
+		expect(
+			host.harness.sessionManager
+				.getBranch()
+				.some((entry) => entry.type === "custom_message" && entry.customType === "proposed-plan"),
+		).toBe(false);
 	} finally {
 		await host.dispose();
 		fixture.cleanup();

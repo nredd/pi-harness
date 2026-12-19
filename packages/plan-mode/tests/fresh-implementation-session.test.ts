@@ -64,7 +64,11 @@ test("user-opened ready menu presents both implementation contexts in one flat g
 	await completePlan(mock, context.ctx);
 	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
 	assert.ok(observedMenu, "completion opens the compact ready-plan chooser");
-	assert.match(observedMenu.title, /Proposed plan ready/u);
+	assert.match(observedMenu.title, /^Plan ready/u);
+	assert.deepEqual(
+		observedMenu.options.filter((option) => IMPLEMENTATION_CHOICES.includes(option)),
+		IMPLEMENTATION_CHOICES,
+	);
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
 	assert.ok(observedMenu);

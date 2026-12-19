@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
+import { onTestFinished, test } from "vitest";
 import planMode, { completePlanArguments } from "../src/plan-mode.ts";
 import { restorePlanModeState } from "../src/state.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
@@ -196,7 +197,7 @@ test("user-opened ready menu exposes Save for later", async () => {
 
 test("saved Plan management can show, implement, clear, or cancel", async () => {
 	for (const scenario of [
-		{ mode: "tui", selection: "Show saved plan", expected: "saved" },
+		{ mode: "rpc", selection: "Show saved plan", expected: "saved" },
 		{ mode: "rpc", selection: "Implement here", expected: "history" },
 		{ mode: "tui", selection: "Clear saved plan", expected: "cleared" },
 		{ mode: "tui", selection: undefined, expected: "saved" },
@@ -289,6 +290,8 @@ test("failed ready implementation restores a manual Plan thinking level", async 
 });
 
 test("saved Plan direct routes show, reject busy implementation, roll back failures, and clear", async () => {
+	const tui = createTuiHarness();
+	onTestFinished(() => tui.dispose());
 	let idle = true;
 	const savedEntry = stateEntry({
 		enabled: false,
@@ -300,6 +303,7 @@ test("saved Plan direct routes show, reject busy implementation, roll back failu
 	const context = createPlanContext({
 		mode: "tui",
 		hasUI: true,
+		custom: tui.custom,
 		isIdle: () => idle,
 		model: MODEL,
 		modelRegistry: AVAILABLE_MODEL_REGISTRY,
@@ -311,12 +315,29 @@ test("saved Plan direct routes show, reject busy implementation, roll back failu
 	});
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 
-	await mock.commands.get("plan")?.handler("show", context.ctx);
-	assert.equal(mock.sentUserMessages.length, 0);
-	assert.match(
-		String((mock.sentMessages.at(-1)?.message as { content?: string })?.content),
-		/Saved Plan.*Saved implementation plan/is,
-	);
+	const before = mock.sentMessages.length;
+	for (const command of ["show", ""]) {
+		let closed = false;
+		const showing = mock.commands.get("plan")?.handler(command, context.ctx);
+		void showing?.then(() => {
+			closed = true;
+		});
+		await tui.waitForOpen();
+		if (!command) {
+			assert.match(tui.render().join("\n"), /Show saved plan/u);
+			const menu = tui.resultPromise;
+			tui.press("tui.select.confirm");
+			await menu;
+			await tui.waitForOpen();
+		}
+		assert.match(tui.render().join("\n"), /Saved Plan.*Saved implementation plan/is);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(closed, false, "the command waits for the viewer");
+		tui.press("tui.select.cancel");
+		await showing;
+		assert.equal(mock.sentMessages.length, before);
+		assert.equal(mock.sentUserMessages.length, 0);
+	}
 
 	mock.pi.sendUserMessage = () => {
 		throw new Error("saved handoff failed");

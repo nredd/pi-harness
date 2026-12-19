@@ -307,7 +307,7 @@ test("an armed older implementation cannot clear a superseding implementation", 
 	assert.equal(latestState(mock).activeImplementation, undefined);
 });
 
-test("Implement menus preview each configured retention outcome before confirmation", async () => {
+test("the ready chooser leaves retention details to the implementation menu", async () => {
 	for (const [retention, preview] of [
 		["clear-on-start", "Off; use conversation history only"],
 		["clear-after-first-run", "Through the first implementation run"],
@@ -339,7 +339,7 @@ test("Implement menus preview each configured retention outcome before confirmat
 		assert.ok(complete);
 		await complete("complete", { plan: PLAN }, undefined, undefined, context.ctx);
 		await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
-		assert.match(menuTitle, /Proposed plan ready/u);
+		assert.match(menuTitle, /^Plan ready/u);
 		assert.doesNotMatch(menuTitle, new RegExp(preview.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "i"));
 	}
 });
