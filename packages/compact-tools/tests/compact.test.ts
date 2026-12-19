@@ -1530,6 +1530,39 @@ test("a checklist heading with different progress or no steps under it stays", a
 	assert.ok(lines.includes("Steps [2/2]"));
 });
 
+test("the overflow hint stays whole at narrow widths and keeps its click target", async () => {
+	resetGrouping();
+	const definition = resolveTool("read", () => ({}));
+	const body = (lines: number) => ({
+		content: [{ type: "text", text: Array.from({ length: lines }, (_, i) => `row ${i + 1}`).join("\n") }],
+	});
+	const five = createComponent("read", { path: "five.txt" }, body(5), { definition });
+	createComponent("read", { path: "nine.txt" }, body(9), { definition });
+	await tick();
+	five.setExpanded(true);
+	const hints = (width: number) => plain(five.render(width)).filter((line) => /^(…|\+\d)/.test(line));
+
+	assert.deepEqual(hints(78), ["… 1 more line · click to expand", "… 5 more lines · click to expand"]);
+	// Rows are indented six cells: the widest whole hint that fits wins.
+	assert.deepEqual(hints(38), ["… 1 more line · click to expand", "… 5 more lines · click to expand"]);
+	assert.deepEqual(hints(37), ["… 1 more line · click to expand", "… 5 more lines"]);
+	assert.deepEqual(hints(36), ["… 1 more line", "… 5 more lines"]);
+	assert.deepEqual(hints(26), ["… 1 more line", "… 5 more lines"]);
+	assert.deepEqual(hints(19), ["… 1 more line", "+5"]);
+	assert.deepEqual(hints(18), ["+1", "+5"]);
+	assert.deepEqual(hints(8), ["+1", "+5"]);
+
+	const narrow = plain(five.render(18));
+	const target = narrow.indexOf("+1");
+	assert.equal(five.handleMouse(leftClick(target, narrow.length))?.handled, true);
+	const opened = plain(five.render(18));
+	assert.ok(opened.includes("row 5"));
+	assert.deepEqual(
+		opened.filter((line) => /^\+\d/.test(line)),
+		["+5"],
+	);
+});
+
 test("a long checklist title leaves room for its disclosure arrow", async () => {
 	const first = await checklistGroup(6, "Steps [5/6]", 6, "Reconcile the generated fixtures with the updated schema");
 	const lines = plain(first.render(78));

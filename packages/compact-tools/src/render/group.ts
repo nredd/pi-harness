@@ -367,6 +367,13 @@ function groupBackground(members: readonly GroupMember[]): ThemeBg {
 	return pending ? "toolPendingBg" : "toolSuccessBg";
 }
 
+/** The widest whole hint that fits: the invitation, then the count, then a bare `+N`. */
+function overflowHint(hidden: number, width: number): string {
+	const count = `… ${hidden} more ${hidden === 1 ? "line" : "lines"}`;
+	const short = `+${hidden}`;
+	return [`${count} · click to expand`, count].find((text) => visibleWidth(text) <= width) ?? short;
+}
+
 function paintRow(
 	theme: Theme,
 	background: ThemeBg,
@@ -454,7 +461,7 @@ function memberView(
 			paintRow(
 				theme,
 				background,
-				`    ${theme.fg("muted", `… ${hidden} more lines · click to expand`)}`,
+				`    ${theme.fg("muted", overflowHint(hidden, innerWidth - 4))}`,
 				prefix,
 				innerWidth,
 				width,
