@@ -462,13 +462,13 @@ test("each completed turn keeps its own count while a turn notice is enabled", a
 
 	const entries: SessionEntry[] = [assistantEntry("m1", null, [["a", "a"]]), assistantEntry("m2", "m1", [["b", "b"]])];
 	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
-	// Pi redraws only the cache-miss notice when it rebuilds the transcript.
+	// A rebuild follows the same rule as the live turn, whichever notice Pi redraws.
 	for (const [notices, expected] of [
 		[{}, /2 calls/],
-		[{ reasoningDrops: true }, /2 calls/],
+		[{ reasoningDrops: true }, /read a/],
 		[{ cacheMisses: true }, /read a/],
 	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, RegExp][]) {
-		const cacheMisses = notices.cacheMisses === true;
+		const cacheMisses = Object.keys(notices).length > 0;
 		const replay = makeHost(notices);
 		register(replay.pi);
 		await emit(replay, "session_start", {}, ctx);

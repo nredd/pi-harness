@@ -25,6 +25,19 @@ export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
 export const WAKEUP_ENQUEUE_EVENT = "pi-harness:wakeup:v1:enqueue";
 /** Channel queried by compact-tools for the custom entry types that draw a row. */
 export const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
+/** Payload of {@link ENTRY_RENDERERS_QUERY_EVENT}. Call `register` synchronously. */
+export interface EntryRenderersQuery {
+	version: 1;
+	register: (customType: string, visible: (data: unknown) => boolean) => void;
+}
+
+/** Narrow an untrusted bus payload to the entry-renderers query. */
+export function isEntryRenderersQuery(value: unknown): value is EntryRenderersQuery {
+	if (typeof value !== "object" || value === null) return false;
+	const query = value as Partial<Record<keyof EntryRenderersQuery, unknown>>;
+	return query.version === 1 && typeof query.register === "function";
+}
+
 /** Channel emitted to request opening a Fleet Deck overlay or focusing the task drawer. */
 export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
 

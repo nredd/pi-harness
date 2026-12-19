@@ -143,11 +143,8 @@ export interface HistoricalSeedOptions {
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
 	const { stream } = options;
-	const plan = planHistoricalGroups(
-		entries,
-		runtime,
-		options.inPlace ? (id) => !runtime.renderedRows.has(id) : undefined,
-	);
+	const nativeRow = options.inPlace ? (id: string) => !runtime.renderedRows.has(id) : undefined;
+	const plan = planHistoricalGroups(entries, runtime, nativeRow);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
@@ -210,7 +207,12 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	if (stream && stream.phase !== "ended") {
 		if (stream.phase === "separated") closeGroup();
 		stream.previousEnd = runtime.currentGroup?.endedAt;
-		for (const call of stream.calls.values()) beginTool(call.id, call.name, call.arguments);
+		for (const call of stream.calls.values()) {
+			// An unsaved native row is absent from the plan. It still cannot paint a group,
+			// and the stream keeps later events for it out of the next run.
+			if (nativeRow?.(call.id)) closeGroup();
+			else beginTool(call.id, call.name, call.arguments);
+		}
 	}
 	runtime.stream = stream;
 }
@@ -714,7 +716,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// An entry can arrive after the last delta but before this turn is saved.
 		syncTranscriptBoundaries();
-		stream.noticeBelow = noticeMayFollow(event.message, currentRuntime(), true);
+		stream.noticeBelow = noticeMayFollow(event.message, currentRuntime());
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
 	// span several assistant turns; only visible messages, notices and

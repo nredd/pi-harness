@@ -14,6 +14,9 @@ import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import { compactThinkingMarkdown, registerThinkingEvents, syncThinkingUi, type ThinkingHost } from "./thinking.ts";
 
+/** Answered by the subagents extension, which exports the same channel name. */
+const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
+
 function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
 	return typeof value === "function";
 }
@@ -105,9 +108,8 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
-			// Answered by the subagents extension (`ENTRY_RENDERERS_QUERY_EVENT` there).
 			runtime.entryRenderers.clear();
-			pi.events.emit("pi-harness:entry-renderers:v1:query", {
+			pi.events.emit(ENTRY_RENDERERS_QUERY_EVENT, {
 				version: 1,
 				register: (type: unknown, visible: unknown) => {
 					// Any loaded extension can answer. Keep only a usable registration.

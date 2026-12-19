@@ -70,7 +70,7 @@ function result(toolCallId: string, content: unknown[] = [{ type: "text", text: 
 	};
 }
 
-function tails(plan: ReturnType<typeof planHistoricalGroups>): [boolean, string[]][] {
+function groupShapes(plan: ReturnType<typeof planHistoricalGroups>): [boolean, string[]][] {
 	return plan.groups.map((group) => [group.open === true, group.members.map((member) => member.id)]);
 }
 
@@ -158,7 +158,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(calls(["b"]), 3),
 		entry(result("b"), 4),
 	]);
-	assert.deepEqual(tails(withText), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(withText), [[true, ["b"]]]);
 	assert.equal(withText.toolCallIds.size, 2);
 
 	const withBash = planHistoricalGroups([
@@ -177,7 +177,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.deepEqual(tails(withEdit), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(withEdit), [[true, ["b"]]]);
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 
@@ -210,7 +210,7 @@ test("the calls of an interrupted assistant message stay standalone", () => {
 			entry(result("b"), 2),
 			interrupted,
 		]);
-		assert.deepEqual(tails(plan), [[false, ["a", "b"]]]);
+		assert.deepEqual(groupShapes(plan), [[false, ["a", "b"]]]);
 		assert.equal(plan.toolCallIds.size, 4);
 	}
 });
@@ -218,14 +218,14 @@ test("the calls of an interrupted assistant message stay standalone", () => {
 test("a regroup leaves rows Pi drew natively out of every run", () => {
 	resetTestConfig();
 	const entries = [entry(calls(["a"]), 0), entry(calls(["b", "c"]), 1)];
-	assert.deepEqual(tails(planHistoricalGroups(entries, {}, (id) => id === "a")), [[true, ["b", "c"]]]);
-	assert.deepEqual(tails(planHistoricalGroups(entries, {}, (id) => id === "b")), [[true, ["c"]]]);
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "a")), [[true, ["b", "c"]]]);
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "b")), [[true, ["c"]]]);
 });
 
 test("historical compaction is a boundary", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a"]), 0), compaction(), entry(calls(["b"]), 31)]);
-	assert.deepEqual(tails(plan), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(plan), [[true, ["b"]]]);
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
@@ -244,7 +244,7 @@ test("branch summaries only break a run when Pi has a summary to show", () => {
 		{ ...branch, id: "visible", summary: "Earlier work" },
 		entry(calls(["c"])),
 	]);
-	assert.deepEqual(tails(plan), [
+	assert.deepEqual(groupShapes(plan), [
 		[false, ["a", "b"]],
 		[true, ["c"]],
 	]);

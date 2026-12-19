@@ -396,6 +396,51 @@ test("a density change leaves the native row alone and groups the calls below it
 	}
 });
 
+test("a density change during a call leaves the unsaved native row out of the run", async () => {
+	resetGrouping({ repaint: false });
+	clearRenderedRows();
+	const entries = [assistantCall("a", "b")];
+	const source = {
+		buildContextEntries: () => entries,
+		getEntry: (id: string) => entries.find((entry) => entry.id === id),
+		getLeafId: () => entries.at(-1)?.id ?? null,
+	};
+	bindTranscriptSource(source, entries);
+	try {
+		const head = row("read", "a", { path: "a.ts" }, readDefinition);
+		row("read", "b", { path: "b.ts" }, readDefinition);
+		harness.emit("message_start", { message: { role: "assistant", content: [] } });
+		const call = { type: "toolCall" as const, id: "c", name: "read", arguments: { path: "c.ts" } };
+		harness.emit("message_update", { message: { role: "assistant", content: [call] } });
+		// Pi fixed this pending row's renderer before the density changed.
+		const native = new ToolExecutionComponent(
+			"read",
+			"c",
+			call.arguments,
+			{},
+			asRenderers(createReadToolDefinition(cwd)),
+			ui,
+			cwd,
+		);
+		regroupFromTranscript(source);
+		repaintRenderedRows();
+		harness.emit("tool_execution_start", { toolCallId: "c", toolName: "read", args: call.arguments });
+		native.updateResult({ ...readResult("c.ts"), isError: false }, false);
+		await tick();
+		assert.match(plain(head.render(100)).join(""), /2 calls/);
+		assert.doesNotMatch(plain(head.render(100)).join(""), /running/);
+		harness.emit("message_start", { message: { role: "assistant", content: [] } });
+		const first = row("read", "d", { path: "d.ts" }, readDefinition);
+		const second = row("read", "e", { path: "e.ts" }, readDefinition);
+		await tick();
+		assert.match(plain(head.render(100)).join(""), /2 calls/);
+		assert.match(plain(first.render(100)).join(""), /2 calls/);
+		assert.deepEqual(second.render(100), []);
+	} finally {
+		harness.emit("session_shutdown", {});
+	}
+});
+
 for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"]) {
 	test(`regrouping during a call preserves the live rows and the next turn (${scenario})`, async () => {
 		resetGrouping({ repaint: false });
