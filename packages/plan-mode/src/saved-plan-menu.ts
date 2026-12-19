@@ -7,7 +7,7 @@ interface SavedPlanMenuOptions extends PlanEditOption {
 	statusText: string;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	implementHere(): void | Promise<void>;
 	implementFresh(signal: AbortSignal): void | Promise<void>;
 	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
@@ -65,7 +65,7 @@ export async function showSavedPlanMenu(ctx: ExtensionContext, options: SavedPla
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,

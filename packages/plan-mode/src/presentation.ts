@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { planTitle } from "./completion-tool.ts";
+import type { MenuLifecycle } from "./plan-action-controller.ts";
 import type { PlanModeState } from "./state.ts";
 
 const STATUS_KEY = "plan-mode";
@@ -88,7 +89,16 @@ export function clearPlanModeUi(ctx: ExtensionContext) {
 	ctx.ui.setWidget(PLAN_WIDGET_KEY, undefined);
 }
 
-export function showStoredPlan(pi: ExtensionAPI, ctx: ExtensionContext, state: PlanModeState) {
+/**
+ * Show the ready, saved or active plan without a model turn. The TUI opens a scrollable
+ * read-only viewer and leaves the transcript alone; other modes send a `proposed-plan` message.
+ */
+export async function showStoredPlan(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	state: PlanModeState,
+	lifecycle: MenuLifecycle,
+) {
 	const readyPlan = state.enabled ? state.latestPlan?.trim() : undefined;
 	const savedPlan = state.savedPlan?.plan.trim();
 	if (savedPlan && (ctx.mode === "print" || ctx.mode === "json")) {
@@ -101,6 +111,21 @@ export function showStoredPlan(pi: ExtensionAPI, ctx: ExtensionContext, state: P
 		return;
 	}
 	const title = readyPlan ? "Proposed Plan" : savedPlan ? "Saved Plan" : "Active Implementation Plan";
+	if (ctx.mode === "tui" && ctx.hasUI) {
+		// Read in place. A transcript message would add a second copy that expands with the tool row.
+		const { runDocumentReview } = await import("@narumitw/pi-tui-kit/document-review");
+		await runDocumentReview(ctx, {
+			title,
+			content: plan,
+			format: { kind: "markdown" },
+			viewportSize: "adaptive",
+			enableSearch: true,
+			hint: "close",
+			signal: lifecycle.signal,
+			isCurrent: lifecycle.isCurrent,
+		});
+		return;
+	}
 	showPlanModePlan(pi, ctx, title, plan);
 }
 

@@ -33,7 +33,7 @@ interface PlanMenuOptions extends PlanEditOption {
 	hasReadyPlan: boolean;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	finalize(): void;
 	implementHere(): void | Promise<void>;
 	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
@@ -97,7 +97,7 @@ export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuO
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,
@@ -152,7 +152,7 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 	implementationDefaults?: ImplementationRuntimeSelection;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	implementHere(): void | Promise<void>;
 	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
 	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
@@ -174,7 +174,7 @@ export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPla
 			return;
 		}
 		if (action === "show") {
-			options.show();
+			await options.show();
 			return;
 		}
 		if (action === "implement-here") {
@@ -248,7 +248,7 @@ async function runReadyPlanMenu(
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,

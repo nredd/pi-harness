@@ -410,7 +410,9 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 			getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
 			signal: new AbortController().signal,
 			isCurrent: () => true,
-			show: () => saved.push("show"),
+			show: () => {
+				saved.push("show");
+			},
 			edit: async () => {
 				saved.push("edit");
 			},

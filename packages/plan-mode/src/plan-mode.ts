@@ -297,7 +297,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		getSettings: () => settings,
 		implementationOutcome,
 		getExportDestination: (ctx) => planExports.getDestination(ctx),
-		show: (ctx) => showStoredPlan(pi, ctx, state),
+		show: showPlan,
 		edit: editPlan,
 		finalize: requestFinalPlan,
 		implementHere: startImplementation,
@@ -643,7 +643,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return;
 		}
 		if (command === "show") {
-			showStoredPlan(pi, ctx, state);
+			await showPlan(ctx);
 			return;
 		}
 		if (command === "finalize") {
@@ -1987,6 +1987,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		});
 	}
 
+	function showPlan(ctx: ExtensionContext) {
+		return showStoredPlan(pi, ctx, state, captureMenuLifecycle());
+	}
+
 	async function showActivePlanMenu(ctx: ExtensionContext) {
 		const lifecycle = captureMenuLifecycle();
 		if (!lifecycle.isCurrent() || lifecycle.signal.aborted) return;
@@ -1997,7 +2001,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			getExportDestination: () => planExports.getDestination(ctx),
 			signal: lifecycle.signal,
 			isCurrent: lifecycle.isCurrent,
-			show: () => showStoredPlan(pi, ctx, state),
+			show: () => showPlan(ctx),
 			exportPlan: (path, signal) => planExports.export(path, ctx, signal, lifecycle.isCurrent),
 			settings: (signal) => showSettings(ctx, signal, lifecycle.isCurrent),
 			startNew: () => {

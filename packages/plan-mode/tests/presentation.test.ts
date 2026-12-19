@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { initTheme, keyHint, keyText } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
 import { test } from "vitest";
 import planMode from "../src/plan-mode.ts";
 import {
@@ -15,6 +16,7 @@ import {
 	renderPlanModeWidget,
 	sanitizePlanModeWidgetLine,
 	showPlanModePlan,
+	showStoredPlan,
 	updatePlanModeUi,
 } from "../src/presentation.ts";
 import type { DisabledPlanModeState, PlanModeState, PlanModeWorkflowToolPolicy } from "../src/state.ts";
@@ -147,6 +149,47 @@ function planMessage(overrides: Partial<PlanMessage> = {}): PlanMessage {
 		...overrides,
 	};
 }
+
+test("Show scrolls through saved and active plans without publishing a message", async () => {
+	const plan = ["# First step", ...Array.from({ length: 60 }, (_, i) => `- Step ${i}`), "Last step"].join("\n");
+	for (const [title, state] of [
+		["Saved Plan", { ...BASE_STATE, savedPlan: { plan, source: "plan_mode_complete" } }],
+		[
+			"Active Implementation Plan",
+			{ ...BASE_STATE, activeImplementation: { id: "sample", plan, source: "plan_mode_complete", startedAt: 0 } },
+		],
+	] as const) {
+		const mock = createPlanPi();
+		const owner = new AbortController();
+		const tui = createTuiHarness({ width: 56, rows: 18 });
+		try {
+			const context = createPlanContext({ mode: "tui", hasUI: true, custom: tui.custom });
+			const show = showStoredPlan(mock.pi, context.ctx, state, { signal: owner.signal, isCurrent: () => true });
+			await tui.waitForOpen();
+			const first = tui.render().join("\n");
+			assert.ok(first.includes(title), first);
+			assert.match(first, /First step/u);
+			assert.doesNotMatch(first, /Last step/u);
+			for (let page = 0; page < 12; page++) tui.send("\x1b[6~");
+			assert.match(tui.render().join("\n"), /Last step/u);
+			// A replaced session closes the viewer; otherwise Escape does.
+			if (state.savedPlan) owner.abort();
+			else tui.press("tui.select.cancel");
+			await show;
+			assert.equal(mock.sentMessages.length, 0);
+			// A stale owner opens nothing.
+			await showStoredPlan(mock.pi, context.ctx, state, { signal: owner.signal, isCurrent: () => false });
+			await showStoredPlan(mock.pi, context.ctx, state, {
+				signal: new AbortController().signal,
+				isCurrent: () => false,
+			});
+			assert.equal(tui.openCount, 1);
+			assert.equal(mock.sentMessages.length, 0);
+		} finally {
+			tui.dispose();
+		}
+	}
+});
 
 test("showPlanModePlan sends a proposed-plan message with structured details", () => {
 	const mock = createPlanPi();

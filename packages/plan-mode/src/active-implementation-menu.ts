@@ -7,7 +7,7 @@ interface ActiveImplementationMenuOptions {
 	getExportDestination: PlanExportDestinationProvider;
 	signal: AbortSignal;
 	isCurrent(): boolean;
-	show(): void;
+	show(): void | Promise<void>;
 	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
 	settings(signal: AbortSignal): Promise<boolean>;
 	startNew(): void;
@@ -37,7 +37,7 @@ export async function showActiveImplementationMenu(ctx: ExtensionContext, option
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			export: async ({ value, signal }) =>

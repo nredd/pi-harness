@@ -12,7 +12,8 @@ import type { ImplementationRuntimeSelection, PlanModeState } from "./state.ts";
 
 type InteractiveUi = typeof import("./interactive-ui.ts");
 
-interface MenuLifecycle {
+/** Owner of an open menu or viewer: aborted or no longer current once the session moves on. */
+export interface MenuLifecycle {
 	signal: AbortSignal;
 	isCurrent(): boolean;
 }
@@ -28,7 +29,7 @@ interface PlanActionControllerOptions {
 	getSettings(): PlanModeSettings;
 	implementationOutcome(): string;
 	getExportDestination(ctx: ExtensionContext): PlanExportDestination;
-	show(ctx: ExtensionContext): void;
+	show(ctx: ExtensionContext): void | Promise<void>;
 	/** Edits the ready or saved plan; `isCurrent` is the opening menu's lifecycle. */
 	edit(ctx: ExtensionContext, isCurrent: () => boolean): Promise<void>;
 	finalize(ctx: ExtensionContext): void;

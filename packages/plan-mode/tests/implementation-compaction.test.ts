@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { test } from "vitest";
+import { onTestFinished, test } from "vitest";
 import { PLAN_MODE_MAX_CHARS } from "../src/completion-tool.ts";
 import planModeExtension from "../src/plan-mode.ts";
 import { type ActiveImplementationPlan, restorePlanModeState } from "../src/state.ts";
@@ -579,13 +580,14 @@ test("a state change while a pre-start tool menu is open cannot activate Plan mo
 });
 
 test("the active-plan menu shows without superseding and cancellation is read-only", async () => {
-	for (const selection of ["Show active implementation plan", undefined]) {
+	for (const show of [true, false]) {
+		const tui = createTuiHarness();
+		onTestFinished(() => tui.dispose());
 		const mock = createPlanPi({ activeTools: ["read", "edit"] });
 		planMode(mock.pi);
 		const context = createPlanContext({
 			hasUI: true,
-			select: async (_title: string, options: string[]) =>
-				selection ? options.find((option) => option.startsWith(selection)) : undefined,
+			custom: tui.custom,
 		});
 		await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 		await mock.commands.get("plan")?.handler("start", context.ctx);
@@ -597,17 +599,29 @@ test("the active-plan menu shows without superseding and cancellation is read-on
 		await mock.commands.get("plan")?.handler("implement", context.ctx);
 		const entriesBeforeMenu = mock.entries.length;
 
-		await mock.commands.get("plan")?.handler("", context.ctx);
+		const messages = mock.sentMessages.length;
+		let closed = false;
+		const showing = mock.commands.get("plan")?.handler("", context.ctx);
+		void showing?.then(() => {
+			closed = true;
+		});
+		await tui.waitForOpen();
+		assert.match(tui.render().join("\n"), /Show active implementation plan/u);
+		if (show) {
+			const menu = tui.resultPromise;
+			tui.press("tui.select.confirm");
+			await menu;
+			await tui.waitForOpen();
+			assert.match(tui.render().join("\n"), /PLAN-PERSIST-TEST-42/u);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.equal(closed, false, "the menu waits for the viewer");
+		}
+		tui.press("tui.select.cancel");
+		await showing;
 		assert.equal(context.statuses.get("plan-mode"), "plan implementing");
 		assert.equal(latestState(mock.entries)?.activeImplementation?.plan, PLAN);
-		if (selection) {
-			assert.match(
-				String((mock.sentMessages.at(-1)?.message as { content?: string })?.content),
-				/PLAN-PERSIST-TEST-42/,
-			);
-		} else {
-			assert.equal(mock.entries.length, entriesBeforeMenu);
-		}
+		assert.equal(mock.sentMessages.length, messages);
+		assert.equal(mock.entries.length, entriesBeforeMenu);
 	}
 });
 
