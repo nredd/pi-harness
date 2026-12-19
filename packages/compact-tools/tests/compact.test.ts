@@ -1478,7 +1478,7 @@ async function checklistGroup(total: number, heading: string, shown = total, las
 test("a checklist heading yields its preview row to a step when the title shows the count", async () => {
 	const first = await checklistGroup(6, "\x1b[35mSteps\x1b[0m [6/6]  ");
 	const preview = plain(first.render(78));
-	const start = preview.findIndex((line) => line.startsWith("▸ ✓ update_steps steps · 6/6 done"));
+	const start = preview.findIndex((line) => line.startsWith("▸ ✓ update_steps · 6/6 done"));
 	assert.deepEqual(preview.slice(start + 1, start + 6), [
 		"✓ Task 1 (done)",
 		"✓ Task 2 (done)",
@@ -1497,14 +1497,19 @@ test("a checklist heading yields its preview row to a step when the title shows 
 test("four steps fit without a disclosure and a clipped title keeps the heading", async () => {
 	const first = await checklistGroup(4, "Steps [4/4]");
 	const lines = plain(first.render(78));
-	assert.ok(lines.includes("✓ update_steps steps · 4/4 done"));
+	assert.ok(lines.includes("✓ update_steps · 4/4 done"));
 	assert.ok(lines.includes("✓ Task 4 (done)"));
 	assert.ok(!lines.some((line) => line.includes("more line") || line === "Steps [4/4]"));
 
-	// Below 50 columns the title drops its stats, so the heading is the only count.
-	const narrow = plain(first.render(40));
-	assert.ok(narrow.includes("Steps [4/4]"));
-	assert.ok(narrow.some((line) => line.startsWith("… 1 more line")));
+	// A narrow title still carries the count without `done`, so the heading stays dropped.
+	const narrow = plain(first.render(26));
+	assert.ok(narrow.includes("✓ update_steps · 4/4"));
+	assert.ok(!narrow.includes("Steps [4/4]"));
+
+	// Once the title has no room for the count, the heading is the only one.
+	const clipped = plain(first.render(20));
+	assert.ok(clipped.includes("Steps [4/4]"));
+	assert.ok(clipped.some((line) => line.startsWith("… 1 more line")));
 });
 
 test("a checklist heading with different progress or no steps under it stays", async () => {
@@ -1567,7 +1572,7 @@ test("a long checklist title leaves room for its disclosure arrow", async () => 
 	const first = await checklistGroup(6, "Steps [5/6]", 6, "Reconcile the generated fixtures with the updated schema");
 	const lines = plain(first.render(78));
 	// The title is fitted two cells short, so the arrow in front of it does not clip its end.
-	assert.equal(lines[2], "▸ ✓… · 5/6 done · Reconcile the generated fixtures with the updated schema");
+	assert.equal(lines[2], "▸ ✓ update_steps · 5/6 done · Reconcile the generated fixtures with the u…");
 	assert.equal(lines[3], "✓ Task 1 (done)");
 	assert.ok(!lines.includes("Steps [5/6]"));
 });

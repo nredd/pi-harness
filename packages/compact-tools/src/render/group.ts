@@ -22,7 +22,7 @@ import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targe
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
 /** The `4/6 done` count of a checklist title. */
-const STEPS_PROGRESS_RE = /· (\d+\/\d+) done(?: |$)/;
+const STEPS_PROGRESS_RE = /· (\d+\/\d+)(?: |$)/;
 const SEPARATOR_WIDTH = 3;
 const TARGET_MAX_WIDTH = 24;
 /** A name clipped below this says too little to earn its cells. */
