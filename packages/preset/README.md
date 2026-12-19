@@ -88,6 +88,11 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   standalone usage, compaction and branch summaries. Sorted, whitespace-sanitized statuses
   align right on the project row when they fit and follow the quota otherwise. Long paths
   yield to the project, branch and session name.
+- At the empty, focused stock prompt, spare space on the project row shows `/ commands`,
+  `@ files` and the current tool-output shortcut (`ctrl+o tools` by default), between the
+  location and any statuses. Whole hints drop from the right on narrow screens, and all of
+  them hide during input, autocomplete, dialogs and active turns. The preset never replaces
+  the editor: a custom editor factory, key handling and Plan questions stay untouched.
 - Unpriced usage keeps its tokens but contributes no invented spend: mixed totals show the priced
   subtotal plus `N unpriced`; wholly unpriced totals show `unknown`, including on subscriptions.
   Free requests with billable tokens count as priced; zero-usage failures count as neither.
