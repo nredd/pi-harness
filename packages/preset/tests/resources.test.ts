@@ -1474,6 +1474,30 @@ test("themes validate against Pi's theme schema and carry no extra metadata", ()
 	);
 });
 
+test("Tokyo Night keeps secondary text legible on the base and all tool bars", () => {
+	const { colors, vars } = readJson<{ colors: Record<string, string>; vars: Record<string, string> }>(
+		"themes/tokyonight-storm.json",
+	);
+	const luminance = (role: string) => {
+		const value = must(colors[role] ?? vars[role]);
+		const hex = vars[value] ?? value;
+		const linear = (offset: number) => {
+			const channel = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+			return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+		};
+		return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+	};
+	for (const background of ["bg", "toolPendingBg", "toolSuccessBg", "toolErrorBg"]) {
+		for (const role of ["dim", "muted"]) {
+			const ratio = (luminance(role) + 0.05) / (luminance(background) + 0.05);
+			assert.ok(ratio >= 4.5, `${role} on ${background} has contrast ${ratio.toFixed(2)}`);
+		}
+	}
+	assert.ok(luminance("dim") < luminance("muted"));
+	assert.ok(luminance("muted") < luminance("toolOutput"));
+	assert.ok(luminance("muted") < luminance("text"));
+});
+
 test("NOTICE.md classifies every theme color as upstream or local, with the verified upstream sets", () => {
 	const UPSTREAM: Record<string, string[]> = {
 		"tokyonight-storm": [

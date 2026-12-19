@@ -204,7 +204,10 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
   The quota row stays hidden unless a `router:rpc:usage` responder (the subscription router) answers
-- `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below
+- `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below.
+  In `tokyonight-storm`, `dim` and `muted` text for shortcuts, tool targets and timing has at
+  least 4.5:1 contrast on the base and tool backgrounds in true color. Syntax highlighting
+  keeps the original comment color.
 - [`settings/defaults.json`](settings/defaults.json) supplies the full checkout defaults.
   The checkout loads agents, skills, prompts, themes and the footer directly from the preset.
   Personal role assignments reference tiers only. Restricted children use the physical
