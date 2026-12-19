@@ -71,7 +71,10 @@ test("question fallback renders only text blocks and remains invalidatable", () 
 	assert.equal(planModeQuestionExpandedText(result), "first\nline \nsecond");
 	const component = renderPlanModeQuestionCall({ questions: [question] });
 	component.invalidate();
-	assert.deepEqual(component.render(80), ["plan question · Scope"]);
+	assert.deepEqual(
+		component.render(80).map((line) => line.trim()),
+		["▸ plan question · Scope"],
+	);
 });
 
 test("message transforms preserve scalar content and honor user boundaries", () => {

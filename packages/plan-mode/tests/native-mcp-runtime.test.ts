@@ -184,3 +184,77 @@ test("native MCP calls use Plan's opt-in policy through the real nested tool pip
 		}
 	}
 });
+
+test("stock Pi builtin:tool-search is admitted by default and active during Plan mode", async () => {
+	const root = makeTestTempDir("pi-plan-builtin-tool-search-", onTestFinished);
+	const agentDir = join(root, "agent");
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+	try {
+		await mkdir(agentDir);
+		process.env.PI_CODING_AGENT_DIR = agentDir;
+		const fauxModule = (await import(fauxSpecifier)) as typeof import("@earendil-works/pi-ai/providers/faux");
+		const faux = fauxModule.createFauxCore({
+			api: `plan-tool-search-${crypto.randomUUID()}`,
+			provider: `plan-tool-search-${crypto.randomUUID()}`,
+			models: [{ id: "plan-fixture", contextWindow: 100_000, maxTokens: 4_000 }],
+		});
+		const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+		const registry = new ModelRegistry(runtime);
+		registry.registerProvider(faux.provider, {
+			api: faux.api,
+			apiKey: "local-fixture",
+			baseUrl: "http://localhost",
+			streamSimple: faux.streamSimple,
+			models: faux.models,
+		});
+		const model = registry.find(faux.provider, "plan-fixture");
+		assert.ok(model);
+		const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+		const loader = new DefaultResourceLoader({
+			cwd: root,
+			agentDir,
+			settingsManager,
+			noExtensions: true,
+			noSkills: true,
+			noContextFiles: true,
+			additionalExtensionPaths: [packagePath("src/index.ts"), "builtin:tool-search"],
+			extensionFactories: [
+				{ name: "tool-search", factory: createToolSearchExtension(), replaceable: true, builtin: true },
+			],
+		});
+		await loader.reload();
+		assert.deepEqual(loader.getExtensions().errors, []);
+		const created = await createAgentSession({
+			cwd: root,
+			agentDir,
+			modelRuntime: runtime,
+			model,
+			settingsManager,
+			resourceLoader: loader,
+			sessionManager: SessionManager.inMemory(root),
+		});
+		session = created.session;
+		const errors: unknown[] = [];
+		await session.bindExtensions({ mode: "print", onError: (error) => errors.push(error) });
+		const toolSearch = session.getAllTools().find((tool) => tool.name === "tool_search");
+		assert.ok(toolSearch);
+		assert.equal(toolSearch.sourceInfo.source, "builtin");
+		assert.equal(toolSearch.sourceInfo.path, "builtin:tool-search");
+		// Stock Pi registers tool_search with defaultActive: false until activated in Normal mode.
+		session.setActiveToolsByName([...session.getActiveToolNames(), "tool_search"]);
+		assert.ok(session.getActiveToolNames().includes("tool_search"));
+		await session.prompt("/plan start");
+		assert.ok(session.getActiveToolNames().includes("tool_search"));
+		assert.ok(!session.getActiveToolNames().includes("write"));
+		assert.deepEqual(errors, []);
+	} finally {
+		try {
+			await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		} finally {
+			session?.dispose();
+			if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+		}
+	}
+});

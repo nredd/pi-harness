@@ -53,9 +53,23 @@ test("native extension registrations require opt-in without becoming blocked cor
 		assert.deepEqual(defaultPlanModeToolNames([tool], undefined), [], tool.name);
 	}
 	const toolSearch = nativeTool("tool_search", "model-only", "tool_search");
-	assert.equal(classifyPlanModeTool(toolSearch), "read-only");
-	assert.deepEqual(defaultPlanModeToolNames([toolSearch], undefined), ["tool_search"]);
-	assert.deepEqual(defaultPlanModeToolNames([toolSearch], ["read"]), ["read", "tool_search"]);
+	const hyphenatedToolSearch = nativeTool("tool_search", "model-only", "tool-search");
+	const legacyToolSearch: ToolInfo = {
+		...toolSearch,
+		sourceInfo: { ...toolSearch.sourceInfo, path: "" },
+	};
+	const wrongBuiltinPathToolSearch = nativeTool("tool_search", "model-only", "mcp");
+	const nonBuiltinToolSearch: ToolInfo = {
+		...toolSearch,
+		sourceInfo: { source: "extension", scope: "user", origin: "top-level", path: "/tmp/ext.ts" },
+	};
+	for (const admitted of [toolSearch, hyphenatedToolSearch, legacyToolSearch]) {
+		assert.equal(classifyPlanModeTool(admitted), "read-only");
+		assert.deepEqual(defaultPlanModeToolNames([admitted], undefined), ["tool_search"]);
+		assert.deepEqual(defaultPlanModeToolNames([admitted], ["read"]), ["read", "tool_search"]);
+	}
+	assert.equal(classifyPlanModeTool(wrongBuiltinPathToolSearch), "user-opt-in");
+	assert.equal(classifyPlanModeTool(nonBuiltinToolSearch), "user-opt-in");
 	for (const tool of [builtinTool("danger"), nativeTool("danger", "direct", "danger")]) {
 		assert.equal(classifyPlanModeTool(tool as ToolInfo), "blocked");
 	}

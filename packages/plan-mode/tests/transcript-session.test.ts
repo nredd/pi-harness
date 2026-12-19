@@ -62,20 +62,22 @@ test("real host renders Plan tools and the proposed plan, and Ctrl+O expands the
 		await host.harness.session.prompt("/plan show");
 		await host.settle();
 		const collapsed = transcript(host.viewport()).join("\n");
-		// Stock Pi 1.9.0 has no disclosure gutter or click-to-expand: collapsed tool rows are call + result lines.
-		expect(collapsed).toMatch(/^ plan question · Scope/m);
-		expect(collapsed).toMatch(/^ Scope → Narrow/m);
-		expect(collapsed).toMatch(/^ Tiny plan\s*\n(?:\s*\n)* plan proposed/m);
+		// renderShell: "self" collapses each Plan tool to 1 shaded line with zero duplicated result row.
+		expect(collapsed).toMatch(/^ ▸ plan question · Scope → Narrow\s*$/m);
+		expect(collapsed).not.toMatch(/^ Scope → Narrow/m);
+		expect(collapsed).toMatch(/^ ▸ plan proposed · Tiny plan\s*$/m);
+		expect(collapsed).not.toMatch(/^ Tiny plan\s*$/m);
 		expect(collapsed).toMatch(/^Proposed Plan · Tiny plan/m);
 		expect(collapsed).not.toContain("Do the Tiny plan thing");
-		expect(collapsed).not.toMatch(/^[▸▾] /m);
-		// Ctrl+O is stock's expansion toggle: full questionnaire and full plan.
+		// Ctrl+O is stock's expansion toggle: ▾ headers plus full questionnaire and full plan.
 		host.input("\x0f");
 		await host.settle();
 		const expanded = transcript(host.viewport()).join("\n");
+		expect(expanded).toMatch(/^ ▾ plan question · Scope → Narrow\s*$/m);
 		expect(expanded).toContain("Scope: How wide?");
 		expect(expanded).toMatch(/● Narrow -- Smallest diff\./);
 		expect(expanded).toMatch(/○ Wide -- Everything\./);
+		expect(expanded).toMatch(/^ ▾ plan proposed · Tiny plan\s*$/m);
 		const completionIndex = expanded.indexOf("Proposed Plan");
 		const proposalIndex = expanded.indexOf("Proposed Plan", completionIndex + 1);
 		expect(completionIndex, expanded).toBeGreaterThan(0);

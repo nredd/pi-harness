@@ -1,5 +1,5 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Box, type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
 import { withBlockedUiContext } from "./blocked-ui.ts";
 
@@ -355,39 +355,123 @@ function formatPlanModeQuestionPayload(payload: {
 	return JSON.stringify(payload, null, 2);
 }
 
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
+
 type PlanModeQuestionRenderResult = {
 	content: Array<{ type: string; text?: string }>;
 	details?: unknown;
 };
 
-/** A one-line-per-row component; core folds and truncates collapsed rows itself. */
-function textLines(lines: string[]): Component {
-	return { render: () => lines, invalidate() {} };
+interface PlanQuestionRowState {
+	hasCall?: boolean;
+	exportSnapshot?: boolean;
+	result?: PlanModeQuestionRenderResult;
+}
+
+const QUESTION_ROW_STATE = Symbol("plan-mode-question-row");
+const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
+
+function questionRowState(context?: ToolRenderContext): PlanQuestionRowState | undefined {
+	if (!context?.state) return undefined;
+	const bag = context.state as Record<symbol, PlanQuestionRowState | undefined>;
+	let state = bag[QUESTION_ROW_STATE];
+	if (!state) {
+		state = {};
+		bag[QUESTION_ROW_STATE] = state;
+	}
+	return state;
+}
+
+function isExportSnapshot(context?: ToolRenderContext): boolean {
+	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
+}
+
+function rowPaint(
+	exportSnapshot: boolean,
+	theme?: Theme,
+	context?: ToolRenderContext,
+): ((text: string) => string) | undefined {
+	if (!theme || !context || exportSnapshot) return undefined;
+	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
+	return (text: string) => theme.bg(token, text);
+}
+
+function shadedBox(child: Component, exportSnapshot: boolean, theme?: Theme, context?: ToolRenderContext): Component {
+	const box = new Box(context?.outputPad ?? 0, 0, rowPaint(exportSnapshot, theme, context));
+	box.addChild(child);
+	return box;
+}
+
+function singleLineComponent(line: () => string): Component {
+	return {
+		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
+		invalidate() {},
+	};
+}
+
+function questionCallHeaders(args: unknown): string {
+	const questions = isRecord(args) && Array.isArray(args.questions) ? args.questions : [];
+	return questions
+		.map((question) => (isRecord(question) ? stringField(question.header) : undefined))
+		.filter((header): header is string => Boolean(header))
+		.join(", ");
+}
+
+function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme): string {
+	const glyph = expanded ? "\u25be" : "\u25b8";
+	if (!theme) return detail ? `${glyph} plan question \u00b7 ${detail}` : `${glyph} plan question`;
+	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
+	const title = theme.fg("toolTitle", theme.bold("plan question"));
+	return detail
+		? `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`
+		: `${arrow} ${title}`;
 }
 
 /**
- * `renderCall`: the first line is what Pi core folds into the collapsed row, so it carries the
- * question headers (`plan question · Scope, Tests`).
+ * `renderCall` (`renderShell: "self"`): renders one shaded row with `paddingY: 0`.
+ * Collapsed shows `▸ plan question · <Header → Answer>` once settled (or `▸ plan question · <Header>`
+ * while partial); expanded shows `▾ plan question · ...` above the full Q&A body.
  */
-export function renderPlanModeQuestionCall(args: unknown): Component {
-	return textLines([planModeQuestionCallSummary(args)]);
+export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
+	const state = questionRowState(context);
+	const exportSnapshot = isExportSnapshot(context);
+	if (state) {
+		state.hasCall = true;
+		if (exportSnapshot) state.exportSnapshot = true;
+	}
+	const expanded = Boolean(context?.expanded);
+	const header = singleLineComponent(() => {
+		const detail = (state?.result ? planModeQuestionCollapsedText(state.result) : "") || questionCallHeaders(args);
+		return formatQuestionHeader(detail, expanded, theme);
+	});
+	return shadedBox(header, Boolean(state?.exportSnapshot), theme, context);
 }
 
 export function planModeQuestionCallSummary(args: unknown): string {
-	const questions = isRecord(args) && Array.isArray(args.questions) ? args.questions : [];
-	const headers = questions
-		.map((question) => (isRecord(question) ? stringField(question.header) : undefined))
-		.filter((header): header is string => Boolean(header));
-	return headers.length > 0 ? `plan question \u00b7 ${headers.join(", ")}` : "plan question";
+	const headers = questionCallHeaders(args);
+	return headers ? `plan question \u00b7 ${headers}` : "plan question";
 }
 
 /**
- * `renderResult`: collapsed -> `H1 \u2192 answer \u00b7 H2 \u2192 answer` or `cancelled (reason)`;
- * expanded -> every question with its options, the chosen one marked, and any notes.
+ * `renderResult` (`renderShell: "self"`): in TUI collapsed mode, returns an empty component so the
+ * row stays 1 line without duplicating the call summary; expanded renders the full Q&A body with
+ * `paddingY: 0`; export snapshots and direct calls render the collapsed or expanded text cleanly.
  */
-export function renderPlanModeQuestion(result: PlanModeQuestionRenderResult, options?: { expanded?: boolean }) {
-	const text = options?.expanded ? planModeQuestionExpandedText(result) : planModeQuestionCollapsedText(result);
-	return textLines(text.split("\n"));
+export function renderPlanModeQuestion(
+	result: PlanModeQuestionRenderResult,
+	options?: { expanded?: boolean },
+	theme?: Theme,
+	context?: ToolRenderContext,
+): Component {
+	const state = questionRowState(context);
+	if (state) state.result = result;
+	const expanded = Boolean(options?.expanded);
+	if (!expanded && state?.hasCall && !state.exportSnapshot) {
+		return EMPTY_COMPONENT;
+	}
+	const text = expanded ? planModeQuestionExpandedText(result) : planModeQuestionCollapsedText(result);
+	const body: Component = expanded ? new Text(text, 0, 0) : singleLineComponent(() => text);
+	return shadedBox(body, Boolean(state?.exportSnapshot), theme, context);
 }
 
 export function planModeQuestionCollapsedText(result: PlanModeQuestionRenderResult): string {
