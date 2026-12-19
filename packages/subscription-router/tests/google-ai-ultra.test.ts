@@ -93,7 +93,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		expect(byId.review).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-sonnet-5-5"]);
 	});
 
-	it("ranks collector usage above estimated subscriptions, and both above paid API fallback", () => {
+	it("ranks collector and discounted estimated subscriptions on one scale above paid API fallback", () => {
 		const ledger = new VirtualUsageLedger(undefined, () => T0);
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
@@ -102,27 +102,23 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			now: T0,
 		});
 		const ultraScore = scoreQuota(ULTRA_NEON, ultraSnap as UsageSnapshot, T0, true);
-		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "inferred" });
+		// A full estimated window counts a quarter of its headroom (`ESTIMATE_CONFIDENCE`).
+		expect(ultraScore).toMatchObject({ kind: "measured", score: 0.25, basis: "inferred" });
 		expect(scoreQuota(GOOGLE_API, undefined, T0, false)).toEqual(fallback);
-		expect(formatScore(ultraScore)).toContain("~score 1.000");
-		expect(formatScore(ultraScore)).toContain("(estimated, below measured)");
+		expect(formatScore(ultraScore)).toBe("~score 0.250, limiting 5h (estimated, x0.25)");
 
 		// Collector-backed measured peer with higher headroom beats virtual subscription; no monopoly.
 		expect(selectCandidate([measured(0.5, "inferred"), measured(0.95), fallback], "balanced")).toBe(1);
-		// An estimate never outranks a measured peer, however full the estimate and however busy the peer (#1862).
-		expect(selectCandidate([measured(0.3), measured(0.9, "inferred"), fallback], "balanced")).toBe(0);
-		expect(selectCandidate([measured(20, "inferred"), measured(0.001)], "balanced")).toBe(1);
-		// A user-declared window is the user's own limit and competes on the measured scale.
-		expect(selectCandidate([measured(0.3), measured(0.9, "observed")], "balanced")).toBe(1);
-		// Estimates still compete with each other and beat paid API fallback.
-		expect(selectCandidate([measured(0.3, "inferred"), measured(0.9, "inferred")], "balanced")).toBe(1);
-		expect(selectCandidate([fallback, measured(0.5, "inferred")], "balanced")).toBe(1);
-		// A measured challenger displaces an estimated incumbent; an estimated incumbent holds against fallback.
-		expect(selectCandidate([measured(0.9, "inferred"), measured(0.1)], "balanced", 0)).toBe(1);
-		expect(selectCandidate([measured(0.9, "inferred"), fallback], "balanced", 0)).toBe(0);
+		// One scale: an already discounted estimate that still scores higher beats a busier collector peer (#1862).
+		expect(selectCandidate([measured(0.1), measured(0.25, "inferred"), fallback], "balanced")).toBe(1);
+		expect(selectCandidate([measured(0.3), measured(0.25, "inferred"), fallback], "balanced")).toBe(0);
+		expect(selectCandidate([fallback, measured(0.25, "inferred")], "balanced")).toBe(1);
+		// Incumbent hysteresis treats both alike: a measured peer needs more than 20% over an estimated incumbent.
+		expect(selectCandidate([measured(0.25, "inferred"), measured(0.3)], "balanced", 0)).toBe(0);
+		expect(selectCandidate([measured(0.25, "inferred"), measured(0.31)], "balanced", 0)).toBe(1);
 	});
 
-	it("ranks an estimate below measured usage in policy v1 without an unmeasured monopoly", () => {
+	it("discounts an estimate on the measured scale in policy v1 without an unmeasured monopoly", () => {
 		const ledger = new VirtualUsageLedger(undefined, () => T0);
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
@@ -158,13 +154,13 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		};
 		expect(remainingMetric(ultraMember, "binding", T0)).toEqual({
 			kind: "measured",
-			value: 1,
+			value: 0.25,
 			limiters: ["5h", "30d"],
 			basis: "inferred",
 		});
 		expect(metricScore(remainingMetric(ultraMember, "binding", T0))).toEqual({
 			kind: "measured",
-			score: 1,
+			score: 0.25,
 			window: "5h,30d",
 			basis: "inferred",
 		});
@@ -181,7 +177,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			{ ...ultraMember, index: 1 },
 			{ ...apiMember, index: 2 },
 		];
-		// Measured sonnet (0.9) outranks the fuller estimate (1.0) outright; the incumbent is the best member.
+		// Measured sonnet (0.9) outranks the discounted fresh estimate (0.25); the incumbent is the best member.
 		const evaluated = evaluatePolicy(compilePolicy(profile), ordered, T0, {
 			reason: "user",
 			previous: refKey(SONNET),
@@ -192,7 +188,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			chosen: refKey(SONNET),
 			override: "none",
 		});
-		// An estimated incumbent yields to the measured member on the next prompt, whatever the margin.
+		// An estimated incumbent (0.25) yields to the measured member (0.9), which clears the 20% margin.
 		expect(
 			evaluatePolicy(compilePolicy(profile), ordered, T0, { reason: "user", previous: refKey(ULTRA_NEON) }),
 		).toMatchObject({ chosen: refKey(SONNET), override: "none" });
@@ -366,7 +362,7 @@ describe("router integration with google-ai-ultra", () => {
 			messages: [],
 		};
 
-		// Unused estimated google-ai-ultra (1.0) never outranks 50%-used measured anthropic (0.5).
+		// Unused estimated google-ai-ultra (0.25 after the discount) does not outrank 50%-used measured anthropic (0.5).
 		expect((await router.route(profile, request, env)).model.provider).toBe("anthropic");
 		expect(router.explain(profile, env).chosen).toBe(refKey(SONNET));
 		// It does win once the measured reading is gone: an estimate outranks unknown usage.

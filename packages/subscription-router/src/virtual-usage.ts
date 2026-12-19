@@ -43,10 +43,10 @@ const SHORT_WEEKDAY_INDEX: Readonly<Record<string, number>> = {
 /**
  * Assumed token/request allowances for collectorless subscription OAuth providers (never `usd`).
  *
- * No provider reports these and none of the numbers is a provider figure: each is a deliberately low guess. A
- * guess that is too low costs only a pessimistic display, because estimated windows never block (they soft-cap
- * at 99%) and always rank below measured usage; a guess that is too high would misstate headroom nobody has
- * confirmed. Declare `providers.<id>.windows` to replace them with real limits.
+ * No provider reports these and none of the numbers is a provider figure: each is a deliberately low guess.
+ * Estimated windows never block (they soft-cap at 99%) and rank at a discount (`ESTIMATE_CONFIDENCE`), so a
+ * guess that is too low makes the provider lose ground early, while one that is too high would claim headroom
+ * nobody has confirmed. Declare `providers.<id>.windows` to replace them with real limits.
  */
 export const DEFAULT_VIRTUAL_WINDOWS: Readonly<Record<string, readonly WindowConfig[]>> = Object.freeze({
 	"google-ai-ultra": Object.freeze([

@@ -1,4 +1,4 @@
-/** An assumed allowance (#1862) is low, never blocks, and never outranks measured usage. */
+/** An assumed allowance (#1862) is low, never blocks, and ranks at a discount on the measured scale. */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -7,9 +7,10 @@ import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile, WindowConfig } from "../src/config.ts";
+import { DEFAULT_HALF_LIFE_MS, type DiversityState, diversityScore } from "../src/diversity.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
-import type { PolicyV1 } from "../src/policy.ts";
-import { quotaKindRank } from "../src/selection.ts";
+import { compilePolicy, evaluatePolicy, type PolicyV1 } from "../src/policy.ts";
+import { ESTIMATE_CONFIDENCE, quotaKindRank, rankedHeadroom, scoreQuota } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { DEFAULT_VIRTUAL_WINDOWS, FileVirtualUsageStore, VirtualUsageLedger } from "../src/virtual-usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -83,65 +84,102 @@ const chosen = (status: string): Record<string, string> =>
 		Object.keys(POLICIES).map((id) => [id, status.match(new RegExp(`^router/${id} \\(.*\\) -> (.*)$`, "m"))?.[1]]),
 	) as Record<string, string>;
 
-describe("a fresh estimated provider beside measured providers", () => {
-	it("never outranks a measured provider with headroom under any ranking policy", async () => {
-		const status = await statusFor(false, { roomy: 10, tight: 95 });
-		expect(chosen(status)).toEqual({
-			// Chain order is the user's explicit priority, not a score.
-			ordered: "google-ai-ultra/gemini-4-neon",
-			strict: "google-ai-ultra/gemini-4-neon",
-			balanced: "anthropic/claude-sonnet-5-5",
-			remaining: "anthropic/claude-sonnet-5-5",
-			diversity: "anthropic/claude-sonnet-5-5",
-			lexicographic: "anthropic/claude-sonnet-5-5",
-		});
-		// The score is a ranking weight (headroom over time left, times an idle factor of up to 2), not a fraction.
-		expect(status).toContain(
-			[
-				"router/diversity (diversity-balanced) -> anthropic/claude-sonnet-5-5",
-				"  google-ai-ultra/gemini-4-neon: ~score 2.000, limiting 5h (estimated, below measured)",
-				"  anthropic/claude-sonnet-5-5: score 1.800, limiting weekly",
-				"  openai-codex/gpt-6-terra: score 0.100, limiting weekly",
-			].join("\n"),
-		);
-		expect(status).toContain(
-			[
-				"router/balanced (balanced) -> anthropic/claude-sonnet-5-5",
-				"  google-ai-ultra/gemini-4-neon: ~score 1.000, limiting 5h (estimated, below measured)",
-				"  anthropic/claude-sonnet-5-5: score 0.900, limiting weekly",
-			].join("\n"),
-		);
-	});
+const ESTIMATE = "google-ai-ultra/gemini-4-neon";
+const MEASURED = "anthropic/claude-sonnet-5-5";
+const RANKING = ["balanced", "remaining", "diversity", "lexicographic"] as const;
+const scoreLines = (status: string, id: string): string[] => {
+	const lines = status.split("\n");
+	const start = lines.findIndex((line) => line.startsWith(`router/${id} (`));
+	return lines.slice(start, start + 4);
+};
 
-	it("stays below a measured provider whose headroom is nearly gone", async () => {
-		const status = await statusFor(false, { roomy: 99.5, tight: 99.9 });
-		expect(chosen(status)).toMatchObject({
-			balanced: "anthropic/claude-sonnet-5-5",
-			remaining: "anthropic/claude-sonnet-5-5",
-			diversity: "anthropic/claude-sonnet-5-5",
-			lexicographic: "anthropic/claude-sonnet-5-5",
-		});
+describe("a fresh estimated provider beside measured providers", () => {
+	it.each([
+		{ headroom: "high", used: 10, winner: MEASURED, measured: ["0.900", "1.800"] },
+		{ headroom: "medium", used: 50, winner: MEASURED, measured: ["0.500", "1.000"] },
+		{ headroom: "low", used: 90, winner: ESTIMATE, measured: ["0.100", "0.200"] },
+	])("ranks at a quarter of its headroom beside $headroom measured headroom", async ({ used, winner, measured }) => {
+		const status = await statusFor(false, { roomy: used, tight: 95 });
+		const picks = chosen(status);
+		// Chain order is the user's explicit priority, not a score.
+		expect([picks.ordered, picks.strict]).toEqual([ESTIMATE, ESTIMATE]);
+		expect(RANKING.map((id) => picks[id])).toEqual(RANKING.map(() => winner));
+		// The printed estimate is the number that ranked: 1.0 remaining x 0.25, with no idle or reset-pace bonus.
+		expect(scoreLines(status, "balanced")).toEqual([
+			`router/balanced (balanced) -> ${winner}`,
+			`  ${ESTIMATE}: ~score 0.250, limiting 5h (estimated, x0.25)`,
+			`  ${MEASURED}: score ${measured[0]}, limiting weekly`,
+			"  openai-codex/gpt-6-terra: score 0.050, limiting weekly",
+		]);
+		// A never-routed measured provider doubles (idle factor 2); the estimate stays at 0.250.
+		expect(scoreLines(status, "diversity")).toEqual([
+			`router/diversity (diversity-balanced) -> ${winner}`,
+			`  ${ESTIMATE}: ~score 0.250, limiting 5h (estimated, x0.25)`,
+			`  ${MEASURED}: score ${measured[1]}, limiting weekly`,
+			"  openai-codex/gpt-6-terra: score 0.100, limiting weekly",
+		]);
+		for (const id of ["remaining", "lexicographic"]) {
+			expect(scoreLines(status, id)[1]).toBe(`  ${ESTIMATE}: ~score 0.250, limiting 5h,30d (estimated, x0.25)`);
+		}
 	});
 
 	it("takes the route once every measured provider is exhausted or unread", async () => {
 		const exhausted = chosen(await statusFor(false, { roomy: 100, tight: 100 }));
 		const unread = chosen(await statusFor(false, {}));
 		for (const picks of [exhausted, unread]) {
-			expect(new Set(Object.values(picks))).toEqual(new Set(["google-ai-ultra/gemini-4-neon"]));
+			expect(new Set(Object.values(picks))).toEqual(new Set([ESTIMATE]));
 		}
 	});
 
-	it("competes on the measured scale once the user declares the same windows", async () => {
+	it("competes undiscounted once the user declares the same windows", async () => {
 		const status = await statusFor(true, { roomy: 10, tight: 95 });
-		expect(new Set(Object.values(chosen(status)))).toEqual(new Set(["google-ai-ultra/gemini-4-neon"]));
-		expect(status).toContain("  google-ai-ultra/gemini-4-neon: score 2.000, limiting 5h (local)");
+		expect(new Set(Object.values(chosen(status)))).toEqual(new Set([ESTIMATE]));
+		expect(status).toContain(`  ${ESTIMATE}: score 2.000, limiting 5h (local)`);
+		expect(scoreLines(status, "balanced")[1]).toBe(`  ${ESTIMATE}: score 1.000, limiting 5h (local)`);
 	});
 
-	it("orders knowledge as measured, then estimated, then unknown", () => {
-		expect(quotaKindRank("measured")).toBeGreaterThan(quotaKindRank("measured", "inferred"));
-		expect(quotaKindRank("measured", "observed")).toBe(quotaKindRank("measured"));
-		expect(quotaKindRank("measured", "inferred")).toBeGreaterThan(quotaKindRank("fallback"));
-		expect(quotaKindRank("unknown", "inferred")).toBe(quotaKindRank("fallback"));
+	it("keeps two knowledge ranks: an estimate is measured data, above unknown", () => {
+		expect(quotaKindRank("measured")).toBeGreaterThan(quotaKindRank("fallback"));
+		expect(quotaKindRank("unknown")).toBe(quotaKindRank("fallback"));
+		expect(ESTIMATE_CONFIDENCE).toBe(0.25);
+		expect(rankedHeadroom({ basis: "inferred" }, 0.8, 0.1)).toEqual({ remaining: 0.2, timeLeft: 1 });
+		for (const basis of ["observed", "reported", undefined]) {
+			expect(rankedHeadroom({ basis }, 0.8, 0.1)).toEqual({ remaining: 0.8, timeLeft: 0.1 });
+		}
+	});
+
+	it("earns no reset-pace or idle bonus as its assumed window ages, only a heat penalty", () => {
+		const now = Date.parse("2030-01-01T00:00:00Z");
+		const ledger = new VirtualUsageLedger(undefined, () => now);
+		// Usage from 4h45m ago: the assumed 5-hour window "resets" in 15 minutes, which would pace a measured one x20.
+		ledger.record({
+			quotaGroup: ESTIMATED.provider,
+			modelId: ESTIMATED.id,
+			at: now - 285 * MINUTE,
+			requests: 1,
+			tokens: 100_000,
+		});
+		const snapshot = ledger.snapshotFor({
+			provider: ESTIMATED.provider,
+			quotaGroup: ESTIMATED.provider,
+			defaultWindows: ULTRA_WINDOWS,
+			now,
+		}) as UsageSnapshot;
+		expect(snapshot.windows[0]).toMatchObject({ name: "5h", usedPercent: 50, resetAt: now + 15 * MINUTE });
+		expect(scoreQuota(ESTIMATED, snapshot, now, true)).toMatchObject({ score: 0.125, window: "5h" });
+
+		const member = { ref: ESTIMATED, index: 0, filters: [], snapshot, fresh: true };
+		const diversity = compilePolicy({ id: "d", name: "d", chain: [ESTIMATED], ...POLICIES.diversity });
+		const scoreWith = (state?: DiversityState) =>
+			evaluatePolicy(diversity, [member], now, {
+				reason: "user",
+				...(state ? { diversity: new Map([[ESTIMATED.provider, state]]) } : {}),
+			}).members[0]?.metric;
+		expect(scoreWith()).toMatchObject({ value: 0.125, limiters: ["5h"], basis: "inferred" });
+		expect(scoreWith({ heat: 0, lastRoutedAt: now - HOUR })).toMatchObject({ value: 0.125 });
+		expect(scoreWith({ heat: 1, lastRoutedAt: now })).toMatchObject({ value: 0.0625 });
+		expect(diversityScore(0.125, undefined, now)).toBe(0.25);
+		expect(diversityScore(0.125, undefined, now, DEFAULT_HALF_LIFE_MS, 1, false)).toBe(0.125);
 	});
 });
 
@@ -231,6 +269,21 @@ describe("assumed allowances", () => {
 			["5h", 50, { unit: "tokens", used: 100_000, limit: 200_000, remaining: 100_000 }],
 			["30d", 10, { unit: "requests", used: 20, limit: 200, remaining: 180 }],
 		]);
+
+		// Half the assumed 5-hour allowance is left, so the file ranks at 0.5 x 0.25 under the current rule.
+		expect(
+			scoreQuota(
+				ESTIMATED,
+				ledger.snapshotFor({
+					provider: ESTIMATED.provider,
+					quotaGroup: ESTIMATED.provider,
+					defaultWindows: ULTRA_WINDOWS,
+					now,
+				}) as UsageSnapshot,
+				now,
+				true,
+			),
+		).toMatchObject({ score: 0.125, window: "5h", basis: "inferred" });
 
 		ledger.record({ quotaGroup: ESTIMATED.provider, modelId: ESTIMATED.id, requests: 1, tokens: 20_000 });
 		const saved = JSON.parse(readFileSync(file, "utf-8"));

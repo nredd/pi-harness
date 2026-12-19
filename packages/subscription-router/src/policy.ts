@@ -2,13 +2,21 @@
 import type { Profile, Strategy } from "./config.ts";
 import {
 	DEFAULT_HALF_LIFE_MS,
+	DEFAULT_HEAT_WEIGHT,
 	type DiversityState,
 	dampedHeadroom,
 	diversityScore,
 	WARM_SESSION_MS,
 } from "./diversity.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { type QuotaScore, quotaKindRank, STALE_GRACE_MS, scoreQuota, selectCandidate } from "./selection.ts";
+import {
+	type QuotaScore,
+	quotaKindRank,
+	rankedHeadroom,
+	STALE_GRACE_MS,
+	scoreQuota,
+	selectCandidate,
+} from "./selection.ts";
 import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 export type WindowSelector = "binding" | { name: string };
@@ -234,9 +242,14 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 		}
 		return { kind: "unknown", reason: "no applicable active windows" };
 	}
-	const value = Math.min(...selected.map((window) => window.remaining as number));
-	const limiting = selected.filter((window) => window.remaining === value);
-	const bases = limiting.map((w) => snapshot.windows.find((rw) => rw.name === w.name)?.basis);
+	const basisOf = (name: string) => snapshot.windows.find((raw) => raw.name === name)?.basis;
+	const ranked = selected.map((window) => ({
+		name: window.name,
+		remaining: rankedHeadroom({ basis: basisOf(window.name) }, window.remaining as number, 1).remaining,
+	}));
+	const value = Math.min(...ranked.map((window) => window.remaining));
+	const limiting = ranked.filter((window) => window.remaining === value);
+	const bases = limiting.map((w) => basisOf(w.name));
 	const basis = bases.includes("inferred") ? "inferred" : bases.includes("observed") ? "observed" : undefined;
 	return {
 		kind: "measured",
@@ -276,16 +289,18 @@ function diversityMetrics(
 		if (w.scope === "model" && !w.families?.some((family) => modelMatchesFamily(member.ref.id, family))) continue;
 		if (w.resetAt !== undefined && Number.isFinite(w.resetAt) && w.resetAt <= now) continue;
 		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0) continue;
-		const remaining = 1 - Math.min(w.usedPercent, 100) / 100;
 		const duration = w.durationMs;
-		const timeLeft =
+		const { remaining, timeLeft } = rankedHeadroom(
+			w,
+			1 - Math.min(w.usedPercent, 100) / 100,
 			w.resetAt !== undefined &&
-			Number.isFinite(w.resetAt) &&
-			duration !== undefined &&
-			Number.isFinite(duration) &&
-			duration > 0
+				Number.isFinite(w.resetAt) &&
+				duration !== undefined &&
+				Number.isFinite(duration) &&
+				duration > 0
 				? (w.resetAt - now) / duration
-				: 1;
+				: 1,
+		);
 		const headroom = dampedHeadroom(remaining, timeLeft);
 		if (bestHeadroom === undefined || headroom < bestHeadroom) {
 			bestHeadroom = headroom;
@@ -310,16 +325,16 @@ function diversityMetrics(
 	};
 	const metric: Metric = {
 		kind: "measured",
-		value: diversityScore(bestHeadroom, state, now, halfLifeMs),
+		value: diversityScore(bestHeadroom, state, now, halfLifeMs, DEFAULT_HEAT_WEIGHT, basis !== "inferred"),
 		limiters: [limiter as string],
 		...(basis ? { basis } : {}),
 	};
 	return { metric, unpenalized, lastRoutedAt: state?.lastRoutedAt };
 }
 
-/** Knowledge is ordered before numeric value: measured > estimated > unknown. */
+/** Knowledge is ordered before numeric value: measured > unknown. */
 function rank(metric: Metric): number {
-	return quotaKindRank(metric.kind, metric.kind === "measured" ? metric.basis : undefined);
+	return quotaKindRank(metric.kind);
 }
 
 function compareMetric(a: Metric, b: Metric): number {

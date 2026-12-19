@@ -28,18 +28,31 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
  */
 export const STALE_GRACE_MS = 15 * 60_000;
 
-/**
- * Precedence rank shared by legacy balanced selection and v1 policies: measured > estimated > fallback/unknown.
- * A limit the router assumed (`basis: "inferred"`) is a guess about an allowance nobody reported, so its score
- * never outranks a reported or user-declared one whatever the numbers say (#1862).
- */
-export function quotaKindRank(kind: QuotaScore["kind"] | "unknown", basis?: "observed" | "inferred"): number {
-	if (kind !== "measured") return 0;
-	return basis === "inferred" ? 1 : 2;
+/** Precedence rank shared by legacy balanced selection and v1 policies: measured > fallback/unknown. */
+export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
+	return kind === "measured" ? 1 : 0;
 }
 
-function scoreRank(score: QuotaScore): number {
-	return quotaKindRank(score.kind, score.kind === "measured" ? score.basis : undefined);
+/**
+ * Confidence in a window whose limit the router assumed (`basis: "inferred"`), as a share of its remaining
+ * quota (#1862). An assumption, not a measurement: an estimate ranks on the same scale as reported usage but
+ * counts a quarter of its headroom, with no reset-pace or idle bonus, so a fresh estimate scores at most this
+ * and wins only over providers whose own score is below it.
+ */
+export const ESTIMATE_CONFIDENCE = 0.25;
+
+/**
+ * Remaining quota (`0..1`) and share of the window left (`0.05..1`) as every ranking policy weighs them: an
+ * estimated window is discounted by `ESTIMATE_CONFIDENCE` and its assumed reset earns no pace bonus.
+ */
+export function rankedHeadroom(
+	window: { basis?: string },
+	remaining: number,
+	timeLeft: number,
+): { remaining: number; timeLeft: number } {
+	return window.basis === "inferred"
+		? { remaining: remaining * ESTIMATE_CONFIDENCE, timeLeft: 1 }
+		: { remaining, timeLeft };
 }
 
 /**
@@ -66,15 +79,18 @@ export function scoreQuota(
 		if (window.resetAt !== undefined && Number.isFinite(window.resetAt) && window.resetAt <= now) continue;
 		if (!Number.isFinite(window.usedPercent) || window.usedPercent < 0) continue;
 		const duration = window.durationMs;
-		const timeLeft =
+		const { remaining, timeLeft } = rankedHeadroom(
+			window,
+			1 - Math.min(window.usedPercent, 100) / 100,
 			window.resetAt !== undefined &&
-			Number.isFinite(window.resetAt) &&
-			duration !== undefined &&
-			Number.isFinite(duration) &&
-			duration > 0
+				Number.isFinite(window.resetAt) &&
+				duration !== undefined &&
+				Number.isFinite(duration) &&
+				duration > 0
 				? Math.max(0.05, Math.min(1, (window.resetAt - now) / duration))
-				: 1;
-		const score = (1 - Math.min(window.usedPercent, 100) / 100) / timeLeft;
+				: 1,
+		);
+		const score = remaining / timeLeft;
 		// Subtracting utilization from one has absolute error even when remaining quota is tiny.
 		if (!limiting || score < limiting.score) {
 			const basis = window.basis === "observed" || window.basis === "inferred" ? window.basis : undefined;
@@ -96,9 +112,9 @@ export function scoreQuota(
 	return expired ? { ...limiting, stale: age } : limiting;
 }
 
-/** Strict ordering: measured, estimated, fallback; equal values retain chain order. */
+/** Strict ordering: measured, fallback; equal values retain chain order. */
 function better(a: QuotaScore, b: QuotaScore): boolean {
-	const diff = scoreRank(a) - scoreRank(b);
+	const diff = quotaKindRank(a.kind) - quotaKindRank(b.kind);
 	if (diff !== 0) return diff > 0;
 	return a.kind === "measured" && b.kind === "measured" && a.score > b.score;
 }
@@ -132,7 +148,7 @@ export function selectCandidate(
 		}
 	}
 	const current = incumbent === undefined ? undefined : scores[incumbent];
-	if (current && incumbent !== undefined && scoreRank(current) === scoreRank(challenger)) {
+	if (current && incumbent !== undefined && quotaKindRank(current.kind) === quotaKindRank(challenger.kind)) {
 		if (current.kind !== "measured" || !beatsHysteresis(challenger as MeasuredScore, current)) return incumbent;
 	}
 	return best;
@@ -143,7 +159,7 @@ export function formatScore(score: QuotaScore): string {
 	if (score.kind === "fallback") return `fallback: ${score.reason}`;
 	const prefix = score.basis === "inferred" ? "~" : "";
 	const basis =
-		score.basis === "inferred" ? " (estimated, below measured)" : score.basis === "observed" ? " (local)" : "";
+		score.basis === "inferred" ? ` (estimated, x${ESTIMATE_CONFIDENCE})` : score.basis === "observed" ? " (local)" : "";
 	const stale = score.stale === undefined ? "" : `, stale ${Math.floor(score.stale / 60_000)}m`;
 	return `${prefix}score ${score.score.toFixed(3)}, limiting ${score.window}${basis}${stale}`;
 }
