@@ -13,7 +13,8 @@ export interface CompactRuntime {
 	renderedRows: Map<string, () => void>;
 	currentGroup: ToolGroup | undefined;
 	nextGroupId: number;
-	breakingMessage: unknown;
+	stream?: { brokeGroup: boolean; blocks: number; calls: Set<string>; previousEnd?: number };
+	showCacheWarming?: () => boolean;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
 	leafId: string | null | undefined;
@@ -32,7 +33,6 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		renderedRows: new Map(),
 		currentGroup: undefined,
 		nextGroupId: 1,
-		breakingMessage: undefined,
 		sessionManager: undefined,
 		compactionId: undefined,
 		leafId: undefined,

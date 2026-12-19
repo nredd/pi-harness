@@ -89,12 +89,14 @@ test("message boundaries tolerate malformed content and recognize visible messag
 		{ role: "assistant", content: null },
 		{ role: "assistant", content: "  " },
 		{ role: "toolResult" },
+		{ role: "custom" },
+		{ role: "custom", display: false },
 	]) {
 		assert.equal(messageBreaksGroup(message), false);
 	}
 	for (const message of [
 		{ role: "user" },
-		{ role: "custom" },
+		{ role: "custom", display: true },
 		{ role: "bashExecution" },
 		{ role: "compactionSummary" },
 		{ role: "branchSummary" },
@@ -201,39 +203,57 @@ test("historical compaction is a boundary", () => {
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
-test("historical custom entries and cache-warming notices are boundaries", () => {
+test("branch summaries only break a run when Pi has a summary to show", () => {
 	resetTestConfig();
-	const custom = {
-		type: "custom",
-		id: "custom-1",
+	const branch = {
+		type: "branch_summary",
+		parentId: null,
+		fromId: "root",
+		timestamp: new Date(BASE_TIME).toISOString(),
+	} as const;
+	const plan = planHistoricalGroups([
+		entry(calls(["a"])),
+		{ ...branch, id: "empty", summary: "" },
+		entry(calls(["b"])),
+		{ ...branch, id: "visible", summary: "Earlier work" },
+		entry(calls(["c"])),
+	]);
+	assert.deepEqual(
+		plan.groups.map((group) => group.members.map((member) => member.id)),
+		[["a", "b"]],
+	);
+});
+
+test("only visible entries split consecutive calls on replay", () => {
+	resetTestConfig();
+	const meta = {
 		parentId: "entry-1",
 		timestamp: new Date(BASE_TIME + 1000).toISOString(),
-		customType: "test",
-	} as unknown as SessionEntry;
-	const cacheWarm = {
-		type: "usage",
-		id: "usage-1",
-		parentId: "entry-1",
-		timestamp: new Date(BASE_TIME + 2000).toISOString(),
-		kind: "cache_warm",
-	} as unknown as SessionEntry;
+	};
+	const notice = { ...meta, type: "custom_message", customType: "notice", content: "Progress" } as const;
 	const plan = planHistoricalGroups([
-		entry(calls(["a", "b"]), 0),
-		custom,
-		entry(calls(["c", "d"]), 3),
-		cacheWarm,
-		entry(calls(["e", "f"]), 4),
+		entry(calls(["a"])),
+		entry(result("a")),
+		{ ...meta, type: "custom", id: "state", customType: "preset:footer-request", data: {} },
+		entry(assistant([toolCall("b", "update_steps")])),
+		{ ...meta, type: "custom", id: "steps", customType: "pi-steps-state" },
+		{ ...notice, id: "hidden", display: false },
+		entry({ role: "custom", display: false }),
+		entry(assistant([toolCall("c", "memory_write"), toolCall("d", "update_steps")])),
+		{ ...notice, id: "shown", display: true },
+		entry(calls(["e", "f"])),
+		{ ...meta, type: "custom", id: "card", customType: "subagents:workflow", data: { name: "build" } },
+		entry(calls(["g", "h"])),
 	]);
-	assert.equal(plan.groups.length, 3);
 	assert.deepEqual(
 		plan.groups.map((group) => group.members.map((member) => member.id)),
 		[
-			["a", "b"],
-			["c", "d"],
+			["a", "b", "c", "d"],
 			["e", "f"],
+			["g", "h"],
 		],
 	);
-	assert.equal(plan.toolCallIds.size, 6);
+	assert.equal(plan.toolCallIds.size, 8);
 });
 
 test("an image in the middle keeps the prefix grouped", () => {

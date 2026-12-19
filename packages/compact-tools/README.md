@@ -4,6 +4,8 @@ Render-only stock Pi `1.10.0` extension that compresses tool rows into one-line 
 
 The harness preset loads this package from its installed checkout. Use `/compact-tools` (or `/compact-tools show|reload|group on|off|verbosity low|medium|high|thinking compact|native|preset quiet|balanced|verbose`) to inspect and adjust settings.
 
+Consecutive compact calls share one growing count across assistant turns. Prose starts a new run with the tools below it. Hidden messages and extension state leave the count intact. Displayed messages, workflow cards, enabled cache-warming notices, summaries and standalone tools separate runs. Reload, resume, tree navigation, compaction and regrouping apply the same rules to the retained transcript.
+
 ## Defaults and `verbosity`
 
 Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:

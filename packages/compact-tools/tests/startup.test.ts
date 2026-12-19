@@ -29,12 +29,13 @@ interface MockHost {
 	getMarkdownTransformer: () => { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions };
 }
 
-function makeHost(): MockHost {
+function makeHost(notices: { cacheWarming?: boolean } = {}): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
 	let resolver: ToolRendererResolver | undefined;
 	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
 	let markdownRegistration: { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions } | undefined;
 	const target: Record<string, unknown> = {
+		getSettings: () => ({ notices }),
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},
@@ -297,9 +298,8 @@ test("scoped registrations isolate config, grouping, rendered rows, and ignore h
 	}
 });
 
-test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
-	const host = makeHost();
-	const assistantEntry = (id: string, parentId: string | null, calls: [string, string][]): SessionEntry => ({
+function assistantEntry(id: string, parentId: string | null, calls: [string, string][]): SessionEntry {
+	return {
 		type: "message",
 		id,
 		parentId,
@@ -326,7 +326,64 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 			stopReason: "toolUse",
 			timestamp: Date.parse("2026-12-16T00:00:01.000Z"),
 		},
+	};
+}
+
+test("cache warming splits live and restored rows only while transcript notices are enabled", async () => {
+	const notices: { cacheWarming?: boolean } = {};
+	const host = makeHost(notices);
+	register(host.pi);
+	const entries: SessionEntry[] = [];
+	const ctx = {
+		hasUI: true,
+		ui: { notify() {} },
+		sessionManager: {
+			buildContextEntries: () => entries,
+			getLeafId: () => entries.at(-1)?.id ?? null,
+			getEntry: (id: string) => entries.find((entry) => entry.id === id),
+		},
+	};
+	for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+	const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const render = (id: string) =>
+		callTool(tool, { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences);
+	const warm = (id: string, parentId: string): SessionEntry => ({
+		type: "usage",
+		id,
+		parentId,
+		timestamp: "2026-12-16T00:00:01.000Z",
+		kind: "cache_warm",
+		provider: "test",
+		model: "test",
+		usage: {
+			input: 1,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 1,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
 	});
+	render("a");
+	entries.push(assistantEntry("m1", null, [["a", "a"]]), warm("u1", "m1"));
+	assert.deepEqual(render("b"), []);
+	entries.push(assistantEntry("m2", "u1", [["b", "b"]]));
+	for (const handler of host.handlers.get("session_tree") ?? []) await handler({}, ctx);
+	assert.match(render("a").join(""), /2 calls/);
+
+	notices.cacheWarming = true;
+	for (const handler of host.handlers.get("session_compact") ?? []) await handler({}, ctx);
+	assert.match(render("a").join(""), /read a/);
+	assert.match(render("b").join(""), /read b/);
+	render("c");
+	entries.push(assistantEntry("m3", "m2", [["c", "c"]]), warm("u2", "m3"));
+	assert.match(render("d").join(""), /read d/);
+});
+
+test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
+	const host = makeHost();
 	const compactionEntry = (id: string, summary: string): SessionEntry =>
 		({
 			type: "compaction",

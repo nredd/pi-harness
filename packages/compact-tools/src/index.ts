@@ -35,6 +35,8 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	// Scope mutable config and grouping state to this factory registration so
 	// concurrent sessions or cached in-process subagents never share row state.
 	const runtime = createRuntime();
+	// Pi binds getSettings after extension registration. Read it only for cache notices.
+	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
 	withRuntime(runtime, () => {
 		// Pi loads extensions (and this factory) before it rebuilds the transcript on
 		// /reload, while session_start runs after that rebuild. Loading the config here

@@ -1,10 +1,11 @@
 import type { SessionEntry, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { planImageDetach } from "./detach.ts";
-import { messageBreaksGroup, planHistoricalGroups } from "./history.ts";
+import { entryBreaksGroup, isToolCall, messageBreaksGroup, planHistoricalGroups } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
 import { currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
+import { recordOf } from "./util.ts";
 
 /**
  * A consecutive run of exploration tools. Only the first member (the head) paints;
@@ -136,7 +137,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	if (options.preserveMembers) {
 		existing = new Map(runtime.members);
 		runtime.currentGroup = undefined;
-		runtime.breakingMessage = undefined;
+		runtime.stream = undefined;
 		for (const member of runtime.members.values()) {
 			member.group = undefined;
 			member.detached = false;
@@ -261,7 +262,7 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 	// A restored row repaints through renderCall again (settings toggles walk every
 	// chat child); it must keep rendering standalone or in its seeded group instead of
 	// being adopted by whatever live run happens to be open.
-	if (runtime.historicalIds.has(toolCallId)) return undefined;
+	if (runtime.historicalIds.has(toolCallId) || runtime.stream?.calls.has(toolCallId)) return undefined;
 
 	if (!isGroupKind(toolName)) {
 		closeGroup();
@@ -466,7 +467,8 @@ function leadingCompactionId(entries: readonly SessionEntry[]): string | undefin
 	return first?.type === "compaction" ? first.id : undefined;
 }
 
-function hasCompactionSince(
+/** Apply intervening notices and report whether a compaction check is needed. */
+function scanAppendedEntries(
 	source: TranscriptSource,
 	leafId: string | null | undefined,
 	previousLeafId: string | null | undefined,
@@ -477,6 +479,9 @@ function hasCompactionSince(
 	while (cursor && cursor !== previousLeafId) {
 		const entry = source.getEntry(cursor);
 		if (!entry || entry.type === "compaction") return true;
+		// Pi can append a visible entry without a message_start event. Ordinary
+		// messages already went through the event handlers before persistence.
+		if (entry.type !== "message" && entryBreaksGroup(entry)) closeGroup();
 		cursor = entry.parentId;
 	}
 	return false;
@@ -508,7 +513,7 @@ export function syncBoundaryCompaction(): void {
 	const source = runtime.sessionManager;
 	if (!source) return;
 	const leafId = source.getLeafId?.();
-	if (!hasCompactionSince(source, leafId, runtime.leafId)) {
+	if (!scanAppendedEntries(source, leafId, runtime.leafId)) {
 		runtime.leafId = leafId;
 		return;
 	}
@@ -550,7 +555,7 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	runtime.headScheduled.clear();
 	runtime.currentGroup = undefined;
 	runtime.nextGroupId = 1;
-	runtime.breakingMessage = undefined;
+	runtime.stream = undefined;
 	if (stale.length === 0) return;
 	// Drop the painted rows before an optional repaint: the members are already
 	// unreachable, and a shutdown reset should not keep their strings alive.
@@ -561,6 +566,31 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 			for (const member of stale) member.invalidate?.();
 		});
 	});
+}
+
+/** Pi paints assistant prose above all of the turn's calls, even when text arrives last. */
+function breakBeforeTurn(calls: Set<string>, previousEnd: number | undefined): void {
+	const [firstId] = calls;
+	if (firstId === undefined) {
+		closeGroup();
+		return;
+	}
+	const first = memberOf(firstId);
+	const group = first?.group;
+	// A native row or a fresh run already separates these calls from the previous turn.
+	if (!group || group.members[0] === first) return;
+	const runtime = currentRuntime();
+	const prior: ToolGroup = {
+		id: runtime.nextGroupId++,
+		members: group.members.splice(0, group.members.indexOf(first)),
+		startedAt: group.startedAt,
+		endedAt: previousEnd,
+		closed: true,
+	};
+	for (const member of prior.members) member.group = prior;
+	group.startedAt = first.startedAt;
+	scheduleInvalidate(prior.members[0]);
+	scheduleInvalidate(first);
 }
 
 /** Public Pi events keep grouping boundaries independent of render order. */
@@ -585,24 +615,38 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	pi.on("message_start", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
 		syncBoundaryCompaction();
-		currentRuntime().breakingMessage = undefined;
-		if (messageBreaksGroup(event.message)) closeGroup();
+		const brokeGroup = messageBreaksGroup(event.message);
+		if (brokeGroup) closeGroup();
+		// Serial execution interleaves tool results with starts for the same batch.
+		if (recordOf(event.message)?.role === "assistant") {
+			const runtime = currentRuntime();
+			runtime.stream = { brokeGroup, blocks: 0, calls: new Set(), previousEnd: runtime.currentGroup?.endedAt };
+		}
 	});
 	pi.on("message_update", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
-		const runtime = currentRuntime();
-		// The streaming message object is reused across token updates; scanning its
-		// growing content on every token would be quadratic. Closing is idempotent,
-		// so remember the message that already broke the run and skip it.
-		if (event.message === runtime.breakingMessage) return;
-		if (messageBreaksGroup(event.message)) {
-			runtime.breakingMessage = event.message;
-			closeGroup();
+		const stream = currentRuntime().stream;
+		if (!stream) return;
+		// Pi clones each update. Once prose has closed the preceding run, later
+		// deltas belong to the tools already rendering below that prose.
+		if (!stream.brokeGroup && messageBreaksGroup(event.message)) {
+			stream.brokeGroup = true;
+			breakBeforeTurn(stream.calls, stream.previousEnd);
+		}
+		// InteractiveMode paints every call in order before execution. Include
+		// native rows here, since their renderers never invoke beginTool.
+		const content = recordOf(event.message)?.content;
+		if (!Array.isArray(content)) return;
+		while (stream.blocks < content.length) {
+			const part: unknown = content[stream.blocks++];
+			if (!isToolCall(part)) continue;
+			beginTool(part.id, part.name, part.arguments);
+			stream.calls.add(part.id);
 		}
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
-	// span several assistant turns; only visible user/assistant text, custom
-	// messages, and non-group tools close the run. Closing here made the first
+	// span several assistant turns; only visible messages, notices and
+	// non-group tools close the run. Closing here made the first
 	// read render alone while the following reads formed a new group.
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (ctx?.hasUI === false) return;

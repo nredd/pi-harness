@@ -118,6 +118,99 @@ function assistantMessage(
 	} as unknown as SessionEntry;
 }
 
+test("cloned updates leave the tools below assistant prose in one growing run", async () => {
+	resetGrouping();
+	const prior = row("read", "prior", { path: "prior.ts" }, readDefinition);
+	const text = { type: "text", text: "Checking." };
+	const call = { type: "toolCall", id: "first", name: "read", arguments: { path: "first.ts" } };
+	const message = { role: "assistant", content: [text, call] };
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	harness.emit("message_update", { message: { ...message, content: [text] } });
+	harness.emit("message_update", { message: { ...message } });
+	// Pi constructs the row on the first tool delta, before execution starts.
+	const first = new ToolExecutionComponent("read", call.id, call.arguments, {}, readDefinition, ui, cwd);
+	harness.emit("message_update", { message: { ...message } });
+	first.setArgsComplete();
+	harness.emit("tool_execution_start", { toolName: "read", toolCallId: call.id, args: call.arguments });
+	first.markExecutionStarted();
+	first.updateResult({ ...readResult("first.ts"), isError: false }, false);
+	harness.emit("message_start", { message: { role: "toolResult" } });
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	const next = row("read", "next", { path: "next.ts" }, readDefinition);
+	await tick();
+
+	assert.match(plain(prior.render(100))[1] ?? "", /^▸ read prior.ts/);
+	assert.match(plain(first.render(100))[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.deepEqual(next.render(100), []);
+});
+
+test("late prose separates earlier turns above the current turn's tools", async () => {
+	resetGrouping({ repaint: false });
+	const before = row("read", "earlier", { path: "earlier.ts" }, readDefinition);
+	const call = { type: "toolCall", id: "below", name: "read", arguments: { path: "below.ts" } };
+	const text = { type: "text", text: "Current turn" };
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	harness.emit("message_update", { message: { role: "assistant", content: [call] } });
+	const below = new ToolExecutionComponent("read", call.id, call.arguments, {}, readDefinition, ui, cwd);
+	await tick();
+	assert.deepEqual(below.render(80), []);
+	harness.emit("message_update", { message: { role: "assistant", content: [call, text] } });
+	await tick();
+	assert.match(plain(before.render(80))[1] ?? "", /^▸ read earlier.ts/);
+	assert.match(plain(below.render(80))[1] ?? "", /^▸ read …/);
+	below.setArgsComplete();
+	below.markExecutionStarted();
+	below.updateResult({ ...readResult("below.ts"), isError: false }, false);
+	assert.match(plain(below.render(80))[1] ?? "", /^▸ read below.ts/);
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	const next = row("read", "after", { path: "after.ts" }, readDefinition);
+	await tick();
+	assert.match(plain(below.render(80))[1] ?? "", /^▸ 2 calls/);
+	assert.deepEqual(next.render(80), []);
+});
+
+for (const separator of ["Agent", "edit"]) {
+	test(`streamed ${separator} splits once in transcript order`, async () => {
+		resetGrouping({ repaint: false });
+		const calls = ["read", separator, "read"].map((name, index) => ({
+			type: "toolCall",
+			id: `call-${index}`,
+			name,
+			arguments: { path: `${index}.ts` },
+		}));
+		harness.emit("message_start", { message: { role: "assistant", content: [] } });
+		// A single update can expose multiple blocks. Pi creates all the rows before starting execution.
+		harness.emit("message_update", { message: { role: "assistant", content: calls } });
+		const components = calls.map(
+			({ id, name, arguments: args }) =>
+				new ToolExecutionComponent(
+					name,
+					id,
+					args,
+					{},
+					harness.resolver(name, () => undefined),
+					ui,
+					cwd,
+				),
+		);
+		for (const component of components) component.setArgsComplete();
+		for (const [index, call] of calls.entries()) {
+			harness.emit("tool_execution_start", { toolCallId: call.id, toolName: call.name, args: call.arguments });
+			components[index]?.markExecutionStarted();
+			components[index]?.updateResult({ ...readResult(call.id), isError: false }, false);
+			harness.emit("message_start", { message: { role: "toolResult" } });
+		}
+		harness.emit("message_start", { message: { role: "assistant", content: [] } });
+		const next = row("read", "next", { path: "next.ts" }, readDefinition);
+		await tick();
+		const lines = components.map((component) => plain(component.render(100)).join(""));
+		assert.match(lines[0] ?? "", /^▸ read 0.ts/);
+		assert.ok(lines[1]);
+		assert.match(lines[2] ?? "", /^▸ 2 calls · read 2/);
+		assert.deepEqual(next.render(100), []);
+	});
+}
+
 test("native read keeps rendering when a compact run starts after it", async () => {
 	setConfig({ ...createDefaultConfig(), tools: { ...createDefaultConfig().tools, read: { mode: "native" } } });
 	try {

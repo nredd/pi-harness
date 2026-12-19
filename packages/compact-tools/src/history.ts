@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
+import { currentRuntime } from "./runtime.ts";
 import { recordOf } from "./util.ts";
 
 /** Seed data for one member of a historically reconstructed tool group. */
@@ -39,7 +40,8 @@ interface PlannedGroup extends HistoricalGroupSeed {
 
 type UnknownRecord = Record<string, unknown>;
 
-function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
+/** Recognize the tool blocks Pi renders in streamed and persisted assistant messages. */
+export function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
 	const record = recordOf(part);
 	return Boolean(
 		record && record.type === "toolCall" && typeof record.id === "string" && typeof record.name === "string",
@@ -78,7 +80,8 @@ export function messageBreaksGroup(message: unknown): boolean {
 	const record = recordOf(message);
 	if (!record) return false;
 	const role = record.role;
-	if (role === "user" || role === "custom" || role === "bashExecution") return true;
+	if (role === "custom") return Boolean(record.display);
+	if (role === "user" || role === "bashExecution") return true;
 	if (role === "compactionSummary" || role === "branchSummary") return true;
 	if (role !== "assistant") return false;
 
@@ -89,6 +92,16 @@ export function messageBreaksGroup(message: unknown): boolean {
 		const block = recordOf(part);
 		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
 	});
+}
+
+/** Whether a non-message entry puts visible content between tool rows. */
+export function entryBreaksGroup(entry: SessionEntry): boolean {
+	if (entry.type === "custom_message") return entry.display;
+	// Pi hides appendEntry state unless an extension registers a renderer.
+	// The harness renders settled workflow cards, but not its bookkeeping.
+	if (entry.type === "custom") return entry.customType === "subagents:workflow" && Boolean(entry.data);
+	if (entry.type === "usage") return entry.kind === "cache_warm" && currentRuntime().showCacheWarming?.() === true;
+	return entry.type === "compaction" || (entry.type === "branch_summary" && Boolean(entry.summary));
 }
 
 /**
@@ -106,18 +119,10 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 	for (const entry of entries) {
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
-		// These entry types render as an intervening summary, custom entry, or
-		// cache-warming notice between tool rows.
-		if (
-			entry.type === "custom_message" ||
-			entry.type === "custom" ||
-			(entry.type === "usage" && entry.kind === "cache_warm") ||
-			entry.type === "compaction" ||
-			entry.type === "branch_summary"
-		) {
-			current = endRun(current);
+		if (entry.type !== "message") {
+			if (entryBreaksGroup(entry)) current = endRun(current);
+			continue;
 		}
-		if (entry.type !== "message") continue;
 
 		const message = entry.message;
 		const record = recordOf(message);
