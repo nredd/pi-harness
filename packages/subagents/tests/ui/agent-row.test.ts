@@ -481,9 +481,18 @@ describe("quiet Agent rows", () => {
 		expect(show(quietRow(settled, undefined).render(140)[0])).toBe(head + stats);
 		for (const width of [140, 80]) {
 			expect(show(quietRow(failed, undefined).render(width)[0])).toBe(
-				`${head}<error>✗</> <dim>error: timeout</> <dim>·</> <dim>4s</>`,
+				`${head}<error>✗</> <error>error: timeout</> <dim>·</> <dim>4s</>`,
 			);
 		}
+		// A run cut off at its turn limit failed too; a stopped one did not.
+		const aborted = makeDetails({ status: "aborted", durationMs: 4_000, tokens: "" });
+		expect(show(quietRow(aborted, undefined).render(140)[0])).toBe(
+			`${head}<error>✗</> <error>aborted (max turns exceeded)</> <dim>·</> <dim>4s</>`,
+		);
+		const stopped = makeDetails({ status: "stopped", durationMs: 4_000, tokens: "" });
+		expect(show(quietRow(stopped, undefined).render(140)[0])).toBe(
+			`${head}<dim>■</> <dim>stopped</> <dim>·</> <dim>4s</>`,
+		);
 		// Crowded, `Interacted with` gives way first, then whole statistics; what remains keeps its tones.
 		expect(show(quietRow(settled, undefined).render(80)[0])).toBe(short + stats);
 		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(

@@ -2853,6 +2853,7 @@ Terse command-style prompts produce shallow, generic work.
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
 			// A collapsed row that did not fail is a quiet line: no tint, the indent of
 			// collapsed tool activity, muted words and the agent name as the one accent.
+			// A configured agent color is that accent, as text instead of a badge.
 			// A failed, blocked or expanded row keeps its tinted block. There a badge
 			// closes its own background, which would clear the row tint for the rest
 			// of the line, so the badge restores it when painted. During /export
@@ -2874,6 +2875,7 @@ Terse command-style prompts produce shallow, generic work.
 			const desc = typeof args.description === "string" ? args.description : "";
 			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: quiet ? "accent" : "toolTitle",
+				plain: quiet,
 				restoreBackground: rowBackground || undefined,
 				bold: true,
 			});

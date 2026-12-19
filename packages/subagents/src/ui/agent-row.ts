@@ -148,14 +148,17 @@ export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 	return details.status === "running" || details.status === "queued";
 }
 
-/** The icon and wording for a run's state, reading the record when the details are not final. */
+/**
+ * The icon, wording and text color for a run's state, reading the record when the details are
+ * not final. A failed run's wording takes the error color with its icon, so it stands out on a quiet row.
+ */
 function statusOf(
 	details: AgentDetails,
 	record: Pick<AgentRecord, "status" | "error"> | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
-): { icon: string; text: string } {
+): { icon: string; text: string; tone?: "error" } {
 	// A terminal result is the tool's own verdict (it also knows the worktree note
 	// and the final error). Only a non-final one is replaced by the live record.
 	const status = TERMINAL.has(details.status) ? details.status : (record?.status ?? details.status);
@@ -169,9 +172,13 @@ function statusOf(
 		case "stopped":
 			return { icon: theme.fg("dim", "■"), text: "stopped" };
 		case "aborted":
-			return { icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
+			return { icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)", tone: "error" };
 		case "error":
-			return { icon: theme.fg("error", "✗"), text: `error: ${record?.error ?? details.error ?? "unknown"}` };
+			return {
+				icon: theme.fg("error", "✗"),
+				text: `error: ${record?.error ?? details.error ?? "unknown"}`,
+				tone: "error",
+			};
 		case "queued":
 			return { icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
 		default: {
@@ -206,7 +213,7 @@ export function agentRowSummary(
 	const launch = !record && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
 	const verdict = saved && TERMINAL.has(saved.status) ? saved : record;
-	const { icon, text } = statusOf(details, verdict, activity, theme, now);
+	const { icon, text, tone } = statusOf(details, verdict, activity, theme, now);
 
 	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
 	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
@@ -220,7 +227,7 @@ export function agentRowSummary(
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
 	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
-	const head = fgPreservingNestedStyles(theme, "dim", text);
+	const head = fgPreservingNestedStyles(theme, tone ?? "dim", text);
 	const stats = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p));
 	return withLeadingFlag(
 		`${icon} `,

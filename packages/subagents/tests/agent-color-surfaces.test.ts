@@ -89,12 +89,14 @@ describe("custom agent color runtime surfaces", () => {
 					.render(120)
 					.join("\n");
 			// Collapsed and not failed, running or settled, the row is a quiet line: no row tint,
-			// the two-column indent of collapsed tool activity, muted words around the badge.
+			// the two-column indent of collapsed tool activity, muted words around the name. The
+			// agent color is the name's foreground there, so no background is left on the line.
 			for (const isPartial of [true, false]) {
 				const quiet = render({ isPartial, isError: false, outputPad: 1 });
 				expect(quiet).not.toMatch(/<tool\w+Bg>/);
+				expect(quiet).not.toContain("\u001b[48;");
 				expect(quiet.trimEnd()).toBe(
-					`   <muted>▸ Interacted with </muted>${PURPLE_BACKGROUND}\u001b[38;2;0;0;0m* ${DISPLAY_NAME} *\u001b[39m\u001b[49m` +
+					`   <muted>▸ Interacted with </muted>\u001b[38;2;130;125;189m*${DISPLAY_NAME}*\u001b[39m` +
 						"  <muted>Review this change</muted>",
 				);
 			}

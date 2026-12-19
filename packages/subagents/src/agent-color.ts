@@ -56,6 +56,8 @@ export interface AgentNameStyle {
 	fallbackColor?: string;
 	/** Reapply an enclosing background after the badge instead of resetting it. */
 	restoreBackground?: string;
+	/** Draw a valid agent color as the name's foreground, with no background and no padding. */
+	plain?: boolean;
 	bold?: boolean;
 }
 
@@ -115,7 +117,8 @@ function relativeLuminance({ r, g, b }: Rgb): number {
 }
 
 /**
- * Render one name as a padded background badge when `color` is valid. Claude
+ * Render one name as a padded background badge when `color` is valid, or as text in that
+ * color when `style.plain` is set (a quiet row carries no background). Claude
  * Code uses one inverse color for every badge's text; black or white is picked
  * by WCAG contrast here instead, so each palette entry stays readable. Invalid
  * or omitted colors preserve the caller's existing theme styling.
@@ -127,13 +130,12 @@ export function renderAgentNameLabel(
 	style: AgentNameStyle = {},
 ): string {
 	const resolved = resolveAgentColor(color);
-	if (!resolved) {
-		const text = style.bold ? theme.bold(name) : name;
-		return style.fallbackColor ? theme.fg(style.fallbackColor, text) : text;
-	}
+	const text = style.bold ? theme.bold(name) : name;
+	if (!resolved) return style.fallbackColor ? theme.fg(style.fallbackColor, text) : text;
 
 	const rgb = parseHex(resolved);
 	const quantized = (theme.getColorMode?.() ?? "truecolor") === "256color" ? rgbTo256(rgb) : undefined;
+	if (style.plain) return `${ansiColor("foreground", quantized?.index ?? rgb)}${text}\u001b[39m`;
 	const shown = quantized?.rgb ?? rgb;
 	const contrasting = relativeLuminance(shown) > 0.179 ? BLACK : WHITE;
 	const label = style.bold ? theme.bold(` ${name} `) : ` ${name} `;

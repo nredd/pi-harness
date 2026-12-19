@@ -6,6 +6,8 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
+import registerCompactTools from "../../../compact-tools/src/index.ts";
+import planMode from "../../../plan-mode/src/plan-mode.ts";
 import { deferred, GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
 import { loadExtension } from "./support.ts";
 
@@ -38,7 +40,12 @@ afterEach(async () => {
 });
 
 /** All fixtures and extension clocks belong to this test; no installed package/config discovery. */
-async function start(columns: number, rows: number, factories: ExtensionFactory[] = []): Promise<Harness> {
+async function start(
+	columns: number,
+	rows: number,
+	factories: ExtensionFactory[] = [],
+	extraTools: string[] = [],
+): Promise<Harness> {
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
 	writeFileSync(join(cwd, "notes.txt"), "alpha\nbeta\n");
@@ -60,6 +67,7 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 			"update_steps",
 			"Agent",
 			"get_subagent_result",
+			...extraTools,
 		],
 		extensionFactories: factories,
 	});
@@ -556,4 +564,52 @@ it.each([
 		["Agent", Date.parse("2001-06-01T12:00:00Z")],
 		[FINAL, Date.parse("2002-06-01T12:00:00Z")],
 	]);
+});
+
+it("collapsed tool activity, an Agent row and a Plan row start in the same column", async () => {
+	stack = await GoalStack.create();
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("Missing child provider");
+	const h = await start(
+		120,
+		40,
+		[await stack.subagents(), stack.router([{ provider: "kid", id: "child" }]), registerCompactTools, planMode],
+		["plan_mode_question", "plan_mode_complete"],
+	);
+	child.setResponses([fauxAssistantMessage("CHILD DONE")]);
+	h.setResponses([
+		fauxAssistantMessage([fauxToolCall("read", { path: "notes.txt" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage(
+			[
+				fauxToolCall("Agent", {
+					subagent_type: "general-purpose",
+					description: "count files",
+					prompt: "count the files",
+					model: "kid/child",
+					run_in_background: false,
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
+		fauxAssistantMessage(FINAL),
+	]);
+	await host.submit("go");
+	expect(outcomes(h, "Agent").map((r) => r.isError)).toEqual([false]);
+	await h.session.prompt("/plan start");
+	h.setResponses([
+		fauxAssistantMessage([fauxToolCall("plan_mode_complete", { plan: "# Tiny plan\n\n- Do it.\n" })], {
+			stopReason: "toolUse",
+		}),
+	]);
+	// The turn stays open after the proposal in this fixture; disposal aborts it, and a prompt
+	// that failed earlier shows up as a missing row below.
+	void h.session.prompt("plan it").catch(() => {});
+	// Wait on painted frames: this stack freezes timers, so a polling timeout would never fire.
+	for (let frame = 0; frame < 200 && !host.viewport().some((row) => row.includes("plan proposed")); frame++) {
+		await host.settle();
+	}
+	const columns = [/read notes\.txt/, /count files · ✓ done/, /plan proposed · Tiny plan/].map((row) =>
+		host.viewport()[rowOf(host, row)]?.indexOf("▸"),
+	);
+	expect(columns).toEqual([3, 3, 3]);
 });

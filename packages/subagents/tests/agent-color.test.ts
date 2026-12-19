@@ -50,6 +50,21 @@ describe("renderAgentNameLabel", () => {
 		expect(neutral).toContain("\u001b[48;5;244m");
 	});
 
+	it("draws a plain name in the agent color without a background or padding", () => {
+		const ansiTheme = { ...theme, bold: (text: string) => `\u001b[1m${text}\u001b[22m` };
+		expect(renderAgentNameLabel("Reviewer", "purple", ansiTheme, { plain: true, bold: true })).toBe(
+			"\u001b[38;2;130;125;189m\u001b[1mReviewer\u001b[22m\u001b[39m",
+		);
+		// 256-color terminals get the quantized color; no color keeps the caller's fallback.
+		const indexed = { ...theme, getColorMode: () => "256color" as const };
+		expect(renderAgentNameLabel("Reviewer", "#C430C4", indexed, { plain: true })).toBe(
+			"\u001b[38;5;170mReviewer\u001b[39m",
+		);
+		expect(renderAgentNameLabel("Reviewer", undefined, theme, { plain: true })).toBe(
+			renderAgentNameLabel("Reviewer", undefined, theme),
+		);
+	});
+
 	it("restores an enclosing tool background after the badge", () => {
 		const label = renderAgentNameLabel("Reviewer", "purple", theme, {
 			restoreBackground: "\u001b[48;2;1;2;3m",

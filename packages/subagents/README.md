@@ -235,7 +235,7 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
   ▸ Interacted with Plan @planner  design the cache · ✓ done · 41s
 ```
 
-Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns), muted words and dim details. The agent name is the one accent (a configured agent color keeps its badge) and the status icon carries the outcome. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card; export snapshots are unchanged.
+Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns), muted words and dim details. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. The status icon carries the outcome, and an agent that ended in `error` or was aborted at its turn limit shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card; export snapshots are unchanged.
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
