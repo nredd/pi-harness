@@ -81,6 +81,7 @@ interface RenderOptions {
 	error?: boolean;
 	width?: number;
 	argsComplete?: boolean;
+	outputPad?: number;
 }
 
 function asRenderers(def: unknown): ToolRenderers | undefined {
@@ -120,13 +121,13 @@ function createComponent(
 	toolName: string,
 	args: Record<string, unknown>,
 	result: ResultInput | undefined,
-	{ definition, error = false, argsComplete = Boolean(result) }: RenderOptions = {},
+	{ definition, error = false, argsComplete = Boolean(result), outputPad }: RenderOptions = {},
 ) {
 	const component = new ToolExecutionComponent(
 		toolName,
 		`id-${toolName}-${Math.random()}`,
 		args,
-		{},
+		{ outputPad },
 		asRenderers(definition),
 		ui,
 		cwd,
@@ -864,12 +865,12 @@ test("consecutive reads collapse into a group card and expand all members", asyn
 
 	const collapsed = plain(a.render(78));
 	assert.equal(collapsed.length, 2);
-	assert.match(collapsed[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(collapsed[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	assert.equal(b.render(78).length, 0, "hidden member must render zero rows");
 
 	a.setExpanded(true);
 	const expanded = plain(a.render(78));
-	assert.match(expanded[1] ?? "", /^▾ 2 calls · read 2/);
+	assert.match(expanded[1] ?? "", /^▾ 2 calls · read\b(?! \d)/);
 	assert.ok(expanded.some((line) => /^✓ read src\/a\.ts/.test(line)));
 	assert.ok(expanded.some((line) => /^✓ read src\/b\.ts/.test(line)));
 	assert.ok(expanded.some((line) => line.includes("src/a.ts · lines 1-40 of 120")));
@@ -907,7 +908,7 @@ test("an expanded group member shows text when the host renders an empty block",
 
 		a.setExpanded(true);
 		const expanded = plain(a.render(78));
-		assert.match(expanded[1] ?? "", /^▾ 2 calls · edit 2/, "the two edits form a group");
+		assert.match(expanded[1] ?? "", /^▾ 2 calls · edit\b(?! \d)/, "the two edits form a group");
 		assert.ok(
 			expanded.some((line) => line.includes("0hr|alpha")),
 			"member body falls back to the receipt",
@@ -941,7 +942,7 @@ test("an expanded grouped edit draws the diff kept in details", async () => {
 
 		a.setExpanded(true);
 		const body = plain(a.render(78)).join("\n");
-		assert.match(body, /^▾ 2 calls · edit 2/m, "the two edits form a group");
+		assert.match(body, /^▾ 2 calls · edit\b(?! \d)/m, "the two edits form a group");
 		assert.match(body, /@@ -1,1 \+1,1 @@/, "the member body shows the diff payload");
 		assert.match(body, /^\+b$/m);
 	} finally {
@@ -1045,8 +1046,9 @@ test("group duration uses the shared minute formatting", async () => {
 	const group = memberOf(callIdOf(a))?.group;
 	assert.ok(group);
 	group.closed = true;
-	group.endedAt = Date.now();
-	group.startedAt = group.endedAt - 119_600;
+	const [head, last] = group.members;
+	assert.ok(head && last);
+	last.finishedAt = head.startedAt + 119_600;
 
 	const line = plain(a.render(78))[1];
 	assert.match(line ?? "", /· 2m 0s$/);
@@ -1070,7 +1072,7 @@ test("an already-painted first read upgrades to the five-call group", async () =
 	}
 	await tick();
 
-	assert.match(plain(first.render(78))[1] ?? "", /^▸ 5 calls · read 5/);
+	assert.match(plain(first.render(78))[1] ?? "", /^▸ 5 calls · read\b(?! \d)/);
 	for (const member of rest) assert.equal(member.render(78).length, 0);
 });
 
@@ -1099,6 +1101,7 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	// Errored grep detaches so the error is surfaced standalone.
 	const readLines = plain(read.render(78));
 	const failedLines = plain(failed.render(78));
+	assert.ok(failed.render(78)[1]?.includes("\x1b[48;"), "a failure keeps its highlighted row");
 	assert.match(readLines[1] ?? "", /^▸ read src\/a\.ts/);
 	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
 	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
@@ -1115,7 +1118,7 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	assert.ok(okMember && errMember);
 	okMember.detached = false;
 	errMember.detached = false;
-	const syntheticGroup = { id: 77, members: [okMember, errMember], startedAt: 0, closed: true };
+	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true };
 	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
 	const cardLines = plain(card.render(78));
 	assert.equal(cardLines.length, 2);
@@ -1127,7 +1130,152 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	assert.ok(bottom && !bottom.includes("\x1b["), `bottom spacer must be transparent: ${JSON.stringify(bottom)}`);
 });
 
-test("a live group shows partial pending work as N running", async () => {
+test("one muted line grows from a single call to the current work and settles in place", async () => {
+	resetGrouping();
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	const shell = resolveTool("bash", () => createBashToolDefinition(cwd));
+	const first = createComponent("read", { path: "notes.md" }, undefined, { definition: read, outputPad: 0 });
+	const activity = () => {
+		const rows = first.render(80);
+		assert.equal(rows.length, 2);
+		const line = rows[1] ?? "";
+		assert.ok(!line.includes("\x1b[48;"), "no background block");
+		assert.ok(!line.includes("\x1b[1m"), "no bold");
+		assert.ok(line.includes("\x1b[38;"), "one muted foreground");
+		assert.equal(visibleWidth(line), 80);
+		return stripTerminalSequences(line).trimEnd();
+	};
+	assert.equal(activity(), "  ▸ read …");
+	first.setArgsComplete();
+	first.markExecutionStarted();
+	assert.equal(activity(), "  ▸ read notes.md · reading…");
+	first.updateResult({ content: [{ type: "text", text: "one line" }], details: {}, isError: false }, false);
+	assert.equal(activity(), "  ▸ read notes.md · 1 line");
+
+	const second = createComponent("bash", { command: "echo unfinished" }, undefined, { definition: shell });
+	await tick();
+	assert.equal(activity(), "  ▸ 2 calls · Running…");
+	second.updateArgs({ command: "npm test" });
+	second.setArgsComplete();
+	second.markExecutionStarted();
+	await tick();
+	assert.equal(activity(), "  ▸ 2 calls · Running npm test");
+	// A queued call must not displace the one that is executing.
+	const third = createComponent("read", { path: "other.md" }, undefined, { definition: read });
+	await tick();
+	assert.equal(activity(), "  ▸ 3 calls · Running npm test");
+	second.updateResult({ content: [{ type: "text", text: "ok" }], details: {}, isError: false }, false);
+	await tick();
+	assert.equal(activity(), "  ▸ 3 calls · Reading…");
+	third.setArgsComplete();
+	third.markExecutionStarted();
+	assert.equal(activity(), "  ▸ 3 calls · Reading other.md");
+	third.updateResult({ content: [{ type: "text", text: "one line" }], details: {}, isError: false }, false);
+	await tick();
+	assert.match(activity(), /^ {2}▸ 3 calls · read 2 · bash 1 · notes\.md \+2$/);
+	assert.equal(stripTerminalSequences(first.render(20)[1] ?? "").trimEnd(), "▸ 3 calls");
+	assert.deepEqual(second.render(80), []);
+	assert.deepEqual(third.render(80), []);
+
+	first.setExpanded(true);
+	assert.ok(first.render(80)[1]?.includes("\x1b[48;"), "ctrl+o keeps the tinted card");
+	assert.ok(plain(first.render(80)).some((line) => line.includes("other.md")));
+	first.setExpanded(false);
+	assert.match(activity(), /^ {2}▸ 3 calls/);
+});
+
+test("only a collapsed compact call that did not fail drops its block", () => {
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	const ok = { content: [{ type: "text", text: "one line" }], details: {} };
+	const tinted = (lines: readonly string[]) => lines.slice(1).map((line) => line.includes("\x1b[48;"));
+	const texts = (lines: readonly string[]) => lines.slice(1).map((line) => stripTerminalSequences(line).trimEnd());
+
+	const quiet = renderWith("read", { path: "a.ts" }, ok, { definition: read });
+	assert.deepEqual(texts(quiet), ["   ▸ read a.ts · 1 line"]);
+	assert.deepEqual(tinted(quiet), [false]);
+	resetGrouping();
+	assert.deepEqual(texts(renderWith("read", { path: "a.ts" }, ok, { definition: read, width: 30 })), [" ▸ read a.ts"]);
+
+	resetGrouping();
+	const failed = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true });
+	assert.deepEqual(texts(failed), [" ✗ read a.ts", "   ✗ one line"]);
+	assert.deepEqual(tinted(failed), [true, true]);
+
+	resetGrouping();
+	assert.ok(tinted(renderWith("read", { path: "a.ts" }, ok, { definition: read, expanded: true })).every(Boolean));
+
+	resetGrouping();
+	const config = createDefaultConfig();
+	config.tools.read = { mode: "preview" };
+	setConfig(config);
+	const preview = renderWith("read", { path: "a.ts" }, ok, { definition: resolveTool("read", () => undefined) });
+	assert.deepEqual(texts(preview), [" ▸ read a.ts · 1 line", "   one line"]);
+	assert.deepEqual(tinted(preview), [true, true]);
+});
+
+test("the current action stays on one line at every width", async () => {
+	resetGrouping();
+	const first = createComponent(
+		"read",
+		{ path: "intro.md" },
+		{ content: [], details: {} },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)), outputPad: 0 },
+	);
+	const second = createComponent("bash", { command: `printf '\\n'\n  ${"文".repeat(80)}` }, undefined, {
+		definition: resolveTool("bash", () => createBashToolDefinition(cwd)),
+		argsComplete: true,
+	});
+	second.markExecutionStarted();
+	await tick();
+	for (let width = 1; width <= 140; width++) {
+		const lines = first.render(width);
+		assert.equal(lines.length, 2);
+		const title = plain(lines)[1] ?? "";
+		assert.ok(visibleWidth(lines[1] ?? "") <= width);
+		assert.doesNotMatch(title, /[\n\r]|intro/);
+		if (width >= 9) assert.match(title, /^▸ 2 calls/);
+		if (width >= 20) assert.match(title, /^▸ 2 calls · Running/);
+		if (width >= 34) assert.match(title, /^▸ 2 calls · Running printf /);
+	}
+	assert.equal(plain(first.render(19))[1], "▸ 2 calls");
+	assert.match(plain(first.render(54))[1] ?? "", /^▸ 2 calls · Running printf .*…$/);
+});
+
+test("live actions name the work and withhold arbitrary tool arguments", async () => {
+	const actions: [string, Record<string, unknown>, string][] = [
+		["read", { path: "a.ts" }, "Reading a.ts"],
+		["write", { path: "out.txt" }, "Writing out.txt"],
+		["edit", { path: "next.txt" }, "Editing next.txt"],
+		["grep", { pattern: "alpha" }, 'Searching "alpha"'],
+		["ls", { path: "src" }, "Listing src"],
+		["find", { pattern: "*.ts" }, 'Finding "*.ts"'],
+		["powershell", { command: "Get-Date" }, "Running Get-Date"],
+		["update_steps", { steps: [] }, "Updating steps"],
+		["memory_write", { content: "example body" }, "Saving memory"],
+		["sample_tool", { value: "example input" }, "Running sample_tool"],
+	];
+	for (const [name, args, action] of actions) {
+		resetGrouping();
+		const config = createDefaultConfig();
+		config.tools[name] = { mode: "compact" };
+		setConfig(config);
+		const first = createComponent(
+			"read",
+			{ path: "first.md" },
+			{ content: [], details: {} },
+			{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
+		);
+		const next = createComponent(name, args, undefined, {
+			definition: resolveTool(name, () => undefined),
+			argsComplete: true,
+		});
+		next.markExecutionStarted();
+		await tick();
+		assert.equal(plain(first.render(80))[1], `▸ 2 calls · ${action}`);
+	}
+});
+
+test("a live group shows the pending read instead of an earlier target", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const done = createComponent(
@@ -1142,9 +1290,10 @@ test("a live group shows partial pending work as N running", async () => {
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
+	assert.equal(plain(done.render(78))[1], "▸ 2 calls · Reading…");
+	done.setExpanded(true);
 	const line = plain(done.render(78))[1];
-	assert.match(line ?? "", /^▸ 2 calls · read 2/);
-	assert.match(line ?? "", /· 1 running/);
+	assert.match(line ?? "", /^▾ 2 calls · read\b(?! \d) · 1 running/);
 	assert.doesNotMatch(line ?? "", /· \d+(?:\.\d+)?(?:ms|s)\b/);
 });
 
@@ -1176,11 +1325,11 @@ test("a live group still counts a kind that left grouping.kinds", async () => {
 	setConfig(config);
 
 	const line = plain(first.render(78))[1] ?? "";
-	assert.match(line ?? "", /^▸ 2 calls · read 2/, "the open run keeps its members and count");
+	assert.match(line ?? "", /^▸ 2 calls · read\b(?! \d)/, "the open run keeps its members and count");
 	assert.match(line ?? "", /src\/a\.ts \+1/);
 });
 
-test("a fully pending live group shows running… and no duration", async () => {
+test("a fully pending live group hides unfinished arguments and duration", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
@@ -1188,7 +1337,7 @@ test("a fully pending live group shows running… and no duration", async () => 
 	await tick();
 
 	const line = plain(first.render(60))[1];
-	assert.match(line ?? "", /^▸ 2 calls · running…$/);
+	assert.equal(line, "▸ 2 calls · Reading…");
 });
 
 test("a failed and pending group shows both states", async () => {
@@ -1218,27 +1367,35 @@ test("a failed and pending group shows both states", async () => {
 	assert.ok(failedMember && pendingMember);
 	failedMember.detached = false;
 	pendingMember.detached = false;
-	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], startedAt: 0, closed: false };
-	const line = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78))[0] ?? "";
-	assert.match(line ?? "", /1 failed/);
-	assert.match(line ?? "", /1 running/);
+	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], closed: false };
+	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
+	const line = plain(card.render(78))[0] ?? "";
+	assert.equal(line, "▸ 2 calls · read · 1 failed · 1 running · src/a.ts +1");
+	// A narrow row keeps the failure, then the live state, ahead of kinds and targets.
+	assert.equal(plain(card.render(40))[0], "▸ 2 calls · read · 1 failed · 1 running");
+	assert.equal(plain(card.render(32))[0], "▸ 2 calls · 1 failed · 1 running");
+	assert.equal(plain(card.render(24))[0], "▸ 2 calls · 1 failed");
+	assert.equal(plain(card.render(18))[0], "▸ 2 calls · read");
+	assert.equal(plain(card.render(12))[0], "▸ 2 calls");
 	assert.doesNotMatch(line ?? "", /1 passed/);
 });
 
-test("group head drops metadata at narrow width breakpoints", async () => {
+test("the collapsed header names the current action and expands to the full breakdown", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
-	const at40 = plain(first.render(40))[1];
-	assert.equal(at40, "▸ 2 calls");
-	assert.equal(plain(first.render(52))[1], "▸ 2 calls · running…");
-	assert.match(plain(first.render(62))[1] ?? "", /^▸ 2 calls · read 2 · running…$/);
-	assert.match(plain(first.render(72))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(78))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(120))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	for (const width of [40, 52, 62, 72, 78, 120]) assert.equal(plain(first.render(width))[1], "▸ 2 calls · Reading…");
+	first.setExpanded(true);
+	// The live state claims its cells first, then the kind, then the target.
+	assert.equal(plain(first.render(12))[1], "▾ 2 calls");
+	assert.equal(plain(first.render(22))[1], "▾ 2 calls · running…");
+	assert.equal(plain(first.render(29))[1], "▾ 2 calls · read · running…");
+	assert.equal(plain(first.render(40))[1], "▾ 2 calls · read · running…");
+	assert.equal(plain(first.render(44))[1], "▾ 2 calls · read · running… · src/a.ts +1");
+	assert.equal(plain(first.render(120))[1], "▾ 2 calls · read · running… · src/a.ts +1");
 });
 
 test("expanded groups clip across multiple text blocks", async () => {
@@ -1274,6 +1431,145 @@ test("expanded groups clip across multiple text blocks", async () => {
 	const lines = plain(first.render(78));
 	assert.ok(lines.some((line) => line.includes("read a.txt")));
 	assert.ok(lines.some((line) => line.includes("read b.txt")));
+});
+
+function leftClick(y: number, height: number): TuiMouseEvent {
+	return {
+		type: "click",
+		button: "left",
+		x: 1,
+		y,
+		screenX: 1,
+		screenY: y,
+		width: 78,
+		height,
+		shift: false,
+		alt: false,
+		ctrl: false,
+	};
+}
+
+async function checklistGroup(total: number, heading: string, shown = total, lastTitle = `Task ${total}`) {
+	resetGrouping();
+	const steps = Array.from({ length: total }, (_, i) => ({ title: `Task ${i + 1}`, status: "done" }));
+	if (lastTitle !== `Task ${total}`) steps.splice(-1, 1, { title: lastTitle, status: "in_progress" });
+	const lines = [heading, ...steps.slice(0, shown).map((step) => `  ✓ ${step.title} (done)`)];
+	const first = createComponent(
+		"update_steps",
+		{ steps },
+		{ content: [{ type: "text", text: "updated" }] },
+		{
+			definition: resolveTool("update_steps", () => ({
+				renderResult: () => ({ render: () => lines, invalidate() {} }),
+			})),
+		},
+	);
+	createComponent(
+		"read",
+		{ path: "steps.txt" },
+		{ content: [{ type: "text", text: "Task from file" }] },
+		{ definition: resolveTool("read", () => ({})) },
+	);
+	await tick();
+	first.setExpanded(true);
+	return first;
+}
+
+test("a checklist heading yields its preview row to a step when the title shows the count", async () => {
+	const first = await checklistGroup(6, "\x1b[35mSteps\x1b[0m [6/6]  ");
+	const preview = plain(first.render(78));
+	const start = preview.findIndex((line) => line.startsWith("▸ ✓ update_steps steps · 6/6 done"));
+	assert.deepEqual(preview.slice(start + 1, start + 6), [
+		"✓ Task 1 (done)",
+		"✓ Task 2 (done)",
+		"✓ Task 3 (done)",
+		"✓ Task 4 (done)",
+		"… 2 more lines · click to expand",
+	]);
+	assert.ok(!preview.includes("Steps [6/6]"));
+
+	assert.equal(first.handleMouse(leftClick(start + 5, preview.length))?.handled, true);
+	const full = plain(first.render(78));
+	assert.ok(full.includes("✓ Task 6 (done)"));
+	assert.ok(!full.some((line) => line.includes("more line") || line === "Steps [6/6]"));
+});
+
+test("four steps fit without a disclosure and a clipped title keeps the heading", async () => {
+	const first = await checklistGroup(4, "Steps [4/4]");
+	const lines = plain(first.render(78));
+	assert.ok(lines.includes("✓ update_steps steps · 4/4 done"));
+	assert.ok(lines.includes("✓ Task 4 (done)"));
+	assert.ok(!lines.some((line) => line.includes("more line") || line === "Steps [4/4]"));
+
+	// Below 50 columns the title drops its stats, so the heading is the only count.
+	const narrow = plain(first.render(40));
+	assert.ok(narrow.includes("Steps [4/4]"));
+	assert.ok(narrow.some((line) => line.startsWith("… 1 more line")));
+});
+
+test("a checklist heading with different progress or no steps under it stays", async () => {
+	const stale = await checklistGroup(2, "Steps [1/2]");
+	assert.ok(plain(stale.render(78)).includes("Steps [1/2]"));
+	const bare = await checklistGroup(3, "Steps [3/3]", 0);
+	assert.ok(plain(bare.render(78)).includes("Steps [3/3]"));
+
+	// Another tool can print the same heading under a title that happens to carry the count.
+	resetGrouping();
+	const read = resolveTool("read", () => ({}));
+	const quoted = createComponent(
+		"read",
+		{ path: "notes · 2/2 done" },
+		{ content: [{ type: "text", text: "Steps [2/2]\nfrom the file" }] },
+		{ definition: read },
+	);
+	createComponent("read", { path: "b.txt" }, { content: [{ type: "text", text: "b" }] }, { definition: read });
+	await tick();
+	quoted.setExpanded(true);
+	const lines = plain(quoted.render(78));
+	assert.ok(lines.some((line) => line.startsWith("✓ read notes · 2/2 done")));
+	assert.ok(lines.includes("Steps [2/2]"));
+});
+
+test("the overflow hint stays whole at narrow widths and keeps its click target", async () => {
+	resetGrouping();
+	const definition = resolveTool("read", () => ({}));
+	const body = (lines: number) => ({
+		content: [{ type: "text", text: Array.from({ length: lines }, (_, i) => `row ${i + 1}`).join("\n") }],
+	});
+	const five = createComponent("read", { path: "five.txt" }, body(5), { definition });
+	createComponent("read", { path: "nine.txt" }, body(9), { definition });
+	await tick();
+	five.setExpanded(true);
+	const hints = (width: number) => plain(five.render(width)).filter((line) => /^(…|\+\d)/.test(line));
+
+	assert.deepEqual(hints(78), ["… 1 more line · click to expand", "… 5 more lines · click to expand"]);
+	// Rows are indented six cells: the widest whole hint that fits wins.
+	assert.deepEqual(hints(38), ["… 1 more line · click to expand", "… 5 more lines · click to expand"]);
+	assert.deepEqual(hints(37), ["… 1 more line · click to expand", "… 5 more lines"]);
+	assert.deepEqual(hints(36), ["… 1 more line", "… 5 more lines"]);
+	assert.deepEqual(hints(26), ["… 1 more line", "… 5 more lines"]);
+	assert.deepEqual(hints(19), ["… 1 more line", "+5"]);
+	assert.deepEqual(hints(18), ["+1", "+5"]);
+	assert.deepEqual(hints(8), ["+1", "+5"]);
+
+	const narrow = plain(five.render(18));
+	const target = narrow.indexOf("+1");
+	assert.equal(five.handleMouse(leftClick(target, narrow.length))?.handled, true);
+	const opened = plain(five.render(18));
+	assert.ok(opened.includes("row 5"));
+	assert.deepEqual(
+		opened.filter((line) => /^\+\d/.test(line)),
+		["+5"],
+	);
+});
+
+test("a long checklist title leaves room for its disclosure arrow", async () => {
+	const first = await checklistGroup(6, "Steps [5/6]", 6, "Reconcile the generated fixtures with the updated schema");
+	const lines = plain(first.render(78));
+	// The title is fitted two cells short, so the arrow in front of it does not clip its end.
+	assert.equal(lines[2], "▸ ✓… · 5/6 done · Reconcile the generated fixtures with the updated schema");
+	assert.equal(lines[3], "✓ Task 1 (done)");
+	assert.ok(!lines.includes("Steps [5/6]"));
 });
 
 test("expanded groups cap long bodies and open one member on click", async () => {
@@ -1484,7 +1780,7 @@ test("group title shows a compact unique target summary", async () => {
 	await tick();
 
 	const title = plain(a.render(78))[1];
-	assert.match(title ?? "", /^▸ 2 calls · read 2 · src\/a\.ts \+1/);
+	assert.match(title ?? "", /^▸ 2 calls · read\b(?! \d) · src\/a\.ts \+1/);
 	assert.ok(visibleWidth(stripTerminalSequences(title ?? "")) <= 78);
 });
 
@@ -1566,7 +1862,7 @@ test("light theme renders the same compact group structure", async () => {
 		);
 		await tick();
 		const lines = plain(first.render(78));
-		assert.match(lines[1] ?? "", /^▸ 2 calls · read 2/);
+		assert.match(lines[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 		assert.equal(first.render(78).length, 2);
 	} finally {
 		initTheme("dark", false);
@@ -1624,7 +1920,7 @@ test("a streaming member keeps the run pending until its final result", async ()
 		true,
 	);
 	await tick();
-	assert.match(plain(first.render(78))[1] ?? "", /· 1 running/);
+	assert.equal(plain(first.render(78))[1], "▸ 2 calls · Reading src/a.ts");
 
 	first.updateResult(
 		{ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {}, isError: false },
@@ -1819,7 +2115,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	assert.ok(headMember && secondMember);
 	headMember.detached = false;
 	secondMember.detached = false;
-	const syntheticGroup = { id: 88, members: [headMember, secondMember], startedAt: 0, closed: true };
+	const syntheticGroup = { id: 88, members: [headMember, secondMember], closed: true };
 	const collapsed = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78));
 	assert.ok(collapsed.some((line) => line.includes("✗ read · failed")));
 
@@ -1869,7 +2165,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	assert.equal(rawDef, editNoBase);
 
 	// GroupCard.render() needs theme from initTheme; pass the same minimal theme shape used in summarize tests.
-	const singleGroup = { id: 99, members: [], startedAt: 0, closed: true };
+	const singleGroup = { id: 99, members: [], closed: true };
 	const card = new GroupCard(singleGroup, cardTheme, true, 0, () => {});
 	assert.deepEqual(card.render(78), []);
 	assert.equal(card.handleMouse({ type: "move", button: "left", x: 0, y: 0 } as unknown as TuiMouseEvent), undefined);
@@ -2201,4 +2497,28 @@ test("/export HTML snapshots render settled title-only headers and compact resul
 	} as never);
 	assert.ok(memberOf("settled-non-snapshot"));
 	resetGrouping();
+});
+
+test("a one-line read names its line once in the collapsed row and the expanded member", async () => {
+	resetGrouping();
+	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
+	const oneLine = { content: [{ type: "text", text: "first\n\n[215 more lines in file. Use offset=2 to continue.]" }] };
+	const single = createComponent("read", { path: "a.ts", limit: 1 }, oneLine, { definition });
+	assert.equal(plain(single.render(80))[1], "▸ read a.ts · L1/216");
+
+	createComponent(
+		"read",
+		{ path: "b.ts", offset: 7, limit: 1 },
+		{ content: [{ type: "text", text: "seventh" }] },
+		{
+			definition,
+		},
+	);
+	await tick();
+	single.setExpanded(true);
+	const lines = plain(single.render(80));
+	assert.ok(lines.includes("✓ read a.ts · L1/216"), lines.join("\n"));
+	assert.ok(lines.includes("✓ read b.ts · L7"), lines.join("\n"));
+	// The continuation notice Pi appended stays in the expanded body.
+	assert.ok(lines.some((line) => line.includes("215 more lines in file")));
 });

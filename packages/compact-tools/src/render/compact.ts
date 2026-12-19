@@ -27,7 +27,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
 import { EmptyFallback } from "./guard.ts";
-import { CompactLines } from "./line.ts";
+import { activityLine, CompactLines } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
 import { buildSummary, renderPreviewLines, renderTitleLine } from "./summarize.ts";
@@ -46,6 +46,11 @@ function backgroundToken(context: ToolRenderContext, state: RowState): ThemeBg {
 	if (context.isError || state.isError) return "toolErrorBg";
 	if (!isSettled(state)) return "toolPendingBg";
 	return "toolSuccessBg";
+}
+
+/** A collapsed compact call that did not fail is a quiet line, not a tinted block. */
+function isQuiet(context: ToolRenderContext, state: RowState, policy: ReturnType<typeof resolvePolicy>): boolean {
+	return policy.density === "compact" && backgroundToken(context, state) !== "toolErrorBg";
 }
 
 function innerContext(
@@ -137,7 +142,10 @@ function collapsedRowLines(
 	width: number,
 	policy: ReturnType<typeof resolvePolicy>,
 	isError: boolean,
+	quiet: boolean,
 ): string[] {
+	if (quiet)
+		return [activityLine(theme, width, (available) => renderTitleLine(theme, summary, available, false, false))];
 	return [
 		renderTitleLine(theme, summary, width, false, isError),
 		...previewRows(theme, summary, width, policy, isError, "  "),
@@ -265,9 +273,10 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					(width) =>
 						withRuntime(runtime, () => {
 							if (state.hasResult) state.renderedWithResult = true;
-							return collapsedRowLines(theme, summarize(width), width, currentPolicy, state.isError);
+							const quiet = isQuiet(context, state, currentPolicy);
+							return collapsedRowLines(theme, summarize(width), width, currentPolicy, state.isError, quiet);
 						}),
-					paint,
+					(text) => (isQuiet(context, state, currentPolicy) ? text : paint(text)),
 					context.outputPad,
 				);
 			});
@@ -332,6 +341,8 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 
 				const currentPolicy = policy();
 				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
+				// An export snapshot keeps its block: the page has no transcript rhythm to match.
+				const quiet = () => !state.exportSnapshot && isQuiet(context, state, currentPolicy);
 				// Interactive TUI repaints renderCall with the result and returns [] here;
 				// non-repainting snapshots like /export render the compact collapsed row once.
 				return new CompactLines(
@@ -349,9 +360,9 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 							});
 							return state.exportSnapshot
 								? exportCollapsedLines(theme, summary, width, currentPolicy, state.isError)
-								: collapsedRowLines(theme, summary, width, currentPolicy, state.isError);
+								: collapsedRowLines(theme, summary, width, currentPolicy, state.isError, quiet());
 						}),
-					paint,
+					(text) => (quiet() ? text : paint(text)),
 					context.outputPad,
 				);
 			});

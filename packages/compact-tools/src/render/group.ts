@@ -1,6 +1,6 @@
 import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
 	type GroupMember,
@@ -9,16 +9,26 @@ import {
 	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
+import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
+/** The `4/6 done` count of a checklist title. */
+const STEPS_PROGRESS_RE = /· (\d+\/\d+) done(?: |$)/;
+const SEPARATOR_WIDTH = 3;
+const TARGET_MAX_WIDTH = 24;
+/** A name clipped below this says too little to earn its cells. */
+const TARGET_MIN_WIDTH = 8;
+/** Room for ` · Running…`, below which a clipped action says nothing. */
+const ACTION_MIN_WIDTH = 11;
 
 function groupMembers(group: ToolGroup): GroupMember[] {
 	return group.members.filter((member) => !member.detached);
@@ -182,11 +192,8 @@ function hasText(value: string | undefined): value is string {
 	return Boolean(value?.trim());
 }
 
-function groupDuration(group: ToolGroup): string | undefined {
-	// Only a finished run reports its total; while it is open the header shows
-	// running/pending state instead of a number that keeps changing.
-	if (!group.closed || group.endedAt === undefined) return undefined;
-	const elapsed = group.endedAt - group.startedAt;
+function groupDuration(members: readonly GroupMember[]): string | undefined {
+	const elapsed = runSpan(members);
 	if (!Number.isFinite(elapsed) || elapsed < 1) return undefined;
 	return formatDuration(elapsed);
 }
@@ -194,7 +201,7 @@ function groupDuration(group: ToolGroup): string | undefined {
 function groupCounts(members: readonly GroupMember[]): string {
 	const order = groupKindOrder().filter((kind) => kind !== "*");
 	// Count by the configured kind that covers the call, not by the raw tool name:
-	// a wildcard kind such as `mcp` then reads as `mcp 3` instead of one part per
+	// a wildcard kind such as `mcp` then reads as one label instead of one part per
 	// `mcp__<server>__<tool>`, which keeps long MCP names from crowding out the
 	// target and duration. Wildcard `*` is excluded so heterogeneous activity cards
 	// still list each tool family (e.g. `read 2 · bash 1`).
@@ -203,21 +210,56 @@ function groupCounts(members: readonly GroupMember[]): string {
 		const label = matchKind(order, member.toolName) ?? member.toolName;
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
+	// The header already counts the whole run. Only a mixed run needs a breakdown.
+	const part = (label: string, count: number) => (count === members.length ? label : `${label} ${count}`);
 	const parts: string[] = [];
 	for (const kind of order) {
 		const count = counts.get(kind);
 		if (count === undefined) continue;
-		parts.push(`${kind} ${count}`);
+		parts.push(part(kind, count));
 		counts.delete(kind);
 	}
 	// Kinds that left `grouping.kinds` while the run was open keep their own name
 	// at the end, so the parts still add up to the total.
-	for (const [label, count] of counts) parts.push(`${label} ${count}`);
+	for (const [label, count] of counts) parts.push(part(label, count));
 	return parts.join(" · ");
 }
 
-function pendingCount(members: readonly GroupMember[]): number {
-	return members.filter((member) => !member.restored && !isSettled(member.state)).length;
+function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
+	return members.filter((member) => !member.restored && !isSettled(member.state));
+}
+
+const ACTION_VERBS = new Map([
+	["read", "Reading"],
+	["write", "Writing"],
+	["edit", "Editing"],
+	["ls", "Listing"],
+	["grep", "Searching"],
+	["find", "Finding"],
+	["bash", "Running"],
+	["powershell", "Running"],
+]);
+const ACTION_PHRASES = new Map([
+	["update_steps", "Updating steps"],
+	["memory_write", "Saving memory"],
+]);
+
+/** What a pending call is doing, with its target once the arguments are complete. */
+function currentAction(member: GroupMember): string {
+	const { toolName, context, state } = member;
+	const verb = ACTION_VERBS.get(toolName);
+	// Other tools take arbitrary arguments, so their name is the concise label.
+	if (!verb) return ACTION_PHRASES.get(toolName) ?? `Running ${toolName}`;
+	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
+	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
+	const target = drafting ? "" : memberTarget(member);
+	return target ? `${verb} ${target}` : `${verb}…`;
+}
+
+/** The call to name in a growing header: the latest one executing, else the latest one queued. */
+function activeMember(pending: readonly GroupMember[]): GroupMember | undefined {
+	const executing = pending.filter((member) => member.context?.executionStarted || member.state.hasResult);
+	return executing.at(-1) ?? pending.at(-1);
 }
 
 function groupTargets(members: readonly GroupMember[]): string[] {
@@ -247,21 +289,39 @@ function groupTitle(
 		if (member.state.isError) failures++;
 		else if (isSettled(member.state)) passed++;
 	}
-	const pending = group.closed ? 0 : pendingCount(members);
-	const parts: string[] = [];
-	if (width >= 60) {
-		parts.push(theme.fg("accent", theme.bold(groupCounts(members))));
+	const unsettled = pendingMembers(members);
+	const running = group.closed ? [] : unsettled;
+	const pending = running.length;
+	const active = activeMember(running);
+	// While the run grows, the count stays put and the work in progress follows it.
+	if (!expanded && failures === 0 && active) {
+		const label = `▸ ${count} calls`;
+		const action = `${label} · ${currentAction(active)}`;
+		const fits = width >= visibleWidth(label) + ACTION_MIN_WIDTH;
+		return truncateToWidth(fits ? action : label, width, "…", false);
 	}
-	if (failures > 0) {
-		parts.push(theme.fg("error", `${failures} failed`));
-		if (passed > 0) parts.push(theme.fg("success", `${passed} passed`));
-	}
-	if (pending > 0 && width >= 50) {
-		parts.push(theme.fg("muted", pending === count ? "running…" : `${pending} running`));
-	}
+	const head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
+	const dot = theme.fg("muted", " · ");
+	let remaining = width - visibleWidth(head);
+	// Whole sections claim the row in priority order and paint in reading order.
+	const fit = (part: string): string | undefined => {
+		const cells = SEPARATOR_WIDTH + visibleWidth(part);
+		if (cells > remaining) return undefined;
+		remaining -= cells;
+		return part;
+	};
+	const failed = failures > 0 ? fit(theme.fg("error", `${failures} failed`)) : undefined;
+	const live = pending > 0 ? fit(theme.fg("muted", pending === count ? "running…" : `${pending} running`)) : undefined;
+	// Only a finished run reports its total; while it is open the header shows
+	// running/pending state instead of a number that keeps changing.
+	const duration = group.closed && unsettled.length === 0 ? groupDuration(members) : undefined;
+	const elapsed = duration ? fit(theme.fg("muted", duration)) : undefined;
+	const succeeded = failed && passed > 0 ? fit(theme.fg("success", `${passed} passed`)) : undefined;
+	const kinds = fit(theme.fg("accent", theme.bold(groupCounts(members))));
+	let target: string | undefined;
 	const targets = groupTargets(members);
 	const firstTarget = targets[0];
-	if (firstTarget !== undefined && width >= 70) {
+	if (firstTarget !== undefined) {
 		const rest = targets.length - 1;
 		const match = TRAILING_COUNT_RE.exec(firstTarget);
 		const parsed = match ? Number(match[2]) : 0;
@@ -271,16 +331,15 @@ function groupTitle(
 			base = match[1] as string;
 			extra = parsed + rest;
 		}
-		const first = truncateToWidth(base, 24, "…", false);
-		const label = extra > 0 ? `${first} +${extra}` : first;
-		parts.push(theme.fg("muted", label));
+		// The `+N` suffix stays whole: only the name gives up cells, down to a readable stub.
+		const suffix = extra > 0 ? ` +${extra}` : "";
+		const room = remaining - SEPARATOR_WIDTH - visibleWidth(suffix);
+		const name = truncateToWidth(base, Math.min(TARGET_MAX_WIDTH, Math.max(TARGET_MIN_WIDTH, room)), "…", false);
+		// Pi wraps the ellipsis in resets, so style the label after clipping.
+		target = fit(theme.fg("muted", stripTerminalSequences(name) + suffix));
 	}
-	const duration = groupDuration(group);
-	if (duration && pending === 0 && width >= 50) parts.push(theme.fg("muted", duration));
-
-	let head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
-	if (parts.length > 0) head += ` ${theme.fg("muted", "·")} ${parts.join(theme.fg("muted", " · "))}`;
-	return truncateToWidth(head, width, "…", false);
+	const sections = [head, kinds, failed, succeeded, live, target, elapsed];
+	return sections.filter((section) => section !== undefined).join(dot);
 }
 
 function groupErrorLine(theme: Theme, members: readonly GroupMember[], width: number): string | undefined {
@@ -306,6 +365,13 @@ function groupBackground(members: readonly GroupMember[]): ThemeBg {
 		if (token === "toolPendingBg") pending = true;
 	}
 	return pending ? "toolPendingBg" : "toolSuccessBg";
+}
+
+/** The widest whole hint that fits: the invitation, then the count, then a bare `+N`. */
+function overflowHint(hidden: number, width: number): string {
+	const count = `… ${hidden} more ${hidden === 1 ? "line" : "lines"}`;
+	const short = `+${hidden}`;
+	return [`${count} · click to expand`, count].find((text) => visibleWidth(text) <= width) ?? short;
 }
 
 function paintRow(
@@ -367,21 +433,22 @@ function memberView(
 		Math.max(1, innerWidth - 4),
 		bodyExpanded ? Number.POSITIVE_INFINITY : MAX_VISIBLE_BODY_LINES,
 	);
+	// Reserve the disclosure cells before fitting the title: dropping a heading below
+	// must not widen it and change what it shows.
+	const reserve = body.lines.length + body.extra > MAX_VISIBLE_BODY_LINES ? 2 : 0;
+	const titleWidth = Math.max(1, innerWidth - 2 - reserve);
+	const title = renderMemberTitle(theme, memberSummary(member, titleWidth), titleWidth, memberStatus(member));
+	// A checklist result opens with `Steps [4/6]`. When the fitted title already shows
+	// that count, the heading only repeats it and costs a step its preview row.
+	const [heading] = body.lines;
+	if (member.toolName === "update_steps" && heading !== undefined && body.lines.length > 1) {
+		const progress = STEPS_PROGRESS_RE.exec(stripTerminalSequences(title));
+		if (progress && stripTerminalSequences(heading).trim() === `Steps [${progress[1]}]`) body.lines.shift();
+	}
 	const totalBodyLines = body.lines.length + body.extra;
 	const truncated = totalBodyLines > MAX_VISIBLE_BODY_LINES;
 	const marker = truncated ? `${theme.fg(bodyExpanded ? "accent" : "dim", bodyExpanded ? "▾" : "▸")} ` : "";
-	const titleWidth = Math.max(1, innerWidth - 2 - (truncated ? 2 : 0));
-	const summary = memberSummary(member, titleWidth);
-	lines.push(
-		paintRow(
-			theme,
-			background,
-			`  ${marker}${renderMemberTitle(theme, summary, titleWidth, memberStatus(member))}`,
-			prefix,
-			innerWidth,
-			width,
-		),
-	);
+	lines.push(paintRow(theme, background, `  ${marker}${title}`, prefix, innerWidth, width));
 	if (truncated) targets.push(0);
 
 	const visibleBody = truncated && !bodyExpanded ? body.lines.slice(0, MAX_VISIBLE_BODY_LINES) : body.lines;
@@ -394,7 +461,7 @@ function memberView(
 			paintRow(
 				theme,
 				background,
-				`    ${theme.fg("muted", `… ${hidden} more lines · click to expand`)}`,
+				`    ${theme.fg("muted", overflowHint(hidden, innerWidth - 4))}`,
 				prefix,
 				innerWidth,
 				width,
@@ -460,10 +527,17 @@ export class GroupCard implements Component {
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
-				const lines = [painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg)];
 				const error = groupErrorLine(this.theme, members, innerWidth);
-				if (error) lines.push(painted(`  ${error}`, groupBg));
-				return lines;
+				if (error === undefined) {
+					const title = activityLine(this.theme, innerWidth, (available) =>
+						groupTitle(this.theme, this.group, members, available, false),
+					);
+					return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
+				}
+				return [
+					painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg),
+					painted(`  ${error}`, groupBg),
+				];
 			}
 
 			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];

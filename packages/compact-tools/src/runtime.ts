@@ -11,7 +11,6 @@ export interface AssistantStream {
 	nextBlock: number;
 	/** Include native rows so execution and mid-stream regrouping respect the original order. */
 	calls: Map<string, ToolBlock>;
-	previousEnd?: number;
 	/** Pi may have drawn a notice under this turn's rows, so the next turn starts a new run. */
 	noticeBelow?: boolean;
 }

@@ -133,7 +133,13 @@ test("a restored group never shows running without results", () => {
 
 		const line = plain(head.render(78))[1] ?? "";
 		assert.match(line, /^▸ 2 calls/);
-		assert.doesNotMatch(line, /running/);
+		assert.doesNotMatch(line, /running|reading/i);
+		// Replay paints the same quiet line as a live run: indented, no block.
+		const raw = head.render(78)[1] ?? "";
+		assert.ok(!raw.includes("\x1b[48;"));
+		assert.equal(stripTerminalSequences(raw).trimEnd(), "   ▸ 2 calls · read · a.ts +1");
+		assert.equal(stripTerminalSequences(head.render(30)[1] ?? "").trimEnd(), " ▸ 2 calls · read · a.ts +1");
+		assert.equal(stripTerminalSequences(head.render(20)[1] ?? "").trimEnd(), " ▸ 2 calls · read");
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

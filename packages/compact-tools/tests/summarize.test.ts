@@ -97,6 +97,20 @@ test("read with an offset and no total reports the visible range", () => {
 	assert.equal(value.stats, "5-6");
 });
 
+test("single-line reads show the position once and keep whole-file counts", () => {
+	const read = (text: string, offset?: number, limit = 1) =>
+		summary("read", { path: "sample", offset, limit }, state({ result: result(text) })).stats;
+	assert.equal(read("first\n\n[215 more lines in file. Use offset=2 to continue.]"), "L1/216");
+	assert.equal(read("middle\n\n[3 more lines in file. Use offset=8 to continue.]", 7), "L7/10");
+	assert.equal(read("sample · lines 10-10 of 10\nlast"), "L10/10");
+	assert.equal(read("middle", 7), "L7");
+	// A file of one line is a whole-file read, and a real range keeps both ends.
+	assert.equal(read("sample · 1 line\nonly"), "1 line");
+	assert.equal(read("only"), "1 line");
+	assert.equal(read("a\nb\n\n[8 more lines in file. Use offset=9 to continue.]", 7, 2), "7-8/16");
+	assert.equal(read("a\nb", 7, 2), "7-8");
+});
+
 test("diff context and success previews use their theme colors", () => {
 	const theme = { fg: (color: string, text: string) => `${color}:${text}` } as unknown as Theme;
 	const base: Summary = { toolName: "edit", target: "a", preview: "@@ hunk", previewKind: "diff" };
