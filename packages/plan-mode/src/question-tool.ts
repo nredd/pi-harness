@@ -466,10 +466,9 @@ export function renderPlanModeQuestion(
 	const state = questionRowState(context);
 	if (state) state.result = result;
 	const expanded = Boolean(options?.expanded);
-	if (!expanded && state?.hasCall && !state.exportSnapshot) {
-		return EMPTY_COMPONENT;
-	}
-	const text = expanded ? planModeQuestionExpandedText(result) : planModeQuestionCollapsedText(result);
+	const hasHeader = state?.hasCall && !state.exportSnapshot;
+	if (!expanded && hasHeader) return EMPTY_COMPONENT;
+	const text = expanded ? planModeQuestionExpandedText(result, hasHeader) : planModeQuestionCollapsedText(result);
 	const body: Component = expanded ? new Text(text, 0, 0) : singleLineComponent(() => text);
 	return shadedBox(body, Boolean(state?.exportSnapshot), theme, context);
 }
@@ -483,7 +482,8 @@ export function planModeQuestionCollapsedText(result: PlanModeQuestionRenderResu
 	return answers.map((answer) => `${answer.header} \u2192 ${singleLine(answer.answer)}`).join(" \u00b7 ");
 }
 
-export function planModeQuestionExpandedText(result: PlanModeQuestionRenderResult): string {
+/** Full question text. Omit the cancellation line when the row header (`hasHeader`) already shows it. */
+export function planModeQuestionExpandedText(result: PlanModeQuestionRenderResult, hasHeader = false): string {
 	const details = isPlanModeQuestionDetails(result.details) ? result.details : undefined;
 	if (!details) return fallbackText(result);
 	const lines: string[] = [];
@@ -500,12 +500,21 @@ export function planModeQuestionExpandedText(result: PlanModeQuestionRenderResul
 		if (answer?.wasCustom) lines.push(`  \u25cf (custom) ${answer.answer}`);
 		if (answer?.note?.trim()) lines.push(`  note: ${answer.note.trim()}`);
 	}
-	if (details.cancelled) lines.push("", cancelledText(details));
+	if (details.cancelled && !hasHeader) lines.push(cancelledText(details));
 	return lines.join("\n");
 }
 
 function cancelledText(details: PlanModeQuestionDetails) {
-	return details.reason ? `cancelled (${details.reason})` : "cancelled";
+	switch (details.reason) {
+		case "ui_unavailable":
+			return "cancelled (UI unavailable)";
+		case "plan_mode_inactive":
+			return "cancelled (Plan mode inactive)";
+		case "invalid_input":
+			return "cancelled (invalid input)";
+		default:
+			return "cancelled";
+	}
 }
 
 function singleLine(value: string) {
