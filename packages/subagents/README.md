@@ -734,7 +734,9 @@ Launch a sub-agent.
 
 ### `SubagentWorkflow`
 
-Run a deterministic script that orchestrates many subagents. Returns a task id immediately; the run continues in the background and notifies on completion.
+Run a deterministic script that orchestrates many subagents. Returns a task id immediately. The run continues in the background and notifies on completion.
+
+The workflow card follows the terminal width. In narrow windows the header keeps the run name and outcome together, dropping elapsed time and shortening counts first. A running workflow shows the agent count.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

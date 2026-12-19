@@ -1013,11 +1013,11 @@ describe("SubagentWorkflow tool — script vs scriptPath vs name", () => {
 
 		// …and the inline card follows the background run rather than freezing at
 		// whatever `execute` returned.
-		const card = String(
-			tools
-				.get("SubagentWorkflow")
-				.renderResult(result, { expanded: false, isPartial: false }, plainTheme, { isError: false }).text ?? "",
-		);
+		const component = tools
+			.get("SubagentWorkflow")
+			.renderResult(result, { expanded: false, isPartial: false }, plainTheme, { isError: false });
+		const card = component.render(100).join("\n");
+		expect(component.render(29)[0]).toMatch(/from-inline +.*done$/);
 		expect(card).toContain("from-inline");
 		expect(card).toContain("scanned 3 files");
 		expect(card).toContain("done");
@@ -1302,7 +1302,8 @@ describe("--subagents-workflow-file", () => {
 			theme,
 		);
 
-		const text = String(rendered.text ?? "");
+		const text = rendered.render(100).join("\n");
+		expect(rendered.render(29)[0]).toMatch(/from-file +.*done$/);
 		expect(text).toContain("from-file");
 		expect(text).toContain("step");
 		expect(text).toContain("1/1 agent");

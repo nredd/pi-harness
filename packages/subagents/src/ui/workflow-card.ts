@@ -31,7 +31,7 @@
  * arranges what that module returns.
  */
 
-import { stripTerminalSequences, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { WorkflowEntryData } from "../workflow/entry.ts";
 import type { WorkflowMeta } from "../workflow/meta.ts";
 import {
@@ -43,6 +43,7 @@ import {
 	stats,
 	type WorkflowAgentEntry,
 	type WorkflowEntry,
+	type WorkflowHeader,
 	type WorkflowRunStatus,
 } from "../workflow/progress.ts";
 import { formatCompactTokens, type Theme } from "./agent-widget.ts";
@@ -275,6 +276,32 @@ export function clampLine(line: WorkflowCardLine, width: number): WorkflowCardLi
 
 const lineWidth = (line: WorkflowCardLine) => line.reduce((sum, s) => sum + visibleWidth(s.text), 0);
 
+/** Shorten the tool label and stats before giving up space for the workflow name. */
+function heading(head: WorkflowHeader, width: number, pointer: string): WorkflowCardLine {
+	const nameWidth = visibleWidth(head.name);
+	const nameColumn = 16;
+	// Leave a two-cell gutter, a recognizable name and at least one cell of space.
+	const available = width - 3 - Math.min(nameWidth, nameColumn);
+	const compact = [head.count, head.outcome].filter(Boolean).join(" · ");
+	const stats = [head.stats, compact].find((text) => visibleWidth(text) <= available) ?? (head.outcome || head.count);
+	const right: WorkflowCardSegment = { text: stats, color: "dim" };
+	const room = width - visibleWidth(stats) - 1;
+	if (room < 5) return clampLine([right], width);
+
+	// A tool result already has a call row. Only a standalone entry needs a label.
+	const left: WorkflowCardLine = [{ text: pointer ? `${pointer} ` : "  ", color: "toolTitle" }];
+	// Reserve a common column for short names and two spaces before the stats.
+	const labelRoom = room - Math.max(nameColumn, nameWidth) - 5;
+	const label = pointer && ["SubagentWorkflow", "Workflow"].find((name) => name.length <= labelRoom);
+	if (label) {
+		left.push({ text: label, color: "toolTitle", bold: true }, { text: "  " }, { text: head.name, color: "muted" });
+	} else {
+		left.push({ text: head.name, color: "toolTitle", bold: true });
+	}
+	const title = clampLine(left, room);
+	return [...title, { text: " ".repeat(room + 1 - lineWidth(title)) }, right];
+}
+
 /**
  * Build the card.
  *
@@ -291,24 +318,7 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 	const totals = stats(input.progress, input.agentCount ?? 0);
 	const head = header(input.task, input.meta, groups, input.agentCount ?? 0, now);
 
-	const lines: WorkflowCardLine[] = [];
-
-	// ---- Header: `<name>` with the stats flush right ----
-	// The tool name appears only when nothing above the card already carries it.
-	// As a tool result there is a `▸ SubagentWorkflow …` call line directly above,
-	// and repeating it put two near-identical pointer lines back to back.
-	const left: WorkflowCardLine = input.showToolTitle
-		? [
-				{ text: `${glyphs.pointer} `, color: "toolTitle" },
-				{ text: "SubagentWorkflow", color: "toolTitle", bold: true },
-				{ text: "  " },
-				{ text: head.name, color: "muted" },
-			]
-		: [{ text: "  " }, { text: head.name, color: "toolTitle", bold: true }];
-	const statsWidth = visibleWidth(head.stats);
-	const clampedLeft = clampLine(left, Math.max(0, width - statsWidth - 1));
-	const gap = Math.max(1, width - lineWidth(clampedLeft) - statsWidth);
-	lines.push([...clampedLeft, { text: " ".repeat(gap) }, { text: head.stats, color: "dim" }]);
+	const lines: WorkflowCardLine[] = [heading(head, width, input.showToolTitle ? glyphs.pointer : "")];
 
 	if (head.subtext) lines.push(clampLine([{ text: `  ${head.subtext}`, color: "dim" }], width));
 
@@ -353,15 +363,20 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 				...(flag ? [{ text: `${flag} `, color: hasFallback(entry) ? ("warning" as const) : ("dim" as const) }] : []),
 			];
 
-			// Prepended rather than folded into `agentStatSegments`, which is the
-			// ported stat tail in its recovered order. A replayed agent otherwise
-			// renders as a tick with no tokens and no duration — indistinguishable
-			// from one that somehow did the work for free.
-			const statParts = entry.cached ? [REPLAYED_ANNOTATION, ...agentStatSegments(entry)] : agentStatSegments(entry);
 			const pad = Math.max(0, labelColumn - visibleWidth(entry.label) - (flag ? visibleWidth(flag) + 1 : 0));
-			segments.push({ text: statParts.length > 0 ? entry.label + " ".repeat(pad) : entry.label });
+			segments.push({ text: entry.label });
+			let room = width - lineWidth(segments) - pad;
+			const statParts = agentStatSegments(entry);
+			// A replayed agent may have no tokens or duration. Keep its source first.
+			if (entry.cached)
+				statParts.unshift(room >= 3 + visibleWidth(REPLAYED_ANNOTATION) ? REPLAYED_ANNOTATION : "replayed");
+			let gap = " ".repeat(pad);
 			for (const part of statParts) {
-				segments.push({ text: " · ", color: "dim" }, { text: part, color: "dim" });
+				const size = 3 + visibleWidth(part);
+				if (size > room) continue;
+				segments.push({ text: `${gap} · ${part}`, color: "dim" });
+				gap = "";
+				room -= size;
 			}
 			lines.push(clampLine(segments, width));
 		});
@@ -419,8 +434,21 @@ export function styleWorkflowCardLines(lines: readonly WorkflowCardLine[], theme
 }
 
 /** The card as a component, for a tool result or a session entry renderer. */
-export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text {
-	return new Text(styleWorkflowCardLines(layoutWorkflowCard(input), theme).join("\n"), 0, 0);
+export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Component {
+	let cached: { width: number; lines: string[] } | undefined;
+	return {
+		render(width) {
+			if (width < 1) return [];
+			if (cached?.width !== width) {
+				const lines = styleWorkflowCardLines(layoutWorkflowCard({ ...input, width }), theme);
+				cached = { width, lines };
+			}
+			return cached.lines;
+		},
+		invalidate() {
+			cached = undefined;
+		},
+	};
 }
 
 /**
@@ -431,7 +459,7 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text
  * says what it is. Returns undefined for an entry with no data, which is what
  * pi's renderer contract wants for "nothing to draw".
  */
-export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, theme: Theme): Text | undefined {
+export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, theme: Theme): Component | undefined {
 	if (!data) return undefined;
 	return renderWorkflowCard(
 		{

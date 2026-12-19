@@ -8,6 +8,7 @@ import {
 	layoutWorkflowCard,
 	plainWorkflowCardLines,
 	renderWorkflowCard,
+	renderWorkflowEntryCard,
 	styleWorkflowCardLines,
 	type WorkflowCardInput,
 	type WorkflowCardTask,
@@ -71,8 +72,10 @@ describe("inline glyph mapping", () => {
 	});
 
 	it("says a replayed agent came from the resume journal", () => {
+		const replay = agentEntry({ index: 0, label: "audit", state: "done", cached: true, agentType: "general-purpose" });
+		expect(treeRows(card({ progress: [replay], width: 29 }))[1]).toContain("audit · replayed");
 		const lines = card({
-			progress: [agentEntry({ index: 0, label: "audit", state: "done", cached: true, agentType: "general-purpose" })],
+			progress: [replay],
 		});
 
 		const row = treeRows(lines)[1]!;
@@ -377,6 +380,83 @@ describe("header", () => {
 	});
 });
 
+describe("responsive workflow headings", () => {
+	const plain = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+	const progress = [agentEntry({ index: 0, label: "Read files", state: "done", toolCalls: 3, durationMs: 600 })];
+
+	it("aligns ordinary workflow names under the same short label in a narrow transcript", () => {
+		for (const workflowName of ["Read outline", "Check references"]) {
+			const [heading] = card({
+				width: 54,
+				progress,
+				showToolTitle: true,
+				task: { status: "completed", workflowName, startTime: START, endTime: START + 2000 },
+			});
+			expect(heading).toMatch(/^▸ Workflow {2}.+ {2,}1\/1 agent · 2s · done$/);
+			expect(visibleWidth(heading!)).toBe(54);
+		}
+	});
+
+	it("keeps the entry name and outcome together across resizes", () => {
+		const entry = renderWorkflowEntryCard(
+			{
+				name: "Check outline",
+				status: "completed",
+				startTime: START,
+				endTime: START + 700,
+				progress,
+				agentCount: 1,
+				totalTokens: 0,
+			},
+			plain,
+		);
+		expect(entry).toBeDefined();
+		const wide = entry!.render(140);
+		expect(wide[0]).toMatch(/^▸ SubagentWorkflow {2}Check outline +1\/1 agent · 700ms · done$/);
+		expect(visibleWidth(wide[0]!)).toBe(140);
+		const medium = entry!.render(54);
+		expect(medium[0]).toMatch(/^▸ Workflow {2}Check outline +1\/1 agent · 700ms · done$/);
+		const small = entry!.render(29);
+		expect(small[0]).toMatch(/^▸ Check outline +1\/1 · done$/);
+		expect(small).toHaveLength(wide.length);
+		expect(small.join(" ")).toContain("✔ Read files · 600ms");
+		expect(small.join(" ")).not.toContain("tool");
+		expect(medium.join(" ")).toContain("✔ Read files · 3 tool calls · 600ms");
+		for (let width = 19; width <= 54; width++) {
+			expect(entry!.render(width).at(-1)).toMatch(/✔ Read files( · 3 tool calls)?( · 600ms)?$/);
+		}
+		expect(entry!.render(29)).toEqual(small);
+		expect(entry!.render(0)).toEqual([]);
+		entry!.invalidate();
+		expect(entry!.render(140)).toEqual(wide);
+	});
+
+	it.each([
+		["running", "1/2"],
+		["failed", "failed"],
+		["killed", "stopped"],
+		["paused", "paused"],
+	] as const)("keeps %s readable in narrow tool results", (status, suffix) => {
+		const view = renderWorkflowCard(
+			{
+				progress,
+				agentCount: 2,
+				now: START + 1100,
+				task: { status, workflowName: "Review files", startTime: START },
+			},
+			plain,
+		);
+		expect(view.render(24)[0]).toContain("Review files");
+		expect(view.render(24)[0]?.trimEnd().endsWith(suffix)).toBe(true);
+		expect(view.render(8)[0]?.trim()).toBe(suffix);
+		for (let width = 1; width <= 80; width++) {
+			const lines = view.render(width);
+			expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+			expect(lines[0]).not.toContain("SubagentWorkflow");
+		}
+	});
+});
+
 describe("log lines", () => {
 	it("renders below the tree with a ⎿ prefix", () => {
 		const lines = card({
@@ -455,7 +535,7 @@ describe("size warning", () => {
 });
 
 describe("component rendering", () => {
-	it("themes the card and hands back one Text of the same lines", () => {
+	it("themes the card without changing its row count", () => {
 		const input: WorkflowCardInput = {
 			progress: [
 				{ type: "workflow_phase", index: 0, title: "Review" },
@@ -465,9 +545,7 @@ describe("component rendering", () => {
 			now: START + 42_000,
 			width: 80,
 		};
-		// Rendered wide: the fake theme's markup is visible width, unlike real ANSI,
-		// so a realistic width would wrap lines the terminal never would.
-		const rendered = renderWorkflowCard(input, theme).render(400);
+		const rendered = renderWorkflowCard(input, theme).render(80);
 		expect(rendered).toHaveLength(layoutWorkflowCard(input).length);
 		expect(rendered[0]).toContain("<toolTitle>*review-changes*</toolTitle>");
 		expect(rendered[0]).toContain("<dim>1/1 agent · 42s · done</dim>");
