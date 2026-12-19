@@ -77,9 +77,28 @@ export class FooterFixture {
 			deferStart?: boolean;
 			gitBranch?: string;
 			tuiMode?: "regular" | "fullscreen";
+			/** `"default"` leaves `piHarness.footer` unset. Scenarios that predate the one-row default pin every row. */
+			footer?: "default" | "full";
+			/** Show the scratch root as `~`, so the location is the same on every machine. */
+			home?: boolean;
 		} = {},
 	): Promise<InteractiveHarness> {
-		const { turns = [], name, compaction, ttl, absent, deferStart, gitBranch, tuiMode, ...hostOptions } = options;
+		const {
+			turns = [],
+			name,
+			compaction,
+			ttl,
+			absent,
+			deferStart,
+			gitBranch,
+			tuiMode,
+			footer,
+			home,
+			...hostOptions
+		} = options;
+		// Pi keeps keys it does not declare, which is where the harness's own `piHarness` object lives.
+		const rows: NonNullable<InteractiveHarnessOptions["settings"]> & { piHarness?: { footer: string } } =
+			footer === "default" ? {} : { piHarness: { footer: "full" } };
 		const cwd = hostOptions.cwd ?? join(this.root, "project");
 		mkdirSync(cwd, { recursive: true });
 		if (gitBranch) git(cwd, "init", "-q", "-b", gitBranch);
@@ -117,9 +136,9 @@ export class FooterFixture {
 			models: [{ id: "main" }, { id: "alt" }],
 			sessionManager: file && turns.length ? SessionManager.open(file) : manager,
 			...hostOptions,
-			settings: { ...(tuiMode && { tuiMode }), ...hostOptions.settings },
+			settings: { ...(tuiMode && { tuiMode }), ...rows, ...hostOptions.settings },
 			extensionFactories: [
-				createExpandedFooter({ clock: this.clock, timeZone: "UTC" }),
+				createExpandedFooter({ clock: this.clock, timeZone: "UTC", homeDir: home ? this.root : undefined }),
 				...(absent ? [] : [this.usage.extension]),
 				...(hostOptions.extensionFactories ?? []),
 			],

@@ -2141,3 +2141,29 @@ test("v1 replies without views omit antigravity snapshots unless an active block
 	const block = { provider: "antigravity", window: "5h", until: CLOCK + hour, scope: "model", families: ["gemini"] };
 	assert.equal(rowOf([snapshot], [block]), `${legacyOnly} | antigravity gemini blocked->13:00 read`);
 });
+
+test("quota needs attention only when low, blocked, failed or stale for a shown cell", () => {
+	const fresh = (used: unknown, extra = {}) =>
+		snap("p", [{ name: "weekly", scope: "provider", usedPercent: used, ...extra }], { expiresAt: CLOCK + hour });
+	const needs = (
+		extra: Record<string, unknown>,
+		opts: { now: number; model?: { provider: string; id: string } } = fixed,
+	) => footer.quotaNeedsAttention(projected([view("p", extra)]), opts);
+	// The warning threshold is inclusive, and an unknown value is not a low one.
+	assert.equal(needs({ snapshot: fresh(100 - footer.WARNING_AT - 1) }), false);
+	assert.equal(needs({ snapshot: fresh(100 - footer.WARNING_AT) }), true);
+	assert.equal(needs({ snapshot: fresh(100) }), true);
+	assert.equal(needs({ snapshot: fresh("unknown") }), false);
+	// Counts and pools carry no percentage; an active block always counts, an expired one never.
+	assert.equal(needs({ snapshot: fresh(0, { scope: "other" }), meters: [meter("calls", 250)] }), false);
+	assert.equal(needs({ marks: [mark(CLOCK + hour, "read")] }), true);
+	assert.equal(needs({ marks: [mark(CLOCK - 1, "read")] }), false);
+	// Another model's exhausted bucket is not shown, so it does not ask for attention.
+	const bucket = { snapshot: fresh(100, { scope: "model", families: ["model-b"] }), meters: [meter("calls", 250)] };
+	assert.equal(needs(bucket, { ...fixed, model: { provider: "p", id: "model-a" } }), false);
+	assert.equal(needs(bucket, { ...fixed, model: { provider: "p", id: "model-b" } }), true);
+	// A failed snapshot and a reading past its expiry both count.
+	assert.equal(needs({ snapshot: { status: "unavailable" } }), true);
+	assert.equal(needs({ snapshot: fresh(10) }, { now: CLOCK + hour }), true);
+	assert.equal(footer.quotaNeedsAttention(projected([]), fixed), false);
+});

@@ -942,6 +942,19 @@ export function fitQuotaRows(state: QuotaState, width: number, colorize: Coloriz
 	return providerRows(segments, layout, colorize, resolved);
 }
 
+/**
+ * Whether a shown provider needs attention at `opts.now`: a stale snapshot (a failed one is always
+ * stale), an active block, or a percentage at or below `WARNING_AT`, which covers an exhausted one.
+ * Unknown values are not low.
+ */
+export function quotaNeedsAttention(state: QuotaState, opts: FormatOptions & { now: number }): boolean {
+	return segmentsOf(state, opts).some(
+		({ quota, cells }) =>
+			isStale(quota, opts.now) ||
+			cells.some((cell) => cell.kind === "mark" || (cell.kind === "percent" && (cell.remaining ?? 101) <= WARNING_AT)),
+	);
+}
+
 /** Minimal event bus (matches `pi.events`). */
 export interface EventBus {
 	on(channel: string, handler: (data: unknown) => void): () => void;
