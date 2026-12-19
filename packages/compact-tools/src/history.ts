@@ -25,10 +25,12 @@ export interface HistoricalMemberSeed {
 	finishedAt?: number;
 }
 
-/** Seed data for one historical tool group, including a trailing single call. */
+/** Seed data for one historical activity row: a run of calls, or one call on its own. */
 export interface HistoricalGroupSeed {
 	/** Only the trailing run, with no visible boundary after it, can accept more calls. */
 	open?: boolean;
+	/** Which turn drew the row. Rows of one turn share a number and fold together. */
+	turn: number;
 	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
 }
@@ -37,8 +39,10 @@ export interface HistoricalGroupSeed {
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
-	/** Runs of two or more calls, plus the trailing unbroken run, which stays open for the next call. */
+	/** Every activity row in display order. The trailing unbroken run stays open for the next call. */
 	groups: HistoricalGroupSeed[];
+	/** The turn the transcript ends in, which the next live row joins. */
+	turn: number;
 }
 
 /** Fields needed to replay a streamed call before its message is persisted. */
@@ -121,6 +125,19 @@ export function messageBreaksGroup(message: unknown): boolean {
 	return prose || (turnFailed(message) && !content.some(isToolCall));
 }
 
+/**
+ * Whether a message opens a new turn: one the user or the host put on screen.
+ * Assistant prose separates runs but stays inside the turn that folds them.
+ */
+export function messageStartsTurn(message: unknown): boolean {
+	return recordOf(message)?.role !== "assistant" && messageBreaksGroup(message);
+}
+
+/** Whether a non-message entry opens a new turn. Cards and notices sit inside one. */
+export function entryStartsTurn(entry: SessionEntry): boolean {
+	return entry.type !== "custom" && entry.type !== "usage" && entryBreaksGroup(entry, {});
+}
+
 /** Pi fails every call of an interrupted assistant message without saving a result. */
 export function turnFailed(message: unknown): boolean {
 	const stopReason = recordOf(message)?.stopReason;
@@ -159,12 +176,14 @@ export function planHistoricalGroups(
 	const byToolCallId = new Map<string, { group: HistoricalGroupSeed; member: HistoricalMemberSeed }>();
 	const fallbackNow = Date.now();
 	let current: HistoricalGroupSeed | undefined;
+	let turn = 0;
 
 	for (const entry of entries) {
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
 		if (entry.type !== "message") {
 			if (entryBreaksGroup(entry, visibility)) current = undefined;
+			if (entryStartsTurn(entry)) turn++;
 			continue;
 		}
 
@@ -173,6 +192,7 @@ export function planHistoricalGroups(
 		if (!record) continue;
 
 		if (messageBreaksGroup(message)) current = undefined;
+		if (messageStartsTurn(message)) turn++;
 
 		if (record.role === "assistant") {
 			const content = record.content;
@@ -189,7 +209,7 @@ export function planHistoricalGroups(
 				}
 
 				if (!current) {
-					current = { members: [] };
+					current = { members: [], turn };
 					planned.push(current);
 				}
 
@@ -215,20 +235,17 @@ export function planHistoricalGroups(
 		}
 
 		// Pi appends images outside the renderer and errors must never hide inside
-		// a collapsed activity card. Keep a valid prefix grouped, detach the
+		// a collapsed activity card. Keep the calls before it in their run, detach the
 		// image/errored member itself, and let later members start a fresh run.
 		const detach = buildDetachPlan(group.members, group.members.indexOf(member), member);
 		byToolCallId.delete(toolCallId);
 		group.members = [...detach.prefix];
-		if (!detach.keepPrefix) {
-			for (const candidate of group.members) byToolCallId.delete(candidate.id);
-			group.members = [];
-		}
 
 		let later: HistoricalGroupSeed | undefined;
 		if (detach.rest.length > 0) {
-			later = { members: [...detach.rest] };
-			planned.push(later);
+			later = { members: [...detach.rest], turn: group.turn };
+			// A run split by a native row can fail after the runs below it were planned.
+			planned.splice(planned.indexOf(group) + 1, 0, later);
 			for (const candidate of detach.rest) byToolCallId.set(candidate.id, { group: later, member: candidate });
 		}
 
@@ -237,10 +254,10 @@ export function planHistoricalGroups(
 
 	const groups: HistoricalGroupSeed[] = [];
 	for (const group of planned) {
-		const open = group === current;
-		if (!open && group.members.length < 2) continue;
-		groups.push({ open, members: group.members });
+		// A run that lost every call to a failure or an image draws no row of its own.
+		if (group.members.length === 0) continue;
+		groups.push({ open: group === current, members: group.members, turn: group.turn });
 	}
 
-	return { toolCallIds, groups };
+	return { toolCallIds, groups, turn };
 }

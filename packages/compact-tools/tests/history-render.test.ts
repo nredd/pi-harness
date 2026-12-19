@@ -104,7 +104,7 @@ test("session_start seeds historical members that render as a group", () => {
 		head.updateResult(result, false);
 		hidden.updateResult(result, false);
 
-		assert.match(plain(head.render(78))[1] ?? "", /^▸ 2 calls/);
+		assert.match(plain(head.render(78))[1] ?? "", /^● Read 2 files/);
 		assert.equal(hidden.render(78).length, 0);
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -132,14 +132,14 @@ test("a restored group never shows running without results", () => {
 		new ToolExecutionComponent("read", "b", { path: "b.ts" }, {}, definition, ui, cwd);
 
 		const line = plain(head.render(78))[1] ?? "";
-		assert.match(line, /^▸ 2 calls/);
+		assert.match(line, /^● Read 2 files/);
 		assert.doesNotMatch(line, /running|reading/i);
 		// Replay paints the same quiet line as a live run: indented, no block.
 		const raw = head.render(78)[1] ?? "";
 		assert.ok(!raw.includes("\x1b[48;"));
-		assert.equal(stripTerminalSequences(raw).trimEnd(), "   ▸ 2 calls · read · a.ts +1");
-		assert.equal(stripTerminalSequences(head.render(30)[1] ?? "").trimEnd(), " ▸ 2 calls · read · a.ts +1");
-		assert.equal(stripTerminalSequences(head.render(20)[1] ?? "").trimEnd(), " ▸ 2 calls · read");
+		assert.equal(stripTerminalSequences(raw).trimEnd(), "   ● Read 2 files (a.ts, +1)");
+		assert.equal(stripTerminalSequences(head.render(30)[1] ?? "").trimEnd(), " ● Read 2 files (a.ts, +1)");
+		assert.equal(stripTerminalSequences(head.render(20)[1] ?? "").trimEnd(), " ● Read 2 files");
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
@@ -168,7 +168,7 @@ test("session_start after a resume render keeps the history group", async () => 
 		head.render(78);
 		hidden.render(78);
 		await new Promise<void>((resolve) => setImmediate(resolve));
-		assert.match(plain(head.render(78))[1] ?? "", /^▸ 2 calls/);
+		assert.match(plain(head.render(78))[1] ?? "", /^○ 2 calls · Reading…/);
 
 		handlers.get("session_start")?.(
 			{ reason: "resume" },
@@ -176,7 +176,7 @@ test("session_start after a resume render keeps the history group", async () => 
 		);
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
-		assert.match(plain(head.render(78))[1] ?? "", /^▸ 2 calls/);
+		assert.match(plain(head.render(78))[1] ?? "", /^● Read 2 files/);
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

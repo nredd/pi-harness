@@ -151,8 +151,8 @@ test("cloned updates leave the tools below assistant prose in one growing run", 
 	const next = row("read", "next", { path: "next.ts" }, readDefinition);
 	await tick();
 
-	assert.match(plain(prior.render(100))[1] ?? "", /^▸ read prior.ts/);
-	assert.match(plain(first.render(100))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+	assert.match(plain(prior.render(100))[1] ?? "", /^● Read prior.ts/);
+	assert.match(plain(first.render(100))[1] ?? "", /^● Read 2 files \(/);
 	assert.deepEqual(next.render(100), []);
 });
 
@@ -168,16 +168,16 @@ test("late prose separates earlier turns above the current turn's tools", async 
 	assert.deepEqual(below.render(80), []);
 	harness.emit("message_update", { message: { role: "assistant", content: [call, text] } });
 	await tick();
-	assert.match(plain(before.render(80))[1] ?? "", /^▸ read earlier.ts/);
-	assert.match(plain(below.render(80))[1] ?? "", /^▸ read …/);
+	assert.match(plain(before.render(80))[1] ?? "", /^● Read earlier.ts/);
+	assert.match(plain(below.render(80))[1] ?? "", /^○ Reading…/);
 	below.setArgsComplete();
 	below.markExecutionStarted();
 	below.updateResult({ ...readResult("below.ts"), isError: false }, false);
-	assert.match(plain(below.render(80))[1] ?? "", /^▸ read below.ts/);
+	assert.match(plain(below.render(80))[1] ?? "", /^● Read below.ts/);
 	harness.emit("message_start", { message: { role: "assistant", content: [] } });
 	const next = row("read", "after", { path: "after.ts" }, readDefinition);
 	await tick();
-	assert.match(plain(below.render(80))[1] ?? "", /^▸ 2 calls/);
+	assert.match(plain(below.render(80))[1] ?? "", /^● Read 2 files/);
 	assert.deepEqual(next.render(80), []);
 });
 
@@ -243,7 +243,7 @@ for (const timing of [
 			harness.emit("message_update", { message });
 			const pending = new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd);
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /3 calls/);
+			assert.match(plain(head.render(100)).join(""), native ? /○ Read 3 files/ : /○ 3 calls · Reading…/);
 			const ended = timing === "after persistence" || timing === "inside message end";
 			if (ended) harness.emit("message_end", { message });
 			if (timing === "after persistence") persist();
@@ -260,8 +260,8 @@ for (const timing of [
 				// Pi repaints the transcript with the new card before the next model delta.
 				head.render(100);
 				await tick();
-				assert.match(plain(head.render(100)).join(""), /2 calls/);
-				assert.match(plain(pending.render(100)).join(""), /read …/);
+				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+				assert.match(plain(pending.render(100)).join(""), /○ Reading…/);
 				entries.push({ ...card, id: "another", parentId: card.id });
 			}
 			if (!ended) harness.emit("message_end", { message });
@@ -273,15 +273,23 @@ for (const timing of [
 			const next = row("read", "d", { path: "d.ts" }, readDefinition);
 			await tick();
 			if (timing === "after persistence") {
-				assert.match(plain(head.render(100)).join(""), /3 calls/);
-				assert.match(plain(next.render(100)).join(""), /read d.ts/);
+				assert.match(plain(head.render(100)).join(""), /Read 3 files/);
+				assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
 			} else if (native) {
-				assert.match(plain(pending.render(100)).join(""), /read c.ts/);
-				assert.match(plain(next.render(100)).join(""), /read d.ts/);
+				assert.match(plain(pending.render(100)).join(""), /● Read c.ts/);
+				assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
 			} else {
-				assert.match(plain(head.render(100)).join(""), /2 calls/);
-				assert.match(plain(pending.render(100)).join(""), /2 calls/);
+				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+				assert.match(plain(pending.render(100)).join(""), /Read 2 files/);
 				assert.deepEqual(next.render(100), []);
+				// The run split below the card is a row of the turn, right after the one it left.
+				assert.deepEqual(
+					memberOf("c")?.group?.turn.rows.map((group) => group.members.map((member) => member.id)),
+					[
+						["a", "b"],
+						["c", "d"],
+					],
+				);
 			}
 		} finally {
 			harness.emit("session_shutdown", {});
@@ -319,13 +327,13 @@ for (const scenario of ["aborted", "image"]) {
 				shown.updateResult({ content: [image], details: {}, isError: false }, true);
 			}
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /2 calls/);
+			assert.match(plain(head.render(100)).join(""), /Read 2 files/);
 
 			regroupFromTranscript(source);
 			repaintRenderedRows();
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /2 calls/);
-			assert.match(plain(shown.render(100)).join(""), /read c.ts/);
+			assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+			assert.match(plain(shown.render(100)).join(""), scenario === "aborted" ? /✗ read c.ts/ : /○ Reading c.ts/);
 		} finally {
 			resetGrouping({ repaint: false });
 			clearRenderedRows();
@@ -353,19 +361,19 @@ for (const stopReason of ["length", "error"]) {
 					? new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd)
 					: undefined;
 			await tick();
-			if (pending) assert.match(plain(head.render(100)).join(""), /3 calls/);
+			if (pending) assert.match(plain(head.render(100)).join(""), /○ 3 calls · Reading…/);
 			harness.emit("message_end", { message: { role: "assistant", content, stopReason } });
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /2 calls/);
-			if (pending) assert.match(plain(pending.render(100)).join(""), /read …/);
+			assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+			if (pending) assert.match(plain(pending.render(100)).join(""), /○ Reading…/);
 			harness.emit("message_start", { message: { role: "assistant", content: [] } });
 			const next = row("read", "d", { path: "d.ts" }, readDefinition);
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /2 calls/);
+			assert.match(plain(head.render(100)).join(""), /Read 2 files/);
 			if (pending) {
-				assert.match(plain(pending.render(100)).join(""), /2 calls/);
+				assert.match(plain(pending.render(100)).join(""), /○ 2 calls · Reading…/);
 				assert.deepEqual(next.render(100), []);
-			} else assert.match(plain(next.render(100)).join(""), /read d.ts/);
+			} else assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
 		} finally {
 			harness.emit("session_shutdown", {});
 		}
@@ -374,9 +382,9 @@ for (const stopReason of ["length", "error"]) {
 
 test("a shell run Pi saves without a message event separates the runs", async () => {
 	for (const [message, expected] of [
-		[{ role: "bashExecution", command: "ls", output: "", exitCode: 0 }, /2 calls/],
+		[{ role: "bashExecution", command: "ls", output: "", exitCode: 0 }, /Read 2 files/],
 		// A tool result draws no row of its own.
-		[{ role: "toolResult", toolCallId: "b", content: [] }, /3 calls/],
+		[{ role: "toolResult", toolCallId: "b", content: [] }, /Read 3 files/],
 	] as [Record<string, unknown>, RegExp][]) {
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
@@ -443,10 +451,10 @@ for (const layout of ["above", "below", "unlinked"]) {
 			const check = async () => {
 				await tick();
 				// Without a walkable branch the order is unknown and the replay order stands.
-				assert.match(plain(head.render(100)).join(""), layout === "unlinked" ? /4 calls/ : /2 calls/);
-				if (layout === "below") assert.match(plain(after?.render(100) ?? []).join(""), /2 calls/);
+				assert.match(plain(head.render(100)).join(""), layout === "unlinked" ? /Read 4 files/ : /Read 2 files/);
+				if (layout === "below") assert.match(plain(after?.render(100) ?? []).join(""), /Read 2 files/);
 				if (layout === "unlinked") assert.deepEqual(after?.render(100), []);
-				if (layout === "above") assert.match(plain(next.render(100)).join(""), /read d.ts/);
+				if (layout === "above") assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
 				else assert.deepEqual(next.render(100), []);
 			};
 			await check();
@@ -463,7 +471,7 @@ for (const layout of ["above", "below", "unlinked"]) {
 			repaintRenderedRows();
 			await tick();
 			await tick();
-			assert.match(plain(head.render(100)).join(""), layout === "above" ? /3 calls/ : /4 calls/);
+			assert.match(plain(head.render(100)).join(""), layout === "above" ? /Read 3 files/ : /Read 4 files/);
 			assert.deepEqual(next.render(100), []);
 		} finally {
 			harness.emit("session_shutdown", {});
@@ -487,8 +495,8 @@ for (const setting of ["showCacheMisses", "showReasoningDrops"] as const) {
 			const head = row("read", "a", { path: "a.ts" }, readDefinition);
 			const below = row("read", "b", { path: "b.ts" }, readDefinition);
 			await tick();
-			assert.match(plain(head.render(100)).join(""), /read a.ts/);
-			assert.match(plain(below.render(100)).join(""), /read b.ts/);
+			assert.match(plain(head.render(100)).join(""), /● Read a.ts/);
+			assert.match(plain(below.render(100)).join(""), /● Read b.ts/);
 		} finally {
 			currentRuntime()[setting] = undefined;
 			harness.emit("session_shutdown", {});
@@ -498,8 +506,8 @@ for (const setting of ["showCacheMisses", "showReasoningDrops"] as const) {
 
 test("an in-place regroup keeps the runs a reasoning-drop notice separated", async () => {
 	for (const [reasoningDrops, expected] of [
-		[false, /2 calls/],
-		[true, /read a.ts/],
+		[false, /Read 2 files/],
+		[true, /● Read a.ts/],
 	] as [boolean, RegExp][]) {
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
@@ -547,7 +555,7 @@ test("a density change leaves the native row alone and groups the calls below it
 		const first = row("read", "b", { path: "b.ts" }, readDefinition);
 		const second = row("read", "c", { path: "c.ts" }, readDefinition);
 		await tick();
-		assert.match(plain(first.render(100)).join(""), /2 calls/);
+		assert.match(plain(first.render(100)).join(""), /Read 2 files/);
 		assert.deepEqual(second.render(100), []);
 		assert.doesNotMatch(plain(native.render(100)).join(""), /calls/);
 	} finally {
@@ -583,14 +591,14 @@ test("a density change during a call leaves the unsaved native row out of the ru
 		harness.emit("tool_execution_start", { toolCallId: "c", toolName: "read", args: call.arguments });
 		native.updateResult({ ...readResult("c.ts"), isError: false }, false);
 		await tick();
-		assert.match(plain(head.render(100)).join(""), /2 calls/);
+		assert.match(plain(head.render(100)).join(""), /Read 2 files/);
 		assert.doesNotMatch(plain(head.render(100)).join(""), /running/);
 		harness.emit("message_start", { message: { role: "assistant", content: [] } });
 		const first = row("read", "d", { path: "d.ts" }, readDefinition);
 		const second = row("read", "e", { path: "e.ts" }, readDefinition);
 		await tick();
-		assert.match(plain(head.render(100)).join(""), /2 calls/);
-		assert.match(plain(first.render(100)).join(""), /2 calls/);
+		assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+		assert.match(plain(first.render(100)).join(""), /Read 2 files/);
 		assert.deepEqual(second.render(100), []);
 	} finally {
 		harness.emit("session_shutdown", {});
@@ -632,14 +640,14 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 			if (scenario === "toggle") {
 				regroup(false);
 				await tick();
-				assert.match(plain(pending.render(100)).join(""), /read …/);
+				assert.match(plain(pending.render(100)).join(""), /○ Reading…/);
 			}
 			regroup(true);
 			await tick();
 			const split = scenario === "prose" || scenario === "native";
 			const count = ids.length + (split ? 0 : 1);
-			assert.match(plain(head.render(100)).join(""), new RegExp(`${count} calls`));
-			if (split) assert.match(plain(pending.render(100)).join(""), /read …/);
+			assert.match(plain(head.render(100)).join(""), new RegExp(split ? `● Read ${count} files` : `○ ${count} calls`));
+			if (split) assert.match(plain(pending.render(100)).join(""), /○ Reading…/);
 			else assert.deepEqual(pending.render(100), []);
 			// Only the active turn's call can still be running, saved or not.
 			if (!split) assert.match(plain(head.render(100)).join(""), /calls · Reading…$/);
@@ -651,14 +659,14 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 			const next = row("read", "d", { path: "d.ts" }, readDefinition);
 			await tick();
 			if (scenario === "error") {
-				assert.match(plain(head.render(100)).join(""), /2 calls/);
-				assert.match(plain(pending.render(100)).join(""), /read c.ts/);
-				assert.match(plain(next.render(100)).join(""), /read d.ts/);
+				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
+				assert.match(plain(pending.render(100)).join(""), /✗ read c.ts/);
+				assert.match(plain(next.render(100)).join(""), /● Read d.ts/);
 			} else {
 				assert.deepEqual(next.render(100), []);
 				assert.match(
 					plain((split ? pending : head).render(100)).join(""),
-					new RegExp(`${split ? 2 : count + 1} calls`),
+					new RegExp(`● Read ${split ? 2 : count + 1} files`),
 				);
 			}
 		} finally {
@@ -703,9 +711,9 @@ for (const separator of ["Agent", "edit"]) {
 		const next = row("read", "next", { path: "next.ts" }, readDefinition);
 		await tick();
 		const lines = components.map((component) => plain(component.render(100)).join(""));
-		assert.match(lines[0] ?? "", /^▸ read 0.ts/);
+		assert.match(lines[0] ?? "", /^● Read 0.ts/);
 		assert.ok(lines[1]);
-		assert.match(lines[2] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+		assert.match(lines[2] ?? "", /^● Read 2 files \(/);
 		assert.deepEqual(next.render(100), []);
 	});
 }
@@ -726,7 +734,7 @@ test("native read keeps rendering when a compact run starts after it", async () 
 		assert.ok(read.render(78).length > 0, "native read row must stay visible");
 		const lines = plain(grep.render(78));
 		assert.ok(lines.length > 0, "compact grep row must not vanish behind a missing head");
-		assert.match(lines[1] ?? "", /^▸ grep "x"/);
+		assert.match(lines[1] ?? "", /^● Searched "x"/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -756,7 +764,7 @@ test("nested tool calls never join a run and never close it", async () => {
 	assert.equal(memberOf("nested-b"), undefined);
 	assert.equal(memberOf("a1")?.group?.members.length, 2, "nested calls must not add members");
 	assert.equal(memberOf("a1")?.group?.closed, false, "nested edit must not cut the run");
-	assert.match(plain(a1.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+	assert.match(plain(a1.render(78))[1] ?? "", /^● Read 2 files \(/);
 });
 
 test("wildcard kinds cover MCP tools and keep header order", async () => {
@@ -775,13 +783,17 @@ test("wildcard kinds cover MCP tools and keep header order", async () => {
 
 		assert.match(
 			plain(head.render(78))[1] ?? "",
-			/^▸ 3 calls · read 2 · mcp 1/,
+			/^● Read 2 files \(a\.ts, \+1\) · Used mcp \(/,
 			"wildcard kind is the label, not the raw tool name",
 		);
 
 		config.grouping.kinds = ["mcp", "read"];
 		setConfig(config);
-		assert.match(plain(head.render(78))[1] ?? "", /^▸ 3 calls · mcp 1 · read 2/);
+		assert.match(
+			plain(head.render(78))[1] ?? "",
+			/^● Read 2 files \(a\.ts, \+1\) · Used mcp \(/,
+			"the larger family leads whatever the kind order",
+		);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -816,9 +828,9 @@ test("repainting historical rows does not adopt them into a live run", async () 
 		for (const [index, component] of historical.entries()) {
 			const lines = plain(component.render(78));
 			assert.equal(lines.length, 2, `historical row h${index + 1} must render standalone`);
-			assert.match(lines[1] ?? "", new RegExp(`^▸ read h${index + 1}\\.ts`));
+			assert.match(lines[1] ?? "", new RegExp(`^● Read h${index + 1}\\.ts`));
 		}
-		assert.match(plain(live1.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+		assert.match(plain(live1.render(78))[1] ?? "", /^● Read 2 files \(/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -828,7 +840,7 @@ test("resetGrouping lets every repainted row fall back to standalone", async () 
 	resetGrouping();
 	const rows = ["a", "b", "c"].map((id) => row("read", `r-${id}`, { path: `${id}.ts` }, readDefinition));
 	await tick();
-	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 3 calls/);
+	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^● Read 3 files/);
 
 	resetGrouping();
 	await tick();
@@ -867,7 +879,7 @@ test("a long run stays a single card with every later row hidden", async () => {
 	}
 	await tick();
 
-	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 30 calls · read\b(?! \d)/);
+	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^● Read 30 files \(/);
 	for (const component of rows.slice(1)) assert.equal(component.render(78).length, 0);
 });
 
@@ -884,9 +896,9 @@ test("a live run after restored history starts its own group", async () => {
 	row("read", "l2", { path: "l2.ts" }, readDefinition);
 	await tick();
 
-	assert.match(plain(historical[0]?.render(78) ?? [])[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+	assert.match(plain(historical[0]?.render(78) ?? [])[1] ?? "", /^● Read 2 files \(/);
 	assert.equal(historical[1]?.render(78).length, 0);
-	assert.match(plain(live.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
+	assert.match(plain(live.render(78))[1] ?? "", /^● Read 2 files \(/);
 	assert.notEqual(memberOf("l1")?.group, memberOf("h1")?.group);
 	assert.equal(memberOf("l1")?.group?.members.length, 2);
 });
@@ -917,7 +929,7 @@ test("preserveMembers rebinds the seeded plan to already-rendered members", asyn
 	assert.ok(invalidations > 0, "a preserved rebind must repaint its members");
 	assert.match(
 		plain(new ToolExecutionComponent("read", "p1", { path: "p1.ts" }, {}, readDefinition, ui, cwd).render(78))[1] ?? "",
-		/^▸ 2 calls · read\b(?! \d)/,
+		/^● Read 2 files \(/,
 	);
 });
 
@@ -999,7 +1011,7 @@ test("a restored call without a result shows its real target, not the streaming 
 	await tick();
 
 	const line = plain(component.render(78))[1] ?? "";
-	assert.match(line, /^▸ read orphan\.ts$/);
+	assert.match(line, /^● Read orphan\.ts$/);
 	assert.doesNotMatch(line, /…/);
 });
 
@@ -1012,12 +1024,16 @@ test("group header folds trailing +K target counts into one combined suffix", as
 		codemodeDefinition,
 		{ content: [{ type: "text", text: "ok" }], details: {} },
 	);
+	row("codemode", "cm-2", { code: "tools.list_capabilities();" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
 	row("read", "cm-r1", { path: "a.ts" }, readDefinition);
-	row("read", "cm-r2", { path: "b.ts" }, readDefinition);
 	await tick();
 
 	const combinedLine = plain(combined.render(100))[1] ?? "";
-	assert.match(combinedLine, /subscription_usage \+3\b/);
+	// Each family counts its own targets: the read does not add to the codemode names.
+	assert.equal(combinedLine, "● Used codemode 2 times (subscription_usage, +2) · Read a.ts");
 	assert.doesNotMatch(combinedLine, /\+1 \+2/);
 
 	resetGrouping();
@@ -1035,7 +1051,7 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	await tick();
 
 	const singleLine = plain(single.render(100))[1] ?? "";
-	assert.match(singleLine, /subscription_usage \+1\b/);
+	assert.match(singleLine, /\(subscription_usage, \+1\)$/);
 	assert.doesNotMatch(singleLine, /\+1 \+/);
 
 	resetGrouping();
@@ -1050,7 +1066,7 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	await tick();
 
 	const truncatedLine = plain(truncated.render(100))[1] ?? "";
-	assert.match(truncatedLine, /very_long_tool_name_exc… \+2\b/);
+	assert.equal(truncatedLine, "● Read a.ts · Used codemode (very_long_tool_name_exc…, +1)");
 
 	resetGrouping();
 	const ordinarySingle = row("read", "ord-s1", { path: "same.ts" }, readDefinition);
@@ -1058,7 +1074,7 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	await tick();
 
 	const ordinarySingleLine = plain(ordinarySingle.render(100))[1] ?? "";
-	assert.match(ordinarySingleLine, /· same\.ts$/);
+	assert.equal(ordinarySingleLine, "● Read 2 files (same.ts)");
 	assert.doesNotMatch(ordinarySingleLine, /\+\d+/);
 
 	resetGrouping();
@@ -1068,7 +1084,7 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	await tick();
 
 	const ordinaryMultiLine = plain(ordinaryMulti.render(100))[1] ?? "";
-	assert.match(ordinaryMultiLine, /· first\.ts \+2$/);
+	assert.equal(ordinaryMultiLine, "● Read 3 files (first.ts, +2)");
 
 	// Trailing +0 and leading-zero suffixes (+01) are left untouched.
 	resetGrouping();
@@ -1078,16 +1094,19 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	});
 	row("codemode", "cm-z2", {}, codemodeDefinition, { content: [{ type: "text", text: "ok" }], details: {} });
 	await tick();
-	assert.match(plain(zeroSuffix.render(100))[1] ?? "", /· foo \+0$/);
+	assert.equal(plain(zeroSuffix.render(100))[1], "● Used codemode 2 times (foo +0)");
 
 	resetGrouping();
 	const leadingZero = row("codemode", "cm-lz1", { code: "// foo +01" }, codemodeDefinition, {
 		content: [{ type: "text", text: "ok" }],
 		details: {},
 	});
-	row("read", "cm-lz2", { path: "a.ts" }, readDefinition);
+	row("codemode", "cm-lz2", { code: "// other" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
 	await tick();
-	assert.match(plain(leadingZero.render(100))[1] ?? "", /· foo \+01 \+1$/);
+	assert.equal(plain(leadingZero.render(100))[1], "● Used codemode 2 times (foo +01, +1)");
 
 	// Oversized / unsafe trailing integers are not folded into Infinity or lossy numbers.
 	resetGrouping();
@@ -1095,10 +1114,13 @@ test("group header folds trailing +K target counts into one combined suffix", as
 		content: [{ type: "text", text: "ok" }],
 		details: {},
 	});
-	row("read", "cm-big2", { path: "a.ts" }, readDefinition);
+	row("codemode", "cm-big2", { code: "// other" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
 	await tick();
 	const unsafeParsedLine = plain(unsafeParsed.render(100))[1] ?? "";
-	assert.match(unsafeParsedLine, /· foo \+999999999999999999… \+1$/);
+	assert.equal(unsafeParsedLine, "● Used codemode 2 times (foo +999999999999999999…, +1)");
 	assert.doesNotMatch(unsafeParsedLine, /Infinity|e\+/i);
 
 	resetGrouping();
@@ -1106,9 +1128,12 @@ test("group header folds trailing +K target counts into one combined suffix", as
 		content: [{ type: "text", text: "ok" }],
 		details: {},
 	});
-	row("read", "cm-max2", { path: "a.ts" }, readDefinition);
+	row("codemode", "cm-max2", { code: "// other" }, codemodeDefinition, {
+		content: [{ type: "text", text: "ok" }],
+		details: {},
+	});
 	await tick();
-	assert.match(plain(unsafeSum.render(100))[1] ?? "", /· foo \+9007199254740991 \+1$/);
+	assert.equal(plain(unsafeSum.render(100))[1], "● Used codemode 2 times (foo +9007199254740991, +1)");
 });
 
 test("a read after a failed read keeps its row and heads the run later turns join", async () => {
@@ -1119,9 +1144,9 @@ test("a read after a failed read keeps its row and heads the run later turns joi
 	failed.updateResult({ content: [{ type: "text", text: "ENOENT: no such file" }], details: {}, isError: true }, false);
 	await tick();
 
-	assert.match(plain(first.render(100))[1] ?? "", /^▸ read f1\.ts/);
+	assert.match(plain(first.render(100))[1] ?? "", /^● Read f1\.ts/);
 	assert.match(plain(failed.render(100)).join("\n"), /✗ read f2\.ts\n✗ ENOENT/);
-	assert.match(plain(third.render(100))[1] ?? "", /^▸ read f3\.ts/);
+	assert.match(plain(third.render(100))[1] ?? "", /^● Read f3\.ts/);
 
 	harness.emit("message_start", { message: { role: "assistant", content: [] } });
 	const fourth = row("read", "f4", { path: "f4.ts" }, readDefinition);
@@ -1129,9 +1154,9 @@ test("a read after a failed read keeps its row and heads the run later turns joi
 	const fifth = row("read", "f5", { path: "f5.ts" }, readDefinition);
 	await tick();
 
-	assert.match(plain(first.render(100))[1] ?? "", /^▸ read f1\.ts/);
+	assert.match(plain(first.render(100))[1] ?? "", /^● Read f1\.ts/);
 	assert.match(plain(failed.render(100)).join("\n"), /ENOENT/);
-	assert.match(plain(third.render(100))[1] ?? "", /^▸ 3 calls/);
+	assert.match(plain(third.render(100))[1] ?? "", /^● Read 3 files/);
 	assert.equal(fourth.render(100).length, 0);
 	assert.equal(fifth.render(100).length, 0);
 });
@@ -1143,22 +1168,22 @@ test("a single-kind bar counts its calls once on every increment and after repla
 	for (let count = 2; count <= 8; count++) {
 		row("read", `s${count}`, { path: `s${count}.ts` }, readDefinition);
 		await tick();
-		assert.equal(header(), `▸ ${count} calls · read · s1.ts +${count - 1}`);
+		assert.equal(header(), `● Read ${count} files (s1.ts, +${count - 1})`);
 	}
 	// The breakdown returns as soon as a second kind joins.
 	row("grep", "s9", { pattern: "x" }, grepDefinition, { content: [{ type: "text", text: "a.ts:1:x" }], details: {} });
 	await tick();
-	assert.equal(header(), "▸ 9 calls · read 8 · grep 1 · s1.ts +8");
+	assert.equal(header(), '● Read 8 files (s1.ts, +7) · Searched "x"');
 	head.setExpanded(true);
-	assert.equal(header(), "▾ 9 calls · read 8 · grep 1 · s1.ts +8");
+	assert.equal(header(), '▾ Read 8 files (s1.ts, +7) · Searched "x"');
 
 	resetGrouping();
 	seedHistoricalGroups([assistantCall("t1", "t2", "t3"), assistantText("Done.")]);
 	const restored = row("read", "t1", { path: "t1.ts" }, readDefinition);
-	assert.equal(plain(restored.render(100))[1], "▸ 3 calls · read · t1.ts +2");
-	assert.equal(plain(restored.render(24))[1], "▸ 3 calls · read");
+	assert.equal(plain(restored.render(100))[1], "● Read 3 files (t1.ts, +2)");
+	assert.equal(plain(restored.render(24))[1], "● Read 3 files");
 	restored.setExpanded(true);
-	assert.equal(plain(restored.render(100))[1], "▾ 3 calls · read · t1.ts +2");
+	assert.equal(plain(restored.render(100))[1], "▾ Read 3 files (t1.ts, +2)");
 });
 
 test("a wildcard kind that covers the whole run reads as one label", async () => {
@@ -1170,7 +1195,7 @@ test("a wildcard kind that covers the whole run reads as one label", async () =>
 	const head = row("mcp__docs__search", "w1", { query: "x" }, mcpDefinition, hit);
 	row("mcp__docs__search", "w2", { query: "y" }, mcpDefinition, hit);
 	await tick();
-	assert.match(plain(head.render(100))[1] ?? "", /^▸ 2 calls · mcp · /);
+	assert.match(plain(head.render(100))[1] ?? "", /^● Used mcp 2 times \(x, \+1\)$/);
 });
 
 test("header sections fit the real row width in priority order", async () => {
@@ -1184,11 +1209,11 @@ test("header sections fit the real row width in priority order", async () => {
 
 	head.setExpanded(true);
 	assert.deepEqual(rows([20, 26, 40, 54, 60]), [
-		" ▾ 2 calls",
-		" ▾ 2 calls · 1 running",
-		" ▾ 2 calls · 1 running · docs/guide… +1",
-		" ▾ 2 calls · read 1 · grep 1 · 1 running",
-		" ▾ 2 calls · read 1 · grep 1 · 1 running · docs/guide/s… +1",
+		" ▾ Read docs/guide…",
+		" ▾ Read 1 file · Searched",
+		" ▾ Read docs/gu… · Searched · 1 running",
+		' ▾ Read docs/guide/sectio… · Searched "x" · 1 running',
+		' ▾ Read docs/guide/sections/ove… · Searched "x" · 1 running',
 	]);
 	head.setExpanded(false);
 
@@ -1200,16 +1225,16 @@ test("header sections fit the real row width in priority order", async () => {
 	last.finishedAt = first.startedAt + 2500;
 	await tick();
 	assert.deepEqual(rows([14, 20, 40, 54, 80]), [
-		" ▸ 2 calls",
-		" ▸ 2 calls · 2.5s",
-		"   ▸ 2 calls · read 1 · grep 1 · 2.5s",
-		"   ▸ 2 calls · read 1 · grep 1 · docs/guid… +1 · 2.5s",
-		"   ▸ 2 calls · read 1 · grep 1 · docs/guide/sections/ove… +1 · 2.5s",
+		" ● Read 1 fi…",
+		" ● Read docs/guide…",
+		'   ● Read 1 file · Searched "x" · 2.5s',
+		'   ● Read docs/guide/sections/… · Searched "x" · 2.5s',
+		'   ● Read docs/guide/sections/overview.md · Searched "x" · 2.5s',
 	]);
 	head.setExpanded(true);
 	assert.deepEqual(rows([40, 54]), [
-		" ▾ 2 calls · read 1 · grep 1 · 2.5s",
-		" ▾ 2 calls · read 1 · grep 1 · docs/guide/… +1 · 2.5s",
+		' ▾ Read docs/gui… · Searched "x" · 2.5s',
+		' ▾ Read docs/guide/sections/ov… · Searched "x" · 2.5s',
 	]);
 	assert.ok(head.render(54).length > 3, "the expanded card still lists its members");
 });
@@ -1261,7 +1286,7 @@ test("a settled bar reports the same duration live and after replay", async () =
 		save(second, 25_400);
 		await tick();
 		const header = () => plain(head.render(100))[1];
-		assert.equal(header(), "▸ 2 calls · read · d1.ts +1", "an open run shows no duration");
+		assert.equal(header(), "● Read 2 files (d1.ts, +1)", "an open run shows no duration");
 
 		// The run closes before the last result message arrives, which then extends it.
 		closeGroup();
@@ -1282,14 +1307,14 @@ test("a settled bar reports the same duration live and after replay", async () =
 		harness.emit("message_end", { message: turn(["never-drawn"], 0, 1) });
 		await tick();
 		assert.equal(repaints, 1, "the closed bar repaints for the late result");
-		assert.equal(header(), "▸ 2 calls · read · d1.ts +1 · 8.3s");
+		assert.equal(header(), "● Read 2 files (d1.ts, +1) · 8.3s");
 
 		save({ role: "user", content: "next", timestamp: base + 30_000 }, 30_000);
 		resetGrouping({ repaint: false });
 		seedHistoricalGroups(entries);
 		const replayed = new ToolExecutionComponent("read", "d1", { path: "d1.ts" }, {}, readDefinition, ui, cwd);
 		replayed.updateResult({ ...readResult("d1.ts"), isError: false }, false);
-		assert.equal(plain(replayed.render(100))[1], "▸ 2 calls · read · d1.ts +1 · 8.3s");
+		assert.equal(plain(replayed.render(100))[1], "● Read 2 files (d1.ts, +1) · 8.3s");
 
 		// On /reload Pi paints the rows before the transcript is seeded.
 		resetGrouping({ repaint: false });
@@ -1297,7 +1322,7 @@ test("a settled bar reports the same duration live and after replay", async () =
 		row("read", "d2", { path: "d2.ts" }, readDefinition);
 		seedHistoricalGroups(entries, { preserveMembers: true });
 		await tick();
-		assert.equal(plain(repainted.render(100))[1], "▸ 2 calls · read · d1.ts +1 · 8.3s");
+		assert.equal(plain(repainted.render(100))[1], "● Read 2 files (d1.ts, +1) · 8.3s");
 	} finally {
 		harness.emit("session_shutdown", {});
 	}
@@ -1312,5 +1337,138 @@ test("a closed bar with a call still running shows no duration", async () => {
 	first.finishedAt = first.startedAt + 4000;
 	closeGroup();
 	await tick();
-	assert.equal(plain(head.render(100))[1], "▸ 2 calls · read · u1.ts +1");
+	assert.equal(plain(head.render(100))[1], "○ Read 2 files (u1.ts, +1)");
+});
+
+test("a mixed run reads as one sentence that drops whole phrases as the row narrows", async () => {
+	resetGrouping();
+	const ok = (text: string): AgentToolResult<unknown> => ({ content: [{ type: "text", text }], details: {} });
+	const define = (name: string) => harness.resolver(name, () => asRenderers(createReadToolDefinition(cwd)));
+	const bashDefinition = harness.resolver("bash", () => asRenderers(createBashToolDefinition(cwd)));
+	const head = row("read", "m1", { path: "src/grouping.ts" }, readDefinition);
+	row("bash", "m2", { command: "npm test" }, bashDefinition, ok("ok"));
+	row("read", "m3", { path: "src/index.ts" }, readDefinition);
+	row("grep", "m4", { pattern: "TODO", path: "src" }, grepDefinition, ok("src/a.ts:1:TODO"));
+	row("read", "m5", { path: "src/history.ts" }, readDefinition);
+	row("update_steps", "m6", { steps: [] }, define("update_steps"), ok("Steps [0/0]"));
+	row("update_steps", "m7", { steps: [] }, define("update_steps"), ok("Steps [0/0]"));
+	row("sample_tool", "m8", { value: "example" }, define("sample_tool"), ok("done"));
+	row("write", "m9", { path: "out.txt", content: "x" }, define("write"), ok("wrote"));
+	closeGroup();
+	const [first, last] = [memberOf("m1"), memberOf("m9")];
+	assert.ok(first && last);
+	last.finishedAt = first.startedAt + 9200;
+	await tick();
+	const at = (width: number) => stripTerminalSequences(head.render(width)[1] ?? "").trimEnd();
+	// The largest family leads, a change wins a tie, and checklist updates come last however many there were.
+	assert.deepEqual([140, 80, 54, 30].map(at), [
+		"   ● Read 3 files (src/grouping.ts, +2) · Wrote out.txt · Ran npm test · Searched · Used sample_tool · Updated steps 2 times · 9.2s",
+		'   ● Read 3 files · Wrote out.txt · Ran npm test · Searched "TODO" in s… · 9.2s',
+		"   ● Read 3 files · Wrote out.txt · 9.2s",
+		" ● Read 3 files · 9.2s",
+	]);
+	head.setExpanded(true);
+	assert.deepEqual([140, 80, 54, 30].map(at), [
+		" ▾ Read 3 files (src/grouping.ts, +2) · Wrote out.txt · Ran npm test · Searched · Used sample_tool (example) · Updated steps 2 times · 9.2s",
+		' ▾ Read 3 files · Wrote out.txt · Ran npm test · Searched "TODO" in src · 9.2s',
+		" ▾ Read 3 files · Wrote out.txt · Ran npm test · 9.2s",
+		" ▾ Read 3 files · 9.2s",
+	]);
+	assert.ok(head.render(140).length > 10, "the expanded card still lists its members");
+});
+
+test("each family counts its own calls and lists its own targets", async () => {
+	const ok = (text: string): AgentToolResult<unknown> => ({ content: [{ type: "text", text }], details: {} });
+	const define = (name: string) => harness.resolver(name, () => asRenderers(createReadToolDefinition(cwd)));
+	let next = 0;
+	const line = async (calls: [string, Record<string, unknown>][], width = 120) => {
+		resetGrouping();
+		const [head] = calls.map(([name, args]) => row(name, `family-${next++}`, args, define(name), ok("ok")));
+		await tick();
+		return plain(head?.render(width) ?? [])[1];
+	};
+	const grep = (pattern: string): [string, Record<string, unknown>] => ["grep", { pattern }];
+	assert.equal(await line([grep("a"), grep("b"), ["find", { pattern: "*.md" }]]), '● Searched 3 times ("a", +2)');
+	assert.equal(await line([grep("a"), grep("a")]), '● Searched 2 times ("a")');
+	assert.equal(
+		await line([
+			["bash", { command: "npm run lint" }],
+			["powershell", { command: "Get-Date" }],
+		]),
+		"● Ran 2 commands (npm run lint, +1)",
+	);
+	assert.equal(
+		await line([
+			["ls", { path: "src" }],
+			["ls", { path: "tests" }],
+		]),
+		"● Listed 2 directories (src, +1)",
+	);
+	assert.equal(
+		await line([
+			["fetch_content", { url: "https://example.com/a" }],
+			["fetch_content", { url: "https://example.com/b" }],
+		]),
+		"● Fetched 2 pages (https://example.com/a, +1)",
+	);
+	// A fixed phrase and an unknown tool keep their targets in brackets, even for one call.
+	assert.equal(
+		await line([
+			["sample_tool", { value: "one" }],
+			["sample_tool", { value: "two" }],
+		]),
+		"● Used sample_tool 2 times (one, +1)",
+	);
+	assert.equal(
+		await line([
+			["read", { path: "a.ts" }],
+			["read", { path: "b.ts" }],
+			["sample_tool", { value: "one" }],
+		]),
+		"● Read 2 files (a.ts, +1) · Used sample_tool (one)",
+	);
+	// One call of a verb names its target directly, and equal counts put the change first.
+	assert.equal(
+		await line([
+			["read", { path: "a.ts" }],
+			["bash", { command: "npm test" }],
+			["write", { path: "b.ts", content: "x" }],
+		]),
+		"● Wrote b.ts · Ran npm test · Read a.ts",
+	);
+	// Unknown tools keep the order they ran in.
+	assert.equal(
+		await line([
+			["tool_b", {}],
+			["tool_a", {}],
+		]),
+		"● Used tool_b · Used tool_a",
+	);
+	// A lone command may run longer than a listed name, which stops at 24 cells.
+	const long = "node scripts/example-task.mjs --with-a-long-flag --and-another";
+	assert.equal(
+		await line([
+			["bash", { command: long }],
+			["read", { path: "a.ts" }],
+		]),
+		"● Ran node scripts/example-task.mjs --with-a-… · Read a.ts",
+	);
+	assert.equal(
+		await line([
+			["bash", { command: long }],
+			["bash", { command: "npm test" }],
+		]),
+		"● Ran 2 commands (node scripts/example-ta…, +1)",
+	);
+	// A name that fits whole is placed before a longer one is clipped.
+	assert.equal(
+		await line(
+			[
+				["read", { path: "docs/guide/sections/overview.md" }],
+				["bash", { command: "npm test" }],
+			],
+			40,
+		),
+		"● Ran npm test · Read docs/guide/se…",
+	);
 });

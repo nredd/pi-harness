@@ -1,18 +1,44 @@
 import type { Theme, ThemeBg } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 
 /** Narrower rows give the indent back to the text. */
 const ACTIVITY_INDENT_MIN_WIDTH = 32;
 
+/** How a row stands: settled, still working, failed, or restored without a result. */
+export type ActivityTone = "done" | "live" | "failed" | "idle";
+
+/** The status bullet that leads an activity row. It is the only coloured cell of a quiet one. */
+export function activityBullet(theme: Theme, tone: ActivityTone): string {
+	if (tone === "live") return theme.fg("muted", "○");
+	if (tone === "failed") return theme.fg("error", "●");
+	return theme.fg(tone === "done" ? "success" : "dim", "●");
+}
+
+/** Painters for the verbs and the details of an activity sentence. */
+export interface ActivityInk {
+	/** The bold verb that says what happened. */
+	verb(text: string): string;
+	/** Counts, targets, separators and times. */
+	detail(text: string): string;
+}
+
+/** A sentence on the transcript background stays muted. One on a tinted block needs more contrast. */
+export function activityInk(theme: Theme, onPage: boolean): ActivityInk {
+	return {
+		verb: (text) => theme.fg(onPage ? "muted" : "toolTitle", theme.bold(text)),
+		detail: (text) => theme.fg(onPage ? "dim" : "muted", text),
+	};
+}
+
 /**
- * Collapsed activity between messages: one muted foreground on the transcript
+ * Collapsed activity between messages: a quiet sentence on the transcript
  * background. A single call and the run it grows into share the same indent, so the
- * disclosure arrow stays in one column. `title` fits itself to the width it is given.
+ * status bullet stays in one column. `title` fits and paints itself for the width it is given.
  */
-export function activityLine(theme: Theme, width: number, title: (available: number) => string): string {
+export function activityLine(width: number, title: (available: number) => string): string {
 	const indent = width >= ACTIVITY_INDENT_MIN_WIDTH ? "  " : "";
-	return theme.fg("muted", indent + stripTerminalSequences(title(width - indent.length)));
+	return indent + title(width - indent.length);
 }
 
 /** Callback that produces unframed lines for a given inner column width. */
