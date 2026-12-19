@@ -135,13 +135,15 @@ test("plan_mode_complete and exit_plan_mode register renderShell self with 1-lin
 
 	// Expanded: ▾ header + full Markdown plan body, both shaded with paddingY: 0.
 	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });
-	const expandedCall = renderPlanModeCompletionCall({ plan: PLAN }, theme, expandedCtx).render(80);
+	const expandedHeader = renderPlanModeCompletionCall({ plan: PLAN }, theme, expandedCtx);
 	const expandedBody = renderPlanModeCompletion(result, { expanded: true }, theme, expandedCtx).render(80);
+	const expandedCall = expandedHeader.render(80);
 	assert.equal(expandedCall.length, 1);
-	assert.match(expandedCall[0] ?? "", /^\[toolSuccessBg\] ▾ plan proposed · Ship the thing/);
+	assert.match(expandedCall[0] ?? "", /^\[toolSuccessBg\] ▾ plan proposed +\[\/toolSuccessBg\]$/);
 	const bodyText = stripVTControlCharacters(expandedBody.join("\n"));
-	assert.match(bodyText, /Proposed Plan/);
-	assert.match(bodyText, /Ship the thing/);
+	assert.doesNotMatch(bodyText, /Proposed Plan/);
+	assert.match(bodyText, /Intro line/);
+	assert.equal(bodyText.match(/Ship the thing/g)?.length, 1);
 	assert.match(bodyText, /step one/);
 	assert.match(bodyText, /step two/);
 
@@ -168,6 +170,48 @@ test("plan_mode_complete and exit_plan_mode register renderShell self with 1-lin
 	assert.equal(exportCollapsed.length, 1);
 	assert.equal((exportCollapsed[0] ?? "").trim(), "plan proposed · Ship the thing");
 	assert.doesNotMatch(exportCollapsed[0] ?? "", /toolSuccessBg/);
+	const snapshot = renderPlanModeCompletion(
+		result,
+		{ expanded: true },
+		theme,
+		makeContext({ state: exportState }),
+	).render(80);
+	assert.match(snapshot.join("\n"), /Proposed Plan/);
+});
+
+test("expanded plan calls retain custom output, errors and standalone Markdown", () => {
+	const context = makeContext({ expanded: true });
+	const header = renderPlanModeCompletionCall({ plan: PLAN }, undefined, context);
+	const render = (result: ReturnType<typeof planModeCompleted>) =>
+		stripVTControlCharacters(
+			renderPlanModeCompletion(result, { expanded: true }, undefined, context).render(80).join("\n"),
+		);
+	const result = planModeCompleted(PLAN);
+	assert.match(render(result), /step two/);
+	assert.equal(header.render(80)[0]?.trim(), "▾ plan proposed");
+	assert.equal(result.content[0]?.text, `**Proposed Plan**\n\n${PLAN}`);
+	const different = {
+		...result,
+		content: [{ type: "text" as const, text: "**Proposed Plan**\n\nNote from the tool" }],
+	};
+	assert.match(render(different), /Note from the tool/u);
+	assert.match(header.render(80)[0] ?? "", /Ship the thing/u);
+	assert.match(render({ ...result, content: [] }), /step one/u);
+	assert.equal(header.render(80)[0]?.trim(), "▾ plan proposed");
+	const error = makeContext({ expanded: true, isError: true });
+	const errorHeader = renderPlanModeCompletionCall({}, undefined, error);
+	const failure = renderPlanModeCompletion(
+		{ content: [{ type: "text", text: "Unable to propose\nRetry" }] },
+		{ expanded: true },
+		undefined,
+		error,
+	);
+	assert.match(errorHeader.render(80)[0] ?? "", /plan error · Unable to propose/);
+	assert.match(failure.render(80).join("\n"), /Retry/);
+	const rejected = renderPlanModeCompletion(result, { expanded: true }, undefined, error);
+	assert.match(rejected.render(80).join("\n"), /Proposed Plan/);
+	const standalone = renderPlanModeCompletion(result, { expanded: true }, undefined, makeContext({ expanded: true }));
+	assert.match(standalone.render(80).join("\n"), /Proposed Plan/);
 });
 
 test("plan_mode_complete renderers recover legacy text and details without theme/context", () => {
