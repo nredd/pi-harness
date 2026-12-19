@@ -38,8 +38,9 @@ const READY_PLAN_DESCRIPTIONS: Record<ReadyPlanAction, string> = {
 	exit: "Drop the plan and leave Plan mode",
 };
 
-// Review, implement, keep, leave: each of these actions opens the next group.
-const GROUP_STARTS: ReadonlySet<ReadyPlanAction> = new Set(["implement-here", "export", "stay"]);
+// Review, implement, keep, stay, discard: each of these actions opens the next group. Discard
+// stands alone so the one destructive row is set apart before it is selected.
+const GROUP_STARTS: ReadonlySet<ReadyPlanAction> = new Set(["implement-here", "export", "stay", "exit"]);
 // The only action that loses work. It is drawn in the error color and a digit never runs it.
 const DESTRUCTIVE: ReadyPlanAction = "exit";
 
@@ -111,7 +112,7 @@ function actionRows(action: ReadyPlanAction, index: number, selected: boolean, w
 
 /**
  * Shows the ready-plan action list used in fullscreen TUI sessions: one action per row, grouped
- * as review, implement, keep and leave.
+ * as review, implement, keep, stay and discard.
  *
  * Escape resolves to `stay` (keep the plan, remain in Plan mode), Ctrl+C closes with no action,
  * Ctrl+G resolves to `edit` (the same key core uses for its external editor), and a digit runs

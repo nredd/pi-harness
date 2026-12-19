@@ -55,7 +55,7 @@ test("the ready-plan chooser lists its actions without policy copy and opens the
 	);
 
 	assert.equal(implemented, 1);
-	// A heading, eight actions and the three gaps between their groups.
+	// A heading, eight actions and the four gaps between their groups.
 	assert.deepEqual(
 		screen.split("\n").map((line) => line.slice(0, 30).trimEnd()),
 		[
@@ -70,6 +70,7 @@ test("the ready-plan chooser lists its actions without policy copy and opens the
 			"  6  Save for later",
 			"",
 			"  7  Stay in Plan mode",
+			"",
 			"  8  Discard plan and exit",
 		],
 	);

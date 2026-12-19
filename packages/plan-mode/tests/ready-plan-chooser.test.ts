@@ -17,6 +17,7 @@ const DESCRIBED = [
 	"  6  Save for later              Keep the plan and leave Plan mode",
 	"",
 	"  7  Stay in Plan mode           Keep the plan and continue planning",
+	"",
 	"  8  Discard plan and exit       Drop the plan and leave Plan mode",
 ];
 const NUMBERED = DESCRIBED.map((line) => line.slice(0, 30).trimEnd());
@@ -55,7 +56,7 @@ test("the ready chooser lists one grouped action per row at every width", async 
 			// No row ever carries two actions, whatever the width.
 			const starts = lines.filter((line) => /^[› ] (?:\d {2})?[A-Z]/u.test(line));
 			if (width >= 27) assert.equal(starts.length, ACTIONS.length, `one action per row at ${width}`);
-			assert.equal(lines.filter((line) => line === "").length, 3, `three group gaps at ${width}`);
+			assert.equal(lines.filter((line) => line === "").length, 4, `four group gaps at ${width}`);
 		}
 		assert.deepEqual(harness.render(140), [`Plan ready${" ".repeat(130 - HINT.length)}${HINT}`, ...DESCRIBED]);
 		assert.deepEqual(harness.render(80), [`Plan ready${" ".repeat(70 - HINT.length)}${HINT}`, ...DESCRIBED]);
@@ -84,6 +85,7 @@ test("the ready chooser lists one grouped action per row at every width", async 
 			"  Save for later",
 			"",
 			"  Stay in Plan mode",
+			"",
 			"  Discard plan and",
 			"  exit",
 		]);
@@ -112,11 +114,11 @@ test("the ready chooser accents the selection and reserves the error color for D
 			const first = harness.render();
 			assert.equal(first[0], `*Plan ready*${" ".repeat(128 - HINT.length)}<dim>${HINT}</>`);
 			assert.equal(first[1], "<accent>*› 1  Show latest proposed plan*</>   <muted>Read the plan in a viewer</>");
-			assert.equal(first[11], "  <dim>8  </>Discard plan and exit       <dim>Drop the plan and leave Plan mode</>");
+			assert.equal(first[12], "  <dim>8  </>Discard plan and exit       <dim>Drop the plan and leave Plan mode</>");
 			const last = harness.handleInput("tui.select.up");
 			assert.equal(last[1], "  <dim>1  </>Show latest proposed plan   <dim>Read the plan in a viewer</>");
 			assert.equal(
-				last[11],
+				last[12],
 				"<error>*› 8  Discard plan and exit*</>       <muted>Drop the plan and leave Plan mode</>",
 			);
 			assert.deepEqual(harness.render(20).slice(-2), ["<error>*› Discard plan and*</>", "<error>*  exit*</>"]);
@@ -135,10 +137,10 @@ test("the ready chooser accents the selection and reserves the error color for D
 test("the ready chooser keeps the selected row visible in a short terminal", async () => {
 	const result = choose(
 		(harness) => {
-			// Twelve rows fit, so nothing is given up.
-			assert.equal(harness.render().length, 12);
+			// Thirteen rows fit, so nothing is given up.
+			assert.equal(harness.render().length, 13);
 			// One row short: the group spacing goes first and every action still shows.
-			harness.setTerminalRows(15);
+			harness.setTerminalRows(16);
 			assert.deepEqual(harness.render(), [
 				`Plan ready${" ".repeat(130 - HINT.length)}${HINT}`,
 				...DESCRIBED.filter((line) => line !== ""),
@@ -212,13 +214,13 @@ test("the ready chooser keeps the selected row visible in a short terminal", asy
 			harness.setTerminalRows(1);
 			assert.deepEqual(harness.render(30), ["› 3  Start fresh and implement"]);
 			harness.setTerminalRows(Number.NaN);
-			assert.equal(harness.render().length, 12);
+			assert.equal(harness.render().length, 13);
 			harness.setTerminalRows(9);
 			harness.render();
 			harness.handleMouse({ type: "click", button: "left", x: 139, y: 4 });
 		},
 		140,
-		16,
+		17,
 	);
 	assert.equal(await result, "export");
 });
@@ -234,7 +236,7 @@ test("a digit runs its row, except Discard, which it only selects", async () => 
 			assert.match(harness.handleInput(ignored)[1] ?? "", /^› 1 {2}Show/u);
 		}
 		const lines = harness.handleInput("8");
-		assert.match(lines[11] ?? "", /^› 8 {2}Discard plan and exit/u);
+		assert.match(lines[12] ?? "", /^› 8 {2}Discard plan and exit/u);
 		assert.equal(harness.result, undefined);
 		harness.handleInput("tui.select.confirm");
 	});
@@ -245,12 +247,12 @@ test("the ready chooser treats each whole row as a mouse target", async () => {
 	for (const [x, y, expected] of [
 		[0, 1, "show"],
 		[139, 3, "implement-here"],
-		[70, 11, "exit"],
+		[70, 12, "exit"],
 	] as const) {
 		const result = choose((harness) => {
 			harness.render();
 			// The heading, the group gaps and the rows below the list select nothing.
-			for (const blank of [0, 2, 5, 9, 12, -1]) {
+			for (const blank of [0, 2, 5, 9, 11, 13, -1]) {
 				assert.equal(harness.handleMouse({ type: "click", button: "left", x, y: blank }), undefined);
 			}
 			harness.handleMouse({ type: "click", button: "left", x, y });

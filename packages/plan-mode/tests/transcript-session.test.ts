@@ -163,7 +163,7 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 		const run = host.harness.session.prompt("go");
 		await opened.promise;
 		await host.settle();
-		expect(chooser(13)).toEqual([
+		expect(chooser(14)).toEqual([
 			"Plan ready            ↑↓ move · 1-8 pick · enter select · esc stay · ctrl+g edit",
 			"› 1  Show latest proposed plan   Read the plan in a viewer",
 			"",
@@ -175,6 +175,7 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 			"  6  Save for later              Keep the plan and leave Plan mode",
 			"",
 			"  7  Stay in Plan mode           Keep the plan and continue planning",
+			"",
 			"  8  Discard plan and exit       Drop the plan and leave Plan mode",
 			fixture.root.slice(0, 80),
 		]);
