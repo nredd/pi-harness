@@ -29,13 +29,18 @@ interface MockHost {
 	getMarkdownTransformer: () => { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions };
 }
 
-function makeHost(notices: { cacheWarming?: boolean } = {}): MockHost {
+function makeHost(notices: { cacheWarming?: boolean } = {}, cards = false): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
 	let resolver: ToolRendererResolver | undefined;
 	let commandHandler: ((args: string, ctx: CommandContext) => Promise<void> | void) | undefined;
 	let markdownRegistration: { transformer: MarkdownTransformer; options?: MarkdownTransformerOptions } | undefined;
 	const target: Record<string, unknown> = {
 		getSettings: () => ({ notices }),
+		events: {
+			emit(channel: string, register: (type: string, visible: (data: unknown) => boolean) => void) {
+				if (cards && channel === "pi-harness:entry-renderers:v1:query") register("sample:card", Boolean);
+			},
+		},
 		registerToolRenderer(fn: ToolRendererResolver) {
 			resolver = fn;
 		},
@@ -329,6 +334,26 @@ function assistantEntry(id: string, parentId: string | null, calls: [string, str
 		},
 	};
 }
+
+test("session start asks loaded extensions which custom entries paint a row", async () => {
+	for (const cards of [false, true]) {
+		const host = makeHost({}, cards);
+		register(host.pi);
+		const card = { type: "custom", customType: "sample:card", timestamp: "2026-01-01T00:00:00.000Z" } as const;
+		const entries: SessionEntry[] = [
+			assistantEntry("m1", null, [["a", "a"]]),
+			{ ...card, id: "empty", parentId: "m1" },
+			assistantEntry("m2", "empty", [["b", "b"]]),
+			{ ...card, id: "shown", parentId: "m2", data: { name: "Example" } },
+			assistantEntry("m3", "shown", [["c", "c"]]),
+		];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		for (const handler of host.handlers.get("session_start") ?? []) await handler({}, ctx);
+		const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+		const head = callTool(tool, { path: "a" }, renderCallContext({ toolCallId: "a" }));
+		assert.match(head.render(100).map(stripTerminalSequences).join(""), cards ? /2 calls/ : /3 calls/);
+	}
+});
 
 test("cache warming splits live and restored rows only while transcript notices are enabled", async () => {
 	const notices: { cacheWarming?: boolean } = {};

@@ -423,6 +423,11 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text
 	return new Text(styleWorkflowCardLines(layoutWorkflowCard(input), theme).join("\n"), 0, 0);
 }
 
+/** Whether the entry renderer puts a workflow card in the transcript. */
+export function hasWorkflowCard(data: WorkflowEntryData | undefined): data is WorkflowEntryData {
+	return Boolean(data);
+}
+
 /**
  * The card for a session entry, from the JSON a flag-launched run persisted.
  *
@@ -432,7 +437,7 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text
  * pi's renderer contract wants for "nothing to draw".
  */
 export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, theme: Theme): Text | undefined {
-	if (!data) return undefined;
+	if (!hasWorkflowCard(data)) return undefined;
 	return renderWorkflowCard(
 		{
 			progress: data.progress,

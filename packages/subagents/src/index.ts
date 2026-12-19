@@ -270,7 +270,7 @@ import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "./ui/fleet-state.ts";
 import { renderNotification } from "./ui/notification-view.ts";
 import { showSchedulesMenu } from "./ui/schedule-menu.ts";
 import { selectItem } from "./ui/select-item.ts";
-import { renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
+import { hasWorkflowCard, renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.ts";
 import { openWorkflowFromFleet, showWorkflowsMenu, type WorkflowMenuDeps } from "./ui/workflow-menu.ts";
 import {
 	addUsage,
@@ -685,6 +685,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
 		renderWorkflowEntryCard(entry.data, theme),
 	);
+	pi.events.on("pi-harness:entry-renderers:v1:query", (register) => {
+		if (typeof register === "function") register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+	});
 
 	// Registered at activation; READ from session_start. The host applies CLI
 	// values after every extension factory has run, so `getFlag` here would only

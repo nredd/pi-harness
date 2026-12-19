@@ -6,6 +6,8 @@ The harness preset loads this package from its installed checkout. Use `/compact
 
 Consecutive compact calls share one growing count across assistant turns. Prose starts a new run with the tools below it. Hidden messages and extension state leave the count intact. Displayed messages, workflow cards, enabled cache-warming notices, summaries and standalone tools separate runs. Reload, resume, tree navigation, compaction and regrouping apply the same rules to the retained transcript.
 
+Regrouping during a call keeps the pending rows and the count above them. To separate runs at a custom entry, listen for `pi-harness:entry-renderers:v1:query` alongside `pi.registerEntryRenderer`. Call the supplied `register(customType, visible)` synchronously with the same predicate the renderer uses to decide whether to draw the entry data. Unregistered custom entries are treated as hidden state.
+
 ## Defaults and `verbosity`
 
 Default configuration uses `language: "en"`, `verbosity: "medium"`, `default: { mode: "compact" }`, `grouping: { enabled: true, kinds: ["*"] }`, and `thinking: { mode: "compact", liveStatus: true }`:

@@ -851,6 +851,8 @@ A retry clears the previous conversation link. The `c` action becomes available 
 |------|-------------|
 | `--subagents-workflow-file=<path>` | Run a workflow script at session start |
 
+The workflow entry renderer tells `pi-compact-tools` when it draws a card. Calls above and below the card then keep separate counts during streaming and on replay.
+
 Use the `=` form. The bare `--flag value` spelling consumes the next argument, so `pi --subagents-workflow-file review.js "do the thing"` would take the prompt as the flag's value. Composes with headless mode: `pi -p --subagents-workflow-file=review.js`. With no tool call to attach to, the run renders as a session entry and its result is handed to the model as context for its next turn.
 
 The `/agents` command opens an interactive menu:

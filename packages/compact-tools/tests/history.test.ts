@@ -231,20 +231,23 @@ test("only visible entries split consecutive calls on replay", () => {
 		timestamp: new Date(BASE_TIME + 1000).toISOString(),
 	};
 	const notice = { ...meta, type: "custom_message", customType: "notice", content: "Progress" } as const;
-	const plan = planHistoricalGroups([
-		entry(calls(["a"])),
-		entry(result("a")),
-		{ ...meta, type: "custom", id: "state", customType: "preset:footer-request", data: {} },
-		entry(assistant([toolCall("b", "update_steps")])),
-		{ ...meta, type: "custom", id: "steps", customType: "pi-steps-state" },
-		{ ...notice, id: "hidden", display: false },
-		entry({ role: "custom", display: false }),
-		entry(assistant([toolCall("c", "memory_write"), toolCall("d", "update_steps")])),
-		{ ...notice, id: "shown", display: true },
-		entry(calls(["e", "f"])),
-		{ ...meta, type: "custom", id: "card", customType: "subagents:workflow", data: { name: "build" } },
-		entry(calls(["g", "h"])),
-	]);
+	const plan = planHistoricalGroups(
+		[
+			entry(calls(["a"])),
+			entry(result("a")),
+			{ ...meta, type: "custom", id: "state", customType: "preset:footer-request", data: {} },
+			entry(assistant([toolCall("b", "update_steps")])),
+			{ ...meta, type: "custom", id: "steps", customType: "pi-steps-state" },
+			{ ...notice, id: "hidden", display: false },
+			entry({ role: "custom", display: false }),
+			entry(assistant([toolCall("c", "memory_write"), toolCall("d", "update_steps")])),
+			{ ...notice, id: "shown", display: true },
+			entry(calls(["e", "f"])),
+			{ ...meta, type: "custom", id: "card", customType: "sample:card", data: { name: "build" } },
+			entry(calls(["g", "h"])),
+		],
+		{ entryRenderers: new Map([["sample:card", Boolean]]) },
+	);
 	assert.deepEqual(
 		plan.groups.map((group) => group.members.map((member) => member.id)),
 		[

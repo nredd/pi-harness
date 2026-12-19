@@ -122,17 +122,20 @@ export interface HistoricalSeedOptions {
 	 * is the only way to correct groups without asking Pi to redraw the chat.
 	 */
 	preserveMembers?: boolean;
+	/** A live settings command must retain the calls that Pi has not saved yet. */
+	stream?: AssistantStream;
 }
 
 /**
  * Seed the registry from the compacted history Pi is about to render. Only
- * complete runs are materialized; every other historical call is recorded in
+ * complete runs and any resumable tail are materialized. Every other call is recorded in
  * `historicalIds`, so beginTool() renders it standalone instead of folding it
  * into a new run.
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
-	const plan = planHistoricalGroups(entries, runtime.showCacheWarming);
+	const { stream } = options;
+	const plan = planHistoricalGroups(entries, runtime, stream !== undefined);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
@@ -154,8 +157,9 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			members: [],
 			startedAt: seed.startedAt,
 			endedAt: seed.endedAt,
-			closed: true,
+			closed: !seed.open,
 		};
+		if (seed.open) runtime.currentGroup = group;
 
 		for (const seedMember of seed.members) {
 			const member =
@@ -174,7 +178,7 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 	runtime.historicalIds.clear();
 	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
 	for (const id of runtime.renderedRows.keys()) {
-		if (!plan.toolCallIds.has(id)) runtime.renderedRows.delete(id);
+		if (!plan.toolCallIds.has(id) && !stream?.calls.has(id)) runtime.renderedRows.delete(id);
 	}
 
 	if (existing) {
@@ -187,6 +191,14 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			if (runtime.members.has(id)) member.invalidate?.();
 		}
 	}
+
+	// Replay in display order before restoring the execution deduplication map.
+	if (stream && stream.phase !== "ended") {
+		if (stream.phase === "separated") closeGroup();
+		stream.previousEnd = runtime.currentGroup?.endedAt;
+		for (const call of stream.calls.values()) beginTool(call.id, call.name, call.arguments);
+	}
+	runtime.stream = stream;
 }
 
 function scheduleInvalidate(member: GroupMember | undefined): void {
@@ -468,30 +480,37 @@ function leadingCompactionId(entries: readonly SessionEntry[]): string | undefin
 	return first?.type === "compaction" ? first.id : undefined;
 }
 
-/** Apply intervening notices and report whether a compaction check is needed. */
-function applyAppendedEntries(
+/** Read only the appended entries, oldest first. Missing links and compaction need a context check. */
+function appendedEntries(
 	source: TranscriptSource,
 	leafId: string | null | undefined,
 	previousLeafId: string | null | undefined,
-): boolean {
-	if (!source.getEntry || leafId === undefined) return true;
-	if (leafId === previousLeafId) return false;
-	const { stream, showCacheWarming } = currentRuntime();
+): SessionEntry[] | undefined {
+	if (!source.getEntry || leafId === undefined) return undefined;
+	const entries: SessionEntry[] = [];
 	let cursor: string | null | undefined = leafId;
 	while (cursor && cursor !== previousLeafId) {
 		const entry = source.getEntry(cursor);
-		if (!entry || entry.type === "compaction") return true;
-		// Pi can append a visible entry without a message_start event. Ordinary
-		// messages already went through the event handlers before persistence.
-		if (entry.type !== "message" && entryBreaksGroup(entry, showCacheWarming)) {
-			// Pi inserts rendered custom entries above a streaming assistant.
-			// Other visible notices are appended at the tail.
+		if (!entry || entry.type === "compaction") return undefined;
+		entries.push(entry);
+		cursor = entry.parentId;
+	}
+	return entries.reverse();
+}
+
+function applyAppendedEntries(entries: readonly SessionEntry[]): void {
+	const runtime = currentRuntime();
+	const { stream } = runtime;
+	for (const entry of entries) {
+		if (entry.type === "message") {
+			// Later message_end handlers can still insert a card above this turn.
+			// Only persistence puts subsequent entries below the assistant.
+			if (stream && entry.message.role === "assistant") stream.phase = "ended";
+		} else if (entryBreaksGroup(entry, runtime)) {
 			if (entry.type === "custom" && stream && stream.phase !== "ended") breakBeforeTurn(stream);
 			else closeGroup();
 		}
-		cursor = entry.parentId;
 	}
-	return false;
 }
 
 /** Track the active transcript source and latest compaction boundary for this runtime. */
@@ -520,8 +539,10 @@ export function syncBoundaryCompaction(): void {
 	const source = runtime.sessionManager;
 	if (!source) return;
 	const leafId = source.getLeafId?.();
-	if (!applyAppendedEntries(source, leafId, runtime.leafId)) {
+	const appended = appendedEntries(source, leafId, runtime.leafId);
+	if (appended) {
 		runtime.leafId = leafId;
+		applyAppendedEntries(appended);
 		return;
 	}
 	const entries = source.buildContextEntries();
@@ -539,13 +560,14 @@ export function syncBoundaryCompaction(): void {
 export function regroupFromTranscript(source?: TranscriptSource): void {
 	let entries: readonly SessionEntry[] | undefined;
 	try {
+		syncBoundaryCompaction();
 		entries = source?.buildContextEntries();
 	} catch {
 		// A failed transcript read must not leave the rows in their old grouping:
 		// fall back to a clean reset, which at least renders standalone rows.
 		entries = undefined;
 	}
-	if (entries) seedHistoricalGroups(entries);
+	if (entries) seedHistoricalGroups(entries, { stream: currentRuntime().stream });
 	else resetGrouping();
 }
 
@@ -575,11 +597,19 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	});
 }
 
-/** Late prose and workflow cards sit above all the calls of the streaming turn. */
+/** A native row may have closed the group while its first streamed call is still hidden. */
+export function syncStreamingGroup(group: ToolGroup): void {
+	const stream = currentRuntime().stream;
+	if (stream?.phase !== "joining") return;
+	const [firstId] = stream.calls.keys();
+	if (firstId !== undefined && memberOf(firstId)?.group === group) syncBoundaryCompaction();
+}
+
+/** Late prose and rendered custom entries sit above all the calls of the streaming turn. */
 function breakBeforeTurn(stream: AssistantStream): void {
 	if (stream.phase === "separated") return;
 	stream.phase = "separated";
-	const [firstId] = stream.calls;
+	const [firstId] = stream.calls.keys();
 	if (firstId === undefined) {
 		closeGroup();
 		return;
@@ -634,7 +664,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 			runtime.stream = {
 				phase: brokeGroup ? "separated" : "joining",
 				nextBlock: 0,
-				calls: new Set(),
+				calls: new Map(),
 				previousEnd: runtime.currentGroup?.endedAt,
 			};
 		}
@@ -654,16 +684,15 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 			const part: unknown = content[stream.nextBlock++];
 			if (!isToolCall(part)) continue;
 			beginTool(part.id, part.name, part.arguments);
-			stream.calls.add(part.id);
+			stream.calls.set(part.id, part);
 		}
 	});
 	pi.on("message_end", (event, ctx) => {
 		if (ctx?.hasUI === false || recordOf(event.message)?.role !== "assistant") return;
 		const stream = currentRuntime().stream;
 		if (!stream) return;
-		// A workflow can finish after the last delta but before this turn is saved.
+		// An entry can arrive after the last delta but before this turn is saved.
 		syncBoundaryCompaction();
-		stream.phase = "ended";
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
 	// span several assistant turns; only visible messages, notices and

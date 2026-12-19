@@ -98,6 +98,11 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
+			// All factories are now loaded. Pi has no public entry-renderer lookup.
+			runtime.entryRenderers.clear();
+			pi.events.emit("pi-harness:entry-renderers:v1:query", (type: string, visible: (data: unknown) => boolean) => {
+				runtime.entryRenderers.set(type, visible);
+			});
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
 			syncThinkingUi(ctx.ui, result.config);

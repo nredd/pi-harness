@@ -1284,6 +1284,13 @@ describe("--subagents-workflow-file", () => {
 		subagentsExtension(booted.pi);
 		const renderer = booted.entryRenderers.get(WORKFLOW_ENTRY_TYPE);
 		expect(renderer, "a custom entry with no renderer is silently dropped by the host").toBeTruthy();
+		const query = booted.busHandlers.get("pi-harness:entry-renderers:v1:query");
+		expect(query).toBeDefined();
+		query?.(null);
+		const visible = new Map<string, (data: unknown) => boolean>();
+		query?.((type: string, predicate: (data: unknown) => boolean) => visible.set(type, predicate));
+		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(undefined)).toBe(false);
+		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.({ name: "from-file" })).toBe(true);
 
 		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
 		const rendered = renderer(

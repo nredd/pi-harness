@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
 import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
+import type { ToolBlock, TranscriptVisibility } from "./history.ts";
 
 /** Pi sends cloned updates and starts execution after the assistant message ends. */
 export interface AssistantStream {
@@ -8,13 +9,13 @@ export interface AssistantStream {
 	phase: "joining" | "separated" | "ended";
 	/** First content block not yet inspected for a tool row. */
 	nextBlock: number;
-	/** Keep native call IDs through execution so their starts cannot split the next run. */
-	calls: Set<string>;
+	/** Include native rows so execution and mid-stream regrouping respect the original order. */
+	calls: Map<string, ToolBlock>;
 	previousEnd?: number;
 }
 
 /** Mutable extension state isolated per `registerCompactTools` instance. */
-export interface CompactRuntime {
+export interface CompactRuntime extends TranscriptVisibility {
 	config: CompactConfig | undefined;
 	members: Map<string, GroupMember>;
 	historicalIds: Set<string>;
@@ -25,7 +26,7 @@ export interface CompactRuntime {
 	currentGroup: ToolGroup | undefined;
 	nextGroupId: number;
 	stream?: AssistantStream;
-	showCacheWarming?: () => boolean;
+	entryRenderers: Map<string, (data: unknown) => boolean>;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
 	leafId: string | null | undefined;
@@ -38,6 +39,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		config,
 		members: new Map(),
 		historicalIds: new Set(),
+		entryRenderers: new Map(),
 		scheduledGroups: new Set(),
 		scheduledMembers: new Set(),
 		headScheduled: new Set(),

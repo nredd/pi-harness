@@ -3,9 +3,11 @@ import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
 import { recordOf } from "./util.ts";
 
-// Pi exposes no renderer lookup. The harness registers this one card in
-// subagents for WORKFLOW_ENTRY_TYPE. Its renderer returns nothing without data.
-const WORKFLOW_ENTRY_TYPE = "subagents:workflow";
+/** The host decides which notices to show. Loaded extensions own their entry renderers. */
+export interface TranscriptVisibility {
+	showCacheWarming?: () => boolean;
+	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
+}
 
 /** Seed data for one member of a historically reconstructed tool group. */
 export interface HistoricalMemberSeed {
@@ -19,8 +21,10 @@ export interface HistoricalMemberSeed {
 	startedAt: number;
 }
 
-/** Seed data for one complete historical tool group (at least two members). */
+/** Seed data for one historical tool group, including a resumable last call during live regrouping. */
 export interface HistoricalGroupSeed {
+	/** Only the trailing run can accept more calls when regrouping an active session. */
+	open?: boolean;
 	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
 	/** Timestamp (ms) of the first member call. */
@@ -33,7 +37,7 @@ export interface HistoricalGroupSeed {
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
-	/** Only runs of at least two groupable calls; standalone calls are omitted. */
+	/** Runs of two or more calls, plus a possible open tail during live regrouping. */
 	groups: HistoricalGroupSeed[];
 }
 
@@ -41,10 +45,15 @@ interface PlannedGroup extends HistoricalGroupSeed {
 	lastTimestamp: number;
 }
 
-type UnknownRecord = Record<string, unknown>;
+/** Fields needed to replay a streamed call before its message is persisted. */
+export interface ToolBlock {
+	id: string;
+	name: string;
+	arguments?: unknown;
+}
 
 /** Recognize the tool blocks Pi renders in streamed and persisted assistant messages. */
-export function isToolCall(part: unknown): part is UnknownRecord & { id: string; name: string; arguments?: unknown } {
+export function isToolCall(part: unknown): part is ToolBlock {
 	const record = recordOf(part);
 	return Boolean(
 		record && record.type === "toolCall" && typeof record.id === "string" && typeof record.name === "string",
@@ -98,10 +107,10 @@ export function messageBreaksGroup(message: unknown): boolean {
 }
 
 /** Whether a non-message entry puts visible content between tool rows. */
-export function entryBreaksGroup(entry: SessionEntry, showCacheWarming?: () => boolean): boolean {
+export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisibility): boolean {
 	if (entry.type === "custom_message") return entry.display;
-	if (entry.type === "custom") return entry.customType === WORKFLOW_ENTRY_TYPE && Boolean(entry.data);
-	if (entry.type === "usage") return entry.kind === "cache_warm" && showCacheWarming?.() === true;
+	if (entry.type === "custom") return visibility.entryRenderers?.get(entry.customType)?.(entry.data) === true;
+	if (entry.type === "usage") return entry.kind === "cache_warm" && visibility.showCacheWarming?.() === true;
 	return entry.type === "compaction" || (entry.type === "branch_summary" && Boolean(entry.summary));
 }
 
@@ -111,7 +120,8 @@ export function entryBreaksGroup(entry: SessionEntry, showCacheWarming?: () => b
  */
 export function planHistoricalGroups(
 	entries: readonly SessionEntry[],
-	showCacheWarming?: () => boolean,
+	visibility: TranscriptVisibility = {},
+	resumeTail = false,
 ): HistoricalPlan {
 	const toolCallIds = new Set<string>();
 	const groupsByKey = new Map<number, PlannedGroup>();
@@ -124,7 +134,7 @@ export function planHistoricalGroups(
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
 		if (entry.type !== "message") {
-			if (entryBreaksGroup(entry, showCacheWarming)) current = endRun(current);
+			if (entryBreaksGroup(entry, visibility)) current = endRun(current);
 			continue;
 		}
 
@@ -213,8 +223,10 @@ export function planHistoricalGroups(
 
 	const groups: HistoricalGroupSeed[] = [];
 	for (const group of groupsByKey.values()) {
-		if (group.members.length < 2) continue;
+		const open = resumeTail && group === current;
+		if (!open && group.members.length < 2) continue;
 		groups.push({
+			open,
 			members: group.members,
 			startedAt: group.startedAt,
 			endedAt: Math.max(group.startedAt, group.lastTimestamp),

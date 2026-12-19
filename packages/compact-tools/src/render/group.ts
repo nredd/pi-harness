@@ -6,7 +6,7 @@ import {
 	type GroupMember,
 	isHistoricalCall,
 	type MemberViewCache,
-	syncBoundaryCompaction,
+	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
@@ -446,10 +446,8 @@ export class GroupCard implements Component {
 
 	render(width: number): readonly string[] {
 		return withRuntime(this.runtime, () => {
-			// Pi can insert a workflow above a paused stream with no message event.
-			if (this.runtime.currentGroup === this.group && this.runtime.stream?.phase === "joining") {
-				syncBoundaryCompaction();
-			}
+			// Pi can insert an entry above a paused stream with no message event.
+			syncStreamingGroup(this.group);
 			const members = groupMembers(this.group);
 			this.rowTargets.clear();
 			if (members.length < 2) return [];
