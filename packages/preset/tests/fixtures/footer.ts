@@ -11,7 +11,7 @@ import {
 	type InteractiveHarnessOptions,
 } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { onTestFinished } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import { createExpandedFooter } from "../../src/index.ts";
 
 import { UsageBus } from "./usage.ts";
@@ -19,6 +19,13 @@ import { UsageBus } from "./usage.ts";
 export { snapshot, UsageBus } from "./usage.ts";
 /** Interactive host used by footer scenario fixtures. */
 export type { InteractiveHarness };
+
+/** Find the stats row by context usage even when auto-compaction is off. */
+export function stats(host: InteractiveHarness): string {
+	const rows = host.viewport().filter((row) => /(?:\?|\d+\.\d%)\/\d/.test(row));
+	expect(rows).toHaveLength(1);
+	return rows[0] ?? "";
+}
 
 export interface Turn {
 	age: number;

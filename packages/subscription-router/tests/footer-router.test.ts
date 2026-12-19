@@ -1,7 +1,7 @@
 /** Real quota admission/routing -> assistant metadata -> preset footer, without paid calls. */
 import { fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { expect, it } from "vitest";
-import { FooterFixture } from "../../../packages/preset/tests/fixtures/footer.ts";
+import { FooterFixture, stats } from "../../../packages/preset/tests/fixtures/footer.ts";
 import { createSubscriptionRouter } from "../../../packages/subscription-router/src/index.ts";
 import { CachedUsage, Clock } from "../../../packages/subscription-router/tests/fixtures/router.ts";
 
@@ -57,29 +57,24 @@ it("shows quota fallback/provider changes and never labels refused admission as 
 				},
 			],
 		});
-		const stats = () => {
-			const rows = host.viewport().filter((row) => row.includes("(auto)"));
-			expect(rows).toHaveLength(1);
-			return rows[0] ?? "";
-		};
 		host.harness.setResponses([fauxAssistantMessage("first")]);
 		fallback.setResponses([fauxAssistantMessage("fallback")]);
 		await host.harness.session.prompt("first");
 		await host.settle();
-		expect(stats()).toContain("-> (faux) alpha • low");
+		expect(stats(host)).toContain("-> (faux) alpha • low");
 		usage.set("faux", 100);
 		await host.harness.session.prompt("second");
 		await host.settle();
-		expect(stats()).toContain("-> (fixture-b) beta • high");
-		expect(stats()).not.toContain("alpha");
+		expect(stats(host)).toContain("-> (fixture-b) beta • high");
+		expect(stats(host)).not.toContain("alpha");
 		usage.set("fixture-b", 100);
 		await host.harness.session.prompt("no route");
 		await host.settle();
-		expect(stats()).toContain("deep • medium (unresolved)");
-		expect(stats()).not.toContain("beta");
+		expect(stats(host)).toContain("deep • medium (unresolved)");
+		expect(stats(host)).not.toContain("beta");
 		if (!admit) throw new Error("Missing fixture admission RPC");
 		expect(await admit()).toMatchObject({ success: true, data: { ok: false, wait: true } });
-		expect(stats()).toContain("(unresolved)");
+		expect(stats(host)).toContain("(unresolved)");
 		expect(host.harness.faux.state.callCount).toBe(1);
 		expect(fallback.state.callCount).toBe(1);
 		expect(host.harness.session.model).toMatchObject({ provider: "router", id: "deep" });

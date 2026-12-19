@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { expect, it, vi } from "vitest";
 import { createExpandedFooter, formatCwd } from "../src/index.ts";
@@ -22,6 +22,7 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 	const usage = { input: 100, output: 20, cacheRead: 300, cacheWrite: 40, cost: { total: 0.125 } };
 	const entries: unknown[] = [];
 	const branch: unknown[] = [];
+	const settings: { compaction?: { enabled: boolean } } = {};
 	const model = { id: "example", provider: "example-provider", reasoning: true, contextWindow: 128000 };
 	const ctx = {
 		mode: "tui",
@@ -38,6 +39,7 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 		},
 	};
 	const pi = {
+		getSettings: vi.fn(() => settings),
 		on: (name: string, handler: typeof start) => {
 			if (name === "session_start") start = handler;
 		},
@@ -71,6 +73,8 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 		},
 	);
 	return {
+		settings,
+		getSettings: pi.getSettings,
 		ctx,
 		entries,
 		branch,
@@ -300,7 +304,7 @@ it("uses the injected home when formatting the cwd", async () => {
 	const f = await mount(false, "/isolated/home");
 	try {
 		f.ctx.cwd = "/isolated/home/project";
-		expect(f.component.render(240)[0]).toBe("~/project (feature) • session");
+		expect(f.component.render(240)[0]).toMatch(/^~\/project \(feature\) • session {2,}first status last status$/);
 	} finally {
 		f.component.dispose?.();
 	}
@@ -326,12 +330,23 @@ it("keeps a cwd outside the home, including a sibling that shares its prefix, un
 	expect(formatCwd("/private/fixture-sibling/project", "/private/fixture")).toBe("/private/fixture-sibling/project");
 });
 
-it("cwd branch session and sorted sanitized statuses preserve their rows", async () => {
+it("aligns short statuses with the project and gives them a separate row when crowded", async () => {
 	const f = await mount();
 	try {
 		const rows = f.component.render(240);
-		expect(rows[0]).toBe("~/project (feature) • session");
-		expect(rows[2]).toBe("first status last status");
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).toMatch(/^~.project \(feature\) • session {2,}first status last status$/);
+		expect(visibleWidth(rows[0]!)).toBe(240);
+		const narrow = f.component.render(36);
+		expect(narrow[0]).toBe("~/project (feature) • session");
+		expect(narrow[2]).toBe("first status last status");
+		f.ctx.cwd = join("long-directory", "example");
+		expect(f.component.render(54)[0]).toMatch(/^example \(feature\) • session {2,}first status last status$/);
+		expect(f.component.render(54)).toHaveLength(2);
+		f.ctx.cwd = "/";
+		const root = f.component.render(10)[0]!;
+		expect(visibleWidth(root)).toBe(10);
+		expect(stripTerminalSequences(root)).toBe("/ • sessi…");
 		f.branchChanged();
 		expect(f.render).toHaveBeenCalledOnce();
 	} finally {
@@ -339,6 +354,132 @@ it("cwd branch session and sorted sanitized statuses preserve their rows", async
 	}
 	expect(f.off).toHaveBeenCalled();
 	expect(f.clock.pending).toBe(0);
+});
+
+it("uses the current auto-compaction setting on each repaint", async () => {
+	const f = await mount();
+	try {
+		expect(f.component.render(140)[1]).toContain("(auto)");
+		f.settings.compaction = { enabled: false };
+		expect(f.component.render(140)[1]).not.toContain("(auto)");
+		f.settings.compaction.enabled = true;
+		expect(f.component.render(140)[1]).toContain("(auto)");
+	} finally {
+		f.component.dispose?.();
+	}
+});
+
+it("retires a replaced footer without hiding other settings failures", async () => {
+	const f = await mount();
+	try {
+		f.getSettings.mockImplementationOnce(() => {
+			throw new Error("This extension ctx is stale after session replacement or reload.");
+		});
+		expect(f.component.render(140)).toEqual([]);
+		f.getSettings.mockImplementationOnce(() => {
+			throw new Error("settings unavailable");
+		});
+		expect(() => f.component.render(140)).toThrow("settings unavailable");
+	} finally {
+		f.component.dispose?.();
+	}
+});
+
+it("keeps context and the route outcome together before optional counters across resizes", async () => {
+	const f = await mount();
+	try {
+		f.ctx.cwd = join(f.ctx.cwd, "workspace-".repeat(10), "example");
+		f.ctx.getContextUsage = () => ({ percent: 95.5, contextWindow: 128000 });
+		Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep" });
+		f.entries.push({ type: "usage", usage: f.usage });
+		f.branch.push(
+			{ type: "custom", customType: "preset:footer-request" },
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					api: "fixture",
+					provider: "example-provider",
+					model: "example-model",
+					thinkingLevel: "low",
+					stopReason: "aborted",
+					usage: f.usage,
+				},
+			},
+		);
+		for (let width = 1; width <= 180; width++) {
+			const rows = f.component.render(width);
+			for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+			const line = rows[1]!;
+			if (width >= 54) {
+				expect(rows[0]).toContain("example (feature) • session");
+				expect(line).toContain("95.5%/128k");
+				expect(line).toMatch(/deep .*example-model.*\(aborted\)$/);
+			}
+			if (width >= 26) expect(line).toContain("(aborted)");
+			expect(line).not.toMatch(/\([^)]*$|[•→]$|->$|\d+\.$/);
+		}
+		expect(f.component.render(180)[1]).toContain("deep • high -> (example-provider) example-model • low (aborted)");
+		expect(f.component.render(54)[1]).toContain("deep -> example-model (aborted)");
+		// Optional counters go first, one at a time. The route is shortened only after that.
+		const plain = (width: number) => stripTerminalSequences(f.component.render(width)[1]!).replace(/ {2,}/, " | ");
+		expect([116, 100, 92, 88, 80, 54].map(plain)).toEqual([
+			"↑100 ↓20 R300 W40 CH68.2% $0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"CH68.2% $0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"$0.125 95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"95.5%/128k (auto) | deep • high -> (example-provider) example-model • low (aborted)",
+			"95.5%/128k (auto) | deep -> example-model (aborted)",
+			"95.5%/128k (auto) | deep -> example-model (aborted)",
+		]);
+		// Context and the outcome stay together down to their exact fit, with no model left.
+		expect([29, 28, 27].map(plain)).toEqual([
+			"95.5%/128k (auto) | (aborted)",
+			"95.5%/128k (auto) | (aborted)",
+			"(aborted)",
+		]);
+		// A long dispatched model keeps a prefix before it is dropped.
+		const last = f.branch.at(-1) as { message: { model: string } };
+		last.message.model = "example-model-with-a-very-long-identifier";
+		expect([54, 40, 32].map(plain)).toEqual([
+			"95.5%/128k (auto) | deep -> example-model-wi… (aborted)",
+			"95.5%/128k (auto) | deep -> ex… (aborted)",
+			"95.5%/128k (auto) | de… (aborted)",
+		]);
+		last.message.model = "example-model";
+		// A long project name leaves room for the session.
+		const cwd = f.ctx.cwd;
+		f.ctx.cwd = join(cwd, "p".repeat(56));
+		expect([54, 20].map((width) => stripTerminalSequences(f.component.render(width)[0]!))).toEqual([
+			`${"p".repeat(43)}… • session`,
+			`${"p".repeat(9)}… • session`,
+		]);
+		f.ctx.cwd = cwd;
+		// Like Pi's Theme.fg, a nested warning resets the foreground to the terminal default.
+		const dim = "\x1b[38;5;8m";
+		const reset = "\x1b[39m";
+		f.paint.mockImplementation((color, text) => `${color === "dim" ? dim : "\x1b[31m"}${text}${reset}`);
+		for (const percent of [71, 95.5]) {
+			f.ctx.getContextUsage = () => ({ percent, contextWindow: 128000 });
+			for (const width of [180, 80, 54, 32, 26]) {
+				const line = f.component.render(width)[1]!;
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				const outcome = line.indexOf("(aborted)");
+				expect(outcome).toBeGreaterThan(0);
+				const prefix = line.slice(0, outcome);
+				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf(reset));
+				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf("\x1b[0m"));
+			}
+		}
+		// A clipped branch or project keeps the session name inside the dim paint.
+		for (const width of [26, 10]) {
+			const location = f.component.render(width)[0]!;
+			expect(location).toContain("…");
+			expect(location).not.toContain("\x1b[0m");
+			expect(location.indexOf(reset)).toBe(location.length - reset.length);
+		}
+	} finally {
+		f.component.dispose?.();
+	}
 });
 
 it.each([
