@@ -10,7 +10,7 @@
  * reading clearly on a roomy one (e.g. an ultrawide monitor).
  *
  * Always on: registers ctx.ui.setFooter() from session_start, no toggle command.
- * Short extension statuses share the project line when they fit.
+ * Row layout and crowding rules: README, "Footer behavior and configuration".
  *
  * Quota appears below the stats once the subscription
  * router answers `router:rpc:usage` (polled in the background, see src/footer-quota.ts).
@@ -85,7 +85,9 @@ function locationLabel(
 	// The helper wraps its ellipsis in resets, which would end the caller's paint early.
 	const clip = (text: string, cells: number) => stripTerminalSequences(truncateToWidth(text, cells, "…"));
 	if (branch && space > 1) return `${project} (${clip(branch, space)})${session}`;
-	return clip(project + session, width);
+	// Budget the two names apart so a long project cannot push the session out.
+	const sessionCells = Math.min(visibleWidth(session), Math.max(Math.ceil(width / 2), width - visibleWidth(project)));
+	return clip(project, width - sessionCells) + clip(session, sessionCells);
 }
 
 type UsageTotals = {
@@ -435,13 +437,14 @@ export function createExpandedFooter(
 							// On the smallest displays preserve the outcome even if the model cannot fit.
 							const outcome = status.trim();
 							const space = width - visibleWidth(contextSegmentPlain + status) - COLUMN_GAP;
+							const clip = (text: string, cells: number) => stripTerminalSequences(truncateToWidth(text, cells, "…"));
+							// Keep a prefix of the dispatched model while two of its cells still fit.
+							const lead = `${modelName} -> `;
+							const room = space - visibleWidth(lead);
+							const names = () => (physical && room > 1 ? lead + clip(physical.model, room) : clip(modelName, space));
 							const clipped =
-								space > 0
-									? statsRow(
-											contextSegmentPlain,
-											stripTerminalSequences(truncateToWidth(modelName, space, "…")) + status,
-										)
-									: undefined;
+								(space > 0 ? statsRow(contextSegmentPlain, names() + status) : undefined) ??
+								(outcome ? statsRow(contextSegmentPlain, outcome) : undefined);
 							const label = outcome || contextSegmentPlain;
 							return clipped ?? dim(visibleWidth(label) <= width ? label : truncateToWidth("…", width, ""));
 						}

@@ -95,8 +95,9 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   width-bounded, including provider, model and thinking-level labels. Context warnings are
   strictly above 70%/90%. The `(auto)` marker follows Pi's effective auto-compaction setting.
   Crowded rows drop optional counters as units, leftmost first, until only context remains. Only
-  then do they shorten the route to the selected and dispatched model names. Context and route
-  outcomes take priority over a long model name.
+  then do they shorten the route to the selected and dispatched model names, and after that clip
+  the dispatched name. Context and route outcomes take priority over a long model name. A long
+  project name is clipped before the session name.
   A context warning colors only the usage field. The model and outcome stay dim.
 - Virtual selections keep the selected profile/level, then show `-> (provider) model` from the
   actual assistant request metadata. The dispatched thinking level appears only when core records

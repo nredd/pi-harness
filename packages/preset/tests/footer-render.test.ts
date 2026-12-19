@@ -431,6 +431,29 @@ it("keeps context and the route outcome together before optional counters across
 			"95.5%/128k (auto) | deep -> example-model (aborted)",
 			"95.5%/128k (auto) | deep -> example-model (aborted)",
 		]);
+		// Context and the outcome stay together down to their exact fit, with no model left.
+		expect([29, 28, 27].map(plain)).toEqual([
+			"95.5%/128k (auto) | (aborted)",
+			"95.5%/128k (auto) | (aborted)",
+			"(aborted)",
+		]);
+		// A long dispatched model keeps a prefix before it is dropped.
+		const last = f.branch.at(-1) as { message: { model: string } };
+		last.message.model = "example-model-with-a-very-long-identifier";
+		expect([54, 40, 32].map(plain)).toEqual([
+			"95.5%/128k (auto) | deep -> example-model-wi… (aborted)",
+			"95.5%/128k (auto) | deep -> ex… (aborted)",
+			"95.5%/128k (auto) | de… (aborted)",
+		]);
+		last.message.model = "example-model";
+		// A long project name leaves room for the session.
+		const cwd = f.ctx.cwd;
+		f.ctx.cwd = join(cwd, "p".repeat(56));
+		expect([54, 20].map((width) => stripTerminalSequences(f.component.render(width)[0]!))).toEqual([
+			`${"p".repeat(43)}… • session`,
+			`${"p".repeat(9)}… • session`,
+		]);
+		f.ctx.cwd = cwd;
 		// Like Pi's Theme.fg, a nested warning resets the foreground to the terminal default.
 		const dim = "\x1b[38;5;8m";
 		const reset = "\x1b[39m";
