@@ -28,7 +28,7 @@ import type {
 	ExtensionFactory,
 	MessageStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { analyzeCache, cacheTtlSeconds, formatCacheMarker } from "./footer-cache.ts";
 import { createQuotaPoller, fitQuotaRows } from "./footer-quota.ts";
 
@@ -55,10 +55,12 @@ export function formatCwd(cwd: string, home?: string, environment: NodeJS.Proces
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
+const COLUMN_GAP = 2;
+
 /** Separate whole fields with at least two cells. ANSI paint does not consume width. */
 function aligned(left: string, right: string, width: number): string | undefined {
 	const space = width - visibleWidth(left) - visibleWidth(right);
-	return space >= 2 ? left + " ".repeat(space) + right : undefined;
+	return space >= COLUMN_GAP ? left + " ".repeat(space) + right : undefined;
 }
 
 /** Drop parent directories before the project, branch and session name. */
@@ -67,8 +69,9 @@ function locationLabel(
 	branch: string | null,
 	name: string | undefined,
 	width: number,
-	reserved: number,
+	statuses: string,
 ): string {
+	const reserved = statuses ? visibleWidth(statuses) + COLUMN_GAP : 0;
 	const ref = branch ? ` (${branch})` : "";
 	const session = name ? ` • ${name}` : "";
 	const full = cwd + ref + session;
@@ -292,7 +295,7 @@ export function createExpandedFooter(
 							footerData.getGitBranch(),
 							ctx.sessionManager.getSessionName(),
 							width,
-							statuses ? visibleWidth(statuses) + 2 : 0,
+							statuses,
 						);
 						const pwdLine = theme.fg("dim", location);
 						const combined = statuses && aligned(pwdLine, statuses, width);
@@ -404,35 +407,42 @@ export function createExpandedFooter(
 						const provider =
 							!virtual && ctx.model && footerData.getAvailableProviderCount() > 1 ? `(${ctx.model.provider}) ` : "";
 						const full = buildParts("full").join(" ");
+						const dim = (text: string) => theme.fg("dim", text);
+						// Context warnings end in a foreground reset. Start the model column in its own color.
+						function statsRow(usage: string, model: string): string | undefined {
+							return aligned(dim(usage), dim(model), width);
+						}
 						function fit(usage: string): string | undefined {
-							return (provider && aligned(usage, provider + right, width)) || aligned(usage, right, width);
+							return (provider && statsRow(usage, provider + right)) || statsRow(usage, right);
 						}
 
 						function compactLine(): string {
 							const parts = buildParts("compact");
 							const usage = parts.join(" ");
-							const brief = modelName + (physical ? ` → ${physical.model}` : "") + status;
+							const brief = modelName + (physical ? ` -> ${physical.model}` : "") + status;
 							// Keep whole counters or drop them. Never leave half a provider or a dangling arrow.
 							const line =
 								fit(usage) ??
-								aligned(usage, brief, width) ??
-								aligned(parts.slice(-2).join(" "), brief, width) ??
-								aligned(contextSegmentPlain, brief, width);
+								statsRow(usage, brief) ??
+								statsRow(parts.slice(-2).join(" "), brief) ??
+								statsRow(contextSegmentPlain, brief);
 							if (line) return line;
 
 							// On the smallest displays preserve the outcome even if the model cannot fit.
 							const outcome = status.trim();
-							const space = width - visibleWidth(contextSegmentPlain + status) - 2;
-							if (space > 0) {
-								const name = truncateToWidth(modelName, space, "…");
-								const gap = width - visibleWidth(contextSegmentPlain + name + status);
-								return contextSegmentPlain + " ".repeat(gap) + name + status;
-							}
+							const space = width - visibleWidth(contextSegmentPlain + status) - COLUMN_GAP;
+							const clipped =
+								space > 0
+									? statsRow(
+											contextSegmentPlain,
+											stripTerminalSequences(truncateToWidth(modelName, space, "…")) + status,
+										)
+									: undefined;
 							const label = outcome || contextSegmentPlain;
-							return visibleWidth(label) <= width ? label : truncateToWidth("…", width, "");
+							return clipped ?? dim(visibleWidth(label) <= width ? label : truncateToWidth("…", width, ""));
 						}
 
-						const lines = [combined || pwdLine, theme.fg("dim", fit(full) ?? compactLine())];
+						const lines = [combined || pwdLine, fit(full) ?? compactLine()];
 
 						// --- Quota row: only once the router has answered at least once ---
 						const quotaState = quota.getState();

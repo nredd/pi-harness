@@ -2,7 +2,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { expect, it, vi } from "vitest";
 import { createExpandedFooter, formatCwd } from "../src/index.ts";
@@ -344,7 +344,9 @@ it("aligns short statuses with the project and gives them a separate row when cr
 		expect(f.component.render(54)[0]).toMatch(/^example \(feature\) • session {2,}first status last status$/);
 		expect(f.component.render(54)).toHaveLength(2);
 		f.ctx.cwd = "/";
-		expect(f.component.render(10)[0]).toContain("/");
+		const root = f.component.render(10)[0]!;
+		expect(visibleWidth(root)).toBe(10);
+		expect(stripTerminalSequences(root)).toBe("/ • sessi…");
 		f.branchChanged();
 		expect(f.render).toHaveBeenCalledOnce();
 	} finally {
@@ -418,6 +420,23 @@ it("keeps context and the route outcome together before optional counters across
 			expect(line).not.toMatch(/\([^)]*$|[•→]$|->$|\d+\.$/);
 		}
 		expect(f.component.render(180)[1]).toContain("deep • high -> (example-provider) example-model • low (aborted)");
+		expect(f.component.render(54)[1]).toContain("deep -> example-model (aborted)");
+		// Like Pi's Theme.fg, a nested warning resets the foreground to the terminal default.
+		const dim = "\x1b[38;5;8m";
+		const reset = "\x1b[39m";
+		f.paint.mockImplementation((color, text) => `${color === "dim" ? dim : "\x1b[31m"}${text}${reset}`);
+		for (const percent of [71, 95.5]) {
+			f.ctx.getContextUsage = () => ({ percent, contextWindow: 128000 });
+			for (const width of [180, 80, 54, 32, 26]) {
+				const line = f.component.render(width)[1]!;
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				const outcome = line.indexOf("(aborted)");
+				expect(outcome).toBeGreaterThan(0);
+				const prefix = line.slice(0, outcome);
+				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf(reset));
+				expect(prefix.lastIndexOf(dim)).toBeGreaterThan(prefix.lastIndexOf("\x1b[0m"));
+			}
+		}
 	} finally {
 		f.component.dispose?.();
 	}

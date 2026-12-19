@@ -96,6 +96,7 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   strictly above 70%/90%. The `(auto)` marker follows Pi's effective auto-compaction setting.
   Crowded rows shorten the route to the selected and dispatched model names and drop optional
   counters as units. Context and route outcomes take priority over a long model name.
+  A context warning colors only the usage field. The model and outcome stay dim.
 - Virtual selections keep the selected profile/level, then show `-> (provider) model` from the
   actual assistant request metadata. The dispatched thinking level appears only when core records
   it, never copied from the selected level. Pending requests show `(routing)` until physical
