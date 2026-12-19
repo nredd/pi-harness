@@ -23,6 +23,8 @@ export const TASKS_CHANGED_EVENT = "pi-harness:tasks:v1:changed";
 export const TASKS_QUERY_EVENT = "pi-harness:tasks:v1:query";
 /** Channel emitted to hand a completion wakeup notice to session-kit. */
 export const WAKEUP_ENQUEUE_EVENT = "pi-harness:wakeup:v1:enqueue";
+/** Channel queried by compact-tools for the custom entry types that draw a row. */
+export const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
 /** Channel emitted to request opening a Fleet Deck overlay or focusing the task drawer. */
 export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
 

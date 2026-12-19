@@ -108,6 +108,7 @@ import {
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	ENTRY_RENDERERS_QUERY_EVENT,
 	isStepsSnapshot,
 	isTasksChangedPayload,
 	isUiOpenPayload,
@@ -685,9 +686,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
 		renderWorkflowEntryCard(entry.data, theme),
 	);
-	// Asked by compact-tools at session start. Keep the channel name in step with it.
-	pi.events.on("pi-harness:entry-renderers:v1:query", (register) => {
-		if (typeof register === "function") register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
+	// Asked by compact-tools at session start.
+	pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
+		const { version, register } = (typeof query === "object" && query !== null ? query : {}) as {
+			version?: unknown;
+			register?: unknown;
+		};
+		if (version === 1 && typeof register === "function") register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
 	});
 
 	// Registered at activation; READ from session_start. The host applies CLI

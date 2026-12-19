@@ -30,7 +30,7 @@ interface MockHost {
 }
 
 function makeHost(
-	notices: { cacheWarming?: boolean; cacheMisses?: boolean } = {},
+	notices: { cacheWarming?: boolean; cacheMisses?: boolean; reasoningDrops?: boolean } = {},
 	cards: boolean | [unknown, unknown][] = false,
 ): MockHost {
 	const handlers = new Map<string, AnyHandler[]>();
@@ -40,8 +40,9 @@ function makeHost(
 	const target: Record<string, unknown> = {
 		getSettings: () => ({ notices }),
 		events: {
-			emit(channel: string, register: (type: unknown, visible: unknown) => void) {
-				if (channel !== "pi-harness:entry-renderers:v1:query") return;
+			emit(channel: string, query: { version: number; register: (type: unknown, visible: unknown) => void }) {
+				if (channel !== "pi-harness:entry-renderers:v1:query" || query.version !== 1) return;
+				const { register } = query;
 				const answers = cards === true ? [["sample:card", Boolean]] : cards || [];
 				for (const [type, visible] of answers) register(type, visible);
 			},
@@ -426,7 +427,7 @@ for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 	});
 }
 
-test("each completed turn keeps its own count while cache-miss notices are enabled", async () => {
+test("each completed turn keeps its own count while a turn notice is enabled", async () => {
 	const tool = (host: MockHost) =>
 		host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
 	const text = (host: MockHost, id: string) =>
@@ -439,15 +440,16 @@ test("each completed turn keeps its own count while cache-miss notices are enabl
 	};
 	const turn = (stopReason: string) => ({ message: { role: "assistant", content: [], stopReason } });
 
-	for (const [cacheMisses, stopReason, expected] of [
-		[false, "toolUse", /2 calls/],
-		[true, "toolUse", /read a/],
-		// Pi never draws the notice under an interrupted turn.
-		[true, "aborted", /2 calls/],
-	] as [boolean, string, RegExp][]) {
+	for (const [notices, stopReason, expected] of [
+		[{}, "toolUse", /2 calls/],
+		[{ cacheMisses: true }, "toolUse", /read a/],
+		[{ reasoningDrops: true }, "toolUse", /read a/],
+		// Pi never draws a notice under an interrupted turn.
+		[{ cacheMisses: true, reasoningDrops: true }, "aborted", /2 calls/],
+	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, string, RegExp][]) {
 		const entries: SessionEntry[] = [];
 		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
-		const live = makeHost({ cacheMisses });
+		const live = makeHost(notices);
 		register(live.pi);
 		await emit(live, "session_start", {}, ctx);
 		await emit(live, "message_start", turn(stopReason), ctx);
@@ -460,11 +462,14 @@ test("each completed turn keeps its own count while cache-miss notices are enabl
 
 	const entries: SessionEntry[] = [assistantEntry("m1", null, [["a", "a"]]), assistantEntry("m2", "m1", [["b", "b"]])];
 	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
-	for (const [cacheMisses, expected] of [
-		[false, /2 calls/],
-		[true, /read a/],
-	] as [boolean, RegExp][]) {
-		const replay = makeHost({ cacheMisses });
+	// Pi redraws only the cache-miss notice when it rebuilds the transcript.
+	for (const [notices, expected] of [
+		[{}, /2 calls/],
+		[{ reasoningDrops: true }, /2 calls/],
+		[{ cacheMisses: true }, /read a/],
+	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, RegExp][]) {
+		const cacheMisses = notices.cacheMisses === true;
+		const replay = makeHost(notices);
 		register(replay.pi);
 		await emit(replay, "session_start", {}, ctx);
 		assert.match(text(replay, "a"), expected);

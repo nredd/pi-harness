@@ -42,6 +42,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	// Pi binds getSettings after extension registration. Read it only for cache notices.
 	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
 	runtime.showCacheMisses = () => pi.getSettings().notices?.cacheMisses === true;
+	runtime.showReasoningDrops = () => pi.getSettings().notices?.reasoningDrops === true;
 	withRuntime(runtime, () => {
 		// Pi loads extensions (and this factory) before it rebuilds the transcript on
 		// /reload, while session_start runs after that rebuild. Loading the config here
@@ -104,11 +105,14 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
-			// Answered by the subagents extension. Keep the channel name in step with it.
+			// Answered by the subagents extension (`ENTRY_RENDERERS_QUERY_EVENT` there).
 			runtime.entryRenderers.clear();
-			pi.events.emit("pi-harness:entry-renderers:v1:query", (type: unknown, visible: unknown) => {
-				// Any loaded extension can answer. Keep only a usable registration.
-				if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
+			pi.events.emit("pi-harness:entry-renderers:v1:query", {
+				version: 1,
+				register: (type: unknown, visible: unknown) => {
+					// Any loaded extension can answer. Keep only a usable registration.
+					if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
+				},
 			});
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");

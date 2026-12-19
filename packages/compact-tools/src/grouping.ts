@@ -714,7 +714,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// An entry can arrive after the last delta but before this turn is saved.
 		syncTranscriptBoundaries();
-		stream.noticeBelow = noticeMayFollow(event.message, currentRuntime());
+		stream.noticeBelow = noticeMayFollow(event.message, currentRuntime(), true);
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
 	// span several assistant turns; only visible messages, notices and

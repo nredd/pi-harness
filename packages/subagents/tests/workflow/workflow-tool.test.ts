@@ -1286,9 +1286,11 @@ describe("--subagents-workflow-file", () => {
 		expect(renderer, "a custom entry with no renderer is silently dropped by the host").toBeTruthy();
 		const query = booted.busHandlers.get("pi-harness:entry-renderers:v1:query");
 		expect(query).toBeDefined();
-		query?.(null);
 		const visible = new Map<string, (data: unknown) => boolean>();
-		query?.((type: string, predicate: (data: unknown) => boolean) => visible.set(type, predicate));
+		const register = (type: string, predicate: (data: unknown) => boolean) => visible.set(type, predicate);
+		for (const malformed of [null, register, { version: 2, register }, { version: 1 }]) query?.(malformed);
+		expect(visible.size).toBe(0);
+		query?.({ version: 1, register });
 		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
 		const data = {
 			name: "from-file",

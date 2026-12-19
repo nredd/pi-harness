@@ -7,6 +7,7 @@ import { recordOf } from "./util.ts";
 export interface TranscriptVisibility {
 	showCacheWarming?: () => boolean;
 	showCacheMisses?: () => boolean;
+	showReasoningDrops?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
 }
 
@@ -114,11 +115,13 @@ export function turnFailed(message: unknown): boolean {
 }
 
 /**
- * Pi can add a cache-miss notice below the rows of any completed turn. It keeps
- * that decision to itself, so every such turn ends the run while the notices are on.
+ * Pi can add a notice below the rows of any completed turn. It keeps that
+ * decision to itself, so every such turn ends the run while a notice setting is on.
+ * A rebuilt transcript shows the cache-miss notice again but not the reasoning-drop one.
  */
-export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility): boolean {
-	return recordOf(message)?.role === "assistant" && !turnFailed(message) && visibility.showCacheMisses?.() === true;
+export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility, live = false): boolean {
+	if (recordOf(message)?.role !== "assistant" || turnFailed(message)) return false;
+	return visibility.showCacheMisses?.() === true || (live && visibility.showReasoningDrops?.() === true);
 }
 
 /** Whether a non-message entry puts visible content between tool rows. */
