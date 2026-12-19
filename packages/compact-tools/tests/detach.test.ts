@@ -14,6 +14,5 @@ test("image detachment groups valid runs on either side", () => {
 		image: "image",
 		rest: ["c", "d"],
 		keepPrefix: true,
-		keepRest: true,
 	});
 });

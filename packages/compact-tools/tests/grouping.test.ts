@@ -261,7 +261,7 @@ test("an errored result detaches itself so failures are never hidden inside a gr
 	assert.equal(activeGroup(fifth), activeGroup(fourth));
 });
 
-test("an image detaches itself and leaves a single later member standalone", async () => {
+test("one call after an image paints alone until the next call joins it", async () => {
 	resetGrouping();
 	const first = beginTool("a", "read", {});
 	const second = beginTool("b", "read", {});
@@ -270,12 +270,39 @@ test("an image detaches itself and leaves a single later member standalone", asy
 	noteResult(second, true);
 	await tick();
 	assert.equal(second?.group, undefined);
-	assert.equal(third?.group, undefined);
 	assert.equal(second?.detached, true);
+	assert.equal(third?.detached, false);
+	assert.equal(activeGroup(third), undefined);
+	assert.equal(isHiddenMember(third), false);
 	assert.equal(activeGroup(first), undefined);
 	const next = beginTool("d", "read", {});
-	assert.ok(next?.group);
-	assert.notEqual(next?.group, first?.group);
+	assert.ok(isGroupHead(third));
+	assert.ok(isHiddenMember(next));
+	assert.deepEqual(
+		activeGroup(next)?.members.map((member) => member.id),
+		["c", "d"],
+	);
+	assert.equal(activeGroup(first), undefined);
+});
+
+test("a late failure cannot reopen an earlier run across a visible boundary", async () => {
+	resetGrouping();
+	const failure = beginTool("a", "read", {});
+	const last = beginTool("b", "read", {});
+	closeGroup();
+	const next = beginTool("c", "read", {});
+	noteResult(failure, false, true);
+	const tail = beginTool("d", "read", {});
+	await tick();
+
+	assert.equal(activeGroup(failure), undefined);
+	assert.equal(activeGroup(last), undefined);
+	assert.equal(last?.group?.closed, true);
+	assert.ok(isGroupHead(next));
+	assert.deepEqual(
+		activeGroup(tail)?.members.map((member) => member.id),
+		["c", "d"],
+	);
 });
 
 test("an image result leaves later members grouped when at least two remain", async () => {

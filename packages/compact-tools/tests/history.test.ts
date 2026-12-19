@@ -317,6 +317,73 @@ test("only visible entries split consecutive calls on replay", () => {
 	assert.equal(plan.toolCallIds.size, 8);
 });
 
+test("a single success after a failed read joins later turns on replay", () => {
+	resetTestConfig();
+	const batch = [
+		entry(calls(["a", "b", "c"]), 0),
+		entry(result("a"), 1),
+		entry(result("b", [{ type: "text", text: "missing file" }], true), 2),
+		entry(result("c"), 3),
+	];
+	const later = [entry(calls(["d"]), 4), entry(result("d"), 5), entry(calls(["e"]), 6), entry(result("e"), 7)];
+	const ids = (entries: SessionEntry[]) =>
+		planHistoricalGroups(entries).groups.map((group) => group.members.map((member) => member.id));
+
+	// The lone trailing call is the open tail, so it paints alone and accepts the next call.
+	assert.deepEqual(planHistoricalGroups(batch).groups, [
+		{
+			open: true,
+			members: [{ id: "c", toolName: "read", args: { path: "c.ts" }, startedAt: BASE_TIME }],
+			startedAt: BASE_TIME,
+			endedAt: BASE_TIME + 3000,
+		},
+	]);
+	assert.deepEqual(ids([...batch, ...later]), [["c", "d", "e"]]);
+	assert.deepEqual(ids([...batch, entry(text("Next.")), ...later]), [["d", "e"]]);
+
+	seedHistoricalGroups([...batch, ...later]);
+	assert.equal(activeGroup(memberOf("a")), undefined);
+	assert.equal(memberOf("b"), undefined);
+	assert.deepEqual(
+		activeGroup(memberOf("c"))?.members.map((member) => member.id),
+		["c", "d", "e"],
+	);
+	assert.equal(beginTool("f", "read", {})?.group, memberOf("c")?.group);
+});
+
+test("a single success after an image joins the next turn on replay", () => {
+	resetTestConfig();
+	const plan = planHistoricalGroups([
+		entry(calls(["a", "b"]), 0),
+		entry(result("a", [{ type: "image", data: "", mimeType: "image/png" }]), 1),
+		entry(result("b"), 2),
+		entry(calls(["c"]), 3),
+		entry(result("c"), 4),
+	]);
+	assert.deepEqual(
+		plan.groups.map((group) => group.members.map((member) => member.id)),
+		[["b", "c"]],
+	);
+});
+
+test("a trailing call that also fails stays out of the next group", () => {
+	resetTestConfig();
+	const plan = planHistoricalGroups([
+		entry(calls(["a", "b", "c", "d"])),
+		entry(result("c", [], true), 1),
+		entry(result("d", [], true), 2),
+		entry(calls(["e"]), 3),
+		entry(calls(["f"]), 4),
+	]);
+	assert.deepEqual(
+		plan.groups.map((group) => group.members.map((member) => member.id)),
+		[
+			["a", "b"],
+			["e", "f"],
+		],
+	);
+});
+
 test("an image in the middle keeps the prefix grouped", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([
@@ -328,11 +395,10 @@ test("an image in the middle keeps the prefix grouped", () => {
 	]);
 
 	assert.equal(plan.toolCallIds.size, 4);
-	assert.equal(plan.groups.length, 1);
-	assert.deepEqual(
-		plan.groups[0]?.members.map((member) => member.id),
-		["a", "b"],
-	);
+	assert.deepEqual(groupShapes(plan), [
+		[false, ["a", "b"]],
+		[true, ["d"]],
+	]);
 });
 
 test("an image at the head starts a new group for later members", () => {

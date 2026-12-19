@@ -425,8 +425,8 @@ export function closeGroup(): void {
 
 /**
  * Images are appended by the host outside renderers, so a zero-row member could
- * still leak an image. Detach the image member itself, keep a valid prefix, and
- * let later members form a fresh group when there are at least two of them.
+ * still leak an image. Keep the image or error visible and let the members
+ * after it start a fresh run. A single one paints alone until a call joins it.
  */
 export function detachFrom(member: GroupMember): void {
 	const group = member.group;
@@ -447,12 +447,13 @@ export function detachFrom(member: GroupMember): void {
 	group.closed = true;
 
 	let next: ToolGroup | undefined;
-	if (detach.keepRest) {
+	const [first] = detach.rest;
+	if (first) {
 		const rest = [...detach.rest];
 		next = {
 			id: runtime.nextGroupId++,
 			members: rest,
-			startedAt: rest.slice(0, 1).reduce((_, candidate) => candidate.startedAt, group.startedAt),
+			startedAt: first.startedAt,
 			endedAt: rest.every((candidate) => isSettled(candidate.state)) ? Date.now() : undefined,
 			closed: !wasCurrent,
 		};
@@ -461,8 +462,6 @@ export function detachFrom(member: GroupMember): void {
 			candidate.detached = false;
 			scheduleInvalidate(candidate);
 		}
-	} else {
-		for (const candidate of detach.rest) removeMember(candidate);
 	}
 
 	requestGroupRender(group);

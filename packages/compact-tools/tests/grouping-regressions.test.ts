@@ -1110,3 +1110,28 @@ test("group header folds trailing +K target counts into one combined suffix", as
 	await tick();
 	assert.match(plain(unsafeSum.render(100))[1] ?? "", /· foo \+9007199254740991 \+1$/);
 });
+
+test("a read after a failed read keeps its row and heads the run later turns join", async () => {
+	resetGrouping();
+	const first = row("read", "f1", { path: "f1.ts" }, readDefinition);
+	const failed = row("read", "f2", { path: "f2.ts" }, readDefinition);
+	const third = row("read", "f3", { path: "f3.ts" }, readDefinition);
+	failed.updateResult({ content: [{ type: "text", text: "ENOENT: no such file" }], details: {}, isError: true }, false);
+	await tick();
+
+	assert.match(plain(first.render(100))[1] ?? "", /^▸ read f1\.ts/);
+	assert.match(plain(failed.render(100)).join("\n"), /✗ read f2\.ts\n✗ ENOENT/);
+	assert.match(plain(third.render(100))[1] ?? "", /^▸ read f3\.ts/);
+
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	const fourth = row("read", "f4", { path: "f4.ts" }, readDefinition);
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	const fifth = row("read", "f5", { path: "f5.ts" }, readDefinition);
+	await tick();
+
+	assert.match(plain(first.render(100))[1] ?? "", /^▸ read f1\.ts/);
+	assert.match(plain(failed.render(100)).join("\n"), /ENOENT/);
+	assert.match(plain(third.render(100))[1] ?? "", /^▸ 3 calls/);
+	assert.equal(fourth.render(100).length, 0);
+	assert.equal(fifth.render(100).length, 0);
+});

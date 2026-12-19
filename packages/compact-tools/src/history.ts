@@ -216,7 +216,7 @@ export function planHistoricalGroups(
 
 		// Pi appends images outside the renderer and errors must never hide inside
 		// a collapsed activity card. Keep a valid prefix grouped, detach the
-		// image/errored member itself, and let later members form a fresh run.
+		// image/errored member itself, and let later members start a fresh run.
 		for (const detach of group.members.flatMap((member, index) =>
 			member.id === toolCallId ? [buildDetachPlan(group.members, index, member)] : [],
 		)) {
@@ -228,17 +228,16 @@ export function planHistoricalGroups(
 			}
 
 			let later: PlannedGroup | undefined;
-			if (detach.keepRest) {
+			const [first] = detach.rest;
+			if (first) {
 				later = {
 					members: [...detach.rest],
-					startedAt: detach.rest.slice(0, 1).reduce((_, member) => member.startedAt, group.startedAt),
+					startedAt: first.startedAt,
 					endedAt: timestamp,
 					lastTimestamp: Math.max(timestamp, group.lastTimestamp),
 				};
 				groupsByKey.set(nextGroupKey++, later);
 				for (const member of detach.rest) groupByToolCallId.set(member.id, later);
-			} else {
-				for (const member of detach.rest) groupByToolCallId.delete(member.id);
 			}
 
 			if (current === group) current = later;
