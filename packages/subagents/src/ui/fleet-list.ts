@@ -93,6 +93,8 @@ const FINISHED_LINGER_MS = 4000;
 
 /** Minimal UI surface the FleetView needs from `ctx.ui` (structural subset). */
 export type FleetUICtx = {
+	/** Footer status slot, when the host has one. A lone finished checklist moves there. */
+	setStatus?(key: string, text: string | undefined): void;
 	setWidget(
 		key: string,
 		content:
@@ -284,8 +286,10 @@ function fittingHint(hints: readonly string[], width: number): string | undefine
 }
 
 /** Keep live counts and the expand shortcut whole. Only the step title can be clipped. */
-function deckSummary(steps: readonly StepItem[], parts: string[], available: number): string {
+function deckSummary(steps: readonly StepItem[], counts: string[], available: number): string {
 	const progress = steps.length ? `[${stepProgress(steps)}]` : "";
+	const skipped = steps.filter((step) => step.status === "skipped").length;
+	const parts = skipped ? [`${skipped} skipped`, ...counts] : counts;
 	const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
 	const minimum = progress ? visibleWidth(`${progress} steps · `) : 0;
 	let suffix = "";
@@ -297,6 +301,11 @@ function deckSummary(steps: readonly StepItem[], parts: string[], available: num
 	if (visibleWidth(tail) + minimum <= available) suffix = tail;
 	const space = suffix ? available - visibleWidth(suffix) - 3 : available;
 	if (!progress || space < visibleWidth(progress)) return suffix;
+	if (skipped && !suffix) {
+		// Too narrow for the label: the count outranks the title.
+		const compact = `${progress} ⊘${skipped}`;
+		return visibleWidth(compact) <= available ? compact : progress;
+	}
 	const room = space - visibleWidth(progress) - 1;
 	const title = steps.find((step) => step.status === "in_progress")?.title || "steps";
 	const badge = room >= 2 ? `${progress} ${truncateToWidth(title, room, "…")}` : progress;
@@ -355,11 +364,13 @@ function fleetFlag(
 	workflows: readonly FleetWorkflow[],
 	parked: number,
 	externalTasks: readonly ExternalTaskSnapshot[],
+	steps: readonly StepItem[],
 	overflowFailures: number,
 	width: number,
 	theme: Theme,
 ): string {
 	const failed =
+		steps.filter((step) => step.status === "failed").length +
 		agents.filter((agent) => agentState(agent.status).bucket === "failed").length +
 		workflows.filter((workflow) => workflowBucket(workflow.status) === "failed").length +
 		externalTasks.filter((task) => task.status === "failed").length +
@@ -407,7 +418,7 @@ export function renderFleetSummary(
 	const steps = extras?.steps ?? [];
 	const externalTasks = extras?.externalTasks ?? [];
 	const scheduled = extras?.scheduled ?? [];
-	const flag = fleetFlag(agents, workflows, parked, externalTasks, overflowFailures, width, theme);
+	const flag = fleetFlag(agents, workflows, parked, externalTasks, steps, overflowFailures, width, theme);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
 	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
 		const agentCount = agents.length + workflows.length;
@@ -491,6 +502,8 @@ export class FleetList {
 	private viewingWorkflowId: string | undefined;
 	/** Active steps checklist from `pi-harness:steps:v1`. */
 	private steps: readonly StepItem[] = [];
+	/** Footer text standing in for the collapsed bar, with the host call that removes it. */
+	private stepStatus: { text: string; clear: () => void } | undefined;
 	/** External tasks and control lookup from `pi-harness:tasks:v1`. */
 	private externalTaskSnapshots: readonly ExternalTaskSnapshot[] = [];
 	private externalTaskControls: ((taskId: string) => ExternalTaskControls | undefined) | undefined;
@@ -689,6 +702,7 @@ export class FleetList {
 	/** Capture the UI context and (re)register the global input handler. */
 	setUICtx(ui: FleetUICtx): void {
 		if (ui === this.ui) return;
+		this.clearStepStatus();
 		this.inputUnsub?.();
 		this.ui = ui;
 		this.widgetRegistered = false;
@@ -712,6 +726,7 @@ export class FleetList {
 
 	dispose(): void {
 		this.flushState();
+		this.clearStepStatus();
 		if (this.timer) {
 			this.timer.cancel();
 			this.timer = undefined;
@@ -737,20 +752,41 @@ export class FleetList {
 		this.ui = undefined;
 	}
 
+	private clearStepStatus(): void {
+		this.stepStatus?.clear();
+		this.stepStatus = undefined;
+	}
+
 	/** Re-register/refresh the below-editor widget; clears it when nothing remains. */
 	update(): void {
 		if (!this.ui) return;
 		// Summary existence includes pending starts and quota parking: neither has
 		// an openable row yet. Navigation still uses the openable roster only.
-		const hasRows =
+		const hasTickingWork =
 			this.enabled &&
-			(this.steps.length > 0 ||
-				this.agentRecords(true).length > 0 ||
+			(this.agentRecords(true).length > 0 ||
 				this.workflows().length > 0 ||
 				this.scheduledAgents().length > 0 ||
 				this.externalTasks().length > 0 ||
-				this.journal.count > 0 ||
 				this.parkedSource() > 0);
+		const hasOthers = hasTickingWork || this.journal.count > 0;
+		const hasRows = this.enabled && (this.steps.length > 0 || hasOthers);
+		// A lone finished checklist needs no row. The widget stays registered, with
+		// an empty body, so the shortcut and arrow navigation still reach the list.
+		const setStatus = this.ui.setStatus?.bind(this.ui);
+		const fold =
+			setStatus &&
+			hasRows &&
+			!hasOthers &&
+			this.journal.collapsed &&
+			!this.active &&
+			this.steps.every((step) => step.status === "done");
+		const text = `✓ ${stepProgress(this.steps)} ${FLEET_COLLAPSE_KEY}`;
+		if (!fold) this.clearStepStatus();
+		else if (text !== this.stepStatus?.text) {
+			setStatus(FLEET_KEY, text);
+			this.stepStatus = { text, clear: () => setStatus(FLEET_KEY, undefined) };
+		}
 
 		if (!hasRows) {
 			if (this.widgetRegistered) {
@@ -771,12 +807,6 @@ export class FleetList {
 		}
 
 		this.clampSelection();
-		const hasTickingWork =
-			this.agentRecords(true).length > 0 ||
-			this.workflows().length > 0 ||
-			this.scheduledAgents().length > 0 ||
-			this.externalTasks().length > 0 ||
-			this.parkedSource() > 0;
 		if (hasTickingWork) {
 			this.ensureTimer(); // keep stats ticking whenever live/lingering work is shown
 		} else if (this.timer) {
@@ -1328,6 +1358,7 @@ export class FleetList {
 	}
 
 	private renderBar(width: number, theme: Theme): string[] {
+		if (this.stepStatus) return [];
 		const rows = this.roster().slice(1) as RosterRow[];
 		if ((this.journal.collapsed && !this.active) || rows.length === 0) {
 			return [
@@ -1354,6 +1385,7 @@ export class FleetList {
 					this.workflows(),
 					this.parkedSource(),
 					this.externalTasks(),
+					this.steps,
 					this.journal.overflowCount,
 					width,
 					theme,

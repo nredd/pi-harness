@@ -37,6 +37,7 @@ import {
 	renderFleetSummary,
 	STOP_ALL_KEY,
 } from "../../src/ui/fleet-list.ts";
+import { FLEET_STATE_ENTRY } from "../../src/ui/fleet-state.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
 import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
 
@@ -197,6 +198,132 @@ describe("event contract boundary guards", () => {
 			true,
 		);
 		expect(isUiOpenPayload({ version: 1, target: "tasks" })).toBe(true);
+	});
+});
+
+describe("settled checklist", () => {
+	const complete: StepsSnapshot = {
+		version: 1,
+		sessionId: "s1",
+		updatedAt: 1,
+		steps: [{ title: "Test", status: "done" }],
+	};
+
+	it("folds into status only while collapsed and the checklist is the sole item", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		h.fleet.setSteps(complete);
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1/1] steps");
+		Object.assign(h.ui, { setStatus });
+		h.fleet.update();
+		h.fleet.update();
+		expect(setStatus).toHaveBeenCalledTimes(1);
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", `✓ 1/1 ${FLEET_COLLAPSE_KEY}`);
+		expect(h.render()).toEqual([]);
+		h.fleet.toggleCollapse();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.join("\n")).toContain("steps");
+		h.fleet.toggleCollapse();
+		expect(h.render()).toEqual([]);
+		expect(h.sendKey("\x1b[B")?.consume).toBe(true);
+		expect(h.render()?.join("\n")).toContain("steps");
+		h.sendKey("\x1b");
+		expect(h.render()).toEqual([]);
+		h.fleet.setParkedSource(() => 1);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.[0]).toContain("parked");
+		h.fleet.setParkedSource(() => 0);
+		h.fleet.setSteps({ ...complete, steps: Array.from({ length: 12 }, () => ({ title: "Task", status: "done" })) });
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", "✓ 12/12 ctrl+shift+a");
+		expect(h.render()).toEqual([]);
+		h.fleet.setSteps(undefined);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()).toBeUndefined();
+	});
+
+	it("keeps an unacknowledged failure and a live task on the bar", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		Object.assign(h.ui, { setStatus });
+		h.fleet.setSteps(complete);
+		h.fleet.ingestFailure({
+			id: "a",
+			type: "worker",
+			description: "Test",
+			status: "error",
+			completedAt: h.clock.now(),
+		});
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("1 failed");
+		h.fleet.acknowledgeFailure("a");
+		h.fleet.setExternalTasks({ version: 1, sessionId: "s1", tasks: [makeTask("test")], getControls: () => undefined });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("1 cmd");
+		expect(setStatus).not.toHaveBeenCalled();
+		h.fleet.setExternalTasks(undefined);
+		h.fleet.update();
+		expect(h.render()).toEqual([]);
+		h.fleet.restoreSession(
+			[
+				{
+					type: "custom",
+					customType: FLEET_STATE_ENTRY,
+					data: { version: 1, collapsed: true, alerts: [], overflow: { error: 2, aborted: 0, failed: 0, killed: 0 } },
+				},
+			],
+			vi.fn(),
+		);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.[0]).toContain("2 failed");
+	});
+
+	it("clears the previous status on a UI change, disable and teardown", () => {
+		const h = createFleetHarness();
+		const before = vi.fn();
+		Object.assign(h.ui, { setStatus: before });
+		h.fleet.setSteps(complete);
+		h.fleet.update();
+		const after = vi.fn();
+		h.fleet.setUICtx({ ...h.ui, setStatus: after });
+		expect(before).toHaveBeenLastCalledWith("fleet", undefined);
+		h.fleet.update();
+		expect(after).toHaveBeenLastCalledWith("fleet", expect.stringContaining("1/1"));
+		h.fleet.setEnabled(false);
+		expect(after).toHaveBeenLastCalledWith("fleet", undefined);
+		h.fleet.setEnabled(true);
+		expect(h.render()).toEqual([]);
+		h.fleet.dispose();
+		expect(after).toHaveBeenLastCalledWith("fleet", undefined);
+	});
+
+	it("leaves failed and skipped counts on the bar and keeps the active title", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		Object.assign(h.ui, { setStatus });
+		const steps: StepItem[] = [
+			...complete.steps,
+			{ title: "Release", status: "done" },
+			{ title: "Build", status: "failed" },
+			{ title: "Deploy", status: "skipped" },
+		];
+		h.fleet.setSteps({ ...complete, steps });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1 failed] [2/4] steps · 1 skipped");
+		expect(h.render(20)?.[0]).toBe("[1 failed] [2/4] ⊘1");
+		expect(h.render(26)?.[0]).toBe("[1 failed] [2/4] ⊘1");
+		expect(h.render(18)?.[0]).toBe("[1 failed] [2/4]");
+		h.fleet.setSteps({ ...complete, steps: [...steps, { title: "Retry", status: "in_progress" }] });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1 failed] [2/5] Retry · 1 skipped");
+		h.fleet.setSteps({ ...complete, steps: [{ title: "Later", status: "skipped" }] });
+		h.fleet.update();
+		expect(h.render(20)?.[0]).toBe("[0/1] ⊘1");
+		expect(setStatus).not.toHaveBeenCalled();
 	});
 });
 
