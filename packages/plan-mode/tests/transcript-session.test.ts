@@ -81,10 +81,32 @@ test("Show reads a proposal without posting it or expanding the rest of the tran
 		await host.settle();
 		expect(host.harness.sessionManager.getBranch()).toEqual(entries);
 		const collapsed = transcript(host.viewport()).join("\n");
-		// renderShell: "self" collapses each Plan tool to 1 shaded line with zero duplicated result row.
-		expect(collapsed).toMatch(/^ ▸ plan question · Scope → Narrow\s*$/m);
+		// renderShell: "self" collapses each Plan tool to 1 quiet line with zero duplicated result row:
+		// the indent of collapsed tool activity and no background behind it.
+		expect(collapsed).toMatch(/^ {3}▸ plan question · Scope → Narrow\s*$/m);
 		expect(collapsed).not.toMatch(/^ Scope → Narrow/m);
-		expect(collapsed).toMatch(/^ ▸ plan proposed · Tiny plan\s*$/m);
+		expect(collapsed).toMatch(/^ {3}▸ plan proposed · Tiny plan\s*$/m);
+		// One muted foreground up to the separator, then the outcome as the row's only accent.
+		const tones = (label: string, outcome: string) => {
+			const row = host.viewport().findIndex((line) => line.includes(`${label} · ${outcome}`));
+			const cells = host.terminal.getStyledLine(row).filter((cell) => cell.text.trim());
+			const tone = (from: number, to: number) => [
+				...new Set(
+					cells.slice(from, to).map((cell) => `${cell.foregroundMode}:${cell.foreground}:${Boolean(cell.bold)}`),
+				),
+			];
+			const split = [...`▸${label}·`.replaceAll(" ", "")].length;
+			return [tone(0, split), tone(split, cells.length)];
+		};
+		for (const [label, outcome] of [
+			["plan question", "Scope → Narrow"],
+			["plan proposed", "Tiny plan"],
+		] as const) {
+			const [muted, accent] = tones(label, outcome);
+			expect([muted?.length, accent?.length], label).toEqual([1, 1]);
+			expect(muted?.[0], label).toMatch(/:false$/);
+			expect(accent, label).not.toEqual(muted);
+		}
 		expect(collapsed).not.toMatch(/^ Tiny plan\s*$/m);
 		expect(collapsed).not.toContain("Proposed Plan · Tiny plan");
 		expect(collapsed).not.toContain("Do the Tiny plan thing");
@@ -97,6 +119,13 @@ test("Show reads a proposal without posting it or expanding the rest of the tran
 		expect(expanded).toMatch(/● Narrow -- Smallest diff\./);
 		expect(expanded).toMatch(/○ Wide -- Everything\./);
 		expect(expanded).toMatch(/^ ▾ plan proposed\s*$/m);
+		// Expanded rows stay cards: the header sits at the padding column with its bold title.
+		const [arrow, title] = tones("plan question", "Scope → Narrow");
+		expect(arrow?.length).toBeGreaterThan(1);
+		expect(
+			arrow?.some((tone) => tone.endsWith(":true")),
+			String(title),
+		).toBe(true);
 		expect(expanded).not.toContain("Proposed Plan");
 		expect(expanded.match(/^\s*Tiny plan\s*$/gm), expanded).toHaveLength(1);
 		expect(expanded.match(/- Do the Tiny plan thing\./g)).toHaveLength(1);

@@ -1,5 +1,6 @@
-import { getMarkdownTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Box, type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
+import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
+import { isQuietPlanRow, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -93,8 +94,6 @@ export function planModeCompleted(plan: string) {
 	};
 }
 
-type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
-
 type PlanModeCompletionRenderResult = {
 	content: Array<{ type: string; text?: string }>;
 	details?: unknown;
@@ -125,27 +124,6 @@ function isExportSnapshot(context?: ToolRenderContext): boolean {
 	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
 }
 
-function rowPaint(
-	exportSnapshot: boolean,
-	theme?: Theme,
-	context?: ToolRenderContext,
-): ((text: string) => string) | undefined {
-	if (!theme || !context || exportSnapshot) return undefined;
-	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
-	// Truncation resets every style on both sides of its ellipsis; restore the tint after each reset.
-	return (text: string) =>
-		theme.bg(
-			token,
-			text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-		);
-}
-
-function shadedBox(child: Component, exportSnapshot: boolean, theme?: Theme, context?: ToolRenderContext): Component {
-	const box = new Box(context?.outputPad ?? 0, 0, rowPaint(exportSnapshot, theme, context));
-	box.addChild(child);
-	return box;
-}
-
 function singleLineComponent(line: () => string): Component {
 	return {
 		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
@@ -153,9 +131,17 @@ function singleLineComponent(line: () => string): Component {
 	};
 }
 
-function formatCompletionHeader(label: string, detail: string, expanded: boolean, theme?: Theme): string {
+function formatCompletionHeader(
+	label: string,
+	detail: string,
+	expanded: boolean,
+	theme?: Theme,
+	quiet = false,
+): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
 	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
+	// A quiet row is muted like collapsed tool activity; the plan title is its one accent.
+	if (quiet) return theme.fg("muted", `${glyph} ${label} \u00b7 `) + theme.fg("accent", detail);
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
 	if (!detail) return `${arrow} ${title}`;
@@ -186,9 +172,10 @@ export function planTitle(plan: unknown): string {
 }
 
 /**
- * `renderCall` (`renderShell: "self"`): renders one shaded row with `paddingY: 0`:
- * `▸ plan proposed · <planTitle>` collapsed. Expanded above a completed plan it is `▾ plan proposed`
- * alone, because the Markdown body supplies the title.
+ * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`:
+ * `▸ plan proposed · <planTitle>` collapsed, a quiet indented line without a tint. Expanded above a
+ * completed plan it is a shaded `▾ plan proposed` alone, because the Markdown body supplies the title.
+ * A failed row keeps its error block.
  */
 export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = completionRowState(context);
@@ -198,6 +185,7 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 		if (exportSnapshot) state.exportSnapshot = true;
 	}
 	const expanded = Boolean(context?.expanded);
+	const quiet = isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context);
 	const header = singleLineComponent(() => {
 		if (expanded && state?.showingPlan) return formatCompletionHeader("plan proposed", "", true, theme);
 		const resultPlan = planFromCompletionDetails(state?.result?.details);
@@ -211,15 +199,16 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 			return formatCompletionHeader("plan error", errorLine, expanded, theme);
 		}
 		const rawPlan = isRecord(args) && typeof args.plan === "string" ? args.plan : resultPlan;
-		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme);
+		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet);
 	});
-	return shadedBox(header, Boolean(state?.exportSnapshot), theme, context);
+	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }
 
 /**
  * `renderResult` (`renderShell: "self"`): in TUI collapsed mode, returns an empty component so the
  * row stays 1 line without duplicating the call header; expanded renders the full Markdown plan
- * inside a horizontal-only shaded `Box(outputPad, 0, paint)`.
+ * inside a horizontal-only shaded `Box(outputPad, 0, paint)`. A collapsed row drawn here without a call
+ * header is quiet unless it failed.
  */
 export function renderPlanModeCompletion(
 	result: PlanModeCompletionRenderResult,
@@ -243,9 +232,9 @@ export function renderPlanModeCompletion(
 		const showPlan =
 			plan && state?.hasCall && !state.exportSnapshot && !context?.isError && markdown === proposedPlanMarkdown(plan);
 		if (state) state.showingPlan = Boolean(showPlan);
-		return shadedBox(
+		return planToolRow(
 			new Markdown(showPlan ? plan : markdown, 0, 0, getMarkdownTheme()),
-			Boolean(state?.exportSnapshot),
+			{ quiet: false, exportSnapshot: Boolean(state?.exportSnapshot) },
 			theme,
 			context,
 		);
@@ -255,9 +244,12 @@ export function renderPlanModeCompletion(
 		: (planModeCompletionMarkdown(result)
 				.split("\n")
 				.find((text) => text.trim()) ?? "plan");
-	return shadedBox(
+	return planToolRow(
 		singleLineComponent(() => line),
-		Boolean(state?.exportSnapshot),
+		{
+			quiet: isQuietPlanRow(false, Boolean(state?.exportSnapshot), context),
+			exportSnapshot: Boolean(state?.exportSnapshot),
+		},
 		theme,
 		context,
 	);

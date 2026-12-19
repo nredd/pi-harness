@@ -124,7 +124,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 		...overrides,
 	});
 
-	// Partial call shows headers on 1 shaded line with toolPendingBg.
+	// Partial call shows headers on 1 quiet line without the pending tint.
 	const partialState = {};
 	const partialCall = renderPlanModeQuestionCall(
 		{ questions },
@@ -133,7 +133,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	);
 	const partialLines = partialCall.render(80);
 	assert.equal(partialLines.length, 1);
-	assert.match(partialLines[0] ?? "", /^\[toolPendingBg\] ▸ plan question · Scope, Tests/);
+	assert.match(partialLines[0] ?? "", /^ {3}▸ plan question · Scope, Tests +$/);
 	partialCall.invalidate();
 
 	// Empty-header call without theme or with theme renders `▸ plan question`.
@@ -143,7 +143,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 		/^\[toolErrorBg\]▸ plan question\s+\[\/toolErrorBg\]$/,
 	);
 
-	// Settled collapsed call + result: 1 shaded line with answer summary, zero result duplication.
+	// Settled collapsed call + result: 1 quiet line with answer summary, zero result duplication.
 	const settledState = {};
 	const settledCtx = makeContext({ state: settledState, outputPad: 1 });
 	const settledCall = renderPlanModeQuestionCall({ questions }, theme, settledCtx);
@@ -152,10 +152,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	settledRes.invalidate();
 	const settledLines = settledCall.render(80);
 	assert.equal(settledLines.length, 1);
-	assert.match(
-		settledLines[0] ?? "",
-		/^\[toolSuccessBg\] ▸ plan question · Scope → Small · Tests → Run the linter too/,
-	);
+	assert.match(settledLines[0] ?? "", /^ {3}▸ plan question · Scope → Small · Tests → Run the linter too +$/);
 
 	// Settled expanded: ▾ header + full Q&A lines, paddingY: 0.
 	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });

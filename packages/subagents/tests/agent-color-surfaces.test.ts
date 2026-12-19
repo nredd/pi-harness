@@ -83,39 +83,61 @@ describe("custom agent color runtime surfaces", () => {
 		try {
 			const tool = tools.get("Agent");
 			if (!tool) throw new Error("Agent tool was not registered");
-			const render = (context: { isPartial: boolean; isError: boolean }) =>
+			const render = (context: { isPartial: boolean; isError: boolean; expanded?: boolean; outputPad?: number }) =>
 				tool
 					.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, context)
 					.render(120)
 					.join("\n");
-			const output = render({ isPartial: false, isError: false });
+			// Collapsed and not failed, running or settled, the row is a quiet line: no row tint,
+			// the two-column indent of collapsed tool activity, muted words around the badge.
+			for (const isPartial of [true, false]) {
+				const quiet = render({ isPartial, isError: false, outputPad: 1 });
+				expect(quiet).not.toMatch(/<tool\w+Bg>/);
+				expect(quiet.trimEnd()).toBe(
+					`   <muted>▸ Interacted with </muted>${PURPLE_BACKGROUND}\u001b[38;2;0;0;0m* ${DISPLAY_NAME} *\u001b[39m\u001b[49m` +
+						"  <muted>Review this change</muted>",
+				);
+			}
+			const output = render({ isPartial: false, isError: false, expanded: true });
 
 			expect(output).toContain(DISPLAY_NAME);
 			expect(output).toContain(PURPLE_BACKGROUND);
-			// The self-shelled row tint is opened at the start of the bar, restored right after
+			// An expanded card keeps its tint: opened at the start of the bar, restored right after
 			// the badge, and closed only once at the end of the full-width padded line.
 			expect(output.indexOf("<toolSuccessBg>")).toBeLessThan(output.indexOf(PURPLE_BACKGROUND));
 			expect(output.split("<toolSuccessBg>")).toHaveLength(3); // opened once by shell, restored after badge
 			expect(output.endsWith("\u001b[49m")).toBe(true);
 			expect(output.slice(0, -"\u001b[49m".length)).not.toContain("\u001b[49m");
-			expect(render({ isPartial: true, isError: false })).toContain("<toolPendingBg>");
-			expect(render({ isPartial: false, isError: true })).toContain("<toolErrorBg>");
+			expect(render({ isPartial: true, isError: false, expanded: true })).toContain("<toolPendingBg>");
+			// A failed or blocked call keeps the error block even when collapsed, at the padding column.
+			const failed = render({ isPartial: false, isError: true, outputPad: 1 });
+			expect(failed.startsWith("<toolErrorBg> ▸ Interacted with ")).toBe(true);
+			expect(failed.split("<toolErrorBg>")).toHaveLength(3);
 			// A clipped description resets every style around its ellipsis; the tint resumes after each reset.
-			const [clipped = ""] = tool
-				.renderCall({ subagent_type: TYPE, description: "Review the entire project ".repeat(6) }, theme, {
-					isPartial: true,
-					isError: false,
-					outputPad: 1,
-				})
-				.render(80);
-			expect(clipped).toMatch(/\u001b\[0m<toolPendingBg>…\u001b\[0m<toolPendingBg> \u001b\[49m$/);
+			const clip = (context: { isPartial: boolean; isError: boolean; expanded?: boolean }) =>
+				tool
+					.renderCall({ subagent_type: TYPE, description: "Review the entire project ".repeat(6) }, theme, {
+						...context,
+						outputPad: 1,
+					})
+					.render(80)[0] ?? "";
+			expect(clip({ isPartial: true, isError: false, expanded: true })).toMatch(
+				/\u001b\[0m<toolPendingBg>…\u001b\[0m<toolPendingBg> \u001b\[49m$/,
+			);
+			expect(clip({ isPartial: false, isError: true })).toMatch(
+				/\u001b\[0m<toolErrorBg>…\u001b\[0m<toolErrorBg> \u001b\[49m$/,
+			);
+			// The quiet row clips inside its width with nothing to restore.
+			expect(clip({ isPartial: true, isError: false })).toMatch(
+				/^ {3}<muted>▸ Interacted with <\/muted>.*\u001b\[0m…\u001b\[0m $/,
+			);
 			const [clippedResult = ""] = tool
 				.renderResult(
 					{
 						content: [{ type: "text", text: "done report" }],
 						details: { displayName: DISPLAY_NAME, subagentType: TYPE, status: "completed" },
 					},
-					{ expanded: false, isPartial: false },
+					{ expanded: true, isPartial: false },
 					theme,
 					{ isError: false, outputPad: 1 },
 				)
@@ -200,16 +222,19 @@ describe("custom agent color runtime surfaces", () => {
 				.renderCall({ description: "Review this change" }, theme, { isPartial: false, isError: false })
 				.render(120)
 				.join("\n");
-			expect(missingType).toContain("<toolTitle>*Agent*</toolTitle>");
+			expect(missingType).toContain("<accent>*Agent*</accent>");
 			expect(missingType).not.toContain(PURPLE_BACKGROUND);
 
-			// An agent without a color renders with the shell's row tint in TUI mode
-			// and without any row background during /export HTML snapshots.
+			// An agent without a color takes the accent on the quiet row, keeps its title color
+			// on a tinted row, and has no row background during /export HTML snapshots.
 			registerAgents(new Map([[TYPE, { ...config, color: undefined }]]));
-			const uncolored = render({ isPartial: false, isError: false });
+			expect(render({ isPartial: false, isError: false }).trimEnd()).toBe(
+				`  <muted>▸ Interacted with </muted><accent>*${DISPLAY_NAME}*</accent>  <muted>Review this change</muted>`,
+			);
+			const uncolored = render({ isPartial: false, isError: false, expanded: true });
 			expect(uncolored).toContain("<toolSuccessBg>");
 			expect(uncolored).toContain(
-				`▸ Interacted with <toolTitle>*${DISPLAY_NAME}*</toolTitle>  <muted>Review this change</muted>`,
+				`▾ Interacted with <toolTitle>*${DISPLAY_NAME}*</toolTitle>  <muted>Review this change</muted>`,
 			);
 			const uncoloredExport = tool
 				.renderCall({ subagent_type: TYPE, description: "Review this change" }, theme, {

@@ -1,7 +1,8 @@
-import type { ExtensionContext, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Box, type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
 import { withBlockedUiContext } from "./blocked-ui.ts";
+import { isQuietPlanRow, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_QUESTION_TOOL_NAME = "plan_mode_question";
 export const MAX_PLAN_MODE_RESPONSE_LENGTH = 4_000;
@@ -355,8 +356,6 @@ function formatPlanModeQuestionPayload(payload: {
 	return JSON.stringify(payload, null, 2);
 }
 
-type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
-
 type PlanModeQuestionRenderResult = {
 	content: Array<{ type: string; text?: string }>;
 	details?: unknown;
@@ -386,27 +385,6 @@ function isExportSnapshot(context?: ToolRenderContext): boolean {
 	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
 }
 
-function rowPaint(
-	exportSnapshot: boolean,
-	theme?: Theme,
-	context?: ToolRenderContext,
-): ((text: string) => string) | undefined {
-	if (!theme || !context || exportSnapshot) return undefined;
-	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
-	// Truncation resets every style on both sides of its ellipsis; restore the tint after each reset.
-	return (text: string) =>
-		theme.bg(
-			token,
-			text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-		);
-}
-
-function shadedBox(child: Component, exportSnapshot: boolean, theme?: Theme, context?: ToolRenderContext): Component {
-	const box = new Box(context?.outputPad ?? 0, 0, rowPaint(exportSnapshot, theme, context));
-	box.addChild(child);
-	return box;
-}
-
 function singleLineComponent(line: () => string): Component {
 	return {
 		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
@@ -422,9 +400,15 @@ function questionCallHeaders(args: unknown): string {
 		.join(", ");
 }
 
-function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme): string {
+function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, tone?: "accent" | "muted"): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
 	if (!theme) return detail ? `${glyph} plan question \u00b7 ${detail}` : `${glyph} plan question`;
+	// A quiet row is muted like collapsed tool activity; headers and answers are its one accent.
+	if (tone) {
+		return detail
+			? theme.fg("muted", `${glyph} plan question \u00b7 `) + theme.fg(tone, detail)
+			: theme.fg("muted", `${glyph} plan question`);
+	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold("plan question"));
 	return detail
@@ -433,9 +417,11 @@ function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme):
 }
 
 /**
- * `renderCall` (`renderShell: "self"`): renders one shaded row with `paddingY: 0`.
+ * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`.
  * Collapsed shows `▸ plan question · <Header → Answer>` once settled (or `▸ plan question · <Header>`
- * while partial); expanded shows `▾ plan question · ...` above the full Q&A body.
+ * while partial) as a quiet indented line without a tint; a cancelled question stays fully muted.
+ * Expanded shows a shaded `▾ plan question · ...` above the full Q&A body. A failed row keeps its
+ * error block.
  */
 export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = questionRowState(context);
@@ -445,11 +431,14 @@ export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context
 		if (exportSnapshot) state.exportSnapshot = true;
 	}
 	const expanded = Boolean(context?.expanded);
+	const quiet = isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context);
 	const header = singleLineComponent(() => {
 		const detail = (state?.result ? planModeQuestionCollapsedText(state.result) : "") || questionCallHeaders(args);
-		return formatQuestionHeader(detail, expanded, theme);
+		const details = state?.result?.details;
+		const cancelled = isPlanModeQuestionDetails(details) && details.cancelled;
+		return formatQuestionHeader(detail, expanded, theme, quiet ? (cancelled ? "muted" : "accent") : undefined);
 	});
-	return shadedBox(header, Boolean(state?.exportSnapshot), theme, context);
+	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }
 
 export function planModeQuestionCallSummary(args: unknown): string {
@@ -475,7 +464,15 @@ export function renderPlanModeQuestion(
 	if (!expanded && hasHeader) return EMPTY_COMPONENT;
 	const text = expanded ? planModeQuestionExpandedText(result, hasHeader) : planModeQuestionCollapsedText(result);
 	const body: Component = expanded ? new Text(text, 0, 0) : singleLineComponent(() => text);
-	return shadedBox(body, Boolean(state?.exportSnapshot), theme, context);
+	return planToolRow(
+		body,
+		{
+			quiet: isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context),
+			exportSnapshot: Boolean(state?.exportSnapshot),
+		},
+		theme,
+		context,
+	);
 }
 
 export function planModeQuestionCollapsedText(result: PlanModeQuestionRenderResult): string {
