@@ -1,9 +1,9 @@
 /**
  * Pi appends images outside the renderers, so an image-bearing member can never
  * stay inside a zero-row group. Both the historical planner and the live
- * registry keep a valid prefix grouped and show the image or error alone.
- * Even one trailing call starts a new run. It paints alone until another
- * call joins it.
+ * registry keep the calls before it in their run and show the image or error alone.
+ * A single call left on either side keeps its own row. The calls after it start
+ * a new run, which one call heads alone until another joins it.
  */
 export interface DetachPlan<T> {
 	/** Members before the image; they stay in the original group. */
@@ -12,8 +12,6 @@ export interface DetachPlan<T> {
 	image: T;
 	/** Members after the image; they may start a new group. */
 	rest: readonly T[];
-	/** Whether the prefix is still a real group (two or more members). */
-	keepPrefix: boolean;
 }
 
 /** Build a split plan around the detached member at `index`. */
@@ -22,7 +20,6 @@ export function buildDetachPlan<T>(members: readonly T[], index: number, image: 
 		prefix: members.slice(0, index),
 		image,
 		rest: members.slice(index + 1),
-		keepPrefix: index >= 2,
 	};
 }
 

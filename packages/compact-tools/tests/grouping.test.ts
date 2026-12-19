@@ -314,7 +314,9 @@ test("an image result leaves later members grouped when at least two remain", as
 	noteResult(second, true);
 	await tick();
 
-	assert.equal(first?.group, undefined);
+	// The call before the image keeps a row of its own in a closed run of one.
+	assert.equal(activeGroup(first), undefined);
+	assert.deepEqual([first?.group?.members.length, first?.group?.closed, first?.detached], [1, true, false]);
 	assert.equal(second?.group, undefined);
 	assert.equal(
 		activeGroup(third)
