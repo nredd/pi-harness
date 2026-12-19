@@ -11,17 +11,10 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { WIDTHS } from "@nredd/pi-test-lib/terminal";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
-import { FooterFixture, type InteractiveHarness } from "../fixtures/footer.ts";
+import { FooterFixture, type InteractiveHarness, stats } from "../fixtures/footer.ts";
 
 let fixture: FooterFixture;
 afterEach(async () => fixture?.dispose());
-
-/** The stats row, not a transcript match, proves the installed replacement is rendering identity. */
-function stats(host: InteractiveHarness): string {
-	const rows = host.viewport().filter((row) => row.includes("(auto)"));
-	expect(rows).toHaveLength(1);
-	return rows[0] ?? "";
-}
 
 /** Require fixture registry entries without manufacturing a physical model when resolution fails. */
 function model(ctx: Pick<ExtensionContext, "modelRegistry">, provider: string, id: string) {

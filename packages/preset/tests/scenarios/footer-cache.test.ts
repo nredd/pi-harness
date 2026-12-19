@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { STATUS, WIDTHS } from "@nredd/pi-test-lib/terminal";
 import { afterEach, expect, it, vi } from "vitest";
-import { formatCwd } from "../../src/index.ts";
 import {
 	COLD,
 	DROP_COLD,
@@ -16,9 +15,9 @@ import {
 
 const STATS = /\bhit \d+\.\d%|\bCH\d+\.\d%/;
 const FULL =
-	/^\s*in \S+ out \S+ (?:read \S+ )?(?:write \S+ )?hit (?<rate>\d+\.\d)%(?<marker> (?:warm|cold))(?<cause> \S+)? cost \$\S+ ctx \S+\/\S+ \(auto\)(?:\s+.*)?$/;
+	/^\s*in \S+ out \S+ (?:read \S+ )?(?:write \S+ )?hit (?<rate>\d+\.\d)%(?<marker> (?:warm|cold))(?<cause> \S+)? cost \$\S+ ctx \S+\/\S+(?:\s+.*)?$/;
 const COMPACT =
-	/^\s*↑\S+ ↓\S+ (?:R\S+ )?(?:W\S+ )?CH(?<rate>\d+\.\d)%(?<marker> [wc])(?<cause> \S+)?\s+\$\S+\s+\S+\/\S+ \(auto\)/;
+	/^\s*↑\S+ ↓\S+ (?:R\S+ )?(?:W\S+ )?CH(?<rate>\d+\.\d)%(?<marker> [wc])(?<cause> \S+)?\s+\$\S+\s+\S+\/\S+/;
 const COMPACT_CAUSE: Record<string, string> = {
 	"idle>ttl": "idle",
 	"model-switch": "model",
@@ -28,7 +27,7 @@ const COMPACT_CAUSE: Record<string, string> = {
 let fixture: FooterFixture;
 afterEach(async () => fixture?.dispose());
 
-/** Four contiguous rows around the unique rendered stats anchor, bounded in display cells. */
+/** Contiguous footer rows around the unique rendered stats anchor, bounded in display cells. */
 function layout(width: number) {
 	const host = fixture.requireHost();
 	const screen = host.viewport();
@@ -36,13 +35,14 @@ function layout(width: number) {
 	const stats = screen.flatMap((row, i) => (STATS.test(row) ? [i] : []));
 	expect(stats, shown).toHaveLength(1);
 	const at = stats[0] ?? -1;
-	const status = screen.findIndex((row, i) => i > at && row.includes(STATUS));
-	expect(status, shown).toBeGreaterThan(at);
-	const rows = screen.slice(at - 1, status + 1);
-	expect(rows, shown).toHaveLength(4);
+	const positions = screen.flatMap((row, i) => (row.includes(STATUS) ? [i] : []));
+	const combined = positions[0] === at - 1;
+	expect(positions, shown).toEqual([combined ? at - 1 : at + 2]);
+	const rows = screen.slice(at - 1, at + (combined ? 2 : 3));
+	expect(rows, shown).toHaveLength(combined ? 3 : 4);
 	for (const row of screen) expect(visibleWidth(row), shown).toBeLessThanOrEqual(width);
 	expect(rows[2]).toMatch(/^\s*(Quota left:|Left:)/);
-	expect(rows[3]).toContain(STATUS);
+	expect(rows[1]).not.toContain("(auto)");
 	expect(rows[0]).not.toMatch(STATS);
 	expect(rows[2]).not.toMatch(STATS);
 	const text = rows[1] ?? "";
@@ -159,21 +159,23 @@ it.each([60, 120, 320])("long cwd branch and name stay on the first row: %i", as
 	const result = layout(width);
 	expect(result.tier).toBe(width === 60 ? "compact" : "full");
 	expect(result.cause).toBe(width === 60 ? "prefix" : "prefix-changed");
-	// The footer `~`-abbreviates a cwd under HOME, which includes a TMPDIR under HOME.
-	const shown = formatCwd(cwd);
 	const holders = fixture
 		.requireHost()
 		.viewport()
-		.filter((row) => row.includes(shown.slice(0, 16)) || row.includes("very-long-branch"));
+		.filter((row) => row.includes("named-session-for-the-footer"));
 	expect(holders).toEqual([result.rows[0]]);
-	if (width === 320) expect(result.rows[0]).toContain("(feature/");
-	else expect(result.rows[0]?.trimEnd()).toMatch(/\.\.\.$/);
+	expect(result.rows[0]).toContain("project (feature/");
+	if (width === 320) expect(result.rows[0]).toContain("very-long-branch-name-".repeat(5));
+	else expect(result.rows[0]).toContain("…) • named-session-for-the-footer");
 });
 
 it("short session name fits beside cwd", async () => {
 	fixture = new FooterFixture();
 	await fixture.start({ turns: WARM, columns: 160, name: "my-session" });
-	expect(layout(160).rows[0]?.trimEnd()).toMatch(/my-session$/);
+	const first = layout(160).rows[0] ?? "";
+	expect(first).toContain(" • my-session  ");
+	expect(first.trimEnd().endsWith(STATUS)).toBe(true);
+	expect(visibleWidth(first.trimEnd())).toBe(160);
 });
 
 it.each(["fullscreen", "regular"] as const)("both renderer modes preserve footer rows: %s", async (tuiMode) => {

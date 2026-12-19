@@ -10,9 +10,9 @@
  * reading clearly on a roomy one (e.g. an ultrawide monitor).
  *
  * Always on: registers ctx.ui.setFooter() from session_start, no toggle command.
- * cwd/branch/session-name line and the extension-status line are untouched.
+ * Short extension statuses share the project line when they fit.
  *
- * A quota row sits between the stats line and the statuses once the subscription
+ * Quota appears below the stats once the subscription
  * router answers `router:rpc:usage` (polled in the background, see src/footer-quota.ts).
  * Without the router the row stays hidden.
  *
@@ -21,7 +21,7 @@
  */
 
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -53,6 +53,34 @@ export function formatCwd(cwd: string, home?: string, environment: NodeJS.Proces
 		(relativeToHome !== ".." && !relativeToHome.startsWith(`..${sep}`) && !isAbsolute(relativeToHome));
 	if (!isInsideHome) return cwd;
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
+}
+
+/** Separate whole fields with at least two cells. ANSI paint does not consume width. */
+function aligned(left: string, right: string, width: number): string | undefined {
+	const space = width - visibleWidth(left) - visibleWidth(right);
+	return space >= 2 ? left + " ".repeat(space) + right : undefined;
+}
+
+/** Drop parent directories before the project, branch and session name. */
+function locationLabel(
+	cwd: string,
+	branch: string | null,
+	name: string | undefined,
+	width: number,
+	reserved: number,
+): string {
+	const ref = branch ? ` (${branch})` : "";
+	const session = name ? ` • ${name}` : "";
+	const full = cwd + ref + session;
+	const fullWidth = visibleWidth(full);
+	if (fullWidth + reserved <= width) return full;
+	const project = basename(cwd) || cwd;
+	const short = project + ref + session;
+	if (fullWidth <= width && visibleWidth(short) + reserved > width) return full;
+	if (visibleWidth(short) <= width) return short;
+	const space = width - visibleWidth(project + session) - 3;
+	if (branch && space > 1) return `${project} (${truncateToWidth(branch, space, "…")})${session}`;
+	return truncateToWidth(project + session, width, "…");
 }
 
 type UsageTotals = {
@@ -242,13 +270,32 @@ export function createExpandedFooter(
 					},
 					invalidate() {},
 					render(width: number): string[] {
-						// --- Line 1: cwd / branch / session name (unchanged from stock) ---
-						let pwd = formatCwd(ctx.cwd, options.homeDir);
-						const branch = footerData.getGitBranch();
-						if (branch) pwd = `${pwd} (${branch})`;
-						const sessionName = ctx.sessionManager.getSessionName();
-						if (sessionName) pwd = `${pwd} • ${sessionName}`;
-						const pwdLine = truncateToWidth(theme.fg("dim", pwd), width, theme.fg("dim", "..."));
+						let autoSuffix: string;
+						try {
+							autoSuffix = pi.getSettings().compaction?.enabled === false ? "" : " (auto)";
+						} catch (error) {
+							// Pi can drain a queued frame after invalidating this footer's extension.
+							if (
+								error instanceof Error &&
+								/extension ctx is stale after session replacement or reload/i.test(error.message)
+							)
+								return [];
+							throw error;
+						}
+						const statuses = Array.from(footerData.getExtensionStatuses())
+							.sort(([a], [b]) => a.localeCompare(b))
+							.map(([, text]) => text.replace(/[\r\n\t ]+/g, " ").trim())
+							.filter(Boolean)
+							.join(" ");
+						const location = locationLabel(
+							formatCwd(ctx.cwd, options.homeDir),
+							footerData.getGitBranch(),
+							ctx.sessionManager.getSessionName(),
+							width,
+							statuses ? visibleWidth(statuses) + 2 : 0,
+						);
+						const pwdLine = theme.fg("dim", location);
+						const combined = statuses && aligned(pwdLine, statuses, width);
 
 						// --- Usage totals across the whole session (unchanged from stock) ---
 						const totals = emptyTotals();
@@ -285,9 +332,6 @@ export function createExpandedFooter(
 							? ctx.model.provider === "kimi-coding" || ctx.modelRegistry.isUsingOAuth(ctx.model)
 							: false;
 
-						// Auto-compact is on by default; ExtensionContext doesn't expose the live
-						// toggle, so this always shows "(auto)" rather than tracking the real state.
-						const autoSuffix = " (auto)";
 						const contextDisplayRaw =
 							contextPercent === "?"
 								? `?/${formatTokens(contextWindow)}${autoSuffix}`
@@ -335,80 +379,60 @@ export function createExpandedFooter(
 							return parts;
 						}
 
-						const minPadding = 2;
 						const modelName = ctx.model?.id || "no-model";
-						let rightSideBase = modelName;
-						if (ctx.model?.reasoning) {
-							const level = ctx.thinkingLevel || "off";
-							rightSideBase = level === "off" ? `${modelName} • thinking off` : `${modelName} • ${level}`;
-						}
-
+						const level = ctx.thinkingLevel || "off";
+						const thinking = ctx.model?.reasoning ? ` • ${level === "off" ? "thinking off" : level}` : "";
+						const selection = modelName + thinking;
 						const virtual = ctx.model?.api === "pi-virtual";
 						const ownsRequest = virtual && requestSelection === selectionKey(ctx);
 						const pending = running && ownsRequest;
 						const response =
 							!virtual || (pending && !live) ? undefined : routedResponse(ctx, ownsRequest ? live : undefined);
 						const physical = response?.api === "pi-virtual" ? undefined : response;
-						if (virtual) {
-							// Assistant metadata is the same physical identity used by core and subagent rows.
-							// The selected thinking level above is an input, not the routed reasoning budget.
-							if (physical) {
-								const response = physical;
-								const level = response.thinkingLevel === undefined ? "" : ` • ${response.thinkingLevel}`;
-								const status =
-									response.stopReason === "error" || response.stopReason === "aborted"
-										? ` (${response.stopReason})`
-										: "";
-								rightSideBase += ` -> (${response.provider}) ${response.model}${level}${status}`;
-							} else rightSideBase += pending ? " (routing)" : " (unresolved)";
+						// Only the actual response owns the physical model, level and outcome.
+						let status = "";
+						let route = "";
+						if (physical) {
+							if (physical.stopReason === "error" || physical.stopReason === "aborted") {
+								status = ` (${physical.stopReason})`;
+							}
+							const budget = physical.thinkingLevel === undefined ? "" : ` • ${physical.thinkingLevel}`;
+							route = ` -> (${physical.provider}) ${physical.model}${budget}`;
+						} else if (virtual) status = pending ? " (routing)" : " (unresolved)";
+
+						const right = selection + route + status;
+						const provider =
+							!virtual && ctx.model && footerData.getAvailableProviderCount() > 1 ? `(${ctx.model.provider}) ` : "";
+						const full = buildParts("full").join(" ");
+						function fit(usage: string): string | undefined {
+							return (provider && aligned(usage, provider + right, width)) || aligned(usage, right, width);
 						}
 
-						function buildLine(tier: "full" | "compact"): string {
-							let statsLeft = buildParts(tier).join(" ");
-							let statsLeftWidth = visibleWidth(statsLeft);
-							if (statsLeftWidth > width) {
-								statsLeft = truncateToWidth(statsLeft, width, "...");
-								statsLeftWidth = visibleWidth(statsLeft);
-							}
+						function compactLine(): string {
+							const parts = buildParts("compact");
+							const usage = parts.join(" ");
+							const brief = modelName + (physical ? ` → ${physical.model}` : "") + status;
+							// Keep whole counters or drop them. Never leave half a provider or a dangling arrow.
+							const line =
+								fit(usage) ??
+								aligned(usage, brief, width) ??
+								aligned(parts.slice(-2).join(" "), brief, width) ??
+								aligned(contextSegmentPlain, brief, width);
+							if (line) return line;
 
-							let rightSide = rightSideBase;
-							if (!virtual && footerData.getAvailableProviderCount() > 1 && ctx.model) {
-								const withProvider = `(${ctx.model.provider}) ${rightSideBase}`;
-								if (statsLeftWidth + minPadding + visibleWidth(withProvider) <= width) {
-									rightSide = withProvider;
-								}
+							// On the smallest displays preserve the outcome even if the model cannot fit.
+							const outcome = status.trim();
+							const space = width - visibleWidth(contextSegmentPlain + status) - 2;
+							if (space > 0) {
+								const name = truncateToWidth(modelName, space, "…");
+								const gap = width - visibleWidth(contextSegmentPlain + name + status);
+								return contextSegmentPlain + " ".repeat(gap) + name + status;
 							}
-							const rightSideWidth = visibleWidth(rightSide);
-							const totalNeeded = statsLeftWidth + minPadding + rightSideWidth;
-
-							let statsLine: string;
-							if (totalNeeded <= width) {
-								statsLine = statsLeft + " ".repeat(width - statsLeftWidth - rightSideWidth) + rightSide;
-							} else {
-								const availableForRight = width - statsLeftWidth - minPadding;
-								if (availableForRight > 0) {
-									const truncatedRight = truncateToWidth(rightSide, availableForRight, "");
-									const pad = " ".repeat(Math.max(0, width - statsLeftWidth - visibleWidth(truncatedRight)));
-									statsLine = statsLeft + pad + truncatedRight;
-								} else {
-									statsLine = statsLeft;
-								}
-							}
-
-							const dimStatsLeft = theme.fg("dim", statsLeft);
-							const remainder = statsLine.slice(statsLeft.length);
-							const dimRemainder = theme.fg("dim", remainder);
-							return dimStatsLeft + dimRemainder;
+							const label = outcome || contextSegmentPlain;
+							return visibleWidth(label) <= width ? label : truncateToWidth("…", width, "");
 						}
 
-						// Prefer the full word-label tier when it fits untruncated alongside the
-						// model name; otherwise fall back to the compact tier (which has its own
-						// truncation fallback, guaranteeing the line always fits `width`).
-						const fullStatsLeft = buildParts("full").join(" ");
-						const fitsUntruncated = visibleWidth(fullStatsLeft) + minPadding + visibleWidth(rightSideBase) <= width;
-						const statsLine = buildLine(fitsUntruncated ? "full" : "compact");
-
-						const lines = [pwdLine, statsLine];
+						const lines = [combined || pwdLine, theme.fg("dim", fit(full) ?? compactLine())];
 
 						// --- Quota row: only once the router has answered at least once ---
 						const quotaState = quota.getState();
@@ -423,20 +447,7 @@ export function createExpandedFooter(
 								lines.push(truncateToWidth(row, width, theme.fg("dim", "...")));
 						}
 
-						// --- Line 3: extension statuses (unchanged from stock) ---
-						const extensionStatuses = footerData.getExtensionStatuses();
-						if (extensionStatuses.size > 0) {
-							const sortedStatuses = Array.from(extensionStatuses.entries())
-								.sort(([a], [b]) => a.localeCompare(b))
-								.map(([, text]) =>
-									text
-										.replace(/[\r\n\t]/g, " ")
-										.replace(/ +/g, " ")
-										.trim(),
-								);
-							const statusLine = sortedStatuses.join(" ");
-							lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));
-						}
+						if (statuses && !combined) lines.push(truncateToWidth(statuses, width, theme.fg("dim", "…")));
 
 						return lines;
 					},

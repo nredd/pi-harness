@@ -22,6 +22,7 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 	const usage = { input: 100, output: 20, cacheRead: 300, cacheWrite: 40, cost: { total: 0.125 } };
 	const entries: unknown[] = [];
 	const branch: unknown[] = [];
+	const settings: { compaction?: { enabled: boolean } } = {};
 	const model = { id: "example", provider: "example-provider", reasoning: true, contextWindow: 128000 };
 	const ctx = {
 		mode: "tui",
@@ -38,6 +39,7 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 		},
 	};
 	const pi = {
+		getSettings: vi.fn(() => settings),
 		on: (name: string, handler: typeof start) => {
 			if (name === "session_start") start = handler;
 		},
@@ -71,6 +73,8 @@ async function mount(useDefaultClock = false, homeDir?: string) {
 		},
 	);
 	return {
+		settings,
+		getSettings: pi.getSettings,
 		ctx,
 		entries,
 		branch,
@@ -300,7 +304,7 @@ it("uses the injected home when formatting the cwd", async () => {
 	const f = await mount(false, "/isolated/home");
 	try {
 		f.ctx.cwd = "/isolated/home/project";
-		expect(f.component.render(240)[0]).toBe("~/project (feature) • session");
+		expect(f.component.render(240)[0]).toMatch(/^~\/project \(feature\) • session {2,}first status last status$/);
 	} finally {
 		f.component.dispose?.();
 	}
@@ -326,12 +330,21 @@ it("keeps a cwd outside the home, including a sibling that shares its prefix, un
 	expect(formatCwd("/private/fixture-sibling/project", "/private/fixture")).toBe("/private/fixture-sibling/project");
 });
 
-it("cwd branch session and sorted sanitized statuses preserve their rows", async () => {
+it("aligns short statuses with the project and gives them a separate row when crowded", async () => {
 	const f = await mount();
 	try {
 		const rows = f.component.render(240);
-		expect(rows[0]).toBe("~/project (feature) • session");
-		expect(rows[2]).toBe("first status last status");
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).toMatch(/^~.project \(feature\) • session {2,}first status last status$/);
+		expect(visibleWidth(rows[0]!)).toBe(240);
+		const narrow = f.component.render(36);
+		expect(narrow[0]).toBe("~/project (feature) • session");
+		expect(narrow[2]).toBe("first status last status");
+		f.ctx.cwd = join("long-directory", "example");
+		expect(f.component.render(54)[0]).toMatch(/^example \(feature\) • session {2,}first status last status$/);
+		expect(f.component.render(54)).toHaveLength(2);
+		f.ctx.cwd = "/";
+		expect(f.component.render(10)[0]).toContain("/");
 		f.branchChanged();
 		expect(f.render).toHaveBeenCalledOnce();
 	} finally {
@@ -339,6 +352,75 @@ it("cwd branch session and sorted sanitized statuses preserve their rows", async
 	}
 	expect(f.off).toHaveBeenCalled();
 	expect(f.clock.pending).toBe(0);
+});
+
+it("uses the current auto-compaction setting on each repaint", async () => {
+	const f = await mount();
+	try {
+		expect(f.component.render(140)[1]).toContain("(auto)");
+		f.settings.compaction = { enabled: false };
+		expect(f.component.render(140)[1]).not.toContain("(auto)");
+		f.settings.compaction.enabled = true;
+		expect(f.component.render(140)[1]).toContain("(auto)");
+	} finally {
+		f.component.dispose?.();
+	}
+});
+
+it("retires a replaced footer without hiding other settings failures", async () => {
+	const f = await mount();
+	try {
+		f.getSettings.mockImplementationOnce(() => {
+			throw new Error("This extension ctx is stale after session replacement or reload.");
+		});
+		expect(f.component.render(140)).toEqual([]);
+		f.getSettings.mockImplementationOnce(() => {
+			throw new Error("settings unavailable");
+		});
+		expect(() => f.component.render(140)).toThrow("settings unavailable");
+	} finally {
+		f.component.dispose?.();
+	}
+});
+
+it("keeps context and the route outcome together before optional counters across resizes", async () => {
+	const f = await mount();
+	try {
+		f.ctx.cwd = join(f.ctx.cwd, "workspace-".repeat(10), "example");
+		f.ctx.getContextUsage = () => ({ percent: 95.5, contextWindow: 128000 });
+		Object.assign(f.ctx.model, { api: "pi-virtual", provider: "router", id: "deep" });
+		f.entries.push({ type: "usage", usage: f.usage });
+		f.branch.push(
+			{ type: "custom", customType: "preset:footer-request" },
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					api: "fixture",
+					provider: "example-provider",
+					model: "example-model",
+					thinkingLevel: "low",
+					stopReason: "aborted",
+					usage: f.usage,
+				},
+			},
+		);
+		for (let width = 1; width <= 180; width++) {
+			const rows = f.component.render(width);
+			for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+			const line = rows[1]!;
+			if (width >= 54) {
+				expect(rows[0]).toContain("example (feature) • session");
+				expect(line).toContain("95.5%/128k");
+				expect(line).toMatch(/deep .*example-model.*\(aborted\)$/);
+			}
+			if (width >= 26) expect(line).toContain("(aborted)");
+			expect(line).not.toMatch(/\([^)]*$|[•→]$|->$|\d+\.$/);
+		}
+		expect(f.component.render(180)[1]).toContain("deep • high -> (example-provider) example-model • low (aborted)");
+	} finally {
+		f.component.dispose?.();
+	}
 });
 
 it.each([

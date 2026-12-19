@@ -85,13 +85,17 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
 
 - TUI only, installed on `session_start`; print, JSON and RPC modes never mount it or poll.
 - Cwd/home abbreviation, branch, session name; usage totals for assistant/tool-result messages,
-  standalone usage, compaction and branch summaries; sorted, whitespace-sanitized statuses.
+  standalone usage, compaction and branch summaries. Sorted, whitespace-sanitized statuses
+  align right on the project row when they fit and follow the quota otherwise. Long paths
+  yield to the project, branch and session name.
 - Unpriced usage keeps its tokens but contributes no invented spend: mixed totals show the priced
   subtotal plus `N unpriced`; wholly unpriced totals show `unknown`, including on subscriptions.
   Free requests with billable tokens count as priced; zero-usage failures count as neither.
 - Word labels when they fit with the selected model, compact labels otherwise. Every row is
   width-bounded, including provider, model and thinking-level labels. Context warnings are
-  strictly above 70%/90%; `(auto)` is always displayed, not the live compaction toggle.
+  strictly above 70%/90%. The `(auto)` marker follows Pi's effective auto-compaction setting.
+  Crowded rows shorten the route to the selected and dispatched model names and drop optional
+  counters as units. Context and route outcomes take priority over a long model name.
 - Virtual selections keep the selected profile/level, then show `-> (provider) model` from the
   actual assistant request metadata. The dispatched thinking level appears only when core records
   it, never copied from the selected level. Pending requests show `(routing)` until physical
@@ -179,7 +183,7 @@ There is no footer config file, command, or custom settings key. It reads model 
 OAuth state, context usage, branch/session entries and footer data from Pi; home abbreviation
 uses `HOME`, then `USERPROFILE`, then the OS home; SDK callers can instead inject `homeDir` through
 `createExpandedFooter`. It does not read `settings/defaults.json`,
-router configuration files, `cacheWarming`, or the persisted compaction setting.
+router configuration files or `cacheWarming`.
 
 ## Development layout
 
