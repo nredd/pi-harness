@@ -132,7 +132,10 @@ are never armed. At a completed yield it asks the root to reconcile when somethi
 the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
 material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
 then `reconcile` with the returned `assignment` and `epoch` and one of `actionable`, `owner_wait`,
-`external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
+`external_wait`, or `complete`. The wake prompt spells out both argument shapes, and
+`status` returns a ready-to-send `reconcile` object (`action`, `assignment`, integer `epoch`) plus the allowed
+`results`, so the follow-up only adds `result`. Validation stays strict: a missing `action` or `result` or a
+string `epoch` is rejected. Wait receipts stay quiet; complete disarms. Worker completions, monitor
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
 receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
 clears the nudge debt (an `actionable` answer is nudged again at its next yield). `status` only echoes

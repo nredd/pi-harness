@@ -22,13 +22,16 @@
 
 import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import type {
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionFactory,
-	MessageStartEvent,
+import {
+	CustomEditor,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionFactory,
+	keyText,
+	type MessageStartEvent,
+	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { analyzeCache, cacheTtlSeconds, formatCacheMarker } from "./footer-cache.ts";
 import { createQuotaPoller, fitQuotaRows } from "./footer-quota.ts";
 
@@ -61,6 +64,27 @@ const COLUMN_GAP = 2;
 function aligned(left: string, right: string, width: number): string | undefined {
 	const space = width - visibleWidth(left) - visibleWidth(right);
 	return space >= COLUMN_GAP ? left + " ".repeat(space) + right : undefined;
+}
+
+/** Shortcut hints for the empty, focused stock prompt. Render only: never install an editor or read input. */
+function promptHints(ctx: ExtensionContext, tui: TUI, theme: Theme): string[] {
+	// Both stock renderers expose the focus, but the `TUI` interface does not declare it.
+	const editor = (tui as TUI & { getFocusedComponent?: () => unknown }).getFocusedComponent?.();
+	// A dialog takes the focus, a replacement editor owns its own hints, and autocomplete only opens on typed text.
+	if (!(editor instanceof CustomEditor) || ctx.ui.getEditorComponent() || !ctx.isIdle() || editor.getText()) return [];
+	const hint = (key: string, label: string) => theme.fg("text", key) + theme.fg("dim", ` ${label}`);
+	const tools = keyText("app.tools.expand");
+	return [hint("/", "commands"), hint("@", "files"), ...(tools ? [hint(tools, "tools")] : [])];
+}
+
+/** Put as many whole hints as fit between the location and the statuses. Neither of those moves. */
+function guided(location: string, statuses: string, hints: string[], separator: string, width: number) {
+	for (let count = hints.length; count > 0; count--) {
+		const guide = hints.slice(0, count).join(separator);
+		const row = aligned(location, statuses ? guide + " ".repeat(COLUMN_GAP) + statuses : guide, width);
+		if (row) return row;
+	}
+	return undefined;
 }
 
 /** Drop parent directories before the project, branch and session name. */
@@ -449,7 +473,8 @@ export function createExpandedFooter(
 							return clipped ?? dim(visibleWidth(label) <= width ? label : truncateToWidth("…", width, ""));
 						}
 
-						const lines = [combined || pwdLine, fit(full) ?? compactLine()];
+						const guide = guided(pwdLine, combined ? statuses : "", promptHints(ctx, tui, theme), dim(" · "), width);
+						const lines = [guide ?? (combined || pwdLine), fit(full) ?? compactLine()];
 
 						// --- Quota row: only once the router has answered at least once ---
 						const quotaState = quota.getState();
