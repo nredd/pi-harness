@@ -80,6 +80,9 @@ export interface ViewerBackgroundAction {
 	send(): void;
 }
 
+/** The manager returns false when the agent stopped accepting messages. */
+type SteerHandler = (message: string) => boolean | void;
+
 /** Cycle order for the viewer's `m` key. */
 const MARKDOWN_MODES: readonly ViewerMarkdownMode[] = ["off", "assistant", "all"];
 
@@ -225,7 +228,7 @@ export class ConversationViewer implements Component, Focusable {
 	private theme: Theme;
 	private done: (result: undefined) => void;
 	private onStop?: () => void;
-	private onSteer?: (message: string) => void;
+	private onSteer?: SteerHandler;
 	private showCost: boolean;
 	private viewerMarkdown?: () => ViewerMarkdownMode;
 	private onMarkdownMode?: (mode: ViewerMarkdownMode) => void;
@@ -243,7 +246,7 @@ export class ConversationViewer implements Component, Focusable {
 		/** User keybindings from `ctx.ui.custom()`. Omitted → hardcoded defaults. */
 		keybindings?: ViewerKeybindings,
 		/** Send a steering message to the agent. Omitted → no compose affordance. */
-		onSteer?: (message: string) => void,
+		onSteer?: SteerHandler,
 		/**
 		 * Whether the header shows an estimated cost after the token count. Read
 		 * once, at construction: the overlay is opened from a menu, so the setting
@@ -641,9 +644,11 @@ export class ConversationViewer implements Component, Focusable {
 			this.composer.focused = this.focused;
 			// Input always renders exactly one row.
 			lines.push(row(this.composer.render(innerW)[0]!));
-			footerActions.push({ label: "Enter send", key: "\r" }, { label: "Esc cancel", key: "\x1b" });
-			const composeHint = th.fg("dim", "Enter send · Esc cancel");
-			const composeLeft = th.fg("accent", "✎ steer");
+			const active = this.canSteer();
+			if (active) footerActions.push({ label: "Enter send", key: "\r" });
+			footerActions.push({ label: active ? "Esc cancel" : "Esc discard", key: "\x1b" });
+			const composeHint = th.fg("dim", footerActions.map((action) => action.label).join(" · "));
+			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", "✎ unsent");
 			const composeGap = Math.max(1, innerW - visibleWidth(composeLeft) - visibleWidth(composeHint));
 			lines.push(row(composeLeft + " ".repeat(composeGap) + composeHint));
 		} else {
@@ -778,8 +783,14 @@ export class ConversationViewer implements Component, Focusable {
 		input.focused = true;
 		input.onSubmit = (value: string) => {
 			const message = value.trim();
-			this.composer = undefined;
-			if (message) this.onSteer?.(message);
+			const send = this.onSteer;
+			if (!message) this.composer = undefined;
+			else if (send && this.canSteer()) {
+				// A stale viewer can still show a running record after its manager
+				// has released it. Keep the draft and retire that send action.
+				if (send(message) === false) this.onSteer = undefined;
+				else this.composer = undefined;
+			}
 			this.tui.requestRender();
 		};
 		input.onEscape = () => {

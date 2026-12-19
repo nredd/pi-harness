@@ -287,6 +287,8 @@ With [`showModel`](#persistent-settings) on, each row names the model and thinki
 
 In fullscreen mode (pi's default), opening an agent from FleetView, `/agents`, or the workflow inspector fills the terminal. Regular mode keeps the centered floating viewer and keyboard controls. Neither mode replaces the main session or pauses either agent. Escape returns to the previous view; while composing, the first Escape cancels the draft.
 
+If the agent finishes while you type, the viewer keeps your draft and shows `unsent`. Press `Esc` to discard it. Pressing `Enter` again leaves the draft in place.
+
 In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 
 - Mouse-wheel scrolling. Scrolling up pauses automatic following; reaching the bottom resumes it.

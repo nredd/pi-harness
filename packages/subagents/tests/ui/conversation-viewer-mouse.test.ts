@@ -92,7 +92,7 @@ function setup(
 		return mouse({ type: "press", button: "left", x: lines[y]!.indexOf(label), y });
 	};
 	const emit: AgentSessionEventListener = (event) => listener(event);
-	return { viewer, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit };
+	return { viewer, record, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit };
 }
 
 function firstRow(lines: string[]): string | undefined {
@@ -437,6 +437,42 @@ describe("fullscreen conversation observer", () => {
 		expect(stop).not.toHaveBeenCalled();
 		viewer.dispose();
 		expect(unsubscribe).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a draft when the agent finishes before the user submits", () => {
+		const { click, mouse, viewer, render, record, steer, done } = setup();
+		click("Enter steer");
+		viewer.handleInput("check appendix");
+		const active = render();
+		const y = active.length - 1;
+		const x = active[y]!.indexOf("Enter send");
+		expect(x).toBeGreaterThan(0);
+		record.status = "completed";
+		const footer = render().at(-1)!;
+		expect(footer).toContain("unsent");
+		expect(footer).not.toContain("Enter send");
+		mouse({ type: "press", button: "left", x, y });
+		viewer.handleInput("\r");
+		expect(steer).not.toHaveBeenCalled();
+		expect(render().join("\n")).toContain("check appendix");
+		click("Esc discard");
+		expect(render().join("\n")).not.toContain("check appendix");
+		expect(done).not.toHaveBeenCalled();
+	});
+
+	it("retains the draft when the manager rejects a steer before the record updates", () => {
+		const { click, viewer, render, steer } = setup();
+		steer.mockReturnValue(false);
+		click("Enter steer");
+		viewer.handleInput("keep this");
+		click("Enter send");
+		expect(render().at(-1)).toContain("unsent");
+		expect(render().at(-1)).not.toContain("Enter send");
+		viewer.handleInput("\r");
+		expect(steer).toHaveBeenCalledExactlyOnceWith("keep this");
+		expect(render().join("\n")).toContain("keep this");
+		viewer.handleInput("\x1b");
+		expect(render().join("\n")).not.toContain("keep this");
 	});
 
 	it("keeps two-step stop confirmation and disarms it on wheel input", () => {
