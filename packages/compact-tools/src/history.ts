@@ -1,8 +1,11 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
-import { currentRuntime } from "./runtime.ts";
 import { recordOf } from "./util.ts";
+
+// Pi exposes no renderer lookup. The harness registers this one card in
+// subagents for WORKFLOW_ENTRY_TYPE. Its renderer returns nothing without data.
+const WORKFLOW_ENTRY_TYPE = "subagents:workflow";
 
 /** Seed data for one member of a historically reconstructed tool group. */
 export interface HistoricalMemberSeed {
@@ -95,12 +98,10 @@ export function messageBreaksGroup(message: unknown): boolean {
 }
 
 /** Whether a non-message entry puts visible content between tool rows. */
-export function entryBreaksGroup(entry: SessionEntry): boolean {
+export function entryBreaksGroup(entry: SessionEntry, showCacheWarming?: () => boolean): boolean {
 	if (entry.type === "custom_message") return entry.display;
-	// Pi hides appendEntry state unless an extension registers a renderer.
-	// The harness renders settled workflow cards, but not its bookkeeping.
-	if (entry.type === "custom") return entry.customType === "subagents:workflow" && Boolean(entry.data);
-	if (entry.type === "usage") return entry.kind === "cache_warm" && currentRuntime().showCacheWarming?.() === true;
+	if (entry.type === "custom") return entry.customType === WORKFLOW_ENTRY_TYPE && Boolean(entry.data);
+	if (entry.type === "usage") return entry.kind === "cache_warm" && showCacheWarming?.() === true;
 	return entry.type === "compaction" || (entry.type === "branch_summary" && Boolean(entry.summary));
 }
 
@@ -108,7 +109,10 @@ export function entryBreaksGroup(entry: SessionEntry): boolean {
  * Rebuild grouping from the compacted history Pi actually renders. The caller
  * must pass sessionManager.buildContextEntries(), not the raw branch.
  */
-export function planHistoricalGroups(entries: readonly SessionEntry[]): HistoricalPlan {
+export function planHistoricalGroups(
+	entries: readonly SessionEntry[],
+	showCacheWarming?: () => boolean,
+): HistoricalPlan {
 	const toolCallIds = new Set<string>();
 	const groupsByKey = new Map<number, PlannedGroup>();
 	const groupByToolCallId = new Map<string, PlannedGroup>();
@@ -120,7 +124,7 @@ export function planHistoricalGroups(entries: readonly SessionEntry[]): Historic
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
 		if (entry.type !== "message") {
-			if (entryBreaksGroup(entry)) current = endRun(current);
+			if (entryBreaksGroup(entry, showCacheWarming)) current = endRun(current);
 			continue;
 		}
 

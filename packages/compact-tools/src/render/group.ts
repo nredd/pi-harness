@@ -2,7 +2,13 @@ import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-ag
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
-import { type GroupMember, isHistoricalCall, type MemberViewCache, type ToolGroup } from "../grouping.ts";
+import {
+	type GroupMember,
+	isHistoricalCall,
+	type MemberViewCache,
+	syncBoundaryCompaction,
+	type ToolGroup,
+} from "../grouping.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
@@ -440,6 +446,10 @@ export class GroupCard implements Component {
 
 	render(width: number): readonly string[] {
 		return withRuntime(this.runtime, () => {
+			// Pi can insert a workflow above a paused stream with no message event.
+			if (this.runtime.currentGroup === this.group && this.runtime.stream?.phase === "joining") {
+				syncBoundaryCompaction();
+			}
 			const members = groupMembers(this.group);
 			this.rowTargets.clear();
 			if (members.length < 2) return [];

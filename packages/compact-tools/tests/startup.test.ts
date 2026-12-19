@@ -264,6 +264,7 @@ test("scoped registrations isolate config, grouping, rendered rows, and ignore h
 			"tool_execution_end",
 			"message_start",
 			"message_update",
+			"message_end",
 			"session_tree",
 			"session_compact",
 			"session_shutdown",

@@ -13,6 +13,7 @@ import { stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, setConfig } from "../src/config.ts";
 import {
+	bindTranscriptSource,
 	clearRenderedRows,
 	closeGroup,
 	type GroupingEvent,
@@ -169,6 +170,98 @@ test("late prose separates earlier turns above the current turn's tools", async 
 	assert.deepEqual(next.render(80), []);
 });
 
+test("late prose leaves the open run below a native tool intact", () => {
+	resetGrouping({ repaint: false });
+	row("read", "prior", { path: "prior.ts" }, readDefinition);
+	const calls = ["read", "Agent", "read"].map((name, index) => ({
+		type: "toolCall",
+		id: `step-${index}`,
+		name,
+		arguments: {},
+	}));
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	harness.emit("message_update", { message: { role: "assistant", content: calls } });
+	harness.emit("message_update", {
+		message: { role: "assistant", content: [...calls, { type: "text", text: "Checking" }] },
+	});
+	assert.equal(memberOf("prior")?.group?.members.length, 1);
+	assert.equal(memberOf("step-0")?.group?.closed, true);
+	assert.equal(memberOf("step-2")?.group?.closed, false);
+	row("read", "after", { path: "after.ts" }, readDefinition);
+	assert.equal(memberOf("after")?.group, memberOf("step-2")?.group);
+});
+
+test("an assistant end after a transcript reset leaves restored groups alone", () => {
+	harness.emit("message_start", { message: { role: "assistant", content: [] } });
+	seedHistoricalGroups([assistantCall("a", "b")]);
+	harness.emit("message_end", { message: { role: "assistant", content: [] } });
+	assert.deepEqual(
+		memberOf("a")?.group?.members.map((member) => member.id),
+		["a", "b"],
+	);
+});
+
+for (const timing of ["during streaming", "before message end", "after message end"]) {
+	test(`a workflow card arriving ${timing} separates calls at its actual position`, async () => {
+		resetGrouping({ repaint: false });
+		const entries: SessionEntry[] = [];
+		bindTranscriptSource(
+			{
+				buildContextEntries: () => entries,
+				getEntry: (id) => entries.find((entry) => entry.id === id),
+				getLeafId: () => entries.at(-1)?.id ?? null,
+			},
+			entries,
+		);
+		try {
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			const call = { type: "toolCall", id: "c", name: "read", arguments: { path: "c.ts" } };
+			const message = { role: "assistant", content: [call] };
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			harness.emit("message_update", { message });
+			const pending = new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd);
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /3 calls/);
+			if (timing === "after message end") harness.emit("message_end", { message });
+			const card: SessionEntry = {
+				type: "custom",
+				id: "card",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				customType: "subagents:workflow",
+				data: { name: "Check outline" },
+			};
+			entries.push(card);
+			if (timing === "during streaming") {
+				// Pi repaints the transcript with the new card before the next model delta.
+				head.render(100);
+				await tick();
+				assert.match(plain(head.render(100)).join(""), /2 calls/);
+				assert.match(plain(pending.render(100)).join(""), /read …/);
+				entries.push({ ...card, id: "another", parentId: card.id });
+			}
+			if (timing !== "after message end") harness.emit("message_end", { message });
+			pending.setArgsComplete();
+			pending.markExecutionStarted();
+			pending.updateResult({ ...readResult("c.ts"), isError: false }, false);
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			const next = row("read", "d", { path: "d.ts" }, readDefinition);
+			await tick();
+			if (timing === "after message end") {
+				assert.match(plain(head.render(100)).join(""), /3 calls/);
+				assert.match(plain(next.render(100)).join(""), /read d.ts/);
+			} else {
+				assert.match(plain(head.render(100)).join(""), /2 calls/);
+				assert.match(plain(pending.render(100)).join(""), /2 calls/);
+				assert.deepEqual(next.render(100), []);
+			}
+		} finally {
+			harness.emit("session_shutdown", {});
+		}
+	});
+}
+
 for (const separator of ["Agent", "edit"]) {
 	test(`streamed ${separator} splits once in transcript order`, async () => {
 		resetGrouping({ repaint: false });
@@ -193,6 +286,7 @@ for (const separator of ["Agent", "edit"]) {
 					cwd,
 				),
 		);
+		harness.emit("message_end", { message: { role: "assistant", content: calls } });
 		for (const component of components) component.setArgsComplete();
 		for (const [index, call] of calls.entries()) {
 			harness.emit("tool_execution_start", { toolCallId: call.id, toolName: call.name, args: call.arguments });

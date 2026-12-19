@@ -3,7 +3,7 @@ import { planImageDetach } from "./detach.ts";
 import { entryBreaksGroup, isToolCall, messageBreaksGroup, planHistoricalGroups } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
-import { currentRuntime, withRuntime } from "./runtime.ts";
+import { type AssistantStream, currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
 import { recordOf } from "./util.ts";
 
@@ -83,6 +83,7 @@ export type GroupingEventName =
 	| "tool_execution_end"
 	| "message_start"
 	| "message_update"
+	| "message_end"
 	| "session_shutdown";
 
 /** Structural subset of Pi event payloads inspected by grouping handlers. */
@@ -131,7 +132,7 @@ export interface HistoricalSeedOptions {
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
-	const plan = planHistoricalGroups(entries);
+	const plan = planHistoricalGroups(entries, runtime.showCacheWarming);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
@@ -468,20 +469,26 @@ function leadingCompactionId(entries: readonly SessionEntry[]): string | undefin
 }
 
 /** Apply intervening notices and report whether a compaction check is needed. */
-function scanAppendedEntries(
+function applyAppendedEntries(
 	source: TranscriptSource,
 	leafId: string | null | undefined,
 	previousLeafId: string | null | undefined,
 ): boolean {
 	if (!source.getEntry || leafId === undefined) return true;
 	if (leafId === previousLeafId) return false;
+	const { stream, showCacheWarming } = currentRuntime();
 	let cursor: string | null | undefined = leafId;
 	while (cursor && cursor !== previousLeafId) {
 		const entry = source.getEntry(cursor);
 		if (!entry || entry.type === "compaction") return true;
 		// Pi can append a visible entry without a message_start event. Ordinary
 		// messages already went through the event handlers before persistence.
-		if (entry.type !== "message" && entryBreaksGroup(entry)) closeGroup();
+		if (entry.type !== "message" && entryBreaksGroup(entry, showCacheWarming)) {
+			// Pi inserts rendered custom entries above a streaming assistant.
+			// Other visible notices are appended at the tail.
+			if (entry.type === "custom" && stream && stream.phase !== "ended") breakBeforeTurn(stream);
+			else closeGroup();
+		}
 		cursor = entry.parentId;
 	}
 	return false;
@@ -513,7 +520,7 @@ export function syncBoundaryCompaction(): void {
 	const source = runtime.sessionManager;
 	if (!source) return;
 	const leafId = source.getLeafId?.();
-	if (!scanAppendedEntries(source, leafId, runtime.leafId)) {
+	if (!applyAppendedEntries(source, leafId, runtime.leafId)) {
 		runtime.leafId = leafId;
 		return;
 	}
@@ -568,9 +575,11 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	});
 }
 
-/** Pi paints assistant prose above all of the turn's calls, even when text arrives last. */
-function breakBeforeTurn(calls: Set<string>, previousEnd: number | undefined): void {
-	const [firstId] = calls;
+/** Late prose and workflow cards sit above all the calls of the streaming turn. */
+function breakBeforeTurn(stream: AssistantStream): void {
+	if (stream.phase === "separated") return;
+	stream.phase = "separated";
+	const [firstId] = stream.calls;
 	if (firstId === undefined) {
 		closeGroup();
 		return;
@@ -580,16 +589,18 @@ function breakBeforeTurn(calls: Set<string>, previousEnd: number | undefined): v
 	// A native row or a fresh run already separates these calls from the previous turn.
 	if (!group || group.members[0] === first) return;
 	const runtime = currentRuntime();
-	const prior: ToolGroup = {
+	// Keep the original head bound to the prefix, including during a repaint.
+	const below: ToolGroup = {
 		id: runtime.nextGroupId++,
-		members: group.members.splice(0, group.members.indexOf(first)),
-		startedAt: group.startedAt,
-		endedAt: previousEnd,
-		closed: true,
+		members: group.members.splice(group.members.indexOf(first)),
+		startedAt: first.startedAt,
+		closed: group.closed,
 	};
-	for (const member of prior.members) member.group = prior;
-	group.startedAt = first.startedAt;
-	scheduleInvalidate(prior.members[0]);
+	for (const member of below.members) member.group = below;
+	if (runtime.currentGroup === group) runtime.currentGroup = below;
+	group.endedAt = stream.previousEnd;
+	group.closed = true;
+	scheduleInvalidate(group.members[0]);
 	scheduleInvalidate(first);
 }
 
@@ -620,7 +631,12 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		// Serial execution interleaves tool results with starts for the same batch.
 		if (recordOf(event.message)?.role === "assistant") {
 			const runtime = currentRuntime();
-			runtime.stream = { brokeGroup, blocks: 0, calls: new Set(), previousEnd: runtime.currentGroup?.endedAt };
+			runtime.stream = {
+				phase: brokeGroup ? "separated" : "joining",
+				nextBlock: 0,
+				calls: new Set(),
+				previousEnd: runtime.currentGroup?.endedAt,
+			};
 		}
 	});
 	pi.on("message_update", (event, ctx) => {
@@ -629,20 +645,25 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// Pi clones each update. Once prose has closed the preceding run, later
 		// deltas belong to the tools already rendering below that prose.
-		if (!stream.brokeGroup && messageBreaksGroup(event.message)) {
-			stream.brokeGroup = true;
-			breakBeforeTurn(stream.calls, stream.previousEnd);
-		}
+		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
 		// InteractiveMode paints every call in order before execution. Include
 		// native rows here, since their renderers never invoke beginTool.
 		const content = recordOf(event.message)?.content;
 		if (!Array.isArray(content)) return;
-		while (stream.blocks < content.length) {
-			const part: unknown = content[stream.blocks++];
+		while (stream.nextBlock < content.length) {
+			const part: unknown = content[stream.nextBlock++];
 			if (!isToolCall(part)) continue;
 			beginTool(part.id, part.name, part.arguments);
 			stream.calls.add(part.id);
 		}
+	});
+	pi.on("message_end", (event, ctx) => {
+		if (ctx?.hasUI === false || recordOf(event.message)?.role !== "assistant") return;
+		const stream = currentRuntime().stream;
+		if (!stream) return;
+		// A workflow can finish after the last delta but before this turn is saved.
+		syncBoundaryCompaction();
+		stream.phase = "ended";
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
 	// span several assistant turns; only visible messages, notices and

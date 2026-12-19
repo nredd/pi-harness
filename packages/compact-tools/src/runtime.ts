@@ -2,6 +2,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
 import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
 
+/** Pi sends cloned updates and starts execution after the assistant message ends. */
+export interface AssistantStream {
+	/** A separated stream already has a visible boundary above its calls. */
+	phase: "joining" | "separated" | "ended";
+	/** First content block not yet inspected for a tool row. */
+	nextBlock: number;
+	/** Keep native call IDs through execution so their starts cannot split the next run. */
+	calls: Set<string>;
+	previousEnd?: number;
+}
+
 /** Mutable extension state isolated per `registerCompactTools` instance. */
 export interface CompactRuntime {
 	config: CompactConfig | undefined;
@@ -13,7 +24,7 @@ export interface CompactRuntime {
 	renderedRows: Map<string, () => void>;
 	currentGroup: ToolGroup | undefined;
 	nextGroupId: number;
-	stream?: { brokeGroup: boolean; blocks: number; calls: Set<string>; previousEnd?: number };
+	stream?: AssistantStream;
 	showCacheWarming?: () => boolean;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;

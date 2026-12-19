@@ -59,6 +59,8 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 					return pi.on("message_start", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
 				case "message_update":
 					return pi.on("message_update", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
+				case "message_end":
+					return pi.on("message_end", (payload, ctx) => withRuntime(runtime, () => handler(payload, ctx)));
 				case "session_shutdown":
 					return pi.on("session_shutdown", (_payload, ctx) => withRuntime(runtime, () => handler({}, ctx)));
 			}
