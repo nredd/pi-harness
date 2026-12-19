@@ -1156,7 +1156,7 @@ test("a single-kind bar counts its calls once on every increment and after repla
 	seedHistoricalGroups([assistantCall("t1", "t2", "t3"), assistantText("Done.")]);
 	const restored = row("read", "t1", { path: "t1.ts" }, readDefinition);
 	assert.equal(plain(restored.render(100))[1], "▸ 3 calls · read · t1.ts +2");
-	assert.equal(plain(restored.render(50))[1], "▸ 3 calls");
+	assert.equal(plain(restored.render(24))[1], "▸ 3 calls · read");
 	restored.setExpanded(true);
 	assert.equal(plain(restored.render(100))[1], "▾ 3 calls · read · t1.ts +2");
 });
@@ -1171,4 +1171,44 @@ test("a wildcard kind that covers the whole run reads as one label", async () =>
 	row("mcp__docs__search", "w2", { query: "y" }, mcpDefinition, hit);
 	await tick();
 	assert.match(plain(head.render(100))[1] ?? "", /^▸ 2 calls · mcp · /);
+});
+
+test("header sections fit the real row width in priority order", async () => {
+	resetGrouping();
+	const head = row("read", "p1", { path: "docs/guide/sections/overview.md" }, readDefinition);
+	const pending = new ToolExecutionComponent("grep", "p2", { pattern: "x" }, {}, grepDefinition, ui, cwd);
+	pending.render(80);
+	await tick();
+	const rows = (widths: number[]) =>
+		widths.map((width) => stripTerminalSequences(head.render(width)[1] ?? "").trimEnd());
+
+	head.setExpanded(true);
+	assert.deepEqual(rows([20, 26, 40, 54, 60]), [
+		" ▾ 2 calls",
+		" ▾ 2 calls · 1 running",
+		" ▾ 2 calls · 1 running · docs/guide… +1",
+		" ▾ 2 calls · read 1 · grep 1 · 1 running",
+		" ▾ 2 calls · read 1 · grep 1 · 1 running · docs/guide/s… +1",
+	]);
+	head.setExpanded(false);
+
+	pending.updateResult({ content: [{ type: "text", text: "a.ts:1:x" }], details: {}, isError: false }, false);
+	closeGroup();
+	const group = memberOf("p1")?.group;
+	assert.ok(group);
+	group.endedAt = group.startedAt + 2500;
+	await tick();
+	assert.deepEqual(rows([14, 20, 40, 54, 80]), [
+		" ▸ 2 calls",
+		" ▸ 2 calls · 2.5s",
+		"   ▸ 2 calls · read 1 · grep 1 · 2.5s",
+		"   ▸ 2 calls · read 1 · grep 1 · docs/guid… +1 · 2.5s",
+		"   ▸ 2 calls · read 1 · grep 1 · docs/guide/sections/ove… +1 · 2.5s",
+	]);
+	head.setExpanded(true);
+	assert.deepEqual(rows([40, 54]), [
+		" ▾ 2 calls · read 1 · grep 1 · 2.5s",
+		" ▾ 2 calls · read 1 · grep 1 · docs/guide/… +1 · 2.5s",
+	]);
+	assert.ok(head.render(54).length > 3, "the expanded card still lists its members");
 });

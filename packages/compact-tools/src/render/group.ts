@@ -20,6 +20,10 @@ import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targe
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
+const SEPARATOR_WIDTH = 3;
+const TARGET_MAX_WIDTH = 24;
+/** A name clipped below this says too little to earn its cells. */
+const TARGET_MIN_WIDTH = 8;
 /** Room for ` · Running…`, below which a clipped action says nothing. */
 const ACTION_MIN_WIDTH = 11;
 
@@ -295,20 +299,26 @@ function groupTitle(
 		const fits = width >= visibleWidth(label) + ACTION_MIN_WIDTH;
 		return truncateToWidth(fits ? action : label, width, "…", false);
 	}
-	const parts: string[] = [];
-	if (width >= 60) {
-		parts.push(theme.fg("accent", theme.bold(groupCounts(members))));
-	}
-	if (failures > 0) {
-		parts.push(theme.fg("error", `${failures} failed`));
-		if (passed > 0) parts.push(theme.fg("success", `${passed} passed`));
-	}
-	if (pending > 0 && width >= 50) {
-		parts.push(theme.fg("muted", pending === count ? "running…" : `${pending} running`));
-	}
+	const head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
+	const dot = theme.fg("muted", " · ");
+	let remaining = width - visibleWidth(head);
+	// Whole sections claim the row in priority order and paint in reading order.
+	const fit = (part: string): string | undefined => {
+		const cells = SEPARATOR_WIDTH + visibleWidth(part);
+		if (cells > remaining) return undefined;
+		remaining -= cells;
+		return part;
+	};
+	const failed = failures > 0 ? fit(theme.fg("error", `${failures} failed`)) : undefined;
+	const live = pending > 0 ? fit(theme.fg("muted", pending === count ? "running…" : `${pending} running`)) : undefined;
+	const duration = groupDuration(group);
+	const elapsed = duration ? fit(theme.fg("muted", duration)) : undefined;
+	const succeeded = failed && passed > 0 ? fit(theme.fg("success", `${passed} passed`)) : undefined;
+	const kinds = fit(theme.fg("accent", theme.bold(groupCounts(members))));
+	let target: string | undefined;
 	const targets = groupTargets(members);
 	const firstTarget = targets[0];
-	if (firstTarget !== undefined && width >= 70) {
+	if (firstTarget !== undefined) {
 		const rest = targets.length - 1;
 		const match = TRAILING_COUNT_RE.exec(firstTarget);
 		const parsed = match ? Number(match[2]) : 0;
@@ -318,16 +328,15 @@ function groupTitle(
 			base = match[1] as string;
 			extra = parsed + rest;
 		}
-		const first = truncateToWidth(base, 24, "…", false);
-		const label = extra > 0 ? `${first} +${extra}` : first;
-		parts.push(theme.fg("muted", label));
+		// The `+N` suffix stays whole: only the name gives up cells, down to a readable stub.
+		const suffix = extra > 0 ? ` +${extra}` : "";
+		const room = remaining - SEPARATOR_WIDTH - visibleWidth(suffix);
+		const name = truncateToWidth(base, Math.min(TARGET_MAX_WIDTH, Math.max(TARGET_MIN_WIDTH, room)), "…", false);
+		// Pi wraps the ellipsis in resets, so style the label after clipping.
+		target = fit(theme.fg("muted", stripTerminalSequences(name) + suffix));
 	}
-	const duration = groupDuration(group);
-	if (duration && pending === 0 && width >= 50) parts.push(theme.fg("muted", duration));
-
-	let head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
-	if (parts.length > 0) head += ` ${theme.fg("muted", "·")} ${parts.join(theme.fg("muted", " · "))}`;
-	return truncateToWidth(head, width, "…", false);
+	const sections = [head, kinds, failed, succeeded, live, target, elapsed];
+	return sections.filter((section) => section !== undefined).join(dot);
 }
 
 function groupErrorLine(theme: Theme, members: readonly GroupMember[], width: number): string | undefined {

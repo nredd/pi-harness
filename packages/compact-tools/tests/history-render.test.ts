@@ -138,7 +138,8 @@ test("a restored group never shows running without results", () => {
 		const raw = head.render(78)[1] ?? "";
 		assert.ok(!raw.includes("\x1b[48;"));
 		assert.equal(stripTerminalSequences(raw).trimEnd(), "   ▸ 2 calls · read · a.ts +1");
-		assert.equal(stripTerminalSequences(head.render(30)[1] ?? "").trimEnd(), " ▸ 2 calls");
+		assert.equal(stripTerminalSequences(head.render(30)[1] ?? "").trimEnd(), " ▸ 2 calls · read · a.ts +1");
+		assert.equal(stripTerminalSequences(head.render(20)[1] ?? "").trimEnd(), " ▸ 2 calls · read");
 	} finally {
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

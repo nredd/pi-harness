@@ -1367,9 +1367,15 @@ test("a failed and pending group shows both states", async () => {
 	failedMember.detached = false;
 	pendingMember.detached = false;
 	const syntheticGroup = { id: 78, members: [failedMember, pendingMember], startedAt: 0, closed: false };
-	const line = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78))[0] ?? "";
-	assert.match(line ?? "", /1 failed/);
-	assert.match(line ?? "", /1 running/);
+	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
+	const line = plain(card.render(78))[0] ?? "";
+	assert.equal(line, "▸ 2 calls · read · 1 failed · 1 running · src/a.ts +1");
+	// A narrow row keeps the failure, then the live state, ahead of kinds and targets.
+	assert.equal(plain(card.render(40))[0], "▸ 2 calls · read · 1 failed · 1 running");
+	assert.equal(plain(card.render(32))[0], "▸ 2 calls · 1 failed · 1 running");
+	assert.equal(plain(card.render(24))[0], "▸ 2 calls · 1 failed");
+	assert.equal(plain(card.render(18))[0], "▸ 2 calls · read");
+	assert.equal(plain(card.render(12))[0], "▸ 2 calls");
 	assert.doesNotMatch(line ?? "", /1 passed/);
 });
 
@@ -1382,11 +1388,13 @@ test("the collapsed header names the current action and expands to the full brea
 
 	for (const width of [40, 52, 62, 72, 78, 120]) assert.equal(plain(first.render(width))[1], "▸ 2 calls · Reading…");
 	first.setExpanded(true);
-	assert.equal(plain(first.render(40))[1], "▾ 2 calls");
-	assert.equal(plain(first.render(52))[1], "▾ 2 calls · running…");
-	assert.match(plain(first.render(62))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running…$/);
-	assert.match(plain(first.render(72))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(120))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running… · src\/a\.ts \+1$/);
+	// The live state claims its cells first, then the kind, then the target.
+	assert.equal(plain(first.render(12))[1], "▾ 2 calls");
+	assert.equal(plain(first.render(22))[1], "▾ 2 calls · running…");
+	assert.equal(plain(first.render(29))[1], "▾ 2 calls · read · running…");
+	assert.equal(plain(first.render(40))[1], "▾ 2 calls · read · running…");
+	assert.equal(plain(first.render(44))[1], "▾ 2 calls · read · running… · src/a.ts +1");
+	assert.equal(plain(first.render(120))[1], "▾ 2 calls · read · running… · src/a.ts +1");
 });
 
 test("expanded groups clip across multiple text blocks", async () => {
