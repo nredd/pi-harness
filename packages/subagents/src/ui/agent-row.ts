@@ -194,10 +194,37 @@ function statusOf(
 	}
 }
 
+/** The live record of a run, and the record or saved outcome that decides how the row reads. */
+function verdictOf(details: AgentDetails, live: AgentRowLive) {
+	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
+	// A background tool result records a launch, never a live heartbeat. Match
+	// the original id only, even if another run has since taken its handle.
+	const launch = !record && details.status === "background";
+	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
+	return { record, launch, verdict: saved && TERMINAL.has(saved.status) ? saved : record };
+}
+
+/**
+ * The status bullet that leads a quiet `Agent` row, in the shapes and colors of collapsed
+ * tool activity: `○` muted while the run is live or its result has not arrived, `●` in the
+ * success color once it finished, in the error color when it failed, and dim when it was
+ * stopped or its outcome is unknown.
+ */
+export function agentRowBullet(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): string {
+	if (!details) return theme.fg("muted", "○");
+	const { verdict } = verdictOf(details, live);
+	const status = TERMINAL.has(details.status) ? details.status : (verdict?.status ?? details.status);
+	if (status === "completed" || status === "steered") return theme.fg("success", "●");
+	if (status === "error" || status === "aborted") return theme.fg("error", "●");
+	if (status === "stopped" || status === "background") return theme.fg("dim", "●");
+	return theme.fg("muted", "○");
+}
+
 /**
  * `✓ done · 12s · 33.8k token`: the first line of the result, and half of the
  * folded row. The one duration is always the agent's total elapsed time; a
  * running row names its activity without a time of its own (`thinking · 38s`).
+ * A row led by {@link agentRowBullet} passes `icon: false`, so the state shows once.
  */
 export function agentRowSummary(
 	details: AgentDetails,
@@ -205,15 +232,11 @@ export function agentRowSummary(
 	theme: Theme,
 	now: number = Date.now(),
 	width?: number,
+	icon = true,
 ): string {
-	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
-	// A background tool result records a launch, never a live heartbeat. Match
-	// the original id only, even if another run has since taken its handle.
-	const launch = !record && details.status === "background";
-	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
-	const verdict = saved && TERMINAL.has(saved.status) ? saved : record;
-	const { icon, text, tone } = statusOf(details, verdict, activity, theme, now);
+	const { record, launch, verdict } = verdictOf(details, live);
+	const { icon: glyph, text, tone } = statusOf(details, verdict, activity, theme, now);
 
 	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
 	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
@@ -230,7 +253,7 @@ export function agentRowSummary(
 	const head = fgPreservingNestedStyles(theme, tone ?? "dim", text);
 	const stats = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p));
 	return withLeadingFlag(
-		`${icon} `,
+		icon ? `${glyph} ` : "",
 		flag,
 		(space) => appendAgentStats(head, stats, theme, space),
 		width ?? Number.POSITIVE_INFINITY,
@@ -364,11 +387,14 @@ export class AgentResultView implements Component {
 	}
 }
 
-/** `tone` colors the row's own words and separators; a quiet row passes the muted foreground. */
-type AgentHeading = { marker: string; target: string; description: string; tone?: (text: string) => string };
+/**
+ * A quiet row sets `quiet` to its muted painter: the marker is then its status bullet, the
+ * agent follows it directly without `Interacted with`, and the separator is muted.
+ */
+type AgentHeading = { marker: string; target: string; description: string; quiet?: (text: string) => string };
 
 /**
- * The call half: renders a static or lazy header (`Interacted with …`), optional
+ * The call half: renders a static or lazy header (`Interacted with …`, or a bullet and the agent on a quiet row), optional
  * expanded prompt body, optional live summary suffix, and optional paint hook.
  */
 export class AgentCallView implements Component {
@@ -396,17 +422,17 @@ export class AgentCallView implements Component {
 		const summary = this.summary?.();
 		if (typeof header === "string") return truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width);
 
-		const tone = header.tone ?? ((text: string) => text);
-		const full = `${tone(`${header.marker} Interacted with `)}${header.target}`;
+		const short = `${header.marker} ${header.target}`;
+		const full = header.quiet ? short : `${header.marker} Interacted with ${header.target}`;
 		let title = full;
 		let suffix = "";
 		if (summary) {
 			const detail = header.description ? "  " + header.description : "";
-			if (visibleWidth(full + detail + " · " + summary) > width) title = `${tone(`${header.marker} `)}${header.target}`;
+			if (visibleWidth(full + detail + " · " + summary) > width) title = short;
 			// A short verdict fits even if the target needs to be abbreviated.
 			const stateWidth = Math.min(visibleWidth("✓ done"), visibleWidth(summary));
 			title = truncateToWidth(title, Math.max(0, width - 3 - stateWidth), "…");
-			const separator = title ? tone(" · ") : "";
+			const separator = title ? (header.quiet?.(" · ") ?? " · ") : "";
 			const space = width - visibleWidth(title + separator);
 			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
 			if (fitted) suffix = separator + fitted;

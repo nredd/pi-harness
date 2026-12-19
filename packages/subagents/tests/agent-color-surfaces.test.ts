@@ -96,7 +96,7 @@ describe("custom agent color runtime surfaces", () => {
 				expect(quiet).not.toMatch(/<tool\w+Bg>/);
 				expect(quiet).not.toContain("\u001b[48;");
 				expect(quiet.trimEnd()).toBe(
-					`   <muted>▸ Interacted with </muted>\u001b[38;2;130;125;189m*${DISPLAY_NAME}*\u001b[39m` +
+					`   <muted>○</muted> \u001b[38;2;130;125;189m*${DISPLAY_NAME}*\u001b[39m` +
 						"  <muted>Review this change</muted>",
 				);
 			}
@@ -130,9 +130,7 @@ describe("custom agent color runtime surfaces", () => {
 				/\u001b\[0m<toolErrorBg>…\u001b\[0m<toolErrorBg> \u001b\[49m$/,
 			);
 			// The quiet row clips inside its width with nothing to restore.
-			expect(clip({ isPartial: true, isError: false })).toMatch(
-				/^ {3}<muted>▸ Interacted with <\/muted>.*\u001b\[0m…\u001b\[0m $/,
-			);
+			expect(clip({ isPartial: true, isError: false })).toMatch(/^ {3}<muted>○<\/muted> .*\u001b\[0m…\u001b\[0m $/);
 			const [clippedResult = ""] = tool
 				.renderResult(
 					{
@@ -231,7 +229,7 @@ describe("custom agent color runtime surfaces", () => {
 			// on a tinted row, and has no row background during /export HTML snapshots.
 			registerAgents(new Map([[TYPE, { ...config, color: undefined }]]));
 			expect(render({ isPartial: false, isError: false }).trimEnd()).toBe(
-				`  <muted>▸ Interacted with </muted><accent>*${DISPLAY_NAME}*</accent>  <muted>Review this change</muted>`,
+				`  <muted>○</muted> <accent>*${DISPLAY_NAME}*</accent>  <muted>Review this change</muted>`,
 			);
 			const uncolored = render({ isPartial: false, isError: false, expanded: true });
 			expect(uncolored).toContain("<toolSuccessBg>");

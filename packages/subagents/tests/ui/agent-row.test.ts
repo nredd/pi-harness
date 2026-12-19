@@ -8,6 +8,7 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowBullet,
 	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
@@ -435,20 +436,20 @@ describe("quiet Agent rows", () => {
 			.replaceAll("\u001b[39m", "</>")
 			.trimEnd();
 	const muted = (text: string) => `<muted>${text}</>`;
-	/** A quiet row as the `Agent` tool builds it: muted words, the name as the accent. */
+	/** A quiet row as the `Agent` tool builds it: the status bullet, the name as the accent, muted words. */
 	function quietRow(details: AgentDetails, record: AgentRecord | undefined, identity = " @reader") {
 		return new AgentRowShell(
 			new QuietAgentRow(
 				new AgentCallView(
 					() => ({
-						marker: "▸",
+						marker: agentRowBullet(details, live(record), tagged),
 						target: tagged.fg("accent", "Explore") + tagged.fg("muted", identity),
 						description: tagged.fg("muted", "Count test files"),
-						tone: (text) => tagged.fg("muted", text),
+						quiet: (text: string) => tagged.fg("muted", text),
 					}),
 					undefined,
 					tagged,
-					(width) => agentRowSummary(details, live(record), tagged, NOW, width),
+					(width) => agentRowSummary(details, live(record), tagged, NOW, width, false),
 				),
 			),
 			1,
@@ -472,31 +473,57 @@ describe("quiet Agent rows", () => {
 		expect(invalidate).toHaveBeenCalledOnce();
 	});
 
+	it("leads with the bullet of collapsed tool activity for each state", () => {
+		const bullet = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
+			show(agentRowBullet(details, { ...live(record), getSaved: () => saved }, tagged));
+		// No result yet, queued or running: still working.
+		expect(bullet(undefined)).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "running" }))).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "queued" }))).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "background" }), makeRecord({ status: "running" }))).toBe("<muted>○</>");
+		// Finished, including a run asked to wrap up at its turn limit.
+		expect(bullet(makeDetails({ status: "completed" }))).toBe("<success>●</>");
+		expect(bullet(makeDetails({ status: "steered" }))).toBe("<success>●</>");
+		expect(bullet(makeDetails({ status: "background" }), makeRecord({ status: "completed" }))).toBe("<success>●</>");
+		// Failed. The tool's own terminal verdict wins over a later record.
+		expect(bullet(makeDetails({ status: "error" }), makeRecord({ status: "completed" }))).toBe("<error>●</>");
+		expect(bullet(makeDetails({ status: "aborted" }))).toBe("<error>●</>");
+		expect(bullet(makeDetails({ status: "background" }), undefined, makeRecord({ status: "error" }))).toBe(
+			"<error>●</>",
+		);
+		// Stopped, or a launch whose outcome is unknown after replay.
+		expect(bullet(makeDetails({ status: "stopped" }))).toBe("<dim>●</>");
+		expect(bullet(makeDetails({ status: "background" }))).toBe("<dim>●</>");
+		expect(bullet(makeDetails({ status: "background" }), undefined, makeRecord({ status: "running" }))).toBe(
+			"<dim>●</>",
+		);
+		expect(bullet(makeDetails({ status: "background", agentId: undefined }))).toBe("<dim>●</>");
+	});
+
 	it("draws running, settled, failed and resumed rows muted with one accent at 140, 80 and 54 columns", () => {
 		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "13.8k token" });
 		const failed = makeDetails({ status: "error", error: "timeout", durationMs: 4_000, tokens: "" });
-		const head = `   ${muted("▸ Interacted with ")}<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
-		const short = `   ${muted("▸ ")}<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
-		const stats = "<success>✓</> <dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k token</>";
-		expect(show(quietRow(settled, undefined).render(140)[0])).toBe(head + stats);
+		// The bullet carries the state, so the row has no `Interacted with` and no status icon.
+		const head = `<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
+		const stats = "<dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k token</>";
 		for (const width of [140, 80]) {
+			expect(show(quietRow(settled, undefined).render(width)[0])).toBe(`   <success>●</> ${head}${stats}`);
 			expect(show(quietRow(failed, undefined).render(width)[0])).toBe(
-				`${head}<error>✗</> <error>error: timeout</> <dim>·</> <dim>4s</>`,
+				`   <error>●</> ${head}<error>error: timeout</> <dim>·</> <dim>4s</>`,
 			);
 		}
 		// A run cut off at its turn limit failed too; a stopped one did not.
 		const aborted = makeDetails({ status: "aborted", durationMs: 4_000, tokens: "" });
 		expect(show(quietRow(aborted, undefined).render(140)[0])).toBe(
-			`${head}<error>✗</> <error>aborted (max turns exceeded)</> <dim>·</> <dim>4s</>`,
+			`   <error>●</> ${head}<error>aborted (max turns exceeded)</> <dim>·</> <dim>4s</>`,
 		);
 		const stopped = makeDetails({ status: "stopped", durationMs: 4_000, tokens: "" });
 		expect(show(quietRow(stopped, undefined).render(140)[0])).toBe(
-			`${head}<dim>■</> <dim>stopped</> <dim>·</> <dim>4s</>`,
+			`   <dim>●</> ${head}<dim>stopped</> <dim>·</> <dim>4s</>`,
 		);
-		// Crowded, `Interacted with` gives way first, then whole statistics; what remains keeps its tones.
-		expect(show(quietRow(settled, undefined).render(80)[0])).toBe(short + stats);
+		// Crowded, the description gives way before the state and its statistics.
 		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(
-			`   ${muted("▸ ")}<accent>Explore</>${muted(" @reader")}  <muted>Co\u001b[0m…\u001b[0m${muted(" · ")}${stats}`,
+			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Coun\u001b[0m…\u001b[0m${muted(" · ")}${stats}`,
 		);
 		const running = quietRow(makeDetails({ status: "running" }), makeRecord());
 		const resumed = quietRow(settled, undefined, " agent-1");
@@ -504,18 +531,18 @@ describe("quiet Agent rows", () => {
 			[140, 80, 54].map((width) => {
 				const [line = ""] = row.render(width);
 				expect(visibleWidth(line)).toBe(width);
-				return plain(line).replace(/[\u2800-\u28ff]/u, "*");
+				return plain(line);
 			});
 		expect(rows(running)).toEqual([
-			"   ▸ Interacted with Explore @reader  Count test files · * thinking… · 12s · 3.2k token",
-			"   ▸ Explore @reader  Count test files · * thinking… · 12s · 3.2k token",
-			"   ▸ Explore @reader · * thinking… · 12s · 3.2k token",
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k token",
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k token",
+			"   ○ Explore @reader · thinking… · 12s · 3.2k token",
 		]);
-		expect(show(running.render(140)[0])).toMatch(/<accent>\S<\/> <dim>thinking…<\/>/);
+		expect(show(running.render(140)[0])).toContain(`${muted(" · ")}<dim>thinking…</>`);
 		expect(rows(resumed)).toEqual([
-			"   ▸ Interacted with Explore agent-1  Count test files · ✓ done · 3s · 13.8k token",
-			"   ▸ Explore agent-1  Count test files · ✓ done · 3s · 13.8k token",
-			"   ▸ Explore agent-1  Co\u001b[0m…\u001b[0m · ✓ done · 3s · 13.8k token",
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
+			"   ● Explore agent-1  Coun\u001b[0m…\u001b[0m · done · 3s · 13.8k token",
 		]);
 	});
 

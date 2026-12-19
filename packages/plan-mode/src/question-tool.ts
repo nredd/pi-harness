@@ -2,7 +2,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
 import { withBlockedUiContext } from "./blocked-ui.ts";
-import { isQuietPlanRow, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { isQuietPlanRow, type PlanRowTone, planRowBullet, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_QUESTION_TOOL_NAME = "plan_mode_question";
 export const MAX_PLAN_MODE_RESPONSE_LENGTH = 4_000;
@@ -400,14 +400,16 @@ function questionCallHeaders(args: unknown): string {
 		.join(", ");
 }
 
-function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, tone?: "accent" | "muted"): string {
+function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, quiet?: PlanRowTone): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
 	if (!theme) return detail ? `${glyph} plan question \u00b7 ${detail}` : `${glyph} plan question`;
-	// A quiet row is muted like collapsed tool activity; headers and answers are its one accent.
-	if (tone) {
-		return detail
-			? theme.fg("muted", `${glyph} plan question \u00b7 `) + theme.fg(tone, detail)
-			: theme.fg("muted", `${glyph} plan question`);
+	// A quiet row leads with a status bullet and is muted like collapsed tool activity. Headers and
+	// answers are its one accent; a cancelled question has none.
+	if (quiet) {
+		const bullet = planRowBullet(theme, quiet);
+		if (!detail) return `${bullet} ${theme.fg("muted", "plan question")}`;
+		const outcome = theme.fg(quiet === "idle" ? "muted" : "accent", detail);
+		return `${bullet} ${theme.fg("muted", "plan question \u00b7 ")}${outcome}`;
 	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold("plan question"));
@@ -418,8 +420,8 @@ function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, 
 
 /**
  * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`.
- * Collapsed shows `▸ plan question · <Header → Answer>` once settled (or `▸ plan question · <Header>`
- * while partial) as a quiet indented line without a tint; a cancelled question stays fully muted.
+ * Collapsed shows `● plan question · <Header → Answer>` once settled (or `○ plan question · <Header>`
+ * while partial) as a quiet indented line without a tint; a cancelled question has a dim bullet and stays muted.
  * Expanded shows a shaded `▾ plan question · ...` above the full Q&A body. A failed row keeps its
  * error block.
  */
@@ -436,7 +438,8 @@ export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context
 		const detail = (state?.result ? planModeQuestionCollapsedText(state.result) : "") || questionCallHeaders(args);
 		const details = state?.result?.details;
 		const cancelled = isPlanModeQuestionDetails(details) && details.cancelled;
-		return formatQuestionHeader(detail, expanded, theme, quiet ? (cancelled ? "muted" : "accent") : undefined);
+		const tone = cancelled ? "idle" : context?.isPartial ? "live" : "done";
+		return formatQuestionHeader(detail, expanded, theme, quiet ? tone : undefined);
 	});
 	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }

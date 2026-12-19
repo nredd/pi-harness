@@ -1,6 +1,6 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
-import { isQuietPlanRow, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { isQuietPlanRow, type PlanRowTone, planRowBullet, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -136,12 +136,14 @@ function formatCompletionHeader(
 	detail: string,
 	expanded: boolean,
 	theme?: Theme,
-	quiet = false,
+	quiet?: PlanRowTone,
 ): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
 	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
-	// A quiet row is muted like collapsed tool activity; the plan title is its one accent.
-	if (quiet) return theme.fg("muted", `${glyph} ${label} \u00b7 `) + theme.fg("accent", detail);
+	// A quiet row leads with a status bullet and is muted like collapsed tool activity; the plan title is its one accent.
+	if (quiet) {
+		return `${planRowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
+	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
 	if (!detail) return `${arrow} ${title}`;
@@ -173,7 +175,7 @@ export function planTitle(plan: unknown): string {
 
 /**
  * `renderCall` (`renderShell: "self"`): renders one row with `paddingY: 0`:
- * `▸ plan proposed · <planTitle>` collapsed, a quiet indented line without a tint. Expanded above a
+ * `● plan proposed · <planTitle>` collapsed (`○` until the result arrives), a quiet indented line without a tint. Expanded above a
  * completed plan it is a shaded `▾ plan proposed` alone, because the Markdown body supplies the title.
  * A failed row keeps its error block.
  */
@@ -199,7 +201,8 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 			return formatCompletionHeader("plan error", errorLine, expanded, theme);
 		}
 		const rawPlan = isRecord(args) && typeof args.plan === "string" ? args.plan : resultPlan;
-		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet);
+		const tone = context?.isPartial ? "live" : "done";
+		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet ? tone : undefined);
 	});
 	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }

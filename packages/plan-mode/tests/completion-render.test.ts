@@ -76,7 +76,7 @@ test("a clipped title on an expanded plan or question row keeps the tint through
 });
 
 test("collapsed plan and question rows are quiet lines with the indent of tool activity and one accent", () => {
-	const tokens = ["muted", "accent", "dim", "toolTitle", "toolOutput"];
+	const tokens = ["muted", "accent", "dim", "toolTitle", "toolOutput", "success"];
 	const theme = {
 		fg: (token: string, text: string) => `\u001b[38;5;${tokens.indexOf(token)}m${text}\u001b[39m`,
 		bg: (token: string, text: string) => `[${token}]${text}[/${token}]`,
@@ -108,29 +108,43 @@ test("collapsed plan and question rows are quiet lines with the indent of tool a
 		if (result) renderPlanModeQuestion(result, { expanded: context.expanded }, theme, context);
 		return show(call.render(width)[0], width);
 	};
-	const label = "<muted>\u25b8 plan question \u00b7 </>";
+	// The status bullet of collapsed tool activity leads the row; no arrow, no second icon.
+	const label = "<muted>plan question \u00b7 </>";
+	const [waiting, settled, idle] = ["<muted>\u25cb</> ", "<success>\u25cf</> ", "<dim>\u25cf</> "];
 
 	// Pending, answered and cancelled: no tint; the padding column, then the two-column indent.
 	for (const width of [140, 80, 54]) {
-		assert.equal(row(width, makeContext({ outputPad: 1, isPartial: true })), `   ${label}<accent>Scope</>`);
-		assert.equal(row(width, makeContext({ outputPad: 1 }), answered), `   ${label}<accent>Scope \u2192 Small</>`);
-		assert.equal(row(width, makeContext({ outputPad: 1 }), cancelled), `   ${label}<muted>cancelled</>`);
+		assert.equal(row(width, makeContext({ outputPad: 1, isPartial: true })), `   ${waiting}${label}<accent>Scope</>`);
+		assert.equal(
+			row(width, makeContext({ outputPad: 1 }), answered),
+			`   ${settled}${label}<accent>Scope \u2192 Small</>`,
+		);
+		assert.equal(row(width, makeContext({ outputPad: 1 }), cancelled), `   ${idle}${label}<muted>cancelled</>`);
 		const proposed = renderPlanModeCompletionCall({ plan: "# Tiny plan" }, theme, makeContext({ outputPad: 1 }));
 		assert.equal(
 			show(proposed.render(width)[0], width),
-			"   <muted>\u25b8 plan proposed \u00b7 </><accent>Tiny plan</>",
+			`   ${settled}<muted>plan proposed \u00b7 </><accent>Tiny plan</>`,
+		);
+		const pending = renderPlanModeCompletionCall(
+			{ plan: "# Tiny plan" },
+			theme,
+			makeContext({ outputPad: 1, isPartial: true }),
+		);
+		assert.equal(
+			show(pending.render(width)[0], width),
+			`   ${waiting}<muted>plan proposed \u00b7 </><accent>Tiny plan</>`,
 		);
 	}
 	// A question without headers has no outcome to accent.
 	const bare = renderPlanModeQuestionCall({}, theme, makeContext());
-	assert.equal(show(bare.render(40)[0], 40), "  <muted>\u25b8 plan question</>");
+	assert.equal(show(bare.render(40)[0], 40), `  ${settled}<muted>plan question</>`);
 	// A row narrower than 32 columns gives the indent back to the text.
-	assert.equal(row(31, makeContext(), cancelled), `${label}<muted>cancelled</>`);
-	assert.equal(row(32, makeContext(), cancelled), `  ${label}<muted>cancelled</>`);
+	assert.equal(row(31, makeContext(), cancelled), `${idle}${label}<muted>cancelled</>`);
+	assert.equal(row(32, makeContext(), cancelled), `  ${idle}${label}<muted>cancelled</>`);
 	// A clipped title stays inside the row, and nothing is painted behind it.
 	const long = renderPlanModeCompletionCall({ plan: "word ".repeat(30) }, theme, makeContext({ outputPad: 1 }));
 	const clipped = show(long.render(54)[0], 54);
-	assert.ok(clipped.startsWith("   <muted>") && clipped.endsWith("...\u001b[0m"), clipped);
+	assert.ok(clipped.startsWith(`   ${settled}<muted>plan proposed`) && clipped.endsWith("...\u001b[0m"), clipped);
 	assert.equal(clipped.includes("Bg]"), false);
 
 	// Failed rows keep the error block and expanded rows their card, without the quiet tone.
@@ -223,7 +237,7 @@ test("plan_mode_complete and exit_plan_mode register renderShell self with 1-lin
 	);
 	const partialLines = partialCall.render(80);
 	assert.equal(partialLines.length, 1);
-	assert.match(partialLines[0] ?? "", /^ {3}▸ plan proposed · Ship the thing +$/);
+	assert.match(partialLines[0] ?? "", /^ {3}○ plan proposed · Ship the thing +$/);
 	partialCall.invalidate();
 
 	// Settled collapsed call + result: 1 quiet line total, zero duplicated result row.
@@ -235,14 +249,14 @@ test("plan_mode_complete and exit_plan_mode register renderShell self with 1-lin
 	resComp.invalidate();
 	const collapsedLines = callComp.render(80);
 	assert.equal(collapsedLines.length, 1);
-	assert.match(collapsedLines[0] ?? "", /^ {3}▸ plan proposed · Ship the thing +$/);
+	assert.match(collapsedLines[0] ?? "", /^ {3}● plan proposed · Ship the thing +$/);
 
 	// Missing args.plan falls back to settled result details.
 	const fallbackState = {};
 	const fallbackCtx = makeContext({ state: fallbackState });
 	const fallbackCall = renderPlanModeCompletionCall({}, theme, fallbackCtx);
 	renderPlanModeCompletion(result, { expanded: false }, theme, fallbackCtx);
-	assert.match(fallbackCall.render(80)[0] ?? "", /^ {2}▸ plan proposed · Ship the thing +$/);
+	assert.match(fallbackCall.render(80)[0] ?? "", /^ {2}● plan proposed · Ship the thing +$/);
 
 	// Error result paints toolErrorBg and surfaces the rejection reason instead of `plan proposed`.
 	const errorState = {};

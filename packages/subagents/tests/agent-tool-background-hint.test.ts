@@ -279,23 +279,25 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 		);
 		// Host adds 1 transparent spacer above the tool row; the self-shelled Agent row itself is 1 line tall.
 		// It is a quiet line like collapsed tool activity: the padding column, a two-column indent,
-		// no background, one muted foreground around the accented agent name.
+		// no background, the settled bullet in place of an arrow, `Interacted with` and a status icon,
+		// then the accented agent name among muted words.
 		const tinted = (line: string) => line.includes("\u001b[48;");
 		const collapsedRaw = component.render(120);
 		expect(collapsedRaw).toHaveLength(2);
 		expect(collapsedRaw[0]).toBe("");
 		expect(tinted(collapsedRaw[1]!)).toBe(false);
-		expect(collapsedRaw[1]!.startsWith(`   ${stock.fg("muted", "▸ Interacted with ")}`)).toBe(true);
-		expect(collapsedRaw[1]).toContain(
-			`${stock.fg("accent", stock.bold("Agent"))}${stock.fg("muted", " @reviewer")}  ${stock.fg("muted", "Review change")}${stock.fg("muted", " · ")}`,
-		);
+		expect(
+			collapsedRaw[1]!.startsWith(
+				`   ${stock.fg("success", "●")} ${stock.fg("accent", stock.bold("Agent"))}${stock.fg("muted", " @reviewer")}  ${stock.fg("muted", "Review change")}${stock.fg("muted", " · ")}${stock.fg("dim", "done")}`,
+			),
+		).toBe(true);
 		for (const [width, row] of [
-			[140, "   ▸ Interacted with Agent @reviewer  Review change · ✓ done · 2s"],
-			[80, "   ▸ Interacted with Agent @reviewer  Review change · ✓ done · 2s"],
-			[54, "   ▸ Agent @reviewer  Review change · ✓ done · 2s"],
-			[40, "   ▸ Agent @reviewer  Re… · ✓ done · 2s"],
+			[140, "   ● Agent @reviewer  Review change · done · 2s"],
+			[80, "   ● Agent @reviewer  Review change · done · 2s"],
+			[54, "   ● Agent @reviewer  Review change · done · 2s"],
+			[40, "   ● Agent @reviewer  Revi… · done · 2s"],
 			// Below 32 inner columns the indent goes back to the text.
-			[30, " ▸ Agent @reviewer · ✓ done"],
+			[30, " ● Agent @reviewer  R… · done"],
 		] as const) {
 			const [, line = ""] = component.render(width);
 			expect(stripTerminalSequences(line).trimEnd(), String(width)).toBe(row);
@@ -306,7 +308,7 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 		component.setOutputPad(3);
 		const paddedRaw = component.render(120);
 		expect(paddedRaw).toHaveLength(2);
-		expect(stripTerminalSequences(paddedRaw[1]!).startsWith("     ▸ Interacted with")).toBe(true);
+		expect(stripTerminalSequences(paddedRaw[1]!).startsWith("     ● Agent @reviewer")).toBe(true);
 		component.setOutputPad(1);
 
 		// Expanded view shows prompt, metadata tags, transcript link, and result without blank padding rows.
@@ -347,7 +349,7 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 		expect(component.render(120).slice(1).some(tinted)).toBe(false);
 		const queuedLines = component.render(120).slice(1).map(stripTerminalSequences);
 		expect(queuedLines).toHaveLength(2);
-		expect(queuedLines[0]!.startsWith("   ▸ Interacted with")).toBe(true);
+		expect(queuedLines[0]!.startsWith("   ○ Agent @reviewer")).toBe(true);
 		expect(queuedLines[1]!.startsWith("   queued behind limit")).toBe(true);
 	});
 	it("normalizes @resume handles, rejects invalid references, and clears shared summary on error", () => {
@@ -358,13 +360,13 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 			isError: false,
 			state: sharedState,
 		});
-		expect(atResume.render(120).join("\n")).toMatch(/Interacted with (?:Agent|general-purpose) @reviewer/);
+		expect(atResume.render(120).join("\n")).toMatch(/^ {2}○ (?:Agent|general-purpose) @reviewer/);
 
 		const plainResume = tool.renderCall({ subagent_type: "general-purpose", resume: "agent-1" }, theme, {
 			isPartial: false,
 			isError: false,
 		});
-		expect(plainResume.render(120).join("\n")).toMatch(/Interacted with (?:Agent|general-purpose) agent-1/);
+		expect(plainResume.render(120).join("\n")).toMatch(/^ {2}○ (?:Agent|general-purpose) agent-1/);
 
 		const invalidRef = tool.renderCall({ subagent_type: "general-purpose", resume: "bad ref!" }, theme, {
 			isPartial: false,

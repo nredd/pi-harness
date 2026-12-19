@@ -133,7 +133,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	);
 	const partialLines = partialCall.render(80);
 	assert.equal(partialLines.length, 1);
-	assert.match(partialLines[0] ?? "", /^ {3}▸ plan question · Scope, Tests +$/);
+	assert.match(partialLines[0] ?? "", /^ {3}○ plan question · Scope, Tests +$/);
 	partialCall.invalidate();
 
 	// Empty-header call without theme or with theme renders `▸ plan question`.
@@ -152,7 +152,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	settledRes.invalidate();
 	const settledLines = settledCall.render(80);
 	assert.equal(settledLines.length, 1);
-	assert.match(settledLines[0] ?? "", /^ {3}▸ plan question · Scope → Small · Tests → Run the linter too +$/);
+	assert.match(settledLines[0] ?? "", /^ {3}● plan question · Scope → Small · Tests → Run the linter too +$/);
 
 	// Settled expanded: ▾ header + full Q&A lines, paddingY: 0.
 	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });

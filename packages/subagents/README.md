@@ -231,15 +231,15 @@ The token field is annotated with two optional signals inside parens:
 Stock Pi renders the call and result separately. The `Agent` renderer shares state between them to display a compact, clickable row:
 
 ```
-  ▸ Interacted with Plan @planner  design the cache · ⠹ thinking… · 12s
-  ▸ Interacted with Plan @planner  design the cache · ✓ done · 41s
+  ○ Plan @planner  design the cache · thinking… · 12s
+  ● Plan @planner  design the cache · done · 41s
 ```
 
-Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns), muted words and dim details. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. The status icon carries the outcome, and an agent that ended in `error` or was aborted at its turn limit shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card; export snapshots are unchanged.
+Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` when it ended in `error` or was aborted at its turn limit, and a dim `●` when it was stopped or a replayed launch has no known outcome. It carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. An agent that ended in `error` or was aborted shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card, both as `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
-On a crowded row, `Interacted with` and the description yield to the agent and its state. A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
+On a crowded row, the description (and `Interacted with` where a row shows it) yields to the agent and its state. A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
 Replay uses the terminal record for that launch id. A launch without a live record or a
 known outcome reads `launched in background` without a spinner or timer.
 
@@ -397,7 +397,7 @@ While an agent is live its handle addresses *it*, so `@explore` never starts a s
 
 A `direct`-mode start takes the non-tool spawn path shared with the scheduler and cross-extension RPC, so — like those — it writes no `.output` transcript. That is the trade for skipping the model call: a `model`-mode start goes through the real `Agent` tool and keeps everything. Live tool activity and the turn counter are *not* part of that trade — a direct start renders them like any other agent. A mention-*resumed* agent goes through the full resume wiring and keeps both in either mode.
 
-Individual agent calls and control tools (`get_subagent_result`, `steer_subagent`, `stop_subagent`) render compact single-line `Interacted with` rows in the conversation, folding status onto the header line:
+Individual agent calls and control tools (`get_subagent_result`, `steer_subagent`, `stop_subagent`) render compact single-line rows in the conversation, folding status onto the header line. An `Agent` row is shown here as its expanded or failed card writes it; collapsed, it is the quiet line [above](#the-agent-tool-row), led by the status bullet in place of `▸ Interacted with` and the icon:
 
 | State | Header + summary |
 |-------|------------------|

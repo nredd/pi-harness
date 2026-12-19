@@ -419,8 +419,9 @@ it("replays a saved background launch by original id and keeps the verdict besid
 		host.resize(width, 32);
 		await host.settle();
 		const row = host.viewport()[rowOf(host, /@reader/)]!;
-		expect(row).toContain("✓ done");
-		expect(row).not.toMatch(/0s|other outcome|running/);
+		// The settled bullet leads the quiet row, so the status is named once without an icon.
+		expect(row).toMatch(/^ *● Agent @reader .* · done/);
+		expect(row).not.toMatch(/0s|other outcome|running|✓/);
 		expect(visibleWidth(row)).toBeLessThanOrEqual(width);
 		expect(host.viewport().join("\n")).toContain("✓ @reader · 3 tools");
 		expect(host.viewport().join("\n")).toContain("✓ Lint · 3 tools");
@@ -505,16 +506,18 @@ it.each([
 		const task = rowOf(host, /History task/);
 		const agent = rowOf(
 			host,
-			narrow ? /Agent\s+@general-purpose · ✓ done/ : /Agent\s+@general-purpose\s+history child · ✓ done/,
+			narrow ? /Agent\s+@general-purpose · (✓ )?done/ : /Agent\s+@general-purpose\s+history child · (✓ )?done/,
 		);
-		if (!narrow && columns === 120) expect(host.viewport()[agent]).toContain("Interacted with");
 		expect(task).toBeLessThan(agent);
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};
 	assertRows();
 	// Collapsed, the Agent row is a quiet line: the padding column, then the two-column indent
-	// of collapsed tool activity, live and after reload.
-	const quietRow = () => expect(host.viewport()[rowOf(host, /✓ done/)]).toMatch(/^ {3}▸ \S/);
+	// and settled bullet of collapsed tool activity, live and after reload.
+	const quietRow = () =>
+		expect(host.viewport()[rowOf(host, /history child/)]).toMatch(
+			/^ {3}● Agent @general-purpose {2}history child · done/,
+		);
 	quietRow();
 	expect(rendered.has(loads)).toBe(true);
 	const before = loads;
@@ -527,8 +530,8 @@ it.each([
 	host.input("\x0f");
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("historical child prompt");
-	// Expanded, the row is a card again and its header sits at the padding column.
-	expect(host.viewport()[rowOf(host, /✓ done/)]).toMatch(/^ ▾ \S/);
+	// Expanded, the row is a card again: its header sits at the padding column with the status icon.
+	expect(host.viewport()[rowOf(host, /✓ done/)]).toMatch(/^ ▾ (Interacted with )?Agent/);
 	for (const width of [40, columns]) {
 		host.resize(width, 90);
 		await host.settle();
@@ -566,7 +569,7 @@ it.each([
 	]);
 });
 
-it("collapsed tool activity, an Agent row and a Plan row start in the same column", async () => {
+it("collapsed tool activity, an Agent row and a Plan row lead with the same bullet in the same column", async () => {
 	stack = await GoalStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	if (!child) throw new Error("Missing child provider");
@@ -608,8 +611,9 @@ it("collapsed tool activity, an Agent row and a Plan row start in the same colum
 	for (let frame = 0; frame < 200 && !host.viewport().some((row) => row.includes("plan proposed")); frame++) {
 		await host.settle();
 	}
-	const columns = [/read notes\.txt/, /count files · ✓ done/, /plan proposed · Tiny plan/].map((row) =>
-		host.viewport()[rowOf(host, row)]?.indexOf("▸"),
+	// Each row leads with the same settled bullet in the same column.
+	const leads = [/notes\.txt/, /count files · done/, /plan proposed · Tiny plan/].map(
+		(row) => host.viewport()[rowOf(host, row)]?.match(/^ *\S/)?.[0],
 	);
-	expect(columns).toEqual([3, 3, 3]);
+	expect(leads).toEqual(["   ●", "   ●", "   ●"]);
 });

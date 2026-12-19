@@ -15,6 +15,18 @@ export function isQuietPlanRow(expanded: boolean, exportSnapshot: boolean, conte
 	return context !== undefined && !exportSnapshot && !expanded && !context.isError;
 }
 
+/** How a quiet Plan row stands: waiting, settled, or settled with nothing to show for it. */
+export type PlanRowTone = "live" | "done" | "idle";
+
+/**
+ * The status bullet that leads a quiet Plan row, in the shapes and colors of collapsed tool
+ * activity: `○` muted while waiting, `●` in the success color once settled, dim when cancelled.
+ */
+export function planRowBullet(theme: Theme, tone: PlanRowTone): string {
+	if (tone === "live") return theme.fg("muted", "\u25cb");
+	return theme.fg(tone === "done" ? "success" : "dim", "\u25cf");
+}
+
 /**
  * Painter for the tint of a row that keeps its block. Truncation resets every style on
  * both sides of its ellipsis, so the tint is restored after each reset.

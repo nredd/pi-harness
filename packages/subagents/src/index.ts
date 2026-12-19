@@ -242,6 +242,7 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowBullet,
 	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
@@ -2851,8 +2852,9 @@ Terse command-style prompts produce shallow, generic work.
 		renderCall(args, theme, context) {
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
-			// A collapsed row that did not fail is a quiet line: no tint, the indent of
-			// collapsed tool activity, muted words and the agent name as the one accent.
+			// A collapsed row that did not fail is a quiet line: no tint, the indent and
+			// status bullet of collapsed tool activity (so no `Interacted with` and no
+			// second status icon), muted words and the agent name as the one accent.
 			// A configured agent color is that accent, as text instead of a badge.
 			// A failed, blocked or expanded row keeps its tinted block. There a badge
 			// closes its own background, which would clear the row tint for the rest
@@ -2892,10 +2894,10 @@ Terse command-style prompts produce shallow, generic work.
 					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
 					const identity = formatInteractionIdentity(handle, requestedResume);
 					return {
-						marker: context.expanded ? "▾" : "▸",
+						marker: quiet ? agentRowBullet(state?.agentRowDetails, agentRowLive, theme) : context.expanded ? "▾" : "▸",
 						target: name + (quiet && identity ? muted(identity) : identity),
 						description: desc ? muted(desc) : "",
-						tone: quiet ? muted : undefined,
+						quiet: quiet ? muted : undefined,
 					};
 				},
 				prompt,
@@ -2903,7 +2905,7 @@ Terse command-style prompts produce shallow, generic work.
 				state
 					? (width) =>
 							state.agentRowDetails
-								? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now(), width)
+								? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now(), width, !quiet)
 								: ""
 					: undefined,
 				state

@@ -31,7 +31,7 @@ async function start(description: string) {
 	await host.settle();
 	fixture.clock.advance(200);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+/.test(line)) ?? "";
 	expect(host.viewport().join("\n")).toContain("SPAWNED");
 	expect(host.viewport().join("\n")).toContain("agents: 1 running");
 	expect(row()).toBe("");
@@ -168,7 +168,7 @@ it.each([false, true])(
 		if (!terminal) throw new Error("Missing resumed host");
 		fixture.clock.advance(200);
 		await terminal.settle();
-		const row = terminal.viewport().find((line) => /^\s+[●○] Agent\s+after resume/.test(line));
+		const row = terminal.viewport().find((line) => /^ {2}[●○] Agent\s+after resume/.test(line));
 		if (collapsed) {
 			expect(row).toBeUndefined();
 			expect(terminal.viewport().join("\n")).toContain("agents: 1 running");
@@ -524,7 +524,7 @@ async function thinkTags(
 	await host.settle();
 	host.input(TOGGLE);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+probe child/.test(line)) ?? "";
 	const routing = row();
 	stream.release();
 	await hold.entered;
@@ -630,7 +630,7 @@ async function twoTurnTags(
 	await host.settle();
 	host.input(TOGGLE);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+probe child/.test(line)) ?? "";
 	const first = row();
 	hold.release();
 	await h.session.agent.waitForIdle();
