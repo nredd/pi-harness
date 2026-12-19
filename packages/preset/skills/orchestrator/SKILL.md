@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 **Who holds the controls:**
 - When invoked via `/orchestrator` (or `/skill:orchestrator`) in the root session, you own worker dispatch, admission reviews, CI waits and protected merge admission within the authorized remit. As a delegated `@orchestrator`, dispatch workers and obtain worker reviews, then hand CI waits and merge admission to the root session. Do not spawn another nested `@orchestrator` driver.
-- Root-only watchdog (`orchestrator_checkpoint`): active only when armed by a top-level `/orchestrator` or `/skill:orchestrator` session; as `@orchestrator` it is absent by design, while owned background children and eligible local-check monitors keep your run alive.
+- Root-only watchdog (`orchestrator_checkpoint`): active only when armed by a top-level `/orchestrator` or `/skill:orchestrator` session; as `@orchestrator` it is absent by design, while owned background children and eligible local-check monitors keep your run alive. Its schema may be deferred, so use these exact arguments: first `{"action":"status"}`, then the `reconcile` object that call returns with `result` added, i.e. `{"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":"actionable"|"owner_wait"|"external_wait"|"complete"}`. Send no other fields.
 
 **Tracker updates:** You are the single issue writer for your assigned scope (root `/orchestrator` or delegated `@orchestrator` when the caller hands you the queue; never delegate tracker writes downward to `general-purpose` workers). Follow the `Tracker owner` rule in `/skill:shipping-contract`.
 

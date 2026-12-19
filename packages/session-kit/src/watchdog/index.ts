@@ -46,8 +46,9 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let wasParked = false;
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
+	// The tool schema can be deferred, so the wake text carries both exact argument shapes.
 	const prompt = (): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with action "status", then "reconcile" with the returned assignment and integer epoch. Status only reads the previous receipt; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
+		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with exactly {"action":"status"}, then send the "reconcile" object it returns with "result" added: {"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}}. Send no other fields. Status only reads the previous receipt; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
 		const reason =
@@ -313,6 +314,11 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 							epoch: state.epoch,
 							status: state.status,
 							receipt: state.receipt,
+							// Ready-to-send follow-up arguments: the caller only adds one `result` from `results`.
+							...(params.action === "status" && {
+								reconcile: { action: "reconcile", assignment: state.assignment, epoch: state.epoch },
+								results: RECONCILIATIONS,
+							}),
 						}),
 					},
 				],

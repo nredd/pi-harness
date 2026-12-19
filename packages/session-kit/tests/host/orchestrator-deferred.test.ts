@@ -89,6 +89,7 @@ it("keeps the pinned checkpoint in first and later provider requests without pro
 	await session.session.waitForIdle();
 	expect(requests).toHaveLength(2);
 	for (const request of requests) expect(request).toContain("orchestrator_checkpoint");
+	// The follow-up sends the `reconcile` arguments `status` returned, so no call needs a retry.
 	expect(session.eventsOfType("tool_execution_end").every((event) => !event.isError)).toBe(true);
 	expect(confirm).not.toHaveBeenCalled();
 });

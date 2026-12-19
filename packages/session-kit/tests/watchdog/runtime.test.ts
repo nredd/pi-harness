@@ -289,6 +289,12 @@ describe("watchdog runtime", () => {
 		expect(nudge).toMatchObject({
 			content: expect.stringContaining("every nudge requires a fresh reconcile, even at the same epoch"),
 		});
+		// A deferred schema is invisible up front, so the wake text carries both exact argument shapes.
+		expect(nudge).toMatchObject({
+			content: expect.stringContaining(
+				'Call orchestrator_checkpoint with exactly {"action":"status"}, then send the "reconcile" object it returns with "result" added: {"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":"actionable"|"owner_wait"|"external_wait"|"complete"}. Send no other fields.',
+			),
+		});
 		const statusResult = session.eventsOfType("tool_execution_end").at(-1);
 		expect(statusResult?.isError).toBe(false);
 		expect(JSON.parse(getMessageText(statusResult?.result as never))).toMatchObject({
@@ -756,6 +762,36 @@ describe("watchdog runtime", () => {
 		]);
 		await session.session.prompt("check");
 		expect(error).toBe("Suspended assignment; request explicit resume");
+	});
+
+	it("returns ready-to-send reconcile arguments from status and still rejects malformed calls", async () => {
+		const session = await start();
+		const checkpoint = (args: Parameters<typeof fauxToolCall>[1]) =>
+			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", args)], { stopReason: "toolUse" });
+		session.setResponses([
+			checkpoint({}),
+			checkpoint({ action: "status" }),
+			checkpoint({ action: "reconcile", assignment: "a", epoch: "0", state: "complete" }),
+			checkpoint({ action: "reconcile", assignment: "a", epoch: 0, result: "done" }),
+			...reconcileTurn("complete"),
+			fauxAssistantMessage("finished"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		const ends = session.eventsOfType("tool_execution_end");
+		const text = (index: number) => getMessageText(ends[index]?.result as never);
+		expect(ends.map((end) => end.isError)).toEqual([true, false, true, true, false, false]);
+		expect(text(0)).toContain('- action: expected one of ["status","reconcile"]');
+		const status = JSON.parse(text(1)) as { assignment: string; reconcile: unknown; results: unknown };
+		expect(status.reconcile).toEqual({ action: "reconcile", assignment: status.assignment, epoch: 0 });
+		expect(status.results).toEqual(["actionable", "owner_wait", "external_wait", "complete"]);
+		expect(text(2)).toContain("- result: missing");
+		expect(text(2)).toContain("- epoch: expected integer, got string");
+		expect(text(3)).toContain('- result: expected one of ["actionable","owner_wait","external_wait","complete"]');
+		// Only `status` offers follow-up arguments: an accepted receipt has nothing left to send.
+		const receipt = JSON.parse(text(5)) as Record<string, unknown>;
+		expect(receipt).toMatchObject({ status: "stopped", receipt: { epoch: 0, result: "complete" } });
+		expect(receipt).not.toHaveProperty("reconcile");
+		expect(receipt).not.toHaveProperty("results");
 	});
 
 	it("rejects checkpoint calls without an active assignment or for a stale assignment", async () => {
