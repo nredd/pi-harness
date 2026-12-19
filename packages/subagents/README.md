@@ -237,6 +237,10 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
+On a crowded row, `Interacted with` and the description yield to the agent and its state.
+Replay uses the terminal record for that launch id. A launch without a live record or a
+known outcome reads `launched in background` without a spinner or timer.
+
 ### FleetView
 
 FleetView starts **collapsed**, rendering exactly one line below the editor, with no overflow rows or blank spacer. A failed step counts in the leading `[N failed]` flag, and skipped steps get their own count (`[1 failed] [2/4] steps · 1 skipped`, `[2/4] ⊘1` when narrow). When every step is done and nothing else is listed or flagged, hosts with a status slot show `✓ 3/3 ctrl+shift+a` in the footer instead of the row; the shortcut and arrows still open the list, and the row returns as soon as other work, an alert or an unfinished step appears. Always-collapsed is deliberate: it saves space even for one agent and avoids resizing when a fan-out crosses a threshold. `ctrl+shift+a` toggles it; the settled explicit choice is recorded as a versioned `subagents:fleet-state` custom entry, outside model context.
@@ -401,6 +405,8 @@ Individual agent calls and control tools (`get_subagent_result`, `steer_subagent
 | **Interaction** | `▸ Interacted with @plan · Type: Plan \| Status: completed \| Tool uses: 3 \| 12.4k token \| Duration: 12.3s` / `▸ Interacted with @plan · error: …` |
 
 Completed results can be expanded (ctrl+o in pi) to show the full agent output inline.
+Single collapsed notices use the matching run's shorter `@name` when available. Statistics
+drop as whole fields on narrow screens. Expand to see the description and one set of stats.
 
 For a new `Agent` call, transcript directory and initial entry creation must succeed before the child is queued or started. A setup error fails the call without launching a child; subsequent streaming writes remain best effort. Nested `Agent` calls report the setup error inline.
 

@@ -12,10 +12,10 @@
  */
 
 import { pathToFileURL } from "node:url";
-import { type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
 import type { NotificationDetails } from "../types.ts";
-import { formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
+import { appendAgentStats, formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
 import { fallbackFlag, fallbackFlagText, hasFallback } from "./fallback-flag.ts";
 
 /** Lines of the result preview shown when expanded. */
@@ -40,18 +40,17 @@ function statParts(d: NotificationDetails, showCost: boolean): string[] {
 	return parts;
 }
 
-/** `✓ desc · 12 tools · 33.8k token · ~$0.0042 · 41.2s`. */
-export function noticeSummary(d: NotificationDetails, theme: Theme, showCost: boolean): string {
+/** Reserve the recovery action ahead of the title and optional statistics. */
+function noticeHeading(d: NotificationDetails, theme: Theme, width = Number.POSITIVE_INFINITY): string {
 	const dot = ` ${theme.fg("dim", "·")} `;
 	// Leading, before the unbounded description: the collapsed line is truncated
 	// from the right, and a substituted model must not be what gets cut.
-	const flag = fallbackFlag(theme, d) ? `${fallbackFlag(theme, d)} ` : "";
+	const flag = fallbackFlag(theme, d);
 	const deferred = d.deferredTodos?.length ? `${theme.fg("warning", `[${CHILD_DEFERRED_FLAG}]`)} ` : "";
-	const head = `${icon(d, theme)} ${flag}${deferred}${theme.bold(d.description)}`;
-	// Ahead of the stats for the same reason: truncation must not cut it.
-	const resume = d.resumeHint ? [theme.fg("warning", `resume ${d.id} to continue`)] : [];
-	const stats = statParts(d, showCost).map((p) => theme.fg("dim", p));
-	return [head, ...resume, ...stats].join(dot);
+	const prefix = `${icon(d, theme)} ${flag ? flag + " " : ""}${deferred}`;
+	const resume = d.resumeHint ? dot + theme.fg("warning", `resume ${d.id} to continue`) : "";
+	const room = Math.max(0, width - visibleWidth(prefix + resume));
+	return truncateToWidth(prefix + truncateToWidth(theme.bold(d.description), room, "…") + resume, width, "…");
 }
 
 /** `3 agents finished · ✓ a, ✓ b, ✗ c`. */
@@ -108,15 +107,15 @@ function detailLines(d: NotificationDetails, theme: Theme, showCost: boolean, in
 
 /** First line truncated (core folds on it), the rest wrapped. */
 class NoticeView implements Component {
-	private readonly first: string;
+	private readonly first: (width: number) => string;
 	private readonly rest: string[];
-	constructor(first: string, rest: string[]) {
+	constructor(first: (width: number) => string, rest: string[]) {
 		this.first = first;
 		this.rest = rest;
 	}
 
 	render(width: number): string[] {
-		return [truncateToWidth(this.first, width), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, width))];
+		return [this.first(width), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, width))];
 	}
 
 	invalidate(): void {
@@ -132,15 +131,16 @@ export function renderNotification(
 ): Component {
 	const all = [details, ...(details.others ?? [])];
 	if (all.length === 1) {
+		const stats = expanded ? [] : statParts(details, showCost).map((p) => theme.fg("dim", p));
 		return new NoticeView(
-			noticeSummary(details, theme, showCost),
+			(width) => appendAgentStats(noticeHeading(details, theme, width), stats, theme, width),
 			expanded ? detailLines(details, theme, showCost, "  ") : [],
 		);
 	}
 	const rest: string[] = [];
 	if (expanded) {
 		for (const d of all) {
-			rest.push(noticeSummary(d, theme, showCost));
+			rest.push(noticeHeading(d, theme));
 			rest.push(...detailLines(d, theme, showCost, "  "));
 		}
 		if (showCost) {
@@ -151,5 +151,5 @@ export function renderNotification(
 			}
 		}
 	}
-	return new NoticeView(groupSummary(all, theme), rest);
+	return new NoticeView((width) => truncateToWidth(groupSummary(all, theme), width), rest);
 }

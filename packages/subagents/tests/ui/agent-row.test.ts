@@ -99,10 +99,29 @@ describe("agentRowSummary", () => {
 		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k token");
 	});
 
-	it("falls back to the details when the record has been evicted", () => {
+	it("does not claim a launch is still running without a live record", () => {
 		const line = agentRowSummary(makeDetails({ status: "background", durationMs: 4_000 }), live(undefined), theme, NOW);
-		expect(line).toContain("running in background");
-		expect(line).toContain("4s");
+		expect(line).toBe("↗ launched in background");
+		expect(isRowLive(makeDetails(), live(undefined))).toBe(false);
+	});
+
+	it("prefers a live run over its saved status and never animates a saved launch", () => {
+		const getSaved = vi.fn(() => ({ status: "running" as const }));
+		const details = makeDetails();
+		expect(agentRowSummary(details, { ...live(makeRecord()), getSaved }, theme, NOW)).toContain(
+			"running in background",
+		);
+		expect(getSaved).not.toHaveBeenCalled();
+		expect(agentRowSummary(details, { ...live(undefined), getSaved }, theme, NOW)).toBe("↗ launched in background");
+		expect(getSaved).toHaveBeenCalledWith("a1");
+		expect(
+			agentRowSummary(
+				details,
+				{ ...live(undefined), getSaved: () => ({ status: "error", error: "lost output" }) },
+				theme,
+				NOW,
+			),
+		).toBe("✗ error: lost output");
 	});
 
 	it("trusts a terminal result over a stale record", () => {
@@ -135,6 +154,25 @@ describe("agentRowSummary", () => {
 });
 
 describe("AgentCallView", () => {
+	it("retains the fallback marker on narrow bars without an agent description", () => {
+		const details = makeDetails({ status: "completed", modelNote: "Using another model", durationMs: 12_000 });
+		const row = new AgentCallView(
+			() => ({ marker: "▸", target: "Plan @reader", description: "" }),
+			undefined,
+			theme,
+			(width) => agentRowSummary(details, live(undefined), theme, NOW, width),
+		);
+		for (let width = 0; width <= 90; width++) {
+			const line = row.render(width)[0]!;
+			expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+			if (width > 0) expect(line).toMatch(/\[fallback\]|\[fb\]|!/);
+			if (width >= 40) {
+				expect(line).toContain("@reader");
+				expect(line).toContain("done");
+			}
+		}
+	});
+
 	it("re-reads the shared identity and status on repaint", () => {
 		let name = "pending";
 		let status = "running";

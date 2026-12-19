@@ -279,6 +279,12 @@ describe("Agent tool — ctrl+b hint on a running foreground call", () => {
 		expect(collapsedPlain).toContain("@reviewer");
 		expect(collapsedPlain).toContain("done");
 		expect(collapsedPlain).not.toContain("the full report");
+		for (const width of [40, 54, 80, 140]) {
+			const row = stripTerminalSequences(component.render(width)[1]!);
+			expect(row).toContain("@reviewer");
+			expect(row).toContain("✓ done · 2s");
+			if (width >= 80) expect(row).toContain("Review change");
+		}
 
 		// Horizontal outputPad changes indentation without adding vertical padding lines.
 		component.setOutputPad(3);

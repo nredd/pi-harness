@@ -5,7 +5,7 @@
  * Uses the callback form of setWidget for themed rendering.
  */
 
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent } from "../agent-manager.ts";
 import { getConfig } from "../agent-types.ts";
@@ -51,6 +51,18 @@ export type Theme = {
 	fg(color: string, text: string): string;
 	bold(text: string): string;
 };
+
+/** Fit the leading label first, then add only whole statistics and their separators. */
+export function appendAgentStats(head: string, stats: string[], theme: Theme, width: number): string {
+	let line = truncateToWidth(head, width, "…");
+	const dot = ` ${theme.fg("dim", "·")} `;
+	for (const stat of stats) {
+		const next = line + dot + stat;
+		if (visibleWidth(next) > width) break;
+		line = next;
+	}
+	return line;
+}
 
 export type UICtx = {
 	setStatus(key: string, text: string | undefined): void;
