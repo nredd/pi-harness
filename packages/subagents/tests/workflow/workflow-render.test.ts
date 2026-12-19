@@ -346,8 +346,77 @@ describe("header", () => {
 		expect(asResult).toMatch(/^ {2}review-changes/);
 		expect(asResult).not.toContain("SubagentWorkflow");
 
-		const [standalone] = card({ progress: sevenAgents, showToolTitle: true });
+		const [standalone] = card({ progress: sevenAgents, entry: "collapsed" });
 		expect(standalone).toMatch(/^▸ SubagentWorkflow {2}review-changes/);
+	});
+
+	it("keeps child errors, routing alerts and the size warning when folding a settled entry", () => {
+		const lines = card({
+			entry: "collapsed",
+			task: { status: "failed", workflowName: "Check", startTime: START },
+			meta: { name: "Check", description: "Detailed description" },
+			agentCap: 2,
+			progress: [
+				agentEntry({ index: 0, state: "error" }),
+				agentEntry({ index: 0, state: "done", modelNote: "rerouted" }),
+				agentEntry({ index: 1, state: "done", modelNote: "rerouted" }),
+				agentEntry({ index: 2, state: "error", modelTier: { kind: "unavailable", tier: "cheap", tried: [] } }),
+				{ type: "workflow_log", message: "details" },
+			],
+		});
+		expect(lines).toEqual([
+			expect.stringMatching(/^▸ SubagentWorkflow +Check +2\/3 agents .*failed$/),
+			"  ✘ 1 incomplete  ⚠ [fallback x2]  ⚠ [@cheap unavailable]  ⚠ Large workflow",
+		]);
+	});
+
+	it("wraps between alerts and keeps the tree connected when the tier needs its own line", () => {
+		const progress = [
+			agentEntry({
+				index: 0,
+				label: "Final pass",
+				state: "error",
+				modelTier: { kind: "unavailable", tier: "cheap", tried: [] },
+			}),
+		];
+		expect(card({ entry: "collapsed", progress, width: 29 }).slice(1)).toEqual([
+			"  ✘ 1 incomplete",
+			"  ⚠ [@cheap unavailable]",
+		]);
+		for (let width = 20; width <= 40; width++) {
+			const rows = card({ entry: "expanded", progress, width });
+			expect(rows[2], String(width)).toMatch(/^ {4}└─ ✘ .*Final/);
+			expect(rows.join("\n")).toContain("[@cheap unavailable]");
+			for (const row of rows) expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+		}
+		expect(card({ entry: "expanded", progress, width: 29 }).at(-1)).toBe("         [@cheap unavailable]");
+		expect(card({ entry: "expanded", progress, width: 15 }).at(-1)).toContain("[fb]");
+	});
+
+	it("never marks a healthy route as fallback when the tier name cannot fit", () => {
+		const progress = [
+			agentEntry({
+				index: 0,
+				state: "done",
+				label: "Read",
+				modelTier: {
+					kind: "routed",
+					tier: "cheap",
+					profile: "router/cheap",
+					model: { provider: "router", id: "cheap", name: "Cheap", api: "pi-virtual" },
+				},
+			}),
+		];
+		expect(card({ progress, width: 14 }).slice(2)).toEqual(["    └─ ✔ Read", "      [@cheap]"]);
+		expect(card({ progress, width: 7 }).join("\n")).not.toContain("[fb]");
+		expect(card({ entry: "collapsed", progress })).toHaveLength(1);
+	});
+
+	it("keeps a whole fallback flag when the folded entry is narrow", () => {
+		const progress = [agentEntry({ index: 0, state: "done", modelNote: "rerouted" })];
+		expect(card({ entry: "collapsed", progress, width: 10 })[1]).toBe("[fallback]");
+		expect(card({ entry: "collapsed", progress, width: 4 })[1]).toBe("[fb]");
+		expect(card({ entry: "expanded", progress, ascii: true })[0]).toMatch(/^v SubagentWorkflow/);
 	});
 
 	it("appends the terminal suffix for each stopped status", () => {
@@ -389,7 +458,7 @@ describe("responsive workflow headings", () => {
 			const [heading] = card({
 				width: 54,
 				progress,
-				showToolTitle: true,
+				entry: "collapsed",
 				task: { status: "completed", workflowName, startTime: START, endTime: START + 2000 },
 			});
 			expect(heading).toMatch(/^▸ Workflow {2}.+ {2,}1\/1 agent · 2s · done$/);
@@ -409,15 +478,16 @@ describe("responsive workflow headings", () => {
 				totalTokens: 0,
 			},
 			plain,
+			true,
 		);
 		expect(entry).toBeDefined();
 		const wide = entry!.render(140);
-		expect(wide[0]).toMatch(/^▸ SubagentWorkflow {2}Check outline +1\/1 agent · 700ms · done$/);
+		expect(wide[0]).toMatch(/^▾ SubagentWorkflow {2}Check outline +1\/1 agent · 700ms · done$/);
 		expect(visibleWidth(wide[0]!)).toBe(140);
 		const medium = entry!.render(54);
-		expect(medium[0]).toMatch(/^▸ Workflow {2}Check outline +1\/1 agent · 700ms · done$/);
+		expect(medium[0]).toMatch(/^▾ Workflow {2}Check outline +1\/1 agent · 700ms · done$/);
 		const small = entry!.render(29);
-		expect(small[0]).toMatch(/^▸ Check outline +1\/1 · done$/);
+		expect(small[0]).toMatch(/^▾ Check outline +1\/1 · done$/);
 		expect(small).toHaveLength(wide.length);
 		expect(small.join(" ")).toContain("✔ Read files · 600ms");
 		expect(small.join(" ")).not.toContain("tool");

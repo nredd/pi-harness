@@ -2,7 +2,7 @@
  * workflow-card.ts — the inline transcript card for a running workflow.
  *
  * ```
- * ▸ Workflow  review-changes                       3/7 agents · 1m12s
+ * ▾ Workflow  review-changes                       3/7 agents · 1m12s
  *   Review changed files across dimensions, verify each finding
  *   ╭─ Review
  *   │ ├─ ✔ review:bugs      · Explore · haiku · 18.4k · 12 tool calls · 42s
@@ -39,6 +39,7 @@ import {
 	collapse,
 	formatDuration,
 	header,
+	type PhaseGroup,
 	sizeWarning,
 	stats,
 	type WorkflowAgentEntry,
@@ -47,7 +48,7 @@ import {
 	type WorkflowRunStatus,
 } from "../workflow/progress.ts";
 import { formatCompactTokens, type Theme } from "./agent-widget.ts";
-import { fallbackFlagText, hasFallback } from "./fallback-flag.ts";
+import { fallbackFlagText, groupFallbackFlags, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /**
  * Header re-render cadence. Claude Code ticks the workflow clock once a second,
@@ -69,6 +70,8 @@ const DEFAULT_WIDTH = 80;
 export interface WorkflowGlyphs {
 	/** Tool-title pointer, matching the Agent tool's `▸`. */
 	pointer: string;
+	/** Pointer of an expanded standalone entry. */
+	openPointer: string;
 	tick: string;
 	cross: string;
 	/** Running/queued. A static glyph, hence no spinner inline. */
@@ -90,6 +93,7 @@ export interface WorkflowGlyphs {
 
 export const UNICODE_GLYPHS: WorkflowGlyphs = {
 	pointer: "▸",
+	openPointer: "▾",
 	tick: "✔",
 	cross: "✘",
 	running: "⟳",
@@ -110,6 +114,7 @@ export const UNICODE_GLYPHS: WorkflowGlyphs = {
  */
 export const ASCII_GLYPHS: WorkflowGlyphs = {
 	pointer: ">",
+	openPointer: "v",
 	tick: "√",
 	cross: "×",
 	running: "*",
@@ -171,14 +176,8 @@ export interface WorkflowCardInput {
 	width?: number;
 	/** Swap in the ASCII glyph tier for terminals without unicode. */
 	ascii?: boolean;
-	/**
-	 * Lead with `▸ SubagentWorkflow`.
-	 *
-	 * True where the card stands alone — the session entry a flag-launched run
-	 * writes, which has no tool call above it to say what it is. False as a tool
-	 * result, where the call line directly above already does.
-	 */
-	showToolTitle?: boolean;
+	/** Standalone entry disclosure. A live tool result has its own call row and always shows progress. */
+	entry?: "collapsed" | "expanded";
 }
 
 /* ------------------------------------------------------------------------- *
@@ -318,11 +317,55 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 	const totals = stats(input.progress, input.agentCount ?? 0);
 	const head = header(input.task, input.meta, groups, input.agentCount ?? 0, now);
 
-	const lines: WorkflowCardLine[] = [heading(head, width, input.showToolTitle ? glyphs.pointer : "")];
+	const pointer = input.entry === "expanded" ? glyphs.openPointer : input.entry ? glyphs.pointer : "";
+	const lines: WorkflowCardLine[] = [heading(head, width, pointer)];
+	let lastAlert: WorkflowCardLine | undefined;
+	function alert(text: string, color: "error" | "warning") {
+		if (lastAlert && lineWidth(lastAlert) + visibleWidth(text) <= width) {
+			lastAlert.push({ text, color });
+		} else {
+			lastAlert = clampLine([{ text, color }], width);
+			lines.push(lastAlert);
+		}
+	}
 
-	if (head.subtext) lines.push(clampLine([{ text: `  ${head.subtext}`, color: "dim" }], width));
+	if (input.entry === "collapsed") {
+		// A script can finish successfully with child errors or fallback routes.
+		if (totals.failedCount) {
+			alert(`  ${glyphs.cross} ${totals.failedCount} incomplete`, "error");
+		}
+		for (const { carrier, count } of groupFallbackFlags(agents.filter(hasFallback))) {
+			const text = withLeadingFlag(`  ${glyphs.warning} `, fallbackFlagText(count, carrier), "", width);
+			alert(text, "warning");
+		}
+	} else {
+		if (head.subtext) lines.push(clampLine([{ text: `  ${head.subtext}`, color: "dim" }], width));
+		appendDetails(lines, groups, logs, glyphs, width);
+	}
 
-	// ---- Phase tree ----
+	const totalTokens = input.totalTokens ?? agents.reduce((sum, entry) => sum + (entry.tokens ?? 0), 0);
+	const warning = sizeWarning({
+		scheduledAgents: Math.max(input.agentCount ?? 0, totals.total),
+		startedAgents: totals.started,
+		totalTokens,
+		agentCap: input.agentCap,
+		tokenCap: input.tokenCap,
+	});
+	if (warning) {
+		const stop = input.entry ? "" : " · /agents → Workflows to stop";
+		alert(`  ${glyphs.warning} Large workflow${stop}`, "warning");
+	}
+	return lines;
+}
+
+/** The phase tree and logs shared by tool results and open transcript entries. */
+function appendDetails(
+	lines: WorkflowCardLine[],
+	groups: PhaseGroup[],
+	logs: string[],
+	glyphs: WorkflowGlyphs,
+	width: number,
+): void {
 	// Stats line up in one column across the whole card, not per group, so the
 	// eye can scan them; a label past the cap just pushes its own stats along.
 	const labelColumn = Math.min(
@@ -352,18 +395,22 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 		const rail = lastGroup ? "  " : `${glyphs.vertical} `;
 		group.agents.forEach((entry, agentIndex) => {
 			const lastAgent = agentIndex === group.agents.length - 1;
-			const flag = entry.modelTier || hasFallback(entry) ? fallbackFlagText(1, entry) : "";
+			const warning = hasFallback(entry);
+			const flag = entry.modelTier || warning ? fallbackFlagText(1, entry) : "";
+			const flagColor = warning ? "warning" : "dim";
 			const segments: WorkflowCardLine = [
 				{ text: "  " },
 				{ text: rail, color: "dim" },
 				{ text: `${lastAgent ? glyphs.lastBranch : glyphs.branch} `, color: "dim" },
 				rowGlyph(entry, glyphs),
 				{ text: " " },
-				// Leading, ahead of the label: the row is clamped from the right.
-				...(flag ? [{ text: `${flag} `, color: hasFallback(entry) ? ("warning" as const) : ("dim" as const) }] : []),
 			];
-
-			const pad = Math.max(0, labelColumn - visibleWidth(entry.label) - (flag ? visibleWidth(flag) + 1 : 0));
+			// Give a long tier its own line before it crowds the agent name out of the tree.
+			const indent = lineWidth(segments);
+			const labelWidth = visibleWidth(entry.label);
+			const inline = flag && indent + visibleWidth(flag) + 1 + Math.min(6, labelWidth) <= width;
+			if (inline) segments.push({ text: `${flag} `, color: flagColor });
+			const pad = Math.max(0, labelColumn - labelWidth - (inline ? visibleWidth(flag) + 1 : 0));
 			segments.push({ text: entry.label });
 			let room = width - lineWidth(segments) - pad;
 			const statParts = agentStatSegments(entry);
@@ -379,6 +426,11 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 				room -= size;
 			}
 			lines.push(clampLine(segments, width));
+			if (flag && !inline) {
+				const note = warning ? withLeadingFlag("", flag, "", width) : flag;
+				const space = Math.min(indent, width - visibleWidth(note));
+				if (space >= 0) lines.push([{ text: " ".repeat(space) + note, color: flagColor }]);
+			}
 		});
 	});
 
@@ -390,26 +442,6 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
 			lines.push(clampLine([{ text: `     ${continuation}`, color: "dim" }], width));
 		}
 	}
-
-	// ---- Size warning ----
-	const totalTokens = input.totalTokens ?? agents.reduce((sum, entry) => sum + (entry.tokens ?? 0), 0);
-	const warning = sizeWarning({
-		scheduledAgents: Math.max(input.agentCount ?? 0, totals.total),
-		startedAgents: totals.started,
-		totalTokens,
-		agentCap: input.agentCap,
-		tokenCap: input.tokenCap,
-	});
-	if (warning) {
-		lines.push(
-			clampLine(
-				[{ text: `  ${glyphs.warning} Large workflow · /agents → Workflows to stop`, color: "warning" }],
-				width,
-			),
-		);
-	}
-
-	return lines;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -454,12 +486,14 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Comp
 /**
  * The card for a session entry, from the JSON a flag-launched run persisted.
  *
- * The same layout the tool result uses, not a second one — the only difference
- * is `showToolTitle`, because a session entry stands alone and nothing above it
- * says what it is. Returns undefined for an entry with no data, which is what
- * pi's renderer contract wants for "nothing to draw".
+ * Pi rebuilds the entry on each disclosure change. The saved data stays intact.
+ * Return undefined for an empty entry so Pi skips it.
  */
-export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, theme: Theme): Component | undefined {
+export function renderWorkflowEntryCard(
+	data: WorkflowEntryData | undefined,
+	theme: Theme,
+	expanded: boolean,
+): Component | undefined {
 	if (!data) return undefined;
 	return renderWorkflowCard(
 		{
@@ -473,7 +507,7 @@ export function renderWorkflowEntryCard(data: WorkflowEntryData | undefined, the
 			meta: data.meta,
 			agentCount: data.agentCount,
 			totalTokens: data.totalTokens,
-			showToolTitle: true,
+			entry: expanded ? "expanded" : "collapsed",
 		},
 		theme,
 	);

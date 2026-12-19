@@ -1305,8 +1305,41 @@ describe("--subagents-workflow-file", () => {
 		const text = rendered.render(100).join("\n");
 		expect(rendered.render(29)[0]).toMatch(/from-file +.*done$/);
 		expect(text).toContain("from-file");
-		expect(text).toContain("step");
+		expect(text).not.toContain("step");
 		expect(text).toContain("1/1 agent");
+	});
+
+	it("folds the persisted entry to its header until tool output is expanded", () => {
+		const booted = bootPi();
+		subagentsExtension(booted.pi);
+		const renderer = booted.entryRenderers.get(WORKFLOW_ENTRY_TYPE);
+		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+		const entry = {
+			data: {
+				name: "from-file",
+				status: "completed",
+				startTime: 0,
+				endTime: 1000,
+				agentCount: 1,
+				totalTokens: 0,
+				progress: [
+					{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" },
+					{ type: "workflow_log", message: "scanned" },
+				],
+			},
+		};
+		const collapsed = renderer(entry, { expanded: false }, theme);
+		expect(collapsed.render(29)).toEqual([expect.stringMatching(/^▸ from-file +.*done$/)]);
+		expect(collapsed.render(100)).toEqual([
+			expect.stringMatching(/^▸ SubagentWorkflow +from-file +1\/1 agent .*done$/),
+		]);
+
+		const expanded = renderer(entry, { expanded: true }, theme).render(100).join("\n");
+		expect(expanded).toMatch(/^▾ SubagentWorkflow +from-file/);
+		expect(expanded).toContain("✔ step");
+		expect(expanded).toContain("scanned");
+		// Pi rebuilds the entry on each toggle, so folding again restores the header.
+		expect(renderer(entry, { expanded: false }, theme).render(100)).toEqual(collapsed.render(100));
 	});
 });
 

@@ -48,6 +48,22 @@ export function fallbackFlagText(count = 1, carrier?: FallbackCarrier): string {
 		: `[fallback${suffix}]`;
 }
 
+/** Count equal flags together, keeping healthy routes separate from substitutions. */
+export function groupFallbackFlags(
+	carriers: readonly FallbackCarrier[],
+): { carrier: FallbackCarrier; count: number }[] {
+	const groups = new Map<string, { carrier: FallbackCarrier; count: number }>();
+	for (const carrier of carriers) {
+		const warning = hasFallback(carrier);
+		if (!carrier.modelTier && !warning) continue;
+		const key = `${warning}:${fallbackFlagText(1, carrier)}`;
+		const group = groups.get(key);
+		if (group) group.count++;
+		else groups.set(key, { carrier, count: 1 });
+	}
+	return [...groups.values()];
+}
+
 /** The themed tier identity or actionable fallback flag for `carrier`. */
 export function fallbackFlag(theme: FlagTheme, carrier: FallbackCarrier | undefined, count = 1): string {
 	if (carrier?.modelTier) return theme.fg(hasFallback(carrier) ? "warning" : "dim", fallbackFlagText(count, carrier));

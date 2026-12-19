@@ -1,7 +1,13 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { TierDisclosure } from "../../src/model-tiers.ts";
-import { fallbackFlag, fallbackFlagText, hasFallback, withLeadingFlag } from "../../src/ui/fallback-flag.ts";
+import {
+	fallbackFlag,
+	fallbackFlagText,
+	groupFallbackFlags,
+	hasFallback,
+	withLeadingFlag,
+} from "../../src/ui/fallback-flag.ts";
 
 const FLAG = fallbackFlagText(); // "[fallback]", 10 columns
 const REST = "R".repeat(100);
@@ -68,5 +74,17 @@ describe("hasFallback", () => {
 		const tier = { kind: "exhausted", tier: "deep", block: {}, skipped: [] } as unknown as TierDisclosure;
 		expect(hasFallback({ modelTier: tier })).toBe(false);
 		expect(fallbackFlag(theme, { modelTier: tier })).toBe("<dim>[@deep exhausted]");
+	});
+});
+
+describe("groupFallbackFlags", () => {
+	it("counts equal flags once and leaves out carriers with nothing to flag", () => {
+		const tier = { kind: "unavailable", tier: "cheap", tried: [] } as unknown as TierDisclosure;
+		const rerouted = { modelNote: "rerouted" };
+		const groups = groupFallbackFlags([{}, rerouted, { modelTier: tier }, { modelNote: "again" }, {}]);
+		expect(groups).toEqual([
+			{ carrier: rerouted, count: 2 },
+			{ carrier: { modelTier: tier }, count: 1 },
+		]);
 	});
 });

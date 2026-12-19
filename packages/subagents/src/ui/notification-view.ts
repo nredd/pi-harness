@@ -16,7 +16,7 @@ import { type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@e
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
 import type { NotificationDetails } from "../types.ts";
 import { formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
-import { fallbackFlag, fallbackFlagText, hasFallback } from "./fallback-flag.ts";
+import { fallbackFlag, groupFallbackFlags } from "./fallback-flag.ts";
 
 /** Lines of the result preview shown when expanded. */
 const EXPANDED_PREVIEW_LINES = 30;
@@ -59,14 +59,9 @@ export function groupSummary(all: NotificationDetails[], theme: Theme): string {
 	const names = all.map((d) => `${icon(d, theme)} ${d.description}`).join(theme.fg("dim", ", "));
 	// In the heading, ahead of the member list that truncation eats from the end,
 	// so a fallback member listed last is still counted.
-	const groups = new Map<string, { carrier: NotificationDetails; count: number }>();
-	for (const carrier of all.filter((d) => d.modelTier !== undefined || hasFallback(d))) {
-		const key = `${hasFallback(carrier)}:${fallbackFlagText(1, carrier)}`;
-		const group = groups.get(key);
-		if (group) group.count++;
-		else groups.set(key, { carrier, count: 1 });
-	}
-	const flags = [...groups.values()].map(({ carrier, count }) => fallbackFlag(theme, carrier, count)).join(" ");
+	const flags = groupFallbackFlags(all)
+		.map(({ carrier, count }) => fallbackFlag(theme, carrier, count))
+		.join(" ");
 	const flag = flags ? ` ${flags}` : "";
 	const deferredCount = all.filter((d) => d.deferredTodos?.length).length;
 	const deferredFlag = deferredCount

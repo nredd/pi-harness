@@ -682,8 +682,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// result uses, not a second one. Custom entries with no registered renderer
 	// are silently dropped by the host, which is why this is registered at
 	// activation rather than lazily.
-	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
-		renderWorkflowEntryCard(entry.data, theme),
+	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, options, theme) =>
+		renderWorkflowEntryCard(entry.data, theme, options.expanded),
 	);
 
 	// Registered at activation; READ from session_start. The host applies CLI
