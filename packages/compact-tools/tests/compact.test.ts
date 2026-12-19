@@ -81,6 +81,7 @@ interface RenderOptions {
 	error?: boolean;
 	width?: number;
 	argsComplete?: boolean;
+	outputPad?: number;
 }
 
 function asRenderers(def: unknown): ToolRenderers | undefined {
@@ -120,13 +121,13 @@ function createComponent(
 	toolName: string,
 	args: Record<string, unknown>,
 	result: ResultInput | undefined,
-	{ definition, error = false, argsComplete = Boolean(result) }: RenderOptions = {},
+	{ definition, error = false, argsComplete = Boolean(result), outputPad }: RenderOptions = {},
 ) {
 	const component = new ToolExecutionComponent(
 		toolName,
 		`id-${toolName}-${Math.random()}`,
 		args,
-		{},
+		{ outputPad },
 		asRenderers(definition),
 		ui,
 		cwd,
@@ -1099,6 +1100,7 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	// Errored grep detaches so the error is surfaced standalone.
 	const readLines = plain(read.render(78));
 	const failedLines = plain(failed.render(78));
+	assert.ok(failed.render(78)[1]?.includes("\x1b[48;"), "a failure keeps its highlighted row");
 	assert.match(readLines[1] ?? "", /^▸ read src\/a\.ts/);
 	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
 	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
@@ -1127,7 +1129,152 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	assert.ok(bottom && !bottom.includes("\x1b["), `bottom spacer must be transparent: ${JSON.stringify(bottom)}`);
 });
 
-test("a live group shows partial pending work as N running", async () => {
+test("one muted line grows from a single call to the current work and settles in place", async () => {
+	resetGrouping();
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	const shell = resolveTool("bash", () => createBashToolDefinition(cwd));
+	const first = createComponent("read", { path: "notes.md" }, undefined, { definition: read, outputPad: 0 });
+	const activity = () => {
+		const rows = first.render(80);
+		assert.equal(rows.length, 2);
+		const line = rows[1] ?? "";
+		assert.ok(!line.includes("\x1b[48;"), "no background block");
+		assert.ok(!line.includes("\x1b[1m"), "no bold");
+		assert.ok(line.includes("\x1b[38;"), "one muted foreground");
+		assert.equal(visibleWidth(line), 80);
+		return stripTerminalSequences(line).trimEnd();
+	};
+	assert.equal(activity(), "  ▸ read …");
+	first.setArgsComplete();
+	first.markExecutionStarted();
+	assert.equal(activity(), "  ▸ read notes.md · reading…");
+	first.updateResult({ content: [{ type: "text", text: "one line" }], details: {}, isError: false }, false);
+	assert.equal(activity(), "  ▸ read notes.md · 1 line");
+
+	const second = createComponent("bash", { command: "echo unfinished" }, undefined, { definition: shell });
+	await tick();
+	assert.equal(activity(), "  ▸ 2 calls · Running…");
+	second.updateArgs({ command: "npm test" });
+	second.setArgsComplete();
+	second.markExecutionStarted();
+	await tick();
+	assert.equal(activity(), "  ▸ 2 calls · Running npm test");
+	// A queued call must not displace the one that is executing.
+	const third = createComponent("read", { path: "other.md" }, undefined, { definition: read });
+	await tick();
+	assert.equal(activity(), "  ▸ 3 calls · Running npm test");
+	second.updateResult({ content: [{ type: "text", text: "ok" }], details: {}, isError: false }, false);
+	await tick();
+	assert.equal(activity(), "  ▸ 3 calls · Reading…");
+	third.setArgsComplete();
+	third.markExecutionStarted();
+	assert.equal(activity(), "  ▸ 3 calls · Reading other.md");
+	third.updateResult({ content: [{ type: "text", text: "one line" }], details: {}, isError: false }, false);
+	await tick();
+	assert.match(activity(), /^ {2}▸ 3 calls · read 2 · bash 1 · notes\.md \+2$/);
+	assert.equal(stripTerminalSequences(first.render(20)[1] ?? "").trimEnd(), "▸ 3 calls");
+	assert.deepEqual(second.render(80), []);
+	assert.deepEqual(third.render(80), []);
+
+	first.setExpanded(true);
+	assert.ok(first.render(80)[1]?.includes("\x1b[48;"), "ctrl+o keeps the tinted card");
+	assert.ok(plain(first.render(80)).some((line) => line.includes("other.md")));
+	first.setExpanded(false);
+	assert.match(activity(), /^ {2}▸ 3 calls/);
+});
+
+test("only a collapsed compact call that did not fail drops its block", () => {
+	const read = resolveTool("read", () => createReadToolDefinition(cwd));
+	const ok = { content: [{ type: "text", text: "one line" }], details: {} };
+	const tinted = (lines: readonly string[]) => lines.slice(1).map((line) => line.includes("\x1b[48;"));
+	const texts = (lines: readonly string[]) => lines.slice(1).map((line) => stripTerminalSequences(line).trimEnd());
+
+	const quiet = renderWith("read", { path: "a.ts" }, ok, { definition: read });
+	assert.deepEqual(texts(quiet), ["   ▸ read a.ts · 1 line"]);
+	assert.deepEqual(tinted(quiet), [false]);
+	resetGrouping();
+	assert.deepEqual(texts(renderWith("read", { path: "a.ts" }, ok, { definition: read, width: 30 })), [" ▸ read a.ts"]);
+
+	resetGrouping();
+	const failed = renderWith("read", { path: "a.ts" }, ok, { definition: read, error: true });
+	assert.deepEqual(texts(failed), [" ✗ read a.ts", "   ✗ one line"]);
+	assert.deepEqual(tinted(failed), [true, true]);
+
+	resetGrouping();
+	assert.ok(tinted(renderWith("read", { path: "a.ts" }, ok, { definition: read, expanded: true })).every(Boolean));
+
+	resetGrouping();
+	const config = createDefaultConfig();
+	config.tools.read = { mode: "preview" };
+	setConfig(config);
+	const preview = renderWith("read", { path: "a.ts" }, ok, { definition: resolveTool("read", () => undefined) });
+	assert.deepEqual(texts(preview), [" ▸ read a.ts · 1 line", "   one line"]);
+	assert.deepEqual(tinted(preview), [true, true]);
+});
+
+test("the current action stays on one line at every width", async () => {
+	resetGrouping();
+	const first = createComponent(
+		"read",
+		{ path: "intro.md" },
+		{ content: [], details: {} },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)), outputPad: 0 },
+	);
+	const second = createComponent("bash", { command: `printf '\\n'\n  ${"文".repeat(80)}` }, undefined, {
+		definition: resolveTool("bash", () => createBashToolDefinition(cwd)),
+		argsComplete: true,
+	});
+	second.markExecutionStarted();
+	await tick();
+	for (let width = 1; width <= 140; width++) {
+		const lines = first.render(width);
+		assert.equal(lines.length, 2);
+		const title = plain(lines)[1] ?? "";
+		assert.ok(visibleWidth(lines[1] ?? "") <= width);
+		assert.doesNotMatch(title, /[\n\r]|intro/);
+		if (width >= 9) assert.match(title, /^▸ 2 calls/);
+		if (width >= 20) assert.match(title, /^▸ 2 calls · Running/);
+		if (width >= 34) assert.match(title, /^▸ 2 calls · Running printf /);
+	}
+	assert.equal(plain(first.render(19))[1], "▸ 2 calls");
+	assert.match(plain(first.render(54))[1] ?? "", /^▸ 2 calls · Running printf .*…$/);
+});
+
+test("live actions name the work and withhold arbitrary tool arguments", async () => {
+	const actions: [string, Record<string, unknown>, string][] = [
+		["read", { path: "a.ts" }, "Reading a.ts"],
+		["write", { path: "out.txt" }, "Writing out.txt"],
+		["edit", { path: "next.txt" }, "Editing next.txt"],
+		["grep", { pattern: "alpha" }, 'Searching "alpha"'],
+		["ls", { path: "src" }, "Listing src"],
+		["find", { pattern: "*.ts" }, 'Finding "*.ts"'],
+		["powershell", { command: "Get-Date" }, "Running Get-Date"],
+		["update_steps", { steps: [] }, "Updating steps"],
+		["memory_write", { content: "example body" }, "Saving memory"],
+		["sample_tool", { value: "example input" }, "Running sample_tool"],
+	];
+	for (const [name, args, action] of actions) {
+		resetGrouping();
+		const config = createDefaultConfig();
+		config.tools[name] = { mode: "compact" };
+		setConfig(config);
+		const first = createComponent(
+			"read",
+			{ path: "first.md" },
+			{ content: [], details: {} },
+			{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
+		);
+		const next = createComponent(name, args, undefined, {
+			definition: resolveTool(name, () => undefined),
+			argsComplete: true,
+		});
+		next.markExecutionStarted();
+		await tick();
+		assert.equal(plain(first.render(80))[1], `▸ 2 calls · ${action}`);
+	}
+});
+
+test("a live group shows the pending read instead of an earlier target", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const done = createComponent(
@@ -1142,9 +1289,10 @@ test("a live group shows partial pending work as N running", async () => {
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
+	assert.equal(plain(done.render(78))[1], "▸ 2 calls · Reading…");
+	done.setExpanded(true);
 	const line = plain(done.render(78))[1];
-	assert.match(line ?? "", /^▸ 2 calls · read 2/);
-	assert.match(line ?? "", /· 1 running/);
+	assert.match(line ?? "", /^▾ 2 calls · read 2 · 1 running/);
 	assert.doesNotMatch(line ?? "", /· \d+(?:\.\d+)?(?:ms|s)\b/);
 });
 
@@ -1180,7 +1328,7 @@ test("a live group still counts a kind that left grouping.kinds", async () => {
 	assert.match(line ?? "", /src\/a\.ts \+1/);
 });
 
-test("a fully pending live group shows running… and no duration", async () => {
+test("a fully pending live group hides unfinished arguments and duration", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
@@ -1188,7 +1336,7 @@ test("a fully pending live group shows running… and no duration", async () => 
 	await tick();
 
 	const line = plain(first.render(60))[1];
-	assert.match(line ?? "", /^▸ 2 calls · running…$/);
+	assert.equal(line, "▸ 2 calls · Reading…");
 });
 
 test("a failed and pending group shows both states", async () => {
@@ -1225,20 +1373,20 @@ test("a failed and pending group shows both states", async () => {
 	assert.doesNotMatch(line ?? "", /1 passed/);
 });
 
-test("group head drops metadata at narrow width breakpoints", async () => {
+test("the collapsed header names the current action and expands to the full breakdown", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
 	const first = createComponent("read", { path: "src/a.ts" }, undefined, { definition });
 	createComponent("read", { path: "src/b.ts" }, undefined, { definition });
 	await tick();
 
-	const at40 = plain(first.render(40))[1];
-	assert.equal(at40, "▸ 2 calls");
-	assert.equal(plain(first.render(52))[1], "▸ 2 calls · running…");
-	assert.match(plain(first.render(62))[1] ?? "", /^▸ 2 calls · read 2 · running…$/);
-	assert.match(plain(first.render(72))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(78))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(120))[1] ?? "", /^▸ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	for (const width of [40, 52, 62, 72, 78, 120]) assert.equal(plain(first.render(width))[1], "▸ 2 calls · Reading…");
+	first.setExpanded(true);
+	assert.equal(plain(first.render(40))[1], "▾ 2 calls");
+	assert.equal(plain(first.render(52))[1], "▾ 2 calls · running…");
+	assert.match(plain(first.render(62))[1] ?? "", /^▾ 2 calls · read 2 · running…$/);
+	assert.match(plain(first.render(72))[1] ?? "", /^▾ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(120))[1] ?? "", /^▾ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
 });
 
 test("expanded groups clip across multiple text blocks", async () => {
@@ -1624,7 +1772,7 @@ test("a streaming member keeps the run pending until its final result", async ()
 		true,
 	);
 	await tick();
-	assert.match(plain(first.render(78))[1] ?? "", /· 1 running/);
+	assert.equal(plain(first.render(78))[1], "▸ 2 calls · Reading src/a.ts");
 
 	first.updateResult(
 		{ content: [{ type: "text", text: "src/a.ts · lines 1-1 of 1" }], details: {}, isError: false },

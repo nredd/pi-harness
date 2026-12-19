@@ -1,5 +1,19 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+
+/** Narrower rows give the indent back to the text. */
+const ACTIVITY_INDENT_MIN_WIDTH = 32;
+
+/**
+ * Collapsed activity between messages: one muted foreground on the transcript
+ * background. A single call and the run it grows into share the same indent, so the
+ * disclosure arrow stays in one column. `title` fits itself to the width it is given.
+ */
+export function activityLine(theme: Theme, width: number, title: (available: number) => string): string {
+	const indent = width >= ACTIVITY_INDENT_MIN_WIDTH ? "  " : "";
+	return theme.fg("muted", indent + stripTerminalSequences(title(width - indent.length)));
+}
 
 /** Callback that produces unframed lines for a given inner column width. */
 export type LineBuilder = (width: number) => string[];

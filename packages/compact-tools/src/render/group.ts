@@ -1,6 +1,6 @@
 import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
 	type GroupMember,
@@ -14,11 +14,14 @@ import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts"
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
+/** Room for ` · Running…`, below which a clipped action says nothing. */
+const ACTION_MIN_WIDTH = 11;
 
 function groupMembers(group: ToolGroup): GroupMember[] {
 	return group.members.filter((member) => !member.detached);
@@ -216,8 +219,41 @@ function groupCounts(members: readonly GroupMember[]): string {
 	return parts.join(" · ");
 }
 
-function pendingCount(members: readonly GroupMember[]): number {
-	return members.filter((member) => !member.restored && !isSettled(member.state)).length;
+function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
+	return members.filter((member) => !member.restored && !isSettled(member.state));
+}
+
+const ACTION_VERBS = new Map([
+	["read", "Reading"],
+	["write", "Writing"],
+	["edit", "Editing"],
+	["ls", "Listing"],
+	["grep", "Searching"],
+	["find", "Finding"],
+	["bash", "Running"],
+	["powershell", "Running"],
+]);
+const ACTION_PHRASES = new Map([
+	["update_steps", "Updating steps"],
+	["memory_write", "Saving memory"],
+]);
+
+/** What a pending call is doing, with its target once the arguments are complete. */
+function currentAction(member: GroupMember): string {
+	const { toolName, context, state } = member;
+	const verb = ACTION_VERBS.get(toolName);
+	// Other tools take arbitrary arguments, so their name is the concise label.
+	if (!verb) return ACTION_PHRASES.get(toolName) ?? `Running ${toolName}`;
+	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
+	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
+	const target = drafting ? "" : memberTarget(member);
+	return target ? `${verb} ${target}` : `${verb}…`;
+}
+
+/** The call to name in a growing header: the latest one executing, else the latest one queued. */
+function activeMember(pending: readonly GroupMember[]): GroupMember | undefined {
+	const executing = pending.filter((member) => member.context?.executionStarted || member.state.hasResult);
+	return executing.at(-1) ?? pending.at(-1);
 }
 
 function groupTargets(members: readonly GroupMember[]): string[] {
@@ -247,7 +283,16 @@ function groupTitle(
 		if (member.state.isError) failures++;
 		else if (isSettled(member.state)) passed++;
 	}
-	const pending = group.closed ? 0 : pendingCount(members);
+	const running = group.closed ? [] : pendingMembers(members);
+	const pending = running.length;
+	const active = activeMember(running);
+	// While the run grows, the count stays put and the work in progress follows it.
+	if (!expanded && failures === 0 && active) {
+		const label = `▸ ${count} calls`;
+		const action = `${label} · ${currentAction(active)}`;
+		const fits = width >= visibleWidth(label) + ACTION_MIN_WIDTH;
+		return truncateToWidth(fits ? action : label, width, "…", false);
+	}
 	const parts: string[] = [];
 	if (width >= 60) {
 		parts.push(theme.fg("accent", theme.bold(groupCounts(members))));
@@ -460,10 +505,17 @@ export class GroupCard implements Component {
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
-				const lines = [painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg)];
 				const error = groupErrorLine(this.theme, members, innerWidth);
-				if (error) lines.push(painted(`  ${error}`, groupBg));
-				return lines;
+				if (error === undefined) {
+					const title = activityLine(this.theme, innerWidth, (available) =>
+						groupTitle(this.theme, this.group, members, available, false),
+					);
+					return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
+				}
+				return [
+					painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg),
+					painted(`  ${error}`, groupBg),
+				];
 			}
 
 			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];
