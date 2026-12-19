@@ -1,6 +1,7 @@
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { NotificationDetails } from "../../src/types.ts";
-import { groupSummary, noticeSummary, renderNotification } from "../../src/ui/notification-view.ts";
+import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 
@@ -44,6 +45,21 @@ describe("collapsed notice", () => {
 
 	it("singularises one tool", () => {
 		expect(render(details({ toolUses: 1 }), false)[0]).toContain("1 tool ·");
+	});
+
+	it("drops optional stats whole and keeps the resume action ahead of long titles", () => {
+		const d = details();
+		const fields = ["✓ audit the RPC path", "12 tools", "33.8k token", "~$0.0042", "41.2s"];
+		for (let width = 20; width <= 75; width++) {
+			const line = stripTerminalSequences(render(d, false, true, width)[0]!);
+			const largest = fields
+				.map((_, i) => fields.slice(0, i + 1).join(" · "))
+				.filter((s) => visibleWidth(s) <= width)
+				.at(-1);
+			expect(line).toBe(largest);
+		}
+		const failure = details({ description: "Check the layout ".repeat(10), resumeHint: "retry", status: "error" });
+		expect(render(failure, false, true, 54)[0]).toContain("resume a1 to continue");
 	});
 
 	it("draws no disclosure marker of its own", () => {
@@ -125,7 +141,8 @@ describe("grouped notice", () => {
 	it("expands to a block per agent, then the total when cost is on", () => {
 		const lines = render(group, true);
 		expect(lines[0]).toBe("3 agents finished · ✓ a, ✓ b, ✗ c");
-		expect(lines).toContain(noticeSummary(group, theme, true));
+		expect(lines).toContain("✓ a");
+		expect(lines.filter((line) => line.includes("12 tools"))).toHaveLength(3);
 		expect(lines.filter((l) => l.startsWith("✓ b") || l.startsWith("✗ c"))).toHaveLength(2);
 		expect(lines.at(-1)).toMatch(/in total$/);
 	});
@@ -144,9 +161,9 @@ describe("grouped notice", () => {
 });
 
 describe("expanded notice", () => {
-	it("keeps the summary first, then stats, the preview and nothing else without a transcript", () => {
+	it("shows stats once under the description, then the preview without a transcript", () => {
 		const lines = render(details(), true);
-		expect(lines[0]).toBe("✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
+		expect(lines[0]).toBe("✓ audit the RPC path");
 		expect(lines[1]).toBe("  ↻5 · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
 		expect(lines.slice(2)).toEqual(["  line one", "  line two"]);
 	});

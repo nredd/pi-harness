@@ -237,9 +237,13 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
+On a crowded row, `Interacted with` and the description yield to the agent and its state.
+Replay uses the terminal record for that launch id. A launch without a live record or a
+known outcome reads `launched in background` without a spinner or timer.
+
 ### FleetView
 
-FleetView starts **collapsed**, rendering exactly one line below the editor, with no overflow rows or blank spacer. Always-collapsed is deliberate: it saves space even for one agent and avoids resizing when a fan-out crosses a threshold. `ctrl+shift+a` toggles it; the settled explicit choice is recorded as a versioned `subagents:fleet-state` custom entry, outside model context.
+FleetView starts **collapsed**, rendering exactly one line below the editor, with no overflow rows or blank spacer. A failed step counts in the leading `[N failed]` flag, and skipped steps get their own count (`[1 failed] [2/4] steps · 1 skipped`, `[2/4] ⊘1` when narrow). When every step is done and nothing else is listed or flagged, hosts with a status slot show `✓ 3/3 ctrl+shift+a` in the footer instead of the row; the shortcut and arrows still open the list, and the row returns as soon as other work, an alert or an unfinished step appears. Always-collapsed is deliberate: it saves space even for one agent and avoids resizing when a fan-out crosses a threshold. `ctrl+shift+a` toggles it; the settled explicit choice is recorded as a versioned `subagents:fleet-state` custom entry, outside model context.
 
 Auto-repeat events are ignored. A 300ms quiet period coalesces rapid toggles (net-no-change bursts write nothing); shutdown flushes the final choice before the activation loses its context. This bounds writes per burst, not all-time size of the host's append-only journal. The last valid choice on the active branch survives ticks, widget resets, `/reload`, and restarting/resuming that session. A fresh session defaults to collapsed. Temporary arrow navigation writes no state entry. This uses the fleet's existing focus-aware terminal-input handler, like its arrows and the foreground `ctrl+b` handoff; there is no subagent key-rebinding setting. Todo's `ctrl+shift+t`, monitors' `ctrl+shift+m`, and pi's `ctrl+o` keep their existing roles.
 
@@ -264,11 +268,10 @@ Failed/parked/paused-workflow/fallback counts lead in a shared, uncut flag; at n
 
 At an empty prompt, `↓` or `←` temporarily reveals the list and starts navigation. `Esc`, selecting `main`, or typing returns to the explicit disclosure choice; dialogs and conversation overlays keep their keys. `ctrl+shift+a` while navigating collapses and returns to the editor. The separate above-editor activity widget (`widgetMode`) and transcript/result/notice renderers are unchanged.
 
-Expanded, the existing navigable list renders **below** the editor:
+The expanded list sits below the editor. The steps row shows the active title with a single right-aligned progress count. Long titles shorten to fit, and narrower views use shorter keyboard hints.
 
 ```
-  esc to interrupt · ← for tasks · ↓ to manage · ctrl+shift+a to collapse
-
+  ← for tasks · ↓ to manage · ctrl+shift+a to collapse
   ● main
   ○ workflow         audit-src                    12/40 agents · 32s · ↓ 26.4k tokens
   ○ general-purpose  Sleep then report 1          ▶ running · 11s · ↓ 13.1k tokens
@@ -284,12 +287,15 @@ With [`showModel`](#persistent-settings) on, each row names the model and thinki
 
 In fullscreen mode (pi's default), opening an agent from FleetView, `/agents`, or the workflow inspector fills the terminal. Regular mode keeps the centered floating viewer and keyboard controls. Neither mode replaces the main session or pauses either agent. Escape returns to the previous view; while composing, the first Escape cancels the draft.
 
+If the agent finishes while you type, the viewer keeps your draft and shows `unsent`. Press `Esc` to discard it. Pressing `Enter` again leaves the draft in place.
+
 In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 
 - Mouse-wheel scrolling. Scrolling up pauses automatic following; reaching the bottom resumes it.
 - A single-column scrollbar using pi's `│` track, `┃` thumb, and theme colors. The thumb becomes `█` while hovered or dragged. Track clicks page; holding and moving also drags.
 - pi's `/settings → Fullscreen scrollbar` preference applies to the observer: `auto` appears on scrolling or hovering and hides after one second of inactivity; `always` reserves a column and stays visible even when the conversation fits; `hidden` removes the rail and its mouse target. The observer reads the main session's settings when opened, without changing them.
 - Clickable footer controls for steering, stopping, Markdown mode, and closing. Stopping still takes two presses, as with `x`.
+- The conversation footer drops the line count and long navigation hints as the window narrows. Escape and any pending stop confirmation take priority.
 - Keyboard navigation and steering as before. Mouse scrolling also works while composing a steering message.
 - The bottom divider stays pinned above the footer (and steering composer when open). While scrolled away, a centered `[ ↓ N new messages · Ctrl+End ]` indicator within the divider counts new conversation messages, not streaming updates. Before any arrive, it reads `[ ↓ Jump to latest message · Ctrl+End ]`. Click it or press `Ctrl+End` to resume following and clear the count, without losing an open steering draft.
 
@@ -306,6 +312,8 @@ While a model call is in flight, the widget, the fleet row and the conversation 
 | `thinking · 2m41s` | the call has been thinking (no text yet) for 2m41s |
 | `writing · 3.2k tok` | it is writing text or tool-call arguments; the figure is an estimate (characters / 4) until the provider reports usage |
 | `stalled? · 2m41s` | no stream event of any kind for 2 minutes (the time is the silence, not the call) |
+
+The widget's activity line and the conversation viewer show that per-call time beside the activity word. The collapsed and expanded `Agent` row and the FleetView row already carry the agent's total elapsed time, so there the activity is a bare word and the row has one duration: `thinking · 38s · 51.9k token`, `stalled? · 5m12s · 51.9k token`.
 
 Tools running take precedence (`reading…`, `running command…`). Activity is tracked for spawns made through the `Agent` tool, RPC and mentions, and for foreground and background resumes. Each resume gets fresh text/model-call tracking and turn counts; physical-model labels follow the assistant messages.
 
@@ -400,6 +408,8 @@ Individual agent calls and control tools (`get_subagent_result`, `steer_subagent
 | **Interaction** | `▸ Interacted with @plan · Type: Plan \| Status: completed \| Tool uses: 3 \| 12.4k token \| Duration: 12.3s` / `▸ Interacted with @plan · error: …` |
 
 Completed results can be expanded (ctrl+o in pi) to show the full agent output inline.
+Single collapsed notices use the matching run's shorter `@name` when available. Statistics
+drop as whole fields on narrow screens. Expand to see the description and one set of stats.
 
 For a new `Agent` call, transcript directory and initial entry creation must succeed before the child is queued or started. A setup error fails the call without launching a child; subsequent streaming writes remain best effort. Nested `Agent` calls report the setup error inline.
 
@@ -1210,11 +1220,11 @@ The `~` marks it as pi's estimate rather than a billed figure. **A cost is shown
 
 Independent of `reportUsage`: this one is what you read, that one is what your session counts. Toggle via `/agents → Settings → Show cost`; applied live.
 
-**Show model** (`showModel`, default `false`): whether the widget's running rows and the [FleetView](#fleetview) rows name the model driving each agent and the thinking level it is running at. Toggling it refreshes both. The widget row, then the FleetView row. Both write the level `think:high` so it cannot read as a duplicate of the live `thinking · 4s` activity:
+**Show model** (`showModel`, default `false`): whether the widget's running rows and the [FleetView](#fleetview) rows name the model driving each agent and the thinking level it is running at. Toggling it refreshes both. The widget row, then the FleetView row. Both write the level `think:high` so it cannot read as a duplicate of the live `thinking` activity:
 
 ```text
 ├─ ⠹ Explore  inspect code · sonnet 4.6 · think:high · ↻3 · 8.2k token · 4.1s
-  ○ Explore  inspect code        ▶ running · sonnet 4.6 · think:high · thinking · 4s · 41s · ↓ 8.2k tokens
+  ○ Explore  inspect code        ▶ running · sonnet 4.6 · think:high · thinking · 41s · ↓ 8.2k tokens
 ```
 
 Off by default because the row already carries the description, turns, tool uses, tokens and elapsed time, and every character it gains is one the description loses on a narrow terminal. The other surfaces show the pair either way: the `Agent` tool result names the model beside its tags, and the conversation viewer's `↳` row spells out the canonical `provider/model-id`.

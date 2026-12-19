@@ -312,6 +312,118 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	disclosure(false, false);
 	expect(host.viewport().join("\n")).toContain("earlier lines");
 });
+it("replays a saved background launch by original id and keeps the verdict beside the handle", async () => {
+	stack = await GoalStack.create();
+	const h = await start(140, 32, [await stack.subagents()]);
+	const description = "Review the checklist and status in a detailed transcript ".repeat(3);
+	const args = {
+		subagent_type: "general-purpose",
+		name: "reader",
+		description,
+		prompt: "inspect layout",
+		run_in_background: true,
+	};
+	const call = fauxToolCall("Agent", args);
+	h.sessionManager.appendMessage(fauxAssistantMessage([call], { stopReason: "toolUse" }));
+	h.sessionManager.appendMessage({
+		role: "toolResult",
+		toolName: "Agent",
+		toolCallId: call.id,
+		timestamp: Date.now(),
+		isError: false,
+		content: [{ type: "text", text: "Agent started in background." }],
+		details: {
+			agentId: "original",
+			agentHandle: "reader",
+			displayName: "Agent",
+			subagentType: "general-purpose",
+			description,
+			toolUses: 0,
+			durationMs: 0,
+			tokens: "",
+			status: "background",
+		},
+	});
+	const saved = {
+		id: "original",
+		handle: "reader",
+		alias: "reader",
+		type: "general-purpose",
+		description,
+		status: "completed",
+	};
+	h.sessionManager.appendCustomEntry("subagents:record", saved);
+	h.sessionManager.appendCustomEntry("subagents:record", {
+		...saved,
+		id: "another",
+		status: "error",
+		error: "other outcome",
+	});
+	const notice = {
+		id: saved.id,
+		description,
+		status: saved.status,
+		toolUses: 3,
+		turnCount: 2,
+		totalTokens: 10,
+		durationMs: 3000,
+		resultPreview: "Headings checked",
+	};
+	h.sessionManager.appendCustomMessageEntry("subagent-notification", "Child finished", true, notice);
+	h.sessionManager.appendCustomEntry("subagents:record", {
+		...saved,
+		id: "brief",
+		description: "Lint",
+		alias: "code-checker",
+	});
+	h.sessionManager.appendCustomMessageEntry("subagent-notification", "Lint complete", true, {
+		...notice,
+		id: "brief",
+		description: "Lint",
+	});
+	// A name is used only for the run it was assigned to, and only when it is a valid handle.
+	h.sessionManager.appendCustomEntry("subagents:record", {
+		...saved,
+		id: "retitled",
+		description: "Other task",
+		alias: "fmt",
+	});
+	h.sessionManager.appendCustomMessageEntry("subagent-notification", "Format complete", true, {
+		...notice,
+		id: "retitled",
+		description: "Format the tables",
+	});
+	h.sessionManager.appendCustomEntry("subagents:record", {
+		...saved,
+		id: "unnamed",
+		description: "Sort the imports across every package",
+		alias: "not a handle",
+	});
+	h.sessionManager.appendCustomMessageEntry("subagent-notification", "Sort complete", true, {
+		...notice,
+		id: "unnamed",
+		description: "Sort the imports across every package",
+	});
+	await reload(host);
+	expect(host.viewport().join("\n")).toContain("✓ Format the tables · 3 tools");
+	expect(host.viewport().join("\n")).toContain("✓ Sort the imports across every package · 3 tools");
+	for (const width of [140, 80, 54, 40]) {
+		host.resize(width, 32);
+		await host.settle();
+		const row = host.viewport()[rowOf(host, /@reader/)]!;
+		expect(row).toContain("✓ done");
+		expect(row).not.toMatch(/0s|other outcome|running/);
+		expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+		expect(host.viewport().join("\n")).toContain("✓ @reader · 3 tools");
+		expect(host.viewport().join("\n")).toContain("✓ Lint · 3 tools");
+	}
+	host.resize(140, 40);
+	host.input("\x0f");
+	await host.settle();
+	expect(host.viewport().join("\n")).toContain("✓ Review the checklist");
+	expect(host.viewport().join("\n")).toContain("Headings checked");
+});
+
 // Stock v1.10.0 source has no timestamp-display setting (message instants only reach markdown transformers), so displayed labels are unported, not asserted.
 it.each([
 	[80, 24],
@@ -385,8 +497,9 @@ it.each([
 		const task = rowOf(host, /History task/);
 		const agent = rowOf(
 			host,
-			narrow ? /Interacted with Agent\s+@general/ : /Interacted with Agent\s+@general-purpose\s+history child/,
+			narrow ? /Agent\s+@general-purpose · ✓ done/ : /Agent\s+@general-purpose\s+history child · ✓ done/,
 		);
+		if (!narrow && columns === 120) expect(host.viewport()[agent]).toContain("Interacted with");
 		expect(task).toBeLessThan(agent);
 		expect(agent).toBeLessThan(rowOf(host, new RegExp(FINAL)));
 	};

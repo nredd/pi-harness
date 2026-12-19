@@ -355,7 +355,7 @@ describe("FleetList navigation", () => {
 				const main = lines.findIndex((line) => line.includes(" main"));
 				const lastContent = lines.findLastIndex((line) => line.trim() !== "");
 				expect(lines.slice(main, lastContent + 1).every((line) => line.trim() !== "")).toBe(true);
-				expect(lines).toHaveLength(4 + Math.min(count, 5));
+				expect(lines).toHaveLength(3 + Math.min(count, 5));
 				expect(
 					lines.some((line) => line.includes("●") && line.includes(selection ? `child ${selection - 1}` : " main")),
 				).toBe(true);
@@ -652,7 +652,7 @@ describe("FleetList rendering", () => {
 	it("renders main + agent rows with markers, type, description and right-aligned stats", () => {
 		const h = harness([makeRecord({ description: "Sleep then report 1" })]);
 		const lines = h.render(120);
-		// hint + blank + main + one agent + blank
+		// hint + main + one agent + footer spacer
 		expect(lines[0]).toContain("← for tasks");
 		expect(lines.find((l) => l.includes("main"))).toContain("●"); // main selected by default
 		const agentLine = lines.find((l) => l.includes("Sleep then report 1"))!;
@@ -688,7 +688,7 @@ describe("FleetList rendering", () => {
 		for (let count = 1; count <= 12; count++) {
 			const agents = Array.from({ length: count }, (_, i) => makeRecord({ id: `a${i}`, description: `report ${i}` }));
 			const h = harness(agents);
-			const expectedHeight = 4 + Math.min(count, 5); // hint, blank, main, spacer + row block
+			const expectedHeight = 3 + Math.min(count, 5); // hint, main, spacer + row block
 			for (let selection = 0; selection <= count; selection++) {
 				expect(h.render(120), `${count} rows, selection ${selection}`).toHaveLength(expectedHeight);
 				h.press(DOWN);
@@ -711,7 +711,7 @@ describe("FleetList rendering", () => {
 		agents.pop();
 		h.fleet.update();
 		heights.push(h.render(120).length);
-		expect(new Set(heights)).toEqual(new Set([9]));
+		expect(new Set(heights)).toEqual(new Set([8]));
 	});
 
 	it("changes height one line per row below the cap", () => {
@@ -1301,7 +1301,10 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, thinking)).toMatch(/thinking · 2m4\ds/);
+		const thinkingRow = row(withModel(), false, thinking);
+		// One duration: the activity is a bare word and the elapsed cell follows it.
+		expect(thinkingRow).toMatch(/· thinking · \d+s · ↓/);
+		expect(thinkingRow).not.toContain("2m4");
 
 		const writing = new Map<string, AgentActivity>([
 			[
@@ -1329,7 +1332,9 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, stalled)).toMatch(/stalled\? · 2m4\ds/);
+		const stalledRow = row(withModel(), false, stalled);
+		expect(stalledRow).toMatch(/· stalled\? · \d+s · ↓/);
+		expect(stalledRow).not.toContain("2m4");
 	});
 
 	it("shows no call for a finished row", () => {
@@ -1545,7 +1550,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				lifetimeUsage: { input: 13_100, output: 0, cacheWrite: 0, cost: 0.0042 },
 			});
 			const lines = renderAt([record], 40, 24, 1, showModel, { styled: true, showCost: true }).map(plain);
-			const line = lines[3];
+			const line = lines.at(-2);
 			if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fb\]|!)(?:\s|$)/);
 			else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
 			expect(line).toContain("60s");
@@ -1571,7 +1576,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 					lifetimeUsage: { input, output: 0, cacheWrite: 0, cost },
 				});
 				const lines = renderAt([record], columns, 24, 1, true, { styled: true, showCost: true }).map(plain);
-				const line = lines[3];
+				const line = lines.at(-2);
 				if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fallback\]|\[fb\]|!)(?:\s|$)/);
 				else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
 				// Independent lower bound from literal expected stats, with a marker only if needed.
@@ -1605,7 +1610,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(new Set(rows.map((l) => l.search(/\d\ds · +↓/))).size).toBe(1);
 		expect(new Set(rows.map((l) => visibleWidth(l.trimEnd()))).size).toBe(1);
 		expect(rows[0]).toContain("think:high");
-		expect(rows[1]).toContain("thinking · 4s");
+		expect(rows[1]).toMatch(/· thinking · \d\ds · +↓/);
 	});
 
 	it("keeps the name handle ahead of a truncated description, at 80x24", () => {
@@ -1669,7 +1674,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				},
 			],
 		]);
-		const cells = { activity: "thinking · 4s", thinking: "think:high", model: "opus 4.6" };
+		const cells = { activity: "thinking · 41s", thinking: "think:high", model: "opus 4.6" };
 		const survivors = (columns: number) => {
 			const line = renderAt(
 				[record, makeRecord({ id: "x", description: "other", startedAt: NOW - 5_000 })],
@@ -2044,7 +2049,7 @@ describe("FleetList overflow window (#857)", () => {
 			const overflow = count > 5;
 			expect(rows).toHaveLength(5);
 			// Only the footer spacer is empty; nothing else is blank or whitespace-only.
-			expect(lines.filter((l) => l === "")).toHaveLength(2); // hint/main spacer + footer spacer
+			expect(lines.filter((l) => l === "")).toHaveLength(1); // footer spacer
 			for (const row of rows) {
 				if (width >= 80) expect(row).toMatch(GLYPH); // narrower rows drop their bullet to keep stats whole
 				expect(row.trim()).not.toBe("");
@@ -2084,7 +2089,7 @@ describe("FleetList overflow window (#857)", () => {
 				// main, then every row incl. the bottom edge
 				const lines = h.render(120).map(plain);
 				expect(block(lines)).toHaveLength(5);
-				expect(lines).toHaveLength(9);
+				expect(lines).toHaveLength(8);
 				expect(lines.some((r) => r.startsWith("  ● "))).toBe(true); // selection visible at every step
 				if (prev) {
 					for (const [i, line] of lines.entries()) {

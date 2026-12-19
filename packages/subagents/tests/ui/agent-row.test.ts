@@ -67,7 +67,27 @@ describe("agentRowSummary", () => {
 			writtenChars: 0,
 		};
 		const line = agentRowSummary(makeDetails(), live(record, activityWith(call)), theme, NOW);
-		expect(line).toMatch(/thinking · 2m41s · 12s · 3\.2k token$/);
+		expect(line).toMatch(/ thinking · 12s · 3\.2k token$/);
+	});
+
+	it.each([
+		["thinking", { kind: "thinking", lastEventAt: NOW - 1_000 }, new Map<string, string>(), "thinking"],
+		["writing", { kind: "writing", lastEventAt: NOW - 1_000 }, new Map<string, string>(), "writing · 1.6k tok"],
+		["stalled", { kind: "thinking", lastEventAt: NOW - 161_000 }, new Map<string, string>(), "stalled?"],
+		["tool", { kind: "thinking", lastEventAt: NOW - 1_000 }, new Map([["t1", "read"]]), "reading…"],
+	] as const)("shows exactly one duration on a running %s row, at 140 and 80 columns", (_name, call, tools, text) => {
+		const activity: AgentActivity = {
+			...activityWith({ startedAt: NOW - 161_000, writtenChars: 6_400, ...call }),
+			activeTools: tools,
+		};
+		for (const status of ["running", "background"] as const) {
+			const details = makeDetails({ status, backgroundHint: status === "running", activity: "thinking · 9s" });
+			for (const width of [undefined, 140, 80]) {
+				const line = agentRowSummary(details, live(makeRecord(), activity), theme, NOW, width);
+				const hint = status === "running" ? " · (ctrl+b to run in background)" : "";
+				expect(line.slice(2)).toBe(`${text} · 12s · 3.2k token${hint}`);
+			}
+		}
 	});
 
 	it("changes as the record changes, with no new result", () => {
@@ -79,10 +99,29 @@ describe("agentRowSummary", () => {
 		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k token");
 	});
 
-	it("falls back to the details when the record has been evicted", () => {
+	it("does not claim a launch is still running without a live record", () => {
 		const line = agentRowSummary(makeDetails({ status: "background", durationMs: 4_000 }), live(undefined), theme, NOW);
-		expect(line).toContain("running in background");
-		expect(line).toContain("4s");
+		expect(line).toBe("↗ launched in background");
+		expect(isRowLive(makeDetails(), live(undefined))).toBe(false);
+	});
+
+	it("prefers a live run over its saved status and never animates a saved launch", () => {
+		const getSaved = vi.fn(() => ({ status: "running" as const }));
+		const details = makeDetails();
+		expect(agentRowSummary(details, { ...live(makeRecord()), getSaved }, theme, NOW)).toContain(
+			"running in background",
+		);
+		expect(getSaved).not.toHaveBeenCalled();
+		expect(agentRowSummary(details, { ...live(undefined), getSaved }, theme, NOW)).toBe("↗ launched in background");
+		expect(getSaved).toHaveBeenCalledWith("a1");
+		expect(
+			agentRowSummary(
+				details,
+				{ ...live(undefined), getSaved: () => ({ status: "error", error: "lost output" }) },
+				theme,
+				NOW,
+			),
+		).toBe("✗ error: lost output");
 	});
 
 	it("trusts a terminal result over a stale record", () => {
@@ -115,6 +154,25 @@ describe("agentRowSummary", () => {
 });
 
 describe("AgentCallView", () => {
+	it("retains the fallback marker on narrow bars without an agent description", () => {
+		const details = makeDetails({ status: "completed", modelNote: "Using another model", durationMs: 12_000 });
+		const row = new AgentCallView(
+			() => ({ marker: "▸", target: "Plan @reader", description: "" }),
+			undefined,
+			theme,
+			(width) => agentRowSummary(details, live(undefined), theme, NOW, width),
+		);
+		for (let width = 0; width <= 90; width++) {
+			const line = row.render(width)[0]!;
+			expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+			if (width > 0) expect(line).toMatch(/\[fallback\]|\[fb\]|!/);
+			if (width >= 40) {
+				expect(line).toContain("@reader");
+				expect(line).toContain("done");
+			}
+		}
+	});
+
 	it("re-reads the shared identity and status on repaint", () => {
 		let name = "pending";
 		let status = "running";

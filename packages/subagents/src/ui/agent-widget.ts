@@ -5,7 +5,7 @@
  * Uses the callback form of setWidget for themed rendering.
  */
 
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent } from "../agent-manager.ts";
 import { getConfig } from "../agent-types.ts";
@@ -51,6 +51,18 @@ export type Theme = {
 	fg(color: string, text: string): string;
 	bold(text: string): string;
 };
+
+/** Fit the leading label first, then add only whole statistics and their separators. */
+export function appendAgentStats(head: string, stats: string[], theme: Theme, width: number): string {
+	let line = truncateToWidth(head, width, "…");
+	const dot = ` ${theme.fg("dim", "·")} `;
+	for (const stat of stats) {
+		const next = line + dot + stat;
+		if (visibleWidth(next) > width) break;
+		line = next;
+	}
+	return line;
+}
 
 export type UICtx = {
 	setStatus(key: string, text: string | undefined): void;
@@ -266,13 +278,15 @@ function truncateLine(text: string, len = 60): string {
 /**
  * Build a human-readable activity string: running tools first, then the model
  * call in flight (`thinking · 2m41s`, `writing · 3.2k tok`, `stalled? · 2m41s`),
- * then the latest response text.
+ * then the latest response text. `timed: false` leaves the per-call time off
+ * the model call (see {@link describeModelCall}).
  */
 export function describeActivity(
 	activeTools: Map<string, string>,
 	responseText?: string,
 	modelCall?: ModelCallState,
 	now: number = Date.now(),
+	timed = true,
 ): string {
 	if (activeTools.size > 0) {
 		const groups = new Map<string, number>();
@@ -292,7 +306,7 @@ export function describeActivity(
 		return `${parts.join(", ")}…`;
 	}
 
-	const call = describeModelCall(modelCall, now);
+	const call = describeModelCall(modelCall, now, timed);
 	if (call) return call;
 
 	// No tools active — show truncated response text if available

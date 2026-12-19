@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -37,6 +37,7 @@ import {
 	renderFleetSummary,
 	STOP_ALL_KEY,
 } from "../../src/ui/fleet-list.ts";
+import { FLEET_STATE_ENTRY } from "../../src/ui/fleet-state.ts";
 import { bootPi } from "../fixtures/boot-extension.ts";
 import { answer, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
 
@@ -200,6 +201,132 @@ describe("event contract boundary guards", () => {
 	});
 });
 
+describe("settled checklist", () => {
+	const complete: StepsSnapshot = {
+		version: 1,
+		sessionId: "s1",
+		updatedAt: 1,
+		steps: [{ title: "Test", status: "done" }],
+	};
+
+	it("folds into status only while collapsed and the checklist is the sole item", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		h.fleet.setSteps(complete);
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1/1] steps");
+		Object.assign(h.ui, { setStatus });
+		h.fleet.update();
+		h.fleet.update();
+		expect(setStatus).toHaveBeenCalledTimes(1);
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", `✓ 1/1 ${FLEET_COLLAPSE_KEY}`);
+		expect(h.render()).toEqual([]);
+		h.fleet.toggleCollapse();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.join("\n")).toContain("steps");
+		h.fleet.toggleCollapse();
+		expect(h.render()).toEqual([]);
+		expect(h.sendKey("\x1b[B")?.consume).toBe(true);
+		expect(h.render()?.join("\n")).toContain("steps");
+		h.sendKey("\x1b");
+		expect(h.render()).toEqual([]);
+		h.fleet.setParkedSource(() => 1);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.[0]).toContain("parked");
+		h.fleet.setParkedSource(() => 0);
+		h.fleet.setSteps({ ...complete, steps: Array.from({ length: 12 }, () => ({ title: "Task", status: "done" })) });
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", "✓ 12/12 ctrl+shift+a");
+		expect(h.render()).toEqual([]);
+		h.fleet.setSteps(undefined);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()).toBeUndefined();
+	});
+
+	it("keeps an unacknowledged failure and a live task on the bar", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		Object.assign(h.ui, { setStatus });
+		h.fleet.setSteps(complete);
+		h.fleet.ingestFailure({
+			id: "a",
+			type: "worker",
+			description: "Test",
+			status: "error",
+			completedAt: h.clock.now(),
+		});
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("1 failed");
+		h.fleet.acknowledgeFailure("a");
+		h.fleet.setExternalTasks({ version: 1, sessionId: "s1", tasks: [makeTask("test")], getControls: () => undefined });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("1 cmd");
+		expect(setStatus).not.toHaveBeenCalled();
+		h.fleet.setExternalTasks(undefined);
+		h.fleet.update();
+		expect(h.render()).toEqual([]);
+		h.fleet.restoreSession(
+			[
+				{
+					type: "custom",
+					customType: FLEET_STATE_ENTRY,
+					data: { version: 1, collapsed: true, alerts: [], overflow: { error: 2, aborted: 0, failed: 0, killed: 0 } },
+				},
+			],
+			vi.fn(),
+		);
+		h.fleet.update();
+		expect(setStatus).toHaveBeenLastCalledWith("fleet", undefined);
+		expect(h.render()?.[0]).toContain("2 failed");
+	});
+
+	it("clears the previous status on a UI change, disable and teardown", () => {
+		const h = createFleetHarness();
+		const before = vi.fn();
+		Object.assign(h.ui, { setStatus: before });
+		h.fleet.setSteps(complete);
+		h.fleet.update();
+		const after = vi.fn();
+		h.fleet.setUICtx({ ...h.ui, setStatus: after });
+		expect(before).toHaveBeenLastCalledWith("fleet", undefined);
+		h.fleet.update();
+		expect(after).toHaveBeenLastCalledWith("fleet", expect.stringContaining("1/1"));
+		h.fleet.setEnabled(false);
+		expect(after).toHaveBeenLastCalledWith("fleet", undefined);
+		h.fleet.setEnabled(true);
+		expect(h.render()).toEqual([]);
+		h.fleet.dispose();
+		expect(after).toHaveBeenLastCalledWith("fleet", undefined);
+	});
+
+	it("leaves failed and skipped counts on the bar and keeps the active title", () => {
+		const h = createFleetHarness();
+		const setStatus = vi.fn();
+		Object.assign(h.ui, { setStatus });
+		const steps: StepItem[] = [
+			...complete.steps,
+			{ title: "Release", status: "done" },
+			{ title: "Build", status: "failed" },
+			{ title: "Deploy", status: "skipped" },
+		];
+		h.fleet.setSteps({ ...complete, steps });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1 failed] [2/4] steps · 1 skipped");
+		expect(h.render(20)?.[0]).toBe("[1 failed] [2/4] ⊘1");
+		expect(h.render(26)?.[0]).toBe("[1 failed] [2/4] ⊘1");
+		expect(h.render(18)?.[0]).toBe("[1 failed] [2/4]");
+		h.fleet.setSteps({ ...complete, steps: [...steps, { title: "Retry", status: "in_progress" }] });
+		h.fleet.update();
+		expect(h.render()?.[0]).toContain("[1 failed] [2/5] Retry · 1 skipped");
+		h.fleet.setSteps({ ...complete, steps: [{ title: "Later", status: "skipped" }] });
+		h.fleet.update();
+		expect(h.render(20)?.[0]).toBe("[0/1] ⊘1");
+		expect(setStatus).not.toHaveBeenCalled();
+	});
+});
+
 describe("renderFleetSummary unified deck", () => {
 	it("combines active step badge and compact live counts (singular and plural)", () => {
 		const steps: StepItem[] = [
@@ -221,6 +348,18 @@ describe("renderFleetSummary unified deck", () => {
 		expect(line).toBe(
 			`[1 failed, 1 parked] [1/3] Run tests · 2 agents · 1 cmd · 1 monitor · 1 schedule · 1 parked · ${FLEET_COLLAPSE_KEY} to expand`,
 		);
+		for (let width = 20; width < 80; width++) {
+			const narrow = stripTerminalSequences(
+				renderFleetSummary([makeAgent("a1")], [], 1, false, width, theme, 0, {
+					steps,
+					externalTasks: tasks,
+				}),
+			);
+			expect(narrow).toMatch(/^\[1 failed, 1 parked\]/);
+			if (width >= 26) expect(narrow).toMatch(/^\[1 failed, 1 parked\] \[1\/3\]/);
+			else expect(narrow.trimEnd()).toBe("[1 failed, 1 parked]");
+			expect(visibleWidth(narrow)).toBeLessThanOrEqual(width);
+		}
 
 		// Plural counts + no in_progress step falls back to `[done/total] steps`.
 		const line2 = stripTerminalSequences(
@@ -251,6 +390,104 @@ describe("renderFleetSummary unified deck", () => {
 });
 
 describe("FleetList unified deck navigation, overlays, lingering, and stop-all", () => {
+	it("keeps a whole expand shortcut on an agent-only row", () => {
+		const line = (width: number) =>
+			stripTerminalSequences(renderFleetSummary([makeAgent("a")], [], 0, false, width, theme));
+		expect(line(32)).toBe("agents: 1 running · ctrl+shift+a");
+		expect(line(24)).toBe("agents: 1 running");
+		for (let width = 1; width <= 54; width++) {
+			if (line(width).includes("ctrl")) expect(line(width)).toMatch(/ctrl\+shift\+a( to expand)?$/);
+		}
+	});
+
+	it("keeps the navigate and collapse keys together in an idle, narrow deck", () => {
+		const h = createFleetHarness([makeAgent("a")]);
+		h.fleet.update();
+		h.fleet.toggleCollapse();
+		expect(h.render(24)![0]?.trim()).toBe("↓ · ctrl+shift+a");
+		expect(h.render(32)![0]?.trim()).toBe("↓ · ctrl+shift+a collapse");
+		h.fleet.dispose();
+	});
+
+	it("normalizes step titles for the detail view without changing the source snapshot", () => {
+		const h = createFleetHarness();
+		const title = "Build\n\u001b[31mfiles\u001b[0m";
+		const snapshot: StepsSnapshot = {
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title, status: "in_progress" }],
+		};
+		h.fleet.setSteps(snapshot);
+		h.fleet.update();
+		h.sendKey("\x1b[B");
+		h.sendKey("\x1b[B");
+		h.sendKey("\r");
+		const call = h.customCalls[0]!;
+		const detail = call.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			call.resolve,
+		);
+		expect(detail.render(60).join("\n")).toContain("Build files");
+		expect(snapshot.steps[0]?.title).toBe(title);
+		h.fleet.dispose();
+	});
+
+	it("keeps the progress count and controls whole when titles do not fit", () => {
+		const h = createFleetHarness();
+		const title = `Test\n\u001b[31mwide\u001b[0m ${"語".repeat(100)}`;
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title, status: "in_progress" }],
+		});
+		h.fleet.update();
+		const collapsed = h.render(54)!;
+		expect(collapsed).toHaveLength(1);
+		expect(collapsed[0]).toMatch(/^\[0\/1\] Test wide .*ctrl\+shift\+a to expand$/);
+		expect(stripTerminalSequences(h.render(24)![0]!)).toMatch(/^\[0\/1\] Test wide /);
+		expect(h.render(24)![0]).not.toContain("ctrl");
+		h.fleet.toggleCollapse();
+		for (const width of [32, 48, 54, 68, 140]) {
+			const lines = h.render(width)!;
+			expect(lines).toHaveLength(4);
+			expect(lines[0]).toContain("collapse");
+			expect(lines[0]).not.toMatch(/interrupt|\.\.\./);
+			expect(lines[1]).toContain("● main");
+			expect(lines[2]).toContain("○ steps");
+			expect(lines[2]?.match(/0\/1/g)).toHaveLength(1);
+			expect(lines[2]).toMatch(/● 0\/1 done$/);
+			expect(lines[3]).toBe("");
+			for (const line of lines) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				expect(line).not.toMatch(/[\r\n]|\u001b\[31m/);
+			}
+		}
+		h.sendKey("\x1b[B");
+		h.sendKey("\x1b[B");
+		expect(h.render(24)![0]).toContain("esc");
+		expect(h.render(4)![0]?.trim()).toBe("");
+		expect(h.render(68)![2]).toContain("● steps  Test wide");
+		h.fleet.dispose();
+	});
+
+	it.each([
+		["done", "✓ 1/1 done"],
+		["skipped", "⊘ 0/1 done"],
+		["pending", "○ 0/1 done"],
+		["failed", "✗ 0/1 done"],
+	] as const)("shows %s steps once without a placeholder title", (status, expected) => {
+		const h = createFleetHarness();
+		h.fleet.setSteps({ version: 1, sessionId: "s1", updatedAt: 1, steps: [{ title: "Sample", status }] });
+		h.fleet.update();
+		h.fleet.toggleCollapse();
+		expect(h.render(68)![2]?.trim().replace(/\s+/g, " ")).toBe(`○ steps ${expected}`);
+		h.fleet.dispose();
+	});
+
 	it("auto-hides when empty and shows/expands steps, scheduled agents, and external tasks with 4s linger", async () => {
 		const h = createFleetHarness();
 		h.fleet.update();
@@ -330,7 +567,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		h.sendKey("\x1b[B"); // down -> active, selectedIndex = 0 (main)
 		const expanded = h.render(120)!.join("\n");
 		expect(expanded).toContain("steps");
-		expect(expanded).toContain("[1/2] Test");
+		expect(expanded).toMatch(/steps {2}Test +● 1\/2 done/);
 		expect(expanded).toContain("schedule");
 		expect(expanded).toContain("lint (*/5 * * * *)");
 		expect(expanded).toContain("next in 5m");
@@ -435,7 +672,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		// Activate and select StepsEntry (index 1).
 		h.sendKey("\x1b[B"); // active, index 0
 		h.sendKey("\x1b[B"); // index 1 = steps
-		expect(h.render(120)!.join("\n")).toContain("[1/2] checklist");
+		expect(h.render(120)!.join("\n")).toMatch(/● steps +✗ 1\/2 done/);
 		// Overflow below includes t-failed, t-stopped, t-run-1, t-run-2 -> exercises externalTaskBucket("failed").
 		expect(h.render(120)!.join("\n")).toContain("1 failed");
 		h.sendKey("\r");
@@ -459,11 +696,12 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 			sessionId: "s1",
 			updatedAt: 2,
 			steps: [
-				{ title: "Done step", status: "done" },
+				{ title: "Retry", status: "in_progress" },
 				{ title: "Failed step", status: "failed" },
 			],
 		});
 		h.fleet.update();
+		expect(h.render(120)!.join("\n")).toMatch(/steps +Retry +✗ 0\/2 done/);
 		h.sendKey("\r");
 		expect(h.customCalls).toHaveLength(2);
 		h.customCalls[1]!.reject();
@@ -472,13 +710,23 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 
 		// Scroll down to put failed steps in top overflow (exercises rowBucket(steps) -> "failed").
 		for (let i = 0; i < 6; i++) h.sendKey("\x1b[B");
-		expect(h.render(120)!.join("\n")).toContain("↑ ");
+		expect(h.render(120)!.find((line) => line.includes("↑ "))).toContain("1 failed");
+
+		// Pending steps must not be counted as completed in a scrolled roster.
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 3,
+			steps: [{ title: "Later", status: "pending" }],
+		});
+		h.fleet.update();
+		expect(h.render(120)!.find((line) => line.includes("↑ "))).toContain("2 queued");
 
 		// Switch steps to all-done and keep in top overflow (exercises rowBucket(steps) -> "done").
 		h.fleet.setSteps({
 			version: 1,
 			sessionId: "s1",
-			updatedAt: 3,
+			updatedAt: 4,
 			steps: [{ title: "Only", status: "done" }],
 		});
 		h.fleet.update();

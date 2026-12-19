@@ -675,6 +675,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
 		const d = message.details;
 		if (!d) return undefined;
+		if (!expanded && !d.others?.length) {
+			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
+			if (record?.alias && record.description === d.description) {
+				const name = formatInteractionIdentity(record.alias, undefined).trim();
+				if (name.startsWith("@") && name.length < d.description.length)
+					return renderNotification({ ...d, description: name }, false, theme, showCost);
+			}
+		}
 		return renderNotification(d, expanded, theme, showCost);
 	});
 
@@ -2282,6 +2290,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	/** What the Agent tool row reads at render time, so its summary stays live. */
 	const agentRowLive: AgentRowLive = {
 		getRecord: (id) => manager.getRecord(id),
+		getSaved: (id) => manager.getEvictedNote(id),
 		getActivity: (id) => agentActivity.get(id),
 		showCost: isShowCostEnabled,
 	};
@@ -2871,13 +2880,19 @@ Terse command-style prompts produce shallow, generic work.
 						: undefined;
 					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
 					const identity = formatInteractionIdentity(handle, requestedResume);
-					return `${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
+					return {
+						marker: context.expanded ? "▾" : "▸",
+						target: name + identity,
+						description: desc ? theme.fg("muted", desc) : "",
+					};
 				},
 				prompt,
 				theme,
 				state
-					? () =>
-							state.agentRowDetails ? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now()) : ""
+					? (width) =>
+							state.agentRowDetails
+								? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now(), width)
+								: ""
 					: undefined,
 				state
 					? () => {
@@ -3598,7 +3613,7 @@ Terse command-style prompts produce shallow, generic work.
 					agentId: fgId,
 					activity:
 						queuedAhead === undefined
-							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall)
+							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall, clock.now(), false)
 							: `queued — waiting for a foreground slot${queuedAhead > 0 ? ` (${queuedAhead} ahead)` : ""}`,
 					spinnerFrame: spinnerFrame % SPINNER.length,
 					// One hint per batch, as in Claude Code: on the earliest call still

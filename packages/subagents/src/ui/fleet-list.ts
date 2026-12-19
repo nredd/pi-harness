@@ -32,10 +32,12 @@ import {
 	type ExternalTaskStatus,
 	isLiveExternalTaskStatus,
 	type StepItem,
+	type StepStatus,
 	type StepsSnapshot,
 	type TasksChangedPayload,
 } from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
+import { cleanTodoText } from "../status-note.ts";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
@@ -91,6 +93,8 @@ const FINISHED_LINGER_MS = 4000;
 
 /** Minimal UI surface the FleetView needs from `ctx.ui` (structural subset). */
 export type FleetUICtx = {
+	/** Footer status slot, when the host has one. A lone finished checklist moves there. */
+	setStatus?(key: string, text: string | undefined): void;
 	setWidget(
 		key: string,
 		content:
@@ -273,6 +277,57 @@ function externalTaskBucket(status: ExternalTaskStatus): StateBucket {
 	}
 }
 
+function stepProgress(steps: readonly StepItem[]): string {
+	return `${steps.filter((step) => step.status === "done").length}/${steps.length}`;
+}
+
+function fittingHint(hints: readonly string[], width: number): string | undefined {
+	return hints.find((text) => visibleWidth(text) <= width);
+}
+
+/** Keep live counts and the expand shortcut whole. Only the step title can be clipped. */
+function deckSummary(steps: readonly StepItem[], counts: string[], available: number): string {
+	const progress = steps.length ? `[${stepProgress(steps)}]` : "";
+	const skipped = steps.filter((step) => step.status === "skipped").length;
+	const parts = skipped ? [`${skipped} skipped`, ...counts] : counts;
+	const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
+	const minimum = progress ? visibleWidth(`${progress} steps · `) : 0;
+	let suffix = "";
+	for (const part of parts) {
+		const next = suffix ? `${suffix} · ${part}` : part;
+		if (visibleWidth(next) + minimum > available) break;
+		suffix = next;
+	}
+	if (visibleWidth(tail) + minimum <= available) suffix = tail;
+	const space = suffix ? available - visibleWidth(suffix) - 3 : available;
+	if (!progress || space < visibleWidth(progress)) return suffix;
+	if (skipped && !suffix) {
+		// Too narrow for the label: the count outranks the title.
+		const compact = `${progress} ⊘${skipped}`;
+		return visibleWidth(compact) <= available ? compact : progress;
+	}
+	const room = space - visibleWidth(progress) - 1;
+	const title = steps.find((step) => step.status === "in_progress")?.title || "steps";
+	const badge = room >= 2 ? `${progress} ${truncateToWidth(title, room, "…")}` : progress;
+	return suffix ? `${badge} · ${suffix}` : badge;
+}
+
+/** Keep failures visible even when another step supplies the active title. */
+function checklistStatus(steps: readonly StepItem[]): StepStatus {
+	for (const status of ["failed", "in_progress", "pending", "skipped"] as const) {
+		if (steps.some((step) => step.status === status)) return status;
+	}
+	return "done";
+}
+
+const STEP_BUCKET: Record<StepStatus, StateBucket> = {
+	failed: "failed",
+	in_progress: "running",
+	pending: "queued",
+	skipped: "done",
+	done: "done",
+};
+
 /** The bucket a roster row counts under in an overflow summary. */
 function rowBucket(row: RosterRow): StateBucket {
 	switch (row.kind) {
@@ -281,11 +336,7 @@ function rowBucket(row: RosterRow): StateBucket {
 		case "agent":
 			return agentState(row.record.status).bucket;
 		case "steps":
-			return row.steps.some((s) => s.status === "failed")
-				? "failed"
-				: row.steps.some((s) => s.status === "in_progress")
-					? "running"
-					: "done";
+			return STEP_BUCKET[checklistStatus(row.steps)];
 		case "scheduled":
 			return row.job.quotaParked ? "paused" : "queued";
 		case "task":
@@ -307,30 +358,21 @@ function summarizeHidden(rows: readonly RosterRow[]): string {
 		.join(", ");
 }
 
-/** One bounded line, including zero agents; the controller still hides an empty fleet. */
-export function renderFleetSummary(
+/** Unacknowledged failures and routing alerts stay ahead of counts and controls. */
+function fleetFlag(
 	agents: readonly AgentRecord[],
 	workflows: readonly FleetWorkflow[],
 	parked: number,
-	showCost: boolean,
+	externalTasks: readonly ExternalTaskSnapshot[],
+	steps: readonly StepItem[],
+	overflowFailures: number,
 	width: number,
 	theme: Theme,
-	overflowFailures = 0,
-	extras?: FleetSummaryExtras,
 ): string {
-	const steps = extras?.steps ?? [];
-	const externalTasks = extras?.externalTasks ?? [];
-	const scheduled = extras?.scheduled ?? [];
-	const rows: (AgentEntry | WorkflowEntry)[] = [
-		...agents.map((record) => ({ kind: "agent" as const, record })),
-		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
-	];
 	const failed =
-		rows.filter((row) =>
-			row.kind === "agent"
-				? agentState(row.record.status).bucket === "failed"
-				: workflowBucket(row.workflow.status) === "failed",
-		).length +
+		steps.filter((step) => step.status === "failed").length +
+		agents.filter((agent) => agentState(agent.status).bucket === "failed").length +
+		workflows.filter((workflow) => workflowBucket(workflow.status) === "failed").length +
 		externalTasks.filter((task) => task.status === "failed").length +
 		overflowFailures;
 	const paused = workflows.filter((run) => run.status === "paused").length;
@@ -359,40 +401,63 @@ export function renderFleetSummary(
 		// `withLeadingFlag` renders nothing at all at zero width.
 		if (visibleWidth(flagText) > width) flagText = "!";
 	}
-	const flag = theme.fg(failed ? "error" : "warning", flagText);
+	return flagText ? theme.fg(failed ? "error" : "warning", flagText) : "";
+}
+
+/** One bounded line, including zero agents; the controller still hides an empty fleet. */
+export function renderFleetSummary(
+	agents: readonly AgentRecord[],
+	workflows: readonly FleetWorkflow[],
+	parked: number,
+	showCost: boolean,
+	width: number,
+	theme: Theme,
+	overflowFailures = 0,
+	extras?: FleetSummaryExtras,
+): string {
+	const steps = extras?.steps ?? [];
+	const externalTasks = extras?.externalTasks ?? [];
+	const scheduled = extras?.scheduled ?? [];
+	const flag = fleetFlag(agents, workflows, parked, externalTasks, steps, overflowFailures, width, theme);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
-	let text: string;
 	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
-		const doneSteps = steps.filter((s) => s.status === "done").length;
-		const currentStep = steps.find((s) => s.status === "in_progress");
-		const stepBadge =
-			steps.length > 0
-				? currentStep
-					? `[${doneSteps}/${steps.length}] ${currentStep.title}`
-					: `[${doneSteps}/${steps.length}] steps`
-				: "";
 		const agentCount = agents.length + workflows.length;
 		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
 		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
 		const scheduleCount = externalTasks.filter((t) => t.kind === "schedule").length + scheduled.length;
 		const parts = [
-			stepBadge,
 			agentCount > 0 ? `${agentCount} agent${agentCount === 1 ? "" : "s"}` : "",
 			cmdCount > 0 ? `${cmdCount} cmd${cmdCount === 1 ? "" : "s"}` : "",
 			monitorCount > 0 ? `${monitorCount} monitor${monitorCount === 1 ? "" : "s"}` : "",
 			scheduleCount > 0 ? `${scheduleCount} schedule${scheduleCount === 1 ? "" : "s"}` : "",
 			parked > 0 ? `${parked} parked` : "",
 			cost,
-			`${FLEET_COLLAPSE_KEY} to expand`,
 		].filter(Boolean);
-		text = parts.join(" · ");
-	} else {
-		const summary =
-			[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
-			"0 running";
-		text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+		return withLeadingFlag(
+			"",
+			flag,
+			(available) => fgPreservingNestedStyles(theme, "dim", deckSummary(steps, parts, available)),
+			width,
+		);
 	}
-	return withLeadingFlag("", alerts.length ? flag : "", theme.fg("dim", text), width);
+	const rows: (AgentEntry | WorkflowEntry)[] = [
+		...agents.map((record) => ({ kind: "agent" as const, record })),
+		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
+	];
+	const summary =
+		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
+		"0 running";
+	const counts = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""}`;
+	return withLeadingFlag(
+		"",
+		flag,
+		(available) => {
+			const shortcut = `${counts} · ${FLEET_COLLAPSE_KEY}`;
+			const text = fittingHint([`${shortcut} to expand`, shortcut], available);
+			return theme.fg("dim", text ?? truncateToWidth(counts, available, "…"));
+		},
+		width,
+	);
 }
 
 export class FleetList {
@@ -437,6 +502,8 @@ export class FleetList {
 	private viewingWorkflowId: string | undefined;
 	/** Active steps checklist from `pi-harness:steps:v1`. */
 	private steps: readonly StepItem[] = [];
+	/** Footer text standing in for the collapsed bar, with the host call that removes it. */
+	private stepStatus: { text: string; clear: () => void } | undefined;
 	/** External tasks and control lookup from `pi-harness:tasks:v1`. */
 	private externalTaskSnapshots: readonly ExternalTaskSnapshot[] = [];
 	private externalTaskControls: ((taskId: string) => ExternalTaskControls | undefined) | undefined;
@@ -568,7 +635,7 @@ export class FleetList {
 
 	/** Update the active steps checklist snapshot from `pi-harness:steps:v1`. */
 	setSteps(snapshot: StepsSnapshot | undefined): void {
-		this.steps = snapshot?.steps ?? [];
+		this.steps = snapshot?.steps.map((step) => ({ ...step, title: cleanTodoText(step.title) })) ?? [];
 	}
 
 	/** Update external tasks and controls from `pi-harness:tasks:v1`. */
@@ -635,6 +702,7 @@ export class FleetList {
 	/** Capture the UI context and (re)register the global input handler. */
 	setUICtx(ui: FleetUICtx): void {
 		if (ui === this.ui) return;
+		this.clearStepStatus();
 		this.inputUnsub?.();
 		this.ui = ui;
 		this.widgetRegistered = false;
@@ -658,6 +726,7 @@ export class FleetList {
 
 	dispose(): void {
 		this.flushState();
+		this.clearStepStatus();
 		if (this.timer) {
 			this.timer.cancel();
 			this.timer = undefined;
@@ -683,20 +752,41 @@ export class FleetList {
 		this.ui = undefined;
 	}
 
+	private clearStepStatus(): void {
+		this.stepStatus?.clear();
+		this.stepStatus = undefined;
+	}
+
 	/** Re-register/refresh the below-editor widget; clears it when nothing remains. */
 	update(): void {
 		if (!this.ui) return;
 		// Summary existence includes pending starts and quota parking: neither has
 		// an openable row yet. Navigation still uses the openable roster only.
-		const hasRows =
+		const hasTickingWork =
 			this.enabled &&
-			(this.steps.length > 0 ||
-				this.agentRecords(true).length > 0 ||
+			(this.agentRecords(true).length > 0 ||
 				this.workflows().length > 0 ||
 				this.scheduledAgents().length > 0 ||
 				this.externalTasks().length > 0 ||
-				this.journal.count > 0 ||
 				this.parkedSource() > 0);
+		const hasOthers = hasTickingWork || this.journal.count > 0;
+		const hasRows = this.enabled && (this.steps.length > 0 || hasOthers);
+		// A lone finished checklist needs no row. The widget stays registered, with
+		// an empty body, so the shortcut and arrow navigation still reach the list.
+		const setStatus = this.ui.setStatus?.bind(this.ui);
+		const fold =
+			setStatus &&
+			hasRows &&
+			!hasOthers &&
+			this.journal.collapsed &&
+			!this.active &&
+			this.steps.every((step) => step.status === "done");
+		const text = `✓ ${stepProgress(this.steps)} ${FLEET_COLLAPSE_KEY}`;
+		if (!fold) this.clearStepStatus();
+		else if (text !== this.stepStatus?.text) {
+			setStatus(FLEET_KEY, text);
+			this.stepStatus = { text, clear: () => setStatus(FLEET_KEY, undefined) };
+		}
 
 		if (!hasRows) {
 			if (this.widgetRegistered) {
@@ -717,12 +807,6 @@ export class FleetList {
 		}
 
 		this.clampSelection();
-		const hasTickingWork =
-			this.agentRecords(true).length > 0 ||
-			this.workflows().length > 0 ||
-			this.scheduledAgents().length > 0 ||
-			this.externalTasks().length > 0 ||
-			this.parkedSource() > 0;
 		if (hasTickingWork) {
 			this.ensureTimer(); // keep stats ticking whenever live/lingering work is shown
 		} else if (this.timer) {
@@ -1274,6 +1358,7 @@ export class FleetList {
 	}
 
 	private renderBar(width: number, theme: Theme): string[] {
+		if (this.stepStatus) return [];
 		const rows = this.roster().slice(1) as RosterRow[];
 		if ((this.journal.collapsed && !this.active) || rows.length === 0) {
 			return [
@@ -1293,26 +1378,38 @@ export class FleetList {
 		// (e.g. on terminal resize) never loses the selection marker.
 		const sel = Math.min(this.selectedIndex, rows.length);
 
-		const hint = this.active
-			? "↑↓ select · enter view · esc back"
-			: `esc to interrupt · ← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`;
-		const lines: string[] = [];
 		// Overflow details are deliberately bounded, but their exact failure count stays visible.
-		lines.push(
-			this.journal.overflowCount
-				? renderFleetSummary(
-						this.agentRecords(true),
-						this.workflows(),
-						this.parkedSource(),
-						this.showCost(),
-						width,
-						theme,
-						this.journal.overflowCount,
-						this.summaryExtras(),
-					)
-				: truncateToWidth(`  ${theme.fg("dim", hint)}`, width),
+		const flag = this.journal.overflowCount
+			? fleetFlag(
+					this.agentRecords(true),
+					this.workflows(),
+					this.parkedSource(),
+					this.externalTasks(),
+					this.steps,
+					this.journal.overflowCount,
+					width,
+					theme,
+				)
+			: "";
+		const hints = this.active
+			? ["↑↓ select · enter view · esc back", "↑↓ · enter · esc", "esc"]
+			: [
+					`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
+					`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY}`,
+					FLEET_COLLAPSE_KEY,
+				];
+		const header = withLeadingFlag(
+			flag ? "" : "  ",
+			flag,
+			(available) => {
+				const hint = fittingHint(hints, available);
+				return hint ? theme.fg("dim", hint) : "";
+			},
+			width,
 		);
-		lines.push("");
+		const lines = [header];
 		lines.push(truncateToWidth(`  ${this.bullet(0, sel, theme)} main`, width));
 
 		// At the cap, the row block holds rows alone. Once it overflows, the block
@@ -1417,14 +1514,13 @@ export class FleetList {
 		theme: Theme,
 	): string {
 		const selected = rosterIndex === sel;
-		const done = steps.filter((s) => s.status === "done").length;
 		const active = steps.find((s) => s.status === "in_progress");
 		const kind = theme.fg(selected ? "text" : "muted", "steps");
-		const label = active ? `[${done}/${steps.length}] ${active.title}` : `[${done}/${steps.length}] checklist`;
+		const label = active?.title ?? "";
 		const title = selected ? theme.fg("text", label) : label;
-		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${title}`;
-		const activeStyle = stepStatusStyle(active ? "in_progress" : done === steps.length ? "done" : "pending");
-		const stats = `${theme.fg(activeStyle.color, activeStyle.glyph)} ${done}/${steps.length} done`;
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}${label ? `  ${title}` : ""}`;
+		const style = stepStatusStyle(checklistStatus(steps));
+		const stats = `${theme.fg(style.color, style.glyph)} ${stepProgress(steps)} done`;
 		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
 	}
 
@@ -1524,10 +1620,11 @@ export class FleetList {
 		}
 		const state = agentState(record.status);
 		// What the in-flight model call is doing, only while the agent is running:
-		// a finished row has no call to describe.
+		// a finished row has no call to describe. Untimed: the elapsed cell beside
+		// it is the row's one duration.
 		const call =
 			record.status === "running"
-				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now())
+				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now(), false)
 				: undefined;
 		const cost = this.showCost() ? formatCost(getLifetimeCost(record.lifetimeUsage)) : "";
 		return [

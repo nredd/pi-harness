@@ -112,6 +112,28 @@ describe("a blocking call parked behind two others", () => {
 	});
 });
 
+describe("a foreground call's streamed activity", () => {
+	it("names the model call without a time of its own", async () => {
+		const { tools } = boot();
+		let finish: (result: unknown) => void = () => {};
+		vi.mocked(runAgent).mockImplementation(
+			(_c: any, _t: any, _p: any, opts: any) =>
+				new Promise<any>((resolve) => {
+					opts.onSessionCreated?.(fakeSession());
+					opts.onModelCall?.({ type: "start" });
+					finish = resolve;
+				}) as any,
+		);
+		const updates: any[] = [];
+		const call = run(tools, { prompt: "think", run_in_background: false }, (u) => updates.push(u));
+		await flush();
+		// The row adds the agent's total elapsed time, so `thinking · 0s` here would show two durations.
+		expect(updates.at(-1)?.details?.activity).toBe("thinking");
+		finish({ responseText: "done", session: fakeSession(), aborted: false, steered: false });
+		await call;
+	});
+});
+
 describe("resuming an agent whose record never described its invocation", () => {
 	it("reports the record's own tier, not the resume call's", async () => {
 		const { tools } = boot();

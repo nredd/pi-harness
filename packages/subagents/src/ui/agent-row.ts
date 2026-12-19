@@ -7,7 +7,14 @@
  */
 
 import { pathToFileURL } from "node:url";
-import { Box, type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	hyperlink,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -16,6 +23,7 @@ import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
 	type AgentDetails,
+	appendAgentStats,
 	describeActivity,
 	fgPreservingNestedStyles,
 	formatCost,
@@ -64,6 +72,7 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
+	getSaved?(id: string): Pick<AgentRecord, "status" | "error"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }
@@ -94,7 +103,7 @@ export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 /** The icon and wording for a run's state, reading the record when the details are not final. */
 function statusOf(
 	details: AgentDetails,
-	record: AgentRecord | undefined,
+	record: Pick<AgentRecord, "status" | "error"> | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
@@ -103,6 +112,8 @@ function statusOf(
 	// and the final error). Only a non-final one is replaced by the live record.
 	const status = TERMINAL.has(details.status) ? details.status : (record?.status ?? details.status);
 	switch (status) {
+		case "background":
+			return { icon: theme.fg("dim", "↗"), text: "launched in background" };
 		case "completed":
 			return { icon: theme.fg("success", "✓"), text: "done" };
 		case "steered":
@@ -117,8 +128,9 @@ function statusOf(
 			return { icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
 		default: {
 			const frame = SPINNER[Math.floor(now / 80) % SPINNER.length]!;
+			// Untimed: the summary's one duration is the agent's total elapsed time.
 			const text = activity
-				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now)
+				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now, false)
 				: details.status === "background"
 					? "running in background"
 					: (details.activity ?? "thinking…");
@@ -127,7 +139,11 @@ function statusOf(
 	}
 }
 
-/** `✓ done · 12s · 33.8k token`: the first line of the result, and half of the folded row. */
+/**
+ * `✓ done · 12s · 33.8k token`: the first line of the result, and half of the
+ * folded row. The one duration is always the agent's total elapsed time; a
+ * running row names its activity without a time of its own (`thinking · 38s`).
+ */
 export function agentRowSummary(
 	details: AgentDetails,
 	live: AgentRowLive,
@@ -137,7 +153,12 @@ export function agentRowSummary(
 ): string {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
-	const { icon, text } = statusOf(details, record, activity, theme, now);
+	// A background tool result records a launch, never a live heartbeat. Match
+	// the original id only, even if another run has since taken its handle.
+	const launch = !record && details.status === "background";
+	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
+	const verdict = saved && TERMINAL.has(saved.status) ? saved : record;
+	const { icon, text } = statusOf(details, verdict, activity, theme, now);
 
 	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
 	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
@@ -145,16 +166,20 @@ export function agentRowSummary(
 	const tokenText = record ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
 	const cost = live.showCost() ? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (details.cost ?? 0)) : "";
 
-	const parts = [text, formatClock(elapsed)];
+	const parts = launch ? [] : [formatClock(elapsed)];
 	if (tokenText) parts.push(tokenText);
 	if (cost) parts.push(cost);
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
 	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
-	const body = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p)).join(` ${theme.fg("dim", "·")} `);
-	return width === undefined
-		? `${icon} ${flag ? `${flag} ` : ""}${body}`
-		: withLeadingFlag(`${icon} `, flag, body, width);
+	const head = fgPreservingNestedStyles(theme, "dim", text);
+	const stats = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p));
+	return withLeadingFlag(
+		`${icon} `,
+		flag,
+		(space) => appendAgentStats(head, stats, theme, space),
+		width ?? Number.POSITIVE_INFINITY,
+	);
 }
 
 /**
@@ -284,21 +309,23 @@ export class AgentResultView implements Component {
 	}
 }
 
+type AgentHeading = { marker: string; target: string; description: string };
+
 /**
  * The call half: renders a static or lazy header (`Interacted with …`), optional
  * expanded prompt body, optional live summary suffix, and optional paint hook.
  */
 export class AgentCallView implements Component {
-	private readonly header: string | (() => string);
+	private readonly header: string | (() => string | AgentHeading);
 	private readonly prompt: string | undefined;
 	private readonly theme: Theme;
-	private readonly summary: (() => string) | undefined;
+	private readonly summary: ((width?: number) => string) | undefined;
 	private readonly onRender: (() => void) | undefined;
 	constructor(
-		header: string | (() => string),
+		header: string | (() => string | AgentHeading),
 		prompt: string | undefined,
 		theme: Theme,
-		summary?: () => string,
+		summary?: (width?: number) => string,
 		onRender?: () => void,
 	) {
 		this.header = header;
@@ -308,11 +335,33 @@ export class AgentCallView implements Component {
 		this.onRender = onRender;
 	}
 
+	private heading(width: number): string {
+		const header = typeof this.header === "string" ? this.header : this.header();
+		const summary = this.summary?.();
+		if (typeof header === "string") return truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width);
+
+		const full = `${header.marker} Interacted with ${header.target}`;
+		let title = full;
+		let suffix = "";
+		if (summary) {
+			const detail = header.description ? "  " + header.description : "";
+			if (visibleWidth(full + detail + " · " + summary) > width) title = `${header.marker} ${header.target}`;
+			// A short verdict fits even if the target needs to be abbreviated.
+			const stateWidth = Math.min(visibleWidth("✓ done"), visibleWidth(summary));
+			title = truncateToWidth(title, Math.max(0, width - 3 - stateWidth), "…");
+			const separator = title ? " · " : "";
+			const space = width - visibleWidth(title + separator);
+			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
+			if (fitted) suffix = separator + fitted;
+		}
+		const room = width - visibleWidth(title + suffix) - 2;
+		const description = header.description && room > 1 ? `  ${truncateToWidth(header.description, room, "…")}` : "";
+		return truncateToWidth(title + description + suffix, width);
+	}
+
 	render(width: number): string[] {
 		this.onRender?.();
-		const summary = this.summary?.();
-		const header = typeof this.header === "string" ? this.header : this.header();
-		const lines = [truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width)];
+		const lines = [this.heading(width)];
 		if (typeof this.prompt === "string" && this.prompt.length > 0) {
 			const wrapped = this.prompt
 				.split("\n")

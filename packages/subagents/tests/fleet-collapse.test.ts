@@ -118,7 +118,7 @@ describe("collapsed fleet", () => {
 		expect(h.render()).toHaveLength(count === 0 ? 0 : 1);
 		if (count > 0) {
 			h.fleet.toggleCollapse();
-			expect(h.render()).toHaveLength(4 + Math.min(count, 5));
+			expect(h.render()).toHaveLength(3 + Math.min(count, 5));
 			h.fleet.toggleCollapse();
 			expect(h.render()).toEqual([line]);
 		}
@@ -334,7 +334,7 @@ describe("collapsed fleet", () => {
 			],
 			persist,
 		);
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		expect(persist).not.toHaveBeenCalled();
 		h.fleet.toggleCollapse();
 		expect(persist).not.toHaveBeenCalled();
@@ -357,10 +357,10 @@ describe("collapsed fleet", () => {
 		h.fleet.toggleCollapse();
 		agents.push(openable(2), openable(3));
 		h.clock.advance(200);
-		expect(h.render()).toHaveLength(7);
+		expect(h.render()).toHaveLength(6);
 		h.fleet.setUICtx({ ...h.ui });
 		h.fleet.update();
-		expect(h.render()).toHaveLength(7);
+		expect(h.render()).toHaveLength(6);
 		h.fleet.toggleCollapse();
 		h.clock.advance(200);
 		expect(h.render()).toHaveLength(1);
@@ -376,22 +376,22 @@ describe("collapsed fleet", () => {
 		expect(h.render()).toHaveLength(1);
 		h.setEditor("");
 		expect(h.fleet.handleKey("\x1b[D")).toEqual({ consume: true });
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		h.fleet.handleKey("\x1b");
 		expect(h.render()).toHaveLength(1);
 		// Toggle with a non-empty editor works without consuming/editing its draft.
 		h.setEditor("draft");
 		h.fleet.toggleCollapse();
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		h.fleet.handleKey("\x1b[B");
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		h.fleet.dispose();
 	});
 
 	it("collapses, never expands, when toggled while arrows have revealed the rows", () => {
 		const h = setup([openable(1)]);
 		h.fleet.handleKey("\x1b[B");
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		// The rows were only on loan to navigation; the toggle hands them back.
 		h.fleet.toggleCollapse();
 		expect(h.render()).toHaveLength(1);
@@ -405,10 +405,10 @@ describe("collapsed fleet", () => {
 		const persist = vi.fn((data) => branch.push({ type: "custom", customType: FLEET_STATE_ENTRY, data }));
 		h.fleet.restoreSession(() => branch, persist);
 		h.fleet.handleKey("\x1b[97;6u");
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		h.fleet.handleKey("\x1b[97;6:2u");
 		h.fleet.handleKey("\x1b[97;6:3u");
-		expect(h.render()).toHaveLength(5);
+		expect(h.render()).toHaveLength(4);
 		h.clock.advance(FLEET_DISCLOSURE_SETTLE_MS - 1);
 		expect(persist).not.toHaveBeenCalled();
 		h.clock.advance(1);
@@ -437,6 +437,8 @@ describe("collapsed fleet", () => {
 		agents.length = 0; // all records evicted, no retained sessions/results
 		h.fleet.toggleCollapse();
 		expect(stripTerminalSequences(h.render()[0]!)).toContain(`[${count} failed]`);
+		expect(stripTerminalSequences(h.render()[0]!)).toContain("to collapse");
+		expect(stripTerminalSequences(h.render()[0]!)).not.toContain("to expand");
 		h.fleet.acknowledgeFailure(`a${count - 1}`); // overflow id, not one of the retained rows
 		expect(stripTerminalSequences(h.render()[0]!)).toContain(`[${count - 1} failed]`);
 		h.fleet.dispose();
