@@ -19,6 +19,8 @@ import {
 	truncateMiddle,
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { type ActivityTone, activityBullet, activityInk } from "./line.ts";
+import { type ActivityVerb, activityVerb } from "./verbs.ts";
 
 /** Visual styling category for a collapsed preview row. */
 export type PreviewKind = "normal" | "diff" | "error" | "success" | "muted";
@@ -1085,8 +1087,13 @@ function fitTarget(toolName: string, target: string, width: number): string {
 	return shell || search ? truncateMiddle(target, width) : truncateToWidth(target, width, "…", false);
 }
 
-function renderTitle(theme: Theme, summary: Summary, width: number, mark: string, statsText: string): string {
-	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
+/** Painters for the parts of a title after its name. */
+interface TitleInk {
+	target(text: string): string;
+	detail(text: string): string;
+}
+
+function renderTitle(summary: Summary, width: number, name: string, statsText: string, ink: TitleInk): string {
 	// A checklist has no separate target. Let the title yield before the name and count.
 	if (summary.checklist) {
 		const available = width - visibleWidth(name) - 3;
@@ -1094,15 +1101,23 @@ function renderTitle(theme: Theme, summary: Summary, width: number, mark: string
 			summary.stats && visibleWidth(summary.stats) <= available
 				? summary.stats
 				: stepStats(summary.checklist, available);
-		const label = stats ? `${name} ${theme.fg("muted", `· ${stats}`)}` : name;
+		const label = stats ? `${name} ${ink.detail(`· ${stats}`)}` : name;
 		return truncateToWidth(label, width, "…", false);
 	}
 	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
 	const target = fitTarget(summary.toolName, summary.target, targetWidth);
-	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");
+	const head = name + (target ? ` ${ink.target(target)}` : "");
 	const clipped = truncateToWidth(head, headWidth, "…", false);
 	return statsText ? truncateToWidth(`${clipped}${statsText}`, width, "…", false) : clipped;
+}
+
+function toolInk(theme: Theme): TitleInk {
+	return { target: (text) => theme.fg("accent", text), detail: (text) => theme.fg("muted", text) };
+}
+
+function toolName(theme: Theme, mark: string, summary: Summary): string {
+	return `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
 }
 
 /** Render a standalone tool row's single-line title with marker, target, and optional stats. */
@@ -1116,7 +1131,34 @@ export function renderTitleLine(
 	const statusMark = summary.status === "success" ? theme.fg("success", "✓") : "";
 	const statsBody = [statusMark, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
 	const statsText = statsBody && width >= 50 ? ` ${theme.fg("muted", "· ")}${statsBody}` : "";
-	return renderTitle(theme, summary, width, marker(theme, expanded, error, summary.status), statsText);
+	const mark = marker(theme, expanded, error, summary.status);
+	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
+}
+
+/** `reading…` and `running 3s` repeat the verb that leads a live row. Keep what they add to it. */
+function liveStats(stats: string | undefined, verb: ActivityVerb): string | undefined {
+	const own = verb.live.toLowerCase();
+	if (!stats?.startsWith(own)) return stats;
+	return stats.slice(own.length).replace(/^(?:…| )(?: · )?/, "") || undefined;
+}
+
+/**
+ * Render a quiet standalone call as a sentence: a status bullet, a bold verb, then
+ * the target and stats, as in `● Read notes.md · 42 lines` or `○ Running npm test`.
+ */
+export function renderActivityTitle(theme: Theme, summary: Summary, width: number, tone: ActivityTone): string {
+	const verb = activityVerb(summary.toolName);
+	const ink = activityInk(theme, true);
+	const live = tone === "live";
+	const bullet = activityBullet(theme, tone);
+	// Pi draws the row while the arguments still stream, before there is a target to name.
+	if (summary.status === "pending") {
+		return truncateToWidth(`${bullet} ${ink.verb(`${verb.live}…`)}`, width, "…", false);
+	}
+	const stats = live ? liveStats(summary.stats, verb) : summary.stats;
+	const statsText = stats && width >= 50 ? ink.detail(` · ${stats}`) : "";
+	const name = `${bullet} ${ink.verb(live ? verb.live : verb.past)}`;
+	return renderTitle(summary, width, name, statsText, { target: ink.detail, detail: ink.detail });
 }
 
 /** Completion status of a single member row inside an expanded group card. */
@@ -1131,7 +1173,7 @@ export function renderMemberTitle(theme: Theme, summary: Summary, width: number,
 				? theme.fg("success", "✓")
 				: theme.fg("dim", "▸");
 	const statsText = summary.stats && width >= 50 ? ` ${theme.fg("muted", `· ${summary.stats}`)}` : "";
-	return renderTitle(theme, summary, width, mark, statsText);
+	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
 }
 
 /**

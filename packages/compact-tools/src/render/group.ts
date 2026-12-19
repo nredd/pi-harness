@@ -15,16 +15,21 @@ import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts"
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { activityLine, paintBackground } from "./line.ts";
+import { activityBullet, activityInk, activityLine, paintBackground } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
+import { type ActivityVerb, activityVerb, countedPhrase } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
 /** The `4/6 done` count of a checklist title. */
 const STEPS_PROGRESS_RE = /· (\d+\/\d+)(?: |$)/;
 const SEPARATOR_WIDTH = 3;
+/** The status bullet and the space after it. */
+const BULLET_WIDTH = 2;
 const TARGET_MAX_WIDTH = 24;
+/** A lone command or path is the whole phrase, so it may run longer than a listed name. */
+const INLINE_TARGET_MAX_WIDTH = 40;
 /** A name clipped below this says too little to earn its cells. */
 const TARGET_MIN_WIDTH = 8;
 /** Room for ` · Running…`, below which a clipped action says nothing. */
@@ -198,80 +203,91 @@ function groupDuration(members: readonly GroupMember[]): string | undefined {
 	return formatDuration(elapsed);
 }
 
-function groupCounts(members: readonly GroupMember[]): string {
+/** The calls of one tool family in a run, and the distinct things they acted on. */
+interface Phrase {
+	verb: ActivityVerb;
+	count: number;
+	targets: string[];
+	/** `Read 3 files`: what the phrase says when its targets do not fit. */
+	text: string;
+	shown: boolean;
+}
+
+/**
+ * One phrase per tool family: the family with the most calls first, changes ahead
+ * on a tie, and bookkeeping such as checklist updates last. A wildcard kind
+ * such as `mcp` reads as one label instead of one phrase per `mcp__<server>__<tool>`,
+ * which keeps long MCP names from crowding out the rest of the sentence.
+ */
+function groupPhrases(members: readonly GroupMember[]): Phrase[] {
 	const order = groupKindOrder().filter((kind) => kind !== "*");
-	// Count by the configured kind that covers the call, not by the raw tool name:
-	// a wildcard kind such as `mcp` then reads as one label instead of one part per
-	// `mcp__<server>__<tool>`, which keeps long MCP names from crowding out the
-	// target and duration. Wildcard `*` is excluded so heterogeneous activity cards
-	// still list each tool family (e.g. `read 2 · bash 1`).
-	const counts = new Map<string, number>();
+	const phrases = new Map<string, Phrase>();
 	for (const member of members) {
-		const label = matchKind(order, member.toolName) ?? member.toolName;
-		counts.set(label, (counts.get(label) ?? 0) + 1);
+		const verb = activityVerb(member.toolName, matchKind(order, member.toolName));
+		let phrase = phrases.get(verb.id);
+		if (!phrase) {
+			phrase = { verb, count: 0, targets: [], text: "", shown: false };
+			phrases.set(verb.id, phrase);
+		}
+		phrase.count++;
+		const target = memberTarget(member).trim();
+		if (target && !phrase.targets.includes(target)) phrase.targets.push(target);
 	}
-	// The header already counts the whole run. Only a mixed run needs a breakdown.
-	const part = (label: string, count: number) => (count === members.length ? label : `${label} ${count}`);
-	const parts: string[] = [];
-	for (const kind of order) {
-		const count = counts.get(kind);
-		if (count === undefined) continue;
-		parts.push(part(kind, count));
-		counts.delete(kind);
+	const sorted = [...phrases.values()].sort(
+		(a, b) =>
+			Number(a.verb.aside ?? false) - Number(b.verb.aside ?? false) || b.count - a.count || a.verb.rank - b.verb.rank,
+	);
+	for (const phrase of sorted) phrase.text = countedPhrase(phrase.verb, phrase.count);
+	return sorted;
+}
+
+/**
+ * A phrase with what it acted on, when `room` more cells hold its name: whole, or
+ * with `clip` down to a readable stub. One call names its target directly, as in
+ * `Ran npm test`. Several list the first and count the rest, as in
+ * `Read 3 files (notes.md, +2)`. The count stays whole: only the name gives up cells.
+ */
+function phraseWithTarget(phrase: Phrase, room: number, clip: boolean): string | undefined {
+	const [first] = phrase.targets;
+	if (first === undefined) return undefined;
+	const inline = phrase.count === 1 && !phrase.verb.fixed;
+	let base = first;
+	let extra = phrase.targets.length - 1;
+	const match = TRAILING_COUNT_RE.exec(first);
+	const parsed = match ? Number(match[2]) : 0;
+	if (!inline && match !== null && Number.isSafeInteger(parsed) && Number.isSafeInteger(parsed + extra)) {
+		base = match[1] as string;
+		extra += parsed;
 	}
-	// Kinds that left `grouping.kinds` while the run was open keep their own name
-	// at the end, so the parts still add up to the total.
-	for (const [label, count] of counts) parts.push(part(label, count));
-	return parts.join(" · ");
+	const open = inline ? `${phrase.verb.past} ` : `${phrase.text} (`;
+	const close = inline ? "" : `${extra > 0 ? `, +${extra}` : ""})`;
+	const nameRoom = room + visibleWidth(phrase.text) - visibleWidth(open) - visibleWidth(close);
+	const whole = Math.min(inline ? INLINE_TARGET_MAX_WIDTH : TARGET_MAX_WIDTH, visibleWidth(base));
+	if (nameRoom < (clip ? Math.min(TARGET_MIN_WIDTH, whole) : whole)) return undefined;
+	// Pi wraps the ellipsis in resets, so the caller styles the phrase after clipping.
+	return open + stripTerminalSequences(truncateToWidth(base, Math.min(whole, nameRoom), "…", false)) + close;
 }
 
 function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
 	return members.filter((member) => !member.restored && !isSettled(member.state));
 }
 
-const ACTION_VERBS = new Map([
-	["read", "Reading"],
-	["write", "Writing"],
-	["edit", "Editing"],
-	["ls", "Listing"],
-	["grep", "Searching"],
-	["find", "Finding"],
-	["bash", "Running"],
-	["powershell", "Running"],
-]);
-const ACTION_PHRASES = new Map([
-	["update_steps", "Updating steps"],
-	["memory_write", "Saving memory"],
-]);
-
 /** What a pending call is doing, with its target once the arguments are complete. */
 function currentAction(member: GroupMember): string {
 	const { toolName, context, state } = member;
-	const verb = ACTION_VERBS.get(toolName);
-	// Other tools take arbitrary arguments, so their name is the concise label.
-	if (!verb) return ACTION_PHRASES.get(toolName) ?? `Running ${toolName}`;
+	const verb = activityVerb(toolName);
+	// A fixed phrase is complete, and other tools take arbitrary arguments.
+	if (verb.fixed) return verb.live;
 	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
 	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
 	const target = drafting ? "" : memberTarget(member);
-	return target ? `${verb} ${target}` : `${verb}…`;
+	return target ? `${verb.live} ${target}` : `${verb.live}…`;
 }
 
 /** The call to name in a growing header: the latest one executing, else the latest one queued. */
 function activeMember(pending: readonly GroupMember[]): GroupMember | undefined {
 	const executing = pending.filter((member) => member.context?.executionStarted || member.state.hasResult);
 	return executing.at(-1) ?? pending.at(-1);
-}
-
-function groupTargets(members: readonly GroupMember[]): string[] {
-	const seen = new Set<string>();
-	const targets: string[] = [];
-	for (const member of members) {
-		const target = memberTarget(member).trim();
-		if (!target || seen.has(target)) continue;
-		seen.add(target);
-		targets.push(target);
-	}
-	return targets;
 }
 
 function groupTitle(
@@ -281,7 +297,6 @@ function groupTitle(
 	width: number,
 	expanded: boolean,
 ): string {
-	const mark = expanded ? theme.fg("accent", "▾") : theme.fg("dim", "▸");
 	const count = members.length;
 	let failures = 0;
 	let passed = 0;
@@ -293,16 +308,18 @@ function groupTitle(
 	const running = group.closed ? [] : unsettled;
 	const pending = running.length;
 	const active = activeMember(running);
+	// Only a quiet row sits on the transcript background. A card or a failure is a tinted block.
+	const ink = activityInk(theme, !expanded && failures === 0);
 	// While the run grows, the count stays put and the work in progress follows it.
 	if (!expanded && failures === 0 && active) {
-		const label = `▸ ${count} calls`;
-		const action = `${label} · ${currentAction(active)}`;
-		const fits = width >= visibleWidth(label) + ACTION_MIN_WIDTH;
-		return truncateToWidth(fits ? action : label, width, "…", false);
+		const label = `${count} calls`;
+		const fits = width >= BULLET_WIDTH + visibleWidth(label) + ACTION_MIN_WIDTH;
+		const action = fits ? ink.detail(` · ${currentAction(active)}`) : "";
+		return truncateToWidth(`${activityBullet(theme, "live")} ${ink.verb(label)}${action}`, width, "…", false);
 	}
-	const head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
-	const dot = theme.fg("muted", " · ");
-	let remaining = width - visibleWidth(head);
+	const tone = failures > 0 ? "failed" : unsettled.length > 0 ? "live" : "done";
+	const mark = expanded ? theme.fg("accent", "▾") : activityBullet(theme, tone);
+	let remaining = width - BULLET_WIDTH;
 	// Whole sections claim the row in priority order and paint in reading order.
 	const fit = (part: string): string | undefined => {
 		const cells = SEPARATOR_WIDTH + visibleWidth(part);
@@ -310,36 +327,49 @@ function groupTitle(
 		remaining -= cells;
 		return part;
 	};
-	const failed = failures > 0 ? fit(theme.fg("error", `${failures} failed`)) : undefined;
-	const live = pending > 0 ? fit(theme.fg("muted", pending === count ? "running…" : `${pending} running`)) : undefined;
+	const phrases = groupPhrases(members);
+	const failed = failures > 0 ? theme.fg("error", `${failures} failed`) : undefined;
+	for (const phrase of phrases.slice(0, 1)) {
+		if (failed) {
+			// A failure outranks the sentence: a row too narrow for both shows it alone.
+			remaining -= visibleWidth(failed);
+			phrase.shown = fit(phrase.text) !== undefined;
+		} else {
+			// The leading phrase always shows: a sentence needs its first verb.
+			remaining -= visibleWidth(phrase.text);
+			phrase.shown = true;
+		}
+	}
+	const live = pending > 0 ? fit(ink.detail(pending === count ? "running…" : `${pending} running`)) : undefined;
 	// Only a finished run reports its total; while it is open the header shows
 	// running/pending state instead of a number that keeps changing.
 	const duration = group.closed && unsettled.length === 0 ? groupDuration(members) : undefined;
-	const elapsed = duration ? fit(theme.fg("muted", duration)) : undefined;
+	const elapsed = duration ? fit(ink.detail(duration)) : undefined;
 	const succeeded = failed && passed > 0 ? fit(theme.fg("success", `${passed} passed`)) : undefined;
-	const kinds = fit(theme.fg("accent", theme.bold(groupCounts(members))));
-	let target: string | undefined;
-	const targets = groupTargets(members);
-	const firstTarget = targets[0];
-	if (firstTarget !== undefined) {
-		const rest = targets.length - 1;
-		const match = TRAILING_COUNT_RE.exec(firstTarget);
-		const parsed = match ? Number(match[2]) : 0;
-		let base = firstTarget;
-		let extra = rest;
-		if (match !== null && Number.isSafeInteger(parsed) && Number.isSafeInteger(parsed + rest)) {
-			base = match[1] as string;
-			extra = parsed + rest;
-		}
-		// The `+N` suffix stays whole: only the name gives up cells, down to a readable stub.
-		const suffix = extra > 0 ? ` +${extra}` : "";
-		const room = remaining - SEPARATOR_WIDTH - visibleWidth(suffix);
-		const name = truncateToWidth(base, Math.min(TARGET_MAX_WIDTH, Math.max(TARGET_MIN_WIDTH, room)), "…", false);
-		// Pi wraps the ellipsis in resets, so style the label after clipping.
-		target = fit(theme.fg("muted", stripTerminalSequences(name) + suffix));
+	// Every family is named before any of them lists what it acted on. The sentence
+	// ends at the first family that does not fit, so it never skips to a lesser one.
+	let room = true;
+	for (const phrase of phrases.slice(1)) {
+		room = room && fit(phrase.text) !== undefined;
+		phrase.shown = room;
 	}
-	const sections = [head, kinds, failed, succeeded, live, target, elapsed];
-	return sections.filter((section) => section !== undefined).join(dot);
+	const shown = phrases.filter((phrase) => phrase.shown);
+	// A name that fits whole comes before a clipped one, so a long path cannot starve a short command.
+	const named = new Map<Phrase, string>();
+	for (const clip of [false, true]) {
+		for (const phrase of shown) {
+			const text = named.has(phrase) ? undefined : phraseWithTarget(phrase, remaining, clip);
+			if (text === undefined) continue;
+			remaining -= visibleWidth(text) - visibleWidth(phrase.text);
+			named.set(phrase, text);
+		}
+	}
+	const sentence = shown.map((phrase) => {
+		const text = named.get(phrase) ?? phrase.text;
+		return ink.verb(phrase.verb.past) + ink.detail(text.slice(phrase.verb.past.length));
+	});
+	const sections = [...sentence, failed, succeeded, live, elapsed].filter((section) => section !== undefined);
+	return truncateToWidth(`${mark} ${sections.join(ink.detail(" · "))}`, width, "…", false);
 }
 
 function groupErrorLine(theme: Theme, members: readonly GroupMember[], width: number): string | undefined {
@@ -529,7 +559,7 @@ export class GroupCard implements Component {
 				for (const member of members) member.bodyExpanded = false;
 				const error = groupErrorLine(this.theme, members, innerWidth);
 				if (error === undefined) {
-					const title = activityLine(this.theme, innerWidth, (available) =>
+					const title = activityLine(innerWidth, (available) =>
 						groupTitle(this.theme, this.group, members, available, false),
 					);
 					return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
