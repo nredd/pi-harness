@@ -821,6 +821,30 @@ test("step progress keeps the tool name and count ahead of a long title in eithe
 	assert.equal(renderTitleLine(theme, done, 40, false, false), "▸ update_steps · 1/1 done");
 });
 
+test("narrow checklists keep whole progress and outcome fields", () => {
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	const row = (statuses: string[]) =>
+		summary(
+			"update_steps",
+			{
+				steps: statuses.map((status) => ({ title: "Try again", status })),
+			},
+			state({ result: result("ok") }),
+		);
+	const render = (steps: Summary, width: number) =>
+		stripTerminalSequences(renderTitleLine(theme, steps, width, false, false));
+	const settled = row(["done", "failed", "skipped"]);
+	assert.equal(render(settled, 32), "▸ update_steps · 1/3 done ✗1 ⊘1");
+	assert.equal(render(settled, 26), "▸ update_steps · 1/3 ✗1 ⊘1");
+	assert.equal(render(settled, 24), "▸ update_steps · 1/3 ✗1");
+	assert.equal(render(settled, 20), "▸ update_steps · 1/3");
+	assert.equal(render(settled, 19), "▸ update_steps");
+	assert.equal(render(row(["done", "in_progress"]), 24), "▸ update_steps · 1/2");
+	assert.equal(render(row(["skipped"]), 24), "▸ update_steps · 0/1 ⊘1");
+	assert.equal(render(row(["done"]), 24), "▸ update_steps · 1/1");
+	assert.equal(render(row([]), 24), "▸ update_steps · 0 steps");
+});
+
 test("only active or pending titles describe the next step", () => {
 	const steps = [
 		{ title: "Checked", status: "done" },

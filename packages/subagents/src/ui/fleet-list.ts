@@ -32,6 +32,7 @@ import {
 	type ExternalTaskStatus,
 	isLiveExternalTaskStatus,
 	type StepItem,
+	type StepStatus,
 	type StepsSnapshot,
 	type TasksChangedPayload,
 } from "../events.ts";
@@ -274,6 +275,22 @@ function externalTaskBucket(status: ExternalTaskStatus): StateBucket {
 	}
 }
 
+/** Keep failures visible even when another step supplies the active title. */
+function checklistStatus(steps: readonly StepItem[]): StepStatus {
+	for (const status of ["failed", "in_progress", "pending", "skipped"] as const) {
+		if (steps.some((step) => step.status === status)) return status;
+	}
+	return "done";
+}
+
+const STEP_BUCKET: Record<StepStatus, StateBucket> = {
+	failed: "failed",
+	in_progress: "running",
+	pending: "queued",
+	skipped: "done",
+	done: "done",
+};
+
 /** The bucket a roster row counts under in an overflow summary. */
 function rowBucket(row: RosterRow): StateBucket {
 	switch (row.kind) {
@@ -282,9 +299,7 @@ function rowBucket(row: RosterRow): StateBucket {
 		case "agent":
 			return agentState(row.record.status).bucket;
 		case "steps":
-			if (row.steps.some((s) => s.status === "failed")) return "failed";
-			if (row.steps.some((s) => s.status === "in_progress")) return "running";
-			return row.steps.some((s) => s.status === "pending") ? "queued" : "done";
+			return STEP_BUCKET[checklistStatus(row.steps)];
 		case "scheduled":
 			return row.job.quotaParked ? "paused" : "queued";
 		case "task":
@@ -370,7 +385,7 @@ export function renderFleetSummary(
 		const doneSteps = steps.filter((s) => s.status === "done").length;
 		const currentStep = steps.find((s) => s.status === "in_progress");
 		const progress = `[${doneSteps}/${steps.length}]`;
-		const stepBadge = steps.length ? `${progress} ${currentStep ? cleanTodoText(currentStep.title) : "steps"}` : "";
+		const stepBadge = steps.length ? `${progress} ${currentStep?.title || "steps"}` : "";
 		const agentCount = agents.length + workflows.length;
 		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
 		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
@@ -388,12 +403,17 @@ export function renderFleetSummary(
 			flag,
 			(available) => {
 				// Keep each shortcut whole and let long titles yield to the live counts.
-				const counts = parts.join(" · ");
 				const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
 				const minimum = stepBadge ? visibleWidth(`${progress} steps · `) : 0;
-				const suffix = visibleWidth(tail) + minimum <= available ? tail : counts;
+				let suffix = "";
+				for (const part of parts) {
+					const next = suffix ? `${suffix} · ${part}` : part;
+					if (visibleWidth(next) + minimum > available) break;
+					suffix = next;
+				}
+				if (visibleWidth(tail) + minimum <= available) suffix = tail;
 				const space = suffix ? available - visibleWidth(suffix) - 3 : available;
-				const badge = truncateToWidth(stepBadge, Math.max(visibleWidth(progress), space), "…");
+				const badge = space >= visibleWidth(progress) ? truncateToWidth(stepBadge, space, "…") : "";
 				return fgPreservingNestedStyles(theme, "dim", [badge, suffix].filter(Boolean).join(" · "));
 			},
 			width,
@@ -406,8 +426,17 @@ export function renderFleetSummary(
 	const summary =
 		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
 		"0 running";
-	const text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
-	return withLeadingFlag("", flag, theme.fg("dim", text), width);
+	const counts = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""}`;
+	return withLeadingFlag(
+		"",
+		flag,
+		(available) => {
+			const shortcut = `${counts} · ${FLEET_COLLAPSE_KEY}`;
+			const text = [`${shortcut} to expand`, shortcut].find((label) => visibleWidth(label) <= available);
+			return theme.fg("dim", text ?? truncateToWidth(counts, available, "…"));
+		},
+		width,
+	);
 }
 
 export class FleetList {
@@ -583,7 +612,7 @@ export class FleetList {
 
 	/** Update the active steps checklist snapshot from `pi-harness:steps:v1`. */
 	setSteps(snapshot: StepsSnapshot | undefined): void {
-		this.steps = snapshot?.steps ?? [];
+		this.steps = snapshot?.steps.map((step) => ({ ...step, title: cleanTodoText(step.title) })) ?? [];
 	}
 
 	/** Update external tasks and controls from `pi-harness:tasks:v1`. */
@@ -1325,7 +1354,8 @@ export class FleetList {
 			: [
 					`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
 					`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
-					`${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY}`,
 					FLEET_COLLAPSE_KEY,
 				];
 		const header = withLeadingFlag(
@@ -1445,12 +1475,10 @@ export class FleetList {
 		const done = steps.filter((s) => s.status === "done").length;
 		const active = steps.find((s) => s.status === "in_progress");
 		const kind = theme.fg(selected ? "text" : "muted", "steps");
-		const label = active ? cleanTodoText(active.title) : "";
+		const label = active?.title ?? "";
 		const title = selected ? theme.fg("text", label) : label;
 		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}${label ? `  ${title}` : ""}`;
-		const status =
-			active ?? steps.find((step) => step.status === "failed") ?? steps.find((step) => step.status === "pending");
-		const style = stepStatusStyle(status?.status ?? (done === steps.length ? "done" : "skipped"));
+		const style = stepStatusStyle(checklistStatus(steps));
 		const stats = `${theme.fg(style.color, style.glyph)} ${done}/${steps.length} done`;
 		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
 	}

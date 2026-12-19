@@ -221,6 +221,16 @@ describe("renderFleetSummary unified deck", () => {
 		expect(line).toBe(
 			`[1 failed, 1 parked] [1/3] Run tests · 2 agents · 1 cmd · 1 monitor · 1 schedule · 1 parked · ${FLEET_COLLAPSE_KEY} to expand`,
 		);
+		for (let width = 20; width < 80; width++) {
+			const narrow = stripTerminalSequences(
+				renderFleetSummary([makeAgent("a1")], [], 1, false, width, theme, 0, {
+					steps,
+					externalTasks: tasks,
+				}),
+			);
+			expect(narrow).toMatch(/^\[1 failed, 1 parked\]/);
+			expect(visibleWidth(narrow)).toBeLessThanOrEqual(width);
+		}
 
 		// Plural counts + no in_progress step falls back to `[done/total] steps`.
 		const line2 = stripTerminalSequences(
@@ -251,6 +261,51 @@ describe("renderFleetSummary unified deck", () => {
 });
 
 describe("FleetList unified deck navigation, overlays, lingering, and stop-all", () => {
+	it("keeps a whole expand shortcut on an agent-only row", () => {
+		const line = (width: number) =>
+			stripTerminalSequences(renderFleetSummary([makeAgent("a")], [], 0, false, width, theme));
+		expect(line(32)).toBe("agents: 1 running · ctrl+shift+a");
+		expect(line(24)).toBe("agents: 1 running");
+		for (let width = 1; width <= 54; width++) {
+			if (line(width).includes("ctrl")) expect(line(width)).toMatch(/ctrl\+shift\+a( to expand)?$/);
+		}
+	});
+
+	it("keeps the navigate and collapse keys together in an idle, narrow deck", () => {
+		const h = createFleetHarness([makeAgent("a")]);
+		h.fleet.update();
+		h.fleet.toggleCollapse();
+		expect(h.render(24)![0]?.trim()).toBe("↓ · ctrl+shift+a");
+		expect(h.render(32)![0]?.trim()).toBe("↓ · ctrl+shift+a collapse");
+		h.fleet.dispose();
+	});
+
+	it("normalizes step titles for the detail view without changing the source snapshot", () => {
+		const h = createFleetHarness();
+		const title = "Build\n\u001b[31mfiles\u001b[0m";
+		const snapshot: StepsSnapshot = {
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title, status: "in_progress" }],
+		};
+		h.fleet.setSteps(snapshot);
+		h.fleet.update();
+		h.sendKey("\x1b[B");
+		h.sendKey("\x1b[B");
+		h.sendKey("\r");
+		const call = h.customCalls[0]!;
+		const detail = call.factory(
+			{ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" },
+			theme,
+			undefined,
+			call.resolve,
+		);
+		expect(detail.render(60).join("\n")).toContain("Build files");
+		expect(snapshot.steps[0]?.title).toBe(title);
+		h.fleet.dispose();
+	});
+
 	it("keeps the progress count and controls whole when titles do not fit", () => {
 		const h = createFleetHarness();
 		const title = `Test\n\u001b[31mwide\u001b[0m ${"語".repeat(100)}`;
@@ -512,11 +567,12 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 			sessionId: "s1",
 			updatedAt: 2,
 			steps: [
-				{ title: "Done step", status: "done" },
+				{ title: "Retry", status: "in_progress" },
 				{ title: "Failed step", status: "failed" },
 			],
 		});
 		h.fleet.update();
+		expect(h.render(120)!.join("\n")).toMatch(/steps +Retry +✗ 0\/2 done/);
 		h.sendKey("\r");
 		expect(h.customCalls).toHaveLength(2);
 		h.customCalls[1]!.reject();
@@ -525,7 +581,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 
 		// Scroll down to put failed steps in top overflow (exercises rowBucket(steps) -> "failed").
 		for (let i = 0; i < 6; i++) h.sendKey("\x1b[B");
-		expect(h.render(120)!.join("\n")).toContain("↑ ");
+		expect(h.render(120)!.find((line) => line.includes("↑ "))).toContain("1 failed");
 
 		// Pending steps must not be counted as completed in a scrolled roster.
 		h.fleet.setSteps({
