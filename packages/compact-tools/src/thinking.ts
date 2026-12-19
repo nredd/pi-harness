@@ -107,10 +107,13 @@ function resetWorkingHeadline(ui: ThinkingUi | undefined): void {
 	ui?.setWorkingMessage?.(undefined);
 }
 
-function hasVisibleAssistantText(content: readonly unknown[]): boolean {
+function hasVisibleAssistantOutput(content: readonly unknown[]): boolean {
 	return content.some((part) => {
 		const block = recordOf(part);
-		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
+		return (
+			block?.type === "toolCall" ||
+			(block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0)
+		);
 	});
 }
 
@@ -146,7 +149,7 @@ export function registerThinkingEvents(host: ThinkingHost): void {
 		const message = recordOf(eventRecord?.message) ?? recordOf(assistantEvent?.partial);
 		const content = Array.isArray(message?.content) ? message.content : undefined;
 		if (!content) return;
-		if (hasVisibleAssistantText(content)) {
+		if (hasVisibleAssistantOutput(content)) {
 			resetWorkingHeadline(ctx.ui);
 			return;
 		}

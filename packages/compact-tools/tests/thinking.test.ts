@@ -221,6 +221,34 @@ test("registerThinkingEvents updates, dedupes, isolates, and resets working head
 	withRuntime(runtime, () => setConfig(createDefaultConfig()));
 	emit("message_update", thinkingPayload, { hasUI: true, ui: {} });
 	emit("message_end", {}, { hasUI: true, ui: {} });
+
+	// A later thinking block starts empty. Neither the old headline nor its replacement
+	// belongs above the prompt while a tool from this message is on screen.
+	working.length = 0;
+	emit("message_update", thinkingPayload, ctx);
+	const content = [...thinkingPayload.message.content, { type: "toolCall", id: "call", name: "read", arguments: {} }];
+	emit(
+		"message_update",
+		{ assistantMessageEvent: { type: "toolcall_start" }, message: { role: "assistant", content } },
+		ctx,
+	);
+	for (const [type, thinking] of [
+		["thinking_start", ""],
+		["thinking_delta", "**Reviewing changes**"],
+	]) {
+		emit(
+			"message_update",
+			{
+				assistantMessageEvent: { type },
+				message: { role: "assistant", content: [...content, { type: "thinking", thinking }] },
+			},
+			ctx,
+		);
+		assert.deepEqual(working, ["Checking config", undefined]);
+	}
+	emit("message_end", {}, ctx);
+	emit("message_update", thinkingPayload, ctx);
+	assert.deepEqual(working, ["Checking config", undefined, "Checking config"]);
 });
 
 test("compactThinkingMarkdown respects mode and verbosity while preserving medium reasoning text", () => {
