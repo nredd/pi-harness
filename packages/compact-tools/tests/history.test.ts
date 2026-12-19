@@ -70,6 +70,10 @@ function result(toolCallId: string, content: unknown[] = [{ type: "text", text: 
 	};
 }
 
+function tails(plan: ReturnType<typeof planHistoricalGroups>): [boolean, string[]][] {
+	return plan.groups.map((group) => [group.open === true, group.members.map((member) => member.id)]);
+}
+
 function compaction(): SessionEntry {
 	return {
 		type: "compaction",
@@ -154,7 +158,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(calls(["b"]), 3),
 		entry(result("b"), 4),
 	]);
-	assert.equal(withText.groups.length, 0);
+	assert.deepEqual(tails(withText), [[true, ["b"]]]);
 	assert.equal(withText.toolCallIds.size, 2);
 
 	const withBash = planHistoricalGroups([
@@ -173,7 +177,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.equal(withEdit.groups.length, 0);
+	assert.deepEqual(tails(withEdit), [[true, ["b"]]]);
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 
@@ -199,7 +203,7 @@ test("errored historical tool results detach while keeping valid prefix and suff
 test("historical compaction is a boundary", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a"]), 0), compaction(), entry(calls(["b"]), 31)]);
-	assert.equal(plan.groups.length, 0);
+	assert.deepEqual(tails(plan), [[true, ["b"]]]);
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
@@ -218,10 +222,10 @@ test("branch summaries only break a run when Pi has a summary to show", () => {
 		{ ...branch, id: "visible", summary: "Earlier work" },
 		entry(calls(["c"])),
 	]);
-	assert.deepEqual(
-		plan.groups.map((group) => group.members.map((member) => member.id)),
-		[["a", "b"]],
-	);
+	assert.deepEqual(tails(plan), [
+		[false, ["a", "b"]],
+		[true, ["c"]],
+	]);
 });
 
 test("only visible entries split consecutive calls on replay", () => {
@@ -329,7 +333,7 @@ test("a later group after an image starts at its own first call", () => {
 	assert.ok((plan.groups[1]?.endedAt ?? 0) >= (plan.groups[1]?.startedAt ?? 0));
 });
 
-test("seeded history is reused by beginTool and then hands off to live calls", () => {
+test("seeded history is reused by beginTool and the next live calls join its tail", () => {
 	resetTestConfig();
 	const entries = [
 		entry(calls(["a", "b", "c"]), 0),
@@ -341,15 +345,14 @@ test("seeded history is reused by beginTool and then hands off to live calls", (
 
 	const first = beginTool("a", "read", { path: "a.ts" });
 	assert.equal(activeGroup(first)?.members.length, 3);
-	assert.equal(first?.group?.closed, true);
+	assert.equal(first?.group?.closed, false);
 	assert.equal(beginTool("b", "read", { path: "b.ts" }), memberOf("b"));
 
 	const live = beginTool("live-1", "read", { path: "live.ts" });
-	assert.ok(live?.group);
-	assert.notEqual(live?.group, first?.group);
+	assert.equal(live?.group, first?.group);
 	const live2 = beginTool("live-2", "read", { path: "live2.ts" });
 	assert.equal(live2?.group, live?.group);
-	assert.equal(activeGroup(live)?.members.length, 2);
+	assert.equal(activeGroup(live)?.members.length, 5);
 });
 
 test("preserveMembers rebinds history on members already rendered by Pi", () => {
@@ -372,17 +375,22 @@ test("preserveMembers rebinds history on members already rendered by Pi", () => 
 	assert.equal(memberOf("c")?.group, memberOf("b")?.group);
 });
 
-test("historical standalone calls do not get folded into a new group", () => {
+test("a historical call above prose stays standalone while live calls join the trailing one", () => {
 	resetTestConfig();
 	seedHistoricalGroups([entry(calls(["a"]), 0), entry(text("done"), 1), entry(calls(["b"]), 2)]);
 
 	assert.equal(beginTool("a", "read", {}), undefined);
-	assert.equal(beginTool("b", "read", {}), undefined);
+	assert.equal(memberOf("a"), undefined);
+	const tail = beginTool("b", "read", {});
+	assert.equal(tail?.restored, true);
 	const live = beginTool("live-1", "read", {});
-	assert.ok(live?.group);
-	assert.notEqual(live?.group, memberOf("a")?.group);
+	assert.equal(live?.group, tail?.group);
+	assert.equal(live?.restored, undefined);
 	const live2 = beginTool("live-2", "read", {});
-	assert.equal(live2?.group, live?.group);
+	assert.deepEqual(
+		activeGroup(live2)?.members.map((member) => member.id),
+		["b", "live-1", "live-2"],
+	);
 });
 
 test("grouping off makes historical calls standalone", () => {

@@ -329,6 +329,8 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 			assert.match(plain(head.render(100)).join(""), new RegExp(`${count} calls`));
 			if (split) assert.match(plain(pending.render(100)).join(""), /read …/);
 			else assert.deepEqual(pending.render(100), []);
+			// Only the active turn's call can still be running, saved or not.
+			if (!split) assert.match(plain(head.render(100)).join(""), /1 running/);
 			if (scenario !== "saved") persist();
 			pending.setArgsComplete();
 			pending.markExecutionStarted();

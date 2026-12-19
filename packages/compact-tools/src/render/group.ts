@@ -217,7 +217,7 @@ function groupCounts(members: readonly GroupMember[]): string {
 }
 
 function pendingCount(members: readonly GroupMember[]): number {
-	return members.filter((member) => !isSettled(member.state)).length;
+	return members.filter((member) => !member.restored && !isSettled(member.state)).length;
 }
 
 function groupTargets(members: readonly GroupMember[]): string[] {

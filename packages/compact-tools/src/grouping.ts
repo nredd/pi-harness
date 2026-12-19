@@ -33,6 +33,8 @@ export interface GroupMember {
 	group?: ToolGroup;
 	detached: boolean;
 	hasImage: boolean;
+	/** Read from the saved transcript, so it can never be running. */
+	restored?: boolean;
 	/** Expanded-group-only: the member's long body is expanded on demand. */
 	bodyExpanded?: boolean;
 	/** Painted rows for one member, reused while nothing they depend on changed. */
@@ -128,14 +130,15 @@ export interface HistoricalSeedOptions {
 
 /**
  * Seed the registry from the compacted history Pi is about to render. Only
- * complete runs and any resumable tail are materialized. Every other call is recorded in
+ * complete runs and the trailing run are materialized. The trailing run stays
+ * open, so the next call joins it as it would on replay. Every other call is recorded in
  * `historicalIds`, so beginTool() renders it standalone instead of folding it
  * into a new run.
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
 	const { stream } = options;
-	const plan = planHistoricalGroups(entries, runtime, stream !== undefined);
+	const plan = planHistoricalGroups(entries, runtime);
 	let existing: Map<string, GroupMember> | undefined;
 
 	if (options.preserveMembers) {
@@ -166,6 +169,8 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 				existing?.get(seedMember.id) ??
 				makeMember(seedMember.id, seedMember.toolName, seedMember.args, seedMember.startedAt);
 			member.toolName = seedMember.toolName;
+			// The active turn's calls are saved before they finish executing.
+			member.restored = !stream?.calls.has(seedMember.id);
 			member.group = group;
 			member.detached = false;
 			member.args = seedMember.args;
@@ -597,7 +602,10 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	});
 }
 
-/** A native row may have closed the group while its first streamed call is still hidden. */
+/**
+ * A rendered entry can land above a paused stream with no further delta. Check
+ * the transcript when the head of the group holding the first streamed call paints.
+ */
 export function syncStreamingGroup(group: ToolGroup): void {
 	const stream = currentRuntime().stream;
 	if (stream?.phase !== "joining") return;

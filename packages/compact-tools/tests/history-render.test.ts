@@ -112,7 +112,7 @@ test("session_start seeds historical members that render as a group", () => {
 	}
 });
 
-test("a historical closed group never shows running without results", () => {
+test("a restored group never shows running without results", () => {
 	setConfig(createDefaultConfig());
 	resetGrouping();
 

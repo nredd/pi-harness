@@ -685,6 +685,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
 		renderWorkflowEntryCard(entry.data, theme),
 	);
+	// Asked by compact-tools at session start. Keep the channel name in step with it.
 	pi.events.on("pi-harness:entry-renderers:v1:query", (register) => {
 		if (typeof register === "function") register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
 	});

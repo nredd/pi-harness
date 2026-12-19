@@ -21,9 +21,9 @@ export interface HistoricalMemberSeed {
 	startedAt: number;
 }
 
-/** Seed data for one historical tool group, including a resumable last call during live regrouping. */
+/** Seed data for one historical tool group, including a trailing single call. */
 export interface HistoricalGroupSeed {
-	/** Only the trailing run can accept more calls when regrouping an active session. */
+	/** Only the trailing run, with no visible boundary after it, can accept more calls. */
 	open?: boolean;
 	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
@@ -37,7 +37,7 @@ export interface HistoricalGroupSeed {
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
-	/** Runs of two or more calls, plus a possible open tail during live regrouping. */
+	/** Runs of two or more calls, plus the trailing unbroken run, which stays open for the next call. */
 	groups: HistoricalGroupSeed[];
 }
 
@@ -121,7 +121,6 @@ export function entryBreaksGroup(entry: SessionEntry, visibility: TranscriptVisi
 export function planHistoricalGroups(
 	entries: readonly SessionEntry[],
 	visibility: TranscriptVisibility = {},
-	resumeTail = false,
 ): HistoricalPlan {
 	const toolCallIds = new Set<string>();
 	const groupsByKey = new Map<number, PlannedGroup>();
@@ -223,7 +222,7 @@ export function planHistoricalGroups(
 
 	const groups: HistoricalGroupSeed[] = [];
 	for (const group of groupsByKey.values()) {
-		const open = resumeTail && group === current;
+		const open = group === current;
 		if (!open && group.members.length < 2) continue;
 		groups.push({
 			open,

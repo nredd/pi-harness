@@ -355,6 +355,63 @@ test("session start asks loaded extensions which custom entries paint a row", as
 	}
 });
 
+for (const reseed of ["session_start", "session_tree", "session_compact"]) {
+	test(`a call after ${reseed} joins the retained tail exactly as a replay would`, async () => {
+		const tool = (host: MockHost) =>
+			host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+		const head = (host: MockHost) =>
+			callTool(tool(host), { path: "a" }, renderCallContext({ toolCallId: "a" }))
+				.render(100)
+				.map(stripTerminalSequences)
+				.join("");
+		const emit = async (host: MockHost, name: string, event: unknown, ctx: unknown) => {
+			for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+		};
+
+		for (const [kept, saved] of [
+			[[["a", "a"]], /2 calls/],
+			[
+				[
+					["a", "a"],
+					["b", "b"],
+				],
+				/3 calls/,
+			],
+		] as [[string, string][], RegExp][]) {
+			const entries: SessionEntry[] = [assistantEntry("m1", null, kept)];
+			const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+			const live = makeHost();
+			register(live.pi);
+			await emit(live, reseed, {}, ctx);
+			await emit(live, "message_start", { message: { role: "assistant", content: [] } }, ctx);
+			callTool(tool(live), { path: "next" }, renderCallContext({ toolCallId: "next" }));
+			assert.match(head(live), saved);
+
+			entries.push(assistantEntry("m2", "m1", [["next", "next"]]));
+			const replay = makeHost();
+			register(replay.pi);
+			await emit(replay, "session_start", {}, ctx);
+			assert.match(head(replay), saved);
+		}
+
+		// A visible user message still ends the retained run.
+		const entries: SessionEntry[] = [
+			assistantEntry("m1", null, [
+				["a", "a"],
+				["b", "b"],
+			]),
+		];
+		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+		const host = makeHost();
+		register(host.pi);
+		await emit(host, reseed, {}, ctx);
+		await emit(host, "message_start", { message: { role: "user", content: "go on" } }, ctx);
+		const next = callTool(tool(host), { path: "next" }, renderCallContext({ toolCallId: "next" }));
+		assert.match(head(host), /2 calls/);
+		assert.match(next.render(100).map(stripTerminalSequences).join(""), /read next/);
+	});
+}
+
 test("cache warming splits live and restored rows only while transcript notices are enabled", async () => {
 	const notices: { cacheWarming?: boolean } = {};
 	const host = makeHost(notices);

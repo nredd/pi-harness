@@ -4,7 +4,7 @@ Render-only stock Pi `1.10.0` extension that compresses tool rows into one-line 
 
 The harness preset loads this package from its installed checkout. Use `/compact-tools` (or `/compact-tools show|reload|group on|off|verbosity low|medium|high|thinking compact|native|preset quiet|balanced|verbose`) to inspect and adjust settings.
 
-Consecutive compact calls share one growing count across assistant turns. Prose starts a new run with the tools below it. Hidden messages and extension state leave the count intact. Displayed messages, workflow cards, enabled cache-warming notices, summaries and standalone tools separate runs. Reload, resume, tree navigation, compaction and regrouping apply the same rules to the retained transcript.
+Consecutive compact calls share one growing count across assistant turns. Prose starts a new run with the tools below it. Hidden messages and extension state leave the count intact. Displayed messages, workflow cards, enabled cache-warming notices, summaries and standalone tools separate runs. Reload, resume, tree navigation, compaction and regrouping apply the same rules to the retained transcript. The last retained run stays open, so the next call joins it unless something visible comes first.
 
 Regrouping during a call keeps the pending rows and the count above them. To separate runs at a custom entry, listen for `pi-harness:entry-renderers:v1:query` alongside `pi.registerEntryRenderer`. Call the supplied `register(customType, visible)` synchronously with the same predicate the renderer uses to decide whether to draw the entry data. Unregistered custom entries are treated as hidden state.
 

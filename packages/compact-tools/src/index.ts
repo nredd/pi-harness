@@ -99,6 +99,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		if (ctx.hasUI === false) return;
 		withRuntime(runtime, () => {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
+			// Answered by the subagents extension. Keep the channel name in step with it.
 			runtime.entryRenderers.clear();
 			pi.events.emit("pi-harness:entry-renderers:v1:query", (type: string, visible: (data: unknown) => boolean) => {
 				runtime.entryRenderers.set(type, visible);
