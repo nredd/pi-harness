@@ -471,6 +471,31 @@ for (const layout of ["above", "below", "unlinked"]) {
 	});
 }
 
+for (const setting of ["showCacheMisses", "showReasoningDrops"] as const) {
+	test(`rows Pi recreates after a ${setting} toggle follow the new setting`, async () => {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const entries = [assistantCall("a"), assistantCall("b")];
+		const source = transcriptOf(entries);
+		bindTranscriptSource(source, entries);
+		try {
+			row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			await tick();
+			// The settings UI rebuilds the chat and sends extensions no event.
+			currentRuntime()[setting] = () => true;
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			const below = row("read", "b", { path: "b.ts" }, readDefinition);
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /read a.ts/);
+			assert.match(plain(below.render(100)).join(""), /read b.ts/);
+		} finally {
+			currentRuntime()[setting] = undefined;
+			harness.emit("session_shutdown", {});
+		}
+	});
+}
+
 test("an in-place regroup keeps the runs a reasoning-drop notice separated", async () => {
 	for (const [reasoningDrops, expected] of [
 		[false, /2 calls/],

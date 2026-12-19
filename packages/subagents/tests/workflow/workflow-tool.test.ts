@@ -1347,6 +1347,10 @@ describe("--subagents-workflow-file", () => {
 		expect(text).toContain("from-file");
 		expect(text).toContain("step");
 		expect(text).toContain("1/1 agent");
+
+		// A reload keeps the bus, so a shut-down activation must stop answering.
+		await booted.lifecycle.get("session_shutdown")?.({ reason: "reload" } as never, {} as never);
+		expect(booted.busHandlers.has("pi-harness:entry-renderers:v1:query")).toBe(false);
 	});
 });
 

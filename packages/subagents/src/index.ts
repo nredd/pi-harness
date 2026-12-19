@@ -688,7 +688,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		renderWorkflowEntryCard(entry.data, theme),
 	);
 	// Asked by compact-tools at session start.
-	pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
+	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
 		if (isEntryRenderersQuery(query)) query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
 	});
 
@@ -2004,6 +2004,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached?.();
 		unwatchDetached = undefined;
 		unwatchTiers();
+		unwatchEntryRenderers();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();

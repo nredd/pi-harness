@@ -135,7 +135,9 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.
-			applyCompactionReset(ctx.sessionManager, ctx.sessionManager.buildContextEntries());
+			// Pi redraws every retained row above the new summary.
+			const entries = ctx.sessionManager.buildContextEntries();
+			applyCompactionReset(ctx.sessionManager, entries, new Set(entries.slice(1).map((entry) => entry.id)));
 		});
 	});
 }

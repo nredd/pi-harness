@@ -3,7 +3,7 @@ import { planImageDetach } from "./detach.ts";
 import { entryBreaksGroup, isToolCall, messageBreaksGroup, noticeMayFollow, planHistoricalGroups } from "./history.ts";
 import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
-import { type AssistantStream, currentRuntime, withRuntime } from "./runtime.ts";
+import { type AssistantStream, type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
 import { recordOf } from "./util.ts";
 
@@ -532,6 +532,13 @@ function applyAppendedEntries(entries: readonly SessionEntry[]): void {
 	}
 }
 
+/** The notice settings that decide where runs end. */
+function noticeFlags(runtime: CompactRuntime): string {
+	return [runtime.showCacheWarming, runtime.showCacheMisses, runtime.showReasoningDrops]
+		.map((shown) => (shown?.() ? "1" : "0"))
+		.join("");
+}
+
 /** Track the active transcript source and latest compaction boundary for this runtime. */
 export function bindTranscriptSource(source: TranscriptSource, entries: readonly SessionEntry[]): void {
 	const runtime = currentRuntime();
@@ -539,6 +546,7 @@ export function bindTranscriptSource(source: TranscriptSource, entries: readonly
 	runtime.compactionId = leadingCompactionId(entries);
 	// Callers bind when Pi rebuilds the chat, which draws the summary first.
 	runtime.aboveSummary = undefined;
+	runtime.noticeFlags = noticeFlags(runtime);
 	runtime.leafId = source.getLeafId?.();
 }
 
@@ -604,6 +612,11 @@ export function syncTranscriptBoundaries(): void {
 	const runtime = currentRuntime();
 	const source = runtime.sessionManager;
 	if (!source) return;
+	// Pi rebuilds the chat when a notice setting changes and sends extensions no event.
+	if (noticeFlags(runtime) !== runtime.noticeFlags) {
+		applyCompactionReset(source, source.buildContextEntries());
+		return;
+	}
 	const leafId = source.getLeafId?.();
 	const appended = appendedEntries(source, leafId, runtime.leafId);
 	if (appended) {

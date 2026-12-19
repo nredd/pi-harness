@@ -370,6 +370,41 @@ test("session start asks loaded extensions which custom entries paint a row", as
 	}
 });
 
+test("a call after a manual or automatic compaction starts below the summary Pi draws under the kept rows", async () => {
+	const host = makeHost();
+	register(host.pi);
+	const tool = host.getResolver()("read", () => createReadToolDefinition(process.cwd()) as unknown as ToolRenderers);
+	const text = (id: string) =>
+		callTool(tool, { path: id }, renderCallContext({ toolCallId: id }))
+			.render(100)
+			.map(stripTerminalSequences)
+			.join("");
+	const emit = async (name: string, event: unknown) => {
+		for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
+	};
+	const summary = { type: "compaction", id: "c1", parentId: null, summary: "Earlier work." } as unknown as SessionEntry;
+	const entries: SessionEntry[] = [
+		summary,
+		assistantEntry("m1", "c1", [
+			["a", "a"],
+			["b", "b"],
+		]),
+	];
+	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
+
+	await emit("session_compact", {});
+	await emit("message_start", { message: { role: "assistant", content: [] } });
+	text("b");
+	assert.match(text("c"), /read c/);
+	assert.match(text("a"), /2 calls/);
+
+	// A reload draws the summary first, so the kept run is the tail again.
+	entries.push(assistantEntry("m2", "m1", [["c", "c"]]));
+	await emit("session_start", {});
+	assert.match(text("a"), /3 calls/);
+	assert.equal(text("c"), "");
+});
+
 for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 	test(`a call after ${reseed} joins the retained tail exactly as a replay would`, async () => {
 		const tool = (host: MockHost) =>
@@ -525,8 +560,8 @@ test("cache warming splits live and restored rows only while transcript notices 
 	for (const handler of host.handlers.get("session_tree") ?? []) await handler({}, ctx);
 	assert.match(render("a").join(""), /2 calls/);
 
+	// Pi rebuilds the chat on a notice toggle and sends no event. The recreated row reseeds.
 	notices.cacheWarming = true;
-	for (const handler of host.handlers.get("session_compact") ?? []) await handler({}, ctx);
 	assert.match(render("a").join(""), /read a/);
 	assert.match(render("b").join(""), /read b/);
 	render("c");
