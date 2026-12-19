@@ -152,7 +152,7 @@ test("cloned updates leave the tools below assistant prose in one growing run", 
 	await tick();
 
 	assert.match(plain(prior.render(100))[1] ?? "", /^▸ read prior.ts/);
-	assert.match(plain(first.render(100))[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(plain(first.render(100))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	assert.deepEqual(next.render(100), []);
 });
 
@@ -705,7 +705,7 @@ for (const separator of ["Agent", "edit"]) {
 		const lines = components.map((component) => plain(component.render(100)).join(""));
 		assert.match(lines[0] ?? "", /^▸ read 0.ts/);
 		assert.ok(lines[1]);
-		assert.match(lines[2] ?? "", /^▸ 2 calls · read 2/);
+		assert.match(lines[2] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 		assert.deepEqual(next.render(100), []);
 	});
 }
@@ -756,7 +756,7 @@ test("nested tool calls never join a run and never close it", async () => {
 	assert.equal(memberOf("nested-b"), undefined);
 	assert.equal(memberOf("a1")?.group?.members.length, 2, "nested calls must not add members");
 	assert.equal(memberOf("a1")?.group?.closed, false, "nested edit must not cut the run");
-	assert.match(plain(a1.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(plain(a1.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 });
 
 test("wildcard kinds cover MCP tools and keep header order", async () => {
@@ -818,7 +818,7 @@ test("repainting historical rows does not adopt them into a live run", async () 
 			assert.equal(lines.length, 2, `historical row h${index + 1} must render standalone`);
 			assert.match(lines[1] ?? "", new RegExp(`^▸ read h${index + 1}\\.ts`));
 		}
-		assert.match(plain(live1.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
+		assert.match(plain(live1.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	} finally {
 		setConfig(createDefaultConfig());
 	}
@@ -867,7 +867,7 @@ test("a long run stays a single card with every later row hidden", async () => {
 	}
 	await tick();
 
-	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 30 calls · read 30/);
+	assert.match(plain(rows[0]?.render(78) ?? [])[1] ?? "", /^▸ 30 calls · read\b(?! \d)/);
 	for (const component of rows.slice(1)) assert.equal(component.render(78).length, 0);
 });
 
@@ -884,9 +884,9 @@ test("a live run after restored history starts its own group", async () => {
 	row("read", "l2", { path: "l2.ts" }, readDefinition);
 	await tick();
 
-	assert.match(plain(historical[0]?.render(78) ?? [])[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(plain(historical[0]?.render(78) ?? [])[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	assert.equal(historical[1]?.render(78).length, 0);
-	assert.match(plain(live.render(78))[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(plain(live.render(78))[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	assert.notEqual(memberOf("l1")?.group, memberOf("h1")?.group);
 	assert.equal(memberOf("l1")?.group?.members.length, 2);
 });
@@ -917,7 +917,7 @@ test("preserveMembers rebinds the seeded plan to already-rendered members", asyn
 	assert.ok(invalidations > 0, "a preserved rebind must repaint its members");
 	assert.match(
 		plain(new ToolExecutionComponent("read", "p1", { path: "p1.ts" }, {}, readDefinition, ui, cwd).render(78))[1] ?? "",
-		/^▸ 2 calls · read 2/,
+		/^▸ 2 calls · read\b(?! \d)/,
 	);
 });
 
@@ -1134,4 +1134,41 @@ test("a read after a failed read keeps its row and heads the run later turns joi
 	assert.match(plain(third.render(100))[1] ?? "", /^▸ 3 calls/);
 	assert.equal(fourth.render(100).length, 0);
 	assert.equal(fifth.render(100).length, 0);
+});
+
+test("a single-kind bar counts its calls once on every increment and after replay", async () => {
+	resetGrouping();
+	const head = row("read", "s1", { path: "s1.ts" }, readDefinition);
+	const header = (width = 100) => plain(head.render(width))[1];
+	for (let count = 2; count <= 8; count++) {
+		row("read", `s${count}`, { path: `s${count}.ts` }, readDefinition);
+		await tick();
+		assert.equal(header(), `▸ ${count} calls · read · s1.ts +${count - 1}`);
+	}
+	// The breakdown returns as soon as a second kind joins.
+	row("grep", "s9", { pattern: "x" }, grepDefinition, { content: [{ type: "text", text: "a.ts:1:x" }], details: {} });
+	await tick();
+	assert.equal(header(), "▸ 9 calls · read 8 · grep 1 · s1.ts +8");
+	head.setExpanded(true);
+	assert.equal(header(), "▾ 9 calls · read 8 · grep 1 · s1.ts +8");
+
+	resetGrouping();
+	seedHistoricalGroups([assistantCall("t1", "t2", "t3"), assistantText("Done.")]);
+	const restored = row("read", "t1", { path: "t1.ts" }, readDefinition);
+	assert.equal(plain(restored.render(100))[1], "▸ 3 calls · read · t1.ts +2");
+	assert.equal(plain(restored.render(50))[1], "▸ 3 calls");
+	restored.setExpanded(true);
+	assert.equal(plain(restored.render(100))[1], "▾ 3 calls · read · t1.ts +2");
+});
+
+test("a wildcard kind that covers the whole run reads as one label", async () => {
+	const config = createDefaultConfig();
+	config.grouping.kinds = ["read", "mcp"];
+	setConfig(config);
+	resetGrouping();
+	const hit = { content: [{ type: "text" as const, text: "hit" }], details: {} };
+	const head = row("mcp__docs__search", "w1", { query: "x" }, mcpDefinition, hit);
+	row("mcp__docs__search", "w2", { query: "y" }, mcpDefinition, hit);
+	await tick();
+	assert.match(plain(head.render(100))[1] ?? "", /^▸ 2 calls · mcp · /);
 });

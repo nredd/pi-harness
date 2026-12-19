@@ -197,7 +197,7 @@ function groupDuration(group: ToolGroup): string | undefined {
 function groupCounts(members: readonly GroupMember[]): string {
 	const order = groupKindOrder().filter((kind) => kind !== "*");
 	// Count by the configured kind that covers the call, not by the raw tool name:
-	// a wildcard kind such as `mcp` then reads as `mcp 3` instead of one part per
+	// a wildcard kind such as `mcp` then reads as one label instead of one part per
 	// `mcp__<server>__<tool>`, which keeps long MCP names from crowding out the
 	// target and duration. Wildcard `*` is excluded so heterogeneous activity cards
 	// still list each tool family (e.g. `read 2 · bash 1`).
@@ -206,16 +206,18 @@ function groupCounts(members: readonly GroupMember[]): string {
 		const label = matchKind(order, member.toolName) ?? member.toolName;
 		counts.set(label, (counts.get(label) ?? 0) + 1);
 	}
+	// The header already counts the whole run. Only a mixed run needs a breakdown.
+	const part = (label: string, count: number) => (count === members.length ? label : `${label} ${count}`);
 	const parts: string[] = [];
 	for (const kind of order) {
 		const count = counts.get(kind);
 		if (count === undefined) continue;
-		parts.push(`${kind} ${count}`);
+		parts.push(part(kind, count));
 		counts.delete(kind);
 	}
 	// Kinds that left `grouping.kinds` while the run was open keep their own name
 	// at the end, so the parts still add up to the total.
-	for (const [label, count] of counts) parts.push(`${label} ${count}`);
+	for (const [label, count] of counts) parts.push(part(label, count));
 	return parts.join(" · ");
 }
 

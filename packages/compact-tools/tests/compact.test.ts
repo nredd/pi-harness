@@ -865,12 +865,12 @@ test("consecutive reads collapse into a group card and expand all members", asyn
 
 	const collapsed = plain(a.render(78));
 	assert.equal(collapsed.length, 2);
-	assert.match(collapsed[1] ?? "", /^▸ 2 calls · read 2/);
+	assert.match(collapsed[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 	assert.equal(b.render(78).length, 0, "hidden member must render zero rows");
 
 	a.setExpanded(true);
 	const expanded = plain(a.render(78));
-	assert.match(expanded[1] ?? "", /^▾ 2 calls · read 2/);
+	assert.match(expanded[1] ?? "", /^▾ 2 calls · read\b(?! \d)/);
 	assert.ok(expanded.some((line) => /^✓ read src\/a\.ts/.test(line)));
 	assert.ok(expanded.some((line) => /^✓ read src\/b\.ts/.test(line)));
 	assert.ok(expanded.some((line) => line.includes("src/a.ts · lines 1-40 of 120")));
@@ -908,7 +908,7 @@ test("an expanded group member shows text when the host renders an empty block",
 
 		a.setExpanded(true);
 		const expanded = plain(a.render(78));
-		assert.match(expanded[1] ?? "", /^▾ 2 calls · edit 2/, "the two edits form a group");
+		assert.match(expanded[1] ?? "", /^▾ 2 calls · edit\b(?! \d)/, "the two edits form a group");
 		assert.ok(
 			expanded.some((line) => line.includes("0hr|alpha")),
 			"member body falls back to the receipt",
@@ -942,7 +942,7 @@ test("an expanded grouped edit draws the diff kept in details", async () => {
 
 		a.setExpanded(true);
 		const body = plain(a.render(78)).join("\n");
-		assert.match(body, /^▾ 2 calls · edit 2/m, "the two edits form a group");
+		assert.match(body, /^▾ 2 calls · edit\b(?! \d)/m, "the two edits form a group");
 		assert.match(body, /@@ -1,1 \+1,1 @@/, "the member body shows the diff payload");
 		assert.match(body, /^\+b$/m);
 	} finally {
@@ -1071,7 +1071,7 @@ test("an already-painted first read upgrades to the five-call group", async () =
 	}
 	await tick();
 
-	assert.match(plain(first.render(78))[1] ?? "", /^▸ 5 calls · read 5/);
+	assert.match(plain(first.render(78))[1] ?? "", /^▸ 5 calls · read\b(?! \d)/);
 	for (const member of rest) assert.equal(member.render(78).length, 0);
 });
 
@@ -1292,7 +1292,7 @@ test("a live group shows the pending read instead of an earlier target", async (
 	assert.equal(plain(done.render(78))[1], "▸ 2 calls · Reading…");
 	done.setExpanded(true);
 	const line = plain(done.render(78))[1];
-	assert.match(line ?? "", /^▾ 2 calls · read 2 · 1 running/);
+	assert.match(line ?? "", /^▾ 2 calls · read\b(?! \d) · 1 running/);
 	assert.doesNotMatch(line ?? "", /· \d+(?:\.\d+)?(?:ms|s)\b/);
 });
 
@@ -1324,7 +1324,7 @@ test("a live group still counts a kind that left grouping.kinds", async () => {
 	setConfig(config);
 
 	const line = plain(first.render(78))[1] ?? "";
-	assert.match(line ?? "", /^▸ 2 calls · read 2/, "the open run keeps its members and count");
+	assert.match(line ?? "", /^▸ 2 calls · read\b(?! \d)/, "the open run keeps its members and count");
 	assert.match(line ?? "", /src\/a\.ts \+1/);
 });
 
@@ -1384,9 +1384,9 @@ test("the collapsed header names the current action and expands to the full brea
 	first.setExpanded(true);
 	assert.equal(plain(first.render(40))[1], "▾ 2 calls");
 	assert.equal(plain(first.render(52))[1], "▾ 2 calls · running…");
-	assert.match(plain(first.render(62))[1] ?? "", /^▾ 2 calls · read 2 · running…$/);
-	assert.match(plain(first.render(72))[1] ?? "", /^▾ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
-	assert.match(plain(first.render(120))[1] ?? "", /^▾ 2 calls · read 2 · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(62))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running…$/);
+	assert.match(plain(first.render(72))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running… · src\/a\.ts \+1$/);
+	assert.match(plain(first.render(120))[1] ?? "", /^▾ 2 calls · read\b(?! \d) · running… · src\/a\.ts \+1$/);
 });
 
 test("expanded groups clip across multiple text blocks", async () => {
@@ -1632,7 +1632,7 @@ test("group title shows a compact unique target summary", async () => {
 	await tick();
 
 	const title = plain(a.render(78))[1];
-	assert.match(title ?? "", /^▸ 2 calls · read 2 · src\/a\.ts \+1/);
+	assert.match(title ?? "", /^▸ 2 calls · read\b(?! \d) · src\/a\.ts \+1/);
 	assert.ok(visibleWidth(stripTerminalSequences(title ?? "")) <= 78);
 });
 
@@ -1714,7 +1714,7 @@ test("light theme renders the same compact group structure", async () => {
 		);
 		await tick();
 		const lines = plain(first.render(78));
-		assert.match(lines[1] ?? "", /^▸ 2 calls · read 2/);
+		assert.match(lines[1] ?? "", /^▸ 2 calls · read\b(?! \d)/);
 		assert.equal(first.render(78).length, 2);
 	} finally {
 		initTheme("dark", false);
