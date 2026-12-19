@@ -24,6 +24,7 @@ import { currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { FoldRow } from "./fold.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
 import { EmptyFallback } from "./guard.ts";
@@ -232,10 +233,13 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				attachMember(member, base, state, context);
 				state.startedAt ??= Date.now();
 
+				// A collapsed row can fold into its turn. An expanded one always draws itself.
+				const foldable = (row: Component): Component =>
+					member && !context.expanded ? new FoldRow(member, row, theme, context.outputPad, context.invalidate) : row;
 				const group = activeGroup(member);
 				if (group) {
 					if (!isGroupHead(member)) return ZERO;
-					return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
+					return foldable(new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate()));
 				}
 
 				const paint = (text: string) => paintBackground(theme, backgroundToken(context, state), text);
@@ -277,15 +281,17 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					state.callBase = callBase(base, args, theme, context, state, false) ?? state.callBase;
 				}
 
-				return new CompactLines(
-					(width) =>
-						withRuntime(runtime, () => {
-							if (state.hasResult) state.renderedWithResult = true;
-							const quiet = quietTone(context, state, currentPolicy);
-							return collapsedRowLines(theme, summarize(width), width, currentPolicy, state.isError, quiet);
-						}),
-					(text) => (quietTone(context, state, currentPolicy) ? text : paint(text)),
-					context.outputPad,
+				return foldable(
+					new CompactLines(
+						(width) =>
+							withRuntime(runtime, () => {
+								if (state.hasResult) state.renderedWithResult = true;
+								const quiet = quietTone(context, state, currentPolicy);
+								return collapsedRowLines(theme, summarize(width), width, currentPolicy, state.isError, quiet);
+							}),
+						(text) => (quietTone(context, state, currentPolicy) ? text : paint(text)),
+						context.outputPad,
+					),
 				);
 			});
 		},

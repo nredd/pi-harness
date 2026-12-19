@@ -192,7 +192,10 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(calls(["b"]), 3),
 		entry(result("b"), 4),
 	]);
-	assert.deepEqual(groupShapes(withText), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(withText), [
+		[false, ["a"]],
+		[true, ["b"]],
+	]);
 	assert.equal(withText.toolCallIds.size, 2);
 
 	const withBash = planHistoricalGroups([
@@ -211,7 +214,10 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.deepEqual(groupShapes(withEdit), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(withEdit), [
+		[false, ["a"]],
+		[true, ["b"]],
+	]);
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 
@@ -253,13 +259,20 @@ test("a regroup leaves rows Pi drew natively out of every run", () => {
 	resetTestConfig();
 	const entries = [entry(calls(["a"]), 0), entry(calls(["b", "c"]), 1)];
 	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "a")), [[true, ["b", "c"]]]);
-	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "b")), [[true, ["c"]]]);
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, {}, (id) => id === "b")), [
+		[false, ["a"]],
+		[true, ["c"]],
+	]);
 });
 
 test("historical compaction is a boundary", () => {
 	resetTestConfig();
 	const plan = planHistoricalGroups([entry(calls(["a"]), 0), compaction(), entry(calls(["b"]), 31)]);
-	assert.deepEqual(groupShapes(plan), [[true, ["b"]]]);
+	assert.deepEqual(groupShapes(plan), [
+		[false, ["a"]],
+		[true, ["b"]],
+	]);
+	assert.deepEqual([plan.groups.map((group) => group.turn), plan.turn], [[0, 1], 1]);
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
@@ -332,16 +345,25 @@ test("a single success after a failed read joins later turns on replay", () => {
 		planHistoricalGroups(entries).groups.map((group) => group.members.map((member) => member.id));
 
 	// The lone trailing call is the open tail, so it paints alone and accepts the next call.
+	// The call before the failure keeps its own closed row.
 	assert.deepEqual(planHistoricalGroups(batch).groups, [
 		{
+			open: false,
+			turn: 0,
+			members: [
+				{ id: "a", toolName: "read", args: { path: "a.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 1000 },
+			],
+		},
+		{
 			open: true,
+			turn: 0,
 			members: [
 				{ id: "c", toolName: "read", args: { path: "c.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 3000 },
 			],
 		},
 	]);
-	assert.deepEqual(ids([...batch, ...later]), [["c", "d", "e"]]);
-	assert.deepEqual(ids([...batch, entry(text("Next.")), ...later]), [["d", "e"]]);
+	assert.deepEqual(ids([...batch, ...later]), [["a"], ["c", "d", "e"]]);
+	assert.deepEqual(ids([...batch, entry(text("Next.")), ...later]), [["a"], ["c"], ["d", "e"]]);
 
 	seedHistoricalGroups([...batch, ...later]);
 	assert.equal(activeGroup(memberOf("a")), undefined);
@@ -490,7 +512,8 @@ test("preserveMembers rebinds history on members already rendered by Pi", () => 
 		preserveMembers: true,
 	});
 
-	assert.equal(memberOf("a")?.group, undefined);
+	assert.equal(activeGroup(memberOf("a")), undefined);
+	assert.deepEqual([memberOf("a")?.group?.members.length, memberOf("a")?.group?.closed], [1, true]);
 	assert.equal(activeGroup(memberOf("b"))?.members.length, 2);
 	assert.deepEqual(
 		activeGroup(memberOf("b"))?.members.map((member) => member.id),
@@ -503,8 +526,9 @@ test("a historical call above prose stays standalone while live calls join the t
 	resetTestConfig();
 	seedHistoricalGroups([entry(calls(["a"]), 0), entry(text("done"), 1), entry(calls(["b"]), 2)]);
 
-	assert.equal(beginTool("a", "read", {}), undefined);
-	assert.equal(memberOf("a"), undefined);
+	// The call above the prose is a closed run of one, so nothing joins it.
+	const above = beginTool("a", "read", {});
+	assert.deepEqual([above?.restored, above?.group?.closed, activeGroup(above)], [true, true, undefined]);
 	const tail = beginTool("b", "read", {});
 	assert.equal(tail?.restored, true);
 	const live = beginTool("live-1", "read", {});
@@ -591,7 +615,11 @@ test("history tolerates non-array contents, non-result roles, and image detach a
 		),
 		entry(result("b", [{ type: "image", data: "abc", mimeType: "image/png" }]), 3),
 	]);
-	assert.equal(plan.groups.length, 0);
+	// The calls on either side of the image keep their own rows.
+	assert.deepEqual(groupShapes(plan), [
+		[false, ["a"]],
+		[false, ["c"]],
+	]);
 });
 
 test("a run is timed by its stored messages, not by when their entries were written", () => {

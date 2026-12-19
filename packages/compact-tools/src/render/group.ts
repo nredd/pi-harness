@@ -18,7 +18,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { activityBullet, activityInk, activityLine, paintBackground } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
-import { type ActivityVerb, activityVerb, countedPhrase } from "./verbs.ts";
+import { type ActivityVerb, activityVerb, byWeight, countedPhrase } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
@@ -233,10 +233,7 @@ function groupPhrases(members: readonly GroupMember[]): Phrase[] {
 		const target = memberTarget(member).trim();
 		if (target && !phrase.targets.includes(target)) phrase.targets.push(target);
 	}
-	const sorted = [...phrases.values()].sort(
-		(a, b) =>
-			Number(a.verb.aside ?? false) - Number(b.verb.aside ?? false) || b.count - a.count || a.verb.rank - b.verb.rank,
-	);
+	const sorted = [...phrases.values()].sort(byWeight);
 	for (const phrase of sorted) phrase.text = countedPhrase(phrase.verb, phrase.count);
 	return sorted;
 }

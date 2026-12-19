@@ -13,6 +13,8 @@ test("image detachment groups valid runs on either side", () => {
 		prefix: ["a", "b"],
 		image: "image",
 		rest: ["c", "d"],
-		keepPrefix: true,
 	});
+	// One call on either side keeps its own row.
+	assert.deepEqual(planImageDetach(["a", "image", "c"], 1), { prefix: ["a"], image: "image", rest: ["c"] });
+	assert.deepEqual(planImageDetach(["image"], 0), { prefix: [], image: "image", rest: [] });
 });

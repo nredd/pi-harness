@@ -282,6 +282,14 @@ for (const timing of [
 				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
 				assert.match(plain(pending.render(100)).join(""), /Read 2 files/);
 				assert.deepEqual(next.render(100), []);
+				// The run split below the card is a row of the turn, right after the one it left.
+				assert.deepEqual(
+					memberOf("c")?.group?.turn.rows.map((group) => group.members.map((member) => member.id)),
+					[
+						["a", "b"],
+						["c", "d"],
+					],
+				);
 			}
 		} finally {
 			harness.emit("session_shutdown", {});

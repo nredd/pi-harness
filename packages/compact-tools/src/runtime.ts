@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CompactConfig } from "./config.ts";
-import type { GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
+import type { ActivityTurn, GroupMember, ToolGroup, TranscriptSource } from "./grouping.ts";
 import type { ToolBlock, TranscriptVisibility } from "./history.ts";
 
 /** Pi sends cloned updates and starts execution after the assistant message ends. */
@@ -25,6 +25,8 @@ export interface CompactRuntime extends TranscriptVisibility {
 	headScheduled: Set<ToolGroup>;
 	renderedRows: Map<string, () => void>;
 	currentGroup: ToolGroup | undefined;
+	/** The turn live rows join. Undefined until the first row after a boundary. */
+	turn: ActivityTurn | undefined;
 	nextGroupId: number;
 	stream?: AssistantStream;
 	entryRenderers: Map<string, (data: unknown) => boolean>;
@@ -50,6 +52,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		headScheduled: new Set(),
 		renderedRows: new Map(),
 		currentGroup: undefined,
+		turn: undefined,
 		nextGroupId: 1,
 		sessionManager: undefined,
 		compactionId: undefined,
