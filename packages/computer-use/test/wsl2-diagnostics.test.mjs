@@ -414,6 +414,7 @@ test("WSL host opt-in reads user-global pi-computer-use.json, respects env prece
 
 		env = { HOME: homeDir, WSL_DISTRO_NAME: "Synthetic", PI_COMPUTER_USE_WSL_HOST: "0" };
 		assert.equal(wslHostHelperConfig(), undefined);
+		assert.equal(safeCurrentPlatformBackend("linux").name, "linux");
 		env = {
 			HOME: homeDir,
 			WSL_DISTRO_NAME: "Synthetic",
