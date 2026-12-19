@@ -416,7 +416,33 @@ issue is named:
 - Not built yet: an end-to-end third-party collector proof (#1404)
 - Decision records live in this README and in commit bodies, not `docs/adr`
 
-### Routing with legacy strategies
+### Continuing sessions
+
+A session that already has a response does not follow a change in the ranking at once. This is intended:
+leaving the model that last answered discards its prompt cache. The profile lines in `/router status`
+(`router/<profile> (...) -> <model>`) forecast a new session; they are not the route of the session you are in.
+
+- A tool continuation stays on the model that last answered while it is eligible (every legacy strategy and
+  every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
+  blocked, denied or gone from the chain.
+- The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
+  margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
+- A new session, and a subagent started from a continuing session, have no previous response and take the
+  current ranking. A resumed session carries its last successful response, so it follows the two rules above.
+- `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
+  dispatch heat. None of them clears the session's last response.
+
+When the selected model is a `router/<profile>` and the session has a successful response, `/router status`
+adds what that session will do, from the same cached selection the route uses:
+
+```text
+this session (router/default, last answered by openai-codex/gpt-6-terra; lines above forecast a new session):
+  next prompt -> openai-codex/gpt-6-terra (kept: no other model outranks it by the switch margin)
+  next tool continuation -> openai-codex/gpt-6-terra (kept: continuations stay on the model that last answered)
+```
+
+To move a session now, select the physical model, or start a new session.
+
 
 - Ordered `user`, `direct`: first eligible entry, unchanged
 - Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below

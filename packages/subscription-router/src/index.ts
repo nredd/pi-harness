@@ -31,7 +31,7 @@ import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { parseAdmitRef, refKey } from "./model-ref.ts";
+import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
@@ -228,6 +228,24 @@ function sessionProviders(
 function usageGuidance(selectedTools: readonly string[]): string[] {
 	const reachable = selectedTools.includes("subscription_usage") || selectedTools.includes("search_tools");
 	return reachable ? [USAGE_GUIDANCE, USAGE_TOOL_GUIDANCE] : [USAGE_GUIDANCE];
+}
+
+/**
+ * Physical model of the latest successful response on the session branch: what the host passes a route as
+ * `previous`. Failed and aborted responses are skipped, and a model that is no longer registered is no incumbent.
+ */
+function lastAnswered(ctx: ExtensionContext): ModelRef | undefined {
+	const branch = ctx.sessionManager.getBranch();
+	for (let index = branch.length - 1; index >= 0; index--) {
+		const entry = branch[index] as (typeof branch)[number];
+		if (entry.type !== "message") continue;
+		const { message } = entry;
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		return ctx.modelRegistry.find(message.provider, message.model)
+			? { provider: message.provider, id: message.model }
+			: undefined;
+	}
+	return undefined;
 }
 
 /** `router:rpc:admit` reply: the admission plus the relative wait the RPC derives from `resetAt`. */
@@ -753,6 +771,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
 					}
 					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
+				}
+				// The profile lines above forecast a NEW session. A session that already has a response keeps its
+				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
+				const active = ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
+				const previous = active?.chain.length ? lastAnswered(ctx) : undefined;
+				if (active && previous) {
+					lines.push(
+						`this session (router/${active.id}, last answered by ${refKey(previous)}; lines above forecast a new session):`,
+						...(["user", "continuation"] as const).map((reason) => {
+							const { chosen, why } = router.forecast(active, reason, previous, env);
+							return `  next ${reason === "user" ? "prompt" : "tool continuation"} -> ${chosen ?? "exhausted"} (${why})`;
+						}),
+					);
 				}
 				const own = sessionDecisions(ctx.sessionManager).recent;
 				const decisions = own.length > 0 ? own : registrantState.recent;
