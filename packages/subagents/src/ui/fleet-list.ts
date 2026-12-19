@@ -36,6 +36,7 @@ import {
 	type TasksChangedPayload,
 } from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
+import { cleanTodoText } from "../status-note.ts";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
@@ -281,11 +282,9 @@ function rowBucket(row: RosterRow): StateBucket {
 		case "agent":
 			return agentState(row.record.status).bucket;
 		case "steps":
-			return row.steps.some((s) => s.status === "failed")
-				? "failed"
-				: row.steps.some((s) => s.status === "in_progress")
-					? "running"
-					: "done";
+			if (row.steps.some((s) => s.status === "failed")) return "failed";
+			if (row.steps.some((s) => s.status === "in_progress")) return "running";
+			return row.steps.some((s) => s.status === "pending") ? "queued" : "done";
 		case "scheduled":
 			return row.job.quotaParked ? "paused" : "queued";
 		case "task":
@@ -307,30 +306,19 @@ function summarizeHidden(rows: readonly RosterRow[]): string {
 		.join(", ");
 }
 
-/** One bounded line, including zero agents; the controller still hides an empty fleet. */
-export function renderFleetSummary(
+/** Unacknowledged failures and routing alerts stay ahead of counts and controls. */
+function fleetFlag(
 	agents: readonly AgentRecord[],
 	workflows: readonly FleetWorkflow[],
 	parked: number,
-	showCost: boolean,
+	externalTasks: readonly ExternalTaskSnapshot[],
+	overflowFailures: number,
 	width: number,
 	theme: Theme,
-	overflowFailures = 0,
-	extras?: FleetSummaryExtras,
 ): string {
-	const steps = extras?.steps ?? [];
-	const externalTasks = extras?.externalTasks ?? [];
-	const scheduled = extras?.scheduled ?? [];
-	const rows: (AgentEntry | WorkflowEntry)[] = [
-		...agents.map((record) => ({ kind: "agent" as const, record })),
-		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
-	];
 	const failed =
-		rows.filter((row) =>
-			row.kind === "agent"
-				? agentState(row.record.status).bucket === "failed"
-				: workflowBucket(row.workflow.status) === "failed",
-		).length +
+		agents.filter((agent) => agentState(agent.status).bucket === "failed").length +
+		workflows.filter((workflow) => workflowBucket(workflow.status) === "failed").length +
 		externalTasks.filter((task) => task.status === "failed").length +
 		overflowFailures;
 	const paused = workflows.filter((run) => run.status === "paused").length;
@@ -359,40 +347,67 @@ export function renderFleetSummary(
 		// `withLeadingFlag` renders nothing at all at zero width.
 		if (visibleWidth(flagText) > width) flagText = "!";
 	}
-	const flag = theme.fg(failed ? "error" : "warning", flagText);
+	return flagText ? theme.fg(failed ? "error" : "warning", flagText) : "";
+}
+
+/** One bounded line, including zero agents; the controller still hides an empty fleet. */
+export function renderFleetSummary(
+	agents: readonly AgentRecord[],
+	workflows: readonly FleetWorkflow[],
+	parked: number,
+	showCost: boolean,
+	width: number,
+	theme: Theme,
+	overflowFailures = 0,
+	extras?: FleetSummaryExtras,
+): string {
+	const steps = extras?.steps ?? [];
+	const externalTasks = extras?.externalTasks ?? [];
+	const scheduled = extras?.scheduled ?? [];
+	const flag = fleetFlag(agents, workflows, parked, externalTasks, overflowFailures, width, theme);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
-	let text: string;
 	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
 		const doneSteps = steps.filter((s) => s.status === "done").length;
 		const currentStep = steps.find((s) => s.status === "in_progress");
-		const stepBadge =
-			steps.length > 0
-				? currentStep
-					? `[${doneSteps}/${steps.length}] ${currentStep.title}`
-					: `[${doneSteps}/${steps.length}] steps`
-				: "";
+		const progress = `[${doneSteps}/${steps.length}]`;
+		const stepBadge = steps.length ? `${progress} ${currentStep ? cleanTodoText(currentStep.title) : "steps"}` : "";
 		const agentCount = agents.length + workflows.length;
 		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
 		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
 		const scheduleCount = externalTasks.filter((t) => t.kind === "schedule").length + scheduled.length;
 		const parts = [
-			stepBadge,
 			agentCount > 0 ? `${agentCount} agent${agentCount === 1 ? "" : "s"}` : "",
 			cmdCount > 0 ? `${cmdCount} cmd${cmdCount === 1 ? "" : "s"}` : "",
 			monitorCount > 0 ? `${monitorCount} monitor${monitorCount === 1 ? "" : "s"}` : "",
 			scheduleCount > 0 ? `${scheduleCount} schedule${scheduleCount === 1 ? "" : "s"}` : "",
 			parked > 0 ? `${parked} parked` : "",
 			cost,
-			`${FLEET_COLLAPSE_KEY} to expand`,
 		].filter(Boolean);
-		text = parts.join(" · ");
-	} else {
-		const summary =
-			[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
-			"0 running";
-		text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+		return withLeadingFlag(
+			"",
+			flag,
+			(available) => {
+				// Keep each shortcut whole and let long titles yield to the live counts.
+				const counts = parts.join(" · ");
+				const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
+				const minimum = stepBadge ? visibleWidth(`${progress} steps · `) : 0;
+				const suffix = visibleWidth(tail) + minimum <= available ? tail : counts;
+				const space = suffix ? available - visibleWidth(suffix) - 3 : available;
+				const badge = truncateToWidth(stepBadge, Math.max(visibleWidth(progress), space), "…");
+				return fgPreservingNestedStyles(theme, "dim", [badge, suffix].filter(Boolean).join(" · "));
+			},
+			width,
+		);
 	}
-	return withLeadingFlag("", alerts.length ? flag : "", theme.fg("dim", text), width);
+	const rows: (AgentEntry | WorkflowEntry)[] = [
+		...agents.map((record) => ({ kind: "agent" as const, record })),
+		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
+	];
+	const summary =
+		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
+		"0 running";
+	const text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+	return withLeadingFlag("", flag, theme.fg("dim", text), width);
 }
 
 export class FleetList {
@@ -1293,26 +1308,36 @@ export class FleetList {
 		// (e.g. on terminal resize) never loses the selection marker.
 		const sel = Math.min(this.selectedIndex, rows.length);
 
-		const hint = this.active
-			? "↑↓ select · enter view · esc back"
-			: `esc to interrupt · ← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`;
-		const lines: string[] = [];
 		// Overflow details are deliberately bounded, but their exact failure count stays visible.
-		lines.push(
-			this.journal.overflowCount
-				? renderFleetSummary(
-						this.agentRecords(true),
-						this.workflows(),
-						this.parkedSource(),
-						this.showCost(),
-						width,
-						theme,
-						this.journal.overflowCount,
-						this.summaryExtras(),
-					)
-				: truncateToWidth(`  ${theme.fg("dim", hint)}`, width),
+		const flag = this.journal.overflowCount
+			? fleetFlag(
+					this.agentRecords(true),
+					this.workflows(),
+					this.parkedSource(),
+					this.externalTasks(),
+					this.journal.overflowCount,
+					width,
+					theme,
+				)
+			: "";
+		const hints = this.active
+			? ["↑↓ select · enter view · esc back", "↑↓ · enter · esc", "esc"]
+			: [
+					`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
+					`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
+					`${FLEET_COLLAPSE_KEY} collapse`,
+					FLEET_COLLAPSE_KEY,
+				];
+		const header = withLeadingFlag(
+			flag ? "" : "  ",
+			flag,
+			(available) => {
+				const hint = hints.find((text) => visibleWidth(text) <= available);
+				return hint ? theme.fg("dim", hint) : "";
+			},
+			width,
 		);
-		lines.push("");
+		const lines = [header];
 		lines.push(truncateToWidth(`  ${this.bullet(0, sel, theme)} main`, width));
 
 		// At the cap, the row block holds rows alone. Once it overflows, the block
@@ -1420,11 +1445,13 @@ export class FleetList {
 		const done = steps.filter((s) => s.status === "done").length;
 		const active = steps.find((s) => s.status === "in_progress");
 		const kind = theme.fg(selected ? "text" : "muted", "steps");
-		const label = active ? `[${done}/${steps.length}] ${active.title}` : `[${done}/${steps.length}] checklist`;
+		const label = active ? cleanTodoText(active.title) : "";
 		const title = selected ? theme.fg("text", label) : label;
-		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${title}`;
-		const activeStyle = stepStatusStyle(active ? "in_progress" : done === steps.length ? "done" : "pending");
-		const stats = `${theme.fg(activeStyle.color, activeStyle.glyph)} ${done}/${steps.length} done`;
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}${label ? `  ${title}` : ""}`;
+		const status =
+			active ?? steps.find((step) => step.status === "failed") ?? steps.find((step) => step.status === "pending");
+		const style = stepStatusStyle(status?.status ?? (done === steps.length ? "done" : "skipped"));
+		const stats = `${theme.fg(style.color, style.glyph)} ${done}/${steps.length} done`;
 		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
 	}
 

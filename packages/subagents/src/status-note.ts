@@ -117,7 +117,8 @@ export function partialOutputSuffix(record: AgentRecord): string {
 	return partial ? `\n\nPartial output before the failure:\n${partial}` : "";
 }
 
-function cleanTodoText(value: string): string {
+/** Keep checklist titles and task notes on one terminal-safe line. */
+export function cleanTodoText(value: string): string {
 	return stripTerminalSequences(value)
 		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
 		.replace(/\s+/g, " ")

@@ -514,10 +514,13 @@ function summarizeSteps(record: Record<string, unknown>): string {
 	if (steps.length === 0) return "0 steps";
 	const isDone = (step: Record<string, unknown>): boolean => step.status === "completed" || step.status === "done";
 	const done = steps.filter(isDone).length;
-	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => !isDone(step));
+	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => step.status === "pending");
 	const activeTitle = active ? firstText(active, ["title", "content", "label"]) : "";
 	const progress = `${done}/${steps.length} done`;
-	return activeTitle ? `${progress} · ${activeTitle}` : progress;
+	if (activeTitle) return `${progress} · ${activeTitle}`;
+	const failed = steps.filter((step) => step.status === "failed").length;
+	const skipped = steps.filter((step) => step.status === "skipped").length;
+	return [progress, failed && `${failed} failed`, skipped && `${skipped} skipped`].filter(Boolean).join(" · ");
 }
 
 function listTarget(items: readonly string[]): string {
@@ -616,7 +619,7 @@ function harnessTarget(
 		case "stop_subagent":
 			return subagentTarget(record, details);
 		case "update_steps":
-			return "steps";
+			return "";
 		case "manage_task":
 			return [firstText(record, ["action", "Action"]), firstText(record, ["taskId", "TaskId", "id"])]
 				.filter(Boolean)
@@ -1053,8 +1056,12 @@ function fitTarget(toolName: string, target: string, width: number): string {
 }
 
 function renderTitle(theme: Theme, summary: Summary, width: number, mark: string, statsText: string): string {
-	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
+	// A checklist has no separate target. Let the title yield before the name and count.
+	if (summary.toolName === "update_steps" && summary.stats) {
+		return truncateToWidth(`${name} ${theme.fg("muted", `· ${summary.stats}`)}`, width, "…", false);
+	}
+	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
 	const target = fitTarget(summary.toolName, summary.target, targetWidth);
 	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");

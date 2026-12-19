@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -251,6 +251,59 @@ describe("renderFleetSummary unified deck", () => {
 });
 
 describe("FleetList unified deck navigation, overlays, lingering, and stop-all", () => {
+	it("keeps the progress count and controls whole when titles do not fit", () => {
+		const h = createFleetHarness();
+		const title = `Test\n\u001b[31mwide\u001b[0m ${"語".repeat(100)}`;
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 1,
+			steps: [{ title, status: "in_progress" }],
+		});
+		h.fleet.update();
+		const collapsed = h.render(54)!;
+		expect(collapsed).toHaveLength(1);
+		expect(collapsed[0]).toMatch(/^\[0\/1\] Test wide .*ctrl\+shift\+a to expand$/);
+		expect(stripTerminalSequences(h.render(24)![0]!)).toMatch(/^\[0\/1\] Test wide /);
+		expect(h.render(24)![0]).not.toContain("ctrl");
+		h.fleet.toggleCollapse();
+		for (const width of [32, 48, 54, 68, 140]) {
+			const lines = h.render(width)!;
+			expect(lines).toHaveLength(4);
+			expect(lines[0]).toContain("collapse");
+			expect(lines[0]).not.toMatch(/interrupt|\.\.\./);
+			expect(lines[1]).toContain("● main");
+			expect(lines[2]).toContain("○ steps");
+			expect(lines[2]?.match(/0\/1/g)).toHaveLength(1);
+			expect(lines[2]).toMatch(/● 0\/1 done$/);
+			expect(lines[3]).toBe("");
+			for (const line of lines) {
+				expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				expect(line).not.toMatch(/[\r\n]|\u001b\[31m/);
+			}
+		}
+		h.sendKey("\x1b[B");
+		h.sendKey("\x1b[B");
+		expect(h.render(24)![0]).toContain("esc");
+		expect(h.render(4)![0]?.trim()).toBe("");
+		expect(h.render(68)![2]).toContain("● steps  Test wide");
+		h.fleet.dispose();
+	});
+
+	it.each([
+		["done", "✓ 1/1 done"],
+		["skipped", "⊘ 0/1 done"],
+		["pending", "○ 0/1 done"],
+		["failed", "✗ 0/1 done"],
+	] as const)("shows %s steps once without a placeholder title", (status, expected) => {
+		const h = createFleetHarness();
+		h.fleet.setSteps({ version: 1, sessionId: "s1", updatedAt: 1, steps: [{ title: "Sample", status }] });
+		h.fleet.update();
+		h.fleet.toggleCollapse();
+		expect(h.render(68)![2]?.trim().replace(/\s+/g, " ")).toBe(`○ steps ${expected}`);
+		h.fleet.dispose();
+	});
+
 	it("auto-hides when empty and shows/expands steps, scheduled agents, and external tasks with 4s linger", async () => {
 		const h = createFleetHarness();
 		h.fleet.update();
@@ -330,7 +383,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		h.sendKey("\x1b[B"); // down -> active, selectedIndex = 0 (main)
 		const expanded = h.render(120)!.join("\n");
 		expect(expanded).toContain("steps");
-		expect(expanded).toContain("[1/2] Test");
+		expect(expanded).toMatch(/steps {2}Test +● 1\/2 done/);
 		expect(expanded).toContain("schedule");
 		expect(expanded).toContain("lint (*/5 * * * *)");
 		expect(expanded).toContain("next in 5m");
@@ -435,7 +488,7 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		// Activate and select StepsEntry (index 1).
 		h.sendKey("\x1b[B"); // active, index 0
 		h.sendKey("\x1b[B"); // index 1 = steps
-		expect(h.render(120)!.join("\n")).toContain("[1/2] checklist");
+		expect(h.render(120)!.join("\n")).toMatch(/● steps +✗ 1\/2 done/);
 		// Overflow below includes t-failed, t-stopped, t-run-1, t-run-2 -> exercises externalTaskBucket("failed").
 		expect(h.render(120)!.join("\n")).toContain("1 failed");
 		h.sendKey("\r");
@@ -474,11 +527,21 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		for (let i = 0; i < 6; i++) h.sendKey("\x1b[B");
 		expect(h.render(120)!.join("\n")).toContain("↑ ");
 
-		// Switch steps to all-done and keep in top overflow (exercises rowBucket(steps) -> "done").
+		// Pending steps must not be counted as completed in a scrolled roster.
 		h.fleet.setSteps({
 			version: 1,
 			sessionId: "s1",
 			updatedAt: 3,
+			steps: [{ title: "Later", status: "pending" }],
+		});
+		h.fleet.update();
+		expect(h.render(120)!.find((line) => line.includes("↑ "))).toContain("2 queued");
+
+		// Switch steps to all-done and keep in top overflow (exercises rowBucket(steps) -> "done").
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s1",
+			updatedAt: 4,
 			steps: [{ title: "Only", status: "done" }],
 		});
 		h.fleet.update();

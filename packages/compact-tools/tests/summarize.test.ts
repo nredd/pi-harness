@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import type { ToolPolicy } from "../src/policy.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
-import { buildSummary, renderMemberTitle, renderPreviewLines, type Summary } from "../src/render/summarize.ts";
+import {
+	buildSummary,
+	renderMemberTitle,
+	renderPreviewLines,
+	renderTitleLine,
+	type Summary,
+} from "../src/render/summarize.ts";
 import type { RowState } from "../src/state.ts";
 
 const cwd = process.cwd();
@@ -792,6 +799,42 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 	assert.deepEqual(renderPreviewLines(memberTheme, { toolName: "read", target: "a.ts" }, 78), []);
 });
 
+test("step progress keeps the tool name and count ahead of a long title in either view", () => {
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	const steps = [
+		{ title: "Setup", status: "done" },
+		{ title: `Check\n${"columns ".repeat(20)}`, status: "in_progress" },
+	];
+	const row = summary("update_steps", { steps }, state({ result: result("ok") }));
+	for (const width of [32, 49, 54, 140]) {
+		for (const line of [
+			renderTitleLine(theme, row, width, false, false),
+			renderMemberTitle(theme, row, width, "success"),
+		]) {
+			assert.match(line, /^[▸✓] update_steps · 1\/2 done · Ch/);
+			assert.ok(!line.includes("\n"));
+			assert.ok(visibleWidth(line) <= width);
+			assert.ok(stripTerminalSequences(line).endsWith("…"));
+		}
+	}
+	const done = summary("update_steps", { steps: steps.slice(0, 1) }, state({ result: result("ok") }));
+	assert.equal(renderTitleLine(theme, done, 40, false, false), "▸ update_steps · 1/1 done");
+});
+
+test("only active or pending titles describe the next step", () => {
+	const steps = [
+		{ title: "Checked", status: "done" },
+		{ title: "Optional", status: "skipped" },
+		{ title: "Missing input", status: "failed" },
+	];
+	const stats = () => summary("update_steps", { steps }, state({ result: result("ok") })).stats;
+	assert.equal(stats(), "1/3 done · 1 failed · 1 skipped");
+	steps.pop();
+	assert.equal(stats(), "1/2 done · 1 skipped");
+	steps.push({ title: "Retry", status: "pending" });
+	assert.equal(stats(), "1/3 done · Retry");
+});
+
 test("harness tool summarizers produce crisp English one-line targets and stats", () => {
 	// update_steps
 	const stepsActive = summary(
@@ -806,7 +849,7 @@ test("harness tool summarizers produce crisp English one-line targets and stats"
 		},
 		state({ result: result("ok") }),
 	);
-	assert.equal(stepsActive.target, "steps");
+	assert.equal(stepsActive.target, "");
 	assert.equal(stepsActive.stats, "2/4 done · Wire summarizers");
 	assert.equal(
 		summary("update_steps", { steps: [{ title: "All done", status: "done" }] }, state({ result: result("ok") })).stats,

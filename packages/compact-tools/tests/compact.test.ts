@@ -1488,6 +1488,24 @@ test("group title shows a compact unique target summary", async () => {
 	assert.ok(visibleWidth(stripTerminalSequences(title ?? "")) <= 78);
 });
 
+test("a checklist update adds a call without inventing a file target", async () => {
+	resetGrouping();
+	const first = createComponent(
+		"update_steps",
+		{ steps: [{ title: "Check files", status: "in_progress" }] },
+		{ content: [{ type: "text", text: "Updated" }], details: {} },
+		{ definition: resolveTool("update_steps", () => ({})) },
+	);
+	createComponent(
+		"read",
+		{ path: "src/a.ts" },
+		{ content: [{ type: "text", text: "a" }], details: {} },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)) },
+	);
+	await tick();
+	assert.match(plain(first.render(100))[1] ?? "", /^▸ 2 calls · update_steps 1 · read 1 · src\/a\.ts$/);
+});
+
 test("long shell commands keep both ends when middle-truncated", () => {
 	const command = `git checkout -b feature/${"very-long-segment-".repeat(8)}final/path.ts`;
 	const lines = plain(
