@@ -81,6 +81,8 @@ Use the stock `defaultProvider`, `defaultModel` and `enabledModels` keys. The op
 `piHarness` object accepts `subagents`, `router`, `computerUse`, `deferredTools`, `planMode`,
 `sessionKit` and `webSearch` overrides. For example, `{"piHarness":{"subagents":{"maxConcurrent":4}}}`
 limits concurrency. Reapply the preset after editing overrides and restart Pi.
+`{"piHarness":{"footer":"full"}}` keeps [every footer row](packages/preset/README.md#footer-behavior-and-configuration)
+instead of the one-row default; the footer reads it directly, so `/reload` is enough.
 
 - The [router](packages/subscription-router/README.md#automatic-tiers) builds five tiers
   from the current catalog and balances each by remaining quota and time to reset. The
