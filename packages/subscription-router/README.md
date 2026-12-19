@@ -211,7 +211,7 @@ SHA-256:
 - Archived `policy-compatibility-edges.test.ts.snap` at `3a0df3a9e71f987bf27d410bd514933a44078e9f`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
 - Current `policy-compatibility-edges.test.ts.snap`: `acbdf9144cc8eb4b786a28362a1459ff760c9d0c53411b1812572fe32b0e3536`
 
-**Approved cut (#1794): remove `unmeasured-subscription` and `unlimited` rank precedence.** `QuotaScore` and `Metric` use two ranks (`measured` > `fallback`/`unknown`). `credits` are display-only and never bypass exhausted windows in `UsageService.decisionFor`; an empty fresh snapshot (`windows: []`) with `credits.unlimited` scores neutral `1.0` instead of a rank-3 monopoly. `tests/policy-differential.test.ts` narrows generated `credits.unlimited` to `false` when comparing against the untouched frozen legacy oracle and adds explicit assertions for the new behavior.
+**Approved cut (#1794): remove `unmeasured-subscription` and `unlimited` rank precedence.** `QuotaScore` and `Metric` use two ranks (`measured` > `fallback`/`unknown`); #1862 later put estimated (`basis: "inferred"`) scores on a rank of their own between them. `credits` are display-only and never bypass exhausted windows in `UsageService.decisionFor`; an empty fresh snapshot (`windows: []`) with `credits.unlimited` scores neutral `1.0` instead of a rank-3 monopoly. `tests/policy-differential.test.ts` narrows generated `credits.unlimited` to `false` when comparing against the untouched frozen legacy oracle and adds explicit assertions for the new behavior.
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -336,11 +336,41 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 
 - `label` takes both `full` and `compact` display names and feeds `router:rpc:usage` `version: 2` views.
 - `quotaGroup` groups providers that share one allowance. By default, `openai-codex` and subscription-OAuth `openai` map to `"chatgpt"` (sharing `openai-codex`'s `wham/usage` snapshot), while `OPENAI_API_KEY` stays in `"openai"`.
-- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). User-declared windows (`basis: "observed"`) hard-block at 100%; when `auto: true`, collectorless subscription OAuth providers (`google-ai-ultra`, `xai`, `github-copilot`, and collectorless `openai` OAuth) receive conservative token/request defaults (`basis: "inferred"`, soft-capped at 99% unless clamped to 100% by a confirmed allowance `429`).
+- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). User-declared windows (`basis: "observed"`) hard-block at 100%; when `auto: true`, collectorless subscription OAuth providers (`google-ai-ultra`, `xai`, `github-copilot`, and collectorless `openai` OAuth) receive the [assumed allowances](#assumed-allowances) below (`basis: "inferred"`, soft-capped at 99% unless clamped to 100% by a confirmed allowance `429`).
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
   client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` with local virtual quota tracking.
+
+#### Assumed allowances
+
+No provider reports these allowances to the router and no number below is a provider's limit. Each is a
+conservative assumption, set low on purpose (`DEFAULT_VIRTUAL_WINDOWS` in
+[`virtual-usage.ts`](src/virtual-usage.ts)): a tenth of the router's first guesses, which had no source
+either and overstated what an unmeasured plan allows (#1862). Billable tokens are
+`input + output + cacheWrite`.
+
+| Provider | Short window | Long window |
+| --- | --- | --- |
+| `google-ai-ultra` | 5h: 200,000 tokens | 30d: 200 requests |
+| `xai` | 5h: 10 requests | 24h: 400,000 tokens |
+| `github-copilot` | 5h: 15 requests | 30d: 150 requests |
+| `openai` (subscription OAuth without a collector) | 5h: 200,000 tokens | 7d: 1,500,000 tokens |
+
+Too low is the cheap direction to be wrong:
+
+- An estimated window never blocks. It stops at 99% until the provider itself returns a terminal
+  allowance `429`, which clamps it to 100% until the reset that error names.
+- An estimate ranks below every measured provider (`measured` > `estimated` > `unknown`), so its size
+  never pulls requests away from a provider whose usage is reported. It decides only the order among
+  estimated providers and what `/router status` (`~score ..., (estimated, below measured)`) and the
+  footer display. Chain-order policies (`ordered`, `strict-priority`) do not rank and are unaffected.
+- The ledger stores usage, not limits, so an existing `virtual-usage.json` is read against the current
+  numbers without migration.
+
+To replace an assumption with a known limit, declare `providers.<id>.windows` (see
+[the example](examples/providers.json)). Declared windows are `observed`: they rank on the measured
+scale and hard-block at 100%.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -398,7 +428,7 @@ issue is named:
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
-- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
+- Measured usage (collector-backed or user-declared windows) ranks above estimated usage (an [assumed allowance](#assumed-allowances)), which ranks above missing/failed/empty/non-applicable/API-key fallback usage; a higher rank wins whatever the scores. Ties retain chain order. A score is a ranking weight, not a fraction: reset pace can raise it to 20 here, and `diversity-balanced` multiplies headroom (at most 5) by an idle factor between 1 and 2, so a never-routed provider with a full window shows `2.000`. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
 - When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
@@ -605,7 +635,7 @@ incumbent yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
+pass/reject rule. Ranking knowledge is measured, estimated, unknown; ties use stable chain order.
 The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
 reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
 from request reason or agent names.
@@ -669,10 +699,9 @@ s_model = min_w s_w
 ```
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
-timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
-which rank above every measured score; other absent, error, unavailable, inapplicable or
-long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
+timing gives `f_w = 1`. Model-scoped windows count only for matching families. A score from an
+[assumed allowance](#assumed-allowances) ranks below every measured score; absent, error, unavailable,
+inapplicable or long-expired data (including paid API keys) is fallback, below both. Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 
 #### Stale grace

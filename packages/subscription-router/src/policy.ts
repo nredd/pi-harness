@@ -317,9 +317,9 @@ function diversityMetrics(
 	return { metric, unpenalized, lastRoutedAt: state?.lastRoutedAt };
 }
 
-/** Knowledge is ordered before numeric value: measured > unknown. */
+/** Knowledge is ordered before numeric value: measured > estimated > unknown. */
 function rank(metric: Metric): number {
-	return quotaKindRank(metric.kind);
+	return quotaKindRank(metric.kind, metric.kind === "measured" ? metric.basis : undefined);
 }
 
 function compareMetric(a: Metric, b: Metric): number {

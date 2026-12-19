@@ -28,9 +28,18 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
  */
 export const STALE_GRACE_MS = 15 * 60_000;
 
-/** Precedence rank shared by legacy balanced selection and v1 policies: measured > fallback/unknown. */
-export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
-	return kind === "measured" ? 1 : 0;
+/**
+ * Precedence rank shared by legacy balanced selection and v1 policies: measured > estimated > fallback/unknown.
+ * A limit the router assumed (`basis: "inferred"`) is a guess about an allowance nobody reported, so its score
+ * never outranks a reported or user-declared one whatever the numbers say (#1862).
+ */
+export function quotaKindRank(kind: QuotaScore["kind"] | "unknown", basis?: "observed" | "inferred"): number {
+	if (kind !== "measured") return 0;
+	return basis === "inferred" ? 1 : 2;
+}
+
+function scoreRank(score: QuotaScore): number {
+	return quotaKindRank(score.kind, score.kind === "measured" ? score.basis : undefined);
 }
 
 /**
@@ -87,9 +96,9 @@ export function scoreQuota(
 	return expired ? { ...limiting, stale: age } : limiting;
 }
 
-/** Strict ordering: measured, fallback; equal values retain chain order. */
+/** Strict ordering: measured, estimated, fallback; equal values retain chain order. */
 function better(a: QuotaScore, b: QuotaScore): boolean {
-	const diff = quotaKindRank(a.kind) - quotaKindRank(b.kind);
+	const diff = scoreRank(a) - scoreRank(b);
 	if (diff !== 0) return diff > 0;
 	return a.kind === "measured" && b.kind === "measured" && a.score > b.score;
 }
@@ -123,7 +132,7 @@ export function selectCandidate(
 		}
 	}
 	const current = incumbent === undefined ? undefined : scores[incumbent];
-	if (current && incumbent !== undefined && quotaKindRank(current.kind) === quotaKindRank(challenger.kind)) {
+	if (current && incumbent !== undefined && scoreRank(current) === scoreRank(challenger)) {
 		if (current.kind !== "measured" || !beatsHysteresis(challenger as MeasuredScore, current)) return incumbent;
 	}
 	return best;
@@ -133,7 +142,8 @@ export function selectCandidate(
 export function formatScore(score: QuotaScore): string {
 	if (score.kind === "fallback") return `fallback: ${score.reason}`;
 	const prefix = score.basis === "inferred" ? "~" : "";
-	const basis = score.basis === "inferred" ? " (estimated)" : score.basis === "observed" ? " (local)" : "";
+	const basis =
+		score.basis === "inferred" ? " (estimated, below measured)" : score.basis === "observed" ? " (local)" : "";
 	const stale = score.stale === undefined ? "" : `, stale ${Math.floor(score.stale / 60_000)}m`;
 	return `${prefix}score ${score.score.toFixed(3)}, limiting ${score.window}${basis}${stale}`;
 }
