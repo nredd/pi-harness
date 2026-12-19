@@ -412,8 +412,10 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   legacy Haiku 4.5 logical key), then GPT 6 Luna. `titles.model` is an explicit, fail-closed
   selection: an invalid, unavailable or unauthenticated configured model skips title generation;
   it never walks aliases or defaults. No silent retry after provider failure; explicit names and session switches win races. Children, headless runs,
-  no-session runs and active planning are skipped. Output is capped at six words/60 characters;
-  shorter names are accepted.
+  no-session runs and active planning are skipped. The first exchange reaches the title model as `> ` quoted
+  data under an instruction not to follow it. Output is capped at six words/60 characters;
+  shorter names are accepted. A reply of up to nine words is cut to six; a longer one is a
+  sentence about the request, so it is rejected and the session stays unnamed.
 - Rules: Markdown files in `.pi/rules/` and the agent directory's `rules/`, with YAML frontmatter
   `paths: ["src/**/*.ts"]`. No `paths`, no injection. Successful read/edit/write results receive
   matching rules once per context lifetime. Compaction resets deduplication. Eight rules per turn,
