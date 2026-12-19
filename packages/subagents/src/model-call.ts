@@ -68,16 +68,18 @@ export function formatClock(ms: number): string {
 
 /**
  * `thinking · 2m41s`, `writing · 3.2k tok`, or `stalled? · 2m41s`; undefined
- * when no call is in flight.
+ * when no call is in flight. `timed: false` drops the per-call time (`thinking`,
+ * `stalled?`) for a row that already shows the agent's total elapsed time, so
+ * two bare durations never sit side by side.
  */
-export function describeModelCall(state: ModelCallState | undefined, now: number): string | undefined {
+export function describeModelCall(state: ModelCallState | undefined, now: number, timed = true): string | undefined {
 	if (!state) return undefined;
 	const silent = now - state.lastEventAt;
-	if (silent >= STALL_MS) return `stalled? · ${formatClock(silent)}`;
+	if (silent >= STALL_MS) return timed ? `stalled? · ${formatClock(silent)}` : "stalled?";
 	if (state.kind === "writing") {
 		// `950`, `3.2k`.
 		const tokens = Math.round(state.writtenChars / CHARS_PER_TOKEN);
 		return `writing · ${tokens < 1_000 ? `${tokens}` : `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`} tok`;
 	}
-	return `thinking · ${formatClock(now - state.startedAt)}`;
+	return timed ? `thinking · ${formatClock(now - state.startedAt)}` : "thinking";
 }

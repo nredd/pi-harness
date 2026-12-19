@@ -3591,7 +3591,7 @@ Terse command-style prompts produce shallow, generic work.
 					agentId: fgId,
 					activity:
 						queuedAhead === undefined
-							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall)
+							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall, clock.now(), false)
 							: `queued — waiting for a foreground slot${queuedAhead > 0 ? ` (${queuedAhead} ahead)` : ""}`,
 					spinnerFrame: spinnerFrame % SPINNER.length,
 					// One hint per batch, as in Claude Code: on the earliest call still

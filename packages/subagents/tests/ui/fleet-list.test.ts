@@ -1301,7 +1301,10 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, thinking)).toMatch(/thinking · 2m4\ds/);
+		const thinkingRow = row(withModel(), false, thinking);
+		// One duration: the activity is a bare word and the elapsed cell follows it.
+		expect(thinkingRow).toMatch(/· thinking · \d+s · ↓/);
+		expect(thinkingRow).not.toContain("2m4");
 
 		const writing = new Map<string, AgentActivity>([
 			[
@@ -1329,7 +1332,9 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, stalled)).toMatch(/stalled\? · 2m4\ds/);
+		const stalledRow = row(withModel(), false, stalled);
+		expect(stalledRow).toMatch(/· stalled\? · \d+s · ↓/);
+		expect(stalledRow).not.toContain("2m4");
 	});
 
 	it("shows no call for a finished row", () => {
@@ -1605,7 +1610,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(new Set(rows.map((l) => l.search(/\d\ds · +↓/))).size).toBe(1);
 		expect(new Set(rows.map((l) => visibleWidth(l.trimEnd()))).size).toBe(1);
 		expect(rows[0]).toContain("think:high");
-		expect(rows[1]).toContain("thinking · 4s");
+		expect(rows[1]).toMatch(/· thinking · \d\ds · +↓/);
 	});
 
 	it("keeps the name handle ahead of a truncated description, at 80x24", () => {
@@ -1669,7 +1674,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				},
 			],
 		]);
-		const cells = { activity: "thinking · 4s", thinking: "think:high", model: "opus 4.6" };
+		const cells = { activity: "thinking · 41s", thinking: "think:high", model: "opus 4.6" };
 		const survivors = (columns: number) => {
 			const line = renderAt(
 				[record, makeRecord({ id: "x", description: "other", startedAt: NOW - 5_000 })],

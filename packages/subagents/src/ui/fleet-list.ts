@@ -1620,10 +1620,11 @@ export class FleetList {
 		}
 		const state = agentState(record.status);
 		// What the in-flight model call is doing, only while the agent is running:
-		// a finished row has no call to describe.
+		// a finished row has no call to describe. Untimed: the elapsed cell beside
+		// it is the row's one duration.
 		const call =
 			record.status === "running"
-				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now())
+				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now(), false)
 				: undefined;
 		const cost = this.showCost() ? formatCost(getLifetimeCost(record.lifetimeUsage)) : "";
 		return [

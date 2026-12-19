@@ -266,13 +266,15 @@ function truncateLine(text: string, len = 60): string {
 /**
  * Build a human-readable activity string: running tools first, then the model
  * call in flight (`thinking · 2m41s`, `writing · 3.2k tok`, `stalled? · 2m41s`),
- * then the latest response text.
+ * then the latest response text. `timed: false` leaves the per-call time off
+ * the model call (see {@link describeModelCall}).
  */
 export function describeActivity(
 	activeTools: Map<string, string>,
 	responseText?: string,
 	modelCall?: ModelCallState,
 	now: number = Date.now(),
+	timed = true,
 ): string {
 	if (activeTools.size > 0) {
 		const groups = new Map<string, number>();
@@ -292,7 +294,7 @@ export function describeActivity(
 		return `${parts.join(", ")}…`;
 	}
 
-	const call = describeModelCall(modelCall, now);
+	const call = describeModelCall(modelCall, now, timed);
 	if (call) return call;
 
 	// No tools active — show truncated response text if available

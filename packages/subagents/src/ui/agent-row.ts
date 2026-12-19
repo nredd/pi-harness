@@ -117,8 +117,9 @@ function statusOf(
 			return { icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
 		default: {
 			const frame = SPINNER[Math.floor(now / 80) % SPINNER.length]!;
+			// Untimed: the summary's one duration is the agent's total elapsed time.
 			const text = activity
-				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now)
+				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now, false)
 				: details.status === "background"
 					? "running in background"
 					: (details.activity ?? "thinking…");
@@ -127,7 +128,11 @@ function statusOf(
 	}
 }
 
-/** `✓ done · 12s · 33.8k token`: the first line of the result, and half of the folded row. */
+/**
+ * `✓ done · 12s · 33.8k token`: the first line of the result, and half of the
+ * folded row. The one duration is always the agent's total elapsed time; a
+ * running row names its activity without a time of its own (`thinking · 38s`).
+ */
 export function agentRowSummary(
 	details: AgentDetails,
 	live: AgentRowLive,

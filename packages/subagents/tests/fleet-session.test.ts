@@ -435,21 +435,21 @@ it("fleet paints model and live thinking activity", async () => {
 	expect(row()).toMatch(/\bchild\b/);
 	fixture.clock.advance(2800);
 	await host.settle();
-	expect(row()).toContain("thinking · 3s");
+	expect(row()).toMatch(/· thinking · 3s · ↓/);
 });
 
 it("silent stream repaints at the stall threshold without input", async () => {
 	const { host, row } = await start("silent child");
 	fixture.clock.advance(119_600 - FLEET_DISCLOSURE_SETTLE_MS);
 	await host.settle();
-	expect(row()).toContain("thinking · 1m59s");
+	expect(row()).toMatch(/· thinking · 120s · ↓/);
 	expect(row()).not.toContain("stalled?");
 	fixture.clock.advance(199);
 	await host.settle();
 	expect(row()).not.toContain("stalled?");
 	fixture.clock.advance(1);
 	await host.settle();
-	expect(row()).toContain("stalled? · 2m00s");
+	expect(row()).toMatch(/· stalled\? · 120s · ↓/);
 });
 
 interface ThinkingCase {

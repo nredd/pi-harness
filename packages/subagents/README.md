@@ -306,6 +306,8 @@ While a model call is in flight, the widget, the fleet row and the conversation 
 | `writing · 3.2k tok` | it is writing text or tool-call arguments; the figure is an estimate (characters / 4) until the provider reports usage |
 | `stalled? · 2m41s` | no stream event of any kind for 2 minutes (the time is the silence, not the call) |
 
+The widget's activity line and the conversation viewer show that per-call time beside the activity word. The collapsed and expanded `Agent` row and the FleetView row already carry the agent's total elapsed time, so there the activity is a bare word and the row has one duration: `thinking · 38s · 51.9k token`, `stalled? · 5m12s · 51.9k token`.
+
 Tools running take precedence (`reading…`, `running command…`). Activity is tracked for spawns made through the `Agent` tool, RPC and mentions, and for foreground and background resumes. Each resume gets fresh text/model-call tracking and turn counts; physical-model labels follow the assistant messages.
 
 ### Conversation viewer input
@@ -1203,11 +1205,11 @@ The `~` marks it as pi's estimate rather than a billed figure. **A cost is shown
 
 Independent of `reportUsage`: this one is what you read, that one is what your session counts. Toggle via `/agents → Settings → Show cost`; applied live.
 
-**Show model** (`showModel`, default `false`): whether the widget's running rows and the [FleetView](#fleetview) rows name the model driving each agent and the thinking level it is running at. Toggling it refreshes both. The widget row, then the FleetView row. Both write the level `think:high` so it cannot read as a duplicate of the live `thinking · 4s` activity:
+**Show model** (`showModel`, default `false`): whether the widget's running rows and the [FleetView](#fleetview) rows name the model driving each agent and the thinking level it is running at. Toggling it refreshes both. The widget row, then the FleetView row. Both write the level `think:high` so it cannot read as a duplicate of the live `thinking` activity:
 
 ```text
 ├─ ⠹ Explore  inspect code · sonnet 4.6 · think:high · ↻3 · 8.2k token · 4.1s
-  ○ Explore  inspect code        ▶ running · sonnet 4.6 · think:high · thinking · 4s · 41s · ↓ 8.2k tokens
+  ○ Explore  inspect code        ▶ running · sonnet 4.6 · think:high · thinking · 41s · ↓ 8.2k tokens
 ```
 
 Off by default because the row already carries the description, turns, tool uses, tokens and elapsed time, and every character it gains is one the description loses on a narrow terminal. The other surfaces show the pair either way: the `Agent` tool result names the model beside its tags, and the conversation viewer's `↳` row spells out the canonical `provider/model-id`.
