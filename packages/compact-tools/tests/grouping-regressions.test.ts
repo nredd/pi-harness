@@ -121,6 +121,15 @@ function assistantMessage(
 	} as unknown as SessionEntry;
 }
 
+/** A linear branch whose context is the whole branch. */
+function transcriptOf(entries: SessionEntry[]) {
+	return {
+		buildContextEntries: () => entries,
+		getEntry: (id: string) => entries.find((entry) => entry.id === id),
+		getLeafId: () => entries.at(-1)?.id ?? null,
+	};
+}
+
 test("cloned updates leave the tools below assistant prose in one growing run", async () => {
 	resetGrouping();
 	const prior = row("read", "prior", { path: "prior.ts" }, readDefinition);
@@ -286,11 +295,7 @@ for (const scenario of ["aborted", "image"]) {
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 		const entries = [assistantCall("a", "b")];
-		const source = {
-			buildContextEntries: () => entries,
-			getEntry: (id: string) => entries.find((entry) => entry.id === id),
-			getLeafId: () => entries.at(-1)?.id ?? null,
-		};
+		const source = transcriptOf(entries);
 		bindTranscriptSource(source, entries);
 		try {
 			const head = row("read", "a", { path: "a.ts" }, readDefinition);
@@ -328,6 +333,144 @@ for (const scenario of ["aborted", "image"]) {
 	});
 }
 
+for (const stopReason of ["length", "error"]) {
+	test(`the line Pi draws for a turn that ends in ${stopReason} separates the runs`, async () => {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const entries = [assistantCall("a", "b")];
+		const source = transcriptOf(entries);
+		bindTranscriptSource(source, entries);
+		try {
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			// Truncation can follow a complete call. A failure without calls has only its error line.
+			const call = { type: "toolCall" as const, id: "c", name: "read", arguments: { path: "c.ts" } };
+			const content = stopReason === "length" ? [call] : [];
+			harness.emit("message_update", { message: { role: "assistant", content } });
+			const pending =
+				stopReason === "length"
+					? new ToolExecutionComponent("read", "c", call.arguments, {}, readDefinition, ui, cwd)
+					: undefined;
+			await tick();
+			if (pending) assert.match(plain(head.render(100)).join(""), /3 calls/);
+			harness.emit("message_end", { message: { role: "assistant", content, stopReason } });
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /2 calls/);
+			if (pending) assert.match(plain(pending.render(100)).join(""), /read …/);
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			const next = row("read", "d", { path: "d.ts" }, readDefinition);
+			await tick();
+			assert.match(plain(head.render(100)).join(""), /2 calls/);
+			if (pending) {
+				assert.match(plain(pending.render(100)).join(""), /2 calls/);
+				assert.deepEqual(next.render(100), []);
+			} else assert.match(plain(next.render(100)).join(""), /read d.ts/);
+		} finally {
+			harness.emit("session_shutdown", {});
+		}
+	});
+}
+
+test("a shell run Pi saves without a message event separates the runs", async () => {
+	for (const [message, expected] of [
+		[{ role: "bashExecution", command: "ls", output: "", exitCode: 0 }, /2 calls/],
+		// A tool result draws no row of its own.
+		[{ role: "toolResult", toolCallId: "b", content: [] }, /3 calls/],
+	] as [Record<string, unknown>, RegExp][]) {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const entries = [assistantCall("a", "b")];
+		const source = transcriptOf(entries);
+		bindTranscriptSource(source, entries);
+		try {
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			entries.push({
+				type: "message",
+				id: "direct",
+				parentId: source.getLeafId(),
+				timestamp: "2026-12-12T00:00:01.000Z",
+				message,
+			} as unknown as SessionEntry);
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			row("read", "c", { path: "c.ts" }, readDefinition);
+			await tick();
+			assert.match(plain(head.render(100)).join(""), expected);
+		} finally {
+			harness.emit("session_shutdown", {});
+		}
+	}
+});
+
+for (const layout of ["above", "below", "unlinked"]) {
+	test(`a compaction that arrives live keeps the summary between the rows Pi drew (${layout})`, async () => {
+		resetGrouping({ repaint: false });
+		clearRenderedRows();
+		const kept = { ...assistantCall("a", "b"), id: "kept", parentId: null } as SessionEntry;
+		const branch = [kept];
+		let context = [kept];
+		const source = {
+			buildContextEntries: () => context,
+			getEntry: (id: string) => (layout === "unlinked" ? undefined : branch.find((entry) => entry.id === id)),
+			getLeafId: () => branch.at(-1)?.id ?? null,
+		};
+		bindTranscriptSource(source, context);
+		try {
+			row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			await tick();
+			const summary = {
+				type: "compaction",
+				id: "summary",
+				parentId: "kept",
+				timestamp: "2026-12-12T00:00:01.000Z",
+				summary: "Earlier work.",
+			} as unknown as SessionEntry;
+			branch.push(summary);
+			context = [summary, kept];
+			if (layout !== "above") {
+				const after = { ...assistantCall("c"), id: "after", parentId: "summary" } as SessionEntry;
+				branch.push(after);
+				context.push(after);
+			}
+			// Pi redraws the retained rows: the ones saved before the compaction above its summary.
+			harness.emit("message_start", { message: { role: "assistant", content: [] } });
+			const head = row("read", "a", { path: "a.ts" }, readDefinition);
+			row("read", "b", { path: "b.ts" }, readDefinition);
+			const after = layout === "above" ? undefined : row("read", "c", { path: "c.ts" }, readDefinition);
+			const next = row("read", "d", { path: "d.ts" }, readDefinition);
+			const check = async () => {
+				await tick();
+				// Without a walkable branch the order is unknown and the replay order stands.
+				assert.match(plain(head.render(100)).join(""), layout === "unlinked" ? /4 calls/ : /2 calls/);
+				if (layout === "below") assert.match(plain(after?.render(100) ?? []).join(""), /2 calls/);
+				if (layout === "unlinked") assert.deepEqual(after?.render(100), []);
+				if (layout === "above") assert.match(plain(next.render(100)).join(""), /read d.ts/);
+				else assert.deepEqual(next.render(100), []);
+			};
+			await check();
+			// A settings regroup reads the saved transcript, which lists the summary first.
+			const later = { ...assistantCall("d"), id: "later", parentId: source.getLeafId() } as SessionEntry;
+			branch.push(later);
+			context.push(later);
+			regroupFromTranscript(source);
+			repaintRenderedRows();
+			await check();
+			// A reload redraws the chat with the summary first, so the retained run is the tail again.
+			bindTranscriptSource(source, context);
+			regroupFromTranscript(source);
+			repaintRenderedRows();
+			await tick();
+			await tick();
+			assert.match(plain(head.render(100)).join(""), layout === "above" ? /3 calls/ : /4 calls/);
+			assert.deepEqual(next.render(100), []);
+		} finally {
+			harness.emit("session_shutdown", {});
+		}
+	});
+}
+
 test("an in-place regroup keeps the runs a reasoning-drop notice separated", async () => {
 	for (const [reasoningDrops, expected] of [
 		[false, /2 calls/],
@@ -336,11 +479,7 @@ test("an in-place regroup keeps the runs a reasoning-drop notice separated", asy
 		resetGrouping({ repaint: false });
 		clearRenderedRows();
 		const entries = [assistantCall("a"), assistantCall("b")];
-		const source = {
-			buildContextEntries: () => entries,
-			getEntry: (id: string) => entries.find((entry) => entry.id === id),
-			getLeafId: () => entries.at(-1)?.id ?? null,
-		};
+		const source = transcriptOf(entries);
 		bindTranscriptSource(source, entries);
 		currentRuntime().showReasoningDrops = () => reasoningDrops;
 		try {
@@ -364,11 +503,7 @@ test("a density change leaves the native row alone and groups the calls below it
 	resetGrouping({ repaint: false });
 	clearRenderedRows();
 	const entries = [assistantCall("a")];
-	const source = {
-		buildContextEntries: () => entries,
-		getEntry: (id: string) => entries.find((entry) => entry.id === id),
-		getLeafId: () => entries.at(-1)?.id ?? null,
-	};
+	const source = transcriptOf(entries);
 	bindTranscriptSource(source, entries);
 	try {
 		// Pi fixed this row's renderer when it created it, before the density changed.
@@ -400,11 +535,7 @@ test("a density change during a call leaves the unsaved native row out of the ru
 	resetGrouping({ repaint: false });
 	clearRenderedRows();
 	const entries = [assistantCall("a", "b")];
-	const source = {
-		buildContextEntries: () => entries,
-		getEntry: (id: string) => entries.find((entry) => entry.id === id),
-		getLeafId: () => entries.at(-1)?.id ?? null,
-	};
+	const source = transcriptOf(entries);
 	bindTranscriptSource(source, entries);
 	try {
 		const head = row("read", "a", { path: "a.ts" }, readDefinition);
@@ -447,11 +578,7 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 		clearRenderedRows();
 		const ids = scenario === "toggle" ? ["a"] : ["a", "b"];
 		const entries = [assistantCall(...ids)];
-		const source = {
-			buildContextEntries: () => entries,
-			getEntry: (id: string) => entries.find((entry) => entry.id === id),
-			getLeafId: () => entries.at(-1)?.id ?? null,
-		};
+		const source = transcriptOf(entries);
 		bindTranscriptSource(source, entries);
 		try {
 			const head = row("read", "a", { path: "a.ts" }, readDefinition);

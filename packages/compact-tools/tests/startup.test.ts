@@ -444,15 +444,16 @@ test("each completed turn keeps its own count while a turn notice is enabled", a
 		[{}, "toolUse", /2 calls/],
 		[{ cacheMisses: true }, "toolUse", /read a/],
 		[{ reasoningDrops: true }, "toolUse", /read a/],
-		// Pi never draws a notice under an interrupted turn.
-		[{ cacheMisses: true, reasoningDrops: true }, "aborted", /2 calls/],
+		// Pi draws its own error line for an interrupted turn that made no calls.
+		[{}, "aborted", /read a/],
 	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, string, RegExp][]) {
 		const entries: SessionEntry[] = [];
 		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
 		const live = makeHost(notices);
 		register(live.pi);
 		await emit(live, "session_start", {}, ctx);
-		await emit(live, "message_start", turn(stopReason), ctx);
+		// Only the final message carries the stop reason.
+		await emit(live, "message_start", turn("toolUse"), ctx);
 		text(live, "a");
 		await emit(live, "message_end", turn(stopReason), ctx);
 		await emit(live, "message_start", turn("toolUse"), ctx);

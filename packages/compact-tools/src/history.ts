@@ -98,14 +98,18 @@ export function messageBreaksGroup(message: unknown): boolean {
 	if (role === "user" || role === "bashExecution") return true;
 	if (role === "compactionSummary" || role === "branchSummary") return true;
 	if (role !== "assistant") return false;
+	// Pi adds a truncation line to the assistant row, above any calls.
+	if (record.stopReason === "length") return true;
 
 	const content = record.content;
 	if (typeof content === "string") return content.trim().length > 0;
 	if (!Array.isArray(content)) return false;
-	return content.some((part) => {
+	const prose = content.some((part) => {
 		const block = recordOf(part);
 		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
 	});
+	// A failed turn with calls shows the failure on their rows. Without calls Pi adds an error line.
+	return prose || (turnFailed(message) && !content.some(isToolCall));
 }
 
 /** Pi fails every call of an interrupted assistant message without saving a result. */
@@ -115,12 +119,11 @@ export function turnFailed(message: unknown): boolean {
 }
 
 /**
- * Pi can add a cache-miss or reasoning-drop notice below the rows of any completed
- * turn. It keeps that decision to itself, so every such turn ends the run while
- * either setting is on. One rule for live turns, rebuilds and regroups keeps them equal.
+ * Pi can add a cache-miss or reasoning-drop notice below the rows of any assistant
+ * turn. It keeps that decision to itself, so every turn ends the run while either
+ * setting is on. One rule for live turns, rebuilds and regroups keeps them equal.
  */
-export function noticeMayFollow(message: unknown, visibility: TranscriptVisibility): boolean {
-	if (recordOf(message)?.role !== "assistant" || turnFailed(message)) return false;
+export function noticeMayFollow(visibility: TranscriptVisibility): boolean {
 	return visibility.showCacheMisses?.() === true || visibility.showReasoningDrops?.() === true;
 }
 
@@ -195,7 +198,7 @@ export function planHistoricalGroups(
 				groupByToolCallId.set(part.id, current);
 				noteTimestamp(current, timestamp);
 			}
-			if (noticeMayFollow(message, visibility)) current = endRun(current);
+			if (noticeMayFollow(visibility)) current = endRun(current);
 			continue;
 		}
 

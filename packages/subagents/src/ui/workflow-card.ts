@@ -423,6 +423,28 @@ export function renderWorkflowCard(input: WorkflowCardInput, theme: Theme): Text
 	return new Text(styleWorkflowCardLines(layoutWorkflowCard(input), theme).join("\n"), 0, 0);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+/** One saved progress entry with the fields the card reads without a fallback. */
+function isProgressEntry(value: unknown): boolean {
+	if (!isRecord(value)) return false;
+	if (value.type === "workflow_log") return typeof value.message === "string";
+	if (typeof value.index !== "number") return false;
+	if (value.type === "workflow_phase") return typeof value.title === "string";
+	return value.type === "workflow_agent" && typeof value.label === "string" && typeof value.state === "string";
+}
+
+/** Saved script metadata is optional. Its declared phases need titles. */
+function isCardMeta(value: unknown): boolean {
+	if (value === undefined) return true;
+	if (!isRecord(value) || typeof value.name !== "string") return false;
+	const { phases } = value;
+	if (phases === undefined) return true;
+	return Array.isArray(phases) && phases.every((phase) => isRecord(phase) && typeof phase.title === "string");
+}
+
 /**
  * Whether the entry renderer puts a workflow card in the transcript. The data
  * comes back from a session file, so check every field the card reads.
@@ -436,7 +458,9 @@ export function hasWorkflowCard(data: unknown): data is WorkflowEntryData {
 		typeof entry.startTime === "number" &&
 		typeof entry.agentCount === "number" &&
 		typeof entry.totalTokens === "number" &&
-		Array.isArray(entry.progress)
+		Array.isArray(entry.progress) &&
+		entry.progress.every(isProgressEntry) &&
+		isCardMeta(entry.meta)
 	);
 }
 

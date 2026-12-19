@@ -519,9 +519,12 @@ function applyAppendedEntries(entries: readonly SessionEntry[]): void {
 	const { stream } = runtime;
 	for (const entry of entries) {
 		if (entry.type === "message") {
-			// Later message_end handlers can still insert a card above this turn.
-			// Only persistence puts subsequent entries below the assistant.
-			if (stream && entry.message.role === "assistant") stream.phase = "ended";
+			if (entry.message.role === "assistant") {
+				// Later message_end handlers can still insert a card above this turn.
+				// Only persistence puts subsequent entries below the assistant.
+				if (stream) stream.phase = "ended";
+				// Pi saves some rows, such as a user shell run, without a message event.
+			} else if (messageBreaksGroup(entry.message)) closeGroup();
 		} else if (entryBreaksGroup(entry, runtime)) {
 			if (entry.type === "custom" && stream && stream.phase !== "ended") breakBeforeTurn(stream);
 			else closeGroup();
@@ -534,15 +537,60 @@ export function bindTranscriptSource(source: TranscriptSource, entries: readonly
 	const runtime = currentRuntime();
 	runtime.sessionManager = source;
 	runtime.compactionId = leadingCompactionId(entries);
+	// Callers bind when Pi rebuilds the chat, which draws the summary first.
+	runtime.aboveSummary = undefined;
 	runtime.leafId = source.getLeafId?.();
 }
 
+/**
+ * When a compaction arrives while the chat is live, Pi redraws the retained
+ * entries saved before it above the summary and the ones saved after it below.
+ * Undefined when the branch cannot be walked back to the compaction.
+ */
+function retainedAboveSummary(
+	source: TranscriptSource,
+	entries: readonly SessionEntry[],
+	leafId: string | null | undefined,
+): ReadonlySet<string> | undefined {
+	if (!source.getEntry || !leafId) return undefined;
+	const below = new Set<string>();
+	for (let cursor: string | null = leafId; cursor !== entries[0]?.id; ) {
+		const entry = source.getEntry(cursor);
+		if (!entry?.parentId) return undefined;
+		below.add(cursor);
+		cursor = entry.parentId;
+	}
+	return new Set(
+		entries
+			.slice(1)
+			.filter((entry) => !below.has(entry.id))
+			.map((entry) => entry.id),
+	);
+}
+
+/** Put the context entries in the order their rows are on screen. */
+function inDisplayOrder(entries: readonly SessionEntry[]): readonly SessionEntry[] {
+	const above = currentRuntime().aboveSummary;
+	const [summary, ...retained] = entries;
+	if (!above?.size || !summary) return entries;
+	return [
+		...retained.filter((entry) => above.has(entry.id)),
+		summary,
+		...retained.filter((entry) => !above.has(entry.id)),
+	];
+}
+
 /** Reset live grouping and rendered row callbacks after a compaction boundary. */
-export function applyCompactionReset(source: TranscriptSource, entries: readonly SessionEntry[]): void {
+export function applyCompactionReset(
+	source: TranscriptSource,
+	entries: readonly SessionEntry[],
+	aboveSummary?: ReadonlySet<string>,
+): void {
 	bindTranscriptSource(source, entries);
+	currentRuntime().aboveSummary = aboveSummary;
 	resetGrouping({ repaint: false });
 	clearRenderedRows();
-	seedHistoricalGroups(entries, { preserveMembers: false });
+	seedHistoricalGroups(inDisplayOrder(entries), { preserveMembers: false });
 }
 
 /**
@@ -567,7 +615,7 @@ export function syncTranscriptBoundaries(): void {
 	const compactionId = leadingCompactionId(entries);
 	runtime.leafId = leafId;
 	if (!compactionId || compactionId === runtime.compactionId) return;
-	applyCompactionReset(source, entries);
+	applyCompactionReset(source, entries, retainedAboveSummary(source, entries, leafId));
 }
 
 /**
@@ -585,7 +633,7 @@ export function regroupFromTranscript(source?: TranscriptSource): void {
 		// fall back to a clean reset, which at least renders standalone rows.
 		entries = undefined;
 	}
-	if (entries) seedHistoricalGroups(entries, { stream: currentRuntime().stream, inPlace: true });
+	if (entries) seedHistoricalGroups(inDisplayOrder(entries), { stream: currentRuntime().stream, inPlace: true });
 	else resetGrouping();
 }
 
@@ -716,7 +764,9 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// An entry can arrive after the last delta but before this turn is saved.
 		syncTranscriptBoundaries();
-		stream.noticeBelow = noticeMayFollow(event.message, currentRuntime());
+		// Only the final message carries a stop reason. Pi draws a failure or truncation line for it.
+		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
+		stream.noticeBelow = noticeMayFollow(currentRuntime());
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can
 	// span several assistant turns; only visible messages, notices and
@@ -727,6 +777,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		const runtime = currentRuntime();
 		runtime.sessionManager = undefined;
 		runtime.compactionId = undefined;
+		runtime.aboveSummary = undefined;
 		runtime.leafId = undefined;
 		resetGrouping({ repaint: false });
 		clearRenderedRows();

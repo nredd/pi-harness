@@ -31,6 +31,8 @@ export interface CompactRuntime extends TranscriptVisibility {
 	entryRenderers: Map<string, (data: unknown) => boolean>;
 	sessionManager: TranscriptSource | undefined;
 	compactionId: string | undefined;
+	/** Retained entries Pi drew above the summary of a compaction that arrived live. */
+	aboveSummary: ReadonlySet<string> | undefined;
 	leafId: string | null | undefined;
 	lastWorkingHeadline: string | undefined;
 }
@@ -50,6 +52,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		nextGroupId: 1,
 		sessionManager: undefined,
 		compactionId: undefined,
+		aboveSummary: undefined,
 		leafId: undefined,
 		lastWorkingHeadline: undefined,
 	};

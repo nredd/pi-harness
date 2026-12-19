@@ -106,9 +106,41 @@ test("message boundaries tolerate malformed content and recognize visible messag
 		{ role: "branchSummary" },
 		{ role: "assistant", content: "visible" },
 		{ role: "assistant", content: [{ type: "text", text: "visible" }] },
+		// Pi adds a truncation line to any length stop, and an error line to a failure without calls.
+		{ role: "assistant", content: [toolCall("a", "read", {})], stopReason: "length" },
+		{ role: "assistant", content: [], stopReason: "aborted" },
+		{ role: "assistant", content: [{ type: "thinking", thinking: "hm" }], stopReason: "error" },
 	]) {
 		assert.equal(messageBreaksGroup(message), true);
 	}
+	// The rows of a failed turn's calls carry the failure themselves.
+	assert.equal(
+		messageBreaksGroup({ role: "assistant", content: [toolCall("a", "read", {})], stopReason: "error" }),
+		false,
+	);
+	assert.equal(messageBreaksGroup({ role: "assistant", content: [], stopReason: "stop" }), false);
+});
+
+test("a failed or truncated turn without prose separates the runs around it", () => {
+	resetTestConfig();
+	for (const failure of [
+		{ ...assistant([]), stopReason: "error" },
+		{ ...assistant([]), stopReason: "aborted" },
+	]) {
+		const plan = planHistoricalGroups([entry(calls(["a", "b"]), 0), entry(failure, 1), entry(calls(["c", "d"]), 2)]);
+		assert.deepEqual(groupShapes(plan), [
+			[false, ["a", "b"]],
+			[true, ["c", "d"]],
+		]);
+	}
+	const truncated = planHistoricalGroups([
+		entry(calls(["a", "b"]), 0),
+		entry({ ...calls(["c", "d"]), stopReason: "length" }, 1),
+	]);
+	assert.deepEqual(groupShapes(truncated), [
+		[false, ["a", "b"]],
+		[true, ["c", "d"]],
+	]);
 });
 
 test("history ignores malformed, duplicate, and unrelated tool entries", () => {

@@ -1310,12 +1310,37 @@ describe("--subagents-workflow-file", () => {
 			...Object.keys(data)
 				.filter((key) => key !== "endTime")
 				.map((key) => ({ ...data, [key]: undefined })),
+			// Nested records are read too.
+			...[
+				null,
+				{ type: "workflow_log" },
+				{ type: "workflow_phase", index: 0 },
+				{ type: "workflow_phase", title: "Plan" },
+				{ type: "workflow_agent", index: 0, state: "done" },
+				{ type: "workflow_agent", index: 0, label: "step" },
+				{ type: "other", index: 0 },
+			].map((entry) => ({ ...data, progress: [entry] })),
+			...[
+				"meta",
+				{ description: "no name" },
+				{ name: "from-file", phases: "Plan" },
+				{ name: "from-file", phases: [null] },
+				{ name: "from-file", phases: [{ detail: "no title" }] },
+			].map((meta) => ({ ...data, meta })),
 		];
 		for (const broken of malformed) {
 			expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(broken)).toBe(false);
 			expect(renderer({ data: broken }, { expanded: false }, theme)).toBeUndefined();
 		}
 		expect(visible.get(WORKFLOW_ENTRY_TYPE)?.(data)).toBe(true);
+		for (const meta of [{ name: "from-file" }, { name: "from-file", phases: [{ title: "Plan" }] }]) {
+			const progress = [
+				{ type: "workflow_phase", index: 0, title: "Plan" },
+				{ type: "workflow_log", message: "started" },
+				...data.progress,
+			];
+			expect(visible.get(WORKFLOW_ENTRY_TYPE)?.({ ...data, progress, meta })).toBe(true);
+		}
 		const rendered = renderer({ data }, { expanded: false }, theme);
 
 		const text = String(rendered.text ?? "");
