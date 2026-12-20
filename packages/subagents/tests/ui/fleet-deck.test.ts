@@ -929,6 +929,9 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 
 	it("supports openStepsOverlay and openTaskOverlay across single, multi, missing, disabled, and busy states", async () => {
 		const h = createFleetHarness();
+		// No steps yet -> nothing to show, so no overlay takes the keyboard.
+		expect(h.fleet.openStepsOverlay()).toBe(false);
+		expect(h.customCalls).toHaveLength(0);
 		h.fleet.setSteps({
 			version: 1,
 			sessionId: "s1",
@@ -1277,7 +1280,19 @@ describe("extension cross-package events wiring", () => {
 		bus.emit(UI_OPEN_EVENT, { version: 1, sessionId: "other-sess", target: "steps", handled: ignoredHandled });
 		expect(ignoredHandled).not.toHaveBeenCalled();
 
+		// Steps target with an empty checklist -> unhandled, so the emitter prints its own notice.
+		const noStepsHandled = vi.fn();
+		bus.emit(UI_OPEN_EVENT, { version: 1, sessionId: "sess-open", target: "steps", handled: noStepsHandled });
+		expect(noStepsHandled).not.toHaveBeenCalled();
+		expect(pendingOverlays).toHaveLength(0);
+
 		// Steps target opens StepsChecklistViewer and invokes handled().
+		bus.emit(STEPS_CHANGED_EVENT, {
+			version: 1,
+			sessionId: "sess-open",
+			updatedAt: 1,
+			steps: [{ title: "Check", status: "in_progress" }],
+		});
 		const stepsHandled = vi.fn();
 		bus.emit(UI_OPEN_EVENT, { version: 1, sessionId: "sess-open", target: "steps", handled: stepsHandled });
 		expect(stepsHandled).toHaveBeenCalledTimes(1);

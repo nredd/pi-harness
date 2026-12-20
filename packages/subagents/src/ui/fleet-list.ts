@@ -1118,9 +1118,13 @@ export class FleetList {
 		this.update();
 	}
 
-	/** Open the read-only steps checklist overlay if the Fleet Deck is enabled and idle. */
+	/**
+	 * Open the read-only steps checklist overlay if the Fleet Deck is enabled and idle.
+	 * An empty checklist stays unclaimed: the overlay would take the keyboard from the
+	 * prompt editor to show nothing, and the requester's own notice says so instead.
+	 */
 	openStepsOverlay(): boolean {
-		if (!this.ui || !this.enabled || this.hasOpenOverlay()) return false;
+		if (!this.ui || !this.enabled || this.hasOpenOverlay() || this.steps.length === 0) return false;
 		this.launchStepsOverlay(this.ui);
 		return true;
 	}
