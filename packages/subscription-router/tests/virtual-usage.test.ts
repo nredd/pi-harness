@@ -552,8 +552,12 @@ describe("learned limits", () => {
 		// A fixed period that began two hours ago: only the six sent since count, less the last.
 		h.ledger.learn(GROUP, h.now(), PERIOD, h.now() + 3 * HOUR);
 		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 5, tokens: 500, at: h.now() }]);
-		// A period that began with the first four counts them: the bucket the start falls in is inside.
-		h.ledger.learn(GROUP, h.now(), 7 * HOUR, h.now() + 4 * HOUR + 30_000);
+		// A period that began on the minute of the first four counts them: that whole minute is inside it.
+		h.ledger.learn(GROUP, h.now(), 7 * HOUR, h.now() + 4 * HOUR);
+		// One that began inside that minute, a millisecond or half a minute in, leaves the minute out: the four may
+		// be the period before's.
+		h.ledger.learn(GROUP, h.now(), 8 * HOUR, h.now() + 5 * HOUR + 1);
+		h.ledger.learn(GROUP, h.now(), 9 * HOUR, h.now() + 6 * HOUR + 30_000);
 		// No reset, a reset already past, and one further away than the whole period all read the rolling period.
 		h.ledger.learn(GROUP, h.now(), 2 * HOUR);
 		h.ledger.learn(GROUP, h.now(), 4 * HOUR, h.now() - MINUTE);
@@ -564,8 +568,10 @@ describe("learned limits", () => {
 			[5, 5],
 			[6, 9],
 			[7, 9],
+			[8, 5],
+			[9, 5],
 		]);
-		expect(h.windows().map(({ name }) => name)).toEqual(["2h", "4h", "5h", "6h", "7h"]);
+		expect(h.windows().map(({ name }) => name)).toEqual(["2h", "4h", "5h", "6h", "7h", "8h", "9h"]);
 	});
 
 	it("replaces the level with a refusal at or below it and keeps it against one above", () => {
@@ -608,6 +614,40 @@ describe("learned limits", () => {
 		h.send(1, 9_000);
 		h.ledger.learn(GROUP, h.now(), PERIOD);
 		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 2, tokens: 18_000 });
+	});
+
+	it("learns only the unit a refusal names, and leaves the other as stored", () => {
+		const h = learner();
+		h.send(12, 1_000);
+		// The refusal says tokens ran out: the eleven requests behind it are no request limit.
+		h.ledger.learn(GROUP, T0, PERIOD, undefined, "tokens");
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 0, tokens: 11_000, at: T0 }]);
+		// Small requests are measured in tokens alone: twenty of them are 18% of the level, not past it.
+		h.advance(PERIOD + MINUTE);
+		h.send(20, 100);
+		expect(h.windows()[0]).toMatchObject({
+			usedPercent: (2_000 / 11_000) * 100,
+			quantity: { unit: "tokens", used: 2_000, limit: 11_000 },
+		});
+		// A refusal naming requests adds that unit beside the token level it does not touch: two named limits.
+		h.ledger.learn(GROUP, h.now(), PERIOD, undefined, "requests");
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 19, tokens: 11_000, at: h.now() }]);
+		// Each named refusal is compared in its own unit: more tokens than the level changes nothing but the time,
+		// fewer requests replaces the request level, and neither moves the other unit.
+		h.advance(PERIOD + MINUTE);
+		h.send(5, 3_000, false);
+		h.ledger.learn(GROUP, h.now(), PERIOD, undefined, "tokens");
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 19, tokens: 11_000, at: h.now() }]);
+		h.ledger.learn(GROUP, h.now(), PERIOD, undefined, "requests");
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 11_000, at: h.now() }]);
+		// A named unit that measures nothing teaches nothing, whatever the other unit holds.
+		const empty = learner();
+		empty.send(3, 0);
+		empty.ledger.learn(GROUP, T0, PERIOD, undefined, "tokens");
+		expect(empty.group()).not.toHaveProperty("levels");
+		// A refusal that names no unit still measures both.
+		empty.ledger.learn(GROUP, T0, PERIOD);
+		expect(empty.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 2, tokens: 0, at: T0 }]);
 	});
 
 	it("raises a level only from a success that started above it, and only for a group that learns", () => {

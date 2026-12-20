@@ -109,6 +109,12 @@ export interface SubscriptionRouterOptions {
 	cooldowns?: AllowanceCooldown;
 	virtualUsage?: VirtualUsageLedger;
 	diversity?: DiversityQueue;
+	/**
+	 * The responses already ledgered, by message object. Sessions that report one response twice (a child's own
+	 * `message_end` and its parent's forwarded `router:outcome`) must share one, as the sessions of a process do;
+	 * each session gets its own when omitted.
+	 */
+	observedUsage?: WeakMap<object, { tokens: number; usd: number }>;
 	now?: () => number;
 }
 
@@ -325,7 +331,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
 					virtualUsage: options.virtualUsage ?? new VirtualUsageLedger(undefined, now),
 					diversity: options.diversity ?? new DiversityQueue(now),
-					observedUsage: new WeakMap(),
+					observedUsage: options.observedUsage ?? new WeakMap(),
 				}
 			: shared();
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
@@ -590,7 +596,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						virtualUsage.clamp(group, observedAt, exhaustion.resetAt);
 						// A wording that names no period length teaches nothing: the clamp alone stands.
 						if (learns && exhaustion.periodMs !== undefined)
-							virtualUsage.learn(group, observedAt, exhaustion.periodMs, exhaustion.resetAt);
+							virtualUsage.learn(group, observedAt, exhaustion.periodMs, exhaustion.resetAt, exhaustion.unit);
 					}
 				}
 				return undefined;

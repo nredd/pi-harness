@@ -37,18 +37,22 @@ const DAY = 24 * HOUR;
 
 /**
  * Synthetic wordings only: what real providers say when a quota runs out is untested, and a refusal worded any
- * other way is not recognised at all. The period comes from the wording `parseAllowanceExhaustion` already
- * matched; nothing is recognised for its period alone.
+ * other way is not recognised at all. The period and the unit come from the wording `parseAllowanceExhaustion`
+ * already matched; nothing is recognised for its period or its unit alone.
  */
 it.each([
 	["429: monthly quota exceeded, resets in 6h", { resetAt: NOW + 6 * HOUR, periodMs: 30 * DAY }],
 	["429: You have reached your monthly usage limit.", { periodMs: 30 * DAY }],
-	["429: limit of 500 requests per month", { periodMs: 30 * DAY }],
+	["429: limit of 500 requests per month", { periodMs: 30 * DAY, unit: "requests" }],
 	["429: weekly usage limit reached, resets in 3d", { resetAt: NOW + 3 * DAY, periodMs: 7 * DAY }],
-	["429: limit of 9000 tokens per week", { periodMs: 7 * DAY }],
+	["429: limit of 9000 tokens per week", { periodMs: 7 * DAY, unit: "tokens" }],
 	["429: daily quota exceeded, resets in 6h", { resetAt: NOW + 6 * HOUR, periodMs: DAY }],
 	["429: You have reached today's limit.", { periodMs: DAY }],
 	["429: allowance per day used up", { periodMs: DAY }],
+	// The unit is read only where the matched wording names tokens or requests, in any case.
+	["429: Tokens Per Day used up, resets in 6h", { resetAt: NOW + 6 * HOUR, periodMs: DAY, unit: "tokens" }],
+	["429: usage per month exceeded for requests", { periodMs: 30 * DAY }],
+	["429: You have reached your daily limit of 500 requests per day.", { periodMs: DAY }],
 	["429: 5-hour quota exceeded, resets in 2h", { resetAt: NOW + 2 * HOUR, periodMs: 5 * HOUR }],
 	["429: 12 hours allowance exhausted", { periodMs: 12 * HOUR }],
 	["429: You have reached your 3-hour limit.", { periodMs: 3 * HOUR }],
@@ -59,7 +63,7 @@ it.each([
 	["429: 0-hour quota exceeded", {}],
 	// A reset that cannot be right is dropped; the period still stands.
 	["429: daily quota exceeded, resets in 99d", { periodMs: DAY }],
-])("parseAllowanceExhaustion(%j) reads the reset and the period", (text, parsed) => {
+])("parseAllowanceExhaustion(%j) reads the reset, the period and the unit", (text, parsed) => {
 	expect(parseAllowanceExhaustion(text, NOW)).toEqual(parsed);
 });
 

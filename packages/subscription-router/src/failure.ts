@@ -26,6 +26,8 @@ const HOUR_MS = 60 * 60_000;
 // The period word of the wording `ALLOWANCE_EXHAUSTION` matched, first one wins. `session` names no length.
 const PERIOD =
 	/\b(?:(month)(?:ly)?|(week)(?:ly)?|(daily|day|today's)|(\d+)[- ]hours?|(five)[- ]hour|session)(?![\w-])/i;
+// The unit the matched wording says ran out. `usage` and `allowance` name none, and neither does a period alone.
+const UNIT = /\b(tokens|requests) per (?:month|week|day)\b/i;
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -108,21 +110,32 @@ function periodOf(wording: string): number | undefined {
 	return count > 0 ? count * HOUR_MS : undefined;
 }
 
+/** What `parseAllowanceExhaustion` read from a quota refusal. */
+export interface AllowanceExhaustion {
+	/** When the allowance is back, from a valid `resets in ...` duration. */
+	resetAt?: number;
+	/** Length of the period the matched wording names; absent when it names none (`session`). */
+	periodMs?: number;
+	/** The unit the matched wording says ran out (`tokens per day`); absent when it names none. */
+	unit?: "requests" | "tokens";
+}
+
 /**
  * Parse a terminal monthly/daily allowance 429 on an unmeasured provider (not a per-minute limit). Returns
- * `undefined` for anything else. `resetAt` is present when a valid `resets in ...` duration is; `periodMs` is the
- * length of the period the matched wording names, absent when it names none.
+ * `undefined` for anything else. Every field comes from the wording already matched: nothing is recognised for
+ * its period or its unit alone.
  */
 export function parseAllowanceExhaustion(
 	errorMessage: string | undefined,
 	now: number,
-): { resetAt?: number; periodMs?: number } | undefined {
+): AllowanceExhaustion | undefined {
 	const { http, status, complete, body } = inspectError(errorMessage);
 	if (http !== 429 || (typeof status === "number" && status !== 429) || !complete) return undefined;
 	const wording = ALLOWANCE_EXHAUSTION.exec(body);
 	if (!wording || PER_MINUTE_LIMIT.test(body) || MODEL_NOT_ON_PLAN.test(body)) return undefined;
 	const periodMs = periodOf(wording[0]);
-	const period = periodMs === undefined ? {} : { periodMs };
+	const unit = UNIT.exec(wording[0])?.[1]?.toLowerCase() as AllowanceExhaustion["unit"];
+	const period = { ...(periodMs === undefined ? {} : { periodMs }), ...(unit ? { unit } : {}) };
 	const match = RESET_IN.exec(body);
 	if (!match) return period;
 	const [, days, dayHours, hours, hourMinutes, minutes] = match;

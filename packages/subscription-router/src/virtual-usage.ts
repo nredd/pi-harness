@@ -84,6 +84,10 @@ export interface LearnedLevel {
 	at: number;
 }
 
+/** A unit a level is learned in. */
+export type LearnedUnit = "requests" | "tokens";
+const UNITS: readonly LearnedUnit[] = ["requests", "tokens"];
+
 /** The size of one answered request. */
 export interface RequestSize {
 	requests: number;
@@ -562,31 +566,39 @@ export class VirtualUsageLedger {
 	 * Learn `quotaGroup`'s limit for a period of `periodMs` from a quota refusal observed at `at`, taken to arrive at
 	 * request start. The measure is what the group sent since the period began (`resetAt - periodMs` when the refusal
 	 * states a reset inside the period, else `at - periodMs`), less its last answered request: the provider admitted
-	 * that one below the limit. It becomes the level when none is stored, or when it is at or below the stored
+	 * that one below the limit. Usage is held by the minute, and a minute the period began inside cannot say which
+	 * side of that start its usage is on, so it is left out: the measure can come out low, never above the limit.
+	 * A refusal that names the `unit` that ran out measures that unit alone and leaves the other as stored; one
+	 * that names none cannot tell which ran out, so it measures both. It becomes the level when none is stored, or when it is at or below the stored
 	 * level in every learned unit (a lowered limit, or usage from other clients); a higher measure changes nothing
 	 * but `at`. A measure of nothing creates no level and changes none, but it is a refusal all the same: it dates a
 	 * stored level like any other. A period the ledger does not retain learns nothing.
 	 */
-	learn(quotaGroup: string, at: number, periodMs: number, resetAt?: number): void {
+	learn(quotaGroup: string, at: number, periodMs: number, resetAt?: number, unit?: LearnedUnit): void {
 		if (!(periodMs > 0) || periodMs > MAX_RETENTION_MS) return;
 		this.sync(true);
 		const group = this.groups.get(quotaGroup);
 		if (!group) return;
 		const began = resetAt !== undefined && resetAt > at && resetAt - periodMs <= at ? resetAt - periodMs : undefined;
-		const start = began === undefined ? rollingStart(at, periodMs) : Math.floor(began / BUCKET_MS) * BUCKET_MS;
+		// Only whole minutes after the period began: the bucket it began in may also hold the period before's usage.
+		const start = began === undefined ? rollingStart(at, periodMs) : Math.ceil(began / BUCKET_MS) * BUCKET_MS;
 		const sent = sum(group.buckets, start, at);
-		const requests = Math.max(0, sent.requests - (group.last?.requests ?? 0));
-		const tokens = Math.max(0, sent.tokens - (group.last?.tokens ?? 0));
+		const measure: RequestSize = {
+			requests: Math.max(0, sent.requests - (group.last?.requests ?? 0)),
+			tokens: Math.max(0, sent.tokens - (group.last?.tokens ?? 0)),
+		};
+		const units = UNITS.filter((name) => unit === undefined || name === unit);
 		const levels = group.levels ?? [];
 		const held = levels.find((level) => level.periodMs === periodMs);
-		const measured = requests + tokens > 0;
+		const measured = units.some((name) => measure[name] > 0);
 		if (!held) {
 			if (!measured) return;
-			group.levels = [...levels, { periodMs, requests, tokens, at }].sort((a, b) => a.periodMs - b.periodMs);
+			const level: LearnedLevel = { periodMs, requests: 0, tokens: 0, at };
+			for (const name of units) level[name] = measure[name];
+			group.levels = [...levels, level].sort((a, b) => a.periodMs - b.periodMs);
 		} else {
-			const within = (measure: number, level: number): boolean => level === 0 || measure <= level;
-			if (measured && within(requests, held.requests) && within(tokens, held.tokens))
-				Object.assign(held, { requests, tokens });
+			if (measured && units.every((name) => held[name] === 0 || measure[name] <= held[name]))
+				for (const name of units) held[name] = measure[name];
 			held.at = Math.max(held.at, at);
 		}
 		this.persist();
@@ -774,8 +786,7 @@ export class VirtualUsageLedger {
 
 		for (const level of levels) {
 			const used = sum(buckets, rollingStart(at, level.periodMs), at);
-			const fuller = (["requests", "tokens"] as const)
-				.filter((unit) => level[unit] > 0)
+			const fuller = UNITS.filter((unit) => level[unit] > 0)
 				.map((unit) => ({ unit, used: used[unit], limit: level[unit] }))
 				.reduce((a, b) => (b.used / b.limit > a.used / a.limit ? b : a));
 			windows.push({

@@ -265,7 +265,9 @@ what changed, when it can differ and what it leaves alone.
   default cooldown. It can differ only when two refusals for one quota group overlap (parallel requests,
   or two processes); the group then stays blocked until the later reset. A single refusal, the clamp's
   end and a success clearing it are unchanged, and a window without a `blocks` flag blocks exactly as
-  before.
+  before. The process's own allowance cooldown, which `/router status` and the exhausted-chain
+  `resetAt` read, now follows the same rule: it used to be overwritten by a later refusal, so after
+  overlapping refusals status could name an earlier time than the one the group was blocked until
 - #1877: a subscription with `auto: true`, no collector and no declared windows learns its limit from
   quota refusals. Nothing changes for a measured provider, a provider with declared windows, a
   pay-per-token key or a config without `auto`: the oracle comparison and the simulator baseline did
@@ -286,6 +288,18 @@ what changed, when it can differ and what it leaves alone.
     all four cases, with the subscription answering `[12, 11, 11, 11]` (requests) and
     `[11, 10, 10, 10]` (tokens) where it answered 12 and 11 every period; after the limit drops to 5,
     from `[1, 1]` answering `[5, 5]` to `[1, 0, 0]` answering `[5, 4, 4]`
+  - A level is learned low, never above the limit, when a fixed period's reset falls inside a ledger
+    minute: the minute the period began in may hold the period before's usage, so it is left out of
+    the measure. A reset on the minute counts that minute as before. Three requests before and three
+    after a reset at 00:00:30 of a limit of 3, refused at 00:04:45, had measured 5 (a level the provider
+    refuses under) and now measure 1; refused in the same minute they measured 5 and now learn nothing
+  - `parseAllowanceExhaustion` also returns `unit` (`requests` or `tokens`) when the matched wording
+    names it (`tokens per day`); nothing else is recognised for it. A refusal that names its unit
+    learns that unit alone and leaves the other as stored; one that names none still learns both. A
+    token limit of 12,000 a day learned at 10 requests / 11,000 tokens from a refusal that names no
+    unit diverted to the paid key after ten 100-token requests with 11,000 tokens of the limit left;
+    from one that names tokens it learns 11,000 tokens and no request level, and the subscription
+    answers all thirty 100-token prompts
 - #1878: a learned limit stops blocking once no refusal has confirmed it for the longer of seven
   days and its period, and `/router reset` forgets learned limits. As with #1877 this touches only a
   subscription with `auto: true`, no collector and no declared windows: the oracle comparison and
@@ -549,7 +563,9 @@ timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheW
 - A failed request counts nothing; a terminal allowance error clamps the group instead, and for a
   subscription with no collector and no declared windows also sets its [learned limit](#unmeasured-subscriptions).
 - `messageRef` is the response object. The same object reported again (a child's response seen by its own
-  session and forwarded by its parent) adds only usage it newly reports, never a second request.
+  session and forwarded by its parent) adds only usage it newly reports, never a second request. Sessions
+  of one process share that memory; the `observedUsage` router option lets a test do the same for routers
+  it builds itself.
 
 What it reports is the count, never a figure bent to steer routing. A declared window over its limit
 shows `usedPercent: 100` (the window contract is 0-100) and the real count in `quantity.used`, with
@@ -1310,7 +1326,13 @@ is the price of learning a limit, and of learning that it dropped.
   `weekly` 7 d, `daily`, `today's` or `per day` 24 h, `N-hour` N h) stores a level for that quota
   group and period: the requests and billable tokens the group had sent in the period, less its last
   answered request, which the provider admitted while still under the limit. The period is measured
-  from `resetAt - period` when the refusal states a reset inside it, else over the last `period`. A
+  from `resetAt - period` when the refusal states a reset inside it, else over the last `period`; usage
+  is held by the minute, so the minute that start falls inside is left out (the measure may be low,
+  never above the limit). A refusal that names the unit that ran out (`tokens per day`) learns that unit
+  alone; one that names only a period cannot tell which ran out, so it learns requests and tokens
+  both. After such a refusal a change in the size of the work can divert early: a token limit learned
+  at 10 requests / 11,000 tokens stops 100-token prompts at the tenth with most of its tokens left.
+  That is the safe side, and the one failed turn the next refusal costs is its price. A
   `session` wording names no length and teaches nothing; so does a refusal with nothing sent before
   the last request, and a period longer than the ledger's 35 days. The clamp applies either way.
 - **Raise.** A success that started from more usage than the level raises each learned unit to where
@@ -1708,7 +1730,9 @@ on the real extension, one fake clock and a recording Pi: each turn is routed by
 `tests/hidden-limit.test.ts` holds the learned behaviour over four periods of thirty prompts: one
 refusal in the first period and none after, for requests and for tokens, rolling and fixed (it was
 one in every period before #1877), and after the limit drops from 12 to 5 one more refusal and then
-none. The subscription answers one request a period fewer than its limit admits. The same file pins
+none. With constant-cost prompts the subscription answers one request a period fewer than its limit
+admits; with prompts that change size, a refusal that names no unit stops it at the learned request
+count (see [Learn](#unmeasured-subscriptions)). The same file pins
 `/router status`, `/router explain`, the `router:rpc:usage` reply and the footer row before the
 first refusal (no window, percentage or limit), right after it and at 62% of a learned limit, that a
 per-minute limit, a server error and a model that is not on the plan leave the persisted state
@@ -1736,9 +1760,14 @@ limit of 4 with 2 already used are refused twice, an overshoot of 2 that is at m
 learn a level of 1, and are raised to 3 by the two late answers, after which the level alone blocks.
 It cannot show what a real provider writes, whether a real refusal arrives before any usage is
 billed, or anything about tokens: stock faux replaces scripted usage with an estimate, so it asserts
-request counts only. A refused turn fails where it is, nothing fails over inside it, and no response
-is reported twice in these sessions, so the `messageRef` repeat rule stays with
-`tests/diversity.test.ts`.
+request counts only. A refused turn fails where it is, nothing fails over inside it. The same burst
+runs twice more: with four top-level sessions that share one ledger (concurrent admission only, no
+parent turn starts them), and with four children dispatched by one parent turn through the real
+`Agent` tool, each child a real session routing its own `router/<profile>`, where the same response
+reaches the ledger from the child and again forwarded by its parent and counts once. The child
+sessions load the router from disk and stub the subscription identity, because a child takes its
+providers from `models.json`. Neither shows several OS processes. Arrival order at the provider is never
+assumed: outcomes are read per session and as totals.
 
 `tests/window-blocks.test.ts` holds the `blocks` flag: a full window that says `blocks: false` is
 observed as full and not blocking, never blocks in `UsageService.decisionFor`, is not called

@@ -11,7 +11,14 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { describe, expect, it } from "vitest";
 import { formatQuotaRow, parseUsageReply } from "../../../packages/preset/src/footer-quota.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
-import { HIDDEN, HiddenLimit, type HiddenLimitOptions, hiddenLimitRouter, PAID } from "./fixtures/hidden-limit.ts";
+import {
+	HIDDEN,
+	HiddenLimit,
+	type HiddenLimitOptions,
+	hiddenLimitPeer,
+	hiddenLimitRouter,
+	PAID,
+} from "./fixtures/hidden-limit.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -179,6 +186,116 @@ describe("an unmeasured subscription behind a hidden limit", () => {
 		// Exactly what the provider admitted reached the ledger, and no refused request did.
 		const admitted = first + (periods - 1) * later;
 		expect(ledgered(h)).toEqual({ requests: admitted, tokens: admitted * 1_100 });
+	});
+
+	/**
+	 * A fixed reset that falls inside a ledger minute, thirty seconds in: the three requests of the old period and
+	 * the first of the new one share one bucket, so the bucket cannot say which side of the reset its usage is on.
+	 * Counting it measured five against a limit of three, a level the provider refuses under.
+	 */
+	it.each([
+		// The refusal comes four minutes on. Only the two requests in later minutes are known to be this period's.
+		{
+			name: "minutes after it",
+			after: [30, 165, 225],
+			refusedAt: 285,
+			first: [{ requests: 1, tokens: 100 }],
+			total: 1,
+		},
+		// The refusal comes in the same minute: nothing is known to be this period's, so nothing is learned from
+		// it, and the next period's refusal is the one that teaches.
+		{ name: "in the same minute", after: [30, 35, 40], refusedAt: 45, first: [], total: 2 },
+	])("never learns above the limit from a fixed reset inside a ledger minute: refused $name", async (row) => {
+		const LIMIT = 3;
+		const SECOND = 1_000;
+		const start = Date.parse("2030-01-01T00:00:00Z");
+		const h = await hiddenLimitRouter({
+			unit: "requests",
+			window: "fixed",
+			limit: LIMIT,
+			periodMs: PERIOD,
+			startsAt: start + 30 * SECOND,
+		});
+		const at = async (seconds: number) => {
+			h.clock.advance(start + seconds * SECOND - h.clock.now());
+			return h.turn(100);
+		};
+		// Three in the period that ends at 00:00:30, three in the one that starts there, and the refusal.
+		for (const seconds of [0, 5, 10, ...row.after])
+			expect(await at(seconds)).toEqual({ provider: HIDDEN.provider, refused: false });
+		expect(await at(row.refusedAt)).toEqual({ provider: HIDDEN.provider, refused: true });
+		expect(levels(h)).toEqual(row.first.map((level) => ({ periodMs: PERIOD, ...level })));
+
+		// Four more periods of a prompt every ten minutes: the level never exceeds what the provider admits from.
+		h.clock.advance(start + CADENCE - h.clock.now());
+		let refusals = 1;
+		for (let turn = 0; turn < 4 * TURNS_PER_PERIOD; turn++) {
+			if ((await h.turn(100)).refused) refusals++;
+			for (const level of levels(h)) expect(level.requests).toBeLessThan(LIMIT);
+			h.clock.advance(CADENCE);
+		}
+		expect(refusals).toBe(row.total);
+		expect(levels(h)).toHaveLength(1);
+	});
+
+	/**
+	 * What a level costs when the work changes size. The limit is 12,000 tokens a day and never a request count. Day
+	 * one sends 1,100-token prompts until the refusal; day three sends thirty 100-token prompts, 3,000 tokens in all.
+	 * A refusal that does not say what ran out is learned in both units, so the ten requests of day one stand as a
+	 * request limit too and the small prompts stop there. One that names tokens is learned in tokens alone.
+	 */
+	it.each([
+		{
+			wording: "names no unit",
+			namesUnit: false,
+			level: { requests: 10, tokens: 11_000 },
+			status: "~100% of 24h (learned 1 Jan)",
+			answered: 10,
+			paid: 20,
+			left: 11_000,
+		},
+		{
+			wording: "names tokens",
+			namesUnit: true,
+			level: { requests: 0, tokens: 11_000 },
+			status: "~27% of 24h (learned 1 Jan)",
+			answered: 30,
+			paid: 0,
+			left: 9_000,
+		},
+	])("learns both units from a refusal that $wording, and pays for it in small prompts", async (row) => {
+		const LIMIT = 12_000;
+		const h = await hiddenLimitRouter({
+			unit: "tokens",
+			window: "fixed",
+			limit: LIMIT,
+			periodMs: DAY,
+			namesUnit: row.namesUnit,
+		});
+		const prompts = async (count: number, tokens: number) => {
+			const served = { answered: 0, paid: 0, refused: 0 };
+			for (let turn = 0; turn < count; turn++) {
+				const { provider, refused: wasRefused } = await h.turn(tokens);
+				if (wasRefused) served.refused++;
+				else if (provider === HIDDEN.provider) served.answered++;
+				else served.paid++;
+				h.clock.advance(DAY / count);
+			}
+			return served;
+		};
+		// Eleven answered (the eleventh overshoots), the twelfth refused, the rest of the day on the paid key.
+		expect(await prompts(30, 1_100)).toEqual({ answered: 11, paid: 18, refused: 1 });
+		expect(levels(h)).toEqual([{ periodMs: DAY, ...row.level }]);
+
+		// A day later everything has aged out on both sides. The same number of prompts, a tenth of the size.
+		h.clock.advance(DAY);
+		expect(h.hidden.left()).toBe(LIMIT);
+		expect(await prompts(30, 100)).toEqual({ answered: row.answered, paid: row.paid, refused: 0 });
+		h.clock.advance(-1);
+		expect(await statusOf(h, HIDDEN.provider)).toBe(row.status);
+		// What the provider would still have admitted that day.
+		expect(h.hidden.left()).toBe(row.left);
+		expect(levels(h)).toEqual([{ periodMs: DAY, ...row.level }]);
 	});
 
 	it("is refused once more after the limit drops mid-run, then never", async () => {
@@ -349,6 +466,107 @@ describe("an unmeasured subscription behind a hidden limit", () => {
 		expect(h.saved()?.groups[HIDDEN.provider]).toMatchObject({ clamp: { hasReset: true } });
 		expect(levels(h)).toEqual([]);
 		expect(await statusOf(h, HIDDEN.provider)).toBe("limit not observed; 3 requests, 300 tokens in 30d");
+	});
+
+	/**
+	 * Two refusals that overlap (requests in flight together) are held twice: by the ledger's clamp, which every
+	 * process reads, and by this process's cooldown, which status and the route's verdict read. Both keep the later
+	 * reset, so status never names an earlier time than the one the group is blocked until.
+	 */
+	it.each([
+		["an earlier reset", "429: daily quota exceeded, resets in 1h"],
+		["no reset", "429: daily quota exceeded"],
+		["the same reset", "429: daily quota exceeded, resets in 6h"],
+	])(
+		"blocks until the later reset in status, the verdict and the ledger after a second refusal with %s",
+		async (_name, second) => {
+			const h = await hiddenLimitRouter({ unit: "requests", window: "fixed", limit: 3, periodMs: DAY });
+			const until = h.clock.now() + 6 * HOUR;
+			const held = async () => {
+				const [member] = (await h.explain()).members as { filters: { name: string; result: object }[] }[];
+				return {
+					status: (await h.status()).filter((line) => line.startsWith("  provider-a: ")),
+					verdicts: member?.filters.slice(1),
+					clamp: h.saved()?.groups[HIDDEN.provider]?.clamp,
+				};
+			};
+			const blocked = {
+				status: ["  provider-a: until 2030-01-01T06:00:00Z"],
+				verdicts: [
+					{ name: "confirmed-quota", result: { outcome: "reject", reason: "allowance exhausted", recheckAt: until } },
+					{ name: "cached-exhaustion", result: { outcome: "reject", reason: "allowance exhausted", recheckAt: until } },
+				],
+				clamp: { resetAt: until, hasReset: true },
+			};
+			await h.turn(100);
+			await h.failed("429: daily quota exceeded, resets in 6h");
+			expect(await held()).toEqual(blocked);
+			await h.failed(second);
+			expect(await held()).toEqual(blocked);
+			// A later reset does move it, for all three alike.
+			await h.failed("429: daily quota exceeded, resets in 9h");
+			const later = until + 3 * HOUR;
+			expect(await held()).toEqual({
+				status: ["  provider-a: until 2030-01-01T09:00:00Z"],
+				verdicts: blocked.verdicts.map((verdict) => ({ ...verdict, result: { ...verdict.result, recheckAt: later } })),
+				clamp: { resetAt: later, hasReset: true },
+			});
+			// And one answer ends both.
+			await h.answered(100);
+			expect(await held()).toMatchObject({ status: [], verdicts: [{ result: { outcome: "pass" } }, {}] });
+			expect(h.saved()?.groups[HIDDEN.provider]?.clamp).toBeUndefined();
+		},
+	);
+
+	/**
+	 * Two router processes on one ledger file and one hidden limit, the second one's clock ten minutes fast. Both
+	 * route to the paid key after the first learns the level. The usage it counts ages out of the fast clock's day
+	 * five minutes before the provider's period resets, and out of the slow one's five minutes after: the fast
+	 * process re-checks early and is refused, and that one refusal blocks the slow process too. Counted at the
+	 * provider, not at the ledger.
+	 */
+	it("costs one refusal between two processes whose clocks are ten minutes apart", async () => {
+		const SKEW = 10 * MINUTE;
+		const h = await hiddenLimitRouter({ unit: "requests", window: "fixed", limit: 3, periodMs: DAY });
+		const fast = await hiddenLimitPeer(h, SKEW);
+		const advance = (ms: number): void => {
+			h.clock.advance(ms);
+			fast.clock.advance(ms);
+		};
+		let refusals = 0;
+		const turn = async (router: Harness) => {
+			const outcome = await router.turn(100);
+			if (outcome.refused) refusals++;
+			return outcome.provider;
+		};
+		for (let admitted = 0; admitted < 3; admitted++) expect(await turn(h)).toBe(HIDDEN.provider);
+		expect(await turn(h)).toBe(HIDDEN.provider);
+		expect(refusals).toBe(1);
+		// A present, full window in both processes, and both route to the paid key.
+		for (const router of [h, fast]) {
+			expect(await statusOf(router, HIDDEN.provider)).toBe("~100% of 24h (learned 1 Jan)");
+			expect(await turn(router)).toBe(PAID.provider);
+		}
+		expect(refusals).toBe(1);
+
+		// The provider's period ends in five minutes. The fast clock is past the day, the slow one is not.
+		advance(DAY - SKEW / 2 - MINUTE);
+		expect(await statusOf(h, HIDDEN.provider)).toBe("~100% of 24h (learned 1 Jan)");
+		expect(await turn(h)).toBe(PAID.provider);
+		expect(await turn(fast)).toBe(HIDDEN.provider);
+		expect(refusals).toBe(2);
+		// Its refusal blocks the slow process too, until the provider's reset it states.
+		expect(await turn(h)).toBe(PAID.provider);
+		expect(await turn(fast)).toBe(PAID.provider);
+		expect(refusals).toBe(2);
+		// The refusal's wait is read on the fast clock, so the block runs ten minutes past the reset: the safe side.
+		advance(SKEW);
+		expect(await turn(h)).toBe(PAID.provider);
+		// After that both are admitted again, with no refusal of the slow process on the way.
+		advance(SKEW);
+		expect(await turn(h)).toBe(HIDDEN.provider);
+		expect(await turn(fast)).toBe(HIDDEN.provider);
+		expect(refusals).toBe(2);
 	});
 
 	it("learns nothing for a provider with declared windows: they stay the limit", async () => {
