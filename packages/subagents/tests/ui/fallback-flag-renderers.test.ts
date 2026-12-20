@@ -15,6 +15,7 @@ import { type AgentActivity, AgentWidget } from "../../src/ui/agent-widget.ts";
 import { ConversationViewer } from "../../src/ui/conversation-viewer.ts";
 import { boundedWrappedRows, hasFallback } from "../../src/ui/fallback-flag.ts";
 import { FleetList, type FleetUICtx } from "../../src/ui/fleet-list.ts";
+import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
 import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 import { layoutWorkflowCard, plainWorkflowCardLines, type WorkflowCardTask } from "../../src/ui/workflow-card.ts";
 import {
@@ -124,8 +125,11 @@ function fleetLine(rec: AgentRecord, width: number, renderTheme = theme): string
 		notify: () => {},
 		custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 	} as FleetUICtx);
+	fleet.restoreSession(
+		[{ type: "custom", customType: FLEET_STATE_ENTRY, data: { version: FLEET_STATE_VERSION, collapsed: false } }],
+		() => {},
+	);
 	fleet.update();
-	fleet.toggleCollapse();
 	const lines: string[] = factory(
 		{ requestRender: () => {}, terminal: { columns: width, rows: 40 } },
 		renderTheme,

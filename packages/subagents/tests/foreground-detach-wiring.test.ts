@@ -479,6 +479,20 @@ describe("Agent tool — foreground run sent to the background", () => {
 		runs.finish("long job", "DONE");
 	});
 
+	it("claims ctrl+b whenever a call is running while FleetView is off, having no focus to read", async () => {
+		const runs = controllableRuns();
+		const { tools, lifecycle } = boot({ fleetView: false });
+		const { ui, press } = terminalUi();
+		await lifecycle.get("tool_execution_start")!({}, ctx({ ui }));
+
+		const execution = runAgentTool(tools, "long job");
+		await flush();
+		fleet!.editorHasFocus.mockReturnValue(false);
+		expect(press(CTRL_B)).toBe(true);
+		await execution;
+		runs.finish("long job", "DONE");
+	});
+
 	it("acts on the ctrl+b press, not its key release", async () => {
 		const runs = controllableRuns();
 		const { tools, lifecycle } = boot();

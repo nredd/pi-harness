@@ -19,6 +19,7 @@ import {
 	Key,
 	matchesKey,
 	type ScrollViewScrollbar,
+	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -462,6 +463,7 @@ export function renderFleetSummary(
 
 export class FleetList {
 	private ui: FleetUICtx | undefined;
+	/** The host screen, from the first widget mount until the UI context goes: it outlives each widget. */
 	private tui: any | undefined;
 	private inputUnsub: (() => void) | undefined;
 	private widgetRegistered = false;
@@ -792,7 +794,6 @@ export class FleetList {
 			if (this.widgetRegistered) {
 				this.ui.setWidget(FLEET_KEY, undefined);
 				this.widgetRegistered = false;
-				this.tui = undefined;
 			}
 			// A just-spawned agent with no session yet counts in `hasRows` (the
 			// summary includes pending starts), and that path's `ensureTimer()` keeps
@@ -823,7 +824,6 @@ export class FleetList {
 						render: (w: number) => this.renderBar(w, theme),
 						invalidate: () => {
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 						// Core disposes extension widgets on /reload and plan-mode enter/exit.
 						// Reset the flag so the next update() registers a fresh one instead of
@@ -833,7 +833,6 @@ export class FleetList {
 							if (this.component !== component) return;
 							this.component = undefined;
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 					};
 					this.component = component;
@@ -1101,15 +1100,14 @@ export class FleetList {
 	 * (ui.setEditorComponent) and need not extend `Editor` (#374), so match pi-tui's
 	 * `EditorComponent` contract instead: `getText` + `setText`, which pi calls on
 	 * every editor and none of pi's dialogs, selectors or overlays implement.
-	 * `focusedComponent` is TUI-private (no public accessor), hence the best-effort
-	 * peek: unknowable focus (no tui seen yet, nothing focused) counts as the
-	 * editor so activation keeps working.
+	 * Both stock renderers expose the focus, but the `TUI` interface does not declare it.
+	 * Unknowable focus (no widget mounted yet, no accessor, nothing focused) is not
+	 * the editor's: the keys then stay with whatever does hold the keyboard.
 	 */
 	editorHasFocus(): boolean {
-		const focused = (this.tui as { focusedComponent?: unknown } | undefined)?.focusedComponent;
-		if (focused == null) return true;
-		const c = focused as { getText?: unknown; setText?: unknown };
-		return typeof c.getText === "function" && typeof c.setText === "function";
+		const tui = this.tui as (TUI & { getFocusedComponent?: () => unknown }) | undefined;
+		const focused = tui?.getFocusedComponent?.() as { getText?: unknown; setText?: unknown } | null | undefined;
+		return typeof focused?.getText === "function" && typeof focused.setText === "function";
 	}
 
 	private deactivate(): void {

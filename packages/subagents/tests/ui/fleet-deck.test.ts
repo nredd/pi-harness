@@ -135,9 +135,18 @@ function createFleetHarness(agents: AgentRecord[] = []) {
 		reject: () => void;
 	}> = [];
 	const notify = vi.fn();
+	// The prompt editor holds the keyboard, as it does at an idle host prompt.
+	const tui = {
+		requestRender: vi.fn(),
+		terminal: { rows: 24 },
+		mode: "regular",
+		getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+	};
 	const ui: FleetUICtx = {
+		// Like the host, build the widget as it is mounted.
 		setWidget(_key, content) {
 			widgetFactory = typeof content === "function" ? content : undefined;
+			widgetFactory?.(tui, theme);
 		},
 		onTerminalInput(handler) {
 			inputHandler = handler;
@@ -161,7 +170,7 @@ function createFleetHarness(agents: AgentRecord[] = []) {
 	fleet.setUICtx(ui);
 	const render = (width = 120) => {
 		if (!widgetFactory) return undefined;
-		return widgetFactory({ requestRender: vi.fn(), terminal: { rows: 24 }, mode: "regular" }, theme).render(width);
+		return widgetFactory(tui, theme).render(width);
 	};
 	return { fleet, clock, ui, notify, customCalls, render, sendKey: (data: string) => inputHandler?.(data) };
 }
@@ -1141,7 +1150,11 @@ describe("extension cross-package events wiring", () => {
 					if (typeof content === "function") {
 						renderedWidget = () =>
 							(content as (t: unknown, th: typeof theme) => { render(w: number): string[] })(
-								{ requestRender: vi.fn(), terminal: { rows: 24 } },
+								{
+									requestRender: vi.fn(),
+									terminal: { rows: 24 },
+									getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+								},
 								theme,
 							).render(120);
 					} else {

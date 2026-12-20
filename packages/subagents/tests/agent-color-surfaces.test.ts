@@ -5,6 +5,7 @@ import type { AgentConfig, AgentRecord } from "../src/types.ts";
 import { type AgentActivity, AgentWidget } from "../src/ui/agent-widget.ts";
 import { ConversationViewer } from "../src/ui/conversation-viewer.ts";
 import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.ts";
+import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../src/ui/fleet-state.ts";
 import { bootPi } from "./fixtures/boot-extension.ts";
 
 const TYPE = "colored-reviewer";
@@ -307,7 +308,10 @@ describe("custom agent color runtime surfaces", () => {
 		});
 
 		try {
-			fleet.toggleCollapse();
+			fleet.restoreSession(
+				[{ type: "custom", customType: FLEET_STATE_ENTRY, data: { version: FLEET_STATE_VERSION, collapsed: false } }],
+				() => {},
+			);
 			fleet.update();
 			const output = factory?.({ requestRender: vi.fn(), terminal: { columns: 120, rows: 40 } }, theme)
 				.render(120)

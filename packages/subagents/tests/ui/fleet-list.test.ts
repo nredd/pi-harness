@@ -14,7 +14,7 @@ import {
 	formatFleetElapsed,
 	formatFleetTokens,
 } from "../../src/ui/fleet-list.ts";
-import { FLEET_STATE_ENTRY, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
+import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
 
 // ---- Key sequences (see node_modules/@earendil-works/pi-tui/dist/keys.js) ----
 const DOWN = "\x1b[B";
@@ -27,6 +27,12 @@ const ENTER = "\r";
 const DOWN_RELEASE = "\x1b[1;1:3B";
 
 const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => `*${s}*` };
+/** The expanded disclosure choice, as a resumed session restores it. */
+const EXPANDED: FleetJournalEntry = {
+	type: "custom",
+	customType: FLEET_STATE_ENTRY,
+	data: { version: FLEET_STATE_VERSION, collapsed: false },
+};
 type WidgetFactory = Exclude<Parameters<FleetUICtx["setWidget"]>[1], undefined>;
 
 /** An agent that renders as a badge — no default agent configures a color. */
@@ -105,8 +111,8 @@ interface Harness {
 	overlayClosed: () => boolean;
 	/** Simulate the viewer closing itself (Esc → done); flushes the close microtask. */
 	closeOverlay: () => Promise<void>;
-	/** The fake `tui` handed to the widget factory; tests set `focusedComponent` on it. */
-	widgetTui: { requestRender(): void; focusedComponent?: unknown };
+	/** The fake `tui` handed to the widget factory; tests replace its focus accessor. */
+	widgetTui: { requestRender(): void; getFocusedComponent?: () => unknown };
 }
 
 function makeWorkflow(over: Partial<FleetWorkflow> = {}): FleetWorkflow {
@@ -142,16 +148,20 @@ function harness(
 	let overlayDone: ((r: undefined) => void) | undefined;
 	let overlayComponent: { handleInput(data: string): void } | undefined;
 	let overlayOptions: OverlayOptions | undefined;
-	const fakeTui = {
+	const promptEditor = { getText: () => "", setText: () => {} };
+	const fakeTui: Harness["widgetTui"] & Record<string, unknown> = {
 		mode: opts.tuiMode ?? "regular",
 		handleMouse: () => undefined,
 		requestRender: () => {},
 		terminal: { columns: 120, rows: 40 },
+		getFocusedComponent: () => promptEditor,
 	};
 
 	const ui: FleetUICtx = {
+		// Like the host, build the widget as it is mounted: that is when the list first sees the `tui`.
 		setWidget: (_key, content) => {
 			widgetFactory = content as any;
+			widgetFactory?.(fakeTui, theme);
 		},
 		onTerminalInput: (h) => {
 			inputHandler = h;
@@ -194,13 +204,13 @@ function harness(
 		undefined,
 		opts.clock,
 	);
-	const journal: FleetJournalEntry[] = [];
+	// Existing row tests exercise the expanded rendering: restore that choice, as a resumed session would.
+	const journal: FleetJournalEntry[] = opts.collapsed ? [] : [EXPANDED];
 	fleet.restoreSession(
 		() => journal,
 		(data) => journal.push({ type: "custom", customType: FLEET_STATE_ENTRY, data }),
 	);
 	fleet.setUICtx(ui);
-	if (!opts.collapsed) fleet.toggleCollapse(); // existing row tests exercise the expanded rendering
 	let workflows: FleetWorkflow[] = [];
 	const openedWorkflows: string[] = [];
 	let closeWorkflowDialog: (() => void) | undefined;
@@ -299,9 +309,9 @@ describe("FleetList detached agents", () => {
 			undefined,
 			orphans,
 		);
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		const render = () =>
 			factory
 				? factory({ requestRender: () => {} }, theme)
@@ -591,10 +601,9 @@ describe("FleetList vs other focused components (#123)", () => {
 		return new Editor(fakeTui as any, theme as any);
 	}
 
-	/** Hand the fleet list its `tui` (happens on first widget render in pi) with the given focus. */
+	/** Give the mounted widget's `tui` the given focus. */
 	function focusInHarness(h: Harness, focused: unknown): void {
-		h.widgetTui.focusedComponent = focused;
-		h.render();
+		h.widgetTui.getFocusedComponent = () => focused;
 	}
 
 	it("does not steal ↓ from a focused selector (activation)", () => {
@@ -641,10 +650,21 @@ describe("FleetList vs other focused components (#123)", () => {
 		expect(h.press(DOWN)).toBeUndefined();
 	});
 
-	it("assumes the editor when focus is unknowable (no tui yet / nothing focused)", () => {
+	it.each([
+		["nothing is focused", (h: Harness) => focusInHarness(h, null)],
+		[
+			"the host has no focus accessor",
+			(h: Harness) => {
+				h.widgetTui.getFocusedComponent = undefined;
+			},
+		],
+		["the list has left its UI context", (h: Harness) => h.fleet.dispose()],
+	])("leaves the keys alone when %s", (_case, lose) => {
 		const h = harness([makeRecord()]);
-		// No render yet → the list has never seen a tui: activation must still work.
-		expect(h.press(DOWN)).toEqual({ consume: true });
+		expect(h.fleet.editorHasFocus()).toBe(true);
+		lose(h);
+		expect(h.fleet.editorHasFocus()).toBe(false);
+		expect(h.press(DOWN)).toBeUndefined();
 	});
 });
 
@@ -1013,7 +1033,12 @@ describe("FleetList re-registration after core disposes it", () => {
 		const registered: { render(w: number): string[]; invalidate(): void; dispose?(): void }[] = [];
 		const ui: FleetUICtx = {
 			setWidget: (_key, content) => {
-				if (content) registered.push(content({ requestRender: () => {}, terminal: { columns: 120, rows: 40 } }, theme));
+				const tui = {
+					requestRender: () => {},
+					terminal: { columns: 120, rows: 40 },
+					getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+				};
+				if (content) registered.push(content(tui, theme));
 			},
 			onTerminalInput: () => () => {},
 			getEditorText: () => "",
@@ -1037,6 +1062,17 @@ describe("FleetList re-registration after core disposes it", () => {
 
 		expect(registered).toHaveLength(2);
 		fleet.dispose();
+	});
+
+	it("still reads the focus after the host repaints or disposes the widget", () => {
+		const { fleet, registered } = setup();
+		// The screen outlives the widget: the keys must not go dead until the next update().
+		registered[0]!.invalidate();
+		expect(fleet.editorHasFocus()).toBe(true);
+		registered[0]!.dispose?.();
+		expect(fleet.editorHasFocus()).toBe(true);
+		fleet.dispose();
+		expect(fleet.editorHasFocus()).toBe(false);
 	});
 
 	it("ignores the disposal of a component that was already replaced", () => {
@@ -1069,9 +1105,9 @@ describe("FleetList cost display", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		return factory!({ requestRender: () => {}, terminal: { columns: 120, rows: 40 } }, theme)
 			.render(120)
 			.join("\n");
@@ -1141,9 +1177,9 @@ describe("FleetList model and activity", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		return factory!({ requestRender: () => {}, terminal: { columns: 160, rows: 40 } }, theme)
 			.render(160)
 			.join("\n");
@@ -1225,10 +1261,10 @@ describe("FleetList model and activity", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
 
-		fleet.toggleCollapse();
 		const cellStart = (line: string, text: string) => {
 			expect(line).toContain(text);
 			return visibleWidth(line.split(text, 1)[0]!);
@@ -1479,9 +1515,17 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		);
 		let factory: WidgetFactory | undefined;
 		let input: ((data: string) => unknown) | undefined;
+		// The prompt editor holds the keyboard, as it does at an idle host prompt.
+		const mounted = {
+			requestRender: () => {},
+			terminal: { columns, rows },
+			getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+		};
 		const ui: FleetUICtx = {
+			// Like the host, build the widget as it is mounted.
 			setWidget: (_k, c) => {
 				factory = c;
+				c?.(mounted, plainTheme);
 			},
 			onTerminalInput: (h) => {
 				input = h;
