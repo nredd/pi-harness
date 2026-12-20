@@ -3,7 +3,9 @@
  * user-declared `providers.<id>.windows`.
  *
  * Persists minute-bucketed usage and confirmed 429 allowance clamps atomically under
- * `<agentDir>/router-state/v1/virtual-usage.json`, bounded to 256 KiB.
+ * `<agentDir>/router-state/v1/virtual-usage.json`, bounded to 256 KiB. Every process on one agent directory
+ * shares that file with no lock: a ledger reloads it before each change and writes that one change onto what it
+ * reloaded, so two writers that race lose the earlier writer's one change and nothing else.
  */
 
 import { randomUUID } from "node:crypto";
@@ -69,6 +71,12 @@ export interface VirtualUsagePersisted {
 export interface VirtualUsageStore {
 	load(): VirtualUsagePersisted | undefined;
 	save(state: VirtualUsagePersisted): void;
+	/**
+	 * Change signal for a store that other ledgers also write: a token that differs when the stored state may
+	 * differ from an earlier read, this ledger's own `save` included. With it a ledger reloads before every change
+	 * and, when the token moved, before a read. A store without it belongs to one ledger and is read once.
+	 */
+	revision?(): string | undefined;
 }
 
 /** Compute billable tokens (`input + output + cacheWrite`, excluding `cacheRead`). */
@@ -291,6 +299,16 @@ export class FileVirtualUsageStore implements VirtualUsageStore {
 		}
 	}
 
+	/** Inode, mtime and size of the state file: every `save` renames a new file into place. */
+	revision(): string | undefined {
+		try {
+			const stat = lstatSync(this.file);
+			return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+		} catch {
+			return undefined;
+		}
+	}
+
 	save(state: VirtualUsagePersisted): void {
 		let temp: string | undefined;
 		try {
@@ -329,17 +347,42 @@ export interface VirtualSnapshotInput {
 /** Tracks local request, token and USD usage plus persisted 429 allowance clamps per `quotaGroup`. */
 export class VirtualUsageLedger {
 	private readonly groups = new Map<string, { buckets: UsageBucket[]; clamp?: AllowanceClamp }>();
+	/** The store revision this ledger last read. Its own write does not advance it, so that write is read back. */
+	private seen: string | undefined;
 
 	constructor(
 		private readonly store?: VirtualUsageStore,
 		private readonly now: () => number = Date.now,
 	) {
-		const loaded = this.store?.load();
-		if (loaded) {
-			for (const [group, entry] of Object.entries(loaded.groups)) {
-				this.groups.set(group, { buckets: [...entry.buckets], ...(entry.clamp ? { clamp: entry.clamp } : {}) });
-			}
+		// Revision before state: a write that lands between the two is read again, never skipped.
+		this.seen = this.store?.revision?.();
+		this.adopt(this.store?.load());
+	}
+
+	/** Replace this ledger's state with a stored one; an unreadable store keeps what is held. */
+	private adopt(loaded: VirtualUsagePersisted | undefined): void {
+		if (!loaded) return;
+		this.groups.clear();
+		for (const [group, entry] of Object.entries(loaded.groups)) {
+			this.groups.set(group, {
+				buckets: entry.buckets.map((bucket) => ({ ...bucket })),
+				...(entry.clamp ? { clamp: { ...entry.clamp } } : {}),
+			});
 		}
+	}
+
+	/**
+	 * Take up what another ledger wrote. A read reloads when the revision moved. A change (`write`) always reloads,
+	 * so it never rests on the change signal: it is applied to the stored state as of this call and written at
+	 * once, and the delta a racing writer can overwrite is that one change.
+	 */
+	private sync(write = false): void {
+		const store = this.store;
+		if (!store?.revision) return;
+		const revision = store.revision();
+		if (!write && revision === this.seen) return;
+		this.seen = revision;
+		this.adopt(store.load());
 	}
 
 	/** Record one completed turn's usage under `quotaGroup` and persist boundedly. */
@@ -351,6 +394,7 @@ export class VirtualUsageLedger {
 		const tokens =
 			typeof entry.tokens === "number" && Number.isFinite(entry.tokens) && entry.tokens > 0 ? entry.tokens : 0;
 		const usd = typeof entry.usd === "number" && Number.isFinite(entry.usd) && entry.usd > 0 ? entry.usd : 0;
+		this.sync(true);
 		const group = this.ensureGroup(entry.quotaGroup);
 		const existing = group.buckets.find((b) => b.t === bucketTime && b.m === entry.modelId);
 		if (existing) {
@@ -364,18 +408,30 @@ export class VirtualUsageLedger {
 		this.persist();
 	}
 
-	/** Clamp `quotaGroup` to 100% until `resetAt` (or default cooldown when omitted) and persist. */
+	/**
+	 * Clamp `quotaGroup` to 100% until `resetAt` (or default cooldown when omitted) and persist. A clamp still
+	 * running keeps the later reset, so two refusals give one answer in either order; a stated reset wins a tie.
+	 */
 	clamp(quotaGroup: string, at: number, resetAt?: number): void {
 		const hasReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > at;
 		const target = hasReset ? (resetAt as number) : at + DEFAULT_ALLOWANCE_COOLDOWN_MS;
+		this.sync(true);
 		const group = this.ensureGroup(quotaGroup);
-		group.clamp = { resetAt: target, hasReset };
+		const held = group.clamp;
+		if (!held || target > held.resetAt || (target === held.resetAt && hasReset)) {
+			group.clamp = { resetAt: target, hasReset };
+		}
 		this.prune(at);
 		this.persist();
 	}
 
 	/** Active 429 allowance clamp for `quotaGroup` at `now`, pruning if expired. */
 	activeClamp(quotaGroup: string, at = this.now()): AllowanceClamp | undefined {
+		this.sync();
+		return this.liveClamp(quotaGroup, at);
+	}
+
+	private liveClamp(quotaGroup: string, at: number): AllowanceClamp | undefined {
 		const group = this.groups.get(quotaGroup);
 		if (!group?.clamp) return undefined;
 		if (group.clamp.resetAt <= at) {
@@ -390,8 +446,9 @@ export class VirtualUsageLedger {
 	/** All active clamps at `now` in sorted `quotaGroup` order. */
 	activeClamps(at = this.now()): { quotaGroup: string; resetAt: number; hasReset: boolean }[] {
 		const result: { quotaGroup: string; resetAt: number; hasReset: boolean }[] = [];
+		this.sync();
 		for (const quotaGroup of [...this.groups.keys()].sort()) {
-			const clamp = this.activeClamp(quotaGroup, at);
+			const clamp = this.liveClamp(quotaGroup, at);
 			if (clamp) result.push({ quotaGroup, ...clamp });
 		}
 		return result;
@@ -399,6 +456,7 @@ export class VirtualUsageLedger {
 
 	/** Clear the clamp for one `quotaGroup`, or every clamp on `/router reset`. */
 	clearClamp(quotaGroup?: string): void {
+		this.sync(true);
 		let changed = false;
 		if (quotaGroup !== undefined) {
 			const group = this.groups.get(quotaGroup);
@@ -423,7 +481,8 @@ export class VirtualUsageLedger {
 	snapshotFor(input: VirtualSnapshotInput): UsageSnapshot<UsageSpanSource> | undefined {
 		const at = input.now ?? this.now();
 		const specs: readonly WindowConfig[] = input.declaredWindows ?? [];
-		const clamp = this.activeClamp(input.quotaGroup, at);
+		this.sync();
+		const clamp = this.liveClamp(input.quotaGroup, at);
 		if (specs.length === 0 && !clamp) return undefined;
 
 		const group = this.groups.get(input.quotaGroup);

@@ -74,8 +74,13 @@ export type UsageSpanSource = CollectedSpanSource | "inferred";
 export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanSource> {
 	/** Provider-native window name, e.g. `five_hour`, `seven_day_opus`, `5h`. */
 	name: string;
-	/** 0-100; values over 100 are clamped so over-limit still blocks. */
+	/** 0-100; values over 100 are clamped so over-limit still blocks. `quantity` carries the real count. */
 	usedPercent: number;
+	/**
+	 * Whether the window makes its models ineligible at 100%. Absent means it does. `false` is a window that is
+	 * full as a fact and still ranks on its percentage: a limit that was observed, not confirmed.
+	 */
+	blocks?: boolean;
 	/** Epoch milliseconds, when known. */
 	resetAt?: number;
 	/** Full quota-window duration in milliseconds, when known. */
@@ -503,7 +508,8 @@ export class UsageService {
 	/**
 	 * Whether `model` is blocked on included quota, from cached data only. Blocks
 	 * when a matching window is exhausted in fresh data, or in stale data whose
-	 * known reset is still ahead (staleness cannot refill a window early). Stale
+	 * known reset is still ahead (staleness cannot refill a window early). A window
+	 * that says `blocks: false` never blocks, however full. Stale
 	 * data with an unknown or past reset, missing data, and failed reads fail open.
 	 * Credits are display-only and never bypass a quota window.
 	 */

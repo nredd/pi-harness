@@ -260,6 +260,12 @@ what changed, when it can differ and what it leaves alone.
   now 0.900 throughout. A window with no `kind` or `kind: "calendar"` scores the same bytes, as do
   `ordered`, `remaining` metrics and blocking, which still reads `resetAt`. The differential
   generator sets no `kind`, so the oracle comparison did not move.
+- #1876: an allowance clamp in the ledger keeps the later reset. A second quota refusal for a group
+  whose clamp is still running used to replace it, even with an earlier reset or with the 15-minute
+  default cooldown. It can differ only when two refusals for one quota group overlap (parallel requests,
+  or two processes); the group then stays blocked until the later reset. A single refusal, the clamp's
+  end and a success clearing it are unchanged, and a window without a `blocks` flag blocks exactly as
+  before.
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -425,6 +431,27 @@ timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheW
 - A failed request counts nothing; a terminal allowance error clamps the group instead.
 - `messageRef` is the response object. The same object reported again (a child's response seen by its own
   session and forwarded by its parent) adds only usage it newly reports, never a second request.
+
+What it reports is the count, never a figure bent to steer routing. A declared window over its limit
+shows `usedPercent: 100` (the window contract is 0-100) and the real count in `quantity.used`, with
+`quantity.remaining: 0`; `/router status` and the footer show `100%`. Whether a full window makes its
+models ineligible is a separate fact, the window's optional `blocks` flag: absent or `true` blocks at
+100%, as every declared window, collector window and allowance clamp does today; `false` is a full
+window that still ranks on its percentage and never blocks. Nothing in the router writes `false` yet
+(#1878 is the first writer), and a collector cannot report it. The flag rides on the snapshot windows
+of the `router:rpc:usage` reply; `view.json` rows hold collector readings only and never carry it.
+
+Every Pi process on one agent directory shares the ledger file, with no lock. A ledger reads the file
+again before each change (a request, a clamp, a clamp reset), applies that one change and replaces the
+file at once; a read reloads when the file's inode, modification time or size moved. Processes that
+take turns therefore hold the sum of everyone's usage. Two processes that change the file in the same
+instant, both reading before either writes, keep the later write: the earlier writer loses that one
+change (one request's usage, one clamp or one clamp reset, in which case the clamp returns until its
+reset or the next success) and reads the winner's state before its next change. A clamp that is still
+running keeps the later reset, so a second refusal never shortens it and two processes agree in either
+order; a stated reset wins a tie over the default cooldown. The file format is unchanged
+(`version: 1`), so a release from before #1876 reads it as its own, but that release still replaces
+the file with its own counts and so drops what other processes wrote meanwhile.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -1081,6 +1108,19 @@ on the real extension, one fake clock and a recording Pi: each turn is routed by
 `router/<profile>` model and its exact outcome and usage go to the `message_end` handler.
 `tests/hidden-limit.test.ts` records today's baseline: one refusal in every period, for requests
 and for tokens, rolling and fixed, because nothing about the limit outlives the cooldown.
+
+`tests/window-blocks.test.ts` holds the `blocks` flag: a full window that says `blocks: false` is
+observed as full and not blocking, never blocks in `UsageService.decisionFor`, and leaves its member a
+candidate ranked on its percentage under `ordered`, `balanced` and `remaining-balanced`; a declared
+window under, at and over its limit reports the real count and no flag. `tests/virtual-usage-merge.test.ts`
+puts two ledgers on one store and one fake clock: every order of the three-and-two repro sums to five,
+one writer's usage and clamp are read by the other, a clamp reset between writes is not undone, and
+clamps merge by the later reset in either order. Two interleavings inside one write are enumerated,
+each with both ledgers at the same state when the first begins: a request racing a request loses
+exactly one request, and a clamp reset racing a request loses the reset. Three or more writers in one
+instant, and a write the operating system fails, are not enumerated; each losing writer still loses
+only its one change. `tests/virtual-usage.test.ts` loads a state file in the bytes an earlier release
+wrote and checks a write keeps that shape.
 
 `tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
 `tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it
