@@ -186,13 +186,7 @@ describe("/btw", () => {
 				provider: "anthropic",
 				model: "claude-sonnet-4-6",
 				stopReason: "stop",
-				usage: {
-					input: usage.input,
-					output: usage.output,
-					cacheRead: usage.cacheRead,
-					cacheWrite: usage.cacheWrite,
-					cost: { total: usage.cost.total },
-				},
+				usage,
 			},
 		]);
 		expect(host.rec.usages).toEqual([{ kind: "btw", provider: "anthropic", model: "claude-sonnet-4-6", usage }]);

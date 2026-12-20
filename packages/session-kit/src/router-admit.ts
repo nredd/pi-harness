@@ -29,7 +29,10 @@ export interface RouterOutcomeMessage {
 	model?: string;
 	stopReason?: string;
 	errorMessage?: string;
-	/** Reported token usage; the router ledgers a request without it as zero tokens. */
+	/**
+	 * Reported token usage, forwarded whole: these are the fields the router reads today. It ledgers a request
+	 * without usage as zero tokens.
+	 */
 	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 	/** When the response was produced, epoch ms. */
 	timestamp?: number;
@@ -105,17 +108,8 @@ export function emitRouterOutcome(
 		model,
 		stopReason,
 		...(errorMessage ? { errorMessage } : {}),
-		...(usage
-			? {
-					usage: {
-						input: usage.input,
-						output: usage.output,
-						cacheRead: usage.cacheRead,
-						cacheWrite: usage.cacheWrite,
-						cost: { total: usage.cost?.total },
-					},
-				}
-			: {}),
+		// Unprojected: the router validates every usage field on receipt, so a new one is not dropped here.
+		...(usage ? { usage } : {}),
 		...(typeof timestamp === "number" ? { timestamp } : {}),
 	});
 }

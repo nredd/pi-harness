@@ -1,6 +1,11 @@
 /** `/router status` names the route a continuing session uses, so it agrees with what dispatches (#1861). */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionCommandContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionCommandContext,
+	type ModelRoute,
+	type ModelRouteRequest,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
@@ -14,7 +19,7 @@ import { CachedUsage, Clock } from "./fixtures/router.ts";
 const NEW = { provider: "anthropic", id: "claude-sonnet-5-5" };
 const OLD = { provider: "openai-codex", id: "gpt-6-terra" };
 const STICKY = "kept: continuations stay on the model that last answered";
-const MARGIN = "kept: no other model outranks it by the switch margin";
+const MARGIN = "kept: ranked first or within the switch margin";
 
 const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
 	({ ...entry, api: "test" }) as unknown as Model<Api>;
@@ -29,7 +34,9 @@ const profile: Profile = {
 type Route = (request: ModelRouteRequest, ctx: unknown) => Promise<ModelRoute>;
 
 /** A real extension whose session last answered on `OLD`, before `NEW` has credentials. */
-async function continuingSession(branch: () => unknown[] = () => answeredBy(OLD)) {
+async function continuingSession(record: (session: SessionManager) => void = (session) => answeredBy(session, OLD)) {
+	const sessionManager = SessionManager.inMemory();
+	record(sessionManager);
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
 	usage.set(NEW.provider, 10);
@@ -50,7 +57,7 @@ async function continuingSession(branch: () => unknown[] = () => answeredBy(OLD)
 		get model() {
 			return selection.model;
 		},
-		sessionManager: { getBranch: () => branch() },
+		sessionManager,
 		modelRegistry: {
 			getAvailable: () => [NEW, OLD].filter((entry) => signedIn.has(entry.provider)).map(modelOf),
 			find: (provider: string, id: string) =>
@@ -87,12 +94,29 @@ async function continuingSession(branch: () => unknown[] = () => answeredBy(OLD)
 	return { clock, usage, signedIn, selection, dispatch, status, session };
 }
 
-function answeredBy(entry: { provider: string; id: string }, extra: unknown[] = []): unknown[] {
-	return [
-		{ type: "message", message: { role: "user", content: "first prompt" } },
-		{ type: "message", message: { ...fauxAssistantMessage("answer"), provider: entry.provider, model: entry.id } },
-		...extra,
-	];
+type Answer = Parameters<typeof fauxAssistantMessage>;
+
+/** Append a response from `entry` and return its entry id. */
+function respond(
+	session: SessionManager,
+	entry: { provider: string; id: string },
+	content: Answer[0] = "answer",
+	options?: Answer[1],
+): string {
+	return session.appendMessage({
+		...fauxAssistantMessage(content, options),
+		provider: entry.provider,
+		model: entry.id,
+	});
+}
+
+function prompt(session: SessionManager, text: string): string {
+	return session.appendMessage({ role: "user", content: text, timestamp: 0 });
+}
+
+function answeredBy(session: SessionManager, entry: { provider: string; id: string }): void {
+	prompt(session, "first prompt");
+	respond(session, entry);
 }
 
 describe("/router status for a continuing session", () => {
@@ -154,32 +178,61 @@ describe("/router status for a continuing session", () => {
 	});
 
 	it("reads the last successful response the way the host does", async () => {
-		const failedLater = await continuingSession(() =>
-			answeredBy(OLD, [
-				{ type: "custom", customType: "router:decision", data: {} },
-				{
-					type: "message",
-					message: { ...fauxAssistantMessage([], { stopReason: "error" }), provider: NEW.provider, model: NEW.id },
-				},
-				{
-					type: "message",
-					message: { ...fauxAssistantMessage([], { stopReason: "aborted" }), provider: NEW.provider, model: NEW.id },
-				},
-			]),
-		);
+		const failedLater = await continuingSession((session) => {
+			answeredBy(session, OLD);
+			session.appendCustomEntry("router:decision", {});
+			respond(session, NEW, [], { stopReason: "error" });
+			respond(session, NEW, [], { stopReason: "aborted" });
+		});
 		failedLater.signedIn.add(NEW.provider);
 		expect(failedLater.session(await failedLater.status())[0]).toContain("last answered by openai-codex/gpt-6-terra");
 
 		// No response yet, an unregistered responder, or a selection that is not a routable profile: nothing to add.
-		const fresh = await continuingSession(() => [{ type: "message", message: { role: "user", content: "hello" } }]);
+		const fresh = await continuingSession((session) => {
+			prompt(session, "hello");
+		});
 		expect(fresh.session(await fresh.status())).toEqual([]);
-		const unregistered = await continuingSession(() => answeredBy({ provider: "retired", id: "model" }));
+		const unregistered = await continuingSession((session) =>
+			answeredBy(session, { provider: "retired", id: "model" }),
+		);
 		expect(unregistered.session(await unregistered.status())).toEqual([]);
 		for (const model of [modelOf(OLD), modelOf({ provider: "router", id: "empty" }), undefined]) {
 			const other = await continuingSession();
 			other.selection.model = model;
 			expect(other.session(await other.status())).toEqual([]);
 		}
+	});
+});
+
+describe("/router status after a compaction", () => {
+	it("forecasts from the compacted context the host routes with, not the raw branch", async () => {
+		// The compaction summarizes the only successful response away: the host passes the route no previous
+		// model, so the session ranks as a new one and status must not claim it keeps the old model.
+		const summarized = await continuingSession((session) => {
+			answeredBy(session, OLD);
+			const kept = prompt(session, "second prompt");
+			respond(session, OLD, [], { stopReason: "aborted" });
+			session.appendCompaction("summary", kept, 1000);
+		});
+		summarized.signedIn.add(NEW.provider);
+		expect(summarized.session(await summarized.status())).toEqual([]);
+		expect(await summarized.dispatch("user")).toBe("anthropic/claude-sonnet-5-5");
+
+		// A compaction that keeps the response, or one answered after it, still names that model.
+		const kept = await continuingSession((session) => {
+			prompt(session, "first prompt");
+			const first = respond(session, NEW);
+			session.appendCompaction("summary", first, 1000);
+		});
+		kept.signedIn.add(NEW.provider);
+		expect(kept.session(await kept.status())[0]).toContain("last answered by anthropic/claude-sonnet-5-5");
+		const later = await continuingSession((session) => {
+			prompt(session, "first prompt");
+			const first = respond(session, NEW);
+			session.appendCompaction("summary", first, 1000);
+			answeredBy(session, OLD);
+		});
+		expect(later.session(await later.status())[0]).toContain("last answered by openai-codex/gpt-6-terra");
 	});
 });
 

@@ -482,7 +482,7 @@ export class Router {
 				why: `kept: ${reason === "continuation" ? stays : "this session stays on the model that last answered"}`,
 			};
 		if (previous && chosen === refKey(previous))
-			return { chosen, why: "kept: no other model outranks it by the switch margin" };
+			return { chosen, why: "kept: ranked first or within the switch margin" };
 		return { chosen, why: "ranked first" };
 	}
 

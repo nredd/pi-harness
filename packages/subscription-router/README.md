@@ -457,12 +457,13 @@ adds what that session will do, from the same cached selection the route uses:
 
 ```text
 this session (router/default, last answered by openai-codex/gpt-6-terra; lines above forecast a new session):
-  next prompt -> openai-codex/gpt-6-terra (kept: no other model outranks it by the switch margin)
+  next prompt -> openai-codex/gpt-6-terra (kept: ranked first or within the switch margin)
   next tool continuation -> openai-codex/gpt-6-terra (kept: continuations stay on the model that last answered)
 ```
 
 To move a session now, select the physical model, or start a new session.
 
+### Routing with legacy strategies
 
 - Ordered `user`, `direct`: first eligible entry, unchanged
 - Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below

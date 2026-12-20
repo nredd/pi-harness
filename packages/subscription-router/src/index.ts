@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+	buildSessionContext,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionFactory,
@@ -232,15 +233,15 @@ function usageGuidance(selectedTools: readonly string[]): string[] {
 }
 
 /**
- * Physical model of the latest successful response on the session branch: what the host passes a route as
- * `previous`. Failed and aborted responses are skipped, and a model that is no longer registered is no incumbent.
+ * Physical model of the latest successful response in the session's projected context: what the host passes a
+ * route as `previous`. The host reads the compaction-aware projection, not the raw branch, so a response a
+ * compaction summarized away is no incumbent. Failed and aborted responses are skipped, and a model that is no
+ * longer registered is no incumbent.
  */
 function lastAnswered(ctx: ExtensionContext): ModelRef | undefined {
-	const branch = ctx.sessionManager.getBranch();
-	for (let index = branch.length - 1; index >= 0; index--) {
-		const entry = branch[index] as (typeof branch)[number];
-		if (entry.type !== "message") continue;
-		const { message } = entry;
+	const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index] as (typeof messages)[number];
 		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
 		return ctx.modelRegistry.find(message.provider, message.model)
 			? { provider: message.provider, id: message.model }
