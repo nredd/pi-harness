@@ -538,6 +538,31 @@ it("regroups the rows on screen when thinking is switched to visible", async () 
 	]);
 });
 
+it("ends the run at a card drawn while a call runs, when thinking was switched before the turn was saved", async () => {
+	const stage = await open({
+		factories: [
+			(pi) => {
+				let switched = false;
+				let drawn = false;
+				// After this extension's own handler and before Pi saves the turn.
+				pi.on("message_end", (event) => {
+					if (switched || event.message.role !== "assistant") return;
+					switched = true;
+					stage.host.input("\x14");
+				});
+				pi.on("tool_execution_start", () => {
+					if (!drawn) pi.appendEntry("card", {});
+					drawn = true;
+				});
+			},
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), read("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", A, " Thinking blocks: visible", " ENTRY CARD", B]);
+});
+
 it("cannot see a status line Pi draws for `ctx.ui.notify`, so the run stays whole above it", async () => {
 	// A known gap, pinned so that a change in either direction is noticed. Pi tells extensions nothing
 	// about status lines and does not save them, so the count grows above the line and a rebuild drops it.

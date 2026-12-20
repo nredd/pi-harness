@@ -152,11 +152,6 @@ export function firstStringArg(args: unknown): string | undefined {
 	return undefined;
 }
 
-/** Truncate plain text to `width` terminal columns with an ellipsis. */
-export function truncatePlain(text: string, width: number): string {
-	return clipRow(text, width);
-}
-
 /**
  * Keep both the beginning and the end of a value. Shell commands are the
  * motivating case: the executable/branch is at the front, while the path or
