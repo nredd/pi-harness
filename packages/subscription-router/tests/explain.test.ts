@@ -160,10 +160,10 @@ describe("/router status", () => {
 		h.usage.set(A.provider, 45);
 		h.usage.set(B.provider, 40);
 		expect((await h.status())[4]).toBe(
-			"  next prompt -> provider-a/model-x (kept: within the switch margin (0.550 against 0.600, moves above 0.670))",
+			"  next prompt -> provider-a/model-x (kept: within the switch margin (0.550 against 0.600, moves above 1.110))",
 		);
 		// Past the margin it moves, and with every model exhausted the forecast names no route.
-		h.usage.set(A.provider, 60);
+		h.usage.set(A.provider, 75);
 		expect((await h.status())[4]).toBe("  next prompt -> provider-b/model-y (switched: ranked first)");
 		h.usage.set(A.provider, 100);
 		h.usage.set(B.provider, 100);

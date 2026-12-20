@@ -69,7 +69,8 @@ const REMAINING: RankMetric & { kind: "remaining" } = { kind: "remaining", windo
 
 it("gathers every tunable in one defaults object", () => {
 	expect(DEFAULTS).toStrictEqual({
-		switchMargin: 0.2,
+		switchMargin: 1,
+		legacyMargin: 0.2,
 		marginFloor: 0.01,
 		timeLeftFloor: 0.05,
 		headroomCap: 5,
@@ -141,6 +142,17 @@ describe("compilePolicy", () => {
 			config: { policy: { version: 1, kind: "diversity-balanced" } },
 			spec: {
 				rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } },
+				affinity: { keep: ["continuation"], margin: 1, floor: 0.01, warmMs: 300_000 },
+			},
+			serialized:
+				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"continuation","switchMargin":1,"halfLifeMs":300000}',
+		},
+		{
+			// A profile's own margin wins over the default.
+			name: "diversity-balanced at an explicit margin",
+			config: { policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2 } },
+			spec: {
+				rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } },
 				affinity: { keep: ["continuation"], margin: 0.2, floor: 0.01, warmMs: 300_000 },
 			},
 			serialized:
@@ -169,10 +181,10 @@ describe("compilePolicy", () => {
 			config: { policy: { version: 1, kind: "diversity-balanced", stickiness: "none" } },
 			spec: {
 				rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } },
-				affinity: { keep: [], margin: 0.2, floor: 0.01, warmMs: 300_000 },
+				affinity: { keep: [], margin: 1, floor: 0.01, warmMs: 300_000 },
 			},
 			serialized:
-				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"none","switchMargin":0.2,"halfLifeMs":300000}',
+				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"none","switchMargin":1,"halfLifeMs":300000}',
 		},
 		{
 			name: "lexicographic on a named window",
@@ -269,7 +281,7 @@ describe("compilePolicy", () => {
 				version: 1,
 				by: [{ metric: "diversity-headroom", direction: "desc" }],
 				stickiness: "continuation",
-				switchMargin: 0.2,
+				switchMargin: 1,
 			}),
 		).toStrictEqual(compilePolicy(profile({ policy: { version: 1, kind: "diversity-balanced" } })));
 	});

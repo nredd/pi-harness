@@ -38,7 +38,7 @@ export function automaticProfiles(explicit: readonly Profile[]): Profile[] {
 		.map((id) => ({
 			id,
 			name: `Router ${id}`,
-			policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" },
+			policy: { version: 1, kind: "diversity-balanced", stickiness: "continuation" },
 			exhaustion: { policy: "wait" },
 			chain: [],
 		}));

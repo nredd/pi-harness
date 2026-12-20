@@ -9,7 +9,7 @@
  * `retain`.
  */
 
-import type { Api, AssistantMessage, Message, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { DiversityQueue } from "./diversity.ts";
@@ -147,11 +147,16 @@ export type PickResult =
 	  }
 	| { ok: false; blocked: Ineligible[]; resetAt?: number; evaluation: PolicyEvaluation };
 
-/** The model that last answered a session, and when that response ended if the caller knows. */
-export interface PreviousResponse extends ModelRef {
-	/** What the warm span is measured from. Unknown counts as warm. */
+/** A session's response clocks: what its warmth is measured from (`isWarm`, `affinity.ts`). */
+export interface ResponseClocks {
+	/** When the last successful response ended. Unknown counts as warm. */
 	answeredAt?: number;
+	/** When each response since that failed or was aborted ended, oldest first. */
+	failedAt?: readonly number[];
 }
+
+/** The model that last answered a session, and its response clocks if the caller knows them. */
+export interface PreviousResponse extends ModelRef, ResponseClocks {}
 
 /** The request a `Decision` answers. No `previous` is a fresh dispatch. */
 export interface DecisionRequest {
@@ -160,15 +165,22 @@ export interface DecisionRequest {
 }
 
 /**
- * When the latest successful response in `messages` ended: the response `ModelRouteRequest.previous` names, and
- * the last moment its provider's prompt cache was written. A message that never recorded its duration counts from
- * its start.
+ * The latest successful response in `messages` (the one `ModelRouteRequest.previous` names, and the last moment
+ * its provider's prompt cache was written) with the session's clocks: when it ended, and when each failed or
+ * aborted response after it ended. A message that never recorded its duration counts from its start. Undefined
+ * when no response succeeded.
  */
-export function answeredAt(messages: readonly Message[]): number | undefined {
+export function lastAnswer(
+	messages: readonly { role: string }[],
+): (Required<ResponseClocks> & { message: AssistantMessage }) | undefined {
+	const failedAt: number[] = [];
 	for (let index = messages.length - 1; index >= 0; index--) {
-		const message = messages[index] as Message;
-		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		return message.timestamp + (message.durationMs ?? 0);
+		const message = messages[index] as AssistantMessage | { role: "other" };
+		if (message.role !== "assistant") continue;
+		const endedAt = message.timestamp + (message.durationMs ?? 0);
+		if (message.stopReason !== "error" && message.stopReason !== "aborted")
+			return { message, answeredAt: endedAt, failedAt };
+		failedAt.unshift(endedAt);
 	}
 	return undefined;
 }
@@ -558,7 +570,12 @@ export class Router {
 			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
 			// A legacy evaluation is told the request's reason, and its previous model only through the incumbent.
 			profile.policy
-				? { reason, previous: previous ? refKey(previous) : undefined, answeredAt: previous?.answeredAt }
+				? {
+						reason,
+						previous: previous ? refKey(previous) : undefined,
+						answeredAt: previous?.answeredAt,
+						failedAt: previous?.failedAt,
+					}
 				: { reason },
 		);
 		const { blocked, evaluation } = picked;
@@ -687,10 +704,12 @@ export class Router {
 	): ModelRoute {
 		const { reason, previous } = request;
 		const { provider, id } = previous?.model ?? {};
-		const decision = this.decide(profile, env, {
-			reason,
-			previous: provider && id ? { provider, id, answeredAt: answeredAt(request.messages) } : undefined,
-		});
+		let answered: PreviousResponse | undefined;
+		if (provider && id) {
+			const { answeredAt, failedAt } = lastAnswer(request.messages) ?? {};
+			answered = { provider, id, answeredAt, failedAt };
+		}
+		const decision = this.decide(profile, env, { reason, previous: answered });
 		const { chosen, evaluation } = decision;
 		if (!chosen) throw new ChainExhaustedError(profile.id, decision.blocked, decision.resetAt);
 		// The optional call keeps a legacy record's clock read off routes nobody records.

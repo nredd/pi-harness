@@ -17,18 +17,20 @@ export interface AffinitySpec {
 	/** Added to a positive margin's threshold, so the band does not close as scores approach zero. Absent is none. */
 	floor?: number;
 	/**
-	 * How long after the session's last response a `user` request is warm. Absent, every one is: without spread a
-	 * placement is the best member, so only the margin can tell the two apart.
+	 * How long a session may go without a response before a `user` request is cold (`isWarm`). Absent, every one is
+	 * warm: without spread a placement is the best member, so only the margin can tell the two apart.
 	 */
 	warmMs?: number;
 }
 
-/** What `settle` reads of a request: its reason, the evaluation instant and when the session last got a response. */
+/** What `settle` reads of a request: its reason, the evaluation instant and the session's response clocks. */
 export interface SettleRequest {
 	reason: RequestReason;
 	at: number;
 	/** When the previous model's last response ended. Unknown counts as warm: no session moves on a missing clock. */
 	answeredAt?: number;
+	/** When each attempt since that got no answer (refused, failed or aborted) ended, oldest first. */
+	failedAt?: readonly number[];
 }
 
 /**
@@ -51,6 +53,16 @@ function first<T extends { scored: Score }>(members: readonly T[], by: "value" |
 }
 
 /**
+ * Whether a session is still warm: no whole `warmMs` has passed without a response, from its last answer through
+ * every failed attempt since to the request. A failed attempt therefore carries on the warmth the session had and
+ * starts none: a session already cold when it was refused stays cold, and so does one that then falls silent.
+ */
+export function isWarm({ at, answeredAt, failedAt = [] }: SettleRequest, warmMs: number | undefined): boolean {
+	if (warmMs === undefined || answeredAt === undefined) return true;
+	return [...failedAt, at].every((clock, index) => clock - (failedAt[index - 1] ?? answeredAt) < warmMs);
+}
+
+/**
  * Settle one request on one of `open`, its eligible members in chain order (`previous` among them when the
  * request's previous model is eligible). `chain` ranks by chain order alone, where the first member is the best
  * and no band forms. Undefined when nothing is open.
@@ -68,8 +80,7 @@ export function settle<T extends { scored: Score }>(
 	const inBand = (member: T): boolean => keepsIncumbent(member.scored, best.scored, margin, floor);
 	if (previous) {
 		if (keep.includes(request.reason)) return { chosen: previous, best, by: "kept-by-rule" };
-		const warm = warmMs === undefined || request.answeredAt === undefined || request.at - request.answeredAt < warmMs;
-		if (request.reason === "user" && warm && margin > 0 && inBand(previous))
+		if (request.reason === "user" && isWarm(request, warmMs) && margin > 0 && inBand(previous))
 			return { chosen: previous, best, by: "kept-in-band" };
 	}
 	if (chain) return { chosen: best, best, by: "placed" };

@@ -462,7 +462,8 @@ describe("router integration with google-ai-ultra", () => {
 			now: () => now,
 			getAccessToken: async () => "synthetic",
 			fetch: async () =>
-				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + 7 * DAY).toISOString() } }),
+				// 40% left: outside the band of an untouched google-ai-ultra, so heat cannot place a prompt on it.
+				Response.json({ seven_day: { utilization: 60, resets_at: new Date(now + 7 * DAY).toISOString() } }),
 		});
 		const tiers = vi.fn();
 		const harness = await createHarness({
