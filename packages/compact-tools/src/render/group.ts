@@ -11,11 +11,12 @@ import {
 } from "../grouping.ts";
 import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
+import { rowBackground, rowBullet } from "../row.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { activityBullet, activityInk, activityLine, paintBackground } from "./line.ts";
+import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
 import { type ActivityVerb, activityVerb, byWeight, countedPhrase } from "./verbs.ts";
@@ -327,9 +328,9 @@ function groupTitle(
 		const label = `${count} calls`;
 		const fits = width >= BULLET_WIDTH + visibleWidth(label) + ACTION_MIN_WIDTH;
 		const action = fits ? ink.detail(` · ${currentAction(active)}`) : "";
-		return truncateToWidth(`${activityBullet(theme, "live")} ${ink.verb(label)}${action}`, width, "…", false);
+		return truncateToWidth(`${rowBullet(theme, "live")} ${ink.verb(label)}${action}`, width, "…", false);
 	}
-	const mark = expanded ? theme.fg("accent", "▾") : activityBullet(theme, unsettled.length > 0 ? "live" : "done");
+	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, unsettled.length > 0 ? "live" : "done");
 	let remaining = width - BULLET_WIDTH;
 	// Whole sections claim the row in priority order and paint in reading order.
 	const fit = (part: string): string | undefined => {
@@ -411,7 +412,7 @@ function paintRow(
 	width: number,
 ): string {
 	const content = truncateToWidth(line, innerWidth, "…", true);
-	return paintBackground(theme, background, truncateToWidth(`${prefix}${content}`, width, "…", true));
+	return rowBackground(theme, background)(truncateToWidth(`${prefix}${content}`, width, "…", true));
 }
 
 /**

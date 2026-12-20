@@ -16,6 +16,9 @@
     "pi-package",
     "pi-extension"
   ],
+  "exports": {
+    "./row": "./src/row.ts"
+  },
   "files": [
     "src",
     "LICENSE",

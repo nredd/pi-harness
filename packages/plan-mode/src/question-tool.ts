@@ -1,8 +1,9 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
+import { rowBullet } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
-import { isQuietPlanRow, type PlanRowTone, planRowBullet, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_QUESTION_TOOL_NAME = "plan_mode_question";
 export const MAX_PLAN_MODE_RESPONSE_LENGTH = 4_000;
@@ -406,7 +407,7 @@ function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, 
 	// A quiet row leads with a status bullet and is muted like collapsed tool activity. Headers and
 	// answers are its one accent; a cancelled question has none.
 	if (quiet) {
-		const bullet = planRowBullet(theme, quiet);
+		const bullet = rowBullet(theme, quiet);
 		if (!detail) return `${bullet} ${theme.fg("muted", "plan question")}`;
 		const outcome = theme.fg(quiet === "idle" ? "muted" : "accent", detail);
 		return `${bullet} ${theme.fg("muted", "plan question \u00b7 ")}${outcome}`;

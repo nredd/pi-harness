@@ -1,6 +1,7 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
-import { isQuietPlanRow, type PlanRowTone, planRowBullet, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { rowBullet } from "@nredd/pi-compact-tools/row";
+import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -142,7 +143,7 @@ function formatCompletionHeader(
 	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
 	// A quiet row leads with a status bullet and is muted like collapsed tool activity; the plan title is its one accent.
 	if (quiet) {
-		return `${planRowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
+		return `${rowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
 	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));

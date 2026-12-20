@@ -57,6 +57,7 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
+    "@nredd/pi-compact-tools": "0.1.0",
     "@nredd/pi-test-lib": "0.0.0",
     "@sinclair/typebox": "^0.34.49",
     "@vitest/istanbul-lib-coverage": "1.0.2",

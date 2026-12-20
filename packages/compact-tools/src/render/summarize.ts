@@ -4,6 +4,7 @@ import type { Component } from "@earendil-works/pi-tui";
 import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import type { ToolPolicy } from "../policy.ts";
+import { rowBullet } from "../row.ts";
 import type { RowState } from "../state.ts";
 import {
 	displayPath,
@@ -19,7 +20,7 @@ import {
 	truncateMiddle,
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { type ActivityTone, activityBullet, activityInk } from "./line.ts";
+import { type ActivityTone, activityInk } from "./line.ts";
 import { type ActivityVerb, activityVerb } from "./verbs.ts";
 
 /** Visual styling category for a collapsed preview row. */
@@ -1150,7 +1151,7 @@ export function renderActivityTitle(theme: Theme, summary: Summary, width: numbe
 	const verb = activityVerb(summary.toolName);
 	const ink = activityInk(theme, true);
 	const live = tone === "live";
-	const bullet = activityBullet(theme, tone);
+	const bullet = rowBullet(theme, tone);
 	// Pi draws the row while the arguments still stream, before there is a target to name.
 	if (summary.status === "pending") {
 		return truncateToWidth(`${bullet} ${ink.verb(`${verb.live}…`)}`, width, "…", false);

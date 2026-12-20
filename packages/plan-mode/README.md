@@ -79,7 +79,7 @@ make install
 pi -e ./packages/plan-mode
 ```
 
-The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
+The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it. The build bundles the quiet row look from `@nredd/pi-compact-tools/row`, an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
 Install only from sources you trust because Pi extensions run with Pi's permissions.
 
 ## 🚀 Quick start

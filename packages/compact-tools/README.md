@@ -56,6 +56,10 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - **Memory & scratchpad**: `memory_write`, `memory_read`, `memory_search`, `memory_forget`, `memory_restore`, `memory_status`, `memory_consolidate`, `scratchpad`
 - **Web, capabilities & routing**: `web_search`, `fetch_content`, `get_search_content` (readable `url`/`query`/`title` or 8-char `responseId`, string or array `findText`, `@offset`, and `matchCount`/`resultCount`/`returnedChars` stats), `source_check`, `search_tools`, `list_capabilities`, `promote_tools`, `demote_tools`, `subscription_usage`
 
+## Shared Row Look
+
+`src/row.ts` is this package's one export, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and the background of a row that keeps its block. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
+
 ## Configuration Path
 
 Config resolution checks paths in order:

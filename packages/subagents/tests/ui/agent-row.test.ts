@@ -1,4 +1,5 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { indentedRow } from "@nredd/pi-compact-tools/row";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -9,14 +10,12 @@ import {
 	AgentRowShell,
 	agentRowBgToken,
 	agentRowBullet,
-	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
 	isQuietAgentRow,
 	isRowLive,
 	keepRowTicking,
 	keepTicking,
-	QuietAgentRow,
 } from "../../src/ui/agent-row.ts";
 import type { AgentActivity, AgentDetails } from "../../src/ui/agent-widget.ts";
 
@@ -439,7 +438,7 @@ describe("quiet Agent rows", () => {
 	/** A quiet row as the `Agent` tool builds it: the status bullet, the name as the accent, muted words. */
 	function quietRow(details: AgentDetails, record: AgentRecord | undefined, identity = " @reader") {
 		return new AgentRowShell(
-			new QuietAgentRow(
+			indentedRow(
 				new AgentCallView(
 					() => ({
 						marker: agentRowBullet(details, live(record), tagged),
@@ -462,15 +461,6 @@ describe("quiet Agent rows", () => {
 		expect(isQuietAgentRow({ expanded: false, isError: false })).toBe(true);
 		expect(isQuietAgentRow({ expanded: true })).toBe(false);
 		expect(isQuietAgentRow({ isError: true })).toBe(false);
-	});
-
-	it("indents by two columns from 32 columns up and forwards invalidation", () => {
-		const invalidate = vi.fn();
-		const row = new QuietAgentRow({ render: (width) => [`w${width}`, "next"], invalidate });
-		expect(row.render(32)).toEqual(["  w30", "  next"]);
-		expect(row.render(31)).toEqual(["w31", "next"]);
-		row.invalidate();
-		expect(invalidate).toHaveBeenCalledOnce();
 	});
 
 	it("leads with the bullet of collapsed tool activity for each state", () => {
@@ -544,13 +534,5 @@ describe("quiet Agent rows", () => {
 			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
 			"   ● Explore agent-1  Coun\u001b[0m…\u001b[0m · done · 3s · 13.8k token",
 		]);
-	});
-
-	it("paints only the rows that keep a block, through a clipped ellipsis", () => {
-		const paint = agentRowPaint(
-			{ bg: (token, text) => `[${token}]${text}[/]`, getBgAnsi: (token) => `[${token}]` },
-			"toolErrorBg",
-		);
-		expect(paint("a\u001b[0m…\u001b[0m b")).toBe("[toolErrorBg]a\u001b[0m[toolErrorBg]…\u001b[0m[toolErrorBg] b[/]");
 	});
 });
