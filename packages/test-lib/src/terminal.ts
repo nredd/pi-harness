@@ -14,6 +14,7 @@ export interface PaintedCell {
 	background: number | undefined;
 	foreground: number | undefined;
 	bold: boolean;
+	faint: boolean;
 }
 
 /**
@@ -34,6 +35,7 @@ export async function paintRows(lines: readonly string[], columns: number): Prom
 					background: cell.isBgDefault() ? undefined : cell.getBgColor(),
 					foreground: cell.isFgDefault() ? undefined : cell.getFgColor(),
 					bold: cell.isBold() !== 0,
+					faint: cell.isDim() !== 0,
 				};
 			}),
 		);

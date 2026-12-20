@@ -17,7 +17,7 @@ test("advances deterministically", ({ onTestFinished }) => {
 });
 ```
 
-Use `deferred` for synchronization, `git` for disposable repositories, and `sandbox`, `isolated-home` and `run-tree` for isolated process tests. The `pi`, `harness`, `resources` and `interactive` helpers create recording contexts, real SDK sessions and terminal fixtures. The `faux` primitives construct tool calls and observe events. `terminal` paints rendered rows into a headless terminal and reports each cell's text, colors and weight, so a styling assertion holds for any spelling of the escape sequences. Keep product models, response sequences and expected requests in the consuming package's own tests.
+Use `deferred` for synchronization, `git` for disposable repositories, and `sandbox`, `isolated-home` and `run-tree` for isolated process tests. The `pi`, `harness`, `resources` and `interactive` helpers create recording contexts, real SDK sessions and terminal fixtures. The `faux` primitives construct tool calls and observe events. `terminal` paints rendered rows into a headless terminal and reports each cell's text, colors, weight and faintness, so a styling assertion holds for any spelling of the escape sequences. Keep product models, response sequences and expected requests in the consuming package's own tests.
 
 The Vitest launcher, worker setup, config factory, runtime builder, conformance corpus and repository policy utilities stay internal. They never import the products under test.
 
