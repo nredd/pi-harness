@@ -1,6 +1,6 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, type Component } from "@earendil-works/pi-tui";
-import { clipRow, indentedRow, type RowTone } from "@nredd/pi-compact-tools/row";
+import { clipRow, indentedRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 
 /** Render context Pi hands to a tool's `renderCall` and `renderResult`. */
 export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -54,12 +54,31 @@ export function planRowState<State extends object>(key: symbol, context?: ToolRe
 	return state;
 }
 
-/** Header of a Plan row that is not quiet: `<glyph> <label> · <detail>`, plain without a theme. */
-export function planRowHeader(label: string, detail: string, expanded: boolean, theme?: Theme): string {
+/**
+ * Header of a Plan row. Quiet (`quiet` and a theme): `<bullet> <label> · <detail>`, muted like
+ * collapsed tool activity with the detail as its one accent; a row without an outcome (`idle`)
+ * has no accent, and an empty detail leaves the label alone. Otherwise `<glyph> <label> · <detail>`,
+ * plain without a theme.
+ */
+export function planRowHeader(
+	label: string,
+	detail: string,
+	expanded: boolean,
+	theme?: Theme,
+	quiet?: PlanRowTone,
+): string {
 	const glyph = expanded ? "\u25be" : "\u25b8";
 	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
+	if (quiet) {
+		const bullet = rowBullet(theme, quiet);
+		if (!detail) return `${bullet} ${theme.fg("muted", label)}`;
+		return `${bullet} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg(quiet === "idle" ? "muted" : "accent", detail)}`;
+	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
 	if (!detail) return `${arrow} ${title}`;
 	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`;
 }
+
+/** A row that draws nothing, for a result whose call header already shows it. */
+export const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };

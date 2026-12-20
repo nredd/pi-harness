@@ -1,11 +1,11 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
-import { isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
+import { isExportCall } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
 import {
+	EMPTY_COMPONENT,
 	isQuietPlanRow,
-	type PlanRowTone,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -377,7 +377,6 @@ interface PlanQuestionRowState {
 }
 
 const QUESTION_ROW_STATE = Symbol("plan-mode-question-row");
-const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
 
 function questionRowState(context?: ToolRenderContext): PlanQuestionRowState | undefined {
 	return planRowState<PlanQuestionRowState>(QUESTION_ROW_STATE, context);
@@ -389,16 +388,6 @@ function questionCallHeaders(args: unknown): string {
 		.map((question) => (isRecord(question) ? stringField(question.header) : undefined))
 		.filter((header): header is string => Boolean(header))
 		.join(", ");
-}
-
-function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, quiet?: PlanRowTone): string {
-	if (!theme || !quiet) return planRowHeader("plan question", detail, expanded, theme);
-	// A quiet row leads with a status bullet and is muted like collapsed tool activity. Headers and
-	// answers are its one accent; a cancelled question has none.
-	const bullet = rowBullet(theme, quiet);
-	if (!detail) return `${bullet} ${theme.fg("muted", "plan question")}`;
-	const outcome = theme.fg(quiet === "idle" ? "muted" : "accent", detail);
-	return `${bullet} ${theme.fg("muted", "plan question \u00b7 ")}${outcome}`;
 }
 
 /**
@@ -422,7 +411,7 @@ export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context
 		const details = state?.result?.details;
 		const cancelled = isPlanModeQuestionDetails(details) && details.cancelled;
 		const tone = cancelled ? "idle" : context?.isPartial ? "live" : "done";
-		return formatQuestionHeader(detail, expanded, theme, quiet ? tone : undefined);
+		return planRowHeader("plan question", detail, expanded, theme, quiet ? tone : undefined);
 	});
 	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }

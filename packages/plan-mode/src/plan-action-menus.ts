@@ -10,7 +10,12 @@ import {
 import { deferPlanEdit, editPlanThenReopen, type PlanEditOption } from "./plan-edit.ts";
 import { type PlanExportDestinationProvider, planExportInputScreen } from "./plan-export-screen.ts";
 import { setReadyPlanReminder } from "./presentation.ts";
-import { chooseReadyPlanAction, READY_PLAN_ACTIONS, READY_PLAN_LABELS } from "./ready-plan-chooser.ts";
+import {
+	chooseReadyPlanAction,
+	READY_PLAN_ACTIONS,
+	READY_PLAN_LABELS,
+	type ReadyPlanAction,
+} from "./ready-plan-chooser.ts";
 import { IMPLEMENTATION_THINKING_LEVELS, type PlanModeFixedThinkingLevel } from "./settings.ts";
 import type { ImplementationRuntimeSelection } from "./state.ts";
 
@@ -91,6 +96,13 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 	exit(): void;
 }
 
+/** The screen a ready-plan action opens before it runs. Every other action runs when picked. */
+const READY_PLAN_SCREENS = { "implement-fresh": "fresh", export: "export" } as const;
+
+function opensScreen(action: ReadyPlanAction): action is keyof typeof READY_PLAN_SCREENS {
+	return Object.hasOwn(READY_PLAN_SCREENS, action);
+}
+
 export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPlanMenuOptions): Promise<void> {
 	let start: "ready" | "fresh" | "export" = "ready";
 	if (ctx.mode === "tui" && ctx.hasUI) {
@@ -123,7 +135,7 @@ export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPla
 			options.exit();
 			return;
 		}
-		start = action === "implement-fresh" ? "fresh" : "export";
+		start = READY_PLAN_SCREENS[action];
 	}
 	await runReadyPlanMenu(ctx, options, start);
 }
@@ -163,11 +175,7 @@ async function runReadyPlanMenu(
 				items: READY_PLAN_ACTIONS.map((id) => ({
 					id,
 					label: READY_PLAN_LABELS[id],
-					...(id === "implement-fresh"
-						? { to: "fresh" as const }
-						: id === "export"
-							? { to: "export" as const }
-							: { action: id }),
+					...(opensScreen(id) ? { to: READY_PLAN_SCREENS[id] } : { action: id }),
 				})),
 				hint: "close",
 			}),
