@@ -1588,7 +1588,12 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		rows: number,
 		selected = 0,
 		showModel = true,
-		extra: { styled?: boolean; showCost?: boolean; activity?: Map<string, AgentActivity> } = {},
+		extra: {
+			styled?: boolean;
+			showCost?: boolean;
+			activity?: Map<string, AgentActivity>;
+			theme?: typeof styledTheme;
+		} = {},
 	): string[] {
 		const activity =
 			extra.activity ??
@@ -1648,9 +1653,9 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		for (let i = 0; i <= selected; i++) input?.(DOWN);
 		const lines = factory!(
 			{ requestRender: () => {}, terminal: { columns, rows } },
-			extra.styled ? styledTheme : plainTheme,
+			extra.theme ?? (extra.styled ? styledTheme : plainTheme),
 		).render(columns);
-		return extra.styled ? lines : lines.map(plain);
+		return extra.styled || extra.theme ? lines : lines.map(plain);
 	}
 
 	it.each([80, 120, 200])("snapshots mixed states and activity cells at %i columns", (columns) => {
@@ -1691,7 +1696,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 	});
 
 	it.each([false, true].flatMap((fallback) => [false, true].map((showModel) => ({ fallback, showModel }))))(
-		"preserves paid stats at 40 columns (fallback=$fallback, showModel=$showModel)",
+		"keeps the alias and elapsed ahead of paid stats at 40 columns (fallback=$fallback, showModel=$showModel)",
 		({ fallback, showModel }) => {
 			const record = makeRecord({
 				startedAt: NOW - 60_000,
@@ -1702,18 +1707,16 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				lifetimeUsage: { input: 13_100, output: 0, cacheWrite: 0, cost: 0.0042 },
 			});
 			const lines = renderAt([record], 40, 24, 1, showModel, { styled: true, showCost: true }).map(plain);
-			const line = lines.at(-2);
-			if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fb\]|!)(?:\s|$)/);
-			else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
-			expect(line).toContain("60s");
-			expect(line).toContain("↓ 13.1k tokens");
-			expect(line).toContain("~$0.0042");
+			// A whole fallback flag costs the row its cost cell too; without one the cost still fits.
+			expect(lines.at(-2)).toBe(
+				fallback ? "  ● [fallback] audit  Agent  Re... ▶ 60s" : "  ● audit  Agent  Revi... ▶ 60s ~$0.0042",
+			);
 			for (const row of lines) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
 		},
 	);
 
-	it.each([false, true].flatMap((fallback) => Array.from({ length: 91 }, (_, i) => ({ fallback, columns: i + 30 }))))(
-		"preserves physically fitting spend at $columns columns (fallback=$fallback)",
+	it.each([false, true].flatMap((fallback) => Array.from({ length: 101 }, (_, i) => ({ fallback, columns: i + 20 }))))(
+		"keeps the state mark, elapsed and any fallback flag at $columns columns (fallback=$fallback)",
 		({ fallback, columns }) => {
 			for (const [input, cost, tokenText, costText] of [
 				[13_100, 0.0042, "↓ 13.1k tokens", "~$0.0042"],
@@ -1728,20 +1731,168 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 					lifetimeUsage: { input, output: 0, cacheWrite: 0, cost },
 				});
 				const lines = renderAt([record], columns, 24, 1, true, { styled: true, showCost: true }).map(plain);
-				const line = lines.at(-2);
-				if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fallback\]|\[fb\]|!)(?:\s|$)/);
+				const line = lines.at(-2)!;
+				// The flag stays whole from 20 columns up, ahead of the alias.
+				if (fallback) expect(line).toMatch(/^ {2}● \[fallback\] /);
 				else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
-				// Independent lower bound from literal expected stats, with a marker only if needed.
-				const marker = fallback ? "! " : "";
-				if (visibleWidth(`${marker}${tokenText} ${costText}`) <= columns) {
-					expect(line).toContain(tokenText);
-					expect(line).toContain(costText);
-				}
-				if (visibleWidth(`${marker}60s ${tokenText} ${costText}`) <= columns) expect(line).toContain("60s");
+				expect(line).toMatch(/▶ (?:running .*)?60s/);
+				if (columns >= 24 + (fallback ? 11 : 0)) expect(line).toContain("audit");
+				// Independent bounds from the literal cells: spend shows exactly when it leaves the name 24 columns.
+				const flag = fallback ? visibleWidth("[fallback] ") : 0;
+				const fits = (tail: string) => columns >= 24 + flag + visibleWidth(tail);
+				expect(line.includes(tokenText), line).toBe(fits(`▶ 60s ${tokenText} ${costText}`));
+				expect(line.includes(costText), line).toBe(fits(`▶ 60s ${costText}`));
 				for (const row of lines) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 			}
 		},
 	);
+
+	it("compacts a fallback flag only once it cannot stand beside the state mark and the elapsed time", () => {
+		const record = makeRecord({
+			startedAt: NOW - 60_000,
+			alias: "audit",
+			description: "d",
+			modelFallback: { input: "ghost", used: "anthropic/x" },
+		});
+		const row = (columns: number) => renderAt([record], columns, 24, 0, false).find((l) => l.includes("60s"));
+		expect(row(20)).toBe("  ○ [fallback] ▶ 60s");
+		expect(row(19)).toBe("  ○ [fb] a... ▶ 60s");
+		expect(row(12)).toBe("  ○ !  ▶ 60s");
+		expect(row(11)).toBe("  ○ ! ▶ 60s");
+		// Too narrow for the navigation padding beside the marker and the tail.
+		expect(row(10)).toBe("! .. ▶ 60s");
+		for (let columns = 1; columns <= 20; columns++) {
+			const line = row(columns) ?? renderAt([record], columns, 24, 0, false).at(-2)!;
+			expect(visibleWidth(line)).toBeLessThanOrEqual(columns);
+		}
+	});
+
+	/** Aliased, unaliased and settled rows with spend, as a long orchestrator run lists them. */
+	function fleet(): AgentRecord[] {
+		const row = (id: string, over: Partial<AgentRecord>, cost: number, input: number) =>
+			makeRecord({
+				id,
+				invocation: { modelName: "opus 4.6", modelId: "a/o", thinking: "high" },
+				lifetimeUsage: { input, output: 0, cacheWrite: 0, cost },
+				...over,
+			});
+		return [
+			row(
+				"r1",
+				{ alias: "pr-1412", description: "Spec review of the harness change", startedAt: NOW - 754_000 },
+				0.8078,
+				250_000,
+			),
+			row("r2", { alias: "docs-sweep", description: "Plan the migration", startedAt: NOW - 61_000 }, 0.0512, 13_100),
+			row(
+				"r3",
+				{
+					description: "Audit the retry path",
+					status: "steered",
+					startedAt: NOW - 40_000,
+					completedAt: NOW - 1_000,
+				},
+				1.57,
+				987_654,
+			),
+		];
+	}
+	const fleetRows = (columns: number, agents = fleet()) =>
+		renderAt(agents, columns, 40, 0, true, { showCost: true }).filter((l) => /[▶◐]/.test(l));
+
+	it("keeps the bullet, the alias, the state mark and the elapsed time in a 54-column row, dropping tokens", () => {
+		expect(fleetRows(54)).toEqual([
+			"  ○ pr-1412  Agent  Spec review of ... ▶ 754s ~$0.8078",
+			"  ○ docs-sweep  Agent  Plan the migr... ▶ 61s ~$0.0512",
+			"  ○ Agent  Audit the retry path           ◐ 39s ~$1.57",
+		]);
+	});
+
+	it("brings tokens and cost back as soon as the pane is wide enough", () => {
+		expect(fleetRows(64)).toEqual([
+			"  ○ pr-1412  Agent  Spec revi... ▶ 754s ↓ 250.0k tokens ~$0.8078",
+			"  ○ docs-sweep  Agent  Plan the... ▶ 61s ↓ 13.1k tokens ~$0.0512",
+			"  ○ Agent  Audit the retry path     ◐ 39s ↓ 987.7k tokens ~$1.57",
+		]);
+		expect(fleetRows(80)).toEqual([
+			"  ○ Agent  pr-1412: ... ▶ running · opus 4.6 · 754s · ↓ 250.0k tokens · ~$0.8078",
+			"  ○ Agent  docs-swee... ▶ running · opus 4.6 ·  61s ·  ↓ 13.1k tokens · ~$0.0512",
+			"  ○ Agent  Audit the... ◐ limit   · opus 4.6 ·  39s · ↓ 987.7k tokens ·   ~$1.57",
+		]);
+		expect(fleetRows(100)).toEqual([
+			"  ○ Agent  pr-1412: Spec re... ▶ running · opus 4.6 · think:high · 754s · ↓ 250.0k tokens · ~$0.8078",
+			"  ○ Agent  docs-sweep: Plan... ▶ running · opus 4.6 · think:high ·  61s ·  ↓ 13.1k tokens · ~$0.0512",
+			"  ○ Agent  Audit the retry ... ◐ limit   · opus 4.6 · think:high ·  39s · ↓ 987.7k tokens ·   ~$1.57",
+		]);
+	});
+
+	it("drops tokens, then cost, only when the name would get fewer than 24 columns, and never elapsed", () => {
+		// The widest cells of the fixture: a narrow tail is the mark and each cell, a space apart.
+		const needs = (tail: string) => 24 + visibleWidth(tail);
+		const withTokens = needs("▶ 754s ↓ 987.7k tokens ~$0.8078");
+		const withCost = needs("▶ 754s ~$0.8078");
+		expect([withTokens, withCost]).toEqual([55, 39]);
+		for (let columns = 20; columns <= 120; columns++) {
+			const rows = fleetRows(columns);
+			expect(rows).toHaveLength(3);
+			for (const row of rows) {
+				expect(visibleWidth(row), `${columns}: ${row}`).toBeLessThanOrEqual(columns);
+				expect(row, `${columns}`).toMatch(/^ {2}○ .*[▶◐] (?:running|limit)?.*\d+s/);
+				expect(row.includes("tokens"), `${columns}: ${row}`).toBe(columns >= withTokens);
+				expect(row.includes("~$"), `${columns}: ${row}`).toBe(columns >= withCost);
+			}
+			// A narrow row from 24 columns up has room for both aliases whole, ahead of the type name.
+			if (columns >= 24 && !rows[0]!.includes("running"))
+				expect(rows.map((row) => row.match(/pr-1412|docs-sweep/)?.[0])).toEqual(["pr-1412", "docs-sweep", undefined]);
+		}
+	});
+
+	it("gives a healthy tier flag's columns back to the name in a narrow row", () => {
+		const agents = fleet();
+		agents[0]!.modelTier = {
+			kind: "routed",
+			tier: "cheap",
+			profile: "router/cheap",
+			model: { provider: "router", id: "cheap", name: "Cheap", api: "pi-virtual" },
+		};
+		expect(fleetRows(120, agents)[0]).toMatch(/^ {2}○ \[@cheap\] Agent {2}pr-1412: /);
+		// Narrow rows draw no flag for a healthy route and reserve nothing for it: spend fits as without one.
+		expect(fleetRows(55, agents)).toEqual(fleetRows(55));
+		expect(fleetRows(55, agents)[0]).toContain("↓ 250.0k tokens");
+	});
+
+	it("puts the alias ahead of the type name in a narrow row only", () => {
+		expect(fleetRows(68)[1]).toMatch(/^ {2}○ docs-sweep {2}Agent {2}Plan the mig/);
+		expect(fleetRows(120)[1]).toMatch(/^ {2}○ Agent {2}docs-sweep: Plan the migration +▶ running/);
+		// A row without an alias keeps its type name first at every width.
+		expect(fleetRows(54)[2]).toMatch(/^ {2}○ Agent {2}Audit the retry path/);
+	});
+
+	it("renders the selected narrow row in the primary text color around its own state color", () => {
+		// One SGR code per theme color, so widths are real and each span can be read back by name.
+		const codes: Record<string, number> = { accent: 36, dim: 90, muted: 37, text: 97 };
+		const named = {
+			fg: (color: string, text: string) => `\u001b[${codes[color]}m${text}\u001b[39m`,
+			bold: (text: string) => text,
+		};
+		const names = Object.fromEntries(Object.entries(codes).map(([name, code]) => [String(code), name]));
+		const row = (selected: number) =>
+			renderAt(
+				[makeRecord({ id: "r", alias: "pr-1412", description: "Spec review", startedAt: NOW - 60_000 })],
+				40,
+				24,
+				selected,
+				false,
+				{ theme: named },
+			)
+				.find((l) => l.includes("pr-1412"))
+				?.replace(/\u001b\[(\d+)m/g, (_all, code: string) => (code === "39" ? "</>" : `<${names[code]}>`));
+		// Unselected: the alias and description are plain, the tail dim, the state mark in its own color.
+		expect(row(0)).toBe("  <dim>○</> pr-1412  <muted>Agent</>  Spec review    <accent>▶</><dim> 60s</>");
+		expect(row(1)).toBe(
+			"  <accent>●</> <text>pr-1412</>  <text>Agent</>  <text>Spec review</>    <accent>▶</><text> 60s</>",
+		);
+	});
 
 	it("gives every state a glyph and a word, at 120x40", () => {
 		const lines = renderAt(mixed().slice(0, 1).concat(mixed().slice(3, 7)), 120, 40);
@@ -1766,7 +1917,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		const marks = lines.flatMap((l) => l.match(/[✓✗■◐] (?:done|failed|stopped|limit)/) ?? []);
 		expect(marks).toEqual(["✓ done", "✗ failed", "■ stopped", "◐ limit"]);
 		// Narrow enough for the compact tail, where the word is gone and only the mark is left.
-		const narrow = renderAt([steered], 30, 24).find((l) => l.includes("tokens"));
+		const narrow = renderAt([steered], 30, 24).find((l) => l.includes("Wrapped"));
 		expect(narrow).toContain("◐");
 		expect(narrow).not.toContain("✓");
 	});
@@ -1824,7 +1975,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(stateAt(top)).toBe(stateAt(bottom));
 	});
 
-	it("drops activity, then thinking, then model as the terminal narrows, never elapsed, tokens or cost", () => {
+	it("drops activity, then thinking, then model as the terminal narrows, and spend only from a narrow row", () => {
 		const record = makeRecord({
 			id: "r",
 			startedAt: NOW - 41_000,
@@ -1855,18 +2006,28 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				{ showCost: true, activity },
 			).find((l) => l.includes("Review") || l.includes("▶ running"))!;
 			expect(visibleWidth(line)).toBeLessThanOrEqual(columns);
-			// The tail the terminal must always keep.
-			expect(line).toContain("41s");
-			expect(line).toContain("↓ 8.2k tokens");
-			expect(line).toContain("~$0.0042");
-			expect(line).toContain("▶ running");
-			return Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, line.includes(v)]));
+			// The state mark and the elapsed time stay at every width.
+			expect(line).toMatch(/▶ .*41s/);
+			const columnsMode = line.includes("▶ running");
+			// A row that still has its columns has all of its spend.
+			if (columnsMode) {
+				expect(line).toContain("↓ 8.2k tokens");
+				expect(line).toContain("~$0.0042");
+			}
+			return {
+				columnsMode,
+				...Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, line.includes(v)])),
+			} as { columnsMode: boolean; activity: boolean; thinking: boolean; model: boolean };
 		};
 		// Widest each optional column still shows, scanning down from a roomy terminal; once gone it never returns.
 		const lastWith = { activity: 0, thinking: 0, model: 0 };
 		const gone = new Set<string>();
-		for (let columns = 160; columns >= 50; columns--) {
+		let narrowFrom = 0;
+		for (let columns = 160; columns >= 30; columns--) {
 			const seen = survivors(columns);
+			// Once the columns collapse they stay collapsed, and no optional cell is left by then.
+			if (!seen.columnsMode) narrowFrom ||= columns;
+			expect(seen.columnsMode).toBe(narrowFrom === 0);
 			for (const k of Object.keys(lastWith) as (keyof typeof lastWith)[]) {
 				if (seen[k]) {
 					expect(gone.has(k)).toBe(false);
@@ -1876,7 +2037,10 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		}
 		expect(lastWith.activity).toBeGreaterThan(lastWith.thinking);
 		expect(lastWith.thinking).toBeGreaterThan(lastWith.model);
-		expect(lastWith.model).toBeGreaterThan(0);
+		expect(lastWith.model).toBeGreaterThan(narrowFrom);
+		// The widest cells, "▶ running · 41s · ↓ 13.1k tokens · ~$0.0042", take 43 columns: below 67 the
+		// name would get under 24.
+		expect(narrowFrom).toBe(66);
 		// Pin the boundaries: at the width the cell survives, one column narrower drops it.
 		expect(survivors(lastWith.activity).activity).toBe(true);
 		expect(survivors(lastWith.activity - 1).activity).toBe(false);
@@ -1885,8 +2049,8 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(survivors(lastWith.model).model).toBe(true);
 		expect(survivors(lastWith.model - 1).model).toBe(false);
 		// Order between boundaries: activity goes first, then thinking, model last.
-		expect(survivors(lastWith.thinking)).toEqual({ activity: false, thinking: true, model: true });
-		expect(survivors(lastWith.model)).toEqual({ activity: false, thinking: false, model: true });
+		expect(survivors(lastWith.thinking)).toMatchObject({ activity: false, thinking: true, model: true });
+		expect(survivors(lastWith.model)).toMatchObject({ activity: false, thinking: false, model: true });
 	});
 
 	it.each([

@@ -321,9 +321,11 @@ it("drops a healthy tier flag that does not fit, and keeps [fb] for a fallback t
 			.split("\n")
 			.find((line) => line.includes("▶"));
 	expect(fleetRow(healthy, 120)).toContain("[@cheap]");
+	// A narrow row draws no flag for a healthy tier, and a fallback's flag whole while it fits.
 	expect(fleetRow(healthy, 40)).toBeDefined();
 	expect(fleetRow(healthy, 40)).not.toMatch(SHORTENED);
-	expect(fleetRow(switched, 40)).toMatch(/\[fb\]|!/);
+	expect(fleetRow(switched, 40)).toContain("[@cheap]");
+	expect(fleetRow(switched, 24)).toMatch(/\[fb\]|!/);
 
 	const dialogRow = (modelTier: TierDisclosure, width: number) =>
 		plainWorkflowDialogLines(
@@ -497,7 +499,6 @@ const CASES: Case[] = [
 	},
 	{
 		name: "fleet list row",
-		compactFlag: { at: 40, marker: "!" },
 		render: (u, w) => fleetLine(record({ description: u, invocation: { modelName: u } }), w),
 	},
 ];

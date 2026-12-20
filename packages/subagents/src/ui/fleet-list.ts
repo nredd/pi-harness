@@ -202,7 +202,7 @@ export function formatFleetTokens(count: number): string {
 }
 
 /**
- * Place `right` flush to `width`, truncating `left` first so the stats survive.
+ * Place `right` flush to `width`, truncating `left` to what the stats leave.
  * The final clamp guarantees the line never exceeds `width` (which would wrap and
  * desync pi's line-diff → flicker) even on a terminal too narrow for the stats.
  */
@@ -222,11 +222,15 @@ interface TailSlot {
 	 */
 	readonly padEnd?: true;
 	/**
-	 * How early the column goes on a narrow terminal (1 first). Unset is never
-	 * dropped, so state, elapsed, tokens and cost survive and the description is
-	 * what truncates (#144).
+	 * How early the column goes when the tail leaves the name too little room (1 first),
+	 * while the row still has its columns. Unset stays for as long as the columns do.
 	 */
 	readonly drop?: number;
+	/**
+	 * How early the cell goes from a narrow row, whose tail has collapsed to a state mark and
+	 * unpadded cells (1 first). Unset stays: the state mark and the elapsed time outrank spend.
+	 */
+	readonly narrow?: number;
 }
 
 /** Agent-row tail columns, left to right. */
@@ -236,12 +240,63 @@ const TAIL_SLOTS: readonly TailSlot[] = [
 	{ drop: 2 }, // thinking level
 	{ drop: 1 }, // live model-call activity
 	{}, // elapsed
-	{}, // tokens
-	{}, // cost
+	{ narrow: 1 }, // tokens
+	{ narrow: 2 }, // cost
 ];
 
-/** Columns reserved for the bullet, name and the start of the description. */
+/**
+ * Columns the tail must leave for the bullet, the name and the start of the description.
+ * Every step that narrows the tail is taken to get back above this floor, so the name is
+ * what the row keeps: optional columns go first, then the columns collapse, then spend goes.
+ */
 const MIN_LEFT_WIDTH = 24;
+
+/** How the stats tail of every agent row is laid out at one width. */
+type TailPlan =
+	/** Padded columns under `widths`, one per {@link TAIL_SLOTS} entry; a zero width is a dropped column. */
+	| { readonly narrow: false; readonly widths: readonly number[] }
+	/** A narrow row: the state mark, then the unpadded cells of `slots`, a space apart. */
+	| { readonly narrow: true; readonly slots: readonly number[] };
+
+/** Columns a flag takes ahead of the name, with its separator. */
+interface FlagReserve {
+	/** The widest flag of any row. */
+	readonly any: number;
+	/** The widest flag that reports a fallback, the only kind a narrow row draws. */
+	readonly warning: number;
+}
+
+/**
+ * Lay out the tail for `width` columns from the widest cell of each slot. Columns are dropped
+ * lowest value first until the tail leaves {@link MIN_LEFT_WIDTH}. When it still does not, the
+ * row turns narrow, which keeps tokens and cost only while they fit above the same floor.
+ */
+function planTail(widths: readonly number[], width: number, flags: FlagReserve): TailPlan {
+	const fitted = [...widths];
+	const columns = () => {
+		const used = fitted.filter((w) => w > 0);
+		return used.reduce((sum, w) => sum + w, 0) + 3 * Math.max(0, used.length - 1);
+	};
+	const room = width - flags.any;
+	const droppable = TAIL_SLOTS.map((slot, i) => ({ i, rank: slot.drop ?? 0 }))
+		.filter((c) => c.rank > 0)
+		.sort((x, y) => x.rank - y.rank);
+	for (const { i } of droppable) {
+		if (room - columns() >= MIN_LEFT_WIDTH) break;
+		fitted[i] = 0;
+	}
+	if (room - columns() >= MIN_LEFT_WIDTH) return { narrow: false, widths: fitted };
+	// The state slot shrinks to its mark; the slots that are never dropped as columns follow it.
+	const cells = TAIL_SLOTS.map((slot, i) => ({ i, slot })).filter(
+		({ i, slot }) => i > 0 && !slot.drop && widths[i]! > 0,
+	);
+	const kept = cells.filter(({ slot }) => !slot.narrow).map(({ i }) => i);
+	const spend = cells.filter(({ slot }) => slot.narrow).sort((x, y) => x.slot.narrow! - y.slot.narrow!);
+	const tail = (slots: readonly number[]) => slots.reduce((sum, i) => sum + 1 + widths[i]!, 1);
+	const narrowRoom = width - flags.warning;
+	while (spend.length > 0 && narrowRoom - tail([...kept, ...spend.map(({ i }) => i)]) < MIN_LEFT_WIDTH) spend.shift();
+	return { narrow: true, slots: [...kept, ...spend.map(({ i }) => i)].sort((x, y) => x - y) };
+}
 
 /** Which bucket a state counts under in an overflow summary. */
 type StateBucket = "running" | "queued" | "paused" | "done" | "stopped" | "failed";
@@ -1477,32 +1532,34 @@ export class FleetList {
 		}
 		const hiddenBelow = rows.length - (start + visible);
 
-		// Column widths come from EVERY agent row, not the window, so scrolling
-		// never shifts a column; a column too wide for the terminal is dropped
-		// lowest-value first, never state, elapsed, tokens or cost.
+		// The tail is planned from EVERY agent row, not the window, so scrolling
+		// never shifts a column or changes which cells a row keeps.
 		const cells = new Map<AgentRecord, string[]>();
 		for (const r of rows) {
 			if (r.kind === "agent") cells.set(r.record, this.tailCells(r.record, theme));
 		}
-		// Reserve the widest leading flag across ALL rows before fitting optional
-		// columns, so a fallback cannot hide the alias or shift columns on scroll.
-		const flagWidth = Math.max(
-			0,
-			...[...cells.keys()].map((record) => {
-				const flag = fallbackFlag(theme, record);
-				return flag ? visibleWidth(flag) + 1 : 0;
-			}),
-		);
-		const colWidths = this.fitColumns(
+		// Reserve the widest leading flag across ALL rows before fitting the tail,
+		// so a fallback cannot hide the alias or shift columns on scroll.
+		const reserve = (records: readonly AgentRecord[]) =>
+			Math.max(
+				0,
+				...records.map((record) => {
+					const flag = fallbackFlag(theme, record);
+					return flag ? visibleWidth(flag) + 1 : 0;
+				}),
+			);
+		const records = [...cells.keys()];
+		const plan = planTail(
 			TAIL_SLOTS.map((_, i) => Math.max(0, ...[...cells.values()].map((c) => visibleWidth(c[i]!)))),
-			width - flagWidth,
+			width,
+			{ any: reserve(records), warning: reserve(records.filter(hasFallback)) },
 		);
 		if (start > 0) {
 			lines.push(this.renderOverflow(`↑ ${start} more: ${summarizeHidden(rows.slice(0, start))}`, width, theme));
 		}
 		for (let a = start; a < start + visible; a++) {
 			const row = rows[a]!;
-			lines.push(this.renderRosterRow(a + 1, sel, row, width, theme, cells, colWidths));
+			lines.push(this.renderRosterRow(a + 1, sel, row, width, theme, cells, plan));
 		}
 		if (hiddenBelow > 0) {
 			lines.push(
@@ -1533,7 +1590,7 @@ export class FleetList {
 		width: number,
 		theme: Theme,
 		cells: Map<AgentRecord, string[]>,
-		colWidths: number[],
+		plan: TailPlan,
 	): string {
 		switch (row.kind) {
 			case "steps":
@@ -1541,7 +1598,7 @@ export class FleetList {
 			case "workflow":
 				return this.renderWorkflowRow(rosterIndex, sel, row.workflow, width, theme);
 			case "agent":
-				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, colWidths);
+				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, plan);
 			case "scheduled":
 				return this.renderScheduledRow(rosterIndex, sel, row.job, width, theme);
 			case "task":
@@ -1637,23 +1694,6 @@ export class FleetList {
 		return rightAlign(left, selected ? theme.fg("text", stats) : theme.fg("dim", stats), width);
 	}
 
-	/** Zero the widths of droppable columns, lowest value first, until the tail leaves room for the description. */
-	private fitColumns(widths: number[], width: number): number[] {
-		const fitted = [...widths];
-		const tail = () => {
-			const used = fitted.filter((w) => w > 0);
-			return used.reduce((sum, w) => sum + w, 0) + 3 * Math.max(0, used.length - 1);
-		};
-		const droppable = TAIL_SLOTS.map((slot, i) => ({ i, rank: slot.drop ?? 0 }))
-			.filter((c) => c.rank > 0)
-			.sort((x, y) => x.rank - y.rank);
-		for (const { i } of droppable) {
-			if (width - tail() >= MIN_LEFT_WIDTH) break;
-			fitted[i] = 0;
-		}
-		return fitted;
-	}
-
 	/** One agent's stats tail as {@link TAIL_SLOTS} cells; "" where a slot has no value. */
 	private tailCells(record: AgentRecord, theme: Theme): string[] {
 		// The record, not the activity tracker — see the note in AgentWidget's
@@ -1696,7 +1736,7 @@ export class FleetList {
 		width: number,
 		theme: Theme,
 		cells: string[],
-		colWidths: number[],
+		plan: TailPlan,
 	): string {
 		// The selected row renders in the theme's primary text color so it reads as
 		// one selection (#230). A configured badge survives — Claude Code's FleetView
@@ -1708,47 +1748,55 @@ export class FleetList {
 			theme,
 			selected ? { fallbackColor: "text", bold: hasAgentBadge(record.type) } : { fallbackColor: "muted" },
 		);
-		// The spawner's `name` leads when there is one, so two agents of one type
-		// with similar descriptions stay distinguishable after truncation.
-		const label = record.alias ? `${record.alias}: ${record.description}` : record.description;
-		const description = selected ? theme.fg("text", label) : label;
-		let prefix = `  ${this.bullet(rosterIndex, sel, theme)} `;
-		const left = `${name}  ${description}`;
-		// Fixed-width slots (blank where a row has no value) keep each column at the
-		// same cells on every row; an all-empty column is dropped.
+		const text = (label: string) => (selected ? theme.fg("text", label) : label);
+		// The spawner's `name` leads the description when there is one, so two agents
+		// of one type with similar descriptions stay distinguishable after truncation.
+		// A narrow row puts it ahead of the type name too: it is what tells rows apart,
+		// and the left is cut from the right.
+		const left =
+			plan.narrow && record.alias
+				? `${text(record.alias)}  ${name}  ${text(record.description)}`
+				: `${name}  ${text(record.alias ? `${record.alias}: ${record.description}` : record.description)}`;
+		const bullet = this.bullet(rosterIndex, sel, theme);
 		const tone = selected ? "text" : "dim";
-		const columns = TAIL_SLOTS.map((slot, i): StyledRun | undefined => {
-			if (colWidths[i] === 0) return undefined;
-			// `tailCells` fills every slot, with "" where a row has no value.
-			const pad = " ".repeat(colWidths[i]! - visibleWidth(cells[i]!));
-			// The state cell carries its own color; every other cell takes the row's.
-			return slot.padEnd ? { styled: cells[i] + pad } : pad + cells[i];
-		}).filter((c) => c !== undefined);
-		let right = fgRuns(theme, tone, columns, " · ");
-		let flag = fallbackFlag(theme, record);
-		if (flag && visibleWidth(prefix + flag) + 1 + visibleWidth(right) > width) {
-			// Description space is exhausted and fitColumns already dropped activity,
-			// thinking and model. Use the SHARED helper's compact marker, never slice
-			// the flag, before sacrificing any spend cell. Rendering an empty body in
-			// the flag budget selects [fb] or ! with the same policy as every renderer,
-			// and drops the flag of a healthy tier, which reports no fallback.
-			const flagBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(right) - 1);
-			flag = withLeadingFlag("", flag, "", flagBudget, hasFallback(record));
+		const state = agentState(record.status);
+		let right: string;
+		// Columns the tail and the navigation padding take, counted from the cells: the row is
+		// laid out by what it shows, whatever a theme writes around it.
+		let tailWidth: number;
+		if (plan.narrow) {
+			// A state word, separators and column padding are not what a narrow row is for:
+			// the state keeps its mark and color, and each cell left stands unpadded.
+			const kept = plan.slots.map((i) => cells[i]!).filter(Boolean);
+			right = fgRuns(theme, tone, [{ styled: theme.fg(state.color, state.glyph) }, ...kept], " ");
+			tailWidth = kept.reduce((sum, cell) => sum + 1 + visibleWidth(cell), visibleWidth(state.glyph));
+		} else {
+			// Fixed-width slots (blank where a row has no value) keep each column at the
+			// same cells on every row; an all-empty column is dropped.
+			const columns = TAIL_SLOTS.map((slot, i): StyledRun | undefined => {
+				if (plan.widths[i] === 0) return undefined;
+				// `tailCells` fills every slot, with "" where a row has no value.
+				const pad = " ".repeat(plan.widths[i]! - visibleWidth(cells[i]!));
+				// The state cell carries its own color; every other cell takes the row's.
+				return slot.padEnd ? { styled: cells[i] + pad } : pad + cells[i];
+			}).filter((c) => c !== undefined);
+			right = fgRuns(theme, tone, columns, " · ");
+			tailWidth = plan.widths.reduce((sum, w) => sum + w, 0) + 3 * (columns.length - 1);
 		}
-		// Every row preserves spend, not just rows carrying a fallback marker.
+		const padding = 4; // two columns of indent, the bullet and a space
+		// A narrow row draws a flag only for a fallback that happened: a healthy
+		// tier's identity yields to the name, as the model and thinking columns did.
+		let flag = plan.narrow && !hasFallback(record) ? "" : fallbackFlag(theme, record);
+		if (flag && padding + visibleWidth(flag) + 1 + tailWidth > width) {
+			// Only a pane too narrow for a fallback flag beside the state mark and the
+			// elapsed time gets here. Use the SHARED helper's compact marker, never slice
+			// the flag: an empty body in the flag budget selects [fb] or ! with the same
+			// policy as every renderer.
+			flag = withLeadingFlag("", flag, "", Math.max(1, width - padding - tailWidth - 1));
+		}
+		// Navigation padding goes last, once the tail no longer fits beside it.
 		const markerWidth = flag ? visibleWidth(flag) + 1 : 0;
-		if (visibleWidth(prefix) + markerWidth + visibleWidth(right) > width) {
-			// A state word and padded separators are not spend. Keep its glyph and
-			// unpadded elapsed/tokens/cost, then remove navigation padding if needed.
-			const spend = cells.slice(4).filter(Boolean);
-			let stats = [agentState(record.status).glyph, ...spend].join(" ");
-			if (visibleWidth(prefix) + markerWidth + visibleWidth(stats) > width) prefix = "";
-			const remaining = width - markerWidth;
-			if (visibleWidth(stats) > remaining) stats = spend.join(" ");
-			// Only when all three cannot physically fit may elapsed yield to spend.
-			if (visibleWidth(stats) > remaining) stats = spend.slice(1).join(" ");
-			right = theme.fg(tone, stats);
-		}
+		const prefix = padding + markerWidth + tailWidth > width ? "" : `  ${bullet} `;
 		// The flag leads the row (even with `showModel` off: a substituted model is
 		// not cosmetic) and the name/description/tail are laid out in what is left.
 		return withLeadingFlag(prefix, flag, (inner) => rightAlign(left, right, inner), width);
