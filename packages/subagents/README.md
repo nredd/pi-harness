@@ -233,13 +233,14 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
 ```
   ○ Plan @planner  design the cache · thinking… · 12s
   ● Plan @planner  design the cache · done · 41s
+  ◐ Plan @planner  design the cache · wrapped up (turn limit) · 3m02s
 ```
 
-Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` when it ended in `error`, was aborted at its turn limit or was a dispatch refused before anything started (an unknown type, a `schedule` that cannot be registered), and a dim `●` when it was stopped or a replayed launch has no known outcome. It carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. An agent that ended in `error` or was aborted shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card, both as `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
+Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` for a dispatch refused before anything started (an unknown type, a `schedule` that cannot be registered), and a dim `●` when it was stopped or a replayed launch has no known outcome. An agent that wrapped up at its turn limit leads with the warning-coloured `◐` of the [status table](#graceful-max-turns) in place of a bullet, so it never reads as a clean finish. The lead carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon, and a refused dispatch has no status or timer after its description. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. A row is not quiet when the call failed or was blocked, or when its agent ended in `error` or was aborted at its turn limit, whether or not the host flagged the tool result as an error: it keeps the error block at the padding column, with `✗` and the status text in the error color. An expanded row keeps its shaded card. Both read `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
-On a crowded row, the description (and `Interacted with` where a row shows it) yields to the agent and its state. A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
+On a crowded row, the description (and `Interacted with` where a row shows it) yields to the agent and its state. The agent's name shortens to leave room for the state: a fallback flag, which is never cut, and at least the first six columns of the status text after it. A clipped row that keeps its block stays shaded through its ellipsis to the right edge.
 Replay uses the terminal record for that launch id. After `/reload`, the row of an agent
 that is still running reads that agent's record and activity from the previous instance,
 so it keeps its live state. A launch without a live record or a known outcome reads
@@ -299,7 +300,7 @@ In pi's `/settings → TUI mode → fullscreen`, the observer supports:
 - A single-column scrollbar using pi's `│` track, `┃` thumb, and theme colors. The thumb becomes `█` while hovered or dragged. Track clicks page; holding and moving also drags.
 - pi's `/settings → Fullscreen scrollbar` preference applies to the observer: `auto` appears on scrolling or hovering and hides after one second of inactivity; `always` reserves a column and stays visible even when the conversation fits; `hidden` removes the rail and its mouse target. The observer reads the main session's settings when opened, without changing them.
 - Clickable footer controls for steering, stopping, Markdown mode, and closing. Stopping still takes two presses, as with `x`.
-- The conversation footer drops the line count and long navigation hints as the window narrows. Escape and any pending stop confirmation take priority.
+- The conversation footer drops the line count and long navigation hints as the window narrows. Escape and any pending stop confirmation take priority: `x again to STOP` shortens to `x again` once it no longer fits beside `Esc`, and stays clickable down to 11 columns of footer.
 - Keyboard navigation and steering as before. Mouse scrolling also works while composing a steering message.
 - The bottom divider stays pinned above the footer (and steering composer when open). While scrolled away, a centered `[ ↓ N new messages · Ctrl+End ]` indicator within the divider counts new conversation messages, not streaming updates. Before any arrive, it reads `[ ↓ Jump to latest message · Ctrl+End ]`. Click it or press `Ctrl+End` to resume following and clear the count, without losing an open steering draft.
 
@@ -929,7 +930,7 @@ A resumed agent gets a fresh budget: `max_turns` is counted from the resume prom
 | `aborted` | Hit the limit and never ended on a complete report | `✗` red |
 | `stopped` | User-initiated abort | `■` dim |
 
-The completion notice, the `Agent` row, FleetView and the widget all draw these marks, so each state reads the same without colour.
+The completion notice, FleetView, the widget and an `Agent` row drawn as a card (expanded, or failed) all draw these marks, so each state reads the same without colour. A collapsed `Agent` row leads with a status bullet instead, except for `◐`, which it draws too: see [the `Agent` tool row](#the-agent-tool-row).
 
 ## Concurrency
 

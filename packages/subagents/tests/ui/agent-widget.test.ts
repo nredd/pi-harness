@@ -1,5 +1,5 @@
 import { Theme as StockTheme } from "@earendil-works/pi-coding-agent";
-import xterm from "@xterm/headless";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentRecord, WidgetMode } from "../../src/types.ts";
@@ -13,25 +13,6 @@ import {
 	formatTokens,
 	type Theme,
 } from "../../src/ui/agent-widget.ts";
-
-/** Paint `text` in a headless terminal and read back each cell's character, color and faintness. */
-async function paintedCells(text: string) {
-	const terminal = new xterm.Terminal({ cols: 80, rows: 2, allowProposedApi: true });
-	await new Promise<void>((resolve) => terminal.write(text, resolve));
-	const line = terminal.buffer.active.getLine(0);
-	const cells: { char: string; color: number | "default"; faint: boolean }[] = [];
-	for (let column = 0; column < terminal.cols; column++) {
-		const cell = line?.getCell(column);
-		if (!cell?.getChars()) break;
-		cells.push({
-			char: cell.getChars(),
-			color: cell.isFgDefault() ? "default" : cell.getFgColor(),
-			faint: cell.isDim() !== 0,
-		});
-	}
-	terminal.dispose();
-	return cells;
-}
 
 describe("formatSessionTokens", () => {
 	const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
@@ -75,12 +56,13 @@ describe("fgRuns", () => {
 	it.each([false, true])("keeps the row color on both sides of a pre-styled run (faint dim: %s)", async (faint) => {
 		const theme = stockTheme(faint);
 		const stats = fgRuns(theme, "dim", ["3 tools", { styled: formatSessionTokens(1234, 70, theme, 2) }, "4s"], " · ");
-		const cells = await paintedCells(stats);
-		expect(cells.map((cell) => cell.char).join("")).toBe("3 tools · 1.2k tokens (70% · ⇊2) · 4s");
-		const percent = cells.findIndex((cell) => cell.char === "7");
+		const [row = []] = await paintRows([stats], 80);
+		const cells = row.filter((cell) => cell.text);
+		expect(cells.map((cell) => cell.text).join("")).toBe("3 tools · 1.2k tokens (70% · ⇊2) · 4s");
+		const percent = cells.findIndex((cell) => cell.text === "7");
 		for (const [column, cell] of cells.entries()) {
 			const own = column >= percent && column < percent + 3;
-			expect([column, cell.color, cell.faint]).toEqual([column, own ? WARNING : DIM, own ? false : faint]);
+			expect([column, cell.foreground, cell.faint]).toEqual([column, own ? WARNING : DIM, own ? false : faint]);
 		}
 	});
 

@@ -244,8 +244,11 @@ import {
 	AgentRowShell,
 	agentRowBgToken,
 	agentRowBullet,
+	agentRowStateWidth,
 	agentRowSummary,
+	deferredRow,
 	formatInteractionIdentity,
+	isFailedAgentRow,
 	isQuietAgentRow,
 	isRejectedDispatch,
 	keepRowTicking,
@@ -2888,90 +2891,91 @@ Terse command-style prompts produce shallow, generic work.
 			const state = context.state as AgentRowState | undefined;
 			const exportSnapshot = isExportCall(context) || Boolean(state?.exportSnapshot);
 			if (state && exportSnapshot) state.exportSnapshot = true;
-			const bgToken = agentRowBgToken(context);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const quiet = !exportSnapshot && isQuietAgentRow(context);
-			const tinted = !exportSnapshot && !quiet;
-			const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
 			const muted = (text: string) => theme.fg("muted", text);
 			const desc = typeof args.description === "string" ? args.description : "";
-			const name = renderAgentName(subagentType, theme, {
-				fallbackColor: quiet ? "accent" : "toolTitle",
-				plain: quiet,
-				restoreBackground: rowTint || undefined,
-				bold: true,
-			});
 			const requestedName = typeof args.name === "string" ? args.name : undefined;
 			const requestedResume = typeof args.resume === "string" ? args.resume : undefined;
 			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
-			// Stock Pi renders the call and result separately. Both components share
-			// state, so the call can display the live result on the same line.
-			const callView = new AgentCallView(
-				() => {
-					const record = state?.agentRowDetails?.agentId
-						? agentRowLive.getRecord(state.agentRowDetails.agentId)
-						: undefined;
-					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
-					const identity = formatInteractionIdentity(handle, requestedResume);
-					return {
-						marker: quiet
-							? agentRowBullet(state?.agentRowDetails, agentRowLive, theme, state?.rejected)
-							: context.expanded
-								? "▾"
-								: "▸",
-						target: name + (quiet && identity ? muted(identity) : identity),
-						description: desc ? muted(desc) : "",
-						quiet: quiet ? muted : undefined,
-						background: rowTint || undefined,
-					};
-				},
-				prompt,
-				theme,
-				state
-					? (width) =>
-							state.agentRowDetails
-								? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now(), width, !quiet)
-								: ""
-					: undefined,
-				state
-					? () => {
-							if (state.agentRowDetails) state.summaryPainted = true;
-						}
-					: undefined,
-			);
-			if (exportSnapshot) return callView;
-			if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
-			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
+			// Stock Pi renders the call before the result it shares state with, so whether the
+			// run failed, and with it the whole look of the row, is read when the row is drawn.
+			return deferredRow(() => {
+				const details = state?.agentRowDetails;
+				const failed = context.isError || isFailedAgentRow(details, agentRowLive, theme);
+				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
+				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
+				const tinted = !exportSnapshot && !quiet;
+				const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
+				const name = renderAgentName(subagentType, theme, {
+					fallbackColor: quiet ? "accent" : "toolTitle",
+					plain: quiet,
+					restoreBackground: rowTint || undefined,
+					bold: true,
+				});
+				// Both components share state, so the call can display the live result on the same line.
+				const callView = new AgentCallView(
+					() => {
+						const record = details?.agentId ? agentRowLive.getRecord(details.agentId) : undefined;
+						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
+						const identity = formatInteractionIdentity(handle, requestedResume);
+						return {
+							marker: quiet
+								? agentRowBullet(details, agentRowLive, theme, state?.rejected)
+								: context.expanded
+									? "▾"
+									: "▸",
+							target: name + (quiet && identity ? muted(identity) : identity),
+							description: desc ? muted(desc) : "",
+							quiet: quiet ? muted : undefined,
+							background: rowTint || undefined,
+							stateWidth: details && agentRowStateWidth(details, agentRowLive, theme, clock.now(), !quiet),
+						};
+					},
+					prompt,
+					theme,
+					state
+						? (width) => (details ? agentRowSummary(details, agentRowLive, theme, clock.now(), width, !quiet) : "")
+						: undefined,
+					state
+						? () => {
+								if (details) state.summaryPainted = true;
+							}
+						: undefined,
+				);
+				if (exportSnapshot) return callView;
+				if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
+				return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
+			});
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
-			const details = result.details as AgentDetails | undefined;
+			const given = result.details as Partial<AgentDetails> | undefined;
+			// Only a run with a status the row can draw is summarized. Pi reports pre-execution
+			// failures (extension block, abort, argument validation) as `{ content: [reason],
+			// details: {} }` with isError set, and a refused dispatch carries no run at all:
+			// those show the reason instead of an invented status (#199). So does anything else
+			// ("queued", or a status added later): raw text beats guessing at one.
+			const details =
+				!renderContext.isError && given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status)
+					? (given as AgentDetails)
+					: undefined;
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
-				state.agentRowDetails = renderContext.isError ? undefined : details;
-				state.rejected = !renderContext.isError && isRejectedDispatch(details);
+				state.agentRowDetails = details;
+				state.rejected = !renderContext.isError && isRejectedDispatch(given);
 				state.summaryPainted = false;
 			}
+			const failed = renderContext.isError || isFailedAgentRow(details, agentRowLive, theme);
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
-					: isQuietAgentRow({ expanded, isError: renderContext.isError })
+					: isQuietAgentRow({ expanded, isError: failed })
 						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
 						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
-								theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
+								theme.bg(agentRowBgToken({ isPartial, isError: failed }), line),
 							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-			// Pi reports pre-execution failures (extension block, abort, argument
-			// validation) as `{ content: [reason], details: {} }` with isError set —
-			// no status to render, so show the reason instead of inventing one (#199).
-			if (renderContext.isError || !details?.status) {
-				return wrapResult(new Text(text, 0, 0));
-			}
-			// Anything else ("queued", or a status added later) has no rendering of
-			// its own — raw text beats guessing at one.
-			if (!AGENT_ROW_STATUSES.has(details.status)) {
-				return wrapResult(new Text(text, 0, 0));
-			}
+			if (!details) return wrapResult(new Text(text, 0, 0));
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
 			return wrapResult(
