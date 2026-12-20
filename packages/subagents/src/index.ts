@@ -350,11 +350,17 @@ function textResult(msg: string, details?: AgentDetails) {
 
 /** A dispatch refused before anything spawned or was scheduled; its row draws the failure bullet. */
 function rejectedResult(msg: string) {
-	return { content: [{ type: "text" as const, text: msg }], details: REJECTED_DISPATCH as any };
+	return { content: [{ type: "text" as const, text: msg }], details: REJECTED_DISPATCH };
 }
 
 function errorResult(msg: string) {
 	return { ...textResult(msg), isError: true };
+}
+
+/** The agent's `@alias` when the alias is a valid handle shorter than `description`, else undefined. */
+function shorterHandle(alias: string, description: string): string | undefined {
+	const name = formatInteractionIdentity(alias, undefined).trim();
+	return name.startsWith("@") && name.length < description.length ? name : undefined;
 }
 
 /** Format an agent's lifetime token total, or "" when zero. */
@@ -692,9 +698,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (!expanded && !d.others?.length) {
 			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
 			if (record?.alias && record.description === d.description) {
-				const name = formatInteractionIdentity(record.alias, undefined).trim();
-				if (name.startsWith("@") && name.length < d.description.length)
-					return renderNotification({ ...d, description: name }, false, theme, showCost);
+				const name = shorterHandle(record.alias, d.description);
+				if (name) return renderNotification({ ...d, description: name }, false, theme, showCost);
 			}
 		}
 		return renderNotification(d, expanded, theme, showCost);
@@ -706,8 +711,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// result uses, not a second one. Custom entries with no registered renderer
 	// are silently dropped by the host, which is why this is registered at
 	// activation rather than lazily.
-	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, options, theme) =>
-		renderWorkflowEntryCard(entry.data, theme, options.expanded),
+	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
+		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {

@@ -177,7 +177,7 @@ export function formatCompactTokens(count: number): string {
 }
 
 /**
- * Format a token count with its unit: "1 tokens", "228 tokens", "33.8k tokens", "1.2M tokens".
+ * Format a token count with its unit: "1 token", "228 tokens", "33.8k tokens", "1.2M tokens".
  * The one place the unit is spelled, so a notice, a row and FleetView count the same way.
  */
 export function formatTokens(count: number): string {

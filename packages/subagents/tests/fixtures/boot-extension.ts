@@ -121,7 +121,6 @@ export function bootPi(flags: Record<string, boolean | string> = {}, options: Bo
 	};
 }
 
-/** A mock ExtensionContext — the second half of what a tool's `execute` receives. */
 /**
  * `ui.setWidget` as the host runs it: a widget factory is called as the widget is mounted, on a
  * `tui` whose prompt editor holds the keyboard.
@@ -138,6 +137,7 @@ export function mountWidget(_key: string, content?: unknown): void {
 	);
 }
 
+/** A mock ExtensionContext — the second half of what a tool's `execute` receives. */
 export function ctx(overrides: Record<string, unknown> = {}) {
 	return createRecordingContext({
 		// The interactive mode extensions normally run in. Set explicitly because
