@@ -968,7 +968,7 @@ When background agents complete, they notify the main agent. As in Claude Code, 
 | `smart` (default) | Single background spawns report immediately at the parent's next boundary; turns that spawn 2 or more background agents (including nested `Agent` calls via `codemode`) auto-group into one consolidated wakeup. Use `async` to always deliver completions individually. |
 | `group` | The background agents spawned in one parent turn report together, in one notification once all of them have finished. Fewer parent turns, at the cost of an early result waiting for the slowest sibling. |
 
-**Timeout behavior (`group`):** a 30-second timeout starts after the first agent of a group completes. If not all agents finish in time, a partial notification is sent with completed results and remaining agents continue with a shorter 15-second re-batch window for stragglers.
+**Timeout behavior (`group`):** a 30-second timeout starts after the first agent of a group completes, on the extension's clock (the one a host injects with `createSubagentsExtension({ clock })`, shared with the completion outbox). If not all agents finish in time, a partial notification is sent with completed results and remaining agents continue with a shorter 15-second re-batch window for stragglers.
 
 **Configuration:**
 - Configure join mode in `/agents` → Settings → Join mode

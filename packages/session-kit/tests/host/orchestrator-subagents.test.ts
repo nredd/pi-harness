@@ -19,6 +19,7 @@ import { deferred, GoalStack } from "./goal-support.ts";
 
 const HOUR = 3_600_000;
 const NOTICE = "subagent-notification";
+const NUDGE = "session-kit:orchestrator-watchdog";
 
 /** One assistant message of real background Agent requests; each name is also the child's prompt, which picks its gate. */
 function spawn(...names: string[]) {
@@ -149,7 +150,14 @@ describe("orchestrator watchdog with real subagents", () => {
 		return done.promise;
 	}
 
-	const runs = (h: Harness) => h.eventsOfType("agent_start").length;
+	/** Parent runs that settled: a nudge continuing a run at its own yield is not another one. */
+	const runs = (h: Harness) => h.eventsOfType("agent_settled").length;
+	/** The id the real `subagents:created` event gave the child described `name`. */
+	function idOf(name: string): string {
+		const id = ids.get(name);
+		if (!id) throw new Error(`Child '${name}' was not created`);
+		return id;
+	}
 	const kinds = (h: Harness) =>
 		h.sessionManager.getBranch().flatMap((entry) => (entry.type === "custom_message" ? [entry.customType] : []));
 
@@ -169,7 +177,7 @@ describe("orchestrator watchdog with real subagents", () => {
 		await Promise.all([entered.get("one")?.promise, entered.get("two")?.promise]);
 		const stopped = settled("two");
 		// The stop a viewer's `x` makes: no `stop_subagent` call, so the record is a human stop.
-		events.emit("subagents:rpc:stop", { requestId: "stop-two", agentId: ids.get("two") });
+		events.emit("subagents:rpc:stop", { requestId: "stop-two", agentId: idOf("two") });
 		await stopped;
 		expect(failed).toEqual([expect.objectContaining({ description: "two", status: "stopped" })]);
 		const finished = settled("one");
@@ -198,6 +206,86 @@ describe("orchestrator watchdog with real subagents", () => {
 		expect(row).toContain("■ two");
 		expect(row).toContain("✓ one");
 		expect(row).not.toContain("✗");
+	});
+
+	describe("one wave", () => {
+		/** Dispatch two grouped children under an armed watchdog and wait until both are running. */
+		async function dispatch(after: Parameters<Harness["setResponses"]>[0], names = ["one", "two"]) {
+			const h = await start(names);
+			h.setResponses([
+				spawn(...names),
+				...reconcileTurn("external_wait"),
+				fauxAssistantMessage("dispatched"),
+				...after,
+			]);
+			await h.session.prompt("/orchestrator run the wave");
+			await Promise.all(names.map((name) => entered.get(name)?.promise));
+			expect(runs(h)).toBe(1);
+			return h;
+		}
+
+		/** Let the child described `name` finish and publish its completion. */
+		async function finish(name: string): Promise<void> {
+			const done = settled(name);
+			gates.get(name)?.resolve();
+			await done;
+		}
+
+		const wake = [fauxAssistantMessage("read the wave"), ...reconcileTurn("owner_wait"), fauxAssistantMessage("done")];
+
+		it("wakes the parent once when its completions arrive inside the group hold", async () => {
+			const h = await dispatch([...wake, fauxAssistantMessage("unexpected extra turn")], ["one", "two", "three"]);
+			await finish("one");
+			// The first completion is material, but its notice is held for its siblings: no turn of its own.
+			await advanceQuietly(h, stack.clock, 10_000);
+			// Each later completion waits for the same notice afresh.
+			await finish("two");
+			await advanceQuietly(h, stack.clock, 10_000);
+			await finish("three");
+			await tick(h, stack.clock, 200);
+			// One run: the grouped notice, then the reconcile nudge at that run's own yield.
+			expect(runs(h)).toBe(2);
+			expect(kinds(h)).toEqual([NOTICE, NUDGE]);
+			expect(spoken(h)).toEqual(["dispatched", "read the wave", "done"]);
+			await advanceQuietly(h, stack.clock, 33 * HOUR);
+			expect(h.getPendingResponseCount()).toBe(1);
+		});
+
+		it("wakes once for the partial notice when a sibling outlasts the hold, then once for the straggler", async () => {
+			const h = await dispatch([...wake, ...wake, fauxAssistantMessage("unexpected extra turn")]);
+			await finish("one");
+			await advanceQuietly(h, stack.clock, 29_999);
+			// The 30-second group hold expires, then the outbox's idle hold: one partial notice.
+			await advanceQuietly(h, stack.clock, 1);
+			await tick(h, stack.clock, 200);
+			expect(runs(h)).toBe(2);
+			expect(kinds(h)).toEqual([NOTICE, NUDGE]);
+			await advanceQuietly(h, stack.clock, HOUR);
+			await finish("two");
+			await tick(h, stack.clock, 200);
+			expect(runs(h)).toBe(3);
+			expect(kinds(h)).toEqual([NOTICE, NUDGE, NOTICE, NUDGE]);
+			await advanceQuietly(h, stack.clock, 33 * HOUR);
+			expect(h.getPendingResponseCount()).toBe(1);
+		});
+		it("keeps a held completion out of an unrelated turn, and nudges once the parent reads the result", async () => {
+			const h = await dispatch([]);
+			await finish("one");
+			h.setResponses([fauxAssistantMessage("noted")]);
+			await h.session.prompt("an unrelated question");
+			expect(kinds(h)).toEqual([]);
+			await advanceQuietly(h, stack.clock, 4_000);
+			h.setResponses([
+				toolCalls({ name: "get_subagent_result", args: { agent_id: idOf("one") } }),
+				fauxAssistantMessage("read one"),
+				...reconcileTurn("external_wait"),
+				fauxAssistantMessage("reconciled"),
+			]);
+			await h.session.prompt("read the first result");
+			expect(kinds(h)).toEqual([NUDGE]);
+			expect(spoken(h).slice(-2)).toEqual(["read one", "reconciled"]);
+			await advanceQuietly(h, stack.clock, 33 * HOUR);
+		});
 	});
 
 	describe("a reload", () => {
@@ -272,7 +360,7 @@ describe("orchestrator watchdog with real subagents", () => {
 			await h.session.prompt("/orchestrator-watchdog resume");
 			await tick(h, stack.clock, 4_000);
 			expect(spoken(h).at(-1)).toBe("reconciled after resume");
-			expect(kinds(h)).toEqual(["session-kit:orchestrator-watchdog"]);
+			expect(kinds(h)).toEqual([NUDGE]);
 		});
 
 		it("still gets a completion held through it as a turn, with no nudge from the suspended watchdog", async () => {
@@ -311,7 +399,7 @@ describe("orchestrator watchdog with real subagents", () => {
 			await h.session.prompt("write a short status report");
 			expect(h.eventsOfType("agent_settled").at(-1)?.aborted).toBe(false);
 			expect(spoken(h).slice(-2)).toEqual(["status report", "reconciled"]);
-			expect(kinds(h)).toEqual(["session-kit:orchestrator-watchdog"]);
+			expect(kinds(h)).toEqual([NUDGE]);
 			expect(await status(h)).toBe("orchestrator watchdog: active, epoch 1");
 		});
 

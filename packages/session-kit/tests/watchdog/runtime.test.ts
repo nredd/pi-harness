@@ -694,6 +694,36 @@ describe("watchdog runtime", () => {
 		}
 	});
 
+	/** A background agent this session saw start and finish; its completion notice is still due. */
+	const finishBackground = (id: string, settleSeq: number): void => {
+		events.emit("subagents:created", { id, isBackground: true });
+		events.emit("subagents:started", { id });
+		events.emit("subagents:completed", { id, wakesParent: true, settleSeq });
+	};
+
+	it("waits one re-check for a completion notice, then wakes without it", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("external_wait"),
+			fauxAssistantMessage("waiting"),
+			...reconcileTurn("external_wait"),
+			fauxAssistantMessage("no notice came"),
+			...reconcileTurn("external_wait"),
+			fauxAssistantMessage("prompt again"),
+		]);
+		await session.session.prompt("/orchestrator drive the queue");
+		finishBackground("held-1", 1);
+		await advanceBy(4_000);
+		await advanceBy(29_999);
+		expect(spoken(session)).toEqual(["waiting"]);
+		await advanceBy(1);
+		expect(spoken(session)).toEqual(["waiting", "no notice came"]);
+		// The notice that never came no longer holds anything: the next event wakes at the prompt cadence.
+		events.emit("subagents:completed", { id: "plain-2", wakesParent: true, settleSeq: 2 });
+		await advanceBy(4_000);
+		expect(spoken(session)).toEqual(["waiting", "no notice came", "prompt again"]);
+	});
+
 	it("recovers in the same turn when an event makes a checkpoint stale", async () => {
 		const session = await start();
 		let staleError = "";

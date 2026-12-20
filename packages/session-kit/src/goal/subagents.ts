@@ -66,6 +66,11 @@ export class SubagentTracker {
 		this.unannounced.clear();
 	}
 
+	/** Background agents that finished and whose completion notice has not been seen yet. */
+	awaitingNotice(): number {
+		return this.unannounced.size;
+	}
+
 	busy(): number {
 		return this.running.size + this.unannounced.size;
 	}

@@ -39,8 +39,21 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let timer: TimerHandle | undefined;
 	let context: ExtensionContext | undefined;
 	let detach: (() => void)[] = [];
-	/** Agents this session saw start, for the reload notice; it outlives an assignment. */
+	/** Agents this session saw start, and which of their completion notices are still due; it outlives an assignment. */
 	const agents = new SubagentTracker();
+	/** Whether the last wake already waited one re-check for an undelivered completion notice. */
+	let noticeWaited = false;
+	/**
+	 * A finished background agent's notice starts the parent turn that reads its result, and that turn's
+	 * own yield carries the nudge: a wake ahead of it would be a second turn for the same completion.
+	 * So a wake waits one blocked re-check for the notice. One still undelivered then is not coming
+	 * (its result was read some other way), and the wake proceeds.
+	 */
+	const holdForNotice = (): boolean => {
+		noticeWaited = agents.awaitingNotice() > 0 && !noticeWaited;
+		if (!noticeWaited) agents.announced();
+		return noticeWaited;
+	};
 	let pendingInvocation: string | undefined;
 	let inputSeq = 0;
 	/** Whether the pending timer was created at the slow blocked cadence. */
@@ -95,7 +108,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			() => {
 				timer = undefined;
 				const ctx = context;
-				if (state && ctx && eligible(ctx)) {
+				if (state && ctx && eligible(ctx) && !holdForNotice()) {
 					state = unblock(state);
 					// A running turn evaluates at its own yield; a wake never interrupts it.
 					if (ctx.isIdle() && !ctx.hasPendingMessages() && evaluate(ctx, state))
@@ -138,6 +151,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				pi.events.on(kind, (raw) => {
 					const data = raw as { id?: unknown; settleSeq?: unknown; wakesParent?: unknown } | null;
 					if (typeof data?.id !== "string" || data.wakesParent !== true || typeof data.settleSeq !== "number") return;
+					// Each completion restarts the wait for its notice.
+					noticeWaited = false;
 					noteMaterialEvent(eventId.agent(data.id, data.settleSeq));
 				}),
 			);
@@ -262,7 +277,9 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				settle.continue ||
 				settle.outcome !== "completed" ||
 				settle.context.pendingMessages.length ||
-				ctx.hasPendingMessages()
+				ctx.hasPendingMessages() ||
+				// The notice's own turn carries the nudge; the wake timer covers a notice that never comes.
+				agents.awaitingNotice() > 0
 			)
 				return;
 			if (!evaluate(ctx, state)) return;
@@ -272,7 +289,12 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			};
 		}),
 	);
+	// The notices were delivered, or the results read: nothing is left for a wake to wait for.
+	pi.on("tool_execution_end", (event) => {
+		if (event.toolName === "get_subagent_result") agents.announced();
+	});
 	pi.on("message_end", ({ message }) => {
+		if ((message as { customType?: string }).customType === "subagent-notification") agents.announced();
 		const msg = message as {
 			customType?: string;
 			details?: { id?: unknown; firstLine?: unknown; lastLine?: unknown; status?: unknown };

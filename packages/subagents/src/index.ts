@@ -929,52 +929,56 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 
 	// ---- Group join manager (`group` join mode only) ----
-	const groupJoin = new GroupJoinManager((records, partial) => {
-		for (const r of records) {
-			agentActivity.delete(r.id);
-			widget.markFinished(r.id);
-			fleet.onAgentFinished(r.id);
-		}
+	const groupJoin = new GroupJoinManager(
+		(records, partial) => {
+			for (const r of records) {
+				agentActivity.delete(r.id);
+				widget.markFinished(r.id);
+				fleet.onAgentFinished(r.id);
+			}
 
-		const members = records
-			.filter((r) => !r.resultConsumed)
-			.flatMap((r) => {
-				try {
-					return [snapshotNotice(r, GROUP_PREVIEW_RESULT_CHARS)];
-				} catch {
-					return []; /* as in sendIndividualNudge */
-				}
-			});
-		// Only the preview needs the pointer; a clipped full result carries its own.
-		const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
-		if (members.length > 0) {
-			outbox.add({
-				ids: members.map((m) => m.id),
-				resultChars: resultCharsOf(members),
-				build: (ids, caps) => {
-					const unread = members.filter((m) => ids.includes(m.id));
-					const rendered = unread.map((m) => ({ id: m.id, ...m.render(caps[m.id]) }));
-					const notifications = rendered.map((m) => m.text).join("\n\n");
-					const delivered = rendered.filter((m) => m.delivered).map((m) => m.id);
-					const noticed = rendered.filter((m) => m.complete).map((m) => m.id);
-					const label = partial
-						? `${unread.length} agent(s) finished (partial — others still running)`
-						: `${unread.length} agent(s) finished`;
+			const members = records
+				.filter((r) => !r.resultConsumed)
+				.flatMap((r) => {
+					try {
+						return [snapshotNotice(r, GROUP_PREVIEW_RESULT_CHARS)];
+					} catch {
+						return []; /* as in sendIndividualNudge */
+					}
+				});
+			// Only the preview needs the pointer; a clipped full result carries its own.
+			const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
+			if (members.length > 0) {
+				outbox.add({
+					ids: members.map((m) => m.id),
+					resultChars: resultCharsOf(members),
+					build: (ids, caps) => {
+						const unread = members.filter((m) => ids.includes(m.id));
+						const rendered = unread.map((m) => ({ id: m.id, ...m.render(caps[m.id]) }));
+						const notifications = rendered.map((m) => m.text).join("\n\n");
+						const delivered = rendered.filter((m) => m.delivered).map((m) => m.id);
+						const noticed = rendered.filter((m) => m.complete).map((m) => m.id);
+						const label = partial
+							? `${unread.length} agent(s) finished (partial — others still running)`
+							: `${unread.length} agent(s) finished`;
 
-					const [first, ...rest] = unread;
-					const details = first!.details;
-					if (rest.length > 0) details.others = rest.map((m) => m.details);
-					return {
-						content: `Background agent group completed: ${label}\n\n${notifications}${trailer}`,
-						details,
-						...(delivered.length > 0 ? { delivered } : {}),
-						...(noticed.length > 0 ? { noticed } : {}),
-					};
-				},
-			});
-		}
-		widget.update();
-	}, 30_000);
+						const [first, ...rest] = unread;
+						const details = first!.details;
+						if (rest.length > 0) details.others = rest.map((m) => m.details);
+						return {
+							content: `Background agent group completed: ${label}\n\n${notifications}${trailer}`,
+							details,
+							...(delivered.length > 0 ? { delivered } : {}),
+							...(noticed.length > 0 ? { noticed } : {}),
+						};
+					},
+				});
+			}
+			widget.update();
+		},
+		30_000,
+		clock,
+	);
 
 	/** Helper: build event data for lifecycle events from an AgentRecord. */
 	function buildEventData(record: AgentRecord) {

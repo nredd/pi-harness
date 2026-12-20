@@ -173,7 +173,13 @@ still has to be evaluated, and none otherwise. No event cancels it without re-ev
 never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
 the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
 until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
-evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
+evaluated at its own yield. One completion, or one wave whose completions `pi-subagents` joins into one
+notice, wakes the root once: while a finished background agent's completion notice is still undelivered, no
+nudge is sent, neither by a wake nor at the yield of an unrelated turn. The notice starts the turn that
+reads the results, and the nudge follows at that turn's own yield. A wake waits one 30-second re-check per
+completion for the notice; if it has still not been delivered (the result was read some other way), the wake
+proceeds without it. A delivered notice or a `get_subagent_result` call ends the wait. Only agents whose
+start this session saw are waited for. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
 it unblocks. State is in-process only and is discarded on session switch, reload or
 shutdown. A `/reload` that discards an assignment (other than a stopped one) while agents this session
 started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
