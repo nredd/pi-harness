@@ -142,25 +142,34 @@
 			"properties": { "metric": { "const": "chain-index" }, "direction": { "const": "asc" } }
 		},
 		"policy": {
+			"description": "A versioned routing policy, mutually exclusive with strategy. Every kind compiles to one rule: what to rank by and when a session stays. strict-priority and remaining-balanced are aliases of lexicographic: each name keeps parsing, compiles to the same rule as its long form, and no config file is rewritten.",
 			"oneOf": [
 				{
+					"description": "First eligible chain entry on every request, continuations included. Alias of lexicographic with by: [{\"metric\":\"chain-index\",\"direction\":\"asc\"}].",
 					"type": "object",
 					"additionalProperties": false,
 					"required": ["version", "kind"],
 					"properties": { "version": { "const": 1 }, "kind": { "const": "strict-priority" } }
 				},
 				{
+					"description": "Most remaining fraction of the binding window. Alias of lexicographic with by: [{\"metric\":\"remaining\",\"window\":\"binding\",\"direction\":\"desc\"},{\"metric\":\"chain-index\",\"direction\":\"asc\"}] and the same switchMargin and stickiness.",
 					"type": "object",
 					"additionalProperties": false,
 					"required": ["version", "kind"],
 					"properties": {
 						"version": { "const": 1 },
 						"kind": { "const": "remaining-balanced" },
-						"switchMargin": { "type": "number", "minimum": 0, "maximum": 1 },
+						"switchMargin": {
+							"description": "Default 0, as for lexicographic: every prompt goes to the best member. Set it to hold a session.",
+							"type": "number",
+							"minimum": 0,
+							"maximum": 1
+						},
 						"stickiness": { "enum": ["none", "continuation"] }
 					}
 				},
 				{
+					"description": "Remaining fraction per share of time left to a fixed reset, with new sessions spread by dispatch heat among the members within switchMargin of the best. Not an alias: no other kind ranks this way.",
 					"type": "object",
 					"additionalProperties": false,
 					"required": ["version", "kind"],
@@ -173,6 +182,7 @@
 					}
 				},
 				{
+					"description": "The rule strict-priority and remaining-balanced are aliases of. by ranks on the remaining fraction of the binding or a named window, then chain index, or on chain index alone. On the binding window it is remaining-balanced; on chain index alone, with stickiness left at its default none, it is strict-priority.",
 					"type": "object",
 					"additionalProperties": false,
 					"required": ["version", "kind", "by"],
@@ -211,7 +221,10 @@
 			"required": ["chain"],
 			"properties": {
 				"name": { "type": "string" },
-				"strategy": { "enum": ["ordered", "balanced"] },
+				"strategy": {
+					"description": "Legacy strategy, mutually exclusive with policy. Compiles to the same kind of rule as a policy: ordered ranks by chain order, balanced by remaining fraction per share of time left to a fixed reset.",
+					"enum": ["ordered", "balanced"]
+				},
 				"policy": { "$ref": "#/definitions/policy" },
 				"exhaustionPolicy": { "enum": ["wait", "fail"] },
 				"maxWaitMinutes": { "type": "number", "exclusiveMinimum": 0 },

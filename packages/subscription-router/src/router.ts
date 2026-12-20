@@ -1,10 +1,12 @@
 /**
  * Chain routing for the `router/<profile>` virtual models.
  *
- * Eligibility never touches the network: a chain entry is skipped when a
- * confirmed exhaustion mark covers it, or when cached usage already shows its
- * window exhausted. Stale or missing usage fails open. Retries never confirm
- * evidence (cuts R2-R4, D3): the extension keeps the failed model via `retain`.
+ * Eligibility never touches the network: a chain entry is skipped when its
+ * provider is denied, when an allowance clamp covers its quota group, or when
+ * cached usage already shows a blocking window full. Missing usage fails open,
+ * and so does stale usage without a known reset still ahead. Retries never
+ * confirm evidence (cuts R2-R4, D3): the extension keeps the failed model via
+ * `retain`.
  */
 
 import type { Api, AssistantMessage, Message, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";

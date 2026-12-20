@@ -4,6 +4,7 @@ import type { Profile, Strategy } from "../src/config.ts";
 import { DEFAULTS } from "../src/defaults.ts";
 import { type Knowledge, STALE_GRACE_MS, toKnowledge } from "../src/observation.ts";
 import {
+	canonicalPolicy,
 	compilePolicy,
 	evaluateDecision,
 	evaluateObservation,
@@ -233,6 +234,29 @@ describe("compilePolicy", () => {
 			expect(compilePolicy(profile({ policy: { version: 1, kind: "remaining-balanced" } }))).toStrictEqual(
 				compilePolicy(profile({ policy: { version: 1, kind: "lexicographic", by } })),
 			);
+	});
+
+	it("states each alias as the lexicographic policy it stands for, with its knobs", () => {
+		const strict: PolicyV1 = { version: 1, kind: "strict-priority" };
+		expect(canonicalPolicy(strict)).toStrictEqual({ version: 1, kind: "lexicographic", by: [chainKey] });
+		// The alias is not rewritten: the configured policy keeps its own name.
+		expect(strict).toStrictEqual({ version: 1, kind: "strict-priority" });
+		for (const switchMargin of [undefined, 0, 0.2, 1])
+			for (const stickiness of [undefined, "none", "continuation"] as const) {
+				const knobs = {
+					...(switchMargin === undefined ? {} : { switchMargin }),
+					...(stickiness === undefined ? {} : { stickiness }),
+				};
+				const alias: PolicyV1 = { version: 1, kind: "remaining-balanced", ...knobs };
+				const long: PolicyV1 = { version: 1, kind: "lexicographic", by: [remainingKey, chainKey], ...knobs };
+				expect(canonicalPolicy(alias)).toStrictEqual(long);
+				expect(canonicalPolicy(long)).toBe(long);
+				const [short, spelled] = [alias, long].map((policy) => compilePolicy(profile({ policy })));
+				expect(short).toStrictEqual(spelled);
+				expect(JSON.stringify(toCompiledV1(short as PolicySpec))).toBe(
+					JSON.stringify(toCompiledV1(spelled as PolicySpec)),
+				);
+			}
 	});
 
 	it("reads a hand-stated expansion back with today's defaults", () => {

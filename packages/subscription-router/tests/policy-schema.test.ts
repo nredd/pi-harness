@@ -345,3 +345,77 @@ it("accepts durationHours, weekly calendarReset, and diversity-balanced policy i
 		expect(() => parseConfig(badDoc)).toThrow();
 	}
 });
+
+const chainKey = { metric: "chain-index", direction: "asc" };
+const remainingKey = { metric: "remaining", window: "binding", direction: "desc" };
+
+it.each([
+	{ version: 1, kind: "strict-priority" },
+	{ version: 1, kind: "lexicographic", by: [chainKey] },
+	{ version: 1, kind: "remaining-balanced" },
+	{ version: 1, kind: "remaining-balanced", switchMargin: 0.2, stickiness: "none" },
+	{ version: 1, kind: "lexicographic", by: [remainingKey] },
+	{ version: 1, kind: "lexicographic", by: [remainingKey, chainKey], switchMargin: 0.2, stickiness: "none" },
+])("loads a config that names either alias as it was written: %j", (policy) => {
+	const document = { profiles: { test: { policy, chain: [{ model: "p/a" }] } } };
+	const written = JSON.stringify(document);
+	expect(Check(schema, document)).toBe(true);
+	// Nothing is renamed or expanded: the profile holds the policy under the name the file gave it.
+	expect(parseConfig(document)).toStrictEqual([
+		{ id: "test", name: "Router test", chain: [{ provider: "p", id: "a" }], policy },
+	]);
+	expect(JSON.stringify(document)).toBe(written);
+});
+
+it("describes the aliases in the shipped schema", () => {
+	const { description, oneOf } = (
+		schema as unknown as {
+			definitions: {
+				policy: { description: string; oneOf: { description: string; properties: { kind: { const: string } } }[] };
+			};
+		}
+	).definitions.policy;
+	const described = Object.fromEntries(oneOf.map((branch) => [branch.properties.kind.const, branch.description]));
+	expect(Object.keys(described)).toEqual([
+		"strict-priority",
+		"remaining-balanced",
+		"diversity-balanced",
+		"lexicographic",
+	]);
+	for (const kind of ["strict-priority", "remaining-balanced", "lexicographic"]) expect(description).toContain(kind);
+	expect(description).toMatch(/aliases of lexicographic/);
+	// Each alias names its long form, as JSON a reader can paste; the long form names both aliases.
+	expect(described["strict-priority"]).toContain(`Alias of lexicographic with by: [${JSON.stringify(chainKey)}]`);
+	expect(described["remaining-balanced"]).toContain(
+		`Alias of lexicographic with by: [${JSON.stringify(remainingKey)},${JSON.stringify(chainKey)}]`,
+	);
+	expect(described.lexicographic).toMatch(/strict-priority and remaining-balanced are aliases of/);
+	expect(described["diversity-balanced"]).toContain("Not an alias");
+});
+
+it("ships each example under the alias its name states", () => {
+	const document = JSON.parse(readFileSync(new URL("../examples/policies.json", import.meta.url), "utf8"));
+	const shipped = Object.fromEntries(parseConfig(document).map((profile) => [profile.id, profile]));
+	const spelled = (policy: unknown) =>
+		compilePolicy(parseConfig({ profiles: { test: { policy, chain: [{ model: "p/a" }] } } })[0] as never);
+	const compiled = (id: string) => {
+		const profile = shipped[id];
+		if (!profile) throw new Error(`missing ${id}`);
+		expect(profile.name).toContain(profile.policy?.kind);
+		expect(profile.name).toMatch(/lexicographic/);
+		return compilePolicy(profile);
+	};
+	expect(compiled("priority-example")).toStrictEqual(spelled({ version: 1, kind: "lexicographic", by: [chainKey] }));
+	expect(compiled("remaining-example")).toStrictEqual(
+		spelled({
+			version: 1,
+			kind: "lexicographic",
+			by: [remainingKey, chainKey],
+			switchMargin: 0,
+			stickiness: "continuation",
+		}),
+	);
+	expect(compiled("lexicographic-example")).toStrictEqual(
+		spelled({ version: 1, kind: "remaining-balanced", switchMargin: 0.2, stickiness: "none" }),
+	);
+});

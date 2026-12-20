@@ -1,8 +1,8 @@
 # pi-subscription-router
 
 `router/<profile>` virtual models route requests across API and subscription models using cached
-quota, confirmed exhaustion and explicit per-profile policy. Start with [installation and configuration](#standalone-use),
-then [routing policies](#routing-policies-v1).
+quota and an explicit per-profile policy. Start with [installation and configuration](#standalone-use),
+then the [routing policy](#routing-policy).
 
 The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
 See the [monorepo development commands](../../README.md).
@@ -341,6 +341,12 @@ what changed, when it can differ and what it leaves alone.
   - The `diversity-balanced` simulator row: 145 warm switches to 139, 11 limit hits to 9, pay-per-token
     share 16.1% to 16.3%
 
+- #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
+  which they already compiled equal to. Each decision still records the `kind` its profile was
+  configured with, so no choice, record, snapshot, oracle comparison, simulator row or hidden-limit
+  figure moved. The shipped schema gains `description` keys and the profiles of
+  `examples/policies.json` gain a `name`; neither is read by routing.
+
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
 outcomes were dropped by D4 and R2-R6). Git blob pins prove the reference source is unchanged; the oracle never delegates to
@@ -373,9 +379,9 @@ because any tool rewrite would violate the byte pins.
 The extension uses Pi and typebox as host peers. Its package contract loads the installed archive in isolation.
 
 Pi (>= 0.99) presents each profile as a `router/<profile>` virtual model.
-Each profile has a chain of physical models and an optional routing strategy. Ordered routing
-(default) picks the first eligible model. Balanced routing spends fresh cached quota according
-to remaining capacity and reset timing, without adding network reads or changing quota blocks.
+Each profile has a chain of physical models and an optional [routing policy](#routing-policy).
+By default the first eligible model in chain order answers. The other policies rank the eligible
+models on cached quota, without adding network reads or changing quota blocks.
 
 Install:
 
@@ -405,7 +411,7 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
 | `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All eight use `policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" }` and `exhaustionPolicy: "wait"`. See [balanced scoring](#routing-with-legacy-strategies)
+All eight use `policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" }` and `exhaustionPolicy: "wait"`. See the [routing policy](#routing-policy)
 for selection and `/router explain cheap` for a fresh forecast.
 
 Provider order breaks fresh ties. The default order is `google-ai-ultra`, `anthropic`,
@@ -443,18 +449,10 @@ global subagent tier bindings take precedence.
 Before configuring a chain, review the [provider expectations](#chain-entry-provider-expectations)
 for API-key-backed and consumer-subscription-backed entries.
 
-- `strategy` (`"ordered"` default, or `"balanced"`) selects chain-order routing or reset-aware balancing. Opt in per profile, e.g. `"strategy": "balanced"`; arbitrary chain lengths and providers work, unknown collectors remain usable fallbacks
+- `strategy` (`"ordered"` default, or `"balanced"`) or a versioned `policy` selects how the chain is ranked and when a session stays: see [policies](#policies). The two keys are mutually exclusive. Arbitrary chain lengths and providers work, and a provider with no usage reading remains a usable fallback
 - `exhaustionPolicy` (`"wait"` default, or `"fail"`) says what a dispatcher that can wait (pi-subagents background jobs) does when every quota-eligible entry is exhausted: park until the earliest reset, or fail now. `maxWaitMinutes` (default unlimited) caps how far ahead a reset may be waited for, and a reset that is unknown always fails. Foreground requests cannot wait and fail either way
 - `thinking` pins that entry's level. Without it the selected level passes through
 - With `enabledModels` / scoped models, add `router/<profile>` there too
-
-Versioned policies are explicit opt-ins: `policy: {"version":1,"kind":"strict-priority"}`
-provides unconditional chain priority at allocation boundaries; `remaining-balanced` balances the
-binding raw remaining percentage, not reset-normalized headroom. A bounded `lexicographic` form,
-continuation stickiness and configurable prompt margin are also available. Do not combine `policy`
-with `strategy`. Semantics, schema and cached `/router explain <profile> [--json]` diagnostics are
-[here](#routing-policies-v1); opt-in examples are [here](examples/policies.json). Existing examples and
-legacy strategies keep their behavior and serialized decisions.
 
 ### Provider declarations
 
@@ -472,87 +470,9 @@ Merge declarations from [here](examples/providers.json) into an existing config,
   client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and has no usage reading unless windows are declared.
 
 A subscription that no collector measures (`google-ai-ultra`, `xai`, `github-copilot`, `openai` OAuth
-without a collector) states no limit, and the router assumes none: no number, no discount, no size
-or confidence factor. Until the provider has refused a request its limit is unknown:
-
-- `/router status` shows `fallback: usage missing` for its models, and the provider has no row in
-  `router:rpc:usage` views and none in the footer. With `auto: true` one more status line says what
-  it was sent and nothing else: `limit not observed; 84 requests, 1.2M tokens in 30d`.
-- It ranks after every measured provider, including a nearly exhausted one, and ties with pay-per-token
-  keys; chain order decides among them.
-- With `auto: true` its requests are still ledgered, and a terminal allowance `429` still blocks it
-  (`allowance exhausted`) until the reset.
-
-#### Learned limits
-
-With `auto: true`, the router learns such a provider's limit from the provider's own refusals. One
-failed turn is the price of learning a limit, and of learning that it dropped.
-
-- **Learn.** A recognised quota refusal that names a period (`monthly` or `per month` is 30 d,
-  `weekly` 7 d, `daily`, `today's` or `per day` 24 h, `N-hour` N h) stores a level for that quota
-  group and period: the requests and billable tokens the group had sent in the period, less its last
-  answered request, which the provider admitted while still under the limit. The period is measured
-  from `resetAt - period` when the refusal states a reset inside it, else over the last `period`. A
-  `session` wording names no length and teaches nothing; so does a refusal with nothing sent before
-  the last request, and a period longer than the ledger's 35 days. The clamp applies either way.
-- **Raise.** A success that started from more usage than the level raises each learned unit to where
-  it started. A success never creates a level and never lowers one.
-- **Replace.** A refusal that measures at or below the level in every learned unit replaces it: the
-  plan was downgraded, or other clients are spending the same allowance. A refusal that measures
-  above it in some unit changes nothing but the level's time.
-- **Rank and block.** Each level is one `kind: "rolling"` provider window named after its period
-  (`5h`, `24h`, `7d`, `30d`), `basis: "inferred"`, with `usedPercent` from whichever unit is fuller,
-  the level in `quantity.limit` and the refusal's time in `learnedAt`. The provider then has a
-  percentage, ranks like a measured one (`~score 0.380, limiting 24h (estimated)`), blocks at 100%
-  until enough usage ages out, and has a `router:rpc:usage` row. Status says
-  `~62% of 24h (learned 12 Dec)`, the day in UTC; the footer shows the window like any other with an
-  inferred span. A unit that counted nothing when the level was learned (a reporter that sends no
-  token usage) is not learned and not measured.
-- A level outlives the clamp: the success that clears a clamp leaves it.
-- **Re-check.** A level blocks for the longer of seven days and its period after the refusal that
-  last set or confirmed it (`at`). After that its window says `blocks: false`: it still ranks on its
-  percentage, at score 0.000 when full, and no longer makes the provider ineligible. Status then
-  says `at least 49 requests/24h, re-checking`. The re-check is the next ordinary request that
-  routes there; nothing probes early or on a schedule. If the limit was raised, requests above the
-  level are answered and raise it. The next refusal stores what it measures by the rules above and
-  dates the level, and it blocks again for the same span: one failed turn per span when the limit
-  did not move. A refusal that measures nothing dates the stored level and leaves its counts. A
-  success never dates a level, so a raised level stays `re-checking` until the provider refuses.
-  A full window at score 0.000 ranks behind every measured member with anything left, so with such
-  a member in the chain the re-check waits until that member is blocked or absent.
-- **Forget.** `/router reset` deletes every learned level and `last`, beside the clamps, cooldowns
-  and denials it already cleared. The provider is unknown again: no window, no percentage,
-  `limit not observed; ...` in status. Its usage counts stay. Use it when a level was learned low
-  and seven days is too long to wait. Like every ledger change it is applied to the file as read at
-  that moment: a write from another process in the same instant can put the levels back, and the
-  reset is then lost and has to be run again. The next refusal after a reset has no last request to
-  leave out, so it stores everything sent in the period.
-- Two processes whose clocks disagree pay one refusal between them, not one each: a level dated
-  ahead of a process's own clock blocks there, and `at` only moves forward. Each process then stops
-  blocking by its own clock.
-- Declared `windows` are the user's statement of the limit: a provider with any learns nothing, and a
-  level stored before they were declared is ignored. A provider with a collector learns nothing
-  either, and neither does a config without `auto`: a level stored earlier is not read for them, also
-  while no collector reading is cached. It stays in the file until `/router reset`.
-- Only counts and timestamps are stored, never error text.
-
-Assumed, and not tested against any real provider:
-
-- Only the refusal wording `parseAllowanceExhaustion` already matches is recognised. A provider that
-  words its refusal otherwise is never learned and behaves as before.
-- A refusal arrives at request start, so the refused request added no usage.
-- Every learned period is read as rolling, the stricter reading. Against a limit that resets whole
-  the router lags behind the real reset and sends less; it is not refused more.
-- Requests in flight together can overshoot a limit by at most their number before the first refusal
-  is heard. The level then comes out low, the safe side.
-
-The level is the usage a request is known to have started from, so the router stops one request
-short of where the provider would refuse, and a level learned low (outside usage, a burst) stays low
-until a success above it, the re-check or `/router reset`. Nothing corrects it sooner: no factor is
-applied to a learned level in either direction. A learned window at 0% used scores 1.000
-whatever its size.
-
-To state the limits instead, declare them:
+without a collector) and that declares no `windows` states no limit. It ranks as unknown, and with
+`auto: true` the router learns its limit from the provider's own refusals: see
+[unmeasured subscriptions](#unmeasured-subscriptions). To state the limits instead, declare them:
 
 ```json
 {
@@ -575,7 +495,7 @@ timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheW
   summaries and other direct model calls, or their tokens never reach a token window.
 - An aborted request counts only when it reports billable tokens, and never clears an allowance clamp.
 - A failed request counts nothing; a terminal allowance error clamps the group instead, and for a
-  subscription with no collector and no declared windows also sets its [learned limit](#learned-limits).
+  subscription with no collector and no declared windows also sets its [learned limit](#unmeasured-subscriptions).
 - `messageRef` is the response object. The same object reported again (a child's response seen by its own
   session and forwarded by its parent) adds only usage it newly reports, never a second request.
 
@@ -585,7 +505,7 @@ shows `usedPercent: 100` (the window contract is 0-100) and the real count in `q
 models ineligible is a separate fact, the window's optional `blocks` flag: absent or `true` blocks at
 100%, as every declared window, collector window and allowance clamp does today; `false` is a full
 window that still ranks on its percentage and never blocks. The ledger writes `false` on a
-[learned limit](#learned-limits) that is due for a re-check and on nothing else, and a collector
+[learned limit](#unmeasured-subscriptions) that is due for a re-check and on nothing else, and a collector
 cannot report it. The system prompt's usage line calls such a window `full, re-checking`, never
 `exhausted`. The flag rides on the snapshot windows
 of the `router:rpc:usage` reply; `view.json` rows hold collector readings only and never carry it.
@@ -655,83 +575,34 @@ issue is named:
   - An interrupted write can leave a harmless `.view-*.tmp` orphan. Delete it by hand once the
     writer is known to have exited.
 - `router:rpc:usage` serves v1 `{ snapshots }` by default and deduplicated v2 `{ version: 2, snapshots, views }` by canonical `quotaGroup` when `params.version === 2`.
-- `diversity-balanced` (`policy.kind: "diversity-balanced"`, `switchMargin`, `stickiness: "none" | "continuation" | "session"`, optional `halfLifeMinutes`) ranks on reset-aware headroom, spreads fresh sessions and `portable: true` admissions by decaying dispatch heat among the members within the switch margin of the best, and keeps `continuation` and warm user turns (under 5 min since the session's last response) on their model while it is inside that margin.
+- Every `strategy` and `policy.kind` is one rule with one score and one margin: see the [routing policy](#routing-policy).
 - Not built yet: an end-to-end third-party collector proof (#1404)
 - Decision records live in this README and in commit bodies, not `docs/adr`
 
-### Continuing sessions
+### Cached usage and clocks
 
-A session that already has a response does not follow a change in the ranking at once. This is intended:
-leaving the model that last answered discards its prompt cache. The profile lines in `/router status`
-(`router/<profile> (...) -> <model>`) forecast a new session; they are not the route of the session you are in.
+Eligibility and scores read cached usage only. Each fresh read anchors accepted reset timestamps to
+monotonic time. Cached reads (including after failed refreshes) advertise the remaining wait in the
+current wall clock without rewriting the provider timestamp. A wall-clock step forward can shorten
+that wait; stepping back cannot extend or revive it.
 
-- A tool continuation stays on the model that last answered while it is eligible (every legacy strategy and
-  every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
-  blocked, denied or gone from the chain.
-- The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
-  margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
-  Under `diversity-balanced` that holds while the session is warm: within 5 minutes of the end of its last
-  response, whatever any other session did. Past that its prompt cache is gone, and the prompt is placed
-  like a new session's.
-- A new session, and a subagent started from a continuing session, have no previous response and take the
-  current ranking. A resumed session carries its last successful response, so it follows the two rules above.
-- `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
-  dispatch heat. `/router reset` also forgets [learned limits](#learned-limits). None of them clears
-  the session's last response.
-
-When the selected model is a `router/<profile>` and the session has a successful response, `/router status`
-adds what that session will do, from the same cached selection the route uses:
-
-```text
-this session (router/default, last answered by openai-codex/gpt-6-terra; lines above forecast a new session):
-  next prompt -> openai-codex/gpt-6-terra (kept: within the switch margin (0.800 against 0.900, moves above 0.960))
-  next tool continuation -> openai-codex/gpt-6-terra (kept: continuations stay on the model that last answered)
-```
-
-The bracket is the decision's cause: `ranked first`, `switched: ranked first` when the session would move,
-`kept:` with the rule that keeps it, or the switch margin with this model's score, the best other score and
-the threshold that one must exceed. `spread inside the switch margin (0.900 against 1.000, out above 1.090)`
-marks a `diversity-balanced` placement that dispatch heat moved off the best member: its score, the best
-one's, and what the best would have to exceed to exclude it. Every figure is a score before heat.
-
-To move a session now, select the physical model, or start a new session.
-
-### Routing with legacy strategies
-
-- Ordered `user`, `direct`: first eligible entry, unchanged
-- Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below
-- Balanced `direct`: stays on the eligible previous model when supplied, otherwise uses the balanced pick
-- `continuation`: stays on the model that last answered, unless unavailable or quota-blocked; balancing applies only when it must leave
-- `retry` (upstream auto-retry, e.g. a 429): keeps the failed model, or is refused when it names none or a denial or partial quota replay applies; never confirms, marks or advances (cuts R2-R6, D3)
-- All blocked: the request fails with the earliest known reset
-
-Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
-
-- For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`, and so does every `kind: "rolling"` window, which has no reset moment to pace against
-- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `DEFAULTS.staleGraceMs` (15 min, `src/defaults.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
-- When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. With no declared windows the same refusal also sets the group's [learned limit](#learned-limits), which outlives the clamp until `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
-- New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
-- The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
-
-Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when
-cached usage already shows its window exhausted, or when it has no credentials. Stale or failed
-usage fails open, except stale data whose known reset is still ahead. Each fresh read anchors
-accepted reset timestamps to monotonic time. Cached reads (including after failed refreshes)
-and confirmed blocks advertise the remaining wait in the current wall clock without rewriting
-the provider timestamp. A wall-clock step forward can shorten that wait; stepping back cannot
-extend or revive it.
+A known collector reset uses that projected deadline. Each reading's five-minute freshness uses
+process-monotonic elapsed time, not wall-clock jumps; once observed expired, it cannot be revived by
+a clock rollback. A single verdict (`isFreshReading`; observing it latches the elapsed budget) decides
+freshness at every exit: cache reuse, a read that completes (one that resolves after its budget is
+returned `stale`, never `available`), the deadline fallback and scoring. The verdict travels with the
+snapshot, so another loaded copy of the module agrees across a wall-only step; only timestamp-only
+snapshots fall back to `wallFresh`. `Router.observe` takes the verdict once per member and
+`toKnowledge` folds it into the member's knowledge; scorers (`scoreQuota`, `evaluatePolicy`,
+`remainingMetric`) take that captured verdict (`fresh`) and never read a clock for it. A failed
+refresh makes cached usage stale and backs off further reads of that provider for 1, 2, 5, then 15
+minutes (a server `Retry-After` can lengthen a step, to at most an hour) until a read succeeds.
 
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
-  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
-  net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
-  wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
-  a read from before the failure can be credited. A rollback within the slack can misorder likewise
-  ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
-  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
+  freshness and read backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
   are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
@@ -739,27 +610,9 @@ Limits:
   proof (a failed provider read admits), so it keeps waiting for
   the saved target while that is still ahead; only a fresh refusal re-parks from `waitMs`.
 
-Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
-leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as
-`{ "kind": "weekly_scoped", "scope": { "model": { "display_name": "Fable" } } }` with no
-`seven_day_fable` key. Each becomes a 7d `seven_day_<family>` window for the lowercased display name
-(skipped when that is not one token, when the top-level key already reported it, or when a non-null
-`scope.surface` or `scope.model.id` narrows the cap), so an
-exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. An id- or
-surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
-retry path. A known collector reset uses the projected deadline above. Without a reset, a
-confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
-and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
-they cannot be revived by a clock rollback. A single verdict (`isFreshReading`; observing it latches the elapsed budget) decides freshness at every
-exit: cache reuse, a read that completes (one that resolves after its budget is returned `stale`, never
-`available`), the deadline fallback, the commit of a no-reset block (its freshness deadline is separate from the
-new block's backoff), and scoring. The verdict travels with the snapshot, so another loaded copy of the module
-agrees across a wall-only step; only timestamp-only snapshots fall back to `wallFresh`. `Router.observe`
-takes the verdict once per member and `toKnowledge` folds it into the member's knowledge; scorers
-(`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take that captured verdict (`fresh`) and
-never read a clock for it. Failed refreshes still make cached usage stale.
-
-A read with a `notBefore` boundary needs live data read after the failure: a cached or in-flight read from before the
+`UsageService.get` still takes a `notBefore` boundary: a read that must postdate a failure. No route in
+the extension passes one since cut D3 removed retry confirmation; the behavior is kept and tested.
+Such a read needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or
 backed-off read confirms nothing. If a later failure supersedes an in-flight read, earlier callers
 follow the newer read (or its fresh cached result), rather than treating supersession as failure.
@@ -769,7 +622,12 @@ newer failure's backoff remains in force. A newer successful snapshot remains au
 At the caller's 20-second deadline, a still-pending newer read cannot hide already completed live
 evidence: the caller uses the newest qualifying success in its supersession chain (or cache).
 Cancellation never uses this fallback, and neither deadline fallback nor supersession extends the wait.
-Confirmation evaluates that exact returned snapshot, not a potentially different shared cache entry.
+Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
+wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
+net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
+wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
+a read from before the failure can be credited. A rollback within the slack can misorder likewise
+([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 
 ### Terminal provider denial
 
@@ -808,7 +666,7 @@ are never coerced, because Pi resolves a non-string credential argument as a mod
 Only the returned handle owns that registration: calling it unregisters, and old cleanup cannot
 remove a replacement or restore a previous registration. `handle.replace(adapter)` swaps in a new
 adapter for the same ID (another ID throws) and keeps alias grants; it throws once a later
-registration has displaced the handle's own. Retirement drops cached usage and confirmed blocks, aborts
+registration has displaced the handle's own. Retirement drops cached usage, aborts
 reads, and ignores late results. Registration copies the adapter once into a frozen copy before it
 looks at the current owner, so a getter that registers reentrantly is itself displaced and retired.
 The copy keeps own enumerable fields (receiver state such as an `endpoint` that `request` reads
@@ -881,207 +739,215 @@ family caps, confirmed recovery and shared-runtime isolation.
 
 `tests/host/router-admission.test.ts` covers `wait`, `fail` and `capped` with the real router/subagents factories on one fake clock under Vitest and Bun. The optional-router absence case is `packages/subagents/tests/session-scenarios.test.ts` / `absent admission RPC admits physical child`. No installed Pi, owner checkout or `PI_SUBAGENTS_DIR` is needed.
 
-## Routing policies v1
+## Routing policy
 
-`policy` opts a profile into versioned semantics. It is mutually exclusive with `strategy`.
-Omitting both still means legacy `ordered`; existing profiles are never migrated. The shipped
-[JSON Schema](schemas/subscription-router.schema.json) describes the closed policy union.
-Runtime validation also rejects duplicate physical references. Unknown policy keys and unsupported
-versions fail the entire config with a path-qualified error. Legacy outer/entry keys stay permissive.
+A profile's policy decides which chain entry answers each request. Every `strategy` and every
+`policy.kind` compiles to one rule, and every request goes through it in the same order:
+
+1. [Eligibility](#eligibility) drops the entries that cannot be used now. Nothing after it can deny a request.
+2. [Scores](#scores) rank what is left on cached usage.
+3. [Keep, move or place](#keep-move-or-place) stays on the session's model or takes the ranking.
+
+The rule reads cached data and one clock read per decision. It never reads the network, uses no
+randomness and mutates nothing; only a placement writes [dispatch heat](#keep-move-or-place).
+
+### Objective
+
+- Minimise pay-per-token spend and failed turns.
+- Move a warm session only for safety (its model is blocked) or a clearly better rate; otherwise
+  spend the allowance that expires first.
+- Give no subscription a traffic floor: a paid subscription may sit unused while others have slack.
+- Rank on what was observed. No prior, size or trust factor scales a score: a provider nothing
+  measures is unknown, behind every measured one, until its own refusals teach a limit
+  ([unmeasured subscriptions](#unmeasured-subscriptions)).
+- Balance quota headroom, not requests, tokens, dollars, latency or local session usage. Provider
+  percentages are account-wide observations: other Pi sessions, other clients and outside use
+  contribute to them.
+- Never infer a workload class from the request reason or an agent name. A v1 evaluation records
+  the caller as `unknown` and no rule reads it.
+
+### Policies
+
+A profile names its rule with `strategy` (`"ordered"` or `"balanced"`) or with
+`policy: {"version": 1, "kind": ...}`, never both. Omitting both means `ordered`, and existing
+profiles are never migrated.
 
 ```json
-{"policy":{"version":1,"kind":"remaining-balanced"},"chain":[{"model":"anthropic/claude-haiku-5-5"},{"model":"openai-codex/gpt-6-luna"}]}
+{
+  "policy": { "version": 1, "kind": "remaining-balanced", "switchMargin": 0.2 },
+  "chain": [{ "model": "provider-a/model-x" }, { "model": "provider-b/model-x" }]
+}
 ```
 
-Policies:
-- `strict-priority`: first eligible chain entry on every allocation, including continuations and
-  direct requests. Immediately fails back when earlier quota recovers. This can lose prompt cache.
-- `remaining-balanced`: highest minimum raw remaining fraction across all reported applicable active
-  windows. Unlike legacy `balanced`, this never divides by time until reset. Defaults to continuation
-  stickiness and zero prompt switch margin. Direct and user requests rerank, including ties.
-- `lexicographic`: `by` accepts a single `remaining` descending metric, optionally followed by
-  `chain-index` ascending, or chain index alone. Chain index is appended when omitted. Remaining
-  requires `window: "binding"` or `window: {"name":"seven_day_fable"}`. Missing named windows are
-  unknown, not free capacity. The shipped `lexicographic-example` uses `binding`, so both providers
-  can compete and its margin can actually switch between them. Prefer binding across providers:
-  Codex never reports Anthropic's `seven_day_fable`, so ranking only that name would demote Codex
-  to unknown rather than balance the subscriptions.
+`compilePolicy` ([`policy.ts`](src/policy.ts)) turns each into one `PolicySpec { rank, affinity }`:
+what to rank by, and when a session stays. This table is that mapping.
 
-Optional `stickiness: "none"|"continuation"` defaults to continuation for remaining-bearing forms,
-none for chain-only. Optional `switchMargin` is finite in `[0,1]`, legal only with a leading remaining
-metric, and applies only on user requests. Zero (also omission) disables incumbent retention even
-at measured/unlimited/unknown ties. Positive margin retains an eligible incumbent unless a challenger
-beats `(1+margin)*incumbent + 0.01` beyond subtraction roundoff, or promotes its knowledge tier. The
-0.01 floor (`DEFAULTS.marginFloor`, one point of a window) keeps the margin from vanishing near zero: two
-members both under it never trade a session. Legacy `balanced` has no floor, so there a zero incumbent
-still yields to any positive score. `strict-priority` accepts neither knob.
+| Config | Ranks by | Keeps without comparing | Margin | Warm span |
+| --- | --- | --- | --- | --- |
+| `strategy: "ordered"`, or neither key | `chain` | `continuation` | 0 | not used |
+| `strategy: "balanced"` | `pace` | `continuation`, `direct` | 0.2, no floor | every `user` turn |
+| `strict-priority` | `chain` | nothing | 0 | not used |
+| `remaining-balanced` | `remaining` of the binding window | by `stickiness`, default `continuation` | `switchMargin`, default 0 | every `user` turn |
+| `lexicographic` | `remaining` of `window` when `by` leads with it, else `chain` | by `stickiness`, default `continuation` with `remaining` and `none` without | `switchMargin`, default 0, only with `remaining` | every `user` turn |
+| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 0.2 | 5 min after the session's last response |
 
-Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
-declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
-The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
-reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
-from request reason or agent names.
+A positive v1 `switchMargin` also adds a floor of 0.01 to its threshold. The metrics are defined
+under [scores](#scores); keeping, the margin and the warm span under
+[keep, move or place](#keep-move-or-place).
 
-Provider-wide windows apply to every member; family windows require whole-token matching. Only valid
-nonnegative utilization is measured; above 100 clamps to 100. Expired reset evidence is inactive, not
-an invented refill. Remaining is the minimum over selected active windows, retaining all tied limiters.
-Missing, failed or older stale telemetry remains usable fallback. Scoring trusts available/stale data
-through the existing 15-minute-from-retrieval grace after the five-minute TTL; stale unlimited is not
-unlimited. Blocking remains separate: an exhausted window with a future reset stays blocked even after
-scoring grace expires. Adding model references never creates provider capacity.
+`strict-priority` and `remaining-balanced` are aliases: each is another name for one `lexicographic`
+policy (`canonicalPolicy`), with the knobs as written.
 
-Legacy `ordered` and `balanced` compile to the same `PolicySpec` as every policy
-([one rule](#one-rule)). They retain historical numeric operations, 20% margin,
-direct/continuation affinity, serialized decisions and timing of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
-the failed member, confirmed-quota-only failover and partial-output replay refusal (the per-turn terminal
-recovery caps went with cut R1). `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
-only a recheck hint; dispatch may park again. No policy borrows a different router profile.
+| Alias | The `lexicographic` policy it stands for |
+| --- | --- |
+| `{"kind": "strict-priority"}` | `{"kind": "lexicographic", "by": [{"metric": "chain-index", "direction": "asc"}]}` |
+| `{"kind": "remaining-balanced"}` | `{"kind": "lexicographic", "by": [{"metric": "remaining", "window": "binding", "direction": "desc"}, {"metric": "chain-index", "direction": "asc"}]}` |
 
-`/router` provides argument completions for its subcommands (`status`, `explain`, `refresh`, `reset`), profile names after `explain `, and `--json` after `explain <profile> `. `/router explain <profile> [--json]` accepts `<profile>`, `@<profile>`, or `router/<profile>` (and `router:rpc:admit` accepts `@<profile>` alongside `router/<profile>` and `provider/id`) for a cached-only fresh-dispatch forecast with no incumbent, refresh,
-decision persistence or affinity mutation. JSON includes policy expansion, caller/reason/forecast,
-filter verdicts, snapshot age/TTL/grace, applicable active/inactive windows, limiters, tuples, overrides,
-chain tie-break, chosen member or empty reason/recheck hint, and the decision's `cause`. `ttlMs` is the
-TTL of the reading's source: the collector cache's five minutes, or the local ledger's one minute for
-declared windows. It omits credentials, URLs, headers,
-balances and raw errors. A forecast can differ from the actual incumbent-bearing route.
-New-policy `router:decision` traces include version 1 evaluation, including sticky/retry decisions.
-The last five requesting-session traces are in memory; only first choices and changes persist. This is
-not a full durable audit. Legacy traces carry no evaluation; scores never enter prompts.
+- Both names of a pair compile to deep-equal specs and route identically. Every name keeps
+  parsing, nothing is rejected and no config file is rewritten.
+- `/router status`, `/router explain` and each `router:decision` entry show the `kind` the profile
+  was configured with (`strategy`). The `policy` expansion inside a v1 evaluation is the same bytes
+  under either name.
+- Use the short name unless the rule needs what only the long form says: a named window, or chain
+  order that still keeps continuations (`by` on `chain-index` with `stickiness: "continuation"`).
+- `remaining-balanced` keeps the default margin of the long form, 0: a prompt always moves to the
+  best member, ties included, and nothing holds a session but its continuations. Under either name,
+  a profile that should hold sessions needs an explicit `switchMargin`.
+- No legacy strategy is an alias. `ordered` is NOT `strict-priority`: `ordered` keeps a
+  continuation on its model, while `strict-priority` goes back to an earlier entry on the first
+  request after its quota recovers, a tool continuation included, which can lose the prompt cache.
+  `balanced` ranks by `pace` like `diversity-balanced` but has no cap, spread, floor or warm span
+  and also keeps `direct` requests.
 
-Fairness is conditional, not a no-starvation promise: fresh independent prompts with finite independent
-quotas, positive bounded debits, no outside usage, affinity, resets or exclusions eventually spend every
-persistently eligible member's headroom. Equal debits keep remaining skew within one debit. Fixed
-snapshots, unlimited rivals, shared quotas and indefinite continuations are counterexamples. Admission
-is a forecast, not a reservation; simultaneous fan-out can herd on the same cached winner.
+Knobs:
 
-Later phases remain in #741: trusted caller context and reserves/thresholds, capability/cost metadata,
-session affinity, inference health/recovery, burn-history pacing, bounded parking, weighted exploration,
-provider grouping, reservations/coordination, production replay and latency optimization. V1 rejects
-these unimplemented policy operators and `policyByCaller` alongside a policy.
+- `by` (`lexicographic`): one `remaining` key, descending, optionally followed by `chain-index`,
+  ascending, or `chain-index` alone. Chain index is appended when omitted. `window` is `"binding"`
+  (every applicable window; the least remaining binds) or `{"name": "<window>"}`. A member that does
+  not report the named window is unknown, not free capacity, so prefer `binding` across providers:
+  they name their windows differently. The shipped `lexicographic-example` uses `binding`, so both
+  providers compete and its margin can switch between them.
+- `stickiness`: which request reasons keep the previous model without comparing. `"none"` keeps
+  nothing, `"continuation"` keeps tool continuations, and `"session"` (`diversity-balanced` only)
+  also keeps every `user` prompt.
+- `switchMargin`: a finite number in `[0, 1]`, the substitution factor less one. Legal only where
+  a score ranks (not with `strict-priority` or `by` on `chain-index` alone).
+- `halfLifeMinutes` (`diversity-balanced`): the half-life of dispatch heat, a positive number.
+- `strict-priority` takes no knob.
 
-## Quota fairness contract
+The shipped [JSON Schema](schemas/subscription-router.schema.json) describes the closed policy
+union and states the aliases. An unknown policy key, an unsupported version, an unimplemented
+operator or `policyByCaller` beside a policy fails the whole config with a path-qualified error, and
+so does a chain that lists one model twice. Legacy outer and entry keys stay permissive. Examples
+are in [`examples/policies.json`](examples/policies.json).
 
-This specifies legacy `balanced`, not a scheduler. Versioned opt-in policies are documented
-[here](#routing-policies-v1): `remaining-balanced` maximizes binding raw remaining instead of reset pace,
-with zero margin and continuation-only stickiness by default; `strict-priority` intentionally
-provides no balancing guarantee. Legacy defaults and behavior remain unchanged.
-Legacy fairness means balancing **normalized quota headroom per window, adjusted for reset pace**,
-not equal requests, tokens, dollars, latency or local session usage. Provider percentages are account-wide observations:
-other Pi sessions, other clients and outside use contribute to them.
+### Eligibility
 
-### Actual policy
+`Router.observe` captures four verdicts per chain entry, in this order, from cached state alone:
 
-[`selection.ts`](src/selection.ts) scores fresh available snapshots, and recently
-expired ones at reduced trust (see "Stale grace" below). For each
-applicable active finite window `w`:
+1. `provider-denied`: the provider has a latched [terminal denial](#terminal-provider-denial).
+2. `registered-authenticated`: Pi knows the model and has credentials for it.
+3. `confirmed-quota`: an allowance clamp covers the entry's quota group (`allowance exhausted`, until
+   the clamp's reset). Only subscription OAuth entries get this verdict
+   ([unmeasured subscriptions](#unmeasured-subscriptions)). The name is kept from removed machinery
+   (cut D4) so decision records keep their shape.
+4. `cached-exhaustion`: cached usage shows a window that applies to the model at 100% or more, and
+   the window is one that blocks (`UsageService.decisionFor`).
+
+An entry any verdict rejects is skipped; the rest are scored. A verdict that was not evaluated (the
+quota verdicts of an unregistered model) is `unknown` with an explicit pass or reject rule, never
+decided by truthiness.
+
+- Missing or failed usage fails open. Stale usage fails open too, except a full window whose known
+  reset is still ahead: it stays blocked even after its reading is too old to rank. A full window
+  with no known reset blocks only while its reading is fresh, and one whose reset has passed does
+  not block.
+- A window that says `blocks: false` is full without blocking: its member stays eligible and ranks
+  at score 0.000. Only a [learned limit](#unmeasured-subscriptions) due for a re-check says so.
+- Scores never block, fetch data or enter the system prompt.
+- When every entry is rejected the request fails with the earliest known reset
+  (`ChainExhaustedError`). A dispatcher that can wait follows the profile's `exhaustionPolicy`
+  (`wait` or `fail`, with `maxWaitMinutes`); a wake is only a hint to check again, and the dispatch
+  may park again. No policy borrows another profile's chain, and listing more models of one
+  provider creates no capacity.
+- Admission (`router:rpc:admit`) is the same decision for a new session. It is a forecast, not a
+  reservation: a simultaneous fan-out can pass admission on the same cached reading.
+
+Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
+leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as
+`{ "kind": "weekly_scoped", "scope": { "model": { "display_name": "Fable" } } }` with no
+`seven_day_fable` key. Each becomes a 7d `seven_day_<family>` window for the lowercased display name
+(skipped when that is not one token, when the top-level key already reported it, or when a non-null
+`scope.surface` or `scope.model.id` narrows the cap), so an
+exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. An id- or
+surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
+retry path. How cached readings age, and what a clock step does to a reset, is under
+[cached usage and clocks](#cached-usage-and-clocks).
+
+### Scores
+
+A member is measured or unknown, and every measured member ranks ahead of every unknown one. Chain
+order breaks ties, among measured members with equal scores and among all unknown ones.
+
+Unknown, printed as `fallback: <reason>` with no number:
+
+- No cached reading (`usage missing`): a pay-per-token key, and a subscription nothing measures
+  before its first refusal.
+- A failed read (`usage error`, `usage unavailable`).
+- A reading older than the stale grace (`usage stale`).
+- A reading with no window that applies to the model and is still active
+  (`no applicable active windows`).
+
+Measured: the reading has at least one applicable active window. A provider-wide window applies to
+every model of the provider; a model-scoped window applies when one of its families matches the model
+ID as a whole token. Only a finite, nonnegative `usedPercent` counts, and above 100 it counts as 100.
+A window whose known reset has passed is inactive: it is ignored until a fresh reading supplies the
+next window, and no refill is invented. A fresh reading with `credits.unlimited` and no applicable
+active window scores a neutral 1.000 (limiter `unlimited`); credits never outrank or bypass a
+window, and a positive balance alone is not unlimited.
 
 ```text
-r_w = 1 - min(usedPercent_w, 100) / 100
-f_w = clamp((resetAt_w - now) / durationMs_w, 0.05, 1)
-s_w = r_w / f_w
-s_model = min_w s_w
+remaining_w = 1 - min(usedPercent_w, 100) / 100
+timeLeft_w  = clamp((resetAt_w - now) / durationMs_w, 0.05, 1)   a fixed-reset window with known timing
+timeLeft_w  = 1                                                  a rolling window, or timing missing
+
+chain       no score: chain order alone ranks
+remaining   base = min over the selected windows of remaining_w
+pace        base = min over the applicable windows of remaining_w / timeLeft_w
 ```
 
-Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
-timing gives `f_w = 1`, as does a `kind: "rolling"` window. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
-which rank above every measured score; other absent, error, unavailable, inapplicable or
-long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
-A positive credit balance alone is not unlimited.
+- `remaining` is the raw fraction left. It never looks at a reset, so it cannot tell an allowance
+  that lapses in an hour from one that lasts the week. Tied limiting windows are all named.
+- `pace` is the fraction left per share of the window's time left: what is left is worth more the
+  sooner it expires, which is "spend what expires first". A fixed-reset window (no `kind`, or
+  `kind: "calendar"`) refills whole at `resetAt` and is paced against it. A `kind: "rolling"`
+  window never refills at one moment (its `resetAt` is when its oldest usage ages out), so it scores
+  with time left 1: its remaining fraction alone. The 0.05 floor keeps an imminent reset from
+  dominating.
+- `diversity-balanced` caps each window's `pace` at 5 and reads dispatch heat:
+  `value = base / (1 + heat)`. `base` is the unspread score; it is what the margin compares and what
+  every record and status line shows first. `value` only orders the members
+  [inside the band](#keep-move-or-place). Without spread, `value` equals `base`.
+- The tightest window limits the model: a minimum, never a sum. The limiting window is named beside
+  the score, with `(local)` for a window declared in config and counted by the ledger, and `~` and
+  `(estimated)` for a [learned](#unmeasured-subscriptions) one.
 
-#### Stale grace
+A reading older than the 5 minute cache TTL is stale. Background refresh is never awaited and routing
+never reads the network, so a new child's first route can run on expired data. A reading at most
+`DEFAULTS.staleGraceMs` (15 minutes) past its retrieval still ranks as measured, with `stale` and its
+age attached to the score in status and the decision log; without that grace a just-expired provider
+would lose to whichever chain entry happened to be fresh, usually `chain[0]`. The score itself is not
+changed: any factor would bias the ranking for or against a provider. Past the grace the reading is
+unknown, a stale reading is never unlimited, and a failed read is unknown at once. Blocking is
+separate ([eligibility](#eligibility)).
 
-A snapshot older than the 5 minute cache TTL is `stale`. Background refresh
-(`warm()`) is never awaited and routing never reads the network, so a fresh child's
-first route can run on expired data. Treating that as fallback ranked every
-just-expired provider below any fresh measured one, i.e. it always favoured whichever
-chain entry happened to have fresh data (usually `chain[0]`).
+### Keep, move or place
 
-Now a stale or TTL-expired snapshot whose `retrievedAt` is at most `DEFAULTS.staleGraceMs`
-(15 minutes, `defaults.ts`) old scores as measured, normally, with `stale: <age>`
-attached to the score. Reduced trust is structural, not numeric: it is flagged in
-`/router status` and the decision log, it is never unlimited (unlimited requires fresh
-data), and failed reads (`error`/`unavailable`) are still fallback. No discount is
-applied because any factor would re-introduce a fixed bias for or against a provider.
-Past the grace window the snapshot is fallback again. Exhaustion blocking is unchanged
-(`UsageService.decisionFor`). Note the G1-G4 proofs assume fresh telemetry; stale
-scores are older observations of the same account-wide percentages.
-
-#### Decision log
-
-Each routed decision (not same-model retries) is recorded in memory, a kept continuation
-included; a profile's first pick per session and each change of chosen model also append a
-`router:decision` custom session entry. Repeats of the same model are skipped, which
-reduces growth but is not a hard bound: entries are never pruned, and flapping between
-models or restarting a session appends again. A
-`RouteDecision` (`router.ts`) holds time, profile,
-strategy, reason, chosen `provider/id`, every candidate's score (kind, score, limiting
-window, `stale` age) with snapshot age, ineligible entries with reasons, and the `cause`.
-A legacy model kept without scoring lists no candidates. `/router
-status` prints the last five of this process. The entries are the durable record for
-proving why a pick happened.
-
-A record says what decided, not what could be re-inferred from the outcome. `cause` is
-`ranked-first`, `spread` (placed inside the switch margin of the best, off it, by dispatch heat: the
-chosen score, the best and the threshold), `switched` (with the same `spread` when the model moved to
-was placed that way), `kept` by `continuation`, `direct` or `session`, or `kept` by `margin` with the
-incumbent's score, the best challenger's and the threshold. Every score a record carries is the
-unspread one the margin compares. Under a spread metric a measured candidate also carries `spread`
-(`value`, `base`, `factor`): `factor` is `1 / (1 + heat)` and `value` orders the members inside the
-margin. [`explain.ts`](src/explain.ts)
-holds every renderer (`formatDecision`, `formatProfile`, `formatScore`, `formatCause`, `forecastOf`);
-each reads a `Decision` or its record and computes nothing, so every number printed is a field of it.
-A member whose usage cannot rank prints `fallback: <reason>` and no number.
-
-[`Router.decide`](src/router.ts) computes each routing decision once, as one `Decision`:
-the chosen model, every candidate and blocked entry, the v1 evaluation, a `cause`
-(`ranked-first`, `spread`, `kept` by `continuation`, `direct`, `session` or `margin`, `switched`,
-`exhausted`) and the chosen model's score. `route`,
-the session forecast, `/router status`,
-`/router explain`, admission and the tier preview all read that record, so for one cached
-observation and one request they cannot disagree. `toLegacyDecision` and `toEvaluationV1`
-turn it into the `router:decision` entry and the `/router explain` JSON.
-Legacy `/router explain` still re-reads blocked members' cached usage for display.
-
-A decision is computed from one [`Observation`](src/observation.ts). `Router.observe` is its only
-impure read: one clock read, then each chain entry's denial, registry, cooldown and cached-usage
-state, in the dependency order the differential test pins. `toKnowledge` projects each cached
-`UsageSnapshot` onto the member's model: the applicable windows (`used`, `resetAt`, `durationMs`,
-`rolling` for a `kind: "rolling"` window, a `measurement` of `reported`, `declared` or `estimated`, and `blocks`) and whether the reading can
-rank at all. It holds the only implementation of window applicability, of the `usedPercent >= 100`
-rule and of the stale-grace gate; the one `score` and `UsageService.decisionFor` read it. `Router.decide`, `Router.blockedBy` and admission pass
-their one clock read along. Two reads stay outside it: a legacy `router:decision` record is stamped
-when it is recorded, and `UsageService` reads its own transport clock in `peek` and `decisionFor`,
-where the monotonic freshness and reset deadlines are latched. `UsageSnapshot` remains the collector
-and `view.json` contract.
-
-#### One rule
-
-Every `strategy` and `policy.kind` compiles (`compilePolicy`, [`policy.ts`](src/policy.ts)) to one
-`PolicySpec`: a rank metric and an affinity spec. The metric is `chain` (chain order alone),
-`remaining` (least remaining fraction of the selected windows) or `pace` (least remaining fraction
-per share of the window's time left to its reset; a rolling window has no reset, so its time left
-is 1), the last optionally capped and spread by its quota group's dispatch heat. Affinity says which
-request reasons `keep` an eligible previous model without comparing, the `margin` (the substitution
-factor less one), the `floor` added to its threshold and the `warmMs` span after a session's last
-response in which the margin holds it.
-
-- `ordered` (also no `strategy`): `chain`; keep on `continuation`; margin 0
-- `balanced`: `pace`; keep on `continuation` and `direct`; margin 0.2, no floor
-- `strict-priority`, and `lexicographic` on chain index alone: `chain`; keep nothing; margin 0
-- `remaining-balanced`, and `lexicographic` on `remaining`: `remaining` over the selected windows;
-  keep by `stickiness` (default `continuation`); margin `switchMargin` (default 0), floor 0.01 when
-  the margin is positive
-- `diversity-balanced`: `pace` capped at 5 with spread at `halfLifeMinutes`; keep by `stickiness`
-  (`session` adds `user`); margin `switchMargin` (default 0.2), floor 0.01 when the margin is
-  positive; a 5 minute warm span
-
-One `score` ([`selection.ts`](src/selection.ts)) turns a member's knowledge into a `Score` under
-any metric: `base` (the limiting window's figure, which the margin compares), `value` (`base`
-divided by `1 + heat` under a spread metric, otherwise `base`), `limiter`, `measurement`, `spread`
-and `roundoff`, or an unknown reason. There is no uncertainty, confidence or size term, and no idle
-bonus: a member whose usage cannot rank is unknown and sorts after every measured one.
+Stock Pi says why it asks for a route (`ModelRouteRequest.reason`): `user` (the first request after a
+message the user wrote), `continuation` (any other request in the agent loop, such as after tool
+results), `direct` (a request outside the agent loop, such as a compaction summary or an extension
+call) or `retry` (an automatic retry of a failed request). `previous` is the model that last answered
+the session.
 
 One function, `settle` ([`affinity.ts`](src/affinity.ts)), keeps, moves or places every scored
 request, with one margin comparator (`keepsIncumbent`) used twice on `base`:
@@ -1090,62 +956,326 @@ request, with one margin comparator (`keepsIncumbent`) used twice on `base`:
 inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff)
 ```
 
-- The band is every eligible member `inBand` of the best (the first by `base`, then chain index).
-- A request whose reason is in `keep` stays on its eligible previous model, compared with nothing.
-- A warm `user` request stays on its eligible previous model while that model is in the band and the
-  margin is positive. Warm means less than `warmMs` since the session's last response ended
-  (`answeredAt`, read from the request's messages; unknown counts as warm). A spec without `warmMs`
-  (every metric without spread) is always warm.
-- Every other request is placed: on the band's first member by `value`, then chain index. Without
-  spread that is the best. With spread, heat reorders only inside the band, so a member outside it is
-  never chosen for a fresh dispatch whatever the heat, and fresh placement and warm retention agree:
-  a session placed on a member is kept there at its next warm prompt while no reading changes.
-- A zero margin keeps nothing; its band is the members tied with the best.
+- The best is the first eligible member by `base`, then chain index. The band is every eligible
+  member `inBand` of the best.
+- **Keep by rule.** A request whose reason the policy keeps (the table above) stays on its eligible
+  previous model, compared with nothing.
+- **Keep by margin.** A warm `user` request stays on its eligible previous model while that model
+  is in the band and the margin is positive. Exactly `(1 + margin)` times better is still inside.
+- **Place.** Every other request goes to the band's first member by `value`, then chain index.
+  Without spread that is the best. With spread, heat reorders only inside the band, so a member
+  outside it is never chosen for a new session whatever the heat.
+- A new session's placement and a warm session's retention therefore agree: a session placed on a
+  member is kept there at its next warm prompt while no reading changes.
+- A zero margin keeps nothing by margin; its band is the members tied with the best.
+- An unknown member is never in a measured best's band, so a measured member displaces an unknown
+  incumbent. When the best is itself unknown nothing ranks: a warm incumbent stays under a positive
+  margin, and otherwise the first eligible entry is taken.
+- `floor` keeps the band from closing near zero. With the v1 floor of 0.01 (one point of a window),
+  2.0% left holds against 2.5%, and two members both under 1% never trade a session. Legacy
+  `balanced` has no floor: there an empty incumbent yields to any positive score.
+- Warm means less than the warm span since the session's last successful response ended, read from
+  the request's messages; an unknown time counts as warm. Only `diversity-balanced` has a warm span.
+  Every other policy has no spread, so a placement is the best member anyway and each `user` turn is
+  treated as warm: the margin alone decides. `stickiness: "none"` under `diversity-balanced` still
+  has the warm span, so it holds a warm session inside the band and drops only the continuation rule.
+- Under a `chain` rank the first eligible entry is the best and no band forms.
 
-Heat is written in one place, `Router.commit`: `route` calls it for a new or moved session (not for
-a session that stays, nor a continuation), and a `portable: true` admission for the child it admits.
-`decide`, `pick`, `explain`, admission, the forecast, `/router status`, `/router explain` and the
-tier preview never write it. `evaluateObservation` applies `settle` to one `Observation`. Every
-tunable number (switch margin, margin floor, time-left floor, headroom cap, heat weight, heat
-half-life, warm span, stale grace) is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). Legacy
-continuations and `balanced` direct calls still keep an eligible previous model in `Router.decide`
-before anything is observed, because the differential test pins their dependency-call order; that
-shortcut is the one keep outside `settle`.
+Dispatch heat is a decaying count of placements per quota group, in memory and per process:
+`heat(t) = heat(t0) * 2^(-(t - t0) / halfLife)`, plus one per placement. It exists to spread a fan-out
+of new sessions across the band instead of sending all of them to the member a cached reading ranks
+first. `Router.commit` is its only writer: `route` calls it for a new or moved session (not for one
+that stays, nor for a continuation), and a `portable: true` admission for the child it admits. Heat
+never moves a warm session, and nothing that only reads a decision writes it.
 
-Not decided by the owner yet, and so only defaults: the substitution factor (1.2; the simulator rows
-below also carry 2), the warm span (5 min for every provider), the heat half-life (5 min) and the
-margin floor (0.01, new in #1879 and the smallest value that is one whole point of a window).
+`retry` is not scored. Stock Pi retries a failed request by asking for a route again: the router
+keeps the failed model, or refuses when the retry names no failed model, when the provider is
+denied, or when a quota-shaped error already produced output (cuts R2-R6 and D3 under
+[cancellation ownership](#cancellation-ownership)). It never confirms, marks or advances the chain
+and records no decision. With a refusal wording that stock Pi retries, each retry therefore goes
+back to the member that just refused; only the next prompt reroutes.
 
-Three adapters keep persisted and printed bytes: `toCompiledV1` serializes a spec as the policy
-expansion v1 evaluations have always carried (`fromCompiledV1` reads one back), each evaluation row
-still lists the uncapped `pace` score as `legacyScore`, and a spec compiled from a `strategy` is
-marked `legacy`, which only serialization reads. `roundoff` also keeps what each margin allowed
-before the comparators merged: the uncapped `pace` scales it by time left and gives an unlimited
-reading none, every other metric uses the flat bound. `scoreQuota`, `remainingMetric`,
-`selectCandidate`, `evaluateDecision` and `evaluatePolicy` remain as thin wrappers over the one
-score, comparator and evaluator, for tests and for callers holding a raw snapshot.
+Two legacy shortcuts sit in front of `settle`: a legacy `continuation`, and a `balanced` `direct`
+request, keep an eligible previous model before anything is observed or scored, because the
+differential test pins their dependency-call order. The outcome is the keep-by-rule above; the
+record lists no candidates.
 
-[`Router.pick`](src/router.ts), the scoring stage of `decide`, first filters unresolved models, missing credentials,
-tracker blocks and cached exhausted applicable windows. Scores never deny admission.
-[`UsageService.decisionFor`](src/usage.ts) retains stale exhausted windows with a
-known future reset; stale data does NOT universally fail open. Unknown/past reset stale
-exhaustion fails open. A fresh unlimited snapshot does not bypass a tracker block.
+### Continuing sessions
 
-- `ordered` selects the first eligible entry, irrespective of scores or incumbent.
-- `balanced` without an incumbent selects the highest tier/score.
-- A balanced new user prompt retains an eligible measured incumbent unless the best
-  measured challenger beats `1.2 * incumbentScore` by more than floating-point tolerance.
-  Exactly twenty percent improvement stays sticky. A zero-score incumbent yields to a
-  positive measured challenger. Fresh unlimited incumbents and all-fallback incumbents
-  stay sticky; a higher tier displaces a lower-tier incumbent.
-- Eligible tool continuations and balanced direct calls retain the previous physical
-  model without comparing scores. Non-quota retries retain the failed model; confirmed
-  quota recovery reselects, refusing transparent replay of partial output.
-- Admission/pick does not reserve capacity. Selection reads cached data only. Usage
-  service caching/refresh coalescing and exhaustion tracking are in-process, not a
-  cross-process quota ledger or lock. Multiple Pi processes do not coordinate dispatch.
+A session that already has a response does not follow a change in the ranking at once. This is intended:
+leaving the model that last answered discards its prompt cache. The profile lines in `/router status`
+(`router/<profile> (...) -> <model>`) forecast a new session; they are not the route of the session you are in.
+
+- A tool continuation stays on the model that last answered while it is eligible (every legacy strategy and
+  every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
+  blocked, denied or gone from the chain.
+- The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
+  margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
+  Under `diversity-balanced` that holds while the session is warm: within 5 minutes of the end of its last
+  response, whatever any other session did. Past that its prompt cache is taken to be gone, and the prompt
+  is placed like a new session's.
+- A new session, and a subagent started from a continuing session, have no previous response and take the
+  current ranking. A resumed session carries its last successful response, so it follows the two rules above.
+- `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
+  dispatch heat. `/router reset` also forgets [learned limits](#unmeasured-subscriptions). None of them
+  clears the session's last response.
+
+When the selected model is a `router/<profile>` and the session has a successful response, `/router status`
+adds what that session will do, from the same cached selection the route uses:
+
+```text
+this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):
+  next prompt -> provider-a/model-x (kept: within the switch margin (0.800 against 0.900, moves above 0.970))
+  next tool continuation -> provider-a/model-x (kept: continuations stay on the model that last answered)
+```
+
+To move a session now, select the physical model, or start a new session.
+
+### Defaults open to change
+
+Every tunable number of the rule is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). Four of them
+are current defaults the owner has not finally chosen. They are documented as what the code does
+today, not as decisions, and any of them may change.
+
+| `DEFAULTS` key | Current default | What it sets | Per profile |
+| --- | --- | --- | --- |
+| `switchMargin` | 0.2 (substitution factor 1.2) | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` and the fixed margin of legacy `balanced`; `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
+| `warmSessionMs` | 5 min | How long after a session's last response its prompt cache is taken to be warm, for every provider. Read by `diversity-balanced` only | none |
+| `halfLifeMs` | 5 min | Half-life of dispatch heat | `policy.halfLifeMinutes` |
+| `marginFloor` | 0.01 | Added to the threshold of a positive v1 margin: one point of a window | none |
+
+What the simulator measures for the margin, from the rows pinned in `tests/policy-simulator.test.ts`
+(the worlds are described under [evidence](#evidence)): margin 0.2 against 1.0, that is substitution
+factor 1.2 against 2. `remaining-balanced` is also shown at its own default, margin 0.
+
+| World | Policy | Factor | Warm sessions moved (forced) | Limit hits | Pay-per-token share | `provider-a` unused at reset |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fixed five-hour allowance | `diversity-balanced` | 1.2 | 139 (6) | 9 | 16.3% | 15.6% |
+| | | 2 | 59 (7) | 13 | 18.2% | 19.9% |
+| | `remaining-balanced` | 1 | 315 (6) | 9 | 16.9% | 25.1% |
+| | | 1.2 | 82 (7) | 8 | 17.3% | 26.4% |
+| | | 2 | 51 (6) | 10 | 17.2% | 29.3% |
+| Rolling five-hour allowance | `diversity-balanced` | 1.2 | 150 (27) | 96 | 20.5% | 38.6% |
+| | | 2 | 59 (16) | 65 | 21.8% | 42.3% |
+| | `remaining-balanced` | 1 | 715 (68) | 283 | 9.3% | 27.9% |
+| | | 1.2 | 244 (33) | 132 | 15.7% | 31.0% |
+| | | 2 | 121 (12) | 148 | 14.4% | 32.2% |
+
+Every session in those worlds prompts every three minutes, so each is always warm and only three
+placements are new: the rows measure the margin, not the warm span, the half-life or the fan-out the
+heat exists for. A wider margin moves fewer warm sessions (139 to 59 under `diversity-balanced`) and
+in exchange leaves more of the five-hour allowance unused and sends more to the pay-per-token key;
+its effect on limit hits has no one direction (9 to 13 with the fixed allowance, 96 to 65 with the
+rolling one). The numbers describe one synthetic world each and choose nothing.
+
+The other entries of `DEFAULTS` are not under review: the time-left floor (0.05), the headroom cap
+(5), the heat weight (1) and the stale grace (15 min). The seven days a learned limit blocks for is
+set beside the ledger.
+
+### Unmeasured subscriptions
+
+A subscription that no collector measures and that declares no `windows` states no limit, and the
+router invents none: no number, no percentage and no factor of any kind. Its life has three stages
+and one way back.
+
+**Unknown.** Until the provider has refused a request its limit is unknown.
+
+- `/router status` shows `fallback: usage missing` for its models, and the provider has no row in
+  `router:rpc:usage` views and none in the footer. With `auto: true` one more status line says what
+  it was sent and nothing else: `limit not observed; 84 requests, 1.2M tokens in 30d`.
+- It ranks after every measured provider, including a nearly exhausted one, and ties with pay-per-token
+  keys; chain order decides among them.
+- A terminal allowance refusal clamps its quota group: when such a provider answers a monthly,
+  weekly, daily, N-hour or session allowance `429` (not a per-minute limit), the group is ineligible
+  (`allowance exhausted`) until the parsed `Resets in ...` duration (`1m` through `31d`, else 15
+  minutes). The clamp is heard from the session's own `message_end` and from forwarded
+  `router:outcome` events, is stored in `<agentDir>/router-state/v1/virtual-usage.json`, and ends
+  at its reset, at the group's next answered request or on `/router reset`. Active denials and
+  clamps are listed by `/router status` and `/router refresh`.
+
+With `auto: true`, the router also learns the provider's limit from those refusals. One failed turn
+is the price of learning a limit, and of learning that it dropped.
+
+**Learned.**
+
+- **Learn.** A recognised quota refusal that names a period (`monthly` or `per month` is 30 d,
+  `weekly` 7 d, `daily`, `today's` or `per day` 24 h, `N-hour` N h) stores a level for that quota
+  group and period: the requests and billable tokens the group had sent in the period, less its last
+  answered request, which the provider admitted while still under the limit. The period is measured
+  from `resetAt - period` when the refusal states a reset inside it, else over the last `period`. A
+  `session` wording names no length and teaches nothing; so does a refusal with nothing sent before
+  the last request, and a period longer than the ledger's 35 days. The clamp applies either way.
+- **Raise.** A success that started from more usage than the level raises each learned unit to where
+  it started. A success never creates a level and never lowers one.
+- **Replace.** A refusal that measures at or below the level in every learned unit replaces it: the
+  plan was downgraded, or other clients are spending the same allowance. A refusal that measures
+  above it in some unit changes nothing but the level's time.
+- **Rank and block.** Each level is one `kind: "rolling"` provider window named after its period
+  (`5h`, `24h`, `7d`, `30d`), `basis: "inferred"`, with `usedPercent` from whichever unit is fuller,
+  the level in `quantity.limit` and the refusal's time in `learnedAt`. The provider then has a
+  percentage, ranks like a measured one (`~score 0.380, limiting 24h (estimated)`), blocks at 100%
+  until enough usage ages out, and has a `router:rpc:usage` row. Status says
+  `~62% of 24h (learned 12 Dec)`, the day in UTC; the footer shows the window like any other with an
+  inferred span. A unit that counted nothing when the level was learned (a reporter that sends no
+  token usage) is not learned and not measured.
+- A level outlives the clamp: the success that clears a clamp leaves it.
+
+**Re-checking.** A level blocks for the longer of seven days and its period after the refusal that
+last set or confirmed it (`at`). After that its window says `blocks: false`: it still ranks on its
+percentage, at score 0.000 when full, and no longer makes the provider ineligible.
+
+- Status then says `at least 49 requests/24h, re-checking`. The preset footer shows such a full
+  window as `0%` left, with no word on whether it blocks.
+- The re-check is the next ordinary request that routes there; nothing probes early or on a
+  schedule. A full window at score 0.000 ranks behind every measured member with anything left, so
+  with such a member in the chain the re-check waits until that member is blocked or absent.
+- If the limit was raised, requests above the level are answered and raise it. The next refusal
+  stores what it measures by the rules above and dates the level, and it blocks again for the same
+  span: one failed turn per span when the limit did not move.
+- A refusal that measures nothing dates the stored level and leaves its counts. A success never
+  dates a level, so a raised level stays `re-checking` until the provider refuses.
+
+**Forget.** `/router reset` deletes every learned level and `last`, beside the clamps, cooldowns
+and denials it already cleared. The provider is unknown again: no window, no percentage,
+`limit not observed; ...` in status. Its usage counts stay. Use it when a level was learned low
+and seven days is too long to wait. Like every ledger change it is applied to the file as read at
+that moment: a write from another process in the same instant can put the levels back, and the
+reset is then lost and has to be run again. The next refusal after a reset has no last request to
+leave out, so it stores everything sent in the period.
+
+Who learns, and what is stored:
+
+- Declared `windows` are the user's statement of the limit: a provider with any learns nothing, and a
+  level stored before they were declared is ignored. A provider with a collector learns nothing
+  either, and neither does a config without `auto`: a level stored earlier is not read for them, also
+  while no collector reading is cached. It stays in the file until `/router reset`. To state a limit
+  instead of learning it, [declare its windows](#provider-declarations).
+- Two processes whose clocks disagree pay one refusal between them, not one each: a level dated
+  ahead of a process's own clock blocks there, and `at` only moves forward. Each process then stops
+  blocking by its own clock.
+- Only counts and timestamps are stored, never error text. The file format is under
+  [what the ledger counts](#what-the-ledger-counts).
+
+Assumptions, none of them tested against a real provider:
+
+- Only the refusal wording `parseAllowanceExhaustion` already matches is recognised. A provider that
+  words its refusal otherwise is never learned and stays unknown.
+- A refusal arrives at request start, so the refused request added no usage.
+- Every learned period is read as rolling, the stricter reading. Against a limit that resets whole
+  the router lags behind the real reset and sends less; it is not refused more.
+- Requests in flight together can overshoot a limit by at most their number before the first refusal
+  is heard. The level then comes out low, the safe side.
+
+The level is the usage a request is known to have started from, so the router stops one request
+short of where the provider would refuse, and a level learned low (outside usage, a burst) stays low
+until a success above it, the re-check or `/router reset`. Nothing corrects it sooner: no factor is
+applied to a learned level in either direction. A learned window at 0% used scores 1.000
+whatever its size, so a provider with a small learned limit still ranks as full.
+
+### Decision records and diagnostics
+
+[`Router.decide`](src/router.ts) computes each routing decision once, as one `Decision`: the chosen
+model, every candidate with its score, every blocked entry with its reason, the v1 evaluation and a
+`cause`. `route`, the session forecast, `/router status`, `/router explain`, admission and the tier
+preview all read that record, so for one cached observation and one request they cannot disagree.
+[`explain.ts`](src/explain.ts) holds every renderer (`formatDecision`, `formatProfile`, `formatScore`,
+`formatCause`, `forecastOf`); each reads the record and computes nothing, so every number printed is a
+field of it.
+
+A record says what decided, not what could be re-inferred from the outcome. Its `cause` is one of:
+
+| `cause` | Meaning | Printed as |
+| --- | --- | --- |
+| `ranked-first` | Placed on the best member | `ranked first` |
+| `spread` | Placed inside the band, off the best, by dispatch heat; carries the chosen score, the best and the threshold | `spread inside the switch margin (0.900 against 1.000, out above 1.090)` |
+| `switched` | The session left its previous model; carries the same `spread` when the new model was placed that way | `switched: ranked first` |
+| `kept` by `continuation`, `direct` or `session` | Kept by rule, compared with nothing | `kept: continuations stay on the model that last answered` |
+| `kept` by `margin` | Kept inside the band; carries the incumbent's score, the best challenger's and the threshold | `kept: within the switch margin (0.800 against 0.900, moves above 0.970)` |
+| `exhausted` | Every entry is blocked | `every model is unavailable` |
+
+Which figure is which under `diversity-balanced`:
+
+- Every score in a `cause`, each candidate's `quota.score`, the decision's own score and the first
+  number of a printed score are the unspread `base`.
+- A measured candidate also carries `spread: { value, base, factor }`, where `factor` is
+  `1 / (1 + heat)` and `value = base * factor`. Status prints it after the base:
+  `score 0.600 (x spread 0.500 = 0.300)`.
+- Inside a v1 `evaluation`, each member's `metric.value` and `tuple` carry the spread `value`, and
+  `legacyScore` is the uncapped `pace`. Under every other policy `value` equals `base`.
+
+Where a decision shows:
+
+- `/router status` prints each profile's forecast for a new session (its route, then every chain
+  member's score or block), the forecast for the session you are in
+  ([continuing sessions](#continuing-sessions)), the ledger's line for each subscription that states
+  no limit, active denials and clamps, and the last five decisions of this process.
+- `/router explain <profile> [--json]` accepts `<profile>`, `@<profile>` or `router/<profile>` and
+  prints a cached-only forecast of a new session: no incumbent, no refresh, nothing recorded and no
+  heat written, so it can differ from the route of a session that has a previous model. The JSON is
+  the v1 evaluation plus the `cause`: the policy expansion, caller, reason, filter verdicts, snapshot
+  age, TTL and grace, applicable active and inactive windows, limiters, tuples, the override, the
+  chain tie-break and the chosen member or the empty reason and recheck hint. `ttlMs` is the TTL of
+  the reading's source: the collector cache's five minutes, or the local ledger's one minute. It
+  omits credentials, URLs, headers, balances and raw errors. A legacy profile's blocked members are
+  re-read from cache for display only.
+- `/router` completes its subcommands (`status`, `explain`, `refresh`, `reset`), profile names after
+  `explain ` and `--json` after `explain <profile> `. `router:rpc:admit` accepts `@<profile>` beside
+  `router/<profile>` and `provider/id`.
+- The decision log: each routed decision (not a retry) is kept in memory, a kept continuation
+  included, and `/router status` prints the last five of this process. A profile's first pick per
+  session and each change of chosen model also append a `router:decision` custom session entry
+  (`RouteDecision`, `router.ts`): time, profile, `strategy`, reason, chosen `provider/id`, every
+  candidate's score (kind, score, limiting window, `stale` age) with its snapshot age, blocked
+  entries with reasons, and the `cause`. An entry under a v1 policy embeds the version 1 evaluation;
+  a legacy entry carries none, and a legacy model kept without scoring lists no candidates. Repeats
+  of the same model are skipped, which slows growth but is no bound: entries are never pruned, and
+  flapping between models or restarting a session appends again. It is the durable record of why a
+  pick happened, not a full audit of every request.
+
+### How a decision is computed
+
+- **One observation.** A decision is computed from one [`Observation`](src/observation.ts).
+  `Router.observe` is its only impure read: one clock read, then each chain entry's denial, registry,
+  cooldown and cached-usage state, in the dependency order the differential test pins. `toKnowledge`
+  projects each cached `UsageSnapshot` onto the member's model: the applicable windows (`used`,
+  `resetAt`, `durationMs`, `rolling`, a `measurement` of `reported`, `declared` or `estimated`, and
+  `blocks`) and whether the reading can rank at all. It holds the only implementation of window
+  applicability, of the `usedPercent >= 100` rule and of the stale-grace gate; the one `score` and
+  `UsageService.decisionFor` read it. Two reads stay outside the observation: a legacy
+  `router:decision` record is stamped when it is recorded, and `UsageService` reads its own transport
+  clock in `peek` and `decisionFor`, where the monotonic freshness and reset deadlines are latched.
+  `UsageSnapshot` remains the collector and `view.json` contract.
+- **One spec.** `compilePolicy` returns the `PolicySpec` of the [table](#policies): a `rank` metric
+  and an `affinity` of `keep`, `margin`, `floor` and `warmMs`. A profile's `policy` overrides only
+  what it names.
+- **One score.** `score` ([`selection.ts`](src/selection.ts)) turns a member's knowledge into a
+  `Score` under any metric: `base`, `value`, `limiter`, `measurement`, `spread` and `roundoff`, or
+  an unknown reason. It has no other term.
+- **One settlement.** `evaluateObservation` applies `settle` to the observation and returns the
+  serialized evaluation, the `cause` and every member's published score.
+- **Adapters that keep persisted and printed bytes.** `toLegacyDecision` and `toEvaluationV1` turn a
+  `Decision` into the `router:decision` entry and the `/router explain` JSON. `toCompiledV1`
+  serializes a spec as the policy expansion v1 evaluations have always carried, and `fromCompiledV1`
+  reads one back (the replay check under [evidence](#evidence) says what it has to fill in). A spec
+  compiled from a `strategy` is marked `legacy`,
+  which only serialization reads. `roundoff` keeps what each margin allowed before the comparators
+  merged: the uncapped `pace` scales it by time left and gives an unlimited reading none, every other
+  metric uses the flat bound.
+- **Wrappers.** `scoreQuota`, `remainingMetric`, `selectCandidate`, `evaluateDecision`,
+  `evaluatePolicy` and `Router.pick` remain as thin wrappers over the one score, comparator and
+  evaluator, for tests, the legacy oracle comparison and callers holding a raw snapshot.
+
+Adding a provider needs only a normalized collector and a chain entry, not another algorithm.
 
 ### Conditional guarantees and proofs
+
+G1 to G4 are stated for legacy `balanced`: `pace`, a fixed margin of 0.2 and no floor. They are
+conditional, not a no-starvation promise: fresh independent prompts with finite independent quotas,
+positive bounded debits, no outside usage, affinity, resets or exclusions eventually spend every
+persistently eligible member's headroom, and equal debits keep remaining skew within one debit.
+Fixed snapshots, unlimited rivals, shared quotas and indefinite continuations are counterexamples.
+The proofs assume fresh telemetry; a stale score is an older observation of the same account-wide
+percentage.
 
 These statements deliberately distinguish selection-time guarantees from accounting
 models. The deterministic simulator calls the real `Router.route`, `Router.pick`,
@@ -1247,16 +1377,24 @@ of every over-capacity request. The provider may reject excess requests.
   resets, changing limiting windows and varying eligibility invalidate the fixed-factor
   proofs. Passed windows disappear until fresh telemetry supplies the next window;
   the router does not invent a refill.
-- Unlimited entries may take every dispatch indefinitely. Measured entries can dominate
-  fallback entries indefinitely; all-fallback affinity/chain order provides no fair share.
-  Missing credentials and confirmed blocks exclude candidates entirely.
+- A reading with unlimited credits and no window scores a constant 1.000 and can take every
+  dispatch while its rivals score below that. Measured entries can dominate unknown entries
+  indefinitely; among unknown entries, chain order and affinity give no fair share. Missing
+  credentials, denials, clamps and exhausted windows exclude candidates entirely.
 - `ordered`, continuations, direct affinity and retry affinity are not covered by G2/G3.
   Shared provider quota across several chain models does not create independent capacities.
+- Admission and selection reserve no capacity and read cached data only. The usage cache, refresh
+  coalescing and dispatch heat are per process; the ledger file is the only state Pi processes
+  merge, and they do not coordinate dispatch.
 - No general no-starvation, bounded waiting, equal token share, statistical fairness or
   no-early-exhaustion claim is made. These tests are reproducible conditional proofs and
   counterexamples, not live provider billing validation.
 
-### Evidence and next decisions
+### Evidence
+
+Legacy `ordered` and `balanced` choices and serialized decisions were kept byte-identical through the
+refactor that put every policy on the one rule; the receipts, the oracle and every intended change
+since are under [legacy routing receipts](#legacy-routing-receipts).
 
 `tests/fixtures/fairness-simulator.ts` accounts synthetic debits, publishes or withholds telemetry,
 and calls production dispatch. `tests/fairness.test.ts` covers G1-G4, external usage,
@@ -1266,8 +1404,12 @@ that fresh telemetry redirects the next independent dispatch. It does not refute
 bound with `delta = 2` or claim the provider would accept that oversized debit.
 `tests/scenarios/fairness.test.ts` exercises real Pi with credential-free faux providers
 under both Vitest and Bun; it asserts physical dispatch and keeps the selected model
-virtual. Existing selection/router/usage suites cover confirmation, exact boundaries,
+virtual. Existing selection/router/usage suites cover exact boundaries,
 eligibility and the remaining reset parsing cases.
+
+`tests/policy-spec.test.ts` pins the [table](#policies): each `strategy` and `policy.kind` compiles to
+its stated `PolicySpec` and serializes to its persisted expansion, and each alias equals the
+`lexicographic` policy it stands for at every combination of knobs.
 
 `tests/decision-properties.test.ts` states the routing rule's invariants over fixed-seed cases
 (`tests/fixtures/seeded.ts`; 2,000 general ones, 2,000 `diversity-balanced` prompts with heat on every
@@ -1280,8 +1422,10 @@ hold, and breaks ties by chain index. `Router.decide` never chooses a blocked me
 shortcut included, publishes each candidate's unspread score, and gives a cause for any chosen model
 that does not rank first. `formatDecision` prints no number that is not a field of the record. `score` never
 rises when a window's used share rises and does not change when a
-fixed-reset window's time left and duration scale together. A property that does not hold yet is
-written with `it.fails` and named after the issue that fixes it; that issue turns it into `it`.
+fixed-reset window's time left and duration scale together. Over the same 2,000 general cases, each
+alias and its long form (`strict-priority`, and `remaining-balanced` at seeded knobs with `by` written
+both ways) reach the same decision and record on the production router, apart from the configured
+name. No property is an expected failure today.
 
 `tests/rolling-window.test.ts` covers the rolling rule. A table scores one usage as a fixed-reset and
 as a rolling window at five ages. The real ledger and evaluator replay 10% of a declared rolling 5 h
@@ -1320,11 +1464,15 @@ replaces the row and says why. A fan-out world places 120 fresh sessions at one 
 band their shares are within one dispatch of proportional to headroom, and a member outside it gets
 none.
 
-Every session in those two worlds prompts every three minutes, so each is always warm and only three
-placements are fresh: they measure the margin, not the fan-out the heat exists for. At factor 1.2
-nearly every warm switch answers a real swing of more than 20% in pace, so the factor is what moves
-the count: `diversity-balanced` moves 139 warm sessions at 1.2 and 59 at 2 with the fixed allowance,
-150 and 59 with the rolling one.
+How those rows move with the margin is tabulated under
+[defaults open to change](#defaults-open-to-change). At factor 1.2 nearly every warm switch answers a
+real swing of more than 20% in `pace`, so the factor is what moves the count.
+
+Known regression, measured and not fixed: under `diversity-balanced` in the world with the rolling
+five-hour allowance, limit hits rose from 87 to 96 at factor 1.2 when the one margin landed (#1879).
+A refused turn is not a successful response, so it leaves the session's last answer older than the
+warm span; the next prompt is then placed like a new session's, where it used to be held. A fix is
+under consideration; it is not part of #1880, and the pinned row records 96.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an
@@ -1401,10 +1549,20 @@ approved cut [above](#legacy-routing-receipts). Two limits: the frames carry no 
 persisted policy never recorded its headroom cap, margin floor or warm span, so `fromCompiledV1`
 fills them from today's `DEFAULTS`.
 
-Legacy `balanced` keeps its fixed 20% margin. Versioned policies support the explicit
-`switchMargin` described [here](#routing-policies-v1); cross-process anti-herding remains unimplemented.
-Neither changing the margin nor random tie-breaking alone establishes a global capacity guarantee
-with delayed account-wide telemetry.
+### Not built
+
+- Cross-process anti-herding: heat and the usage cache are per process (G4). Neither a different
+  margin nor random tie-breaking alone gives a global capacity guarantee with delayed account-wide
+  telemetry.
+- No allowance-size weighting and no ranking by billing class. Response headers are not parsed,
+  fixed and rolling windows are not detected, limits are not learned per model and measured
+  providers are not sized.
+- A `version: 2` policy syntax: none exists until a property needs a knob `version: 1` cannot
+  express.
+- Later phases tracked in #741: trusted caller context and reserves or thresholds, capability and
+  cost metadata, inference health and recovery, burn-history pacing, bounded parking, weighted
+  exploration, provider grouping, reservations and coordination, production replay and latency
+  optimization. V1 rejects these unimplemented policy operators.
 
 ## Chain entry provider expectations
 
