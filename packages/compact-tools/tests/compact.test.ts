@@ -1411,7 +1411,14 @@ test("a live action shows its verb whole or not at all, and only its target is c
 		["fetch_content", { url: "https://example.test/a" }, "Fetching", "Fetching https://example.test/a"],
 		["update_steps", { steps: [] }, "Updating steps", "Updating steps"],
 		["memory_write", { content: "example body" }, "Saving memory", "Saving memory"],
-		["sample_tool", { value: "example input" }, "Using sample_tool", "Using sample_tool"],
+		// A tool outside the table is the target of `Using`, so its name is what gives up cells.
+		["sample_tool", { value: "example input" }, "Using", "Using sample_tool"],
+		[
+			"mcp__example_server__create_long_report",
+			{ value: "example input" },
+			"Using",
+			"Using mcp__example_server__create_long_report",
+		],
 	];
 	const count = "○ 2 calls";
 	for (const [name, args, verb, full] of families) {
@@ -1444,10 +1451,37 @@ test("a live action shows its verb whole or not at all, and only its target is c
 			else {
 				// The cut falls in the target, after the whole verb.
 				assert.ok(title.startsWith(`${count} · ${verb}`) && title.endsWith("…"), `${where}: ${title}`);
-				assert.equal(title.length, room, where);
+				// A cut at a space gives that cell up, so no space hangs before the ellipsis.
+				assert.doesNotMatch(title, /\s…$/, where);
+				assert.ok(title.length === room || title.length === room - 1, `${where}: ${title}`);
 			}
 		}
 	}
+});
+
+test("a target cut at a space leaves no space before the ellipsis", async () => {
+	resetGrouping();
+	const first = createComponent(
+		"read",
+		{ path: "first.md" },
+		{ content: [], details: {} },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)), outputPad: 0 },
+	);
+	const next = createComponent("bash", { command: "a b c d e f" }, undefined, {
+		definition: resolveTool("bash", () => createBashToolDefinition(cwd)),
+		argsComplete: true,
+	});
+	next.markExecutionStarted();
+	await tick();
+	// `○ 2 calls · Running` is 19 cells: one, two, three and four cells past the verb.
+	const title = (width: number) => plain(first.render(width))[1];
+	assert.equal(title(20), "○ 2 calls · Running…");
+	assert.equal(title(21), "○ 2 calls · Running…");
+	assert.equal(title(22), "○ 2 calls · Running a…");
+	assert.equal(title(23), "○ 2 calls · Running a…");
+	assert.equal(title(24), "○ 2 calls · Running a b…");
+	assert.equal(title(30), "○ 2 calls · Running a b c d e…");
+	assert.equal(title(31), "○ 2 calls · Running a b c d e f");
 });
 
 test("a live action without a target yet gives up its ellipsis before its verb", async () => {

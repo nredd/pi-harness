@@ -44,6 +44,9 @@ test("each tool family has a past and a live verb, and unknown tools read as use
 	// A covering kind names an unknown tool. A known tool keeps its verb.
 	const covered = activityVerb("mcp__docs__search", "mcp");
 	assert.deepEqual([covered.id, covered.past, covered.fixed], ["tool:mcp", "Used mcp", true]);
+	// The name a neutral verb carries is its live target. A verb of the table carries none.
+	assert.deepEqual([covered.live, covered.name], ["Using mcp", "mcp"]);
+	assert.equal(activityVerb("read").name, undefined);
 	assert.equal(activityVerb("read", "mcp").past, "Read");
 	assert.notEqual(activityVerb("alpha").id, activityVerb("beta").id);
 	// Changes rank ahead of what only looked.

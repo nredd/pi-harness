@@ -19,7 +19,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
-import { type ActivityVerb, activityVerb, byWeight, countedPhrase } from "./verbs.ts";
+import { type ActivityVerb, activityVerb, byWeight, countedPhrase, NEUTRAL_LIVE } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
@@ -294,21 +294,26 @@ function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
 
 /**
  * What a pending call is doing, with its target once the arguments are complete,
- * when `room` cells hold the verb whole. A narrower row cuts the text that follows
- * the verb, so with no cell to spare for that ellipsis the verb stands alone.
+ * when `room` cells hold the verb whole. A narrower row cuts the target, so with
+ * no cell to spare for that ellipsis the verb stands alone.
  */
 function currentAction(member: GroupMember, room: number): string | undefined {
 	const { toolName, context, state } = member;
 	// The call in flight reads under the same label as its phrase once the run settles.
 	const verb = activityVerb(toolName, matchKind(namedKinds(), toolName));
-	const verbWidth = visibleWidth(verb.live);
-	if (room < verbWidth) return undefined;
-	// A fixed phrase is complete, and other tools take arbitrary arguments.
-	if (verb.fixed || room === verbWidth) return verb.live;
+	// A tool outside the table reads `Using <name>`: the name is what that verb acts on.
+	const word = verb.name === undefined ? verb.live : NEUTRAL_LIVE;
+	const wordWidth = visibleWidth(word);
+	if (room < wordWidth) return undefined;
+	if (room === wordWidth) return word;
 	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
 	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
-	const target = drafting ? "" : memberTarget(member);
-	return target ? `${verb.live} ${target}` : `${verb.live}…`;
+	// A fixed phrase is complete, and other tools take arbitrary arguments.
+	const target = verb.name ?? (verb.fixed || drafting ? "" : memberTarget(member));
+	const text = target ? `${word} ${target}` : verb.fixed ? word : `${word}…`;
+	if (visibleWidth(text) <= room) return text;
+	// The cut lands in the target. A space is not left hanging before the ellipsis.
+	return `${stripTerminalSequences(truncateToWidth(text, room - 1, "")).trimEnd()}…`;
 }
 
 /** The call to name in a growing header: the latest one executing, else the latest one queued. */
