@@ -5,13 +5,12 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 /** Narrower rows give the indent back to the text. */
 const ACTIVITY_INDENT_MIN_WIDTH = 32;
 
-/** How a row stands: settled, still working, failed, or restored without a result. */
-export type ActivityTone = "done" | "live" | "failed" | "idle";
+/** How a quiet row stands: settled, still working, or restored without a result. A failure is never quiet. */
+export type ActivityTone = "done" | "live" | "idle";
 
 /** The status bullet that leads an activity row. It is the only coloured cell of a quiet one. */
 export function activityBullet(theme: Theme, tone: ActivityTone): string {
 	if (tone === "live") return theme.fg("muted", "○");
-	if (tone === "failed") return theme.fg("error", "●");
 	return theme.fg(tone === "done" ? "success" : "dim", "●");
 }
 

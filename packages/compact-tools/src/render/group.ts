@@ -22,8 +22,8 @@ import { type ActivityVerb, activityVerb, byWeight, countedPhrase } from "./verb
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
-/** The `4/6 done` count of a checklist title. */
-const STEPS_PROGRESS_RE = /· (\d+\/\d+)(?: |$)/;
+/** What separates a `4/6` count from the words around it. */
+const COUNT_BREAK_RE = /[^\d/]+/;
 const SEPARATOR_WIDTH = 3;
 /** The status bullet and the space after it. */
 const BULLET_WIDTH = 2;
@@ -207,8 +207,9 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, wrapped: 0 };
 }
 
-function hasText(value: string | undefined): value is string {
-	return Boolean(value?.trim());
+/** Whether a painted line carries `count` as a whole token, whatever words surround it. */
+function showsCount(line: string, count: string): boolean {
+	return stripTerminalSequences(line).split(COUNT_BREAK_RE).includes(count);
 }
 
 function groupDuration(members: readonly GroupMember[]): string | undefined {
@@ -227,6 +228,11 @@ interface Phrase {
 	shown: boolean;
 }
 
+/** The configured kinds that give the tools they cover a label of their own. */
+function namedKinds(): string[] {
+	return groupKindOrder().filter((kind) => kind !== "*");
+}
+
 /**
  * One phrase per tool family: the family with the most calls first, changes ahead
  * on a tie, and bookkeeping such as checklist updates last. A wildcard kind
@@ -234,7 +240,7 @@ interface Phrase {
  * which keeps long MCP names from crowding out the rest of the sentence.
  */
 function groupPhrases(members: readonly GroupMember[]): Phrase[] {
-	const order = groupKindOrder().filter((kind) => kind !== "*");
+	const order = namedKinds();
 	const phrases = new Map<string, Phrase>();
 	for (const member of members) {
 		const verb = activityVerb(member.toolName, matchKind(order, member.toolName));
@@ -286,7 +292,8 @@ function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
 /** What a pending call is doing, with its target once the arguments are complete. */
 function currentAction(member: GroupMember): string {
 	const { toolName, context, state } = member;
-	const verb = activityVerb(toolName);
+	// The call in flight reads under the same label as its phrase once the run settles.
+	const verb = activityVerb(toolName, matchKind(namedKinds(), toolName));
 	// A fixed phrase is complete, and other tools take arbitrary arguments.
 	if (verb.fixed) return verb.live;
 	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
@@ -309,27 +316,20 @@ function groupTitle(
 	expanded: boolean,
 ): string {
 	const count = members.length;
-	let failures = 0;
-	let passed = 0;
-	for (const member of members) {
-		if (member.state.isError) failures++;
-		else if (isSettled(member.state)) passed++;
-	}
 	const unsettled = pendingMembers(members);
 	const running = group.closed ? [] : unsettled;
 	const pending = running.length;
 	const active = activeMember(running);
-	// Only a quiet row sits on the transcript background. A card or a failure is a tinted block.
-	const ink = activityInk(theme, !expanded && failures === 0);
+	// Only a quiet row sits on the transcript background. A card is a tinted block.
+	const ink = activityInk(theme, !expanded);
 	// While the run grows, the count stays put and the work in progress follows it.
-	if (!expanded && failures === 0 && active) {
+	if (!expanded && active) {
 		const label = `${count} calls`;
 		const fits = width >= BULLET_WIDTH + visibleWidth(label) + ACTION_MIN_WIDTH;
 		const action = fits ? ink.detail(` · ${currentAction(active)}`) : "";
 		return truncateToWidth(`${activityBullet(theme, "live")} ${ink.verb(label)}${action}`, width, "…", false);
 	}
-	const tone = failures > 0 ? "failed" : unsettled.length > 0 ? "live" : "done";
-	const mark = expanded ? theme.fg("accent", "▾") : activityBullet(theme, tone);
+	const mark = expanded ? theme.fg("accent", "▾") : activityBullet(theme, unsettled.length > 0 ? "live" : "done");
 	let remaining = width - BULLET_WIDTH;
 	// Whole sections claim the row in priority order and paint in reading order.
 	const fit = (part: string): string | undefined => {
@@ -339,24 +339,16 @@ function groupTitle(
 		return part;
 	};
 	const phrases = groupPhrases(members);
-	const failed = failures > 0 ? theme.fg("error", `${failures} failed`) : undefined;
+	// The leading phrase always shows: a sentence needs its first verb.
 	for (const phrase of phrases.slice(0, 1)) {
-		if (failed) {
-			// A failure outranks the sentence: a row too narrow for both shows it alone.
-			remaining -= visibleWidth(failed);
-			phrase.shown = fit(phrase.text) !== undefined;
-		} else {
-			// The leading phrase always shows: a sentence needs its first verb.
-			remaining -= visibleWidth(phrase.text);
-			phrase.shown = true;
-		}
+		remaining -= visibleWidth(phrase.text);
+		phrase.shown = true;
 	}
 	const live = pending > 0 ? fit(ink.detail(pending === count ? "running…" : `${pending} running`)) : undefined;
 	// Only a finished run reports its total; while it is open the header shows
 	// running/pending state instead of a number that keeps changing.
 	const duration = group.closed && unsettled.length === 0 ? groupDuration(members) : undefined;
 	const elapsed = duration ? fit(ink.detail(duration)) : undefined;
-	const succeeded = failed && passed > 0 ? fit(theme.fg("success", `${passed} passed`)) : undefined;
 	// Every family is named before any of them lists what it acted on. The sentence
 	// ends at the first family that does not fit, so it never skips to a lesser one.
 	let room = true;
@@ -379,17 +371,8 @@ function groupTitle(
 		const text = named.get(phrase) ?? phrase.text;
 		return ink.verb(phrase.verb.past) + ink.detail(text.slice(phrase.verb.past.length));
 	});
-	const sections = [...sentence, failed, succeeded, live, elapsed].filter((section) => section !== undefined);
+	const sections = [...sentence, live, elapsed].filter((section) => section !== undefined);
 	return truncateToWidth(`${mark} ${sections.join(ink.detail(" · "))}`, width, "…", false);
-}
-
-function groupErrorLine(theme: Theme, members: readonly GroupMember[], width: number): string | undefined {
-	const failed = members.find((member) => member.state.isError);
-	if (!failed) return undefined;
-	const summary = memberSummary(failed, width);
-	const detail = hasText(summary.preview) ? summary.preview : "failed";
-	const target = hasText(summary.target) ? `${failed.toolName} ${summary.target}` : failed.toolName;
-	return truncateToWidth(theme.fg("error", `✗ ${target} · ${detail}`), width, "…", false);
 }
 
 function memberBackground(member: GroupMember): ThemeBg {
@@ -482,13 +465,15 @@ function memberView(
 	// must not widen it and change what it shows.
 	const reserve = body.lines.length + body.extra > MAX_VISIBLE_BODY_LINES ? 2 : 0;
 	const titleWidth = Math.max(1, innerWidth - 2 - reserve);
-	const title = renderMemberTitle(theme, memberSummary(member, titleWidth), titleWidth, memberStatus(member));
-	// A checklist result opens with `Steps [4/6]`. When the fitted title already shows
-	// that count, the heading only repeats it and costs a step its preview row.
+	const summary = memberSummary(member, titleWidth);
+	const title = renderMemberTitle(theme, summary, titleWidth, memberStatus(member));
+	// A checklist result opens with a heading that counts the steps done. When the fitted
+	// title already shows that count, the heading only repeats it and costs a step its
+	// preview row. The count comes from the call, so the heading's wording is free to change.
 	const [heading] = body.lines;
-	if (member.toolName === "update_steps" && heading !== undefined && body.lines.length > 1) {
-		const progress = STEPS_PROGRESS_RE.exec(stripTerminalSequences(title));
-		if (progress && stripTerminalSequences(heading).trim() === `Steps [${progress[1]}]`) body.lines.shift();
+	if (summary.checklist && heading !== undefined && body.lines.length > 1) {
+		const count = `${summary.checklist.done}/${summary.checklist.total}`;
+		if (showsCount(title, count) && showsCount(heading, count)) body.lines.shift();
 	}
 	const totalBodyLines = body.lines.length + body.extra;
 	const truncated = totalBodyLines > MAX_VISIBLE_BODY_LINES;
@@ -573,17 +558,11 @@ export class GroupCard implements Component {
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
-				const error = groupErrorLine(this.theme, members, innerWidth);
-				if (error === undefined) {
-					const title = activityLine(innerWidth, (available) =>
-						groupTitle(this.theme, this.group, members, available, false),
-					);
-					return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
-				}
-				return [
-					painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg),
-					painted(`  ${error}`, groupBg),
-				];
+				// A failed call leaves its run in the `renderResult` that reports it, so no row here is a failure.
+				const title = activityLine(innerWidth, (available) =>
+					groupTitle(this.theme, this.group, members, available, false),
+				);
+				return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
 			}
 
 			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];
