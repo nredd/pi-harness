@@ -250,6 +250,16 @@ what changed, when it can differ and what it leaves alone.
     (three kept legacy entries added) and the decision comparison in `tests/policy-differential.test.ts`
     changed with this: the oracle's records must equal the current ones without `cause`, and a kept
     record must have no oracle record
+- #1875: a `kind: "rolling"` window scores with time left 1. It used to be paced against its
+  `resetAt` like a fixed reset, and a rolling window's `resetAt` is when its oldest usage ages out.
+  The `balanced` score, its `roundoff`, the limiting window and so the choice, and the same figures
+  under `diversity-balanced`, can differ only for a member with an open rolling window whose
+  `resetAt` is less than its whole `durationMs` away: a declared rolling window with usage older
+  than the read, or a collector reading that marks a window rolling. With 10% of a 5 h window used
+  the score was 0.903 after a minute, 4.500 after four hours and 18.000 from 4 h 45 min on, and is
+  now 0.900 throughout. A window with no `kind` or `kind: "calendar"` scores the same bytes, as do
+  `ordered`, `remaining` metrics and blocking, which still reads `resetAt`. The differential
+  generator sets no `kind`, so the oracle comparison did not move.
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -375,7 +385,7 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 
 - `label` takes both `full` and `compact` display names and feeds `router:rpc:usage` `version: 2` views.
 - `quotaGroup` groups providers that share one allowance. By default, `openai-codex` and subscription-OAuth `openai` map to `"chatgpt"` (sharing `openai-codex`'s `wham/usage` snapshot), while `OPENAI_API_KEY` stays in `"openai"`.
-- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). Declared windows (`basis: "observed"`) hard-block at 100%.
+- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). Declared windows (`basis: "observed"`) hard-block at 100%. A rolling window reports `resetAt` as its oldest counted usage plus its duration, the moment that usage ages out, not a moment the allowance refills; status shows it and a block waits for it, but ranking reads a rolling window's remaining fraction alone (time left 1). A calendar window refills whole at `resetAt` and is paced against it.
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
@@ -503,7 +513,7 @@ To move a session now, select the physical model, or start a new session.
 
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
-- For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
+- For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`, and so does every `kind: "rolling"` window, which has no reset moment to pace against
 - Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `DEFAULTS.staleGraceMs` (15 min, `src/defaults.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
 - When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
@@ -778,7 +788,7 @@ s_model = min_w s_w
 ```
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
-timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
+timing gives `f_w = 1`, as does a `kind: "rolling"` window. Model-scoped windows count only for matching families. A fresh
 unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
 which rank above every measured score; other absent, error, unavailable, inapplicable or
 long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
@@ -840,7 +850,7 @@ A decision is computed from one [`Observation`](src/observation.ts). `Router.obs
 impure read: one clock read, then each chain entry's denial, registry, cooldown and cached-usage
 state, in the dependency order the differential test pins. `toKnowledge` projects each cached
 `UsageSnapshot` onto the member's model: the applicable windows (`used`, `resetAt`, `durationMs`,
-a `measurement` of `reported`, `declared` or `estimated`, and `blocks`) and whether the reading can
+`rolling` for a `kind: "rolling"` window, a `measurement` of `reported`, `declared` or `estimated`, and `blocks`) and whether the reading can
 rank at all. It holds the only implementation of window applicability, of the `usedPercent >= 100`
 rule and of the stale-grace gate; the one `score` and `UsageService.decisionFor` read it. `Router.decide`, `Router.blockedBy` and admission pass
 their one clock read along. Two reads stay outside it: a legacy `router:decision` record is stamped
@@ -853,7 +863,8 @@ and `view.json` contract.
 Every `strategy` and `policy.kind` compiles (`compilePolicy`, [`policy.ts`](src/policy.ts)) to one
 `PolicySpec`: a rank metric and an affinity spec. The metric is `chain` (chain order alone),
 `remaining` (least remaining fraction of the selected windows) or `pace` (least remaining fraction
-per share of the window's time left), the last optionally capped and spread by its quota group's
+per share of the window's time left to its reset; a rolling window has no reset, so its time left
+is 1), the last optionally capped and spread by its quota group's
 idle time and dispatch heat. Affinity says which request reasons `keep` an eligible previous model
 without comparing, the `margin` a user request's first-ranked score must exceed to move it, and the
 `warmMs` span in which that comparison reads the unspread score.
@@ -1040,6 +1051,14 @@ decided on. `formatDecision` prints no number that is not a field of the record.
 rises when a window's used share rises and does not change when a
 fixed-reset window's time left and duration scale together. A property that does not hold yet is
 written with `it.fails` and named after the issue that fixes it; that issue turns it into `it`.
+
+`tests/rolling-window.test.ts` covers the rolling rule. A table scores one usage as a fixed-reset and
+as a rolling window at five ages. The real ledger and evaluator replay 10% of a declared rolling 5 h
+window spent once under `balanced` and `diversity-balanced`: the score stays 0.900 until the usage
+ages out, then is 1.000, and an untouched provider outranks it until then. Seeded properties (2,000
+readings, 200 ledgers) check that a rolling window scores as one of unknown duration and a calendar
+window as an unmarked one, that the score ignores a rolling window's reset and duration, and that
+with no new usage it is constant until usage ages out and never falls when it does.
 
 `tests/fixtures/policy-simulator.ts` is a pure loop over `evaluateObservation` in a synthetic world:
 subscriptions with a true capacity that resets whole, readings as old as a telemetry lag, a debit per

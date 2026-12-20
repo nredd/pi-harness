@@ -13,8 +13,9 @@ export type WindowSelector = "binding" | { name: string };
 
 /**
  * What a policy ranks by. `chain` is chain order alone. `remaining` is the least remaining fraction of the selected
- * windows. `pace` is the least remaining fraction per share of the window's time left, optionally capped, and with
- * `spread` weighted by its quota group's idle time and dispatch heat.
+ * windows. `pace` is the least remaining fraction per share of the window's time left to its reset (1 for a rolling
+ * window, which has no reset), optionally capped, and with `spread` weighted by its quota group's idle time and
+ * dispatch heat.
  */
 export type RankMetric =
 	| { kind: "chain" }
@@ -84,8 +85,9 @@ export function score(
 	for (const window of knowledge.windows) {
 		if (!window.active || window.used === null) continue;
 		if (metric.kind === "remaining" && metric.window !== "binding" && window.name !== metric.window.name) continue;
+		// A rolling window never refills at one moment, so no share of it is left to pace against: its time left is 1.
 		const timeLeft =
-			paced && window.resetAt !== null && window.durationMs !== null && window.durationMs > 0
+			paced && !window.rolling && window.resetAt !== null && window.durationMs !== null && window.durationMs > 0
 				? Math.max(DEFAULTS.timeLeftFloor, Math.min(1, (window.resetAt - at) / window.durationMs))
 				: 1;
 		const base = Math.min(cap, (1 - Math.min(window.used, 100) / 100) / timeLeft);
