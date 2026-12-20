@@ -347,7 +347,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 					reschedule();
 				} else if (state.status === "suspended") {
 					throw new Error("Suspended assignment; request explicit resume");
-				} else if (params.assignment !== state.assignment) {
+				} else if (params.assignment !== state.assignment || params.epoch > state.epoch) {
+					// Epochs only rise, so one above the current epoch never existed: wrong input, not a race.
 					throw new Error(
 						"Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
 					);

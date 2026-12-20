@@ -145,8 +145,9 @@ the previous receipt; every nudge requires a fresh `reconcile`, even at the same
 epoch went stale because a material event landed after `status` was read is not an error: it records
 nothing and returns a normal result with `stale: true`, a `note`, the current `epoch` and the same
 ready-to-send `reconcile` object and `results` that `status` returns, so the root retries in the same turn;
-left unretried, the missing receipt is simply nudged again. A `reconcile` for another assignment is rejected
-(re-read `status`), a suspended assignment requires explicit resume, and a call without an active
+left unretried, the missing receipt is simply nudged again. Epochs only rise, so only an epoch below the
+current one can be stale. A `reconcile` for another assignment, or for an epoch above the current one, is
+rejected (re-read `status`), a suspended assignment requires explicit resume, and a call without an active
 assignment is rejected. Only
 `actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
 and the third yield warns that the actionable retry limit was reached. Reconciling several dispatches in one
