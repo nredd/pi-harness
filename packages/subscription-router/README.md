@@ -667,7 +667,8 @@ incumbent yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
+pass/reject rule. Ranking knowledge is measured, then unknown; ties use stable chain order. A subscription with no
+collector and no declared windows is unknown, and a fresh unlimited snapshot is measured at a neutral `1.0`.
 The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
 reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
 from request reason or agent names.
@@ -732,9 +733,10 @@ s_model = min_w s_w
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
 timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
-which rank above every measured score; other absent, error, unavailable, inapplicable or
-long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
+unlimited snapshot with no active window is measured at a neutral `1.0`. An unmeasured subscription
+(`isSubscription` OAuth with no collector and no declared `providers.<id>.windows`) reports
+`fallback: usage missing` and ranks after every measured provider, as does other absent, error,
+unavailable, inapplicable or long-expired data (including paid API keys). Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 
 #### Stale grace
