@@ -32,7 +32,7 @@ import {
 	type Theme,
 	turnLimitMark,
 } from "./agent-widget.ts";
-import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
+import { fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /** Pi row background color token for a tool render state. */
 export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
@@ -206,7 +206,8 @@ export function agentRowSummary(
 	if (cost) parts.push(cost);
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
-	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
+	const carrier = record?.modelFallback || record?.modelTier ? record : details;
+	const flag = fallbackFlag(theme, carrier);
 	const head = theme.fg(tone === "failed" ? "error" : "dim", text);
 	const stats = parts.map((p) => theme.fg("dim", p));
 	return withLeadingFlag(
@@ -215,6 +216,7 @@ export function agentRowSummary(
 		// Cut here, so the stats follow on the row background instead of after a full reset.
 		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		width ?? Number.POSITIVE_INFINITY,
+		hasFallback(carrier),
 	);
 }
 

@@ -1687,9 +1687,10 @@ export class FleetList {
 			// Description space is exhausted and fitColumns already dropped activity,
 			// thinking and model. Use the SHARED helper's compact marker, never slice
 			// the flag, before sacrificing any spend cell. Rendering an empty body in
-			// the flag budget selects [fb] or ! with the same policy as every renderer.
+			// the flag budget selects [fb] or ! with the same policy as every renderer,
+			// and drops the flag of a healthy tier, which reports no fallback.
 			const flagBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(right) - 1);
-			flag = withLeadingFlag("", flag, "", flagBudget);
+			flag = withLeadingFlag("", flag, "", flagBudget, hasFallback(record));
 		}
 		// Every row preserves spend, not just rows carrying a fallback marker.
 		const markerWidth = flag ? visibleWidth(flag) + 1 : 0;

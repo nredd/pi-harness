@@ -648,13 +648,16 @@ function agentRow(options: {
 	// then let the shared flag degrade rather than clipping it to `[fal…`.
 	if (options.compact && flag) {
 		const flagWidth = Math.max(0, width - lineWidth(prefix));
-		const compactFlag = withLeadingFlag("", flag, "", flagWidth);
-		const labelWidth = Math.max(0, flagWidth - visibleWidth(compactFlag) - 1);
-		const label = truncateToWidth(entry.label, labelWidth, "");
+		// A healthy tier's flag is dropped when it does not fit, and the label takes its place.
+		const compactFlag = withLeadingFlag("", flag, "", flagWidth, hasFallback(entry));
+		const taken = compactFlag ? visibleWidth(compactFlag) + 1 : 0;
+		const label = truncateToWidth(entry.label, Math.max(0, flagWidth - taken), "");
 		return [
 			...prefix,
-			{ text: compactFlag, color: flagColor },
-			...(label ? [{ text: ` ${label}`, color: selected ? ("accent" as const) : undefined }] : []),
+			...(compactFlag ? [{ text: compactFlag, color: flagColor }] : []),
+			...(label
+				? [{ text: `${compactFlag ? " " : ""}${label}`, color: selected ? ("accent" as const) : undefined }]
+				: []),
 		];
 	}
 	const head: WorkflowCardLine = [

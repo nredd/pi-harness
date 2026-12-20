@@ -105,12 +105,18 @@ export function boundedWrappedRows(text: string, width: number, maxRows: number,
  * fit, it degrades to a plain `[fb]`, then `!`. Only a zero width renders
  * nothing. An empty string `rest` renders no separator after the flag, so a
  * caller sizing the flag alone gets just the flag.
+ *
+ * Only a warning degrades. `warning: false` is a flag that names a healthy
+ * route (see {@link hasFallback}): when it does not fit whole it is dropped and
+ * the row is laid out without it, because `[fb]` would report a fallback that
+ * never happened.
  */
 export function withLeadingFlag(
 	prefix: string,
 	flag: string,
 	rest: string | ((inner: number) => string),
 	width: number,
+	warning = true,
 ): string {
 	const lead = flag ? `${prefix}${flag}${rest === "" ? "" : " "}` : prefix;
 	if (!flag || visibleWidth(lead) <= width) {
@@ -118,6 +124,7 @@ export function withLeadingFlag(
 		const body = typeof rest === "function" ? rest(inner) : truncateToWidth(rest, inner);
 		return truncateToWidth(lead + body, width);
 	}
+	if (!warning) return withLeadingFlag(prefix, "", rest, width);
 	const flagWidth = visibleWidth(flag);
 	if (flagWidth <= width) {
 		const inner = width - flagWidth - 1;

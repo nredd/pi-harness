@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../../src/agent-manager.ts";
 import type { TierDisclosure } from "../../src/model-tiers.ts";
 import type { AgentRecord, NotificationDetails } from "../../src/types.ts";
-import { AgentResultView } from "../../src/ui/agent-row.ts";
+import { AgentResultView, agentRowSummary } from "../../src/ui/agent-row.ts";
 import { type AgentActivity, AgentWidget } from "../../src/ui/agent-widget.ts";
 import { ConversationViewer } from "../../src/ui/conversation-viewer.ts";
 import { boundedWrappedRows, hasFallback } from "../../src/ui/fallback-flag.ts";
@@ -309,6 +309,53 @@ it("keeps a routed response without an admission label healthy across every rend
 	const tierRecord = record({ modelFallback: undefined, modelTier: routedWithoutAdmission });
 	expect(strip(widgetLine(tierRecord, 120, coloredTheme))).toContain("dim:[@cheap]");
 	expect(strip(fleetLine(tierRecord, 120, coloredTheme))).toContain("dim:[@cheap]");
+});
+
+it("drops a healthy tier flag that does not fit, and keeps [fb] for a fallback that happened", () => {
+	const healthy = TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>;
+	const switched: TierDisclosure = { ...healthy, admitted: "fixture/fast", answered: "fixture/safer" };
+	const SHORTENED = /\[fb\]|!|\[@/;
+
+	const fleetRow = (modelTier: TierDisclosure, width: number) =>
+		strip(fleetLine(record({ modelFallback: undefined, modelTier, description: "Audit the parser" }), width))
+			.split("\n")
+			.find((line) => line.includes("▶"));
+	expect(fleetRow(healthy, 120)).toContain("[@cheap]");
+	expect(fleetRow(healthy, 40)).toBeDefined();
+	expect(fleetRow(healthy, 40)).not.toMatch(SHORTENED);
+	expect(fleetRow(switched, 40)).toMatch(/\[fb\]|!/);
+
+	const dialogRow = (modelTier: TierDisclosure, width: number) =>
+		plainWorkflowDialogLines(
+			layoutWorkflowDialog(dialogInput(width, [agentEntry({ label: "ZZ", modelNote: undefined, modelTier })], "agent")),
+		).find((line) => line.includes("❯"));
+	expect(dialogRow(healthy, 100)).toContain("❯ ✔ [@cheap] ZZ ");
+	expect(dialogRow(healthy, 40)).toContain("❯ ✔ ZZ");
+	expect(dialogRow(healthy, 40)).not.toMatch(SHORTENED);
+	expect(dialogRow(switched, 40)).toContain("❯ ✔ [fb]");
+
+	const details = (modelTier: TierDisclosure) => ({ status: "completed", agentId: "a1", modelTier });
+	const rowAt = (modelTier: TierDisclosure, width: number) =>
+		strip(
+			agentRowSummary(
+				{
+					displayName: "x",
+					description: "d",
+					subagentType: "x",
+					toolUses: 0,
+					tokens: "",
+					...details(modelTier),
+				} as any,
+				{ getRecord: () => undefined, getActivity: () => undefined, showCost: () => false },
+				theme,
+				NOW,
+				width,
+			),
+		);
+	expect(rowAt(healthy, 40)).toContain("[@cheap]");
+	expect(rowAt(healthy, 6)).not.toMatch(SHORTENED);
+	expect(rowAt(healthy, 6)).toContain("✓");
+	expect(rowAt(switched, 6)).toMatch(/\[fb\]|!/);
 });
 
 it("individual and grouped notices distinguish tiers, outcome and real fallback counts", () => {

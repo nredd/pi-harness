@@ -660,7 +660,7 @@ describe("durable tier disclosure", () => {
 		});
 	});
 
-	it.each([0, 1, 2, 4, 8, 12, 40, 80])("preserves a whole leading tier flag at width %i", async (width) => {
+	it.each([0, 1, 2, 4, 8, 12, 40, 80])("shows a healthy tier flag whole or not at all at width %i", async (width) => {
 		setModelTiers({ cheap: [ref("b")] }, {});
 		const modelTier = tierDisclosure(await resolveTier("cheap", { registry, admit: open }));
 		const details: AgentDetails = {
@@ -683,8 +683,11 @@ describe("durable tier disclosure", () => {
 		);
 		const [line] = view.render(width);
 		expect(visibleWidth(line!)).toBeLessThanOrEqual(width);
-		if (width) expect(line).toMatch(/\[@cheap\]|\[fb\]|!/);
-		else expect(line).toBe("");
+		// "✓ [@cheap] " takes 11 columns. Below that the flag is dropped, never shortened to the
+		// `[fb]` or `!` of a fallback, which this route is not.
+		if (width >= 12) expect(line).toMatch(/^✓ \[@cheap\] /);
+		else expect(line).not.toMatch(/\[@|\[fb\]|!/);
+		if (width === 0) expect(line).toBe("");
 	});
 });
 
