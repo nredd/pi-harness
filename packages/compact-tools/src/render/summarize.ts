@@ -119,43 +119,6 @@ function statsContent(result: RowState["result"], stable: boolean): { text: stri
 	return value;
 }
 
-// Pi appends one bracketed notice block after the real output (limits, byte
-// truncation, extra read lines). It is actionable text for the model, not a
-// result row, so ranges and counts must ignore it.
-const NOTICE_PATTERNS: readonly RegExp[] = [
-	/^\[\d+ (?:results?|entries?|files?) limit reached\b/,
-	/^\[\d+(?:\.\d+)? ?(?:B|KB|MB|GB) limit reached\b/,
-	/^\[\d+ matches limit reached\b/,
-	/^\[Some lines truncated to \d+ chars\b/,
-	/^\[Showing lines \d+-\d+ of \d+\b/,
-	/^\[\d+ more lines in file\. Use offset=\d+\b/,
-	/^\[Line \d+ is [^\]]+, exceeds [^\]]+\]/,
-	/^\[Truncated\]$/,
-];
-
-function isNoticeLine(line: string): boolean {
-	const trimmed = line.trim();
-	return trimmed.startsWith("[") && NOTICE_PATTERNS.some((pattern) => pattern.test(trimmed));
-}
-
-// Pi annotates an image read with a caption and optional resize hints in the text
-// block that sits next to the image. They describe the image, not a line of it, so
-// ranges and counts must ignore them exactly like a truncation notice.
-const READ_IMAGE_NOTES: readonly RegExp[] = [/^Read image file \[/, /^\[Image converted from /, /^\[Image: original /];
-
-function isReadImageNote(line: string): boolean {
-	const trimmed = line.trim();
-	return READ_IMAGE_NOTES.some((pattern) => pattern.test(trimmed));
-}
-
-function contentLinesOf(lines: readonly string[]): string[] {
-	const reversed = [...lines].reverse();
-	const nonNotice = reversed.findIndex((line) => !isNoticeLine(line));
-	const withoutNotices = nonNotice < 0 ? [] : reversed.slice(nonNotice);
-	const nonBlank = withoutNotices.findIndex((line) => line.trim() !== "");
-	return nonBlank < 0 ? [] : withoutNotices.slice(nonBlank).reverse();
-}
-
 /** A line that stands for a real result row: not blank, not a Pi truncation marker. */
 function isCountableLine(line: string): boolean {
 	return line.trim().length > 0 && !line.startsWith("...") && !line.startsWith("[Truncated");
@@ -173,15 +136,23 @@ function countLabel(count: number, more: boolean): string {
 interface ResultLimitMarkers {
 	more: boolean;
 	linesTruncated: boolean;
+	/**
+	 * How many result rows the output holds, when Pi's details say so: the limit that
+	 * was reached, else the lines kept by a byte cut. Pi follows such output with a
+	 * notice for the model, which is not a row and whose wording is not ours to read.
+	 */
+	rows?: number;
 }
 
 function resultLimitMarkers(details: Record<string, unknown>, toolName: string): ResultLimitMarkers {
 	const truncation = recordOf(details.truncation);
 	const limit =
 		numeric(details.matchLimitReached) ?? numeric(details.resultLimitReached) ?? numeric(details.entryLimitReached);
+	const cut = truncation?.truncated === true;
 	return {
-		more: Boolean(limit) || truncation?.truncated === true,
+		more: Boolean(limit) || cut,
 		linesTruncated: toolName === "grep" && details.linesTruncated === true,
+		rows: limit || (cut ? numeric(truncation.outputLines) : undefined),
 	};
 }
 
@@ -326,23 +297,33 @@ function parseReadHeader(line: string | undefined): ReadRange | undefined {
 	return undefined;
 }
 
-/** Pi 1.10 puts the range/total in a trailing `[...]` notice instead. */
-function parseReadNotice(lines: readonly string[]): ReadRange | undefined {
-	// Pi appends exactly one notice as the last non-empty line. Scanning further back
-	// would let a file line that happens to quote a notice rewrite the range.
-	const line = [...lines]
-		.reverse()
-		.find((candidate) => candidate.trim() !== "")
-		?.trim();
-	if (!line?.startsWith("[")) return undefined;
-	const shown = /^\[Showing lines (\d+)-(\d+) of (\d+)/.exec(line);
-	if (shown) return { start: Number(shown[1]), end: Number(shown[2]), total: Number(shown[3]) };
-	const more = /^\[(\d+) more lines in file\. Use offset=(\d+)/.exec(line);
-	if (more) {
-		const next = Number(more[2]);
-		return { end: next - 1, total: next - 1 + Number(more[1]) };
+/**
+ * What a Pi 1.10 text read returned, from the call's own arguments and the result's
+ * declared `details.truncation`. Pi also appends a notice for the model when lines
+ * remain; its wording is never read, so a reworded notice cannot change a count.
+ */
+function readShape(
+	offset: number | undefined,
+	limit: number | undefined,
+	truncation: Record<string, unknown> | undefined,
+	lines: readonly string[],
+): { shown: number; total?: number; partial?: boolean } | undefined {
+	// Pi's offset is 1-indexed and treats 0 as "from the start".
+	const before = Math.max(1, offset ?? 1) - 1;
+	if (truncation?.truncated === true) {
+		const shown = numeric(truncation.outputLines);
+		// The lines Pi selected before it cut them: the rest of the file, or what `limit` asked for.
+		const selected = numeric(truncation.totalLines);
+		// Session data from another release may lack the counts. A first line over the
+		// byte limit keeps no line, and a read that shows none has no range.
+		if (shown === undefined || selected === undefined) return undefined;
+		return { shown, total: limit === undefined || selected < limit ? before + selected : undefined, partial: true };
 	}
-	return undefined;
+	if (limit === undefined) return { shown: lines.length };
+	// Any other limit selects lines by rules that are not a plain count.
+	if (!Number.isInteger(limit) || limit < 1) return undefined;
+	// More text than the limit allows is the notice that lines remain.
+	return { shown: Math.min(lines.length, limit), partial: lines.length > limit };
 }
 
 function readStats(
@@ -354,27 +335,22 @@ function readStats(
 	const record = objectOf(args);
 	const offset = numeric(record.offset);
 	const header = parseReadHeader(headerLine);
-	const notice = parseReadNotice(lines);
 	// A header line is metadata, not file content; counting it would shift ranges.
-	const body = header ? lines.slice(1) : lines;
-	const content = contentLinesOf(body);
-	const truncation = recordOf(details.truncation);
-	const total = notice?.total ?? header?.total ?? numeric(truncation?.totalLines);
+	const shape = header
+		? { shown: lines.length - 1, total: header.total }
+		: readShape(offset, numeric(record.limit), recordOf(details.truncation), lines);
+	if (!shape) return undefined;
+	const { shown: visible, total } = shape;
 	// An empty file still has a meaningful count: one row saying `0 lines` beats a
 	// blank title. A file made only of blank lines stays uncounted because the
 	// trailing blanks were trimmed above.
-	if (content.length === 0) {
+	if (visible === 0) {
 		return total === 0 || lines.length === 0 ? "0 lines" : undefined;
 	}
-	// Blank lines inside a file are real lines; only trailing blanks were dropped.
-	const visible = content.length;
 
-	// Pi's offset is 1-indexed and treats 0 as "from the start"; never show `0-…`.
-	const start = Math.max(1, offset ?? notice?.start ?? header?.start ?? 1);
-	const end = Math.max(
-		start,
-		Math.min(total ?? Number.POSITIVE_INFINITY, notice?.end ?? header?.end ?? start + visible - 1),
-	);
+	// Never show `0-…`.
+	const start = Math.max(1, offset ?? header?.start ?? 1);
+	const end = Math.max(start, Math.min(total ?? Number.POSITIVE_INFINITY, header?.end ?? start + visible - 1));
 
 	// One line names its position once: `L7`, not `7-7`.
 	const range = start === end ? `L${start}` : `${start}-${end}`;
@@ -382,7 +358,8 @@ function readStats(
 		if (start <= 1 && end >= total) return `${total} ${plural(total, "line", "lines")}`;
 		return `${range}/${total}`;
 	}
-	if (start <= 1) return `${visible} ${plural(visible, "line", "lines")}`;
+	// A read that stopped short of the file is a range even from the first line.
+	if (start <= 1 && !shape.partial) return `${visible} ${plural(visible, "line", "lines")}`;
 	return range;
 }
 
@@ -435,7 +412,8 @@ function grepStats(text: string, lines: readonly string[], markers: ResultLimitM
 	if (/^No matches found\b/i.test(text.trim())) return "0 matches";
 	const files = new Set<string>();
 	let matches = 0;
-	for (const line of contentLinesOf(lines)) {
+	// Only a match row has this shape, so the notice Pi may append is never counted.
+	for (const line of lines) {
 		if (!isCountableLine(line)) continue;
 		const match = line.match(/^(.+?):(\d+)(?::\d+)?:/);
 		if (match) {
@@ -457,11 +435,11 @@ function plainCount(
 	markers: ResultLimitMarkers,
 ): string {
 	if (/^No (?:files|entries|results) found\b/i.test(text.trim())) return `0 ${pluralWord}`;
-	const visible = contentLinesOf(lines).filter(isCountableLine);
+	const visible = lines.filter(isCountableLine);
 	if (singular === "entry" && visible.length === 1 && visible.every((line) => line.trim() === "(empty directory)")) {
 		return "0 entries";
 	}
-	const count = visible.length;
+	const count = markers.rows ?? visible.length;
 	return `${countLabel(count, markers.more)} ${plural(count, singular, pluralWord)}`;
 }
 
@@ -753,7 +731,7 @@ function harnessTarget(
 }
 
 function lineCountStats(lines: readonly string[], singular: string, pluralWord: string): string {
-	const count = contentLinesOf(lines).filter(isCountableLine).length;
+	const count = lines.filter(isCountableLine).length;
 	return `${capCount(count)} ${plural(count, singular, pluralWord)}`;
 }
 
@@ -970,19 +948,18 @@ export function buildSummary(input: SummarizeInput): Summary {
 	switch (toolName) {
 		case "read": {
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
-			// Image captions and resize hints live in the text block next to the image.
-			// Treat them as metadata, otherwise a one-image read counts as one line.
-			const statsLines = images > 0 ? statsSource.lines.filter((line) => !isReadImageNote(line)) : statsSource.lines;
+			const statsLines = statsSource.lines;
 			const contentLines = readContentLines(statsLines);
 			const header = contentLines.length === statsLines.length ? undefined : statsLines[0];
-			stats = readStats(args, resultDetails, header, statsLines);
-			const imageCount = `${images} ${plural(images, "image", "images")}`;
-			// A read of an image has no text lines; say so instead of leaving the row blank.
-			if (images > 0 && (!stats || stats === "0 lines")) stats = imageCount;
+			// Next to an image the text block is Pi's caption and resize hints, never file
+			// lines: the read has images to count and no line range.
+			stats =
+				images > 0
+					? `${images} ${plural(images, "image", "images")}`
+					: readStats(args, resultDetails, header, statsLines);
 			if (running) stats = "reading…";
 			if (wantsPreview) {
-				preview =
-					contentLines[0] ?? statsLines[0] ?? (images > 0 ? `[${images} image${images === 1 ? "" : "s"}]` : undefined);
+				preview = images > 0 ? `[${images} image${images === 1 ? "" : "s"}]` : (contentLines[0] ?? statsLines[0]);
 			}
 			break;
 		}

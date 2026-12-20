@@ -123,6 +123,32 @@ test("message boundaries tolerate malformed content and recognize visible messag
 	assert.equal(messageBreaksGroup({ role: "assistant", content: [], stopReason: "stop" }), false);
 });
 
+test("thinking separates runs only while Pi draws a row for it", () => {
+	const thought = (thinking: string) => ({
+		role: "assistant",
+		content: [{ type: "thinking", thinking }, toolCall("a", "read", {})],
+	});
+	const shown = { showThinking: () => true };
+	assert.equal(messageBreaksGroup(thought("hm")), false);
+	assert.equal(messageBreaksGroup(thought("hm"), { showThinking: () => false }), false);
+	assert.equal(messageBreaksGroup(thought("hm"), shown), true);
+	// Pi skips a thinking block that holds only whitespace, as it skips blank text.
+	assert.equal(messageBreaksGroup(thought("  "), shown), false);
+	assert.equal(messageBreaksGroup({ role: "assistant", content: [{ type: "thinking" }] }, shown), false);
+
+	const entries = [
+		entry({ role: "assistant", content: [{ type: "thinking", thinking: "hm" }, toolCall("a", "read")] }),
+		entry(result("a")),
+		entry({ role: "assistant", content: [{ type: "thinking", thinking: "hm" }, toolCall("b", "read")] }),
+		entry(result("b")),
+	];
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries)), [[true, ["a", "b"]]]);
+	assert.deepEqual(groupShapes(planHistoricalGroups(entries, shown)), [
+		[false, ["a"]],
+		[true, ["b"]],
+	]);
+});
+
 test("a failed or truncated turn without prose separates the runs around it", () => {
 	resetTestConfig();
 	for (const failure of [

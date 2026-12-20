@@ -107,14 +107,11 @@ test("read with an offset and no total reports the visible range", () => {
 test("single-line reads show the position once and keep whole-file counts", () => {
 	const read = (text: string, offset?: number, limit = 1) =>
 		summary("read", { path: "sample", offset, limit }, state({ result: result(text) })).stats;
-	assert.equal(read("first\n\n[215 more lines in file. Use offset=2 to continue.]"), "L1/216");
-	assert.equal(read("middle\n\n[3 more lines in file. Use offset=8 to continue.]", 7), "L7/10");
 	assert.equal(read("sample · lines 10-10 of 10\nlast"), "L10/10");
 	assert.equal(read("middle", 7), "L7");
 	// A file of one line is a whole-file read, and a real range keeps both ends.
 	assert.equal(read("sample · 1 line\nonly"), "1 line");
 	assert.equal(read("only"), "1 line");
-	assert.equal(read("a\nb\n\n[8 more lines in file. Use offset=9 to continue.]", 7, 2), "7-8/16");
 	assert.equal(read("a\nb", 7, 2), "7-8");
 });
 
@@ -172,11 +169,14 @@ test("read summary reads a legacy ranged header", () => {
 	assert.equal(value.stats, "2-4/10");
 });
 
-test("a file line that quotes a notice never rewrites the read range", () => {
-	const body = ['log.info("[Showing lines 5-6 of 99]")', "{", '}("plain tail")'].join("\n");
-	const value = summary("read", { path: "src/a.ts" }, state({ result: result(body) }));
-	// Only the last non-empty line counts as a notice; this file has none.
-	assert.equal(value.stats, "3 lines");
+test("a truncated read whose details lack the line counts shows no range", () => {
+	// Not a shape Pi 1.10 writes: saved sessions can hold details from other releases.
+	const value = summary(
+		"read",
+		{ path: "src/a.ts" },
+		state({ result: result("a\nb", { truncation: { truncated: true } }) }),
+	);
+	assert.equal(value.stats, undefined);
 });
 
 test("running summaries use progress labels without a result", () => {
@@ -255,56 +255,6 @@ test("grep and find titles show a non-default search scope", () => {
 		summary("grep", { pattern: "foo", path: cwd }, state({ result: result("src/a.ts:1:foo") })).target,
 		'"foo"',
 	);
-});
-
-test("limit and byte truncation add an explicit lower-bound marker", () => {
-	const grep = summary(
-		"grep",
-		{ pattern: "foo" },
-		state({
-			result: result("src/a.ts:1:foo\nsrc/b.ts:2:foo", {
-				matchLimitReached: 100,
-				linesTruncated: true,
-			}),
-		}),
-	);
-	assert.equal(grep.stats, "2+ matches · 2 files · lines truncated");
-
-	const find = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({
-			result: result("src/a.ts\nsrc/b.ts", { resultLimitReached: 100 }),
-		}),
-	);
-	assert.equal(find.stats, "2+ files");
-
-	const ls = summary(
-		"ls",
-		{ path: "." },
-		state({
-			result: result("src\ntests", { entryLimitReached: 100 }),
-		}),
-	);
-	assert.equal(ls.stats, "2+ entries");
-
-	const truncated = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({
-			result: result("src/a.ts", { truncation: { truncated: true } }),
-		}),
-	);
-	assert.equal(truncated.stats, "1+ file");
-
-	const linesOnly = summary(
-		"grep",
-		{ pattern: "foo" },
-		state({
-			result: result("src/a.ts:1:foo", { linesTruncated: true }),
-		}),
-	);
-	assert.equal(linesOnly.stats, "1 match · 1 file · lines truncated");
 });
 
 test("write, shell success and shell failure expose their own stats", () => {
@@ -412,65 +362,6 @@ test("read summary drops an old header but keeps its total", () => {
 	);
 	assert.equal(value.stats, "8 lines");
 	assert.equal(value.preview, "abc|L1");
-});
-
-function fileLines(count: number, from = 1) {
-	return Array.from({ length: count }, (_, index) => `${from + index}\tline ${from + index}`).join("\n");
-}
-
-test("read summary uses offset/limit plus the trailing continuation notice", () => {
-	const ranged = summary(
-		"read",
-		{ path: "src/a.ts", offset: 41, limit: 40 },
-		state({ result: result(`${fileLines(40, 41)}\n\n[40 more lines in file. Use offset=81 to continue.]`) }),
-	);
-	assert.equal(ranged.stats, "41-80/120");
-
-	const zeroOffset = summary(
-		"read",
-		{ path: "src/a.ts", offset: 0, limit: 40 },
-		state({ result: result(`${fileLines(40)}\n\n[60 more lines in file. Use offset=41 to continue.]`) }),
-	);
-	assert.equal(zeroOffset.stats, "1-40/100");
-
-	const truncated = summary(
-		"read",
-		{ path: "src/big.ts" },
-		state({
-			result: result(`${fileLines(2000)}\n\n[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]`, {
-				truncation: { truncated: true, totalLines: 2500, outputLines: 2000 },
-			}),
-		}),
-	);
-	assert.equal(truncated.stats, "1-2000/2500");
-
-	const complete = summary(
-		"read",
-		{ path: "src/small.ts" },
-		state({
-			result: result(fileLines(20), { truncation: { truncated: false, totalLines: 20, outputLines: 20 } }),
-		}),
-	);
-	assert.equal(complete.stats, "20 lines");
-});
-
-test("read, find and ls counts ignore the trailing notice block", () => {
-	const find = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({ result: result("src/a.ts\nsrc/b.ts\nsrc/c.ts\n\n[3 results limit reached]", { resultLimitReached: 3 }) }),
-	);
-	assert.equal(find.stats, "3+ files");
-
-	const ls = summary(
-		"ls",
-		{ path: "src" },
-		state({ result: result("a.ts\nb.ts\n\n[2 entries limit reached]", { entryLimitReached: 2 }) }),
-	);
-	assert.equal(ls.stats, "2+ entries");
-
-	const empty = summary("ls", { path: "empty" }, state({ result: result("(empty directory)") }));
-	assert.equal(empty.stats, "0 entries");
 });
 
 test('grep keeps a literal "no matches" hit', () => {

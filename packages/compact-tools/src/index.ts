@@ -12,7 +12,13 @@ import {
 } from "./grouping.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
-import { compactThinkingMarkdown, registerThinkingEvents, syncThinkingUi, type ThinkingHost } from "./thinking.ts";
+import {
+	compactThinkingMarkdown,
+	registerThinkingEvents,
+	suppressesThinkingLabel,
+	syncThinkingUi,
+	type ThinkingHost,
+} from "./thinking.ts";
 
 /** Answered by the subagents extension, which exports the same channel name. */
 const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query";
@@ -46,6 +52,8 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	runtime.showCacheWarming = () => pi.getSettings().notices?.cacheWarming === true;
 	runtime.showCacheMisses = () => pi.getSettings().notices?.cacheMisses === true;
 	runtime.showReasoningDrops = () => pi.getSettings().notices?.reasoningDrops === true;
+	// Pi skips a thinking block only when it is hidden and its label is blank.
+	runtime.showThinking = () => pi.getSettings().hideThinkingBlock !== true || !suppressesThinkingLabel();
 	withRuntime(runtime, () => {
 		// Pi loads extensions (and this factory) before it rebuilds the transcript on
 		// /reload, while session_start runs after that rebuild. Loading the config here

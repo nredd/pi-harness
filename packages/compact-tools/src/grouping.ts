@@ -597,6 +597,7 @@ export function bindTranscriptSource(source: TranscriptSource, entries: readonly
 	// Callers bind when Pi rebuilds the chat, which draws the summary first.
 	runtime.aboveSummary = undefined;
 	runtime.noticeFlags = noticeFlags(runtime);
+	runtime.thinkingShown = runtime.showThinking?.() === true;
 	runtime.leafId = source.getLeafId?.();
 }
 
@@ -666,6 +667,12 @@ export function syncTranscriptBoundaries(): void {
 	if (noticeFlags(runtime) !== runtime.noticeFlags) {
 		applyCompactionReset(source, source.buildContextEntries());
 		return;
+	}
+	// Pi shows or hides thinking in the rows it has, also without an event, so regroup those rows in place.
+	const thinkingShown = runtime.showThinking?.() === true;
+	if (thinkingShown !== runtime.thinkingShown) {
+		runtime.thinkingShown = thinkingShown;
+		seedHistoricalGroups(inDisplayOrder(source.buildContextEntries()), { stream: runtime.stream, inPlace: true });
 	}
 	const leafId = source.getLeafId?.();
 	const appended = appendedEntries(source, leafId, runtime.leafId);
@@ -810,7 +817,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 	pi.on("message_start", (event, ctx) => {
 		if (ctx?.hasUI === false) return;
 		syncTranscriptBoundaries();
-		const brokeGroup = messageBreaksGroup(event.message);
+		const brokeGroup = messageBreaksGroup(event.message, currentRuntime());
 		if (brokeGroup) closeGroup();
 		if (messageStartsTurn(event.message)) currentRuntime().turn = undefined;
 		// Serial execution interleaves tool results with starts for the same batch.
@@ -831,7 +838,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		if (!stream) return;
 		// Pi clones each update. Once prose has closed the preceding run, later
 		// deltas belong to the tools already rendering below that prose.
-		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
+		if (stream.phase === "joining" && messageBreaksGroup(event.message, currentRuntime())) breakBeforeTurn(stream);
 		// InteractiveMode paints every call in order before execution. Include
 		// native rows here, since their renderers never invoke beginTool.
 		const content = recordOf(event.message)?.content;
@@ -852,7 +859,7 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		// An entry can arrive after the last delta but before this turn is saved.
 		syncTranscriptBoundaries();
 		// Only the final message carries a stop reason. Pi draws a failure or truncation line for it.
-		if (stream.phase === "joining" && messageBreaksGroup(event.message)) breakBeforeTurn(stream);
+		if (stream.phase === "joining" && messageBreaksGroup(event.message, currentRuntime())) breakBeforeTurn(stream);
 		stream.noticeBelow = noticeMayFollow(currentRuntime());
 	});
 	// turn_end is deliberately not a boundary. Consecutive exploration calls can

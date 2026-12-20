@@ -71,8 +71,12 @@ function firstClause(text: string, maxChars: number): string {
  * `hideThinkingBlock` is enabled.
  */
 export function syncThinkingUi(ui: ThinkingUi, config: CompactConfig = getConfig()): void {
-	const suppress = config.thinking.mode === "compact" && config.verbosity !== "high";
-	ui.setHiddenThinkingLabel?.(suppress ? "" : undefined);
+	ui.setHiddenThinkingLabel?.(suppressesThinkingLabel(config) ? "" : undefined);
+}
+
+/** Whether this extension blanks the label, so a hidden thinking block draws no row. */
+export function suppressesThinkingLabel(config: CompactConfig = getConfig()): boolean {
+	return config.thinking.mode === "compact" && config.verbosity !== "high";
 }
 
 /**
