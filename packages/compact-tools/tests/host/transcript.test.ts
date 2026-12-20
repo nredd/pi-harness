@@ -155,7 +155,7 @@ type TurnOptions = Parameters<typeof fauxAssistantMessage>[1];
 
 /**
  * A scripted model turn. A real provider reports how long each response took and a run's duration
- * starts there; without it the duration falls back to clocks that differ between a live turn and a rebuild.
+ * starts where the response ended.
  */
 function turn(content: Content, options: TurnOptions = {}) {
 	return Object.assign(fauxAssistantMessage(content, options), { durationMs: 1 });
@@ -554,4 +554,24 @@ it("cannot see a status line Pi draws for `ctx.ui.notify`, so the run stays whol
 	await host.submit("go");
 	expect(visible(host)).toEqual([" go", BOTH, " HEADS UP"]);
 	expect(texts(await reload(host))).toEqual([" go", BOTH]);
+});
+
+it("cannot see a thinking block the user hides with a click, so the run stays split around it", async () => {
+	// A known gap, pinned so that a change in either direction is noticed. Pi keeps a clicked block's
+	// visibility inside the message row and tells extensions nothing, so the calls below it start their own count.
+	const stage = await open({ settings: { hideThinkingBlock: false } });
+	const { host } = stage;
+	host.harness.setResponses([pondering("a.txt"), pondering("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", " Considering", A, " Considering", B]);
+	const second = host
+		.viewport()
+		.map((row) => row.trimEnd())
+		.lastIndexOf(" Considering");
+	await host.click(2, second);
+	// The block is gone and nothing is drawn in its place, yet the two rows do not join.
+	expect(visible(host)).toEqual([" go", " Considering", A, B]);
+	host.harness.setResponses([read("c.txt"), silent()]);
+	await continueQuietly(stage);
+	expect(visible(host)).toEqual([" go", " Considering", A, "   ● Read 2 files (b.txt, +1)"]);
 });

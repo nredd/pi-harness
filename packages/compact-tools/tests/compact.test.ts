@@ -1358,10 +1358,11 @@ test("the current action stays on one line at every width", async () => {
 		assert.ok(visibleWidth(lines[1] ?? "") <= width);
 		assert.doesNotMatch(title, /[\n\r]|intro/);
 		if (width >= 9) assert.match(title, /^○ 2 calls/);
-		if (width >= 20) assert.match(title, /^○ 2 calls · Running/);
+		if (width >= 19) assert.match(title, /^○ 2 calls · Running/);
 		if (width >= 34) assert.match(title, /^○ 2 calls · Running printf /);
 	}
-	assert.equal(plain(first.render(19))[1], "○ 2 calls");
+	assert.equal(plain(first.render(18))[1], "○ 2 calls");
+	assert.equal(plain(first.render(19))[1], "○ 2 calls · Running");
 	assert.match(plain(first.render(54))[1] ?? "", /^○ 2 calls · Running printf .*…$/);
 });
 
@@ -1397,6 +1398,103 @@ test("live actions name the work and withhold arbitrary tool arguments", async (
 		await tick();
 		assert.equal(plain(first.render(80))[1], `○ 2 calls · ${action}`);
 	}
+});
+
+test("a live action shows its verb whole or not at all, and only its target is cut", async () => {
+	const families: [string, Record<string, unknown>, string, string][] = [
+		["read", { path: "notes/chapter.md" }, "Reading", "Reading notes/chapter.md"],
+		["write", { path: "notes/out.txt" }, "Writing", "Writing notes/out.txt"],
+		["edit", { path: "notes/next.txt" }, "Editing", "Editing notes/next.txt"],
+		["bash", { command: "npm run test" }, "Running", "Running npm run test"],
+		["grep", { pattern: "alpha beta" }, "Searching", 'Searching "alpha beta"'],
+		["ls", { path: "src/render" }, "Listing", "Listing src/render"],
+		["fetch_content", { url: "https://example.test/a" }, "Fetching", "Fetching https://example.test/a"],
+		["update_steps", { steps: [] }, "Updating steps", "Updating steps"],
+		["memory_write", { content: "example body" }, "Saving memory", "Saving memory"],
+		// A tool outside the table is the target of `Using`, so its name is what gives up cells.
+		["sample_tool", { value: "example input" }, "Using", "Using sample_tool"],
+		[
+			"mcp__example_server__create_long_report",
+			{ value: "example input" },
+			"Using",
+			"Using mcp__example_server__create_long_report",
+		],
+	];
+	const count = "○ 2 calls";
+	for (const [name, args, verb, full] of families) {
+		resetGrouping();
+		const config = createDefaultConfig();
+		config.tools[name] = { mode: "compact" };
+		setConfig(config);
+		const first = createComponent(
+			"read",
+			{ path: "first.md" },
+			{ content: [], details: {} },
+			{ definition: resolveTool("read", () => createReadToolDefinition(cwd)), outputPad: 0 },
+		);
+		const next = createComponent(name, args, undefined, {
+			definition: resolveTool(name, () => undefined),
+			argsComplete: true,
+		});
+		next.markExecutionStarted();
+		await tick();
+		// The narrowest row that holds the count, a separator and the verb.
+		const fits = `${count} · ${verb}`.length;
+		for (let width = fits - 4; width <= fits + full.length + 2; width++) {
+			const title = plain(first.render(width))[1] ?? "";
+			const where = `${name} at ${width}`;
+			// A row of 32 columns or more spends two on its indent.
+			const room = width >= 32 ? width - 2 : width;
+			if (room < fits) assert.equal(title, count, where);
+			else if (room === fits) assert.equal(title, `${count} · ${verb}`, where);
+			else if (room >= `${count} · ${full}`.length) assert.equal(title, `${count} · ${full}`, where);
+			else {
+				// The cut falls in the target, after the whole verb.
+				assert.ok(title.startsWith(`${count} · ${verb}`) && title.endsWith("…"), `${where}: ${title}`);
+				// A cut at a space gives that cell up, so no space hangs before the ellipsis.
+				assert.doesNotMatch(title, /\s…$/, where);
+				assert.ok(title.length === room || title.length === room - 1, `${where}: ${title}`);
+			}
+		}
+	}
+});
+
+test("a target cut at a space leaves no space before the ellipsis", async () => {
+	resetGrouping();
+	const first = createComponent(
+		"read",
+		{ path: "first.md" },
+		{ content: [], details: {} },
+		{ definition: resolveTool("read", () => createReadToolDefinition(cwd)), outputPad: 0 },
+	);
+	const next = createComponent("bash", { command: "a b c d e f" }, undefined, {
+		definition: resolveTool("bash", () => createBashToolDefinition(cwd)),
+		argsComplete: true,
+	});
+	next.markExecutionStarted();
+	await tick();
+	// `○ 2 calls · Running` is 19 cells: one, two, three and four cells past the verb.
+	const title = (width: number) => plain(first.render(width))[1];
+	assert.equal(title(20), "○ 2 calls · Running…");
+	assert.equal(title(21), "○ 2 calls · Running…");
+	assert.equal(title(22), "○ 2 calls · Running a…");
+	assert.equal(title(23), "○ 2 calls · Running a…");
+	assert.equal(title(24), "○ 2 calls · Running a b…");
+	assert.equal(title(30), "○ 2 calls · Running a b c d e…");
+	assert.equal(title(31), "○ 2 calls · Running a b c d e f");
+});
+
+test("a live action without a target yet gives up its ellipsis before its verb", async () => {
+	resetGrouping();
+	const definition = resolveTool("grep", () => createGrepToolDefinition(cwd));
+	const first = createComponent("grep", { pattern: "a" }, { content: [], details: {} }, { definition, outputPad: 0 });
+	createComponent("grep", {}, undefined, { definition, argsComplete: false });
+	await tick();
+	const title = (width: number) => plain(first.render(width))[1];
+	assert.equal(title(20), "○ 2 calls");
+	assert.equal(title(21), "○ 2 calls · Searching");
+	assert.equal(title(22), "○ 2 calls · Searching…");
+	assert.equal(title(80), "○ 2 calls · Searching…");
 });
 
 test("a live group shows the pending read instead of an earlier target", async () => {
@@ -1664,6 +1762,35 @@ test("the overflow hint stays whole at narrow widths and keeps its click target"
 	);
 });
 
+test("a count too wide for the row gives way to a whole unnumbered hint", async () => {
+	resetGrouping();
+	const definition = resolveTool("read", () => ({}));
+	const body = (lines: number) => ({
+		content: [{ type: "text", text: Array.from({ length: lines }, (_, i) => `row ${i + 1}`).join("\n") }],
+	});
+	const first = createComponent("read", { path: "tens.txt" }, body(14), { definition });
+	createComponent("read", { path: "hundreds.txt" }, body(104), { definition });
+	await tick();
+	first.setExpanded(true);
+	const hints = (width: number) => plain(first.render(width)).filter((line) => /^(…|\+)/.test(line));
+	// Rows are indented six cells. `+10` needs three more and `+100` four.
+	const expected: [number, string, string][] = [
+		[8, "…", "…"],
+		[9, "+10", "…"],
+		[10, "+10", "+100"],
+		[20, "+10", "+100"],
+		[21, "… 10 more lines", "+100"],
+		[22, "… 10 more lines", "… 100 more lines"],
+		[39, "… 10 more lines · click to expand", "… 100 more lines"],
+		[40, "… 10 more lines · click to expand", "… 100 more lines · click to expand"],
+	];
+	for (const [width, tens, hundreds] of expected) assert.deepEqual(hints(width), [tens, hundreds], `width ${width}`);
+
+	const narrow = plain(first.render(8));
+	assert.equal(first.handleMouse(leftClick(narrow.indexOf("…"), narrow.length))?.handled, true);
+	assert.ok(plain(first.render(40)).includes("row 14"));
+});
+
 /** An expanded run of two reads drawn by a wrapping host renderer; returns the first. */
 async function wrappedRead(content: AgentToolResult<unknown>["content"], args: Record<string, unknown> = {}) {
 	resetGrouping();
@@ -1748,6 +1875,60 @@ test("a body that fits has no hint and one cut inside a wrapped line shows no nu
 	const opened = plain(short.render(54));
 	assert.deepEqual(hintRows(opened), []);
 	assert.ok(opened.some((line) => line.startsWith("- item 3 ")));
+});
+
+test("a renderer that draws fewer rows than the text has lines shows no number", async () => {
+	resetGrouping();
+	const rows = ["total 30", "passed 28", "failed 2", "slowest a", "slowest b", "slowest c"];
+	const digest = resolver("read", () => ({
+		renderCall: () => new Text("call", 0, 0),
+		renderResult: () => new Text(rows.join("\n"), 0, 0),
+	}));
+	const text = Array.from({ length: 30 }, (_, index) => `case ${index + 1}`).join("\n");
+	const first = createComponent(
+		"read",
+		{ path: "report.txt" },
+		{ content: [{ type: "text", text }] },
+		{ definition: digest },
+	);
+	createComponent(
+		"read",
+		{ path: "b.txt" },
+		{ content: [{ type: "text", text: "b" }] },
+		{ definition: resolveTool("read", () => ({})) },
+	);
+	await tick();
+	first.setExpanded(true);
+	// Six rows stand for thirty lines, so neither number says what a click reveals.
+	const lines = plain(first.render(78));
+	assert.deepEqual(hintRows(lines), ["… more · click to expand"]);
+	assert.ok(lines.includes("slowest a"));
+	assert.equal(first.handleMouse(leftClick(lines.indexOf("… more · click to expand"), lines.length))?.handled, true);
+	assert.ok(plain(first.render(78)).includes("slowest c"));
+});
+
+test("a checklist counts its hidden steps, not the rows their titles wrap into", async () => {
+	resetGrouping();
+	const steps = Array.from({ length: 7 }, (_, i) => ({
+		title: `Step ${i + 1} ${"with a long title ".repeat(4)}`,
+		status: "done",
+	}));
+	const drawn = ["Steps [7/7]", ...steps.map((step) => `✓ ${step.title}`)].join("\n");
+	const definition = resolveTool("update_steps", () => ({ renderResult: () => new Text(drawn, 0, 0) }));
+	// The result text is one sentence for the model. The rows come from the steps.
+	const result = { content: [{ type: "text", text: "Updated 7 steps (7/7 done)." }] };
+	const first = createComponent("update_steps", { steps }, result, { definition });
+	createComponent(
+		"read",
+		{ path: "b.txt" },
+		{ content: [{ type: "text", text: "b" }] },
+		{ definition: resolveTool("read", () => ({})) },
+	);
+	await tick();
+	first.setExpanded(true);
+	for (const width of [140, 80, 54]) {
+		assert.deepEqual(hintRows(plain(first.render(width))), ["… 3 more lines · click to expand"], `width ${width}`);
+	}
 });
 
 test("a long checklist title leaves room for its disclosure arrow", async () => {

@@ -10,6 +10,8 @@ export interface ActivityVerb {
 	nouns?: readonly [one: string, many: string];
 	/** A fixed phrase is complete on its own, so a live call adds no target to it. */
 	fixed?: boolean;
+	/** The tool or kind a neutral verb names. In a live row it is the target of {@link NEUTRAL_LIVE}. */
+	name?: string;
 	/** Bookkeeping follows the work in a sentence, however often it ran. */
 	aside?: boolean;
 	/** Order between families with equal counts. Changes come first. */
@@ -46,6 +48,8 @@ const MEMORY: ActivityVerb = {
 	rank: 8,
 };
 const FALLBACK_RANK = 9;
+/** What a call of a tool outside the table is doing. Its name follows as the target. */
+export const NEUTRAL_LIVE = "Using";
 
 const VERBS = new Map<string, ActivityVerb>([
 	["edit", EDIT],
@@ -74,8 +78,9 @@ export function activityVerb(toolName: string, label = toolName): ActivityVerb {
 		VERBS.get(toolName) ?? {
 			id: `tool:${label}`,
 			past: `Used ${label}`,
-			live: `Using ${label}`,
+			live: `${NEUTRAL_LIVE} ${label}`,
 			fixed: true,
+			name: label,
 			rank: FALLBACK_RANK,
 		}
 	);

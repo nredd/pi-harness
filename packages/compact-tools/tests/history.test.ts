@@ -667,10 +667,13 @@ test("a run is timed by its stored messages, not by when their entries were writ
 
 test("missing and invalid message times fall back to the caller's clock", () => {
 	assert.equal(callsReadyAt({ timestamp: 1000, durationMs: 250 }, 7), 1250);
+	// A response saved without a usable duration counts from the start of its request.
+	for (const durationMs of [undefined, "250", Number.NaN, Number.POSITIVE_INFINITY]) {
+		assert.equal(callsReadyAt({ timestamp: 1000, durationMs }, 7), 1000);
+	}
 	for (const message of [
 		undefined,
 		{},
-		{ timestamp: 1000 },
 		{ durationMs: 250 },
 		{ timestamp: "1000", durationMs: 250 },
 		{ timestamp: Number.POSITIVE_INFINITY, durationMs: 250 },

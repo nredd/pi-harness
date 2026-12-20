@@ -19,7 +19,7 @@ import type { ToolRenderContext } from "./context.ts";
 import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
-import { type ActivityVerb, activityVerb, byWeight, countedPhrase } from "./verbs.ts";
+import { type ActivityVerb, activityVerb, byWeight, countedPhrase, NEUTRAL_LIVE } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
@@ -33,8 +33,6 @@ const TARGET_MAX_WIDTH = 24;
 const INLINE_TARGET_MAX_WIDTH = 40;
 /** A name clipped below this says too little to earn its cells. */
 const TARGET_MIN_WIDTH = 8;
-/** Room for ` · Running…`, below which a clipped action says nothing. */
-const ACTION_MIN_WIDTH = 11;
 
 function groupMembers(group: ToolGroup): GroupMember[] {
 	return group.members.filter((member) => !member.detached);
@@ -112,34 +110,37 @@ function trimBlank(lines: readonly string[]): string[] {
  * A member body is only ever shown as `MAX_VISIBLE_BODY_LINES` plus a `… N more`
  * row unless the user expanded it. Rendering a 2000-line file just to slice four
  * lines repeats on every head repaint, so collapsed bodies clip the result text
- * first; the clipped line count is added back to keep the overflow number exact.
+ * first and the hint counts the lines of the whole text.
  */
 const BODY_CLIP_MARGIN = 8;
-/**
- * Wide enough that a host renderer wraps nothing: its row count at this width is
- * the number of lines it drew, whatever the terminal width.
- */
-const UNWRAPPED_WIDTH = 4096;
+
+type MemberResult = NonNullable<GroupMember["state"]["result"]>;
 
 /** The rows of one member body and what the hidden-line count needs beside them. */
 interface BodyLines {
 	lines: string[];
-	/** Source lines clipped away before rendering. */
+	/** Source lines clipped away before rendering: rows the cut body would still have drawn. */
 	extra: number;
-	/** Rows in `lines` that only exist because a longer line wrapped. */
-	wrapped: number;
+	/**
+	 * Lines of the whole output, when `lines` draws them one by one. Rows say nothing
+	 * about lines, since one long line wraps into many at any width. A renderer that
+	 * draws something other than the text leaves no count, which reads as zero.
+	 */
+	source: number;
 }
 
-function clippedResult(
-	result: NonNullable<GroupMember["state"]["result"]>,
-	maxLines: number,
-): { result: NonNullable<GroupMember["state"]["result"]>; extra: number } {
+/** The text of a result, one entry per line of output. */
+function textLines(result: MemberResult): string[] {
+	return trimBlank(result.content.flatMap((part) => (part.type === "text" ? part.text.split(/\r?\n/) : [])));
+}
+
+function clippedResult(result: MemberResult, maxLines: number): { result: MemberResult; extra: number } {
 	if (!Number.isFinite(maxLines)) return { result, extra: 0 };
 	let budget = Math.max(0, maxLines);
 	let extra = 0;
 	const content: typeof result.content = [];
 	// A result may carry several text blocks; clip across all of them so the total
-	// body really stops after `maxLines` and the overflow count stays exact.
+	// body really stops after `maxLines`.
 	for (const part of result.content) {
 		if (part.type !== "text") {
 			content.push(part);
@@ -163,7 +164,8 @@ function clippedResult(
 }
 
 function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLines: number): BodyLines {
-	if (!member.state.result) return { lines: [], extra: 0, wrapped: 0 };
+	if (!member.state.result) return { lines: [], extra: 0, source: 0 };
+	const source = textLines(member.state.result).length;
 	const prepared = clippedResult(member.state.result, maxLines + BODY_CLIP_MARGIN);
 	const base: ToolRenderers | undefined = member.base;
 	if (base?.renderResult) {
@@ -184,10 +186,9 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 			// A host renderer that cannot read this tool's result shape draws an empty
 			// block here too; fall through to the text instead of leaving the body blank.
 			if (lines.length > 0) {
-				// Wrapping decides whether the body is cut, never how many lines the hint
-				// reports hidden: a wrapped row is not a line of the output.
-				const drawn = lines.length > maxLines ? trimBlank(component.render(UNWRAPPED_WIDTH)).length : lines.length;
-				return { lines, extra: prepared.extra, wrapped: Math.max(0, lines.length - drawn) };
+				// Fewer rows than the lines handed over: the renderer drew something else.
+				const drawsText = lines.length >= textLines(prepared.result).length;
+				return { lines, extra: prepared.extra, source: drawsText ? source : 0 };
 			}
 		} catch {
 			// Fall through to plain result text.
@@ -202,10 +203,11 @@ function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLi
 		const kept = Number.isFinite(limit) ? diffLines.slice(0, limit) : diffLines;
 		const lines = trimBlank(kept);
 		if (lines.length > 0) {
-			return { lines, extra: diffLines.length - kept.length, wrapped: 0 };
+			const extra = diffLines.length - kept.length;
+			return { lines, extra, source: lines.length + extra };
 		}
 	}
-	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, wrapped: 0 };
+	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, source };
 }
 
 /** Whether a painted line carries `count` as a whole token, whatever words surround it. */
@@ -290,17 +292,28 @@ function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
 	return members.filter((member) => !member.restored && !isSettled(member.state));
 }
 
-/** What a pending call is doing, with its target once the arguments are complete. */
-function currentAction(member: GroupMember): string {
+/**
+ * What a pending call is doing, with its target once the arguments are complete,
+ * when `room` cells hold the verb whole. A narrower row cuts the target, so with
+ * no cell to spare for that ellipsis the verb stands alone.
+ */
+function currentAction(member: GroupMember, room: number): string | undefined {
 	const { toolName, context, state } = member;
 	// The call in flight reads under the same label as its phrase once the run settles.
 	const verb = activityVerb(toolName, matchKind(namedKinds(), toolName));
-	// A fixed phrase is complete, and other tools take arbitrary arguments.
-	if (verb.fixed) return verb.live;
+	// A tool outside the table reads `Using <name>`: the name is what that verb acts on.
+	const word = verb.name === undefined ? verb.live : NEUTRAL_LIVE;
+	const wordWidth = visibleWidth(word);
+	if (room < wordWidth) return undefined;
+	if (room === wordWidth) return word;
 	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
 	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
-	const target = drafting ? "" : memberTarget(member);
-	return target ? `${verb.live} ${target}` : `${verb.live}…`;
+	// A fixed phrase is complete, and other tools take arbitrary arguments.
+	const target = verb.name ?? (verb.fixed || drafting ? "" : memberTarget(member));
+	const text = target ? `${word} ${target}` : verb.fixed ? word : `${word}…`;
+	if (visibleWidth(text) <= room) return text;
+	// The cut lands in the target. A space is not left hanging before the ellipsis.
+	return `${stripTerminalSequences(truncateToWidth(text, room - 1, "")).trimEnd()}…`;
 }
 
 /** The call to name in a growing header: the latest one executing, else the latest one queued. */
@@ -326,9 +339,9 @@ function groupTitle(
 	// While the run grows, the count stays put and the work in progress follows it.
 	if (!expanded && active) {
 		const label = `${count} calls`;
-		const fits = width >= BULLET_WIDTH + visibleWidth(label) + ACTION_MIN_WIDTH;
-		const action = fits ? ink.detail(` · ${currentAction(active)}`) : "";
-		return clipRow(`${rowBullet(theme, "live")} ${ink.verb(label)}${action}`, width);
+		const action = currentAction(active, width - BULLET_WIDTH - visibleWidth(label) - SEPARATOR_WIDTH);
+		const doing = action === undefined ? "" : ink.detail(` · ${action}`);
+		return clipRow(`${rowBullet(theme, "live")} ${ink.verb(label)}${doing}`, width);
 	}
 	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, unsettled.length > 0 ? "live" : "done");
 	let remaining = width - BULLET_WIDTH;
@@ -393,14 +406,15 @@ function groupBackground(members: readonly GroupMember[]): ThemeBg {
 }
 
 /**
- * The widest whole hint that fits: the invitation, then the count, then a bare `+N`.
+ * The widest whole hint that fits: the invitation, then the count, then a bare `+N`,
+ * then a lone ellipsis. A number is never cut, since `+1…` would name another count.
  * A body cut inside its last wrapped line hides no whole line, so it shows no number.
  */
 function overflowHint(hidden: number, width: number): string {
 	const counted = hidden > 0;
 	const count = counted ? `… ${hidden} more ${hidden === 1 ? "line" : "lines"}` : "… more";
-	const short = counted ? `+${hidden}` : "…";
-	return [`${count} · click to expand`, count].find((text) => visibleWidth(text) <= width) ?? short;
+	const hints = [`${count} · click to expand`, count, ...(counted ? [`+${hidden}`] : [])];
+	return hints.find((text) => visibleWidth(text) <= width) ?? "…";
 }
 
 function paintRow(
@@ -474,7 +488,15 @@ function memberView(
 	const [heading] = body.lines;
 	if (summary.checklist && heading !== undefined && body.lines.length > 1) {
 		const count = `${summary.checklist.done}/${summary.checklist.total}`;
-		if (showsCount(title, count) && showsCount(heading, count)) body.lines.shift();
+		if (showsCount(heading, count)) {
+			// The rows under this heading are the steps of the call, one line each. The
+			// result text is a sentence for the model and holds none of them.
+			body.source = summary.checklist.total + 1;
+			if (showsCount(title, count)) {
+				body.lines.shift();
+				body.source--;
+			}
+		}
 	}
 	const totalBodyLines = body.lines.length + body.extra;
 	const truncated = totalBodyLines > MAX_VISIBLE_BODY_LINES;
@@ -488,7 +510,7 @@ function memberView(
 	}
 	if (truncated && !bodyExpanded) {
 		// Four rows show at most four lines, so this never exceeds what is really hidden.
-		const hidden = totalBodyLines - body.wrapped - MAX_VISIBLE_BODY_LINES;
+		const hidden = body.source - MAX_VISIBLE_BODY_LINES;
 		lines.push(
 			paintRow(
 				theme,

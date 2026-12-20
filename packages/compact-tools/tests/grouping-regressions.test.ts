@@ -1430,6 +1430,67 @@ test("a settled bar reports the same duration live and after replay", async () =
 	}
 });
 
+test("a run whose responses carry no duration reads the same live and after a delayed save", async () => {
+	resetGrouping({ repaint: false });
+	const base = Date.parse("2026-12-12T00:00:00.000Z");
+	// No `durationMs`: an older session, or a provider that reports none.
+	const turn = (id: string, at: number) => ({
+		role: "assistant",
+		content: [{ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } }],
+		stopReason: "toolUse",
+		timestamp: base + at,
+	});
+	const done = (id: string, at: number) => ({
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "read",
+		content: readResult(`${id}.ts`).content,
+		isError: false,
+		timestamp: base + at,
+	});
+	const entries: SessionEntry[] = [];
+	const save = (message: unknown, writtenAt: number) =>
+		entries.push({
+			type: "message",
+			id: `s${entries.length}`,
+			parentId: entries.at(-1)?.id ?? null,
+			timestamp: new Date(base + writtenAt).toISOString(),
+			message,
+		} as unknown as SessionEntry);
+	try {
+		let head: ToolExecutionComponent | undefined;
+		// Each entry lands seconds after its message: neither the write time nor the clock may set the span.
+		for (const [id, at] of [
+			["s1", 0],
+			["s2", 8000],
+		] as const) {
+			const message = turn(id, at);
+			harness.emit("message_start", { message: { ...message, content: [] } });
+			harness.emit("message_update", { message });
+			const drawn = row("read", id, { path: `${id}.ts` }, readDefinition);
+			head ??= drawn;
+			harness.emit("message_end", { message });
+			save(message, at + 6000);
+			harness.emit("message_end", { message: done(id, at + 4500) });
+			save(done(id, at + 4500), at + 7000);
+		}
+		closeGroup();
+		await tick();
+		assert.ok(head);
+		const live = plain(head.render(100))[1];
+		assert.equal(live, "● Read 2 files (s1.ts, +1) · 12.5s");
+
+		save({ role: "user", content: "next", timestamp: base + 30_000 }, 30_000);
+		resetGrouping({ repaint: false });
+		seedHistoricalGroups(entries);
+		const replayed = new ToolExecutionComponent("read", "s1", { path: "s1.ts" }, {}, readDefinition, ui, cwd);
+		replayed.updateResult({ ...readResult("s1.ts"), isError: false }, false);
+		assert.equal(plain(replayed.render(100))[1], live);
+	} finally {
+		harness.emit("session_shutdown", {});
+	}
+});
+
 test("a closed bar with a call still running shows no duration", async () => {
 	resetGrouping();
 	const head = row("read", "u1", { path: "u1.ts" }, readDefinition);

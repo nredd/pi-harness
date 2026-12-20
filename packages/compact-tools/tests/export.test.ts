@@ -15,6 +15,7 @@ import { beforeEach, test } from "vitest";
 import { resetGrouping } from "../src/grouping.ts";
 import registerCompactTools from "../src/index.ts";
 import { isExportCall, type SnapshotContext } from "../src/row.ts";
+import { recordOf } from "../src/util.ts";
 
 initTheme("dark", false);
 
@@ -39,18 +40,25 @@ const parameters = { type: "object", properties: { query: { type: "string" } }, 
 function exported(html: string, id: string) {
 	const data = /<script id="session-data" type="application\/json">([^<]+)<\/script>/.exec(html)?.[1];
 	assert.ok(data, "the export embeds its session data");
-	const tool = JSON.parse(Buffer.from(data, "base64").toString("utf8")).renderedTools?.[id];
+	const session: unknown = JSON.parse(Buffer.from(data, "base64").toString("utf8"));
+	const tool = recordOf(recordOf(recordOf(session)?.renderedTools)?.[id]);
 	assert.ok(tool, `the export rendered ${id}`);
-	const text = (part: string | undefined) =>
-		(part ?? "")
+	// The exporter leaves out a part it did not draw. Anything else must be HTML text.
+	const part = (field: string): string => {
+		const value = tool[field];
+		assert.ok(value === undefined || typeof value === "string", `${field} of ${id} is HTML text`);
+		return value ?? "";
+	};
+	const text = (field: string) =>
+		part(field)
 			.replace(/<[^>]+>/g, "")
 			.replaceAll("&quot;", '"')
 			.trim();
 	return {
-		call: text(tool.callHtml),
-		collapsed: text(tool.resultHtmlCollapsed),
-		expanded: text(tool.resultHtmlExpanded),
-		tinted: /background/.test(`${tool.callHtml}`),
+		call: text("callHtml"),
+		collapsed: text("resultHtmlCollapsed"),
+		expanded: text("resultHtmlExpanded"),
+		tinted: /background/.test(part("callHtml")),
 	};
 }
 
