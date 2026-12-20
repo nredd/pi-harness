@@ -1,6 +1,6 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, type Component } from "@earendil-works/pi-tui";
-import { indentedRow, type RowTone } from "@nredd/pi-compact-tools/row";
+import { clipRow, indentedRow, type RowTone } from "@nredd/pi-compact-tools/row";
 
 /** Render context Pi hands to a tool's `renderCall` and `renderResult`. */
 export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -32,4 +32,34 @@ export function planToolRow(
 	const box = new Box(context?.outputPad ?? 0, 0, tinted ? (text) => theme.bg(token, text) : undefined);
 	box.addChild(quiet ? indentedRow(child) : child);
 	return box;
+}
+
+/** One row that reads its text on every render and clips it to the width. */
+export function singleLineComponent(line: () => string): Component {
+	return {
+		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
+		invalidate() {},
+	};
+}
+
+/** The state one Plan tool keeps under `key` between a row's call and result renders, made on first use. */
+export function planRowState<State extends object>(key: symbol, context?: ToolRenderContext): State | undefined {
+	if (!context?.state) return undefined;
+	const bag = context.state as Record<symbol, State | undefined>;
+	let state = bag[key];
+	if (!state) {
+		state = {} as State;
+		bag[key] = state;
+	}
+	return state;
+}
+
+/** Header of a Plan row that is not quiet: `<glyph> <label> · <detail>`, plain without a theme. */
+export function planRowHeader(label: string, detail: string, expanded: boolean, theme?: Theme): string {
+	const glyph = expanded ? "\u25be" : "\u25b8";
+	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
+	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
+	const title = theme.fg("toolTitle", theme.bold(label));
+	if (!detail) return `${arrow} ${title}`;
+	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`;
 }

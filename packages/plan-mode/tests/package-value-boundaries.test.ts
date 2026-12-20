@@ -160,17 +160,13 @@ test("message and widget components remain renderable after invalidation", () =>
 	component.invalidate();
 	assert.deepEqual(component.render(80), before);
 	const context = createPlanContext({ hasUI: true, mode: "tui", theme });
-	updatePlanModeUi(
-		context.ctx,
-		{
-			enabled: true,
-			awaitingAction: true,
-			declinedPlans: 0,
-			latestPlan: "# Task",
-			workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-		},
-		() => "read",
-	);
+	updatePlanModeUi(context.ctx, {
+		enabled: true,
+		awaitingAction: true,
+		declinedPlans: 0,
+		latestPlan: "# Task",
+		workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
+	});
 	const factory = context.widgets.get("plan-mode-plan") as (tui: unknown, theme: Theme) => Component;
 	const widget = factory({}, theme);
 	const lines = widget.render(40);

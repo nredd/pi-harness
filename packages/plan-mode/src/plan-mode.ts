@@ -2668,7 +2668,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	}
 
 	function updateUi(ctx: ExtensionContext) {
-		updatePlanModeUi(ctx, state, formatToolSummary);
+		updatePlanModeUi(ctx, state);
 	}
 
 	// The workflow can stay in execution between runs, even without a checklist.

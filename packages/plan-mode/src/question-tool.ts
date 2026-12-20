@@ -1,9 +1,17 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
-import { clipRow, isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
+import { isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
-import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import {
+	isQuietPlanRow,
+	type PlanRowTone,
+	planRowHeader,
+	planRowState,
+	planToolRow,
+	singleLineComponent,
+	type ToolRenderContext,
+} from "./tool-row.ts";
 
 export const PLAN_MODE_QUESTION_TOOL_NAME = "plan_mode_question";
 export const MAX_PLAN_MODE_RESPONSE_LENGTH = 4_000;
@@ -372,21 +380,7 @@ const QUESTION_ROW_STATE = Symbol("plan-mode-question-row");
 const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
 
 function questionRowState(context?: ToolRenderContext): PlanQuestionRowState | undefined {
-	if (!context?.state) return undefined;
-	const bag = context.state as Record<symbol, PlanQuestionRowState | undefined>;
-	let state = bag[QUESTION_ROW_STATE];
-	if (!state) {
-		state = {};
-		bag[QUESTION_ROW_STATE] = state;
-	}
-	return state;
-}
-
-function singleLineComponent(line: () => string): Component {
-	return {
-		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
-		invalidate() {},
-	};
+	return planRowState<PlanQuestionRowState>(QUESTION_ROW_STATE, context);
 }
 
 function questionCallHeaders(args: unknown): string {
@@ -398,21 +392,13 @@ function questionCallHeaders(args: unknown): string {
 }
 
 function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, quiet?: PlanRowTone): string {
-	const glyph = expanded ? "\u25be" : "\u25b8";
-	if (!theme) return detail ? `${glyph} plan question \u00b7 ${detail}` : `${glyph} plan question`;
+	if (!theme || !quiet) return planRowHeader("plan question", detail, expanded, theme);
 	// A quiet row leads with a status bullet and is muted like collapsed tool activity. Headers and
 	// answers are its one accent; a cancelled question has none.
-	if (quiet) {
-		const bullet = rowBullet(theme, quiet);
-		if (!detail) return `${bullet} ${theme.fg("muted", "plan question")}`;
-		const outcome = theme.fg(quiet === "idle" ? "muted" : "accent", detail);
-		return `${bullet} ${theme.fg("muted", "plan question \u00b7 ")}${outcome}`;
-	}
-	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
-	const title = theme.fg("toolTitle", theme.bold("plan question"));
-	return detail
-		? `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`
-		: `${arrow} ${title}`;
+	const bullet = rowBullet(theme, quiet);
+	if (!detail) return `${bullet} ${theme.fg("muted", "plan question")}`;
+	const outcome = theme.fg(quiet === "idle" ? "muted" : "accent", detail);
+	return `${bullet} ${theme.fg("muted", "plan question \u00b7 ")}${outcome}`;
 }
 
 /**
