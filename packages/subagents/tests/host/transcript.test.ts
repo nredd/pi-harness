@@ -663,3 +663,77 @@ it("a background agent still running after /reload keeps its live row", async ()
 	expect(row()).toMatch(LIVE);
 	expect(row()).not.toContain("launched in background");
 });
+
+it("a persisted workflow entry folds to its header after /reload and follows ctrl+o", async () => {
+	stack = await GoalStack.create();
+	const h = await start(120, 40, [await stack.subagents()]);
+	h.sessionManager.appendCustomEntry("subagents:workflow", {
+		name: "from-file",
+		status: "completed",
+		startTime: 0,
+		endTime: 1000,
+		agentCount: 1,
+		totalTokens: 0,
+		progress: [
+			{ type: "workflow_agent", index: 0, label: "survey step", state: "done", agentType: "Explore" },
+			{ type: "workflow_log", message: "scanned the tree" },
+		],
+	});
+	await reload(host);
+	const shown = (open: boolean) => {
+		const view = host.viewport().join("\n");
+		expect(host.viewport()[rowOf(host, /SubagentWorkflow/)]).toMatch(
+			open ? /▾ SubagentWorkflow +from-file/ : /▸ SubagentWorkflow +from-file +1\/1 agent .*done/,
+		);
+		expect([view.includes("✔ survey step"), view.includes("scanned the tree")]).toEqual([open, open]);
+	};
+	shown(false);
+	host.input("\x0f");
+	await host.settle();
+	shown(true);
+	host.input("\x0f");
+	await host.settle();
+	shown(false);
+	// The entry survives another replay folded, as it was saved.
+	await reload(host);
+	shown(false);
+});
+
+it("replayed Agent rows keep the error block for a failed child and the turn-limit mark, without a host error", async () => {
+	stack = await GoalStack.create();
+	const h = await start(120, 40, [await stack.subagents()]);
+	for (const [description, status, extra] of [
+		["failing child", "error", { error: "provider unavailable" }],
+		["limited child", "steered", {}],
+	] as const) {
+		const call = fauxToolCall("Agent", { subagent_type: "general-purpose", description, prompt: "work" });
+		h.sessionManager.appendMessage(fauxAssistantMessage([call], { stopReason: "toolUse" }));
+		h.sessionManager.appendMessage({
+			role: "toolResult",
+			toolName: "Agent",
+			toolCallId: call.id,
+			timestamp: Date.now(),
+			isError: false,
+			content: [{ type: "text", text: "partial report" }],
+			details: {
+				displayName: "Agent",
+				subagentType: "general-purpose",
+				description,
+				toolUses: 2,
+				durationMs: 4000,
+				tokens: "1.2k tokens",
+				status,
+				...extra,
+			},
+		});
+	}
+	await reload(host);
+	const row = (pattern: RegExp) => host.viewport()[rowOf(host, pattern)]!;
+	// A failure keeps its card at the padding column, with the icon and wording of the failure.
+	expect(row(/failing child/)).toMatch(
+		/^ ▸ Interacted with Agent {2}failing child · ✗ error: provider unavailable · 4s/,
+	);
+	// A wrap-up at the limit is a quiet row led by that state's one mark.
+	expect(row(/limited child/)).toMatch(/^ {3}◐ Agent {2}limited child · wrapped up \(turn limit\) · 4s/);
+	expect(row(/limited child/)).not.toMatch(/●|✓/);
+});

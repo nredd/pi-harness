@@ -446,6 +446,43 @@ describe("fullscreen conversation observer", () => {
 		expect(done).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		[30, "x again to STOP", "Esc close"],
+		[27, "x again to STOP", "Esc close"],
+		[26, "x again to STOP", "Esc"],
+		[21, "x again to STOP", "Esc"],
+		// Too narrow for the words: a shorter confirmation, still whole and beside the way out.
+		[20, "x again", "Esc close"],
+		[19, "x again", "Esc close"],
+		[18, "x again", "Esc"],
+		[13, "x again", "Esc"],
+	])("keeps a whole armed stop and a way out at %i columns, each under its own click", (columns, confirm, exit) => {
+		for (const [label, stops, closes] of [
+			[confirm, 1, 0],
+			[exit, 0, 1],
+		] as const) {
+			const { render, click, terminal, viewer, done, stop } = setup();
+			viewer.handleInput("x");
+			terminal.columns = columns;
+			const footer = stripTerminalSequences(render().at(-1)!);
+			expect(visibleWidth(footer)).toBeLessThanOrEqual(columns);
+			expect(footer.trim().split(/ {1,}(?=Esc)/)).toEqual([confirm, exit]);
+			click(label);
+			expect([stop.mock.calls.length, done.mock.calls.length]).toEqual([stops, closes]);
+		}
+	});
+
+	it("leaves only the way out when no armed stop fits, with the key still confirming", () => {
+		const { render, click, terminal, viewer, done, stop } = setup();
+		viewer.handleInput("x");
+		terminal.columns = 12;
+		expect(stripTerminalSequences(render().at(-1)!).trim()).toBe("Esc");
+		viewer.handleInput("x");
+		expect(stop).toHaveBeenCalledOnce();
+		click("Esc");
+		expect(done).toHaveBeenCalledOnce();
+	});
+
 	it("keeps the unsent marker, then a whole discard action, as the observer narrows", () => {
 		const { render, click, terminal, viewer, record } = setup();
 		const footer = () => stripTerminalSequences(render().at(-1)!).trim();

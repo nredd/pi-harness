@@ -100,6 +100,9 @@ const MARKDOWN_MODE_LABELS: Record<ViewerMarkdownMode, string> = {
 	all: "md+",
 };
 
+/** The armed stop action, spelled out while it fits beside `Esc`. */
+const STOP_CONFIRM = "x again to STOP";
+
 /**
  * Both options keep the renderer from *rewriting* source that only looks like
  * Markdown: without them `3) a / 7) b / 9) c` comes back renumbered `3. 4. 5.`
@@ -674,7 +677,9 @@ export class ConversationViewer implements Component, Focusable {
 			// Abbreviated for the same reason as the Markdown group below.
 			if (this.canSendToBackground()) footerActions.push({ label: "b bg", key: "b" });
 			if (this.isStoppable()) {
-				footerActions.push({ label: this.stopArmed ? "x again to STOP" : "x stop", key: "x" });
+				// Armed, the confirmation shortens before it would leave the row: with `Esc` beside it.
+				const confirm = innerW > STOP_CONFIRM.length + 3 ? STOP_CONFIRM : "x again";
+				footerActions.push({ label: this.stopArmed ? confirm : "x stop", key: "x" });
 			}
 			// Abbreviated (`raw`/`md`/`md+`) because the idle footer is already full
 			// at 80 columns with steer + stop present.
