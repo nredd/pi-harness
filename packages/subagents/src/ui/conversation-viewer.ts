@@ -34,8 +34,8 @@ import type { Theme } from "./agent-widget.ts";
 import {
 	type AgentActivity,
 	buildInvocationTags,
-	describeActivity,
 	fgRuns,
+	fitActivity,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
@@ -65,7 +65,7 @@ export function getConversationOverlayOptions(tui: Pick<TUI, "mode">): OverlayOp
 		: { anchor: "center", width: "90%", maxHeight: `${VIEWPORT_HEIGHT_PCT}%` };
 }
 
-/** Ticks the header and activity line forward while an agent runs, so `thinking · 2m41s` keeps counting. */
+/** Ticks the header and activity line forward while an agent runs, so `thinking · call 2m41s` keeps counting. */
 const LIVE_TICK_MS = 1000;
 
 /**
@@ -654,7 +654,7 @@ export class ConversationViewer implements Component, Focusable {
 			const gap = innerW - visibleWidth(left) - visibleWidth(right);
 			return gap > 0 ? left + " ".repeat(gap) + right : undefined;
 		};
-		const escapeHint = (label: string, reserve = 0) => {
+		const escapeHint = (label: string, reserve: number) => {
 			if (innerW < 3) return "";
 			const text = innerW < label.length + reserve ? "Esc" : label;
 			footerActions.push({ label: text, key: "\x1b" });
@@ -667,9 +667,13 @@ export class ConversationViewer implements Component, Focusable {
 			lines.push(row(this.composer.render(innerW)[0]!));
 			const active = this.canSteer();
 			if (active) footerActions.push({ label: "Enter send", key: "\r" });
-			const cancel = th.fg("dim", escapeHint(active ? "Esc cancel" : "Esc discard"));
+			// A draft that can no longer be sent says so before its way out spells `discard`:
+			// the hint shortens to `Esc` first, then the mark to its word.
+			const unsent = active ? undefined : ["✎ unsent", "unsent"].find((mark) => innerW > visibleWidth(mark) + 3);
+			const reserve = unsent ? visibleWidth(unsent) + 1 : 0;
+			const cancel = th.fg("dim", escapeHint(active ? "Esc cancel" : "Esc discard", reserve));
 			const composeHint = th.fg("dim", footerActions.map((action) => action.label).join(" · "));
-			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", "✎ unsent");
+			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", unsent ?? "");
 			lines.push(row(align(composeLeft, composeHint) ?? (visibleWidth(composeHint) <= innerW ? composeHint : cancel)));
 		} else {
 			const sep = th.fg("dim", " · ");
@@ -958,12 +962,7 @@ export class ConversationViewer implements Component, Focusable {
 
 		// Streaming indicator for running agents
 		if (this.record.status === "running" && this.activity) {
-			const act = describeActivity(
-				this.activity.activeTools,
-				this.activity.responseText,
-				this.activity.modelCall,
-				this.clock.now(),
-			);
+			const act = fitActivity(this.activity, this.clock.now(), width - 2);
 			lines.push("");
 			lines.push(truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
 		}

@@ -132,6 +132,40 @@ describe("agentRowSummary", () => {
 		).toBe("✗ error: lost output");
 	});
 
+	it("flags a route that switched after launch the same live and on replay", () => {
+		const tagged = { fg: (color: string, text: string) => `<${color}>${text}</>`, bold: (text: string) => text };
+		const launched = { kind: "routed", tier: "cheap", admitted: "fixture/fast", answered: "fixture/fast" };
+		const switched = { ...launched, answered: "fixture/safer" };
+		const details = makeDetails({ modelTier: launched as AgentDetails["modelTier"] });
+		const settled = makeRecord({
+			status: "completed",
+			completedAt: NOW - 2_000,
+			modelTier: switched as AgentRecord["modelTier"],
+		});
+		const replayed = (saved: AgentRecord | undefined): AgentRowLive => ({ ...live(undefined), getSaved: () => saved });
+		// Live, the record carries the route the run ended on.
+		expect(agentRowSummary(details, live(settled), tagged, NOW)).toContain("<warning>[@cheap]</> <dim>done</>");
+		// After a reload the record is gone: the saved terminal record carries the same route.
+		expect(agentRowSummary(details, replayed(settled), tagged, NOW)).toBe(
+			"<success>✓</> <warning>[@cheap]</> <dim>done</>",
+		);
+		for (const view of [live(settled), replayed(settled)]) {
+			expect(agentRowStateWidth(details, view, theme, NOW)).toBe("✓ [@cheap] done".length);
+			const expanded = new AgentResultView(details, "", true, view, tagged).render(200).join("\n");
+			expect(expanded).toContain("<warning>");
+			expect(expanded).toContain("fixture/safer");
+		}
+		// A saved fallback is disclosed the same way.
+		const fallback = makeRecord({ status: "error", error: "boom", modelFallback: { input: "ghost" } as never });
+		expect(agentRowSummary(makeDetails(), replayed(fallback), tagged, NOW)).toContain("<warning>[fallback]</>");
+		// Without a saved outcome, or with one that never settled, the launch is all there is.
+		for (const saved of [undefined, makeRecord({ modelTier: switched as AgentRecord["modelTier"] })]) {
+			expect(agentRowSummary(details, replayed(saved), tagged, NOW)).toBe(
+				"<dim>↗</> <dim>[@cheap]</> <dim>launched in background</>",
+			);
+		}
+	});
+
 	it("trusts a terminal result over a stale record", () => {
 		const record = makeRecord({ status: "running" });
 		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k tokens" });
@@ -416,6 +450,24 @@ describe("a crowded row with a fallback", () => {
 			// With the whole identity and its statistics shown, the state is whole too.
 			expect(row.render(140)[0]).toContain(`${identity}  Count test files · `);
 		}
+	});
+
+	it("drops a healthy tier flag before it costs the row its state", () => {
+		const healthy = { kind: "static", tier: "cheap" } as AgentDetails["modelTier"];
+		const details = makeDetails({ status: "completed", modelTier: healthy, durationMs: 12_000 });
+		const at = (width: number, icon = true) => agentRowSummary(details, live(undefined), theme, NOW, width, icon);
+		expect(at(21)).toBe("✓ [@cheap] done · 12s");
+		expect(at(15)).toBe("✓ [@cheap] done");
+		// One column short of the whole verdict: the flag goes, the verdict and its time stay.
+		expect(at(14)).toBe("✓ done · 12s");
+		expect(at(13, false)).toBe("[@cheap] done");
+		expect(at(12, false)).toBe("done · 12s");
+		// A long status keeps the columns `agentRowStateWidth` reserves, clipped after the flag.
+		const failed = makeDetails({ status: "error", error: "timeout", modelTier: healthy });
+		const failedAt = (width: number) =>
+			stripTerminalSequences(agentRowSummary(failed, live(undefined), theme, NOW, width));
+		expect(failedAt(17)).toBe("✗ [@cheap] error…");
+		expect(failedAt(16)).toBe("✗ error: timeout");
 	});
 
 	it("reserves the flag only when it warns, and reads it from the record first", () => {

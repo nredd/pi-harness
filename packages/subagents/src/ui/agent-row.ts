@@ -95,7 +95,8 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
-	getSaved?(id: string): Pick<AgentRecord, "status" | "error"> | undefined;
+	/** What a run that left the registry ended as, with the route it ended on. */
+	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }
@@ -228,7 +229,8 @@ export function agentRowBullet(
 function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
 	const { record, launch, verdict } = verdictOf(details, live);
-	const carrier = record?.modelFallback || record?.modelTier ? record : details;
+	// The route the run ended on, live or saved, ahead of the one it launched with.
+	const carrier = verdict?.modelFallback || verdict?.modelTier ? verdict : details;
 	return { record, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
 }
 
@@ -283,13 +285,17 @@ export function agentRowSummary(
 	const flag = fallbackFlag(theme, carrier);
 	const head = theme.fg(tone === "failed" ? "error" : "dim", text);
 	const stats = parts.map((p) => theme.fg("dim", p));
+	const lead = icon ? `${glyph} ` : "";
+	const room = width ?? Number.POSITIVE_INFINITY;
+	// A healthy tier's flag never costs the row its state: it goes unless the wording that
+	// `agentRowStateWidth` keeps still fits after it. One that warns is never cut.
+	const stated = visibleWidth(`${lead}${flag} `) + Math.min(MIN_STATE_WIDTH, visibleWidth(text)) <= room;
 	return withLeadingFlag(
-		icon ? `${glyph} ` : "",
-		flag,
+		lead,
+		hasFallback(carrier) || stated ? flag : "",
 		// Cut here, so the stats follow on the row background instead of after a full reset.
 		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
-		width ?? Number.POSITIVE_INFINITY,
-		hasFallback(carrier),
+		room,
 	);
 }
 
@@ -395,10 +401,10 @@ export class AgentResultView implements Component {
 		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
-		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
+		const { record, verdict } = verdictOf(this.details, this.live);
 		const tags = tagsLine(this.details, this.theme);
 		if (tags) lines.push(clipRow(tags, width, "..."));
-		const note = modelSelectionNote(record) || this.details.modelNote;
+		const note = modelSelectionNote(verdict) || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? this.details.outputFile;
 		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));

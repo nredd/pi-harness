@@ -699,6 +699,67 @@ it("a persisted workflow entry folds to its header after /reload and follows ctr
 	shown(false);
 });
 
+it("a replayed background row discloses the route its run ended on, not the one it launched with", async () => {
+	stack = await GoalStack.create();
+	const h = await start(120, 40, [await stack.subagents()]);
+	const launched = {
+		kind: "routed",
+		tier: "cheap",
+		profile: "router/cheap",
+		model: { provider: "router", id: "cheap", name: "Cheap", api: "pi-virtual" },
+		admitted: "fixture/fast",
+		answered: "fixture/fast",
+	};
+	const description = "Audit the parser for unreachable branches";
+	for (const [id, ended] of [
+		["switched", { ...launched, answered: "fixture/safer" }],
+		["steady", launched],
+	] as const) {
+		const args = { subagent_type: "general-purpose", name: id, description, prompt: "work", run_in_background: true };
+		const call = fauxToolCall("Agent", args);
+		h.sessionManager.appendMessage(fauxAssistantMessage([call], { stopReason: "toolUse" }));
+		h.sessionManager.appendMessage({
+			role: "toolResult",
+			toolName: "Agent",
+			toolCallId: call.id,
+			timestamp: Date.now(),
+			isError: false,
+			content: [{ type: "text", text: "Agent started in background." }],
+			details: {
+				agentId: id,
+				agentHandle: id,
+				displayName: "Agent",
+				subagentType: "general-purpose",
+				description,
+				toolUses: 0,
+				durationMs: 0,
+				tokens: "",
+				status: "background",
+				modelTier: launched,
+			},
+		});
+		h.sessionManager.appendCustomEntry("subagents:record", {
+			id,
+			handle: id,
+			alias: id,
+			type: "general-purpose",
+			description,
+			status: "completed",
+			modelTier: ended,
+		});
+	}
+	await reload(host);
+	const row = (pattern: RegExp) => host.viewport()[rowOf(host, pattern)]!;
+	expect(row(/@switched/)).toMatch(/ · \[@cheap\] done *$/);
+	expect(row(/@steady/)).toMatch(/ · \[@cheap\] done *$/);
+	// Too narrow for everything: a warning stays whole, a healthy tier's flag yields to the state.
+	host.resize(30, 40);
+	await host.settle();
+	expect(row(/Agent @sw/)).toMatch(/ · \[@cheap\] done *$/);
+	expect(row(/@steady/)).toMatch(/^ *● Agent @steady .*· done *$/);
+	expect(row(/@steady/)).not.toContain("[");
+});
+
 it("replayed Agent rows keep the error block for a failed child and the turn-limit mark, without a host error", async () => {
 	stack = await GoalStack.create();
 	const h = await start(120, 40, [await stack.subagents()]);

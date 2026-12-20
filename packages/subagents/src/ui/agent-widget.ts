@@ -21,7 +21,7 @@ import {
 	type LifetimeUsage,
 	type SessionLike,
 } from "../usage.ts";
-import { fallbackFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 // ---- Constants ----
 
@@ -306,7 +306,7 @@ function truncateLine(text: string, len = 60): string {
 
 /**
  * Build a human-readable activity string: running tools first, then the model
- * call in flight (`thinking · 2m41s`, `writing · 3.2k tok`, `stalled? · 2m41s`),
+ * call in flight (`thinking · call 2m41s`, `writing · 3.2k tok`, `stalled? · silent 2m41s`),
  * then the latest response text. `timed: false` leaves the per-call time off
  * the model call (see {@link describeModelCall}).
  */
@@ -344,6 +344,40 @@ export function describeActivity(
 	}
 
 	return "thinking…";
+}
+
+/**
+ * {@link describeActivity} for a line `width` columns wide. The labelled per-call time
+ * (`thinking · call 2m41s`) is dropped whole when it does not fit, before the activity is cut.
+ */
+export function fitActivity(
+	activity: Pick<AgentActivity, "activeTools" | "responseText" | "modelCall">,
+	now: number,
+	width: number,
+): string {
+	const describe = (timed: boolean) =>
+		describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now, timed);
+	const timed = describe(true);
+	return visibleWidth(timed) <= width ? timed : describe(false);
+}
+
+/**
+ * One widget row, `width` columns at most: its connector and status mark, the agent's flag,
+ * its name, then the rest. The flag goes through the shared helper, so one that warns is
+ * never cut. A healthy tier's stays only beside the whole name.
+ */
+function flaggedRow(
+	lead: string,
+	carrier: FallbackCarrier,
+	name: string,
+	rest: string,
+	width: number,
+	theme: Theme,
+): string {
+	const flag = fallbackFlag(theme, carrier);
+	// The rest never fits where this matters, and its cut ends in a three-column ellipsis.
+	const named = visibleWidth(`${lead}${flag} ${name}...`) <= width;
+	return withLeadingFlag(lead, hasFallback(carrier) || named ? flag : "", `${name}${rest}`, width);
 }
 
 // ---- Widget manager ----
@@ -501,6 +535,7 @@ export class AgentWidget {
 			modelTier?: TierDisclosure;
 		},
 		theme: Theme,
+		width: number,
 	): string {
 		const modeLabel = getPromptModeLabel(a.type);
 		const duration = formatMs(a.completedAt - a.startedAt);
@@ -539,8 +574,14 @@ export class AgentWidget {
 		parts.push(duration);
 
 		const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-		const flag = fallbackFlag(theme, a) ? `${fallbackFlag(theme, a)} ` : "";
-		return `${icon} ${flag}${renderAgentName(a.type, theme, { fallbackColor: "dim" })}${modeTag}  ${theme.fg("dim", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
+		return flaggedRow(
+			`${theme.fg("dim", "├─")} ${icon} `,
+			a,
+			`${renderAgentName(a.type, theme, { fallbackColor: "dim" })}${modeTag}`,
+			`  ${theme.fg("dim", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`,
+			width,
+			theme,
+		);
 	}
 
 	/**
@@ -573,14 +614,13 @@ export class AgentWidget {
 
 		const finishedLines: string[] = [];
 		for (const a of finished) {
-			finishedLines.push(truncate(`${theme.fg("dim", "├─")} ${this.renderFinishedLine(a, theme)}`));
+			finishedLines.push(this.renderFinishedLine(a, theme, w));
 		}
 
 		const runningLines: string[][] = []; // each entry is [header, activity]
 		for (const a of running) {
 			const modeLabel = getPromptModeLabel(a.type);
 			const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-			const flag = fallbackFlag(theme, a) ? `${fallbackFlag(theme, a)} ` : "";
 			const elapsed = formatMs(this.clock.now() - a.startedAt);
 
 			const bg = this.agentActivity.get(a.id);
@@ -610,16 +650,19 @@ export class AgentWidget {
 			if (costText) parts.push(costText);
 			parts.push(elapsed);
 
-			const activity = bg
-				? describeActivity(bg.activeTools, bg.responseText, bg.modelCall, this.clock.now())
-				: "thinking…";
+			const lead = "  ⎿  ";
+			const activity = bg ? fitActivity(bg, this.clock.now(), w - 3 - lead.length) : "thinking…";
 
 			runningLines.push([
-				truncate(
-					theme.fg("dim", "├─") +
-						` ${theme.fg("accent", frame)} ${flag}${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgRuns(theme, "dim", parts, " · ")}`,
+				flaggedRow(
+					`${theme.fg("dim", "├─")} ${theme.fg("accent", frame)} `,
+					a,
+					`${renderAgentName(a.type, theme, { bold: true })}${modeTag}`,
+					`  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgRuns(theme, "dim", parts, " · ")}`,
+					w,
+					theme,
 				),
-				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)),
+				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `${lead}${activity}`)),
 			]);
 		}
 

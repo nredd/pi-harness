@@ -1,4 +1,5 @@
 import { Theme as StockTheme } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
@@ -7,6 +8,7 @@ import {
 	type AgentActivity,
 	AgentWidget,
 	fgRuns,
+	fitActivity,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
@@ -151,6 +153,53 @@ describe("AgentWidget", () => {
 			],
 		};
 		expect(renderLines(finished, "f")).toContain(label);
+	});
+
+	it.each([
+		["thinking", 1_000, "thinking · call 41s", "thinking"],
+		["stalled", 161_000, "stalled? · silent 2m41s", "stalled?"],
+	])("labels the per-call time of a %s call on the activity line, whole or not at all", (_name, quiet, timed, bare) => {
+		const clock = new FakeClock();
+		const record = { ...makeRecord("r", { isBackground: true }), startedAt: clock.now() - 300_000 };
+		const modelCall = {
+			startedAt: clock.now() - (quiet > 41_000 ? 200_000 : 41_000),
+			lastEventAt: clock.now() - quiet,
+			kind: "thinking" as const,
+			writtenChars: 0,
+		};
+		const widget = new AgentWidget(
+			{ listAgents: () => [record] } as never,
+			new Map([["r", { ...makeActivity(), modelCall }]]),
+			undefined,
+			undefined,
+			undefined,
+			clock,
+		);
+		let factory: any;
+		widget.setUICtx({ setStatus: () => {}, setWidget: (_key, content) => (factory = content) });
+		widget.update();
+		const activityAt = (columns: number): string =>
+			factory({ terminal: { columns }, requestRender: () => {} }, theme)
+				.render()
+				.find((line: string) => line.includes("⎿"));
+		const lead = "     ⎿  ";
+		// The header beside it carries the agent's elapsed time; this one says it is the call's.
+		expect(activityAt(120)).toBe(`${lead}${timed}`);
+		expect(activityAt(lead.length + timed.length)).toBe(`${lead}${timed}`);
+		for (let columns = lead.length + bare.length; columns < lead.length + timed.length; columns++) {
+			expect(activityAt(columns), String(columns)).toBe(`${lead}${bare}`);
+		}
+		widget.dispose();
+	});
+
+	it("fits other activity as before: tools and response text have no time to drop", () => {
+		const call = { startedAt: 0, lastEventAt: 59_000, kind: "thinking" as const, writtenChars: 0 };
+		const tools = { activeTools: new Map([["t1", "read"]]), responseText: "", modelCall: call };
+		expect(fitActivity(tools, 60_000, 3)).toBe("reading…");
+		const idle = { activeTools: new Map<string, string>(), responseText: "Looking at the parser" };
+		expect(fitActivity(idle, 60_000, 3)).toBe("Looking at the parser");
+		expect(fitActivity({ ...idle, modelCall: call }, 60_000, 21)).toBe("thinking · call 1m00s");
+		expect(fitActivity({ ...idle, modelCall: call }, 60_000, 20)).toBe("thinking");
 	});
 
 	it("keeps a LEADING [fallback] flag ahead of a long description that truncation would cut", () => {
