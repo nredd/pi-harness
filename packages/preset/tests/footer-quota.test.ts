@@ -98,7 +98,7 @@ const q = {
 		const state = footer.parseUsageReply(value, now, previous && legacyInput(previous));
 		return state && legacyOutput(state);
 	},
-	markStale: (state: LegacyState) => legacyOutput(footer.markStale(legacyInput(state))),
+	markStale: (state: LegacyState) => legacyOutput(footer.markStale(legacyInput(state), NOW)),
 	formatQuotaRow: (state: LegacyState, ...args: Tail<Parameters<typeof footer.formatQuotaRow>>) =>
 		footer.formatQuotaRow(legacyInput(state), ...args),
 	fitQuotaRows: (state: LegacyState, ...args: Tail<Parameters<typeof footer.fitQuotaRows>>) =>
@@ -2162,8 +2162,161 @@ test("quota needs attention only when low, blocked, failed or stale for a shown 
 	const bucket = { snapshot: fresh(100, { scope: "model", families: ["model-b"] }), meters: [meter("calls", 250)] };
 	assert.equal(needs(bucket, { ...fixed, model: { provider: "p", id: "model-a" } }), false);
 	assert.equal(needs(bucket, { ...fixed, model: { provider: "p", id: "model-b" } }), true);
-	// A failed snapshot and a reading past its expiry both count.
+	// A failed snapshot counts at once, and so does a reading that never had an expiry to wait out.
 	assert.equal(needs({ snapshot: { status: "unavailable" } }), true);
-	assert.equal(needs({ snapshot: fresh(10) }, { now: CLOCK + hour }), true);
+	assert.equal(needs({ snapshot: fresh(10) }), false);
+	assert.equal(needs({ snapshot: { ...fresh(10), expiresAt: undefined } }), true);
+	// A reading past its expiry counts only once the staleness has outlasted the grace.
+	const grace = footer.STALE_GRACE_MS;
+	assert.equal(grace, footer.POLL_INTERVAL_MS + footer.REPLY_TIMEOUT_MS);
+	assert.equal(needs({ snapshot: fresh(10) }, { now: CLOCK + hour }), false);
+	assert.equal(needs({ snapshot: fresh(10) }, { now: CLOCK + hour + grace - 1 }), false);
+	assert.equal(needs({ snapshot: fresh(10) }, { now: CLOCK + hour + grace }), true);
+	// The low and blocked rules do not wait for it.
+	assert.equal(needs({ snapshot: fresh(90) }, { now: CLOCK + hour }), true);
 	assert.equal(footer.quotaNeedsAttention(projected([]), fixed), false);
+});
+
+/** A poller over one healthy provider whose snapshots live for `ttl`, with a manual poll tick. */
+function graceEnv(ttl: number) {
+	const env = fakeEnv();
+	let tick: () => void = () => assert.fail("interval not registered");
+	env.deps.setInterval = (fn) => {
+		tick = fn;
+		return 1;
+	};
+	const poller = footer.createQuotaPoller(env.deps);
+	poller.start();
+	let polls = 1;
+	const opts = () => ({ now: env.clock.now, timeZone: UTC });
+	return {
+		env,
+		poller,
+		at(ms: number) {
+			env.clock.now = NOW + ms;
+		},
+		/** Send the next poll at the current time. */
+		poll() {
+			polls++;
+			tick();
+		},
+		/** Answer the outstanding poll with a reading that expires `ttl` from now. */
+		answer() {
+			env.handlers.require(`router:rpc:usage:reply:id${polls}`)(
+				v2([view("p", { snapshot: snap("p", [win("weekly", 10)], { expiresAt: env.clock.now + ttl }) })]),
+			);
+		},
+		timeout: () => present(env.live(footer.REPLY_TIMEOUT_MS)[0]).fn(),
+		needs: () => footer.quotaNeedsAttention(present(poller.getState()), opts()),
+		row: () => footer.formatQuotaRow(present(poller.getState()), "compact", plain, opts()),
+	};
+}
+
+test("one missed reply marks the reading stale without bringing the quota row back", () => {
+	for (const ttl of [footer.POLL_INTERVAL_MS, hour]) {
+		const g = graceEnv(ttl);
+		g.answer();
+		assert.equal(g.row(), "Left: p weekly 90%");
+		g.at(60_000);
+		g.poll();
+		g.at(72_000);
+		g.timeout();
+		assert.equal(g.row(), "Left: p (stale) weekly 90%");
+		assert.equal(g.needs(), false);
+		// The next poll may take the whole reply window to answer.
+		g.at(120_000);
+		g.poll();
+		g.at(131_999);
+		assert.equal(g.row(), "Left: p (stale) weekly 90%");
+		assert.equal(g.needs(), false);
+		g.answer();
+		assert.equal(g.row(), "Left: p weekly 90%");
+		assert.equal(g.needs(), false);
+		g.poller.dispose();
+	}
+});
+
+test("a request that cannot be sent waits out the same grace", () => {
+	const g = graceEnv(hour);
+	g.answer();
+	g.at(60_000);
+	g.env.deps.events.emit = () => {
+		throw new Error("bus closed");
+	};
+	g.poll();
+	assert.equal(g.row(), "Left: p (stale) weekly 90%");
+	g.at(60_000 + footer.STALE_GRACE_MS - 1);
+	assert.equal(g.needs(), false);
+	g.at(60_000 + footer.STALE_GRACE_MS);
+	assert.equal(g.needs(), true);
+	g.poller.dispose();
+});
+
+test("a reply later than the one before it does not bring the quota row back", () => {
+	const g = graceEnv(footer.POLL_INTERVAL_MS);
+	g.answer();
+	g.at(60_000);
+	g.poll();
+	// The reading expired as the poll left; its reply is slower than the last one.
+	assert.equal(g.row(), "Left: p (stale) weekly 90%");
+	g.at(71_999);
+	assert.equal(g.needs(), false);
+	g.answer();
+	assert.equal(g.row(), "Left: p weekly 90%");
+	assert.equal(g.needs(), false);
+	g.poller.dispose();
+});
+
+test("staleness that outlasts the grace brings the quota row back and repaints", () => {
+	const grace = footer.STALE_GRACE_MS;
+	// A short-lived reading goes stale at its expiry, a long-lived one at the missed reply.
+	for (const [ttl, since] of [
+		[footer.POLL_INTERVAL_MS, 60_000],
+		[hour, 72_000],
+	] as const) {
+		const g = graceEnv(ttl);
+		g.answer();
+		g.at(60_000);
+		g.poll();
+		g.at(72_000);
+		g.timeout();
+		// Later failures do not restart the grace.
+		g.at(120_000);
+		g.poll();
+		g.at(since + grace - 1);
+		assert.equal(g.needs(), false);
+		const due = g.env.timers.filter((timer) => timer.live && timer.ms !== footer.REPLY_TIMEOUT_MS);
+		assert.deepEqual(
+			due.map((timer) => timer.ms),
+			[since + grace - 72_000],
+		);
+		g.at(since + grace);
+		const changes = g.env.changes();
+		present(due[0]).fn();
+		assert.equal(g.env.changes(), changes + 1);
+		assert.equal(g.needs(), true);
+		g.timeout();
+		assert.equal(g.needs(), true);
+		// A fresh reply clears it.
+		g.at(180_000);
+		g.poll();
+		g.answer();
+		assert.equal(g.needs(), false);
+		g.poller.dispose();
+	}
+});
+
+test("a reply that is not fresh starts the grace when the cached reading has not expired", () => {
+	const cached = projected([view("p", { snapshot: fresh("p", { windows: [win("weekly", 10)] }) })]);
+	const expired = snap("p", [win("weekly", 10)], { expiresAt: CLOCK });
+	const state = projected([view("p", { snapshot: expired })], CLOCK + 1, cached);
+	const needs = (quota: footer.QuotaState, now: number) => footer.quotaNeedsAttention(quota, { now, timeZone: UTC });
+	assert.equal(needs(state, CLOCK + footer.STALE_GRACE_MS), false);
+	assert.equal(needs(state, CLOCK + 1 + footer.STALE_GRACE_MS), true);
+	// Another stale reply and a missed one both keep the first start.
+	const again = projected([view("p", { snapshot: expired })], CLOCK + 50, state);
+	assert.equal(needs(footer.markStale(again, CLOCK + 99), CLOCK + 1 + footer.STALE_GRACE_MS), true);
+	assert.equal(needs(footer.markStale(again, CLOCK + 99), CLOCK + footer.STALE_GRACE_MS), false);
+	// A failed reply over the same cached reading does not wait.
+	assert.equal(needs(projected([view("p", { snapshot: { status: "error" } })], CLOCK + 1, cached), CLOCK + 1), true);
 });

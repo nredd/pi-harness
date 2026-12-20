@@ -94,8 +94,11 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
 - A detail row returns only while it needs attention, and leaves when it no longer does:
   - The quota row, while a shown provider has a window at or below 20% left (`WARNING_AT` in
     `src/footer-quota.ts`, the warning color; exhausted and the 5% `ERROR_AT` color are below it),
-    a stale or failed snapshot (`(stale)`, `quota error`, `quota unavailable`, `quota stale`) or
-    an active block. The whole quota row comes back, healthy providers included.
+    a failed snapshot (`quota error`, `quota unavailable`, `quota stale`), an active block, or
+    readings that have stayed `(stale)` for 72s (`STALE_GRACE_MS`: one 60s poll plus its 12s reply
+    window, counted from the reading's expiry or the first reply that failed to refresh it). One
+    missed or late reply therefore never adds the row, and a reading that never had an expiry
+    does not wait. The whole quota row comes back, healthy providers included.
   - The usage row with every counter, while context use is above 90% (`CONTEXT_LIMIT_AT` in
     `src/index.ts`, the context error color). Context and the route then sit on that row.
 - `{"piHarness":{"footer":"full"}}` in `~/.pi/agent/settings.json` keeps the project, usage and
@@ -200,7 +203,7 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   blocked count longest: `+2 more (1 blocked): /router status`, `+2 more (1 blocked)`, `+1!`
   (blocked providers hidden), `!`; without hidden blocks `+2 more: /router status`, `+2 more`,
   `+2`, `+`. Deferred
-  startup, 60s polling, one outstanding request, unique reply channel, 12s timeout, expiry repaint,
+  startup, 60s polling, one outstanding request, unique reply channel, 12s timeout, expiry and stale-grace repaint,
   stale retained readings and recovery. Without a valid reply the row stays hidden. Disposal
   cancels listeners and timers; unreferenced default timers do not keep the process alive.
 

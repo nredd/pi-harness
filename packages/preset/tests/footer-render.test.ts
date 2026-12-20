@@ -146,9 +146,9 @@ it("default clock polls on cadence and disposal cancels native timers", async ()
 		expect(f.component.render(240)[2]).toContain("Anthropic 5h 76%");
 		vi.advanceTimersByTime(5_000);
 		expect(f.component.render(240)[2]).toContain("Anthropic (stale) 5h 76%");
-		expect(vi.getTimerCount()).toBe(1);
+		expect(vi.getTimerCount()).toBe(2); // Cadence and the end of the stale grace.
 		vi.advanceTimersByTime(55_000);
-		expect(vi.getTimerCount()).toBe(2); // A second unanswered request.
+		expect(vi.getTimerCount()).toBe(3); // A second unanswered request.
 		expect(f.emit).toHaveBeenCalledTimes(2);
 		f.component.dispose?.();
 		expect(f.off).toHaveBeenCalled();
@@ -1064,11 +1064,16 @@ full 30 |7.1%/1.0M (auto)       default|
 full 30 |Left: A 7d 88%|
 full 30 |B provider blocked read 7d 70%|
 `);
-		// Recovery hides the row again, then an unanswered poll leaves the readings stale.
+		// Recovery hides the row again, and one unanswered poll leaves it hidden.
 		now = next();
 		answer(view("A", now, 12), view("B", now, 30));
 		expect(f.component.render(140)).toHaveLength(1);
 		f.clock.advance(72_000);
+		expect(f.component.render(140)).toHaveLength(1);
+		// Readings still stale a poll and a reply window after that poll timed out bring it back.
+		f.clock.advance(71_998);
+		expect(f.component.render(140)).toHaveLength(1);
+		f.clock.advance(1);
 		expect(frames(f)).toBe(`
 unset 140 |~/project (feature) • Session name                                       7.1%/1.0M (auto)  default • medium -> (provider-a) model-a • medium|
 unset 140 |Quota left: ProviderA (stale) weekly 88% (resets Dec 25 12:05) | ProviderB (stale) weekly 70% (resets Dec 21 12:05)|
