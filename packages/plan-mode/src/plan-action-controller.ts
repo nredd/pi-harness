@@ -143,8 +143,10 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 			}
 			// A ready plan reopens what its proposal opened: the chooser, or the selector of the same
 			// actions on a host that cannot draw it (RPC), there under its status line.
-			if (options.getState().latestPlan !== undefined) {
-				await showReady(ctx, () => true, READY_SELECTOR_STATUS);
+			// It is current while a plan is ready: an edit replaces the plan, a new run clears it.
+			const planIsReady = () => options.getState().latestPlan !== undefined;
+			if (planIsReady()) {
+				await showReady(ctx, planIsReady, READY_SELECTOR_STATUS);
 				return;
 			}
 			const lifecycle = options.captureLifecycle();
