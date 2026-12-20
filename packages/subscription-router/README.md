@@ -346,30 +346,31 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 
 No provider reports these allowances to the router and no number below is a provider's limit. Each is a
 conservative assumption, set low on purpose (`DEFAULT_VIRTUAL_WINDOWS` in
-[`virtual-usage.ts`](src/virtual-usage.ts)): a tenth of the router's first guesses, which had no source
-either and overstated what an unmeasured plan allows (#1862). Billable tokens are
-`input + output + cacheWrite`.
+[`virtual-usage.ts`](src/virtual-usage.ts)). Token windows are a tenth of the router's first guesses, which
+had no source either and overstated what an unmeasured plan allows (#1862); request windows keep the first
+guesses, because a tenth of them (10 or 15 requests in five hours) is fewer than any plan plausibly allows.
+Billable tokens are `input + output + cacheWrite`.
 
 | Provider | Short window | Long window |
 | --- | --- | --- |
-| `google-ai-ultra` | 5h: 200,000 tokens | 30d: 200 requests |
-| `xai` | 5h: 10 requests | 24h: 400,000 tokens |
-| `github-copilot` | 5h: 15 requests | 30d: 150 requests |
+| `google-ai-ultra` | 5h: 200,000 tokens | 30d: 2,000 requests |
+| `xai` | 5h: 100 requests | 24h: 400,000 tokens |
+| `github-copilot` | 5h: 150 requests | 30d: 1,500 requests |
 | `openai` (subscription OAuth without a collector) | 5h: 200,000 tokens | 7d: 1,500,000 tokens |
 
-An estimate ranks on the same scale as reported usage, at a discount (`ESTIMATE_CONFIDENCE = 0.25` in
+An estimate ranks on the same scale as reported usage, at a discount (`ESTIMATE_CONFIDENCE = 0.1` in
 [`selection.ts`](src/selection.ts)). The factor is an assumption too: it says an unconfirmed allowance is
-worth a quarter of a confirmed one.
+worth a tenth of a confirmed one.
 
-- Every ranking policy counts an estimated window's remaining quota times `0.25`.
+- Every ranking policy counts an estimated window's remaining quota times `0.1`.
 - An estimated window earns no reset-pace bonus (its reset is assumed) and, under `diversity-balanced`,
-  no idle bonus. Dispatch heat still lowers it. So an estimate scores at most `0.250`, where a measured
+  no idle bonus. Dispatch heat still lowers it. So an estimate scores at most `0.100`, where a measured
   provider can reach `1` (`remaining-balanced`), `20` (legacy `balanced`) or `10` (`diversity-balanced`).
-- A fresh estimate therefore loses to a measured provider with more than a quarter of its window left and
+- A fresh estimate therefore loses to a measured provider with more than a tenth of its window left and
   wins once measured providers run low. Chain-order policies (`ordered`, `strict-priority`) do not rank.
-- `/router status` prints the discounted number that ranked: `~score 0.250, limiting 5h (estimated, x0.25)`.
+- `/router status` prints the discounted number that ranked: `~score 0.100, limiting 5h (estimated, x0.1)`.
 - An estimated window never blocks. It stops at 99% until the provider itself returns a terminal
-  allowance `429`, which clamps it to 100% until the reset that error names. At 99% it scores `0.0025`,
+  allowance `429`, which clamps it to 100% until the reset that error names. At 99% it scores `0.001`,
   so a saturated estimate is close to last resort until its window rolls.
 - The ledger stores usage, not limits, so an existing `virtual-usage.json` is read against the current
   numbers without migration.
@@ -475,7 +476,7 @@ To move a session now, select the physical model, or start a new session.
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
-- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. An estimated window (an [assumed allowance](#assumed-allowances)) is measured usage at a quarter of its headroom, with `timeLeft = 1`. Ties retain chain order. A score is a ranking weight, not a fraction: reset pace can raise it to 20 here, and `diversity-balanced` multiplies headroom (at most 5) by an idle factor between 1 and 2, so a never-routed provider with a full window shows `2.000`. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
+- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. An estimated window (an [assumed allowance](#assumed-allowances)) is measured usage at a tenth of its headroom, with `timeLeft = 1`. Ties retain chain order. A score is a ranking weight, not a fraction: reset pace can raise it to 20 here, and `diversity-balanced` multiplies headroom (at most 5) by an idle factor between 1 and 2, so a never-routed provider with a full window shows `2.000`. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
 - When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
@@ -747,7 +748,7 @@ s_model = min_w s_w
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
 timing gives `f_w = 1`. Model-scoped windows count only for matching families. A window with an
-[assumed allowance](#assumed-allowances) scores `0.25 * r_w` with `f_w = 1`; absent, error, unavailable,
+[assumed allowance](#assumed-allowances) scores `0.1 * r_w` with `f_w = 1`; absent, error, unavailable,
 inapplicable or long-expired data (including paid API keys) is fallback, below every score. Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 

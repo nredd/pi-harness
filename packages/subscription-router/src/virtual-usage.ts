@@ -44,6 +44,8 @@ const SHORT_WEEKDAY_INDEX: Readonly<Record<string, number>> = {
  * Assumed token/request allowances for collectorless subscription OAuth providers (never `usd`).
  *
  * No provider reports these and none of the numbers is a provider figure: each is a deliberately low guess.
+ * Token windows are a tenth of the router's first guesses (#1862); request windows keep the first guesses,
+ * because a tenth of them is fewer requests than any plan plausibly allows.
  * Estimated windows never block (they soft-cap at 99%) and rank at a discount (`ESTIMATE_CONFIDENCE`), so a
  * guess that is too low makes the provider lose ground early, while one that is too high would claim headroom
  * nobody has confirmed. Declare `providers.<id>.windows` to replace them with real limits.
@@ -51,15 +53,15 @@ const SHORT_WEEKDAY_INDEX: Readonly<Record<string, number>> = {
 export const DEFAULT_VIRTUAL_WINDOWS: Readonly<Record<string, readonly WindowConfig[]>> = Object.freeze({
 	"google-ai-ultra": Object.freeze([
 		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 200 },
+		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 2_000 },
 	] satisfies WindowConfig[]),
 	xai: Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 10 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 100 },
 		{ name: "24h", kind: "rolling", durationMinutes: 1_440, unit: "tokens", scope: "provider", limits: 400_000 },
 	] satisfies WindowConfig[]),
 	"github-copilot": Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 15 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 150 },
+		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 150 },
+		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 1_500 },
 	] satisfies WindowConfig[]),
 	openai: Object.freeze([
 		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },

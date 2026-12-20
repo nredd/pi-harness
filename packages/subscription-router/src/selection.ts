@@ -36,10 +36,10 @@ export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
 /**
  * Confidence in a window whose limit the router assumed (`basis: "inferred"`), as a share of its remaining
  * quota (#1862). An assumption, not a measurement: an estimate ranks on the same scale as reported usage but
- * counts a quarter of its headroom, with no reset-pace or idle bonus, so a fresh estimate scores at most this
+ * counts a tenth of its headroom, with no reset-pace or idle bonus, so a fresh estimate scores at most this
  * and wins only over providers whose own score is below it.
  */
-export const ESTIMATE_CONFIDENCE = 0.25;
+export const ESTIMATE_CONFIDENCE = 0.1;
 
 /**
  * Remaining quota (`0..1`) and share of the window left (`0.05..1`) as every ranking policy weighs them: an

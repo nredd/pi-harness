@@ -87,6 +87,9 @@ const chosen = (status: string): Record<string, string> =>
 const ESTIMATE = "google-ai-ultra/gemini-4-neon";
 const MEASURED = "anthropic/claude-sonnet-5-5";
 const RANKING = ["balanced", "remaining", "diversity", "lexicographic"] as const;
+/** A fresh estimate as `/router status` prints it: the whole discount and nothing else. */
+const FRESH = `~score ${ESTIMATE_CONFIDENCE.toFixed(3)}`;
+const DISCOUNT = `(estimated, x${String(ESTIMATE_CONFIDENCE)})`;
 const scoreLines = (status: string, id: string): string[] => {
 	const lines = status.split("\n");
 	const start = lines.findIndex((line) => line.startsWith(`router/${id} (`));
@@ -97,29 +100,30 @@ describe("a fresh estimated provider beside measured providers", () => {
 	it.each([
 		{ headroom: "high", used: 10, winner: MEASURED, measured: ["0.900", "1.800"] },
 		{ headroom: "medium", used: 50, winner: MEASURED, measured: ["0.500", "1.000"] },
-		{ headroom: "low", used: 90, winner: ESTIMATE, measured: ["0.100", "0.200"] },
-	])("ranks at a quarter of its headroom beside $headroom measured headroom", async ({ used, winner, measured }) => {
-		const status = await statusFor(false, { roomy: used, tight: 95 });
+		{ headroom: "modest", used: 80, winner: MEASURED, measured: ["0.200", "0.400"] },
+		{ headroom: "low", used: 96, winner: ESTIMATE, measured: ["0.040", "0.080"] },
+	])("ranks at a tenth of its headroom beside $headroom measured headroom", async ({ used, winner, measured }) => {
+		const status = await statusFor(false, { roomy: used, tight: 97 });
 		const picks = chosen(status);
 		// Chain order is the user's explicit priority, not a score.
 		expect([picks.ordered, picks.strict]).toEqual([ESTIMATE, ESTIMATE]);
 		expect(RANKING.map((id) => picks[id])).toEqual(RANKING.map(() => winner));
-		// The printed estimate is the number that ranked: 1.0 remaining x 0.25, with no idle or reset-pace bonus.
+		// The printed estimate is the number that ranked: 1.0 remaining x the discount, with no idle or reset-pace bonus.
 		expect(scoreLines(status, "balanced")).toEqual([
 			`router/balanced (balanced) -> ${winner}`,
-			`  ${ESTIMATE}: ~score 0.250, limiting 5h (estimated, x0.25)`,
+			`  ${ESTIMATE}: ${FRESH}, limiting 5h ${DISCOUNT}`,
 			`  ${MEASURED}: score ${measured[0]}, limiting weekly`,
-			"  openai-codex/gpt-6-terra: score 0.050, limiting weekly",
+			"  openai-codex/gpt-6-terra: score 0.030, limiting weekly",
 		]);
-		// A never-routed measured provider doubles (idle factor 2); the estimate stays at 0.250.
+		// A never-routed measured provider doubles (idle factor 2); the estimate does not.
 		expect(scoreLines(status, "diversity")).toEqual([
 			`router/diversity (diversity-balanced) -> ${winner}`,
-			`  ${ESTIMATE}: ~score 0.250, limiting 5h (estimated, x0.25)`,
+			`  ${ESTIMATE}: ${FRESH}, limiting 5h ${DISCOUNT}`,
 			`  ${MEASURED}: score ${measured[1]}, limiting weekly`,
-			"  openai-codex/gpt-6-terra: score 0.100, limiting weekly",
+			"  openai-codex/gpt-6-terra: score 0.060, limiting weekly",
 		]);
 		for (const id of ["remaining", "lexicographic"]) {
-			expect(scoreLines(status, id)[1]).toBe(`  ${ESTIMATE}: ~score 0.250, limiting 5h,30d (estimated, x0.25)`);
+			expect(scoreLines(status, id)[1]).toBe(`  ${ESTIMATE}: ${FRESH}, limiting 5h,30d ${DISCOUNT}`);
 		}
 	});
 
@@ -141,8 +145,13 @@ describe("a fresh estimated provider beside measured providers", () => {
 	it("keeps two knowledge ranks: an estimate is measured data, above unknown", () => {
 		expect(quotaKindRank("measured")).toBeGreaterThan(quotaKindRank("fallback"));
 		expect(quotaKindRank("unknown")).toBe(quotaKindRank("fallback"));
-		expect(ESTIMATE_CONFIDENCE).toBe(0.25);
-		expect(rankedHeadroom({ basis: "inferred" }, 0.8, 0.1)).toEqual({ remaining: 0.2, timeLeft: 1 });
+		// The one literal pin of the discount and of the status text it prints; the rest derive from the constant.
+		expect(ESTIMATE_CONFIDENCE).toBe(0.1);
+		expect(`${FRESH} ${DISCOUNT}`).toBe("~score 0.100 (estimated, x0.1)");
+		expect(rankedHeadroom({ basis: "inferred" }, 0.8, 0.1)).toEqual({
+			remaining: 0.8 * ESTIMATE_CONFIDENCE,
+			timeLeft: 1,
+		});
 		for (const basis of ["observed", "reported", undefined]) {
 			expect(rankedHeadroom({ basis }, 0.8, 0.1)).toEqual({ remaining: 0.8, timeLeft: 0.1 });
 		}
@@ -166,7 +175,8 @@ describe("a fresh estimated provider beside measured providers", () => {
 			now,
 		}) as UsageSnapshot;
 		expect(snapshot.windows[0]).toMatchObject({ name: "5h", usedPercent: 50, resetAt: now + 15 * MINUTE });
-		expect(scoreQuota(ESTIMATED, snapshot, now, true)).toMatchObject({ score: 0.125, window: "5h" });
+		const half = 0.5 * ESTIMATE_CONFIDENCE;
+		expect(scoreQuota(ESTIMATED, snapshot, now, true)).toMatchObject({ score: half, window: "5h" });
 
 		const member = { ref: ESTIMATED, index: 0, filters: [], snapshot, fresh: true };
 		const diversity = compilePolicy({ id: "d", name: "d", chain: [ESTIMATED], ...POLICIES.diversity });
@@ -175,11 +185,11 @@ describe("a fresh estimated provider beside measured providers", () => {
 				reason: "user",
 				...(state ? { diversity: new Map([[ESTIMATED.provider, state]]) } : {}),
 			}).members[0]?.metric;
-		expect(scoreWith()).toMatchObject({ value: 0.125, limiters: ["5h"], basis: "inferred" });
-		expect(scoreWith({ heat: 0, lastRoutedAt: now - HOUR })).toMatchObject({ value: 0.125 });
-		expect(scoreWith({ heat: 1, lastRoutedAt: now })).toMatchObject({ value: 0.0625 });
-		expect(diversityScore(0.125, undefined, now)).toBe(0.25);
-		expect(diversityScore(0.125, undefined, now, DEFAULT_HALF_LIFE_MS, 1, false)).toBe(0.125);
+		expect(scoreWith()).toMatchObject({ value: half, limiters: ["5h"], basis: "inferred" });
+		expect(scoreWith({ heat: 0, lastRoutedAt: now - HOUR })).toMatchObject({ value: half });
+		expect(scoreWith({ heat: 1, lastRoutedAt: now })).toMatchObject({ value: half / 2 });
+		expect(diversityScore(half, undefined, now)).toBe(half * 2);
+		expect(diversityScore(half, undefined, now, DEFAULT_HALF_LIFE_MS, 1, false)).toBe(half);
 	});
 });
 
@@ -192,9 +202,9 @@ describe("assumed allowances", () => {
 			]),
 		);
 		expect(table).toEqual({
-			"google-ai-ultra": ["5h 200000 tokens", "30d 200 requests"],
-			xai: ["5h 10 requests", "24h 400000 tokens"],
-			"github-copilot": ["5h 15 requests", "30d 150 requests"],
+			"google-ai-ultra": ["5h 200000 tokens", "30d 2000 requests"],
+			xai: ["5h 100 requests", "24h 400000 tokens"],
+			"github-copilot": ["5h 150 requests", "30d 1500 requests"],
 			openai: ["5h 200000 tokens", "7d 1500000 tokens"],
 		});
 	});
@@ -220,11 +230,11 @@ describe("assumed allowances", () => {
 
 		// One request of 50,000 billable tokens is a quarter of the assumed 5-hour allowance.
 		ledger.record({ quotaGroup: ESTIMATED.provider, modelId: ESTIMATED.id, requests: 1, tokens: 50_000 });
-		expect(read()).toMatchObject({ percents: [25, 0.5], block: false });
+		expect(read()).toMatchObject({ percents: [25, 0.05], block: false });
 
 		// Far past both assumed limits the estimate saturates at 99% and still does not block.
 		now += MINUTE;
-		ledger.record({ quotaGroup: ESTIMATED.provider, modelId: ESTIMATED.id, requests: 400, tokens: 5_000_000 });
+		ledger.record({ quotaGroup: ESTIMATED.provider, modelId: ESTIMATED.id, requests: 4_000, tokens: 5_000_000 });
 		expect(read()).toMatchObject({ percents: [99, 99], block: false });
 
 		// Only the provider's own terminal allowance error blocks, until the reset it names.
@@ -267,10 +277,10 @@ describe("assumed allowances", () => {
 		})?.windows;
 		expect(windows?.map((window) => [window.name, window.usedPercent, window.quantity])).toEqual([
 			["5h", 50, { unit: "tokens", used: 100_000, limit: 200_000, remaining: 100_000 }],
-			["30d", 10, { unit: "requests", used: 20, limit: 200, remaining: 180 }],
+			["30d", 1, { unit: "requests", used: 20, limit: 2_000, remaining: 1_980 }],
 		]);
 
-		// Half the assumed 5-hour allowance is left, so the file ranks at 0.5 x 0.25 under the current rule.
+		// Half the assumed 5-hour allowance is left, so the file ranks at half the discount under the current rule.
 		expect(
 			scoreQuota(
 				ESTIMATED,
@@ -283,7 +293,7 @@ describe("assumed allowances", () => {
 				now,
 				true,
 			),
-		).toMatchObject({ score: 0.125, window: "5h", basis: "inferred" });
+		).toMatchObject({ score: 0.5 * ESTIMATE_CONFIDENCE, window: "5h", basis: "inferred" });
 
 		ledger.record({ quotaGroup: ESTIMATED.provider, modelId: ESTIMATED.id, requests: 1, tokens: 20_000 });
 		const saved = JSON.parse(readFileSync(file, "utf-8"));
