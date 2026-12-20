@@ -170,6 +170,27 @@ type ExternalTaskEntry = { kind: "task"; task: ExternalTaskSnapshot };
 type RosterRow = StepsEntry | WorkflowEntry | AgentEntry | ScheduledAgentEntry | ExternalTaskEntry;
 type FleetEntry = MainEntry | RosterRow;
 
+/** The key of the `main` row, which every roster starts with. */
+const MAIN_KEY = "main";
+
+/** What a roster row is, whatever position it holds: the selection follows this, never an index. */
+function entryKey(entry: FleetEntry): string {
+	switch (entry.kind) {
+		case "main":
+			return MAIN_KEY;
+		case "steps":
+			return "steps";
+		case "workflow":
+			return `workflow:${entry.workflow.id}`;
+		case "agent":
+			return `agent:${entry.record.id}`;
+		case "scheduled":
+			return `scheduled:${entry.job.id}`;
+		case "task":
+			return `task:${entry.task.id}`;
+	}
+}
+
 /** `11s` — integer seconds, no decimal/suffix (matches Claude Code, unlike formatMs). */
 export function formatFleetElapsed(ms: number): string {
 	return `${Math.max(0, Math.round(ms / 1000))}s`;
@@ -485,8 +506,12 @@ export class FleetList {
 	private stopAllArmedAt: number | undefined;
 	/** Whether arrow keys currently navigate the list (vs. flow to the editor). */
 	private active = false;
-	/** 0 = `main`, 1..N = subagents. */
-	private selectedIndex = 0;
+	/**
+	 * The selected row by identity ({@link entryKey}), so a roster that changes between two keys
+	 * cannot move Enter onto another row. `index` is where the row last stood: when it leaves the
+	 * roster, the selection moves to the row now nearest that position.
+	 */
+	private selected = { key: MAIN_KEY, index: 0 };
 	/** Set while a conversation overlay is open; calling it closes the overlay. */
 	private viewerClose: (() => void) | undefined;
 	private viewingAgentId: string | undefined;
@@ -595,7 +620,7 @@ export class FleetList {
 		this.disclosureTimer?.cancel();
 		this.disclosureTimer = this.clock.setTimeout(() => this.flushState(), FLEET_DISCLOSURE_SETTLE_MS);
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 		this.update();
 	}
 
@@ -608,7 +633,7 @@ export class FleetList {
 		this.disclosureTimer = undefined;
 		this.journal.restore(typeof entries === "function" ? entries : () => entries, persist);
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 	}
 
 	/** Flush while the activation's appendEntry/context is still valid. */
@@ -802,11 +827,11 @@ export class FleetList {
 				this.timer = undefined;
 			}
 			this.active = false;
-			this.selectedIndex = 0;
+			this.selectMain();
 			return;
 		}
 
-		this.clampSelection();
+		this.selectionIndex();
 		if (hasTickingWork) {
 			this.ensureTimer(); // keep stats ticking whenever live/lingering work is shown
 		} else if (this.timer) {
@@ -1010,9 +1035,25 @@ export class FleetList {
 		];
 	}
 
-	private clampSelection(): void {
-		const max = this.roster().length - 1;
-		if (this.selectedIndex > max) this.selectedIndex = Math.max(0, max);
+	private selectMain(): void {
+		this.selected = { key: MAIN_KEY, index: 0 };
+	}
+
+	/** Select the row at `index` of `roster`, clamped to its ends. */
+	private selectAt(roster: readonly FleetEntry[], index: number): void {
+		const at = Math.max(0, Math.min(roster.length - 1, index));
+		// A roster always starts with `main`, so the clamped index holds a row.
+		this.selected = { key: entryKey(roster[at]!), index: at };
+	}
+
+	/**
+	 * Where the selected row stands in `roster` now. A row that left the roster hands the selection
+	 * to the row nearest its old position: the one that took its place, or the last one.
+	 */
+	private selectionIndex(roster: readonly FleetEntry[] = this.roster()): number {
+		const index = roster.findIndex((entry) => entryKey(entry) === this.selected.key);
+		this.selectAt(roster, index >= 0 ? index : this.selected.index);
+		return this.selected.index;
 	}
 
 	// ---- Key handling ----
@@ -1057,7 +1098,7 @@ export class FleetList {
 			// render the row but refuse to move into it.
 			if (isActivator && this.roster().length > 1 && this.ui.getEditorText() === "") {
 				this.active = true;
-				this.selectedIndex = 0;
+				this.selectMain();
 				this.update();
 				return { consume: true };
 			}
@@ -1066,17 +1107,19 @@ export class FleetList {
 
 		// Active — arrows navigate, Enter opens, Esc / Up-past-top exits.
 		if (matchesKey(data, "down")) {
-			const max = this.roster().length - 1;
-			this.selectedIndex = Math.min(max, this.selectedIndex + 1);
+			const roster = this.roster();
+			this.selectAt(roster, this.selectionIndex(roster) + 1);
 			this.update();
 			return { consume: true };
 		}
 		if (matchesKey(data, "up")) {
-			if (this.selectedIndex === 0) {
+			const roster = this.roster();
+			const index = this.selectionIndex(roster);
+			if (index === 0) {
 				this.deactivate();
 				return { consume: true };
 			}
-			this.selectedIndex -= 1;
+			this.selectAt(roster, index - 1);
 			this.update();
 			return { consume: true };
 		}
@@ -1111,7 +1154,7 @@ export class FleetList {
 
 	private deactivate(): void {
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 		this.update();
 	}
 
@@ -1146,7 +1189,8 @@ export class FleetList {
 		}
 		this.journal.collapsed = false;
 		this.active = true;
-		this.selectedIndex = this.roster().findIndex((entry) => entry.kind === "task");
+		// More than one task is listed here, so the first one has a row.
+		this.selected.key = entryKey({ kind: "task", task: tasks[0]! });
 		this.update();
 		return true;
 	}
@@ -1211,8 +1255,10 @@ export class FleetList {
 	}
 
 	private openSelected(ui: FleetUICtx): void {
-		const entry = this.roster()[this.selectedIndex];
-		if (!entry || entry.kind === "main") {
+		const roster = this.roster();
+		// The selection index always holds a row: a roster starts with `main`.
+		const entry = roster[this.selectionIndex(roster)]!;
+		if (entry.kind === "main") {
 			// `main` = return to the prompt; the native transcript is already shown.
 			this.deactivate();
 			return;
@@ -1311,24 +1357,20 @@ export class FleetList {
 
 	/** Reset overlay state and return to the list (on close, auto-close, or error). */
 	private clearViewer(acknowledge = false): void {
-		// Keep the cursor on the agent we were viewing — re-resolve by id so it
-		// still feels natural if the list reordered (an earlier agent finished)
-		// while the overlay was open. If that agent is gone, leave the index for
-		// update()'s clamp to settle.
+		// Keep the cursor on the row we were viewing. A viewer opened from the list
+		// already has it selected; one opened another way (`openTaskOverlay`, the
+		// steps overlay) puts it there. If that row is gone, update() settles on
+		// the nearest one.
 		const viewed = this.viewingAgentId ?? this.viewingWorkflowId ?? this.viewingTaskId;
-		if (this.viewingSteps) {
-			const idx = this.roster().findIndex((e) => e.kind === "steps");
-			if (idx >= 0) this.selectedIndex = idx;
-		} else if (viewed !== undefined) {
-			const idx = this.roster().findIndex((e) => {
-				if (e.kind === "agent") return e.record.id === viewed;
-				if (e.kind === "workflow") return e.workflow.id === viewed;
-				if (e.kind === "task") return e.task.id === viewed;
-				if (e.kind === "scheduled") return `scheduled:${e.job.id}` === viewed;
-				return false;
-			});
-			if (idx >= 0) this.selectedIndex = idx;
-		}
+		const row = this.roster().find((e) => {
+			if (e.kind === "steps") return this.viewingSteps;
+			if (e.kind === "agent") return e.record.id === viewed;
+			if (e.kind === "workflow") return e.workflow.id === viewed;
+			if (e.kind === "task") return e.task.id === viewed;
+			if (e.kind === "scheduled") return `scheduled:${e.job.id}` === viewed;
+			return false;
+		});
+		if (row) this.selected.key = entryKey(row);
 		if (acknowledge && this.viewingAgentId) {
 			const record = this.agentRecords(true).find((a) => a.id === this.viewingAgentId);
 			if (record && isOutstandingFailure(record)) {
@@ -1360,7 +1402,8 @@ export class FleetList {
 
 	private renderBar(width: number, theme: Theme): string[] {
 		if (this.stepStatus) return [];
-		const rows = this.roster().slice(1) as RosterRow[];
+		const roster = this.roster();
+		const rows = roster.slice(1) as RosterRow[];
 		if ((this.journal.collapsed && !this.active) || rows.length === 0) {
 			return [
 				renderFleetSummary(
@@ -1375,9 +1418,9 @@ export class FleetList {
 				),
 			];
 		}
-		// Clamp locally so a render between a roster shrink and the next update()
-		// (e.g. on terminal resize) never loses the selection marker.
-		const sel = Math.min(this.selectedIndex, rows.length);
+		// Resolved here too, so a render between a roster change and the next
+		// update() (e.g. on terminal resize) marks the row Enter would open.
+		const sel = this.selectionIndex(roster);
 
 		// Overflow details are deliberately bounded, but their exact failure count stays visible.
 		const flag = this.journal.overflowCount

@@ -1029,6 +1029,76 @@ describe("FleetList selection and stop edges", () => {
 		expect(h.render().find((l) => l.includes("first"))).toContain("<accent>●</accent>");
 	});
 
+	/** Three running agents, the list active with `two` highlighted, and the ids of the viewers opened. */
+	function highlighted() {
+		const agents = [
+			makeRecord({ id: "a1", description: "one" }),
+			makeRecord({ id: "a2", description: "two", startedAt: Date.now() + 1 }),
+			makeRecord({ id: "a3", description: "three", startedAt: Date.now() + 2 }),
+		];
+		const viewed: string[] = [];
+		const h = harness(agents, {
+			backgroundAction: (record) => {
+				viewed.push(record.id);
+				return { available: () => false, send: () => {} };
+			},
+		});
+		h.press(DOWN); // main
+		h.press(DOWN); // one
+		h.press(DOWN); // two
+		const marked = () =>
+			h
+				.render()
+				.filter((l) => l.includes("<accent>●</accent>"))
+				.map((l) => ["main", "one", "two", "three"].find((name) => plain(l).includes(name)));
+		expect(marked()).toEqual(["two"]);
+		return { agents, viewed, h, marked };
+	}
+
+	it("opens the highlighted agent when an earlier agent finishes between two keys", () => {
+		const { agents, viewed, h } = highlighted();
+		agents.splice(0, 1); // `one` drops out: `two` moves from the third row to the second
+		h.press(ENTER);
+		expect(viewed).toEqual(["a2"]);
+	});
+
+	it("opens the highlighted agent when a workflow appears above it between two keys", () => {
+		const { viewed, h, marked } = highlighted();
+		h.setWorkflows([makeWorkflow()]); // takes the row under `main`, pushing every agent down
+		expect(marked()).toEqual(["two"]);
+		h.press(ENTER);
+		expect(h.openedWorkflows()).toEqual([]);
+		expect(viewed).toEqual(["a2"]);
+	});
+
+	it("keeps the highlight on its agent in a render that precedes the next update", () => {
+		const { agents, h, marked } = highlighted();
+		agents.splice(0, 1);
+		expect(marked()).toEqual(["two"]);
+		h.press(DOWN);
+		expect(marked()).toEqual(["three"]);
+		h.press(UP);
+		h.press(UP);
+		expect(marked()).toEqual(["main"]);
+	});
+
+	it("moves to the nearest remaining row when the highlighted agent disappears", () => {
+		const { agents, viewed, h, marked } = highlighted();
+		agents.splice(1, 1); // `two` is gone: `three` now holds its row
+		expect(marked()).toEqual(["three"]);
+		h.press(ENTER);
+		expect(viewed).toEqual(["a3"]);
+	});
+
+	it("never lands Enter on main when the row above the highlight leaves with it", () => {
+		const { agents, viewed, h, marked } = highlighted();
+		agents.splice(1, 2); // `two` and `three` are gone: `one` is the nearest row left
+		expect(marked()).toEqual(["one"]);
+		h.press(ENTER);
+		expect(viewed).toEqual(["a1"]);
+		expect(h.overlayOpened()).toBe(true);
+	});
+
 	it("keeps a valid selection when the viewed agent is gone by the time its viewer closes", async () => {
 		const agents = [
 			makeRecord({ id: "a1", description: "first" }),

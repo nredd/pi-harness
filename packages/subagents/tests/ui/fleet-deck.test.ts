@@ -701,6 +701,8 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		h.fleet.setSteps(undefined);
 		stepsDone();
 		await Promise.resolve();
+		// The steps row is gone, so the selection moved to the row that took its place.
+		expect(h.render(120)!.join("\n")).toMatch(/● schedule +cron-a/);
 
 		// Re-add failed steps, open and reject path, and scroll past steps so failed steps sits in top overflow.
 		h.fleet.setSteps({
@@ -713,7 +715,10 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 			],
 		});
 		h.fleet.update();
-		expect(h.render(120)!.join("\n")).toMatch(/steps +Retry +✗ 0\/2 done/);
+		expect(h.render(120)!.join("\n")).toMatch(/○ steps +Retry +✗ 0\/2 done/);
+		// A returning steps row does not take the selection back: the schedule keeps it.
+		expect(h.render(120)!.join("\n")).toMatch(/● schedule +cron-a/);
+		h.sendKey("\x1b[A");
 		h.sendKey("\r");
 		expect(h.customCalls).toHaveLength(2);
 		h.customCalls[1]!.reject();
