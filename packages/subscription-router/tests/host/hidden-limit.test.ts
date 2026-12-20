@@ -264,7 +264,9 @@ describe("a hidden request limit behind real sessions", () => {
 			const turns = new Map(order.map((index) => [actors[index] as Actor, prompt((actors[index] as Actor).session)]));
 			const admitted = (actor: Actor): boolean => actor.verdicts.at(-1)?.ok === true;
 			try {
-				await inFlight.promise;
+				// A request that never reaches the subscription never opens the gate; a turn that settles first says so.
+				await Promise.race([inFlight.promise, ...turns.values()]);
+				expect(world.verdicts.length - before, "requests that reached the subscription").toBe(actors.length);
 				// Only the refused sessions can finish yet: wait for exactly those, whoever they are.
 				await Promise.all(actors.filter((actor) => !admitted(actor)).map((actor) => turns.get(actor)));
 
@@ -278,7 +280,8 @@ describe("a hidden request limit behind real sessions", () => {
 				expect(world.group()?.levels).toMatchObject([{ periodMs: DAY_MS, requests: 1 }]);
 				expect(world.group()?.clamp).toBeDefined();
 			} finally {
-				// Whatever failed above, no admitted session is left waiting on its answer.
+				// Whatever failed above, no session is left waiting on the gate or on its answer.
+				inFlight.resolve();
 				answers.resolve();
 			}
 
@@ -473,7 +476,9 @@ describe("a hidden request limit behind children dispatched in one parent turn",
 		const burst = await w.dispatch(CHILDREN);
 		const admitted = (k: number): boolean => w.given.get(k)?.at(-1)?.ok === true;
 		try {
-			await inFlight.promise;
+			// A request that never reaches the subscription never opens the gate; a child that settles first says so.
+			await Promise.race([inFlight.promise, ...[...burst.values()].map((record) => record.promise)]);
+			expect(w.verdicts.length - before, "requests that reached the subscription").toBe(CHILDREN.length);
 			// Only the refused children can settle yet: wait for exactly those, whichever they are.
 			const refused = CHILDREN.filter((k) => !admitted(k));
 			await Promise.all(refused.map((k) => burst.get(k)?.promise));
@@ -493,6 +498,7 @@ describe("a hidden request limit behind children dispatched in one parent turn",
 			expect(w.group()?.levels).toHaveLength(1);
 			expect(w.group()?.clamp).toBeDefined();
 		} finally {
+			inFlight.resolve();
 			answers.resolve();
 		}
 

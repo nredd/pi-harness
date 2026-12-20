@@ -1,7 +1,7 @@
 /**
  * Seeded invariants of the routing rule (#1873), over `evaluateObservation`, `Router.decide` and the one `score`.
- * Each property replays the same fixed-seed cases on Node and Bun. A property that does not hold yet is an
- * expected failure (`it.fails`) named after the issue that fixes it; that issue turns it into `it`.
+ * Each property replays the same fixed-seed cases on Node and Bun. Every property holds today: none is an
+ * expected failure (`it.fails`).
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
@@ -360,10 +360,10 @@ describe("evaluateObservation", () => {
 			const before = structuredClone({ spec, observation, heat: [...(context.diversity ?? [])] });
 			deepFreeze(spec);
 			deepFreeze(observation);
-			const first = evaluateObservation(spec, observation, Object.freeze(context));
+			const frozen = evaluateObservation(spec, observation, Object.freeze(context));
 			const second = evaluateObservation(spec, observation, context);
-			expect(second, label).toEqual(first);
-			expect(JSON.stringify(second), label).toBe(JSON.stringify(first));
+			expect(second, label).toEqual(frozen);
+			expect(JSON.stringify(second), label).toBe(JSON.stringify(frozen));
 			expect({ spec, observation, heat: [...(context.diversity ?? [])] }, label).toEqual(before);
 		});
 	});

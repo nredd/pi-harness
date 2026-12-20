@@ -187,8 +187,11 @@ export interface HiddenTurn {
  */
 class LedgerFile implements VirtualUsageStore {
 	private writes = 0;
+	private state: VirtualUsagePersisted | undefined;
 
-	constructor(private state: VirtualUsagePersisted | undefined) {}
+	constructor(state: VirtualUsagePersisted | undefined) {
+		this.state = state;
+	}
 
 	load(): VirtualUsagePersisted | undefined {
 		return structuredClone(this.state);

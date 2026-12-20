@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DayOfWeek, WindowConfig } from "./config.ts";
-import { DEFAULT_ALLOWANCE_COOLDOWN_MS } from "./exhaustion.ts";
+import { DEFAULT_ALLOWANCE_COOLDOWN_MS, replacesHeld } from "./exhaustion.ts";
 import type { UsageMeter, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
 
 /** Hard cap on the serialized `virtual-usage.json` file (256 KiB). */
@@ -547,15 +547,15 @@ export class VirtualUsageLedger {
 
 	/**
 	 * Clamp `quotaGroup` to 100% until `resetAt` (or default cooldown when omitted) and persist. A clamp still
-	 * running keeps the later reset, so two refusals give one answer in either order; a stated reset wins a tie.
+	 * running keeps the later reset, so two refusals give one answer in either order; a stated reset wins a tie
+	 * (`replacesHeld`).
 	 */
 	clamp(quotaGroup: string, at: number, resetAt?: number): void {
 		const hasReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > at;
 		const target = hasReset ? (resetAt as number) : at + DEFAULT_ALLOWANCE_COOLDOWN_MS;
 		this.sync(true);
 		const group = this.ensureGroup(quotaGroup);
-		const held = group.clamp;
-		if (!held || target > held.resetAt || (target === held.resetAt && hasReset)) {
+		if (replacesHeld(group.clamp?.resetAt, target, hasReset)) {
 			group.clamp = { resetAt: target, hasReset };
 		}
 		this.prune(at);

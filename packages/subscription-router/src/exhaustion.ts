@@ -14,6 +14,15 @@ export const PROVIDER_DENIED = "Provider service denied for this credential; exp
 /** Fallback elapsed cooldown when an allowance response has no usable reset. */
 export const DEFAULT_ALLOWANCE_COOLDOWN_MS = 15 * 60_000;
 
+/**
+ * Whether a refusal ending at `target` replaces a cooldown or clamp still held until `held`: the later end wins, and
+ * a stated reset (`hasReset`) wins a tie. The one rule of `AllowanceCooldown.record` and `VirtualUsageLedger.clamp`,
+ * so the two never name different times for one process's refusals.
+ */
+export function replacesHeld(held: number | undefined, target: number, hasReset: boolean): boolean {
+	return held === undefined || target > held || (target === held && hasReset);
+}
+
 type CooldownEntry = { deadline: ResetDeadline; hasReset: boolean };
 
 /** Process-local monotonic cooldown for unmeasured providers after an observed allowance 429. */
@@ -24,15 +33,14 @@ export class AllowanceCooldown {
 
 	/**
 	 * Cool down `provider` until `resetAt` (anchored monotonically), else for the default elapsed budget. A cooldown
-	 * still running keeps the later end, and a stated reset wins a tie: the rule of the ledger's clamp
-	 * (`VirtualUsageLedger.clamp`), so the two never name different times for one process's refusals.
+	 * still running keeps the later end, and a stated reset wins a tie (`replacesHeld`).
 	 */
 	record(provider: string, now: number, resetAt?: number): void {
 		const monotonic = this.monotonicNow();
 		const hasReset = resetAt !== undefined && resetAt > now;
 		const target = hasReset ? resetAt : now + DEFAULT_ALLOWANCE_COOLDOWN_MS;
 		const held = this.entries.get(provider)?.deadline(now);
-		if (held !== undefined && (held > target || (held === target && !hasReset))) return;
+		if (!replacesHeld(held, target, hasReset)) return;
 		this.entries.set(provider, {
 			deadline: hasReset
 				? anchorReset(resetAt, now, monotonic, this.monotonicNow)

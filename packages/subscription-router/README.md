@@ -406,22 +406,12 @@ what changed, when it can differ and what it leaves alone.
     - `tests/google-ai-ultra.test.ts`: the measured provider reads 60% used (was 20%), so it stays
       outside the band of the untouched one and heat cannot place the second prompt on it
     - `tests/policy-simulator.test.ts`: the `diversity-balanced` row is the factor-2 row and the
-      former default is pinned as `diversity-balanced x1.2`. Every single-seed row is replaced by a
-      least / median / most row over 21 seeds in eight worlds, and the `remaining-balanced x1.2` and
-      `x2` rows are gone. Warm moves are counted by the router's `isWarm` and split into forced and
-      post-refusal ones. The column they replace counted moves within 5 minutes of the last answer,
-      so it could not see a move after a refused turn: its change with the refused-turn rule compared
-      two different sets of moves. The rule itself is measured by the rows with warmth from the last
-      answer alone. All of it is under [simulator measurements](#simulator-measurements)
-    - Why the rolling `diversity-balanced` row read 59 warm switches (16 forced) before the refused-turn
-      rule and 68 (20) after it, seed `0x1873` only: the old column counted a move only within 5
-      minutes of the last answer. Under the new rule the same run makes 85 warm moves by `isWarm`
-      (32 forced), 17 of them of a session refused since its last answer. The old column could not
-      see those 17, and 85 less 17 is its 68. Under the old rule it made 59 moves, none after a
-      refusal, because a refusal then ended the warmth. So the rise was a change of what was
-      counted, not 9 more moves
-    - The fan-out at one instant: the default band now takes the member at 0.5 in proportion; at
-      1.2 it still gets nothing
+      former default is pinned as `diversity-balanced x1.2`. The single-seed rows are replaced by
+      least / median / most rows, and the `remaining-balanced x1.2` and `x2` rows are gone. The warm
+      column changed from moves within the span of the last answer to the router's `isWarm`, so its
+      change with the refused-turn rule is explained, with every figure, under
+      [simulator measurements](#simulator-measurements)
+    - The fan-out at one instant is under [simulator measurements](#simulator-measurements)
 
 - #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
   which they already compiled equal to. Each decision still records the `kind` its profile was
@@ -1119,9 +1109,8 @@ leaving the model that last answered discards its prompt cache. The profile line
 - A tool continuation stays on the model that last answered while it is eligible (every legacy strategy and
   every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
   blocked, denied or gone from the chain.
-- The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
-  margin (more than twice its score for the automatic tiers, 20% for legacy `balanced`;
-  `stickiness: "session"` keeps it regardless). Under `diversity-balanced` that holds while the session is
+- The next prompt reranks, but keeps the model that last answered unless another outranks it by the
+  [switch margin](#keep-move-or-place) (`stickiness: "session"` keeps it regardless). Under `diversity-balanced` that holds while the session is
   warm: it has not gone 5 minutes without a response since its last answer, whatever any other session did.
   A refused or failed turn is a response here, so it does not make the session cold. Past that its prompt
   cache is taken to be gone, and the prompt is placed like a new session's.
@@ -1136,7 +1125,7 @@ adds what that session will do, from the same cached selection the route uses:
 
 ```text
 this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):
-  next prompt -> provider-a/model-x (kept: within the switch margin (0.800 against 0.900, moves above 1.610))
+  next prompt -> provider-a/model-x (kept: within the switch margin (...))
   next tool continuation -> provider-a/model-x (kept: continuations stay on the model that last answered)
 ```
 
@@ -1153,7 +1142,7 @@ code does today, not as decisions, and either may change.
 
 | `DEFAULTS` key | Value | Status | What it sets | Per profile |
 | --- | --- | --- | --- | --- |
-| `switchMargin` | 1 (substitution factor 2) | Owner decision | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` only: a warm session moves when the best scores more than twice its own plus the floor. `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
+| `switchMargin` | 1 (substitution factor 2) | Owner decision | The margin of [keep, move or place](#keep-move-or-place). The default of `diversity-balanced` only; `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
 | `marginFloor` | 0.01 | Owner decision | Added to the threshold of a positive v1 margin: one point of a window | none |
 | `warmSessionMs` | 5 min | Current default | How long a session may go without a response before its prompt cache is taken to be gone, for every provider. Read by `diversity-balanced` only | none |
 | `halfLifeMs` | 5 min | Current default | Half-life of dispatch heat | `policy.halfLifeMinutes` |
@@ -1274,31 +1263,36 @@ Warmth from the last answer alone against warmth a refused turn carries on, stea
 rolling allowance the last answer alone has more limit hits in 20 of 21 seeds at factor 2 and in 18
 of 21 at factor 1.2, and the ranges overlap. With the fixed allowance the ranges are the same.
 
+Why the rolling `diversity-balanced` row read 59 warm switches (16 forced) before the refused-turn
+rule and 68 (20) after it, seed `0x1873` only: the old column counted a move only within 5 minutes
+of the last answer, and it could not see a move after a refused turn. Under the new rule the same
+run makes 85 warm moves by `isWarm` (32 forced), 17 of them of a session refused since its last
+answer, and 85 less 17 is the old 68. Under the old rule it made 59 moves, none after a refusal,
+because a refusal then ended the warmth. So the rise was a change of what was counted, not 9 more
+moves.
+
 **Where factor 2 measures worse than 1.2:**
 
-- Steady world, fixed allowance: the pay-per-token share and the unused five-hour allowance are
-  higher in all 21 seeds and the ranges are apart. Limit hits are higher in 17 seeds, with
-  overlapping ranges.
-- The unused short allowance is higher in every seed of the steady, staggered, idle and fixed cold
-  worlds.
-- The fan-out at one instant against a member holding 10 units: 15 prompts refused against none.
-  The band shares by the fraction left, not by the units behind it.
+- Steady world, fixed allowance: the pay-per-token share and the unused five-hour allowance.
+- The unused short allowance in the steady, staggered, idle and fixed cold worlds.
+- The fan-out at one instant against a member holding 10 units, above: the band shares by the
+  fraction left, not by the units behind it.
 
 Where it measures better:
 
-- Warm moves are fewer in every seed of every world that has a warm prompt. The ranges are apart
-  except with idle gaps and the rolling allowance.
-- Limit hits with the rolling allowance in the steady world are fewer in every seed, ranges apart;
-  with staggered readings, and in the repeated fan-out, fewer in every seed with overlapping ranges.
+- Warm moves, in every world that has a warm prompt.
+- Limit hits with the rolling allowance in the steady world, with staggered readings and in the
+  repeated fan-out.
 
-Not told apart: limit hits in the idle and cold worlds, and the pay-per-token share wherever its
-ranges overlap. A refused prompt is dropped, so the rule that refuses fewer answers more: in the
-steady rolling, staggered and repeated fan-out worlds part of factor 2's higher pay-per-token share
-is prompts factor 1.2 never answered.
+Not told apart by range: limit hits in the idle and cold worlds, and the pay-per-token share wherever its
+ranges overlap. A refused prompt is dropped, so a rule that refuses fewer prompts answers more of
+them, which can raise its pay-per-token share. No column measures how much of the share that is.
 
 What these measurements can support:
 
 - A direction where the ranges are apart, in the world of that row.
+- A direction on the same seeds: how many seeds one rule's figure is higher than another's is
+  evidence even where the ranges overlap.
 - That a wider margin moves fewer warm sessions under steady and paused prompting.
 - That neither factor is better on every counter.
 
@@ -1306,8 +1300,8 @@ What they cannot support:
 
 - A choice of margin. Every world is synthetic and regular, and each has one demand ratio, one
   chain and one cadence.
-- Any difference whose ranges overlap. The seeds vary costs, pauses and refresh offsets, not the
-  shape of the world.
+- A difference in absolute level where the ranges overlap. The seeds vary costs, pauses and refresh
+  offsets, not the shape of the world.
 - The warm span, the half-life or the floor: no world varies them.
 - The cost of a move. Moves are counted, and a lost prompt cache is not priced.
 - Production behaviour. The loop calls `evaluateObservation` with its own exhaustion verdict and
@@ -1731,28 +1725,21 @@ share of answered cost, the warm prompts, the warm moves counted by the router's
 forced, and of which after a refusal), stalled turns and idle turns. A refused turn blocks nothing by
 itself, as for a collected provider: only the next reading does. Each session carries the clocks a
 real one would: when its last answer ended and when each turn refused since did.
-`tests/policy-simulator.test.ts` pins nine worlds for `ordered`, `balanced`, `remaining-balanced` and
-`diversity-balanced` at factors 2 and 1.2, each over 21 seeds as least / median / most. The pins
-add about 8 seconds to the package's tests on Node. They are measurements, not thresholds: a change
-that moves one replaces the row and says why. The figures, the worlds, what the rows can support and
-what they cannot are all under [simulator measurements](#simulator-measurements).
+`tests/policy-simulator.test.ts` pins the rows of [simulator measurements](#simulator-measurements)
+for `ordered`, `balanced`, `remaining-balanced` and `diversity-balanced`. The pins add about 8
+seconds to the package's tests on Node. They are measurements, not thresholds: a change that moves
+one replaces the row and says why. The worlds, the figures, the assumptions they rest on, what the
+rows can support and what they cannot are all there. They do not show that the warm moves factor 1.2
+makes answer a real swing in `pace`: no counter reads that.
 
-Assumptions the figures rest on: the loop calls `evaluateObservation` with its own exhaustion filter
-and heat write, not `Router.observe`, `decide` or `route`; every turn is a `user` prompt and a
-refused one is dropped; no world has a member that learns a limit.
-
-How those rows move with the margin is under [simulator measurements](#simulator-measurements). The
-measurements do not show that the warm moves factor 1.2 makes answer a real swing in `pace`: no
-counter reads that.
-
-Fixed regression (#1879): with the rolling five-hour allowance, warmth measured from the last
+Refused-turn warmth (#1879): with the rolling five-hour allowance, warmth measured from the last
 successful response alone left a refused turn's session cold, and its next prompt was placed like a
 new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
 the session's warmth on ([keep, move or place](#keep-move-or-place)). The
-[simulator measurements](#simulator-measurements) pin the rule before the fix as rows of their own:
-under it there are more limit hits in 20 of 21 seeds at factor 2 and in 18 of 21 at factor 1.2, with
-overlapping ranges. With the fixed allowance the figures are the same either way, and no `ordered`,
-`balanced` or `remaining-balanced` row was affected.
+[simulator measurements](#simulator-measurements) keep the rule before the change as rows of their
+own and count, on the same seeds, how many have more limit hits under it. That is a measured
+direction on the same seeds, not a difference in level. With the fixed allowance the figures are
+the same either way, and no `ordered`, `balanced` or `remaining-balanced` row was affected.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an

@@ -29,6 +29,13 @@ const TURNS_PER_PERIOD = PERIOD / CADENCE;
 const DAY = 24 * HOUR;
 type Harness = Awaited<ReturnType<typeof hiddenLimitRouter>>;
 
+/** The preset footer's quota row for the router's usage reply, uncoloured. */
+async function footerOf(h: Harness): Promise<string> {
+	const state = parseUsageReply({ success: true, data: await h.usageReply() }, h.clock.now());
+	if (!state) throw new Error("the footer did not read the usage reply");
+	return formatQuotaRow(state, "full", (_color, text) => text, { now: h.clock.now(), timeZone: "UTC" });
+}
+
 /** The refusal of a limit that is known to be full. */
 function refused(limit: HiddenLimit, cost?: number): { refusal: string; resetAt: number } {
 	const admission = limit.admit(cost);
@@ -152,13 +159,6 @@ describe("an unmeasured subscription behind a hidden limit", () => {
 	/** The subscription's learned levels, without the time they were learned. */
 	function levels(h: Harness): { periodMs: number; requests: number; tokens: number }[] {
 		return (h.saved()?.groups[HIDDEN.provider]?.levels ?? []).map(({ at: _at, ...level }) => level);
-	}
-
-	/** The preset footer's quota row for the router's usage reply, uncoloured. */
-	async function footerOf(h: Harness): Promise<string> {
-		const state = parseUsageReply({ success: true, data: await h.usageReply() }, h.clock.now());
-		if (!state) throw new Error("the footer did not read the usage reply");
-		return formatQuotaRow(state, "full", (_color, text) => text, { now: h.clock.now(), timeZone: "UTC" });
 	}
 
 	/** The `/router status` line of `provider`, without its name. */
@@ -626,11 +626,6 @@ describe("a learned limit that is due for a re-check", () => {
 
 	const levelOf = (h: Harness) => h.saved()?.groups[HIDDEN.provider]?.levels?.[0];
 	const head = async (h: Harness): Promise<string[]> => (await h.status()).slice(0, 4);
-	async function footerOf(h: Harness): Promise<string> {
-		const state = parseUsageReply({ success: true, data: await h.usageReply() }, h.clock.now());
-		if (!state) throw new Error("the footer did not read the usage reply");
-		return formatQuotaRow(state, "full", (_color, text) => text, { now: h.clock.now(), timeZone: "UTC" });
-	}
 	/** The learned window in the usage reply the footer polls. */
 	async function replyWindow(h: Harness): Promise<Record<string, unknown> | undefined> {
 		const reply = (await h.usageReply()) as { views: { snapshot: { windows: Record<string, unknown>[] } }[] };

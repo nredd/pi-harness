@@ -270,9 +270,7 @@ function legacyPick(picked: PickResult) {
 
 /** A record without the `cause` #1874 added beside the keys the oracle writes. */
 function legacyRecord(decision: RouteDecision) {
-	const { cause, ...legacy } = decision;
-	void cause;
-	return legacy;
+	return Object.fromEntries(Object.entries(decision).filter(([key]) => key !== "cause"));
 }
 
 /** A record the oracle never wrote: the previous model kept without scoring. */
