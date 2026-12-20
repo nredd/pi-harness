@@ -10,7 +10,15 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile, WindowConfig } from "../src/config.ts";
-import { forecastOf, formatCause, formatDecision, formatProfile, formatScore } from "../src/explain.ts";
+import {
+	forecastOf,
+	formatCause,
+	formatDecision,
+	formatLearned,
+	formatProfile,
+	formatScore,
+	formatUnobserved,
+} from "../src/explain.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import type { PolicyV1 } from "../src/policy.ts";
 import type { Explanation, RouteDecision } from "../src/router.ts";
@@ -247,6 +255,24 @@ describe("renderers", () => {
 		expect(formatScore(measured(0.5, { basis: "observed" }))).toBe("score 0.500, limiting weekly (local)");
 		// No number for a member whose usage cannot rank, whatever else is passed.
 		expect(formatScore(unknown, spread, "base")).toBe("fallback: usage missing");
+	});
+
+	it("formatUnobserved prints what was sent and no limit; formatLearned the share, the period and the day", () => {
+		const sent = (requests: number, tokens: number) => formatUnobserved({ requests, tokens, span: "30d" });
+		expect(sent(84, 1_234_567)).toBe("limit not observed; 84 requests, 1.2M tokens in 30d");
+		expect(sent(40, 300_499)).toBe("limit not observed; 40 requests, 300k tokens in 30d");
+		expect(sent(1, 999)).toBe("limit not observed; 1 request, 999 tokens in 30d");
+		expect(sent(0, 0)).toBe("limit not observed; 0 requests, 0 tokens in 30d");
+		// Never `1000k`: a count that rounds to a million is one.
+		expect(sent(2, 999_500)).toBe("limit not observed; 2 requests, 1.0M tokens in 30d");
+		// No percentage and no figure but the two counts and the span's name.
+		expect(sent(84, 1_234_567).match(/[\d.]+/g)).toEqual(["84", "1.2", "30"]);
+
+		const learnedAt = Date.parse("2030-12-12T23:59:59Z");
+		expect(formatLearned({ name: "30d", usedPercent: 61.6, learnedAt })).toBe("~62% of 30d (learned 12 Dec)");
+		expect(formatLearned({ name: "24h", usedPercent: 60, learnedAt: Date.parse("2030-03-03T00:00:00Z") })).toBe(
+			"~60% of 24h (learned 3 Mar)",
+		);
 	});
 
 	it("formatCause says what decided, from the cause alone", () => {

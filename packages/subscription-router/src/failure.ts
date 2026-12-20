@@ -22,6 +22,10 @@ const MODEL_NOT_ON_PLAN =
 const RESET_IN = /\bresets in (?:(\d+)d(?:\s+(\d+)h)?|(\d+)h(?:\s+(\d+)m)?|(\d+)m)\b/i;
 const MIN_RESET_MS = 60_000;
 const MAX_RESET_MS = 31 * 24 * 60 * 60_000;
+const HOUR_MS = 60 * 60_000;
+// The period word of the wording `ALLOWANCE_EXHAUSTION` matched, first one wins. `session` names no length.
+const PERIOD =
+	/\b(?:(month)(?:ly)?|(week)(?:ly)?|(daily|day|today's)|(\d+)[- ]hours?|(five)[- ]hour|session)(?![\w-])/i;
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -93,21 +97,36 @@ export function isProviderDenied(errorMessage: string | undefined): boolean {
 	);
 }
 
+/** The length of the period an allowance wording names: 30 d, 7 d, 24 h or its stated hours; none for `session`. */
+function periodOf(wording: string): number | undefined {
+	// Every wording `ALLOWANCE_EXHAUSTION` matches holds one of these words.
+	const [, month, week, day, hours, five] = PERIOD.exec(wording) as RegExpExecArray;
+	if (month) return 30 * 24 * HOUR_MS;
+	if (week) return 7 * 24 * HOUR_MS;
+	if (day) return 24 * HOUR_MS;
+	const count = five ? 5 : Number(hours ?? 0);
+	return count > 0 ? count * HOUR_MS : undefined;
+}
+
 /**
- * Parse a terminal monthly/daily allowance 429 on an unmeasured provider (not a per-minute limit).
- * Returns `{ resetAt }` when a valid `resets in ...` duration is present, `{}` without one, or `undefined`.
+ * Parse a terminal monthly/daily allowance 429 on an unmeasured provider (not a per-minute limit). Returns
+ * `undefined` for anything else. `resetAt` is present when a valid `resets in ...` duration is; `periodMs` is the
+ * length of the period the matched wording names, absent when it names none.
  */
 export function parseAllowanceExhaustion(
 	errorMessage: string | undefined,
 	now: number,
-): { resetAt?: number } | undefined {
+): { resetAt?: number; periodMs?: number } | undefined {
 	const { http, status, complete, body } = inspectError(errorMessage);
 	if (http !== 429 || (typeof status === "number" && status !== 429) || !complete) return undefined;
-	if (!ALLOWANCE_EXHAUSTION.test(body) || PER_MINUTE_LIMIT.test(body) || MODEL_NOT_ON_PLAN.test(body)) return undefined;
+	const wording = ALLOWANCE_EXHAUSTION.exec(body);
+	if (!wording || PER_MINUTE_LIMIT.test(body) || MODEL_NOT_ON_PLAN.test(body)) return undefined;
+	const periodMs = periodOf(wording[0]);
+	const period = periodMs === undefined ? {} : { periodMs };
 	const match = RESET_IN.exec(body);
-	if (!match) return {};
+	if (!match) return period;
 	const [, days, dayHours, hours, hourMinutes, minutes] = match;
 	const durationMs =
 		((Number(days ?? 0) * 24 + Number(dayHours ?? hours ?? 0)) * 60 + Number(hourMinutes ?? minutes ?? 0)) * 60_000;
-	return durationMs >= MIN_RESET_MS && durationMs <= MAX_RESET_MS ? { resetAt: now + durationMs } : {};
+	return durationMs >= MIN_RESET_MS && durationMs <= MAX_RESET_MS ? { resetAt: now + durationMs, ...period } : period;
 }

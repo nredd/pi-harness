@@ -9,6 +9,7 @@ import {
 	calendarBounds,
 	encodeBoundedState,
 	FileVirtualUsageStore,
+	type GroupUsage,
 	MAX_VIRTUAL_USAGE_BYTES,
 	VirtualUsageLedger,
 	type VirtualUsagePersisted,
@@ -443,5 +444,361 @@ describe("VirtualUsageLedger", () => {
 		expect(JSON.parse(tiny)).toEqual({ version: 1, groups: {} });
 		expect(JSON.parse(encodeBoundedState(huge, 10))).toEqual({ version: 1, groups: {} });
 		expect(readFileSync(target, "utf-8")).toContain("version");
+	});
+});
+
+/**
+ * Limits learned from quota refusals (#1877). Assumed throughout, and untested against any real provider: a
+ * refusal arrives at request start, so the refused request adds no usage; every learned period is read as rolling;
+ * and requests in flight together overshoot by at most their count, which leaves the level low.
+ */
+describe("learned limits", () => {
+	const GROUP = "provider-a";
+	const PERIOD = 5 * HOUR;
+
+	function learner(loaded?: VirtualUsagePersisted) {
+		let now = T0;
+		let saved: VirtualUsagePersisted | undefined;
+		let writes = 0;
+		const store: VirtualUsageStore = {
+			load: () => structuredClone(loaded),
+			save: (state) => {
+				saved = structuredClone(state);
+				writes++;
+			},
+		};
+		const ledger = new VirtualUsageLedger(store, () => now);
+		return {
+			ledger,
+			/** Answer `count` requests of `tokens` each for a group that learns. */
+			send: (count: number, tokens = 100, learns = true): void => {
+				for (let index = 0; index < count; index++)
+					ledger.record({ quotaGroup: GROUP, modelId: "model-x", requests: 1, tokens, learns });
+			},
+			advance: (ms: number): void => {
+				now += ms;
+			},
+			now: () => now,
+			group: (): GroupUsage | undefined => saved?.groups[GROUP],
+			writes: () => writes,
+			windows: () => ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows ?? [],
+		};
+	}
+
+	it("learns what the group had sent before its last answered request, and nothing before a refusal", () => {
+		const h = learner();
+		h.send(12);
+		// Usage alone is no limit: no level, no snapshot, and the size of the last request beside the buckets.
+		expect(h.group()).toEqual({
+			buckets: [{ t: T0, m: "model-x", r: 12, k: 1_200, u: 0 }],
+			last: { requests: 1, tokens: 100 },
+		});
+		expect(h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })).toBeUndefined();
+		expect(h.ledger.sent(GROUP)).toEqual({ requests: 12, tokens: 1_200, span: "30d" });
+
+		h.ledger.learn(GROUP, T0, PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 11, tokens: 1_100, at: T0 }]);
+		// One rolling window that is full: twelve sent against the eleven the provider is known to admit from.
+		expect(h.windows()).toEqual([
+			{
+				name: "5h",
+				kind: "rolling",
+				durationMs: PERIOD,
+				scope: "provider",
+				usedPercent: 100,
+				resetAt: T0 + PERIOD,
+				spanSource: "inferred",
+				basis: "inferred",
+				learnedAt: T0,
+				quantity: { unit: "requests", used: 12, limit: 11, remaining: 0 },
+			},
+		]);
+		// Once the usage has aged out the window is empty, has no reset, and the level stands.
+		h.advance(PERIOD + MINUTE);
+		expect(h.windows()).toEqual([
+			expect.objectContaining({ usedPercent: 0, quantity: { unit: "requests", used: 0, limit: 11, remaining: 11 } }),
+		]);
+		expect(h.windows()[0]).not.toHaveProperty("resetAt");
+		// The fuller unit sets the percentage: three large requests are 27% of the requests and 68% of the tokens.
+		h.send(3, 250);
+		expect(h.windows()[0]).toMatchObject({
+			usedPercent: (750 / 1_100) * 100,
+			quantity: { unit: "tokens", used: 750, limit: 1_100, remaining: 350 },
+		});
+	});
+
+	it("learns nothing from a refusal that measures nothing, a period it cannot hold, or a group it never saw", () => {
+		const h = learner();
+		h.ledger.learn(GROUP, T0, PERIOD);
+		h.send(1);
+		// One request sent and refused on the next: nothing had been sent before the last one admitted.
+		h.ledger.learn(GROUP, T0, PERIOD);
+		for (const period of [0, -HOUR, Number.NaN, Number.POSITIVE_INFINITY, 36 * DAY]) h.ledger.learn(GROUP, T0, period);
+		expect(h.group()).toEqual({ buckets: [expect.anything()], last: { requests: 1, tokens: 100 } });
+		expect(h.writes()).toBe(1);
+		// The longest period the ledger retains is learned.
+		h.send(1);
+		h.ledger.learn(GROUP, T0, 35 * DAY);
+		expect(h.group()?.levels).toEqual([{ periodMs: 35 * DAY, requests: 1, tokens: 100, at: T0 }]);
+		expect(h.windows()[0]).toMatchObject({ name: "35d", durationMs: 35 * DAY });
+	});
+
+	it("measures from the period's start when the refusal states a reset inside the period", () => {
+		const h = learner();
+		h.send(4);
+		h.advance(3 * HOUR);
+		h.send(6);
+		// A fixed period that began two hours ago: only the six sent since count, less the last.
+		h.ledger.learn(GROUP, h.now(), PERIOD, h.now() + 3 * HOUR);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 5, tokens: 500, at: h.now() }]);
+		// A period that began with the first four counts them: the bucket the start falls in is inside.
+		h.ledger.learn(GROUP, h.now(), 7 * HOUR, h.now() + 4 * HOUR + 30_000);
+		// No reset, a reset already past, and one further away than the whole period all read the rolling period.
+		h.ledger.learn(GROUP, h.now(), 2 * HOUR);
+		h.ledger.learn(GROUP, h.now(), 4 * HOUR, h.now() - MINUTE);
+		h.ledger.learn(GROUP, h.now(), 6 * HOUR, h.now() + 7 * HOUR);
+		expect(h.group()?.levels?.map(({ periodMs, requests }) => [periodMs / HOUR, requests])).toEqual([
+			[2, 5],
+			[4, 9],
+			[5, 5],
+			[6, 9],
+			[7, 9],
+		]);
+		expect(h.windows().map(({ name }) => name)).toEqual(["2h", "4h", "5h", "6h", "7h"]);
+	});
+
+	it("replaces the level with a refusal at or below it and keeps it against one above", () => {
+		const h = learner();
+		h.send(12);
+		h.ledger.learn(GROUP, T0, PERIOD);
+		h.advance(PERIOD + MINUTE);
+		// The limit dropped: refused after five, so four had been sent before the last.
+		h.send(5);
+		h.ledger.learn(GROUP, h.now(), PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 400, at: h.now() }]);
+		// The same level again confirms it: only the time moves.
+		h.advance(PERIOD + MINUTE);
+		h.send(5);
+		h.ledger.learn(GROUP, h.now(), PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 400, at: h.now() }]);
+		// Above the level in one unit (fewer requests, more tokens) is not at or below it: the level stays, and
+		// an earlier refusal read late never moves the time back. Recorded without `learns`, so that no success
+		// raised the level first: the measure a lost write between two processes leaves behind.
+		h.advance(PERIOD + MINUTE);
+		h.send(3, 1_000, false);
+		h.ledger.learn(GROUP, h.now(), PERIOD);
+		h.ledger.learn(GROUP, h.now() - HOUR, PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 400, at: h.now() }]);
+	});
+
+	it("treats a unit that counted nothing as not learned", () => {
+		const h = learner();
+		// A reporter that sends no usage: requests are counted, tokens are not.
+		h.send(6, 0);
+		h.ledger.learn(GROUP, T0, PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 5, tokens: 0, at: T0 }]);
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 100, quantity: { unit: "requests", used: 6, limit: 5 } });
+		// Tokens arriving later are not measured against a token level nobody learned, and never raise one.
+		h.advance(PERIOD + MINUTE);
+		h.send(2, 9_000);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 5, tokens: 0 });
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 40, quantity: { unit: "requests", used: 2, limit: 5 } });
+		// A lower refusal replaces it whatever its tokens, and from then on both units are learned.
+		h.send(1, 9_000);
+		h.ledger.learn(GROUP, h.now(), PERIOD);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 2, tokens: 18_000 });
+	});
+
+	it("raises a level only from a success that started above it, and only for a group that learns", () => {
+		const h = learner();
+		h.send(4);
+		h.ledger.learn(GROUP, T0, PERIOD);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 3, tokens: 300 });
+		// Started from four sent, above the level of three: both units rise to where it started.
+		h.send(1);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 4, tokens: 400, at: T0 });
+		// A caller that does not say the group learns (declared windows) changes neither the level nor `last`.
+		h.send(1, 700, false);
+		expect(h.group()).toMatchObject({ levels: [{ requests: 4, tokens: 400 }], last: { requests: 1, tokens: 100 } });
+		// A success never lowers a level: after the usage aged out it starts from nothing.
+		h.advance(PERIOD + MINUTE);
+		h.send(1);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 4, tokens: 400, at: T0 });
+	});
+
+	it("raises only the unit a stored level learned", () => {
+		// Stored by a refusal whose requests were all in the last one: tokens were learned, requests were not.
+		const h = learner({
+			version: 1,
+			groups: { [GROUP]: { buckets: [], levels: [{ periodMs: PERIOD, requests: 0, tokens: 500, at: T0 }] } },
+		});
+		h.send(1, 900);
+		h.send(1, 100);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 0, tokens: 900, at: T0 }]);
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 100, quantity: { unit: "tokens", used: 1_000, limit: 900 } });
+	});
+
+	it("adds usage a response reports later to the last request, not a second request", () => {
+		const h = learner();
+		// With nothing before it, a repeat is the request.
+		h.ledger.record({ quotaGroup: GROUP, modelId: "model-x", requests: 0, tokens: 40, learns: true });
+		expect(h.group()?.last).toEqual({ requests: 0, tokens: 40 });
+		h.send(3);
+		h.ledger.record({ quotaGroup: GROUP, modelId: "model-x", requests: 0, tokens: 50, learns: true });
+		expect(h.group()?.last).toEqual({ requests: 1, tokens: 150 });
+		h.ledger.learn(GROUP, T0, PERIOD);
+		expect(h.group()?.levels?.[0]).toMatchObject({ requests: 2, tokens: 240 });
+	});
+
+	it("keeps a level through clamp resets, expiry, pruning and a group with nothing else", () => {
+		const h = learner();
+		h.send(3);
+		h.ledger.clamp(GROUP, T0, T0 + HOUR);
+		h.ledger.learn(GROUP, T0, PERIOD, T0 + HOUR);
+		const level = { periodMs: PERIOD, requests: 2, tokens: 200, at: T0 };
+		// The clamped window is the learned one: no second `allowance` window beside a full one.
+		expect(h.windows().map(({ name, usedPercent }) => [name, usedPercent])).toEqual([["5h", 100]]);
+		h.ledger.clearClamp(GROUP);
+		expect(h.group()).toEqual({ buckets: [expect.anything()], levels: [level], last: { requests: 1, tokens: 100 } });
+		h.ledger.clamp(GROUP, T0);
+		h.ledger.clearClamp();
+		expect(h.group()?.levels).toEqual([level]);
+
+		// Past retention every bucket is pruned: the group survives on its level alone, through each way a clamp ends.
+		h.advance(36 * DAY);
+		h.ledger.record({ quotaGroup: "provider-b", modelId: "model-x", requests: 1 });
+		expect(h.group()).toEqual({ buckets: [], levels: [level], last: { requests: 1, tokens: 100 } });
+		// Under its level a clamp adds the `allowance` window, and the learned one keeps its real share.
+		h.ledger.clamp(GROUP, h.now(), h.now() + HOUR);
+		expect(h.windows().map(({ name, usedPercent }) => [name, usedPercent])).toEqual([
+			["5h", 0],
+			["allowance", 100],
+		]);
+		h.ledger.clearClamp(GROUP);
+		expect(h.group()?.levels).toEqual([level]);
+		h.ledger.clamp(GROUP, h.now(), h.now() + HOUR);
+		h.ledger.clearClamp();
+		expect(h.group()?.levels).toEqual([level]);
+		h.ledger.clamp(GROUP, h.now(), h.now() + HOUR);
+		h.advance(2 * HOUR);
+		expect(h.ledger.activeClamp(GROUP)).toBeUndefined();
+		expect(h.group()).toEqual({ buckets: [], levels: [level], last: { requests: 1, tokens: 100 } });
+		expect(h.windows()).toHaveLength(1);
+		expect(h.ledger.sent(GROUP)).toEqual({ requests: 0, tokens: 0, span: "30d" });
+		expect(h.ledger.sent("provider-z")).toEqual({ requests: 0, tokens: 0, span: "30d" });
+	});
+
+	it("lets declared windows replace anything learned", () => {
+		const h = learner();
+		h.send(3);
+		h.ledger.learn(GROUP, T0, PERIOD);
+		const declared: WindowConfig = {
+			name: "daily",
+			kind: "rolling",
+			durationMinutes: 24 * 60,
+			unit: "requests",
+			scope: "provider",
+			limits: 30,
+		};
+		const snapshot = (declaredWindows: WindowConfig[]) =>
+			h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP, declaredWindows });
+		expect(snapshot([declared])?.windows.map(({ name, usedPercent }) => [name, usedPercent])).toEqual([["daily", 10]]);
+		// Declaring no window at all is still the user's statement: nothing learned is shown.
+		expect(snapshot([])).toBeUndefined();
+	});
+
+	it("reloads levels from the state file, drops malformed ones and keeps a file without them readable", () => {
+		const dir = makeTempDir();
+		const file = join(dir, "router-state", "v1", "virtual-usage.json");
+		const first = new VirtualUsageLedger(new FileVirtualUsageStore(dir), () => T0);
+		for (let index = 0; index < 3; index++)
+			first.record({ quotaGroup: GROUP, modelId: "model-x", requests: 1, tokens: 100, learns: true });
+		first.learn(GROUP, T0, PERIOD);
+		// The format: `levels` and `last` beside `buckets` and `clamp`, and still `version: 1`.
+		const written = readFileSync(file, "utf-8");
+		expect(written).toBe(
+			`{"version":1,"groups":{"provider-a":{"buckets":[{"t":${T0},"m":"model-x","r":3,"k":300,"u":0}],` +
+				`"levels":[{"periodMs":${PERIOD},"requests":2,"tokens":200,"at":${T0}}],"last":{"requests":1,"tokens":100}}}}`,
+		);
+		const second = new VirtualUsageLedger(new FileVirtualUsageStore(dir), () => T0);
+		expect(second.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows[0]).toMatchObject({
+			name: "5h",
+			usedPercent: 100,
+			learnedAt: T0,
+		});
+
+		// A release from before #1877 keeps `buckets` and `clamp` and ignores the rest: what it reads from this
+		// file is a file of its own format, so it routes as it always did and only forgets the level when it writes.
+		const { levels: _levels, last: _last, ...old } = JSON.parse(written).groups[GROUP];
+		expect(old).toEqual({ buckets: [{ t: T0, m: "model-x", r: 3, k: 300, u: 0 }] });
+
+		const level = { periodMs: PERIOD, requests: 2, tokens: 200, at: T0 };
+		const group = (extra: object) => ({ buckets: [], ...extra });
+		writeFileSync(
+			file,
+			JSON.stringify({
+				version: 1,
+				groups: {
+					// Kept, in period order, without the duplicate period and the malformed entries.
+					kept: group({
+						levels: [
+							{ ...level, periodMs: DAY },
+							level,
+							{ ...level, requests: 9 },
+							null,
+							"5h",
+							{ ...level, periodMs: 0 },
+							{ ...level, periodMs: 36 * DAY },
+							{ ...level, periodMs: "5h" },
+							{ ...level, periodMs: HOUR, requests: -1 },
+							{ ...level, periodMs: HOUR, tokens: Number.NaN },
+							{ ...level, periodMs: HOUR, requests: 0, tokens: 0 },
+							{ ...level, periodMs: HOUR, at: "now" },
+							{ ...level, periodMs: HOUR, at: null },
+						],
+						last: { requests: 1, tokens: 100 },
+					}),
+					// A request size is no state by itself, and a malformed one is dropped.
+					onlyLast: group({ last: { requests: 1, tokens: 100 } }),
+					badLast: group({ levels: [level], last: { requests: 1 } }),
+					wrongTypes: group({ levels: "none", last: "none", clamp: { resetAt: T0 + HOUR, hasReset: true } }),
+				},
+			}),
+		);
+		expect(new FileVirtualUsageStore(dir).load()).toEqual({
+			version: 1,
+			groups: {
+				kept: { buckets: [], levels: [level, { ...level, periodMs: DAY }], last: { requests: 1, tokens: 100 } },
+				badLast: { buckets: [], levels: [level] },
+				wrongTypes: { buckets: [], clamp: { resetAt: T0 + HOUR, hasReset: true } },
+			},
+		});
+	});
+
+	it("keeps levels when the size cap evicts buckets, and drops whole groups only when nothing else is left", () => {
+		const level = { periodMs: PERIOD, requests: 2, tokens: 200, at: T0 };
+		const buckets = Array.from({ length: 400 }, (_unused, index) => ({
+			t: T0 + index * MINUTE,
+			m: "model-x",
+			r: 1,
+			k: 1,
+			u: 0,
+		}));
+		const state: VirtualUsagePersisted = {
+			version: 1,
+			groups: {
+				learned: { buckets, levels: [level], last: { requests: 1, tokens: 100 } },
+				plain: { buckets: buckets.map((bucket) => ({ ...bucket, t: bucket.t - DAY })) },
+			},
+		};
+		// Room for the levels and nothing else: every bucket goes, the unlearned group with them.
+		const kept = {
+			version: 1,
+			groups: { learned: { buckets: [], levels: [level], last: { requests: 1, tokens: 100 } } },
+		};
+		expect(JSON.parse(encodeBoundedState(state, Buffer.byteLength(JSON.stringify(kept))))).toEqual(kept);
+		expect(state.groups.learned?.buckets).toHaveLength(400);
+		// Not even the levels fit: groups are dropped whole, never a truncated file.
+		expect(JSON.parse(encodeBoundedState(state, 40))).toEqual({ version: 1, groups: {} });
 	});
 });

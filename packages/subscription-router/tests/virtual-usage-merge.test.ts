@@ -296,3 +296,73 @@ describe("FileVirtualUsageStore.revision", () => {
 		expect(first.revision()).not.toBe(before);
 	});
 });
+
+/**
+ * A learned level has one copy, the stored one (#1877). Each ledger reloads it before a refusal or a success,
+ * applies its one rule to what is stored and writes: a refusal at or below the level replaces it, a success above
+ * it raises it. Two refusals where one is at or below the other therefore leave the lower level in either order,
+ * with the later time; two writes in one instant keep the later one, as for usage.
+ */
+describe("a learned level on one store", () => {
+	const PERIOD = 5 * HOUR;
+	const send = (ledger: VirtualUsageLedger, count: number): void => {
+		for (let index = 0; index < count; index++)
+			ledger.record({ quotaGroup: GROUP, modelId: MODEL, requests: 1, tokens: 100, learns: true });
+	};
+	const windowOf = (ledger: VirtualUsageLedger) =>
+		ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows[0];
+	const levels = (store: SharedStore) => store.state?.groups[GROUP]?.levels;
+
+	it("is learned from both writers' usage and read by the other", () => {
+		const { store, one, two } = pair(new SharedStore());
+		send(one, 3);
+		send(two, 2);
+		two.learn(GROUP, START, PERIOD);
+		// Five sent between them, less the last: neither writer's own count would have given four.
+		expect(levels(store as SharedStore)).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 400, at: START }]);
+		expect(windowOf(one)).toEqual(windowOf(two));
+		expect(windowOf(one)).toMatchObject({ usedPercent: 100, quantity: { used: 5, limit: 4 }, learnedAt: START });
+		// A success in the other process raises it, and clearing the clamp there leaves it.
+		send(one, 1);
+		one.clearClamp(GROUP);
+		expect(levels(store as SharedStore)).toEqual([{ periodMs: PERIOD, requests: 5, tokens: 500, at: START }]);
+		expect(windowOf(two)).toMatchObject({ quantity: { used: 6, limit: 5 } });
+	});
+
+	it.each([
+		["the lower refusal first", ["low", "high"]],
+		["the higher refusal first", ["high", "low"]],
+	] as const)("converges on the lower of two refusals, with the later time: %s", (_name, order) => {
+		const { clock, store, one, two } = pair(new SharedStore());
+		send(one, 4);
+		clock.advance(3 * HOUR);
+		send(two, 4);
+		const refusals = {
+			// States a reset: its period began two hours ago, so four were sent in it, less the last.
+			low: (ledger: VirtualUsageLedger) => ledger.learn(GROUP, clock.now(), PERIOD, clock.now() + 3 * HOUR),
+			// States none: the last five hours hold all eight, less the last.
+			high: (ledger: VirtualUsageLedger) => ledger.learn(GROUP, clock.now(), PERIOD),
+		};
+		refusals[order[0]](one);
+		expect(levels(store as SharedStore)?.[0]?.requests).toBe(order[0] === "low" ? 3 : 7);
+		clock.advance(MINUTE);
+		refusals[order[1]](two);
+		expect(levels(store as SharedStore)).toEqual([{ periodMs: PERIOD, requests: 3, tokens: 300, at: clock.now() }]);
+		expect(windowOf(one)).toEqual(windowOf(two));
+	});
+
+	it("loses only the earlier of two changes made in one instant", () => {
+		const { store, one, two } = pair(new SharedStore());
+		const shared = store as SharedStore;
+		send(one, 4);
+		// A refusal and a success race, both reading before either writes: the success lands last.
+		shared.beforeSave = () => one.learn(GROUP, START, PERIOD);
+		send(two, 1);
+		expect(levels(shared)).toBeUndefined();
+		expect(shared.requests()).toBe(5);
+		// The refusal was the lost change. Nothing else was: the next one learns from all five.
+		one.learn(GROUP, START, PERIOD);
+		expect(levels(shared)).toEqual([{ periodMs: PERIOD, requests: 4, tokens: 400, at: START }]);
+		expect(windowOf(two)).toMatchObject({ quantity: { used: 5, limit: 4 } });
+	});
+});

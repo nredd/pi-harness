@@ -231,7 +231,9 @@ describe("parseAllowanceExhaustion and AllowanceCooldown", () => {
 		["429 Monthly Google AI Ultra allowance reached (resets in 99d).", undefined],
 	])("classifies allowance exhaustion %j", (message, expectedResetAt) => {
 		const parsed = parseAllowanceExhaustion(message, T0);
-		expect(parsed).toEqual(expectedResetAt === undefined ? {} : { resetAt: expectedResetAt });
+		// The period each wording names is pinned in `tests/failure.test.ts`.
+		expect(parsed).toBeDefined();
+		expect(parsed?.resetAt).toBe(expectedResetAt);
 	});
 
 	it.each([
