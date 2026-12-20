@@ -585,6 +585,58 @@ function printable(record: RouteDecision): { figures: Set<string>; minutes: Set<
 	return { figures, minutes };
 }
 
+describe("alias policies", () => {
+	const chainKey = { metric: "chain-index", direction: "asc" } as const;
+	const remainingKey = { metric: "remaining", window: "binding", direction: "desc" } as const;
+
+	it("route identically under either name, and record the name that was configured", () => {
+		const random = new Seeded(SEED);
+		const causes = new Set<string>();
+		for (let index = 0; index < CASES; index++) {
+			const state = generate(random);
+			const switchMargin = random.choose([undefined, 0, 0.2, 1]);
+			const stickiness = random.choose([undefined, "none", "continuation"] as const);
+			const knobs = {
+				...(switchMargin === undefined ? {} : { switchMargin }),
+				...(stickiness === undefined ? {} : { stickiness }),
+			};
+			const pairs: readonly (readonly [PolicyV1, PolicyV1])[] = [
+				[
+					{ version: 1, kind: "strict-priority" },
+					{ version: 1, kind: "lexicographic", by: [chainKey] },
+				],
+				[
+					{ version: 1, kind: "remaining-balanced", ...knobs },
+					{ version: 1, kind: "lexicographic", by: [remainingKey, chainKey], ...knobs },
+				],
+				[
+					{ version: 1, kind: "remaining-balanced", ...knobs },
+					{ version: 1, kind: "lexicographic", by: [remainingKey], ...knobs },
+				],
+			];
+			for (const pair of pairs) {
+				const label = `seed=0x${SEED.toString(16)} case=${index} ${pair[0].kind}`;
+				const [alias, long] = pair.map((policy) => {
+					const { id, name, chain } = state.profile;
+					const profile: Profile = { id, name, chain, policy };
+					const { router, env } = routerOf({ ...state, profile });
+					const { strategy, ...decision } = router.decide(profile, env, state.request, AT);
+					expect(strategy, label).toBe(policy.kind);
+					if (!decision.chosen) return { decision };
+					const chosen = { ...decision, strategy, chosen: decision.chosen };
+					const { strategy: recorded, ...record } = toLegacyDecision(chosen, () => AT);
+					expect(recorded, label).toBe(policy.kind);
+					return { decision, record };
+				});
+				expect(alias, label).toStrictEqual(long);
+				causes.add(alias?.decision.cause.kind as string);
+			}
+		}
+		// The set is not one easy outcome: sessions are placed, kept, moved and refused in it.
+		expect([...causes].sort()).toEqual(["exhausted", "kept", "ranked-first", "switched"]);
+	});
+});
+
 describe("formatDecision", () => {
 	it("prints no number that is not a field of the decision", () => {
 		const seen = { figures: 0, minutes: 0, spread: 0, margin: 0, kept: 0, placed: 0 };

@@ -54,6 +54,29 @@ it.each(POLICY_CASES)("preserves the existing policy config fixture $policy", ({
 	}
 });
 
+it("loads a file that names both aliases and leaves its bytes alone", async () => {
+	const dir = makeTestTempDir("router-config-", onTestFinished);
+	const path = join(dir, CONFIG_FILE);
+	const remaining = { metric: "remaining", window: "binding", direction: "desc" };
+	const policies = {
+		short: { version: 1, kind: "remaining-balanced", switchMargin: 0.2 },
+		long: { version: 1, kind: "lexicographic", by: [remaining], switchMargin: 0.2 },
+		first: { version: 1, kind: "strict-priority" },
+	};
+	const profiles = Object.fromEntries(
+		Object.entries(policies).map(([id, policy]) => [id, { policy, chain: [{ model: "p/a" }] }]),
+	);
+	// Spacing no serializer here would write: a rewrite of any kind changes these bytes.
+	const text = `{ "profiles":\n${JSON.stringify(profiles)}  }\n`;
+	await writeFile(path, text);
+	const result = await loadLegacyConfig(dir);
+	expect(result).toMatchObject({
+		ok: true,
+		profiles: Object.entries(policies).map(([id, policy]) => ({ id, policy })),
+	});
+	expect(await readFile(path, "utf8")).toBe(text);
+});
+
 it("keeps unknown root, profile and chain keys ignored and omits missing providers", () => {
 	const document = { unknown: true, profiles: { a: { chain: [{ model: "p/a", unknown: true }], unknown: true } } };
 	expectLegacyProfiles(document);

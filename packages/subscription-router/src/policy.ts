@@ -36,6 +36,7 @@ export type PolicyV1 =
 			halfLifeMinutes?: number;
 	  }
 	| { version: 1; kind: "lexicographic"; by: OrderKey[]; switchMargin?: number; stickiness?: "none" | "continuation" };
+type LexicographicPolicy = Extract<PolicyV1, { kind: "lexicographic" }>;
 
 /** A chain member as a caller outside the router states it: a raw snapshot and a freshness verdict. */
 export interface PolicyMember {
@@ -209,6 +210,21 @@ const marginOf = (margin: number): Pick<AffinitySpec, "margin" | "floor"> =>
 	margin > 0 ? { margin, floor: DEFAULTS.marginFloor } : { margin };
 const isRemaining = (key: { metric: string }): key is Extract<OrderKey, { metric: "remaining" }> =>
 	key.metric === "remaining";
+const BY_CHAIN: OrderKey = { metric: "chain-index", direction: "asc" };
+const BY_BINDING: OrderKey = { metric: "remaining", window: "binding", direction: "desc" };
+
+/**
+ * The `lexicographic` policy a `kind` stands for. `strict-priority` and `remaining-balanced` are aliases: other
+ * names for `lexicographic` by chain index alone and by the binding `remaining`, with the knobs as written. A
+ * `lexicographic` policy is returned as it is. Only compilation reads this: a config file is never rewritten, and
+ * records and status keep the `kind` the profile was configured with.
+ */
+export function canonicalPolicy(policy: Exclude<PolicyV1, { kind: "diversity-balanced" }>): LexicographicPolicy {
+	if (policy.kind === "lexicographic") return policy;
+	if (policy.kind === "strict-priority") return { version: 1, kind: "lexicographic", by: [BY_CHAIN] };
+	const { kind: _, ...knobs } = policy;
+	return { ...knobs, kind: "lexicographic", by: [BY_BINDING, BY_CHAIN] };
+}
 
 /** Compile once per immutable loaded profile. */
 export function compilePolicy(profile: Profile): PolicySpec {
@@ -234,17 +250,17 @@ export function compilePolicy(profile: Profile): PolicySpec {
 				warmMs: DEFAULTS.warmSessionMs,
 			},
 		};
-	} else if (policy.kind === "strict-priority") {
-		result = { rank: CHAIN, affinity: { keep: KEEP.none, margin: 0 } };
 	} else {
+		// One rule under three names: an alias compiles as the `lexicographic` policy it stands for.
+		const { by, stickiness, switchMargin } = canonicalPolicy(policy);
 		// Only a leading `remaining` key ranks; the parser admits it nowhere else.
-		const window = policy.kind === "remaining-balanced" ? "binding" : policy.by.slice(0, 1).find(isRemaining)?.window;
+		const window = by.slice(0, 1).find(isRemaining)?.window;
 		const rank: RankMetric = window === undefined ? CHAIN : { kind: "remaining", window };
 		result = {
 			rank,
 			affinity: {
-				keep: KEEP[policy.stickiness ?? (rank.kind === "remaining" ? "continuation" : "none")],
-				...marginOf(policy.switchMargin ?? 0),
+				keep: KEEP[stickiness ?? (rank.kind === "remaining" ? "continuation" : "none")],
+				...marginOf(switchMargin ?? 0),
 			},
 		};
 	}
