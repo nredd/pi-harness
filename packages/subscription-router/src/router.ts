@@ -16,6 +16,8 @@ import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseAdmitRef, refKey, sameModel } from "./model-ref.ts";
 import {
 	compilePolicy,
+	type DecisionCause,
+	evaluateDecision,
 	evaluatePolicy,
 	metricScore,
 	type PolicyContext,
@@ -116,7 +118,7 @@ export interface RouteDecision {
 	blocked: { model: string; reason: string }[];
 }
 
-/** Outcome of `Router.pick`, shared by route, recovery, admission and status. */
+/** Outcome of `Router.pick`: the scoring stage of `Router.decide`, in the shape the legacy oracle pins. */
 export type PickResult =
 	| {
 			ok: true;
@@ -127,6 +129,95 @@ export type PickResult =
 			evaluation: PolicyEvaluation;
 	  }
 	| { ok: false; blocked: Ineligible[]; resetAt?: number; evaluation: PolicyEvaluation };
+
+/** The request a `Decision` answers. No `previous` is a fresh dispatch. */
+export interface DecisionRequest {
+	reason: Exclude<ModelRouteRequest["reason"], "retry">;
+	previous?: ModelRef;
+}
+
+/** What `/router status`, `/router explain`, admission and the tier preview ask: a new session's first prompt. */
+const FRESH_DISPATCH: DecisionRequest = { reason: "user" };
+
+/**
+ * One routing decision for one observation and one request. `Router.decide` computes it once; `route`,
+ * `forecast`, `/router status`, `/router explain`, `admit` and the tier preview all read it and compute nothing
+ * of their own. Holds resolved models, so it is not JSON-safe: `toLegacyDecision` and `toEvaluationV1` serialize it.
+ */
+export interface Decision {
+	profile: string;
+	strategy: RouteDecision["strategy"];
+	reason: DecisionRequest["reason"];
+	/** `provider/id` of the request's previous model. */
+	previous?: string;
+	/** Absent when every chain entry is blocked. */
+	chosen?: { entry: ChainEntry; model: Model<Api> };
+	cause: DecisionCause;
+	/** The chosen model's score under the comparison that selected it. Absent when exhausted or kept unscored. */
+	score?: QuotaScore;
+	candidates: Candidate[];
+	blocked: Ineligible[];
+	/** Earliest known reset among `blocked` when exhausted. */
+	resetAt?: number;
+	/** Absent only when a legacy profile kept an eligible previous model without scoring. */
+	evaluation?: PolicyEvaluation;
+}
+
+/** A decision that scored its chain and chose a model: the only kind that is recorded. */
+export type ScoredDecision = Decision & Required<Pick<Decision, "chosen" | "evaluation">>;
+
+/**
+ * The `router:decision` record of a scored decision, byte-compatible with every entry already persisted. A v1
+ * policy is stamped with its evaluation time and embeds the evaluation; a legacy strategy reads `now` instead.
+ */
+export function toLegacyDecision(decision: ScoredDecision, now: () => number): RouteDecision {
+	const { evaluation, profile, strategy, reason } = decision;
+	const chosen = refKey(decision.chosen.entry);
+	if (evaluation.policy.legacy)
+		return {
+			at: now(),
+			profile,
+			strategy,
+			reason,
+			chosen,
+			candidates: decision.candidates.map((c) => ({
+				model: refKey(c.entry),
+				quota: c.score,
+				...(c.ageMs === undefined ? {} : { ageMs: c.ageMs }),
+			})),
+			blocked: decision.blocked.map((b) => ({ model: refKey(b.entry), reason: b.reason })),
+		};
+	return {
+		at: evaluation.at,
+		profile,
+		strategy,
+		reason,
+		chosen,
+		version: 1,
+		evaluation,
+		candidates: evaluation.members
+			.filter((row) => row.eligible)
+			.map((row) => ({
+				model: row.model,
+				quota: row.metric ? metricScore(row.metric) : row.legacyScore,
+				...(row.snapshot.ageMs === null ? {} : { ageMs: row.snapshot.ageMs }),
+			})),
+		blocked: evaluation.members
+			.filter((row) => !row.eligible)
+			.map((row) => ({
+				model: row.model,
+				reason: row.filters.flatMap(({ result }) => (result.outcome === "reject" ? [result.reason] : [])).join("; "),
+			})),
+	};
+}
+
+/**
+ * The `/router explain` JSON of a fresh-dispatch decision, byte-compatible with the v1 evaluation it has always
+ * printed: marked as a forecast, with the `direct` reason explain reported before decisions were shared.
+ */
+export function toEvaluationV1(decision: Pick<ScoredDecision, "evaluation">): PolicyEvaluation {
+	return { ...decision.evaluation, reason: "direct", forecast: true };
+}
 
 /** Where a session's next request would route, and why, for `/router status`. Absent `chosen` means exhausted. */
 export interface SessionForecast {
@@ -264,18 +355,31 @@ export class Router {
 		if (provider === ROUTER_PROVIDER) {
 			const profile = profiles.get(id);
 			if (!profile) return { ok: true };
-			const picked = this.pick(profile, env);
-			if (picked.ok) return { ok: true, resolvedModel: refKey(picked.entry) };
-			if (!picked.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
-			return { ok: false, resetAt: picked.resetAt, wait: canWait(profile.exhaustion, picked.resetAt, this.now()) };
+			const decision = this.decide(profile, env);
+			if (decision.chosen) return { ok: true, resolvedModel: refKey(decision.chosen.entry) };
+			if (!decision.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
+			return { ok: false, resetAt: decision.resetAt, wait: canWait(profile.exhaustion, decision.resetAt, this.now()) };
 		}
 		const blocked = this.blockedBy({ provider, id }, env);
 		if (!blocked) return { ok: true, resolvedModel: ref };
 		return { ok: false, resetAt: blocked.resetAt, wait: canWait(undefined, blocked.resetAt, this.now()) };
 	}
 
-	/** Cached-only selection; balanced user prompts may supply an eligible incumbent. */
+	/**
+	 * Cached-only scoring stage of `decide`; balanced user prompts may supply an eligible incumbent. Consumers read
+	 * `decide`: this stays public as the result the legacy oracle compares.
+	 */
 	pick(profile: Profile, env: RouteEnv, incumbent?: ModelRef, context: PolicyContext = { reason: "user" }): PickResult {
+		return this.score(profile, env, incumbent, context).picked;
+	}
+
+	/** One capture of every chain entry and one policy evaluation, in the dependency order the differential test pins. */
+	private score(
+		profile: Profile,
+		env: RouteEnv,
+		incumbent: ModelRef | undefined,
+		context: PolicyContext,
+	): { picked: PickResult; cause: DecisionCause; score?: QuotaScore } {
 		const blocked: Ineligible[] = [];
 		const candidates: Candidate[] = [];
 		const members: PolicyMember[] = [];
@@ -335,7 +439,7 @@ export class Router {
 			(compiled.by[0]?.metric === "diversity-headroom"
 				? this.diversity?.snapshot(now, compiled.halfLifeMs)
 				: undefined);
-		const evaluation = evaluatePolicy(compiled, members, now, {
+		const { evaluation, cause, score } = evaluateDecision(compiled, members, now, {
 			...context,
 			...(diversity ? { diversity } : {}),
 			previous: incumbent ? refKey(incumbent) : context.previous,
@@ -347,17 +451,88 @@ export class Router {
 			candidate.score = row.metric ? metricScore(row.metric) : row.legacyScore;
 		}
 		const selected = candidates.find((candidate) => refKey(candidate.entry) === evaluation.chosen);
-		if (selected) return { ok: true, entry: selected.entry, model: selected.model, candidates, blocked, evaluation };
+		if (selected)
+			return {
+				picked: { ok: true, entry: selected.entry, model: selected.model, candidates, blocked, evaluation },
+				cause,
+				score,
+			};
 		const resets = blocked.flatMap((item) => (item.resetAt === undefined ? [] : [item.resetAt]));
-		return { ok: false, blocked, resetAt: resets.length ? Math.min(...resets) : undefined, evaluation };
+		return {
+			picked: { ok: false, blocked, resetAt: resets.length ? Math.min(...resets) : undefined, evaluation },
+			cause,
+		};
+	}
+
+	/**
+	 * The one routing decision for `request` (default: a fresh dispatch) on cached data. Never records, never writes
+	 * heat and never throws for exhaustion: consumers act on the record. Legacy continuations and balanced direct
+	 * calls keep an eligible `previous` without scoring, so the pinned dependency call order holds.
+	 */
+	decide(profile: Profile, env: RouteEnv, request: DecisionRequest = FRESH_DISPATCH): Decision {
+		const { reason, previous } = request;
+		const base = {
+			profile: profile.id,
+			strategy: profile.policy?.kind ?? profile.strategy ?? "ordered",
+			reason,
+			...(previous ? { previous: refKey(previous) } : {}),
+		};
+		if (
+			!profile.policy &&
+			(reason === "continuation" || (reason === "direct" && profile.strategy === "balanced")) &&
+			previous
+		) {
+			const entry = profile.chain.find((item) => sameModel(item, previous));
+			if (entry && !this.blockedBy(previous, env)) {
+				const model = env.resolve(entry);
+				if (model)
+					return {
+						...base,
+						chosen: { entry, model },
+						cause: { kind: "kept", by: reason },
+						candidates: [],
+						blocked: [],
+					};
+			}
+		}
+		const { picked, cause, score } = this.score(
+			profile,
+			env,
+			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
+			profile.policy ? { reason, previous: previous ? refKey(previous) : undefined } : { reason: "user" },
+		);
+		const { blocked, evaluation } = picked;
+		if (!picked.ok)
+			return {
+				...base,
+				cause,
+				candidates: [],
+				blocked,
+				...(picked.resetAt === undefined ? {} : { resetAt: picked.resetAt }),
+				evaluation,
+			};
+		// Only the request knows the real previous model: a legacy evaluation is not told it.
+		const moved = cause.kind === "ranked-first" && previous !== undefined && !sameModel(picked.entry, previous);
+		return {
+			...base,
+			chosen: { entry: picked.entry, model: picked.model },
+			cause: moved ? { kind: "switched" } : cause,
+			score,
+			candidates: picked.candidates,
+			blocked,
+			evaluation,
+		};
 	}
 
 	/** Cached-only fresh-dispatch forecast. Never records a decision or mutates affinity. */
 	explain(profile: Profile, env: RouteEnv): PolicyEvaluation {
-		const picked = this.pick(profile, env, undefined, { reason: "direct" });
-		if (profile.policy) return { ...picked.evaluation, forecast: true };
-		// Blocked members did not need a peek on the compatibility-sensitive selection path.
-		const members = picked.evaluation.members.map((row) => {
+		// A fresh dispatch has no previous model, so it is always scored.
+		const decision = this.decide(profile, env) as Decision & Pick<ScoredDecision, "evaluation">;
+		if (profile.policy) return toEvaluationV1(decision);
+		// The pinned legacy path does not peek blocked members, so their rows are re-read for display only: they
+		// are ineligible, and the decision stands.
+		const { at } = decision.evaluation;
+		const members = decision.evaluation.members.map((row) => {
 			const ref = profile.chain[row.index] as ChainEntry;
 			const snapshot = this.tracker.isDenied(ref.provider) ? undefined : this.usage.peek?.(ref.provider);
 			return {
@@ -365,13 +540,10 @@ export class Router {
 				index: row.index,
 				filters: row.filters,
 				snapshot,
-				fresh: snapshot ? isFreshReading(snapshot, picked.evaluation.at) : false,
+				fresh: snapshot ? isFreshReading(snapshot, at) : false,
 			};
 		});
-		return {
-			...evaluatePolicy(compilePolicy(profile), members, picked.evaluation.at, { reason: "direct" }),
-			forecast: true,
-		};
+		return toEvaluationV1({ evaluation: evaluatePolicy(compilePolicy(profile), members, at, { reason: "direct" }) });
 	}
 
 	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */
@@ -430,39 +602,8 @@ export class Router {
 	}
 
 	/**
-	 * Cached-only selection for one request, shared by `route` and `forecast` so they cannot disagree. Legacy
-	 * continuations and balanced direct calls keep an eligible `previous` without scoring (`kept`).
-	 */
-	private select(
-		profile: Profile,
-		reason: Exclude<ModelRouteRequest["reason"], "retry">,
-		previous: ModelRef | undefined,
-		env: RouteEnv,
-	): { kept: { entry: ChainEntry; model: Model<Api> } } | { picked: PickResult } {
-		if (
-			!profile.policy &&
-			(reason === "continuation" || (reason === "direct" && profile.strategy === "balanced")) &&
-			previous
-		) {
-			const entry = profile.chain.find((item) => sameModel(item, previous));
-			if (entry && !this.blockedBy(previous, env)) {
-				const model = env.resolve(entry);
-				if (model) return { kept: { entry, model } };
-			}
-		}
-		return {
-			picked: this.pick(
-				profile,
-				env,
-				reason === "user" && profile.strategy === "balanced" ? previous : undefined,
-				profile.policy ? { reason, previous: previous ? refKey(previous) : undefined } : { reason: "user" },
-			),
-		};
-	}
-
-	/**
 	 * Where the session whose latest successful response came from `previous` routes its next `reason` request
-	 * (#1861). Runs the selection `route` runs, cached only: no decision, heat, affinity or error is produced.
+	 * (#1861). Reads the decision `route` reads, cached only: no decision, heat, affinity or error is produced.
 	 */
 	forecast(
 		profile: Profile,
@@ -470,18 +611,15 @@ export class Router {
 		previous: ModelRef | undefined,
 		env: RouteEnv,
 	): SessionForecast {
-		const selected = this.select(profile, reason, previous, env);
-		const stays = "continuations stay on the model that last answered";
-		if ("kept" in selected) return { chosen: refKey(selected.kept.entry), why: `kept: ${stays}` };
-		const { picked } = selected;
-		if (!picked.ok) return { why: "every model is unavailable" };
-		const chosen = refKey(picked.entry);
-		if (picked.evaluation.override === "sticky")
+		const { chosen: kept, cause } = this.decide(profile, env, { reason, previous });
+		if (!kept) return { why: "every model is unavailable" };
+		const chosen = refKey(kept.entry);
+		if (cause.kind === "kept" && cause.by !== "margin")
 			return {
 				chosen,
-				why: `kept: ${reason === "continuation" ? stays : "this session stays on the model that last answered"}`,
+				why: `kept: ${cause.by === "continuation" ? "continuations stay" : "this session stays"} on the model that last answered`,
 			};
-		if (previous && chosen === refKey(previous))
+		if (cause.kind === "kept" || (previous && chosen === refKey(previous)))
 			return { chosen, why: "kept: ranked first or within the switch margin" };
 		return { chosen, why: "ranked first" };
 	}
@@ -493,66 +631,23 @@ export class Router {
 		onDecision: typeof this.onDecision,
 	): ModelRoute {
 		const { reason, previous } = request;
-		const selected = this.select(profile, reason, previous?.model, env);
-		if ("kept" in selected) return this.toRoute(selected.kept.entry, selected.kept.model, request.thinkingLevel);
-		const { picked } = selected;
-		if (!picked.ok) throw new ChainExhaustedError(profile.id, picked.blocked, picked.resetAt);
+		const decision = this.decide(profile, env, { reason, previous: previous?.model });
+		const { chosen, evaluation } = decision;
+		if (!chosen) throw new ChainExhaustedError(profile.id, decision.blocked, decision.resetAt);
+		// Kept without scoring: no heat and no record (frozen until the cause is printed).
+		if (!evaluation) return this.toRoute(chosen.entry, chosen.model, request.thinkingLevel);
 		if (this.diversity && reason !== "continuation") {
-			const group = env.quotaGroup?.(picked.model) ?? picked.entry.provider;
+			const group = env.quotaGroup?.(chosen.model) ?? chosen.entry.provider;
 			const halfLifeMs = compilePolicy(profile).halfLifeMs;
-			if (!previous || !sameModel(picked.entry, previous.model)) {
-				this.diversity.record(group, picked.evaluation.at, halfLifeMs);
+			if (!previous || !sameModel(chosen.entry, previous.model)) {
+				this.diversity.record(group, evaluation.at, halfLifeMs);
 			} else {
-				this.diversity.touch(group, picked.evaluation.at, halfLifeMs);
+				this.diversity.touch(group, evaluation.at, halfLifeMs);
 			}
 		}
-		if (profile.policy) this.recordPolicy(profile.id, profile.policy.kind, reason, picked.evaluation, onDecision);
-		else
-			onDecision?.({
-				at: this.now(),
-				profile: profile.id,
-				strategy: profile.strategy ?? "ordered",
-				reason,
-				chosen: refKey(picked.entry),
-				candidates: picked.candidates.map((c) => ({
-					model: refKey(c.entry),
-					quota: c.score,
-					...(c.ageMs === undefined ? {} : { ageMs: c.ageMs }),
-				})),
-				blocked: picked.blocked.map((b) => ({ model: refKey(b.entry), reason: b.reason })),
-			});
-		return this.toRoute(picked.entry, picked.model, request.thinkingLevel);
-	}
-
-	private recordPolicy(
-		profile: string,
-		kind: NonNullable<Profile["policy"]>["kind"],
-		reason: ModelRouteRequest["reason"],
-		evaluation: PolicyEvaluation,
-		record: ((decision: RouteDecision) => void) | undefined,
-	): void {
-		record?.({
-			at: evaluation.at,
-			profile,
-			strategy: kind,
-			reason,
-			chosen: evaluation.chosen as string,
-			version: 1,
-			evaluation,
-			candidates: evaluation.members
-				.filter((row) => row.eligible)
-				.map((row) => ({
-					model: row.model,
-					quota: row.metric ? metricScore(row.metric) : row.legacyScore,
-					...(row.snapshot.ageMs === null ? {} : { ageMs: row.snapshot.ageMs }),
-				})),
-			blocked: evaluation.members
-				.filter((row) => !row.eligible)
-				.map((row) => ({
-					model: row.model,
-					reason: row.filters.flatMap(({ result }) => (result.outcome === "reject" ? [result.reason] : [])).join("; "),
-				})),
-		});
+		// The optional call keeps a legacy record's clock read off routes nobody records.
+		onDecision?.(toLegacyDecision({ ...decision, chosen, evaluation }, this.now));
+		return this.toRoute(chosen.entry, chosen.model, request.thinkingLevel);
 	}
 
 	private toRoute(entry: ChainEntry, model: Model<Api>, selected: ModelThinkingLevel): ModelRoute {

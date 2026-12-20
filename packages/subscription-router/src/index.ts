@@ -425,8 +425,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					// Keep provider order for admission. A preview can go stale before dispatch.
 					portable.set(profile.id, { ...profile, chain: [...chain] });
 					if (chain.length > 1) {
-						const pick = router.pick({ ...profile, chain }, routeEnv({ modelRegistry }, declarations));
-						if (pick.ok) chain.unshift(...chain.splice(chain.indexOf(pick.entry), 1));
+						const { chosen } = router.decide({ ...profile, chain }, routeEnv({ modelRegistry }, declarations));
+						if (chosen) chain.unshift(...chain.splice(chain.indexOf(chosen.entry), 1));
 					}
 					return [profile.id, chain.map((entry) => ({ model: refKey(entry), thinking: entry.thinking }))];
 				}),
@@ -773,15 +773,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						lines.push(`router/${profile.id}: no available model matches this tier`);
 						continue;
 					}
-					const picked = router.pick(profile, env);
+					const decision = router.decide(profile, env);
 					lines.push(
-						`router/${profile.id} (${profile.policy?.kind ?? profile.strategy ?? "ordered"}) -> ${picked.ok ? refKey(picked.entry) : "exhausted"}`,
+						`router/${profile.id} (${decision.strategy}) -> ${decision.chosen ? refKey(decision.chosen.entry) : "exhausted"}`,
 					);
-					if (picked.ok) {
-						for (const candidate of picked.candidates)
-							lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
-					}
-					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
+					for (const candidate of decision.candidates)
+						lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
+					for (const block of decision.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
 				}
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
