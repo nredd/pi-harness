@@ -204,12 +204,3 @@ export function selectCandidate(
 		? (incumbent as number)
 		: best;
 }
-
-/** Human-readable status, deliberately never injected into the prompt. */
-export function formatScore(quota: QuotaScore): string {
-	if (quota.kind === "fallback") return `fallback: ${quota.reason}`;
-	const prefix = quota.basis === "inferred" ? "~" : "";
-	const basis = quota.basis === "inferred" ? " (estimated)" : quota.basis === "observed" ? " (local)" : "";
-	const stale = quota.stale === undefined ? "" : `, stale ${Math.floor(quota.stale / 60_000)}m`;
-	return `${prefix}score ${quota.score.toFixed(3)}, limiting ${quota.window}${basis}${stale}`;
-}

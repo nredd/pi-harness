@@ -1,7 +1,7 @@
 /**
  * Seeded invariants of the routing rule (#1873), over `evaluateObservation`, `Router.decide` and the one `score`.
  * Each property replays the same fixed-seed cases on Node and Bun. A property that does not hold yet is an
- * expected failure named after the issue that fixes it; that issue turns its `it.fails` into `it`.
+ * expected failure (`it.fails`) named after the issue that fixes it; that issue turns it into `it`.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import type { Profile } from "../src/config.ts";
 import { DEFAULTS } from "../src/defaults.ts";
 import { DiversityQueue, type DiversityState } from "../src/diversity.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatDecision } from "../src/explain.ts";
 import { type ModelRef, refKey, sameModel } from "../src/model-ref.ts";
 import { type MemberObservation, type Observation, toKnowledge } from "../src/observation.ts";
 import {
@@ -19,7 +20,15 @@ import {
 	type PolicySpec,
 	type PolicyV1,
 } from "../src/policy.ts";
-import { type DecisionRequest, type RouteEnv, Router } from "../src/router.ts";
+import {
+	type ChosenDecision,
+	type DecisionRequest,
+	isoSeconds,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+	toLegacyDecision,
+} from "../src/router.ts";
 import { PACE, type QuotaScore, type RankMetric, score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { Seeded } from "./fixtures/seeded.ts";
@@ -256,13 +265,15 @@ function ranking(
 }
 
 /**
- * Which reading of the scores a request compares (`AffinitySpec.warmMs`): the unspread `base` for a user prompt
- * whose open previous model's quota group was dispatched to within the warm span, the spread `value` otherwise.
+ * Which reading of the scores a request compares, derived here from `AffinitySpec.warmMs` and not read off the
+ * decision: the unspread `base` for a user prompt whose open previous model's quota group was dispatched to within
+ * the warm span, the spread `value` otherwise. A request kept by rule compares nothing and publishes `value`.
  */
 function comparison(spec: PolicySpec, observation: Observation, context: PolicyContext): "value" | "base" {
-	const { warmMs } = spec.affinity;
+	const { warmMs, keep } = spec.affinity;
 	const previous = observation.members.find((member) => refKey(member.ref) === context.previous);
 	if (warmMs === undefined || context.reason !== "user" || !previous || blocked(previous)) return "value";
+	if (keep.includes("user")) return "value";
 	const last = context.diversity?.get(previous.quotaGroup ?? previous.ref.provider)?.lastRoutedAt;
 	return last !== undefined && observation.at - last < warmMs ? "base" : "value";
 }
@@ -309,10 +320,12 @@ describe("evaluateObservation", () => {
 		const seen = { ranked: 0, warm: 0, rule: 0, margin: 0, unmeasuredMargin: 0 };
 		forCases((state, label) => {
 			const { spec, observation, context } = evaluationInput(state);
-			const { evaluation, cause } = evaluateObservation(spec, observation, context);
+			const { evaluation, cause, compared } = evaluateObservation(spec, observation, context);
+			const by = comparison(spec, observation, context);
+			// Only a spread metric has two readings, and the decision says which one it compared.
+			expect(compared, label).toBe(heatHalfLife(spec) === undefined ? undefined : by);
 			if (cause.kind === "exhausted") return;
 			expect(cause.kind, label).not.toBe("switched");
-			const by = comparison(spec, observation, context);
 			const ranked = ranking(spec, observation, context.diversity, by);
 			if (cause.kind !== "kept") {
 				if (by === "base") seen.warm++;
@@ -396,16 +409,25 @@ describe("Router.decide", () => {
 		expect([...causes].sort()).toEqual(["exhausted", "kept", "ranked-first", "switched"]);
 	});
 
-	// A warm `diversity-balanced` turn compares unspread scores while `candidates` carry the spread ones, so the
-	// score that decided is not the one published and the chosen model can show the lower number.
-	it.fails("publishes for each candidate the score its cause was decided on (expected-fail until #1874)", () => {
+	// A warm `diversity-balanced` turn compares unspread scores: `candidates` carry those, not the spread ones, so
+	// the chosen model never shows the lower number (#1874).
+	it("publishes for each candidate the score its cause was decided on", () => {
+		const seen = { base: 0, value: 0, margin: 0, first: 0 };
 		forCases((state, label) => {
 			const { router, env } = routerOf(state);
-			const { chosen, cause, candidates, score: decidedOn } = router.decide(state.profile, env, state.request, AT);
+			const decision = router.decide(state.profile, env, state.request, AT);
+			const { chosen, cause, candidates, compared, score: decidedOn } = decision;
 			if (!chosen || !decidedOn) return;
+			if (compared) seen[compared]++;
+			// A spread score is published as the reading that was compared, beside both readings.
+			for (const { score: published, spread } of candidates) {
+				expect(spread !== undefined, label).toBe(compared !== undefined && published.kind === "measured");
+				if (spread) expect(published, label).toMatchObject({ score: spread[compared as "value" | "base"] });
+			}
 			const published = (ref: ModelRef) => candidates.find((candidate) => sameModel(candidate.entry, ref))?.score;
 			expect(published(chosen.entry), label).toEqual(decidedOn);
 			if (cause.kind === "kept" && cause.by === "margin") {
+				seen.margin++;
 				expect(published(chosen.entry), label).toEqual(cause.incumbent);
 				expect(
 					candidates.map((candidate) => candidate.score),
@@ -414,8 +436,64 @@ describe("Router.decide", () => {
 			}
 			// Chain order ranks without scores; a kept model need not rank first.
 			if (cause.kind === "kept" || compilePolicy(state.profile).rank.kind === "chain") return;
+			seen.first++;
 			for (const other of candidates) expect(outranks(other.score, decidedOn), label).toBe(false);
 		});
+		for (const [path, count] of Object.entries(seen)) expect(count, path).toBeGreaterThan(10);
+	});
+});
+
+/** Every number a record's scores and cause carry, as `formatDecision` may print it: a figure or whole minutes. */
+function printable(record: RouteDecision): { figures: Set<string>; minutes: Set<string> } {
+	const figures = new Set<string>();
+	const minutes = new Set<string>();
+	const figure = (value: number | undefined) => value !== undefined && figures.add(value.toFixed(3));
+	const quota = (score: QuotaScore) => score.kind === "measured" && figure(score.score);
+	for (const { quota: score, spread, ageMs } of record.candidates) {
+		quota(score);
+		for (const value of Object.values(spread ?? {})) figure(value);
+		for (const age of [ageMs, score.kind === "measured" ? score.stale : undefined])
+			if (age !== undefined) minutes.add(`${Math.floor(age / MINUTE)}m`);
+	}
+	if (record.cause.kind === "kept" && record.cause.by === "margin") {
+		quota(record.cause.incumbent);
+		quota(record.cause.best);
+		figure(record.cause.threshold);
+	}
+	return { figures, minutes };
+}
+
+describe("formatDecision", () => {
+	it("prints no number that is not a field of the decision", () => {
+		const seen = { figures: 0, minutes: 0, spread: 0, margin: 0, kept: 0 };
+		forCases((state, label) => {
+			const { router, env } = routerOf(state);
+			const decision = router.decide(state.profile, env, state.request, AT);
+			if (!decision.chosen) return;
+			const record = toLegacyDecision(decision as ChosenDecision, () => AT);
+			const [head, ...rows] = formatDecision(record).split("\n") as [string, ...string[]];
+			const { figures, minutes } = printable(record);
+			// The head is the record's time, route and cause; names carry no digit here but the window's.
+			const stamp = `${isoSeconds(record.at)} router/property ${record.reason} -> ${record.chosen} (${record.strategy}; `;
+			expect(head.startsWith(stamp), label).toBe(true);
+			expect(rows, label).toHaveLength(record.candidates.length + record.blocked.length);
+			const scored = rows.slice(0, record.candidates.length).map((row, at) => {
+				const { quota } = record.candidates[at] as RouteDecision["candidates"][number];
+				return quota.kind === "measured" ? row.replace(`, limiting ${quota.window}`, "") : row;
+			});
+			for (const text of [head.slice(stamp.length), ...scored])
+				for (const [number] of text.matchAll(/\d+(?:\.\d+)?m?/g)) {
+					const whole = number.endsWith("m");
+					seen[whole ? "minutes" : "figures"]++;
+					expect(whole ? minutes : figures, `${label}: ${number} in ${text}`).toContain(number);
+				}
+			// An unmeasured member prints its reason and no number at all.
+			for (const [at, { quota }] of record.candidates.entries())
+				if (quota.kind === "fallback") expect(rows[at]?.replace(/, data \d+m old$/, ""), label).not.toMatch(/\d/);
+			if (record.candidates.some((candidate) => candidate.spread)) seen.spread++;
+			if (record.cause.kind === "kept") seen[record.cause.by === "margin" ? "margin" : "kept"]++;
+		});
+		for (const [path, count] of Object.entries(seen)) expect(count, path).toBeGreaterThan(100);
 	});
 });
 

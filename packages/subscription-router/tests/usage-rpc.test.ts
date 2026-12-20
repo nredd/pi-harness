@@ -284,7 +284,7 @@ describe("router usage RPC", () => {
 		const [forecast, history] = text.split("last decisions (newest last):");
 		expect(forecast).toContain("anthropic/sonnet: fallback: usage stale");
 		expect(forecast).not.toContain("score 0.");
-		expect(history).toContain("router/default user -> openai-codex/terra (balanced)");
+		expect(history).toContain("router/default user -> openai-codex/terra (balanced; ranked first)");
 		expect(history).toContain("anthropic/sonnet: score 0.580, limiting seven_day, stale 6m, data 6m old");
 		expect(history).toContain("openai-codex/terra: score 0.630, limiting 7d, stale 6m, data 6m old");
 		expect(history).not.toContain("fallback");

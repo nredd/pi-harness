@@ -207,22 +207,49 @@ without snapshot updates. Later approved cuts changed the live snapshots. All ob
 
 SHA-256:
 - Original `policy-compatibility.test.ts.snap`: `2443a743de81c2170ea4ac1ed35133cfcb555520b4d30ca6588d45a12fa59a01`
-- Current `policy-compatibility.test.ts.snap` (updated for #1794: `credits.unlimited` no longer outranks measured windows): `2ed304da6a8f88306eeffaa252a28a03cf14163006cd2090494aff4df9538e69`
+- Current `policy-compatibility.test.ts.snap` (updated for #1794: `credits.unlimited` no longer outranks measured windows; and for #1874: each decision says its cause and a kept continuation is recorded): `1d8fc8c164a4a03688781bc285fcc61fa2983dd072c58aaad9f4b6b7dfca9344`
 - Archived `policy-compatibility-edges.test.ts.snap` at `3a0df3a9e71f987bf27d410bd514933a44078e9f`: `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`
-- Current `policy-compatibility-edges.test.ts.snap`: `acbdf9144cc8eb4b786a28362a1459ff760c9d0c53411b1812572fe32b0e3536`
+- Current `policy-compatibility-edges.test.ts.snap` (updated for #1874: each decision says its cause): `441dea0b5710bd9f703a8ffba5d237f6b3f8aa661912062fb46b3f47990fdb6e`
 
 **Approved cut (#1794): remove `unmeasured-subscription` and `unlimited` rank precedence.** `QuotaScore` and `Metric` use two ranks (`measured` > `fallback`/`unknown`). `credits` are display-only and never bypass exhausted windows in `UsageService.decisionFor`; an empty fresh snapshot (`windows: []`) with `credits.unlimited` scores neutral `1.0` instead of a rank-3 monopoly. `tests/policy-differential.test.ts` narrows generated `credits.unlimited` to `false` when comparing against the untouched frozen legacy oracle and adds explicit assertions for the new behavior.
 
 **Approved cuts (#1881): legacy bytes changed by the routing policy redesign.** Each entry records
-what changed, when it can differ and what it leaves alone. No pinned receipt, snapshot or oracle
-comparison changed for any of them.
+what changed, when it can differ and what it leaves alone.
 
 - #1871: a `remaining` metric labels its limiting window with that window's own `basis`. It used to
   take the `basis` of the first window in the snapshot sharing the limiting window's name. The
   `basis` of a `remaining-balanced` or `lexicographic` metric, and so the `~` and `(estimated)` or
   `(local)` marks printed for it, can differ only when one snapshot holds two windows of the same name
   with different `basis`. The metric's value and limiters are unchanged, so no choice
-  changes. Legacy `ordered` and `balanced` never read this metric.
+  changes. Legacy `ordered` and `balanced` never read this metric. No pinned receipt, snapshot or
+  oracle comparison changed.
+- #1874: status, the forecast and the decision log print the cause and the score that decided. No
+  choice, route, admission, error or dependency read changes: the differential suite still compares
+  every route outcome with the oracle, and the simulator and hidden-limit baselines are untouched.
+  What changed, always unless a condition is named:
+  - Every `router:decision` entry gains a `cause` key after `blocked`. An entry under a spread metric
+    (`diversity-balanced`) also gains `compared` and a `spread` beside each measured candidate, and on
+    a warm turn its candidates' `quota.score` is the unspread base that was compared, not the spread
+    value. The keys an entry already had keep their bytes otherwise, legacy and v1 alike
+  - A legacy continuation, or a `balanced` direct call, that keeps its eligible previous model is now
+    recorded: an entry with that `cause`, no `candidates` and no `blocked`. It is still not scored, reads
+    nothing more and writes no heat. The session log appends it only when the profile's last persisted
+    model differs; `/router status` lists it among the last five
+  - The first line of a printed decision ends `(<strategy>; <cause>)`, not `(<strategy>)`. Candidate and
+    blocked lines keep their bytes, except that a spread score prints both readings
+  - `/router status` prints a `diversity-balanced` score as `score 1.200 (base 0.600 x spread 2.000)`.
+    Legacy and `remaining` scores print as before
+  - The session forecast prints the cause: `ranked first`, `switched: ranked first` when the session
+    moves, `kept: within the switch margin (...)` with both scores and the threshold. It no longer says
+    `kept: ranked first or within the switch margin` for a previous model that simply ranks first
+  - `/router explain` JSON gains a `cause` key and its text header ends `(<cause>)`. `snapshot.ttlMs` is
+    60000 for a reading the local ledger synthesized; it stays 300000 for a collected or missing one
+  - A legacy evaluation is told the request's reason (it was always told `user`). Nothing serializes
+    it and no rule reads it without an incumbent, which only a `balanced` user prompt passes
+  - Both compatibility snapshots (hashes above), every entry of `tests/fixtures/policy-replay.json`
+    (three kept legacy entries added) and the decision comparison in `tests/policy-differential.test.ts`
+    changed with this: the oracle's records must equal the current ones without `cause`, and a kept
+    record must have no oracle record
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -245,7 +272,8 @@ to production code. The snapshot includes its config, quota-window matching/deci
 dependencies so production changes cannot silently change the reference implementation.
 
 `tests/policy-differential.test.ts` pins every Git blob ID, then compares `pick`, `route`, `admit`,
-selection, decision bytes, dependency-call order and tracker changes over 4,096 fixed-seed states.
+selection, decision bytes (without the `cause` key the oracle never wrote, and apart from the kept
+records it never recorded), dependency-call order and tracker changes over 4,096 fixed-seed states.
 No fast-check dependency is needed. Do not edit or regenerate this oracle when production changes.
 The root `biome.json` override disables formatter, linter and assists for this exact fixture path
 because any tool rewrite would violate the byte pins.
@@ -453,9 +481,14 @@ adds what that session will do, from the same cached selection the route uses:
 
 ```text
 this session (router/default, last answered by openai-codex/gpt-6-terra; lines above forecast a new session):
-  next prompt -> openai-codex/gpt-6-terra (kept: ranked first or within the switch margin)
+  next prompt -> openai-codex/gpt-6-terra (kept: within the switch margin (0.800 against 0.900, moves above 0.960))
   next tool continuation -> openai-codex/gpt-6-terra (kept: continuations stay on the model that last answered)
 ```
+
+The bracket is the decision's cause: `ranked first`, `switched: ranked first` when the session would move,
+`kept:` with the rule that keeps it, or the switch margin with this model's score, the best other score and
+the threshold that one must exceed. `on unspread base scores` marks a warm `diversity-balanced` turn, which
+compares scores before dispatch heat and idle time are applied.
 
 To move a session now, select the physical model, or start a new session.
 
@@ -702,11 +735,13 @@ only a recheck hint; dispatch may park again. No policy borrows a different rout
 `/router` provides argument completions for its subcommands (`status`, `explain`, `refresh`, `reset`), profile names after `explain `, and `--json` after `explain <profile> `. `/router explain <profile> [--json]` accepts `<profile>`, `@<profile>`, or `router/<profile>` (and `router:rpc:admit` accepts `@<profile>` alongside `router/<profile>` and `provider/id`) for a cached-only fresh-dispatch forecast with no incumbent, refresh,
 decision persistence or affinity mutation. JSON includes policy expansion, caller/reason/forecast,
 filter verdicts, snapshot age/TTL/grace, applicable active/inactive windows, limiters, tuples, overrides,
-chain tie-break and chosen member or empty reason/recheck hint. It omits credentials, URLs, headers,
+chain tie-break, chosen member or empty reason/recheck hint, and the decision's `cause`. `ttlMs` is the
+TTL of the reading's source: the collector cache's five minutes, or the local ledger's one minute for
+declared windows. It omits credentials, URLs, headers,
 balances and raw errors. A forecast can differ from the actual incumbent-bearing route.
 New-policy `router:decision` traces include version 1 evaluation, including sticky/retry decisions.
 The last five requesting-session traces are in memory; only first choices and changes persist. This is
-not a full durable audit. Legacy traces remain unchanged; scores never enter prompts.
+not a full durable audit. Legacy traces carry no evaluation; scores never enter prompts.
 
 Fairness is conditional, not a no-starvation promise: fresh independent prompts with finite independent
 quotas, positive bounded debits, no outside usage, affinity, resets or exclusions eventually spend every
@@ -769,24 +804,36 @@ scores are older observations of the same account-wide percentages.
 
 #### Decision log
 
-Each scored pick (not sticky continuations or same-model retries) is recorded in memory;
-a profile's first pick per session and each change of chosen model also append a
+Each routed decision (not same-model retries) is recorded in memory, a kept continuation
+included; a profile's first pick per session and each change of chosen model also append a
 `router:decision` custom session entry. Repeats of the same model are skipped, which
 reduces growth but is not a hard bound: entries are never pruned, and flapping between
 models or restarting a session appends again. A
 `RouteDecision` (`router.ts`) holds time, profile,
 strategy, reason, chosen `provider/id`, every candidate's score (kind, score, limiting
-window, `stale` age) with snapshot age, and ineligible entries with reasons. `/router
+window, `stale` age) with snapshot age, ineligible entries with reasons, and the `cause`.
+A legacy model kept without scoring lists no candidates. `/router
 status` prints the last five of this process. The entries are the durable record for
 proving why a pick happened.
+
+A record says what decided, not what could be re-inferred from the outcome. `cause` is
+`ranked-first`, `switched`, `kept` by `continuation`, `direct` or `session`, or `kept` by `margin`
+with the incumbent's score, the best challenger's and the threshold. Each candidate's score is the
+one the request compared. Under a spread metric a measured candidate also carries `spread` (`value`,
+`base`, `factor`) and the record says which reading was `compared`: `value`, or `base` on a warm
+turn, where the chosen model would otherwise show the lower number. [`explain.ts`](src/explain.ts)
+holds every renderer (`formatDecision`, `formatProfile`, `formatScore`, `formatCause`, `forecastOf`);
+each reads a `Decision` or its record and computes nothing, so every number printed is a field of it.
+A member whose usage cannot rank prints `fallback: <reason>` and no number.
 
 [`Router.decide`](src/router.ts) computes each routing decision once, as one `Decision`:
 the chosen model, every candidate and blocked entry, the v1 evaluation, a `cause`
 (`ranked-first`, `kept` by `continuation`, `direct`, `session` or `margin`, `switched`,
-`exhausted`) and the chosen model's score. `route`, the session forecast, `/router status`,
+`exhausted`), the reading `compared` under a spread metric and the chosen model's score. `route`,
+the session forecast, `/router status`,
 `/router explain`, admission and the tier preview all read that record, so for one cached
 observation and one request they cannot disagree. `toLegacyDecision` and `toEvaluationV1`
-turn it into the `router:decision` entry and the `/router explain` JSON, bytes unchanged.
+turn it into the `router:decision` entry and the `/router explain` JSON.
 Legacy `/router explain` still re-reads blocked members' cached usage for display.
 
 A decision is computed from one [`Observation`](src/observation.ts). `Router.observe` is its only
@@ -986,9 +1033,11 @@ eligibility and the remaining reset parsing cases.
 (`tests/fixtures/seeded.ts`; 2,000 general ones and 2,000 warm `diversity-balanced` prompts, the same
 on Node and Bun), each observed by the production `Router.observe`. `evaluateObservation` is
 deterministic and mutates nothing on a frozen observation, never chooses a blocked member, chooses
-the first-ranked member unless its cause is `kept`, states a margin inequality that holds, and
-breaks ties by chain index. `Router.decide` never chooses a blocked member, the legacy shortcut
-included. `score` never rises when a window's used share rises and does not change when a
+the first-ranked member unless its cause is `kept`, states a margin inequality that holds, says
+which reading it compared, and breaks ties by chain index. `Router.decide` never chooses a blocked
+member, the legacy shortcut included, and publishes for each candidate the score its cause was
+decided on. `formatDecision` prints no number that is not a field of the record. `score` never
+rises when a window's used share rises and does not change when a
 fixed-reset window's time left and duration scale together. A property that does not hold yet is
 written with `it.fails` and named after the issue that fixes it; that issue turns it into `it`.
 
@@ -1015,8 +1064,9 @@ and for tokens, rolling and fixed, because nothing about the limit outlives the 
 `tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
 `tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it
 carries (`fromCompiledV1`) and the frame's observation, and must serialize to its own bytes; a
-legacy entry carries no policy, so its strategy names the spec and its choice and candidate scores
-must match. The entries are recorded bytes: a change that moves one replaces it and records the
+legacy entry carries no policy, so its strategy names the spec and its choice, candidate scores and
+cause must match, and one kept without scoring must be exactly the kept record. The entries are
+recorded bytes: a change that moves one replaces it and records the
 approved cut [above](#legacy-routing-receipts). Two limits: the frames carry no dispatch heat, and a
 persisted policy never recorded its headroom cap or warm span, so `fromCompiledV1` fills both from
 today's `DEFAULTS`.

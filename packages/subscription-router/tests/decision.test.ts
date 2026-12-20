@@ -202,6 +202,9 @@ describe("Router.decide", () => {
 		const moved = router.decide(ordered, env, { reason: "user", previous: B });
 		expect(moved).toMatchObject({ previous: B_KEY, cause: { kind: "switched" } });
 		expect(moved.evaluation?.previous).toBeNull();
+		// It is told the request's reason, as a policy evaluation is.
+		for (const profile of [ordered, balanced, remaining])
+			expect(router.decide(profile, env, { reason: "direct" }).evaluation?.reason).toBe("direct");
 		expect(router.decide(ordered, env, { reason: "user", previous: A }).cause).toEqual({ kind: "ranked-first" });
 	});
 
@@ -301,21 +304,43 @@ describe("Router.decide", () => {
 		});
 	});
 
-	it("reports the unpenalized scores a warm diversity session is held on", () => {
+	it("publishes the unpenalized scores a warm diversity session is held on, and says it compared them", () => {
 		const { router, heat, clock } = fixture();
-		// Cold session: the penalized scores are compared.
-		expect(router.decide(diversity, env, { reason: "user", previous: B }).cause).toMatchObject({ by: "margin" });
+		// Cold session: the penalized scores are compared and published, each beside its base and spread.
+		const cold = router.decide(diversity, env, { reason: "user", previous: B });
+		expect(cold).toMatchObject({ compared: "value", cause: { by: "margin" } });
+		expect(cold.candidates.map(({ score, spread }) => ({ score, spread }))).toEqual([
+			{ score: { kind: "measured", score: 1.2, window: "weekly" }, spread: { value: 1.2, base: 0.6, factor: 2 } },
+			{ score: { kind: "measured", score: 1, window: "weekly" }, spread: { value: 1, base: 0.5, factor: 2 } },
+		]);
 		expect(router.decide(diversity, env, { reason: "user", previous: A }).cause).toEqual({ kind: "ranked-first" });
 		// Warm session: heat on the incumbent's group lowers its penalized score, but not the score it is held on.
 		heat.record(B.provider, clock.now());
 		const warm = router.decide(diversity, env, { reason: "user", previous: B });
-		const penalized = warm.candidates.find((candidate) => candidate.entry === B)?.score;
-		expect(warm.cause).toMatchObject({ kind: "kept", by: "margin", incumbent: warm.score });
-		expect(warm.score).not.toEqual(penalized);
+		expect(warm.compared).toBe("base");
+		expect(warm.candidates.map(({ score, spread }) => ({ score, spread }))).toEqual([
+			{ score: { kind: "measured", score: 0.6, window: "weekly" }, spread: { value: 1.2, base: 0.6, factor: 2 } },
+			{ score: { kind: "measured", score: 0.5, window: "weekly" }, spread: { value: 0.25, base: 0.5, factor: 0.5 } },
+		]);
+		expect(warm.score).toEqual(warm.candidates[1]?.score);
+		expect(warm.cause).toEqual({
+			kind: "kept",
+			by: "margin",
+			incumbent: warm.candidates[1]?.score,
+			best: warm.candidates[0]?.score,
+			threshold: 0.6,
+		});
+		// A warm incumbent that is first by base ranked first on base: the decision says which reading that was.
 		heat.record(A.provider, clock.now());
 		const warmFirst = router.decide(diversity, env, { reason: "user", previous: A });
 		expect(warmFirst.evaluation?.override).toBe("hysteresis");
-		expect(warmFirst.cause).toEqual({ kind: "ranked-first" });
+		expect(warmFirst).toMatchObject({ compared: "base", cause: { kind: "ranked-first" }, score: { score: 0.6 } });
+		// A metric without spread has one reading and names none.
+		for (const profile of [ordered, balanced, remaining]) {
+			const plain = router.decide(profile, env, { reason: "user", previous: B });
+			expect(plain).not.toHaveProperty("compared");
+			expect(plain.candidates.every((candidate) => candidate.spread === undefined)).toBe(true);
+		}
 	});
 
 	it("reports exhaustion with the earliest reset and no score", () => {
@@ -356,8 +381,14 @@ describe("decision adapters", () => {
 			expect(recorded).toEqual([toLegacyDecision(decision, clock.now)]);
 			expect(recorded[0]?.evaluation).toEqual(profile.policy ? decision.evaluation : undefined);
 			expect(recorded[0]?.blocked).toEqual([{ model: B_KEY, reason: "weekly exhausted" }]);
-			expect(toEvaluationV1(decision)).toEqual({ ...decision.evaluation, reason: "direct", forecast: true });
-			expect(router.explain(profile, env).chosen).toBe(A_KEY);
+			expect(recorded[0]?.cause).toEqual({ kind: "ranked-first" });
+			expect(toEvaluationV1(decision)).toEqual({
+				...decision.evaluation,
+				reason: "direct",
+				forecast: true,
+				cause: { kind: "ranked-first" },
+			});
+			expect(router.explain(profile, env)).toMatchObject({ chosen: A_KEY, cause: { kind: "ranked-first" } });
 		}
 	});
 
@@ -367,6 +398,7 @@ describe("decision adapters", () => {
 		expect(evaluateDecision(policy, [], 0, context)).toEqual({
 			evaluation: evaluatePolicy(policy, [], 0, context),
 			cause: { kind: "exhausted" },
+			scores: [],
 		});
 	});
 });

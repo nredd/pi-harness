@@ -38,7 +38,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
 			},
 			"balanced": {
 				"at": 1893456000000,
@@ -58,7 +59,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
 			},
 			"strict-priority": {
 				"at": 1893456000000,
@@ -172,7 +174,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
 			},
 			"remaining-balanced": {
 				"at": 1893456000000,
@@ -291,7 +294,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
 			},
 			"diversity-balanced": {
 				"at": 1893456000000,
@@ -403,15 +407,19 @@
 					{
 						"model": "quota-0/sonnet-test",
 						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
+						"spread": { "value": 0.8, "base": 0.4, "factor": 2 },
 						"ageMs": 0
 					},
 					{
 						"model": "quota-1/sonnet-test",
 						"quota": { "kind": "measured", "score": 1.6, "window": "weekly" },
+						"spread": { "value": 1.6, "base": 0.8, "factor": 2 },
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" },
+				"compared": "value"
 			},
 			"lexicographic": {
 				"at": 1893456000000,
@@ -530,7 +538,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "ranked-first" }
 			}
 		}
 	},
@@ -557,6 +566,26 @@
 			}
 		],
 		"decisions": {
+			"ordered": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "ordered",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
+			"balanced": {
+				"at": 1893456060000,
+				"profile": "simulation",
+				"strategy": "balanced",
+				"reason": "continuation",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
+			},
 			"strict-priority": {
 				"at": 1893456060000,
 				"profile": "simulation",
@@ -669,7 +698,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" }
 			},
 			"remaining-balanced": {
 				"at": 1893456060000,
@@ -783,7 +813,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
 			},
 			"diversity-balanced": {
 				"at": 1893456060000,
@@ -890,15 +921,19 @@
 					{
 						"model": "quota-0/sonnet-test",
 						"quota": { "kind": "measured", "score": 2, "window": "weekly" },
+						"spread": { "value": 2, "base": 1, "factor": 2 },
 						"ageMs": 0
 					},
 					{
 						"model": "quota-1/sonnet-test",
 						"quota": { "kind": "measured", "score": 0.19999999999999996, "window": "weekly" },
+						"spread": { "value": 0.19999999999999996, "base": 0.09999999999999998, "factor": 2 },
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" },
+				"compared": "value"
 			},
 			"lexicographic": {
 				"at": 1893456060000,
@@ -1012,7 +1047,8 @@
 						"ageMs": 0
 					}
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "continuation" }
 			}
 		}
 	},
@@ -1037,6 +1073,16 @@
 			}
 		],
 		"decisions": {
+			"balanced": {
+				"at": 1893456960001,
+				"profile": "simulation",
+				"strategy": "balanced",
+				"reason": "direct",
+				"chosen": "quota-1/sonnet-test",
+				"candidates": [],
+				"blocked": [],
+				"cause": { "kind": "kept", "by": "direct" }
+			},
 			"ordered": {
 				"at": 1893456960001,
 				"profile": "simulation",
@@ -1047,7 +1093,8 @@
 					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" }
 			},
 			"strict-priority": {
 				"at": 1893456960001,
@@ -1133,7 +1180,8 @@
 					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" }
 			},
 			"remaining-balanced": {
 				"at": 1893456960001,
@@ -1224,7 +1272,8 @@
 					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" }
 			},
 			"diversity-balanced": {
 				"at": 1893456960001,
@@ -1316,7 +1365,9 @@
 					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" },
+				"compared": "value"
 			},
 			"lexicographic": {
 				"at": 1893456960001,
@@ -1407,7 +1458,8 @@
 					{ "model": "quota-0/sonnet-test", "quota": { "kind": "fallback", "reason": "usage stale" }, "ageMs": 900001 },
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
-				"blocked": []
+				"blocked": [],
+				"cause": { "kind": "switched" }
 			}
 		}
 	}

@@ -92,9 +92,9 @@ describe("a subscription without a collector or declared windows", () => {
 	it("has no usage reading and ranks after a measured provider, with headroom or nearly exhausted", async () => {
 		const h = await router();
 		for (const [used, legacy, policy] of [
-			[50, "0.500", "1.000"],
+			[50, "0.500", "1.000 (base 0.500 x spread 2.000)"],
 			// 5% left; the policy score doubles it by the idle factor of a provider never routed to.
-			[95, "0.050", "0.100"],
+			[95, "0.050", "0.100 (base 0.050 x spread 2.000)"],
 		] as const) {
 			h.usage.set("anthropic", used);
 			expect(await h.status("legacy")).toEqual([

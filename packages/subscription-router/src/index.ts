@@ -30,12 +30,13 @@ import {
 } from "./config.ts";
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
+import { forecastOf, formatCause, formatDecision, formatProfile } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
+import { markLocalReading } from "./observation.ts";
 import { compilePolicy, heatHalfLife } from "./policy.ts";
-import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
-import { formatScore } from "./selection.ts";
+import { type Admission, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -328,12 +329,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			return virtualUsage.snapshotFor({
+			const snapshot = virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
 				declaredWindows,
 				now: now(),
 			});
+			return snapshot && markLocalReading(snapshot);
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -709,7 +711,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					ctx.ui.notify(
 						flags.length
 							? json
-							: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"}\n${json}`,
+							: `Cached fresh-dispatch forecast router/${id} -> ${evaluation.chosen ?? "exhausted"} (${formatCause(evaluation.cause)})\n${json}`,
 						"info",
 					);
 					return;
@@ -773,13 +775,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						lines.push(`router/${profile.id}: no available model matches this tier`);
 						continue;
 					}
-					const decision = router.decide(profile, env);
-					lines.push(
-						`router/${profile.id} (${decision.strategy}) -> ${decision.chosen ? refKey(decision.chosen.entry) : "exhausted"}`,
-					);
-					for (const candidate of decision.candidates)
-						lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
-					for (const block of decision.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
+					lines.push(...formatProfile(router.decide(profile, env)));
 				}
 				// The profile lines above forecast a NEW session. A session that already has a response keeps its
 				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
@@ -789,7 +785,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					lines.push(
 						`this session (router/${active.id}, last answered by ${refKey(previous)}; lines above forecast a new session):`,
 						...(["user", "continuation"] as const).map((reason) => {
-							const { chosen, why } = router.forecast(active, reason, previous, env);
+							const { chosen, why } = forecastOf(router.decide(active, env, { reason, previous }));
 							return `  next ${reason === "user" ? "prompt" : "tool continuation"} -> ${chosen ?? "exhausted"} (${why})`;
 						}),
 					);
