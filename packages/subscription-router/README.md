@@ -1255,6 +1255,23 @@ in either unit, rolling and fixed, give refusals more than seven days apart; a 3
 after thirty days; `/router reset` leaves the provider unknown and the stored group without `levels`
 or `last`; and a level stored before a collector was configured is not shown.
 
+`tests/host/hidden-limit.test.ts` puts the same `HiddenLimit` behind real sessions: `startRouter`
+with a stock faux provider that logs in through a stock OAuth registration marked `isSubscription`
+(no identity stub), and the limit wrapped in a `FauxResponseFactory`. It proves that the refusal
+text survives stock Pi into `parseAllowanceExhaustion`; that three answered requests and one refusal
+store a level of 2 requests, status reads `~100% of 24h (learned 1 Jan)`, and later turns go to the
+paid key with no second refusal; that one over-limit turn records one refusal with Pi's retry on or
+off, because stock Pi never retries `quota exceeded`, while a wording it does retry (`limit
+reached`) records one refusal per attempt on the same member (three with `maxRetries: 2`), each
+re-learning the same level and moving only its time; and that four sessions in flight against a
+limit of 4 with 2 already used are refused twice, an overshoot of 2 that is at most the 4 in flight,
+learn a level of 1, and are raised to 3 by the two late answers, after which the level alone blocks.
+It cannot show what a real provider writes, whether a real refusal arrives before any usage is
+billed, or anything about tokens: stock faux replaces scripted usage with an estimate, so it asserts
+request counts only. A refused turn fails where it is, nothing fails over inside it, and no response
+is reported twice in these sessions, so the `messageRef` repeat rule stays with
+`tests/diversity.test.ts`.
+
 `tests/window-blocks.test.ts` holds the `blocks` flag: a full window that says `blocks: false` is
 observed as full and not blocking, never blocks in `UsageService.decisionFor`, is not called
 exhausted in the system prompt, and leaves its member a
