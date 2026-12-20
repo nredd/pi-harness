@@ -4,8 +4,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
-import { SubagentTracker } from "../goal/subagents.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
+import { SubagentTracker } from "../subagent-tracker.ts";
 import {
 	decide,
 	defer,
@@ -194,7 +194,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (!isChildSession(pi)) attach();
 	});
 	pi.on("session_start", (event, ctx) => {
-		if (!isChildSession(pi)) agents.attach(pi.events);
+		if (!isChildSession(pi)) agents.attach(pi);
 		rearm(event, ctx);
 	});
 	pi.on("session_tree", rearm);
@@ -298,12 +298,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			};
 		}),
 	);
-	// The notices were delivered, or the results read: nothing is left for a wake to wait for.
-	pi.on("tool_execution_end", (event) => {
-		if (event.toolName === "get_subagent_result") agents.announced();
-	});
 	pi.on("message_end", ({ message }) => {
-		if ((message as { customType?: string }).customType === "subagent-notification") agents.announced();
 		const msg = message as {
 			customType?: string;
 			details?: { id?: unknown; firstLine?: unknown; lastLine?: unknown; status?: unknown };

@@ -15,6 +15,7 @@ import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
 import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
+import { SubagentTracker } from "../subagent-tracker.ts";
 import {
 	applyUpdate,
 	chipText,
@@ -34,7 +35,6 @@ import {
 	restoreGoal,
 	resumeGoal,
 } from "./state.ts";
-import { SubagentTracker } from "./subagents.ts";
 
 const STATUS_KEY = "session-kit-goal";
 /** How long a goal that skipped its nudge for subagents waits for their notice before waking itself. */
@@ -161,7 +161,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 			stopWithheld();
 			return;
 		}
-		tracker.attach(pi.events);
+		tracker.attach(pi);
 		answerWithheld();
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
@@ -267,13 +267,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 
 	pi.on("agent_settled", () => {
 		if (skippedForAgents) armWake();
-	});
-
-	pi.on("message_end", (event) => {
-		if ((event.message as { customType?: string }).customType === "subagent-notification") tracker.announced();
-	});
-	pi.on("tool_execution_end", (event) => {
-		if (event.toolName === "get_subagent_result") tracker.announced();
 	});
 
 	registerParentTool(pi, {
