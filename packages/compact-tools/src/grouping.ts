@@ -297,10 +297,11 @@ function scheduleInvalidate(member: GroupMember | undefined): void {
 /**
  * Repaint every member: needed when membership itself changed (image detach,
  * seed rebind), because a row that just left a group must fall back to a
- * standalone row and a row that just joined must become zero rows.
+ * standalone row and a row that just joined must become zero rows. A run cut
+ * down to one call repaints too: its head stops drawing a card and draws itself.
  */
 function requestGroupRender(group: ToolGroup | undefined): void {
-	if (!group || group.members.length < 2) return;
+	if (!group) return;
 	scheduleGroupInvalidate(group);
 }
 

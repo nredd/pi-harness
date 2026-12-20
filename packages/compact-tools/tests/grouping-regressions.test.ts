@@ -1161,6 +1161,67 @@ test("a read after a failed read keeps its row and heads the run later turns joi
 	assert.equal(fifth.render(100).length, 0);
 });
 
+for (const scenario of ["failure", "image"] as const) {
+	const failure = { content: [{ type: "text" as const, text: "ENOENT: no such file" }], details: {} };
+	const image = { content: [{ type: "image" as const, data: "AA==", mimeType: "image/png" }], details: {} };
+	const outcome = { ...(scenario === "failure" ? failure : image), isError: scenario === "failure" };
+	const savedResult = (toolCallId: string, result: AgentToolResult<unknown>, isError: boolean): SessionEntry =>
+		({
+			type: "message",
+			id: `r-${toolCallId}`,
+			parentId: null,
+			timestamp: "2026-12-12T00:00:00.000Z",
+			message: { role: "toolResult", toolCallId, toolName: "read", content: result.content, isError },
+		}) as unknown as SessionEntry;
+
+	test(`the call left before a late ${scenario} keeps its row, live and after replay`, async () => {
+		resetGrouping();
+		const first = row("read", "k1", { path: "k1.ts" }, readDefinition);
+		harness.emit("tool_execution_start", { toolCallId: "k2", toolName: "read", args: { path: "k2.ts" } });
+		const second = new ToolExecutionComponent("read", "k2", { path: "k2.ts" }, {}, readDefinition, ui, cwd);
+		second.render(100);
+		// The head paints the run before the second result arrives.
+		await tick();
+		assert.equal(plain(first.render(100))[1], "○ 2 calls · Reading…");
+		assert.equal(second.render(100).length, 0);
+
+		second.updateResult(outcome, false);
+		await tick();
+		const live = [plain(first.render(100)), plain(second.render(100))];
+		assert.equal(live[0]?.[1], "● Read k1.ts · 2 lines");
+		assert.ok((live[1]?.length ?? 0) > 0, "the detached call draws itself");
+
+		resetGrouping();
+		seedHistoricalGroups([
+			assistantCall("k1", "k2"),
+			savedResult("k1", readResult("k1.ts"), false),
+			savedResult("k2", outcome, outcome.isError),
+		]);
+		const restored = row("read", "k1", { path: "k1.ts" }, readDefinition);
+		const detached = new ToolExecutionComponent("read", "k2", { path: "k2.ts" }, {}, readDefinition, ui, cwd);
+		detached.updateResult(outcome, false);
+		await tick();
+		assert.deepEqual([plain(restored.render(100)), plain(detached.render(100))], live);
+	});
+
+	test(`the call left before a late ${scenario} keeps its row above the run that follows`, async () => {
+		resetGrouping();
+		const first = row("read", "m1", { path: "m1.ts" }, readDefinition);
+		const second = row("read", "m2", { path: "m2.ts" }, readDefinition);
+		const third = row("read", "m3", { path: "m3.ts" }, readDefinition);
+		const fourth = row("read", "m4", { path: "m4.ts" }, readDefinition);
+		await tick();
+		assert.equal(plain(first.render(100))[1], "● Read 4 files (m1.ts, +3)");
+
+		second.updateResult(outcome, false);
+		await tick();
+		assert.equal(plain(first.render(100))[1], "● Read m1.ts · 2 lines");
+		assert.ok(second.render(100).length > 0, "the detached call draws itself");
+		assert.equal(plain(third.render(100))[1], "● Read 2 files (m3.ts, +1)");
+		assert.equal(fourth.render(100).length, 0);
+	});
+}
+
 test("a single-kind bar counts its calls once on every increment and after replay", async () => {
 	resetGrouping();
 	const head = row("read", "s1", { path: "s1.ts" }, readDefinition);
