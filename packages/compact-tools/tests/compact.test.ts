@@ -1083,7 +1083,7 @@ test("an already-painted first read upgrades to the five-call group", async () =
 	for (const member of rest) assert.equal(member.render(78).length, 0);
 });
 
-test("a failed call detaches from its group while GroupCard still formats errored members safely", async () => {
+test("a failed call detaches from its group and an expanded card keeps its spacer transparent", async () => {
 	resetGrouping();
 	const read = createComponent(
 		"read",
@@ -1113,7 +1113,7 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	assert.match(failedLines[1] ?? "", /^✗ grep "foo"/);
 	assert.match(failedLines[2] ?? "", /^✗ E_REGEX/);
 
-	// GroupCard defensively renders errored members if present in a direct group instance.
+	// A failure never stays in a run. A card built by hand still paints one without tinting its spacer.
 	const { GroupCard } = await import("../src/render/group.ts");
 	const cardTheme = {
 		fg: (_color: string, text: string) => text,
@@ -1126,12 +1126,6 @@ test("a failed call detaches from its group while GroupCard still formats errore
 	okMember.detached = false;
 	errMember.detached = false;
 	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true, turn: { rows: [], open: false } };
-	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
-	const cardLines = plain(card.render(78));
-	assert.equal(cardLines.length, 2);
-	assert.match(cardLines[0] ?? "", /^● Read src\/a\.ts · Searched "foo" · 1 failed · 1 passed$/);
-	assert.match(cardLines[1] ?? "", /^✗ grep "foo" · E_REGEX/);
-
 	const expandedCard = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {});
 	const bottom = expandedCard.render(78).at(-1);
 	assert.ok(bottom && !bottom.includes("\x1b["), `bottom spacer must be transparent: ${JSON.stringify(bottom)}`);
@@ -1445,51 +1439,6 @@ test("a fully pending live group hides unfinished arguments and duration", async
 	assert.equal(line, "○ 2 calls · Reading…");
 });
 
-test("a failed and pending group shows both states", async () => {
-	resetGrouping();
-	const definition = resolver("read", () => asRenderers(createReadToolDefinition(cwd)));
-	const failed = createComponent(
-		"read",
-		{ path: "src/a.ts" },
-		{
-			content: [{ type: "text", text: "ENOENT: missing" }],
-			details: {},
-		},
-		{ definition, error: true },
-	);
-	const pending = createComponent("read", { path: "src/b.ts" }, undefined, { definition });
-	await tick();
-
-	// Live error detaches; verify GroupCard renders failed+pending when constructed directly.
-	const { GroupCard } = await import("../src/render/group.ts");
-	const cardTheme = {
-		fg: (_color: string, text: string) => text,
-		bg: (_color: string, text: string) => text,
-		getBgAnsi: () => "",
-		bold: (text: string) => text,
-	} as unknown as Theme;
-	const failedMember = memberOf(callIdOf(failed));
-	const pendingMember = memberOf(callIdOf(pending));
-	assert.ok(failedMember && pendingMember);
-	failedMember.detached = false;
-	pendingMember.detached = false;
-	const syntheticGroup = {
-		id: 78,
-		members: [failedMember, pendingMember],
-		closed: false,
-		turn: { rows: [], open: false },
-	};
-	const card = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
-	const line = plain(card.render(78))[0] ?? "";
-	assert.equal(line, "● Read 2 files (src/a.ts, +1) · 1 failed · 1 running");
-	// A narrow row keeps the failure, then the sentence, then the live state, ahead of targets.
-	assert.equal(plain(card.render(40))[0], "● Read 2 files · 1 failed · 1 running");
-	assert.equal(plain(card.render(32))[0], "● Read 2 files · 1 failed");
-	assert.equal(plain(card.render(24))[0], "● 1 failed · 1 running");
-	assert.equal(plain(card.render(12))[0], "● 1 failed");
-	assert.doesNotMatch(line ?? "", /1 passed/);
-});
-
 test("the collapsed header names the current action and expands to the full breakdown", async () => {
 	resetGrouping();
 	const definition = resolveTool("read", () => createReadToolDefinition(cwd));
@@ -1604,6 +1553,14 @@ test("a checklist heading yields its preview row to a step when the title shows 
 	assert.ok(!full.some((line) => line.includes("more line") || line === "Steps [6/6]"));
 });
 
+test("a reworded checklist heading still yields to a title with the same count", async () => {
+	const first = await checklistGroup(4, "Checklist: 4/4 complete");
+	const lines = plain(first.render(78));
+	assert.ok(lines.includes("✓ update_steps · 4/4 done"));
+	assert.ok(lines.includes("✓ Task 4 (done)"));
+	assert.ok(!lines.some((line) => line.includes("more line") || line.startsWith("Checklist")));
+});
+
 test("four steps fit without a disclosure and a clipped title keeps the heading", async () => {
 	const first = await checklistGroup(4, "Steps [4/4]");
 	const lines = plain(first.render(78));
@@ -1627,6 +1584,10 @@ test("a checklist heading with different progress or no steps under it stays", a
 	assert.ok(plain(stale.render(78)).includes("Steps [1/2]"));
 	const bare = await checklistGroup(3, "Steps [3/3]", 0);
 	assert.ok(plain(bare.render(78)).includes("Steps [3/3]"));
+
+	// A longer count that only contains the title's digits is another count.
+	const longer = await checklistGroup(2, "Steps [12/22]");
+	assert.ok(plain(longer.render(78)).includes("Steps [12/22]"));
 
 	// Another tool can print the same heading under a title that happens to carry the count.
 	resetGrouping();
@@ -2300,7 +2261,7 @@ test("compactToolsResolver is idempotent and handles expanded diff removals and 
 	assert.ok(plain(editComp.render(78)).some((line) => line.includes("-removed only")));
 });
 
-test("group card handles empty groupErrorLine parts, blank body lines, expanded diff bodies, mouse events, and dissolved groups", async () => {
+test("group card handles blank body lines, expanded diff bodies, mouse events, and dissolved groups", async () => {
 	resetGrouping();
 	const fakeBase: ToolRenderers = {
 		renderCall: () => new Text("call", 0, 0),
@@ -2308,7 +2269,7 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 			new Text(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"), 0, 0),
 	};
 	const definition = resolver("read", () => fakeBase);
-	// Group with missing path (empty target), empty error result (preview = "failed"), and multi-line with blank middle line.
+	// Group with missing path (empty target), an empty error result, and multi-line with blank middle line.
 	const head = createComponent(
 		"read",
 		{},
@@ -2335,15 +2296,6 @@ test("group card handles empty groupErrorLine parts, blank body lines, expanded 
 	headMember.detached = false;
 	secondMember.detached = false;
 	const syntheticGroup = { id: 88, members: [headMember, secondMember], closed: true, turn: { rows: [], open: false } };
-	const collapsed = plain(new GroupCard(syntheticGroup, cardTheme, false, 0, () => {}).render(78));
-	assert.ok(collapsed.some((line) => line.includes("✗ read · failed")));
-
-	// A member with isError=true and no result yet falls back to "failed" in groupErrorLine.
-	headMember.state.result = undefined;
-	const failedNoResultCard = new GroupCard(syntheticGroup, cardTheme, false, 0, () => {});
-	assert.ok(failedNoResultCard.render(78).some((line) => stripTerminalSequences(line).includes("✗ read · failed")));
-	headMember.state.result = { content: [{ type: "text", text: "" }], details: {} };
-
 	const expandedLines = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {}).render(78);
 	assert.ok(expandedLines.some((line) => stripTerminalSequences(line).trim() === ""));
 

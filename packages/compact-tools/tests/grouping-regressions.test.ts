@@ -1257,6 +1257,12 @@ test("a wildcard kind that covers the whole run reads as one label", async () =>
 	row("mcp__docs__search", "w2", { query: "y" }, mcpDefinition, hit);
 	await tick();
 	assert.match(plain(head.render(100))[1] ?? "", /^● Used mcp 2 times \(x, \+1\)$/);
+
+	// The call in flight reads under the label the settled run will use.
+	const running = new ToolExecutionComponent("mcp__docs__search", "w3", { query: "z" }, {}, mcpDefinition, ui, cwd);
+	running.render(100);
+	await tick();
+	assert.equal(plain(head.render(100))[1], "○ 3 calls · Using mcp");
 });
 
 test("header sections fit the real row width in priority order", async () => {

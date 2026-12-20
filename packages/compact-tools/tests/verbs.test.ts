@@ -73,7 +73,6 @@ test("a counted phrase reads without a target in singular, plural and repeat for
 test("the bullet carries the only colour and the ink follows the background", () => {
 	assert.equal(activityBullet(tokenTheme, "done"), "<success>●</>");
 	assert.equal(activityBullet(tokenTheme, "live"), "<muted>○</>");
-	assert.equal(activityBullet(tokenTheme, "failed"), "<error>●</>");
 	assert.equal(activityBullet(tokenTheme, "idle"), "<dim>●</>");
 	const page = activityInk(tokenTheme, true);
 	assert.equal(page.verb("Read"), "<muted>*Read*</>");
