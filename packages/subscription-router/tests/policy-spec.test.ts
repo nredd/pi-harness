@@ -69,9 +69,9 @@ const REMAINING: RankMetric & { kind: "remaining" } = { kind: "remaining", windo
 it("gathers every tunable in one defaults object", () => {
 	expect(DEFAULTS).toStrictEqual({
 		switchMargin: 0.2,
+		marginFloor: 0.01,
 		timeLeftFloor: 0.05,
 		headroomCap: 5,
-		idleRange: [1, 2],
 		heatWeight: 1,
 		halfLifeMs: 300_000,
 		warmSessionMs: 300_000,
@@ -131,7 +131,7 @@ describe("compilePolicy", () => {
 		{
 			name: "remaining-balanced with both knobs",
 			config: { policy: { version: 1, kind: "remaining-balanced", switchMargin: 0.5, stickiness: "none" } },
-			spec: { rank: { kind: "remaining", window: "binding" }, affinity: { keep: [], margin: 0.5 } },
+			spec: { rank: { kind: "remaining", window: "binding" }, affinity: { keep: [], margin: 0.5, floor: 0.01 } },
 			serialized:
 				'{"version":1,"by":[{"metric":"remaining","window":"binding","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"none","switchMargin":0.5}',
 		},
@@ -140,7 +140,7 @@ describe("compilePolicy", () => {
 			config: { policy: { version: 1, kind: "diversity-balanced" } },
 			spec: {
 				rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } },
-				affinity: { keep: ["continuation"], margin: 0.2, warmMs: 300_000 },
+				affinity: { keep: ["continuation"], margin: 0.2, floor: 0.01, warmMs: 300_000 },
 			},
 			serialized:
 				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"continuation","switchMargin":0.2,"halfLifeMs":300000}',
@@ -164,9 +164,12 @@ describe("compilePolicy", () => {
 				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"session","switchMargin":0,"halfLifeMs":120000}',
 		},
 		{
-			name: "diversity-balanced without stickiness has no warm span",
+			name: "diversity-balanced without stickiness",
 			config: { policy: { version: 1, kind: "diversity-balanced", stickiness: "none" } },
-			spec: { rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } }, affinity: { keep: [], margin: 0.2 } },
+			spec: {
+				rank: { kind: "pace", cap: 5, spread: { halfLifeMs: 300_000 } },
+				affinity: { keep: [], margin: 0.2, floor: 0.01, warmMs: 300_000 },
+			},
 			serialized:
 				'{"version":1,"by":[{"metric":"diversity-headroom","direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"none","switchMargin":0.2,"halfLifeMs":300000}',
 		},
@@ -182,7 +185,7 @@ describe("compilePolicy", () => {
 			},
 			spec: {
 				rank: { kind: "remaining", window: { name: "weekly" } },
-				affinity: { keep: ["continuation"], margin: 0.1 },
+				affinity: { keep: ["continuation"], margin: 0.1, floor: 0.01 },
 			},
 			serialized:
 				'{"version":1,"by":[{"metric":"remaining","window":{"name":"weekly"},"direction":"desc"},{"metric":"chain-index","direction":"asc"}],"stickiness":"continuation","switchMargin":0.1}',
@@ -257,6 +260,7 @@ describe("compilePolicy", () => {
 		expect([...specKeys].sort()).toEqual([
 			"affinity",
 			"cap",
+			"floor",
 			"keep",
 			"kind",
 			"legacy",
@@ -359,38 +363,27 @@ describe("score", () => {
 		});
 	});
 
-	it("caps a spread pace and weights it by idle time and dispatch heat", () => {
+	it("caps a spread pace and divides it by dispatch heat alone", () => {
 		const soon = knowledge([window(0, { resetAt: AT + 1 })]);
+		// No heat, no weight: a group never routed to gets no bonus.
 		expect(score(SPREAD, soon, AT)).toStrictEqual({
 			kind: "measured",
-			value: 10,
+			value: 5,
 			base: 5,
 			limiter: ["5h"],
 			measurement: "reported",
-			spread: 2,
+			spread: 1,
 			roundoff: ROUNDOFF,
 		});
 		// A cap without a spread only caps.
 		expect(score({ kind: "pace", cap: 3 }, soon, AT)).toMatchObject({ value: 3, base: 3, spread: 1 });
 		const half = knowledge([window(50)]);
-		// Just routed with one unit of heat: idle factor 1 over a load of 2.
-		expect(score(SPREAD, half, AT, { heat: 1, lastRoutedAt: AT })).toMatchObject({
-			value: 0.25,
-			base: 0.5,
-			spread: 0.5,
-		});
-		// One half-life idle and cold: idle factor 1.5.
-		expect(score(SPREAD, half, AT, { heat: 0, lastRoutedAt: AT - 300_000 })).toMatchObject({
-			value: 0.75,
-			base: 0.5,
-			spread: 1.5,
-		});
-		// A last dispatch stamped ahead of the observation counts as just routed.
-		expect(score(SPREAD, half, AT, { heat: 0, lastRoutedAt: AT + 60_000 })).toMatchObject({ spread: 1 });
-		// Heat without a recorded dispatch still divides.
-		expect(score(SPREAD, half, AT, { heat: 3 })).toMatchObject({ value: 0.25, spread: 0.5 });
+		// One unit of heat is a load of 2, three a load of 4.
+		expect(score(SPREAD, half, AT, { heat: 1 })).toMatchObject({ value: 0.25, base: 0.5, spread: 0.5 });
+		expect(score(SPREAD, half, AT, { heat: 3 })).toMatchObject({ value: 0.125, base: 0.5, spread: 0.25 });
+		expect(score(SPREAD, half, AT, { heat: 0 })).toMatchObject({ value: 0.5, spread: 1 });
 		// An unspread metric ignores heat.
-		expect(score(PACE, half, AT, { heat: 3, lastRoutedAt: AT })).toMatchObject({ value: 0.5, spread: 1 });
+		expect(score(PACE, half, AT, { heat: 3 })).toMatchObject({ value: 0.5, spread: 1 });
 	});
 
 	it("ranks a fresh unlimited reading with no window at one", () => {
@@ -398,7 +391,7 @@ describe("score", () => {
 		const one = { kind: "measured", value: 1, base: 1, limiter: ["unlimited"], measurement: "reported", spread: 1 };
 		expect(score(PACE, unlimited, AT)).toStrictEqual({ ...one, roundoff: 0 });
 		expect(score(REMAINING, unlimited, AT)).toStrictEqual({ ...one, roundoff: ROUNDOFF });
-		expect(score(SPREAD, unlimited, AT)).toStrictEqual({ ...one, value: 2, spread: 2, roundoff: ROUNDOFF });
+		expect(score(SPREAD, unlimited, AT)).toStrictEqual({ ...one, roundoff: ROUNDOFF });
 		expect(toQuotaScore(score(PACE, unlimited, AT))).toStrictEqual({ kind: "measured", score: 1, window: "unlimited" });
 	});
 
@@ -437,11 +430,27 @@ describe("the one comparator", () => {
 		expect(keepsIncumbent(measured(0, ROUNDOFF), measured(1e-20, ROUNDOFF), 0.2)).toBe(false);
 		// An exact tie holds even where the allowed error underflows to zero.
 		expect(keepsIncumbent(measured(Number.MIN_VALUE), measured(Number.MIN_VALUE), 0.2)).toBe(true);
-		// The compared figure is the caller's: values within the margin, bases outside it, and the reverse.
-		expect(keepsIncumbent(measured(1, 0, 1), measured(1.1, 0, 2), 0.2)).toBe(true);
-		expect(keepsIncumbent(measured(1, 0, 1), measured(1.1, 0, 2), 0.2, "base")).toBe(false);
-		expect(keepsIncumbent(measured(1, 0, 0), measured(1.1, 0, 2), 0.2, "base")).toBe(false);
-		expect(keepsIncumbent(measured(2, 0, 1), measured(3, 0, 1.1), 0.2, "base")).toBe(true);
+		// The compared figure is the unspread base, whatever the spread values say.
+		expect(keepsIncumbent(measured(1, 0, 1), measured(1.1, 0, 2), 0.2)).toBe(false);
+		expect(keepsIncumbent(measured(1, 0, 0), measured(1.1, 0, 2), 0.2)).toBe(false);
+		expect(keepsIncumbent(measured(2, 0, 1), measured(3, 0, 1.1), 0.2)).toBe(true);
+	});
+
+	it("adds the floor to the threshold, so the band does not close near zero", () => {
+		// 2.0% left against 2.5%: past 1.2 times, and held by a floor of one point.
+		expect(keepsIncumbent(measured(0.02), measured(0.025), 0.2)).toBe(false);
+		expect(keepsIncumbent(measured(0.02), measured(0.025), 0.2, 0.01)).toBe(true);
+		expect(keepsIncumbent(measured(0.02), measured(0.034), 0.2, 0.01)).toBe(true);
+		expect(keepsIncumbent(measured(0.02), measured(0.0340001), 0.2, 0.01)).toBe(false);
+		// Two members both under the floor hold against each other, an empty one included.
+		expect(keepsIncumbent(measured(0), measured(0.0099), 0.2, 0.01)).toBe(true);
+		expect(keepsIncumbent(measured(0.0099), measured(0), 0.2, 0.01)).toBe(true);
+		expect(keepsIncumbent(measured(0), measured(0.0100001), 0.2, 0.01)).toBe(false);
+		// The floor never promotes an unknown member over a measured one.
+		expect(keepsIncumbent(UNKNOWN, measured(0), 0.2, 0.01)).toBe(false);
+		// Far from zero it is a small widening, not a second margin.
+		expect(keepsIncumbent(measured(1), measured(1.21), 0.2, 0.01)).toBe(true);
+		expect(keepsIncumbent(measured(1), measured(1.2100001), 0.2, 0.01)).toBe(false);
 	});
 
 	it("allows exactly the roundoff of both scores past the threshold", () => {
@@ -559,15 +568,16 @@ describe("evaluateObservation over a PolicySpec", () => {
 		}
 	});
 
-	it("compares the unspread base while the previous model's group is warm", () => {
+	it("holds a warm session on its unspread base, and places a cold one by heat inside the band", () => {
 		const spec: PolicySpec = { rank: SPREAD, affinity: { keep: [], margin: 0.2, warmMs: 300_000 } };
 		const members = [member(0, 50), member(1, 45)];
-		const heat = (lastRoutedAt: number) => new Map([["provider-a", { heat: 1, lastRoutedAt }]]);
+		const diversity = new Map([["provider-a", { heat: 1 }]]);
 		// Warm: A's base 0.5 holds against B's 0.55, though heat halves A's spread value.
 		const warm = evaluateObservation(spec, observe(members), {
 			reason: "user",
 			previous: A,
-			diversity: heat(AT - 299_999),
+			answeredAt: AT - 299_999,
+			diversity,
 		});
 		expect(warm.evaluation).toMatchObject({ chosen: A, override: "hysteresis" });
 		expect(warm.score).toStrictEqual({ kind: "measured", score: 0.5, window: "5h" });
@@ -578,21 +588,49 @@ describe("evaluateObservation over a PolicySpec", () => {
 			best: { kind: "measured", score: 0.55, window: "5h" },
 			threshold: 1.2 * 0.5,
 		});
-		// No longer warm at the span itself: the spread values decide, and B's far exceeds A's.
+		// A session that never said when it was answered counts as warm.
+		expect(evaluateObservation(spec, observe(members), { reason: "user", previous: A, diversity }).cause).toStrictEqual(
+			warm.cause,
+		);
+		// No longer warm at the span itself: the request is placed, and B is the best.
 		const cold = evaluateObservation(spec, observe(members), {
 			reason: "user",
 			previous: A,
-			diversity: heat(AT - 300_000),
+			answeredAt: AT - 300_000,
+			diversity,
 		});
 		expect(cold.evaluation).toMatchObject({ chosen: B, override: "none" });
-		// Without a warm span the same recent dispatch is not warm.
+		expect(cold.cause).toStrictEqual({ kind: "ranked-first" });
+		// Heat on B instead places it on A, inside the band, and the cause carries both unspread scores.
+		const spread = evaluateObservation(spec, observe(members), {
+			reason: "user",
+			previous: A,
+			answeredAt: AT - 300_000,
+			diversity: new Map([["provider-b", { heat: 1 }]]),
+		});
+		expect(spread.evaluation).toMatchObject({ chosen: A, override: "spread" });
+		expect(spread.score).toStrictEqual({ kind: "measured", score: 0.5, window: "5h" });
+		expect(spread.cause).toStrictEqual({
+			kind: "spread",
+			chosen: { kind: "measured", score: 0.5, window: "5h" },
+			best: { kind: "measured", score: 0.55, window: "5h" },
+			threshold: 1.2 * 0.5,
+		});
+		// Without a warm span every user turn is warm, however long ago the answer.
 		const { warmMs: _, ...affinity } = spec.affinity;
 		const spanless = evaluateObservation({ ...spec, affinity }, observe(members), {
 			reason: "user",
 			previous: A,
-			diversity: heat(AT - 1),
+			answeredAt: 0,
+			diversity,
 		});
-		expect(spanless.evaluation.chosen).toBe(B);
+		expect(spanless.evaluation.chosen).toBe(A);
+		// The floor is part of the threshold a cause states.
+		const floored = evaluateObservation({ ...spec, affinity: { ...spec.affinity, floor: 0.01 } }, observe(members), {
+			reason: "user",
+			previous: A,
+		});
+		expect(floored.cause).toMatchObject({ kind: "kept", by: "margin", threshold: 1.2 * 0.5 + 0.01 });
 	});
 
 	it("evaluates a serialized expansion as the spec it stands for", () => {

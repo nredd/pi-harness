@@ -308,6 +308,38 @@ what changed, when it can differ and what it leaves alone.
   - The system prompt's usage line prints `full, re-checking` for a full window that says
     `blocks: false`, where any full window read `exhausted until ...`. No provider on that line has
     such a window today: it lists collected providers, and only the ledger writes the flag
+- #1879: fresh placement and warm retention share one margin on unspread scores. Legacy `ordered` and
+  `balanced` choices, records, snapshots, the oracle comparison and their simulator rows did not move:
+  a legacy margin has no floor and no metric without spread has a second reading. What changed:
+  - `diversity-balanced` choices. A fresh request used to take the highest spread value of all members;
+    it now takes the highest among those within the margin of the best unspread score, so a member more
+    than `(1 + switchMargin)` times (plus 0.01) behind the best is never chosen for spread. A user turn
+    used to be warm while its quota group had been routed to within 5 minutes; it is now warm within 5
+    minutes of the end of the session's own last response, and a cold one is placed like a fresh
+    request where it used to hold a margin on spread values. The idle factor (1 just routed to 2 long
+    idle) is gone: `spread.factor` is `1 / (1 + heat)`, at most 1. `stickiness: "none"` now has the
+    warm span too
+  - Every v1 policy with a positive `switchMargin` (`remaining-balanced`, `lexicographic`,
+    `diversity-balanced`) adds 0.01 to the margin's threshold. It can differ only when the best score
+    is between `(1 + margin) * incumbent` and that plus 0.01: an incumbent with 2.0% left now holds
+    against 2.5%, and an empty one against anything up to 1%. Zero-margin policies are unchanged
+  - A session that stays writes no heat (it used to refresh its group's last-routed time), and the
+    queue no longer keeps that time or a sequence number
+  - Records under `diversity-balanced`: `compared` is gone, each candidate's `quota.score` is always
+    the unspread base (it was the spread value on a cold turn), and a `spread` cause, or `switched`
+    with a `spread` field, carries the chosen score, the best and the threshold when heat placed the
+    request off the best. A v1 evaluation's `override` says `spread` there and no longer says `warm`.
+    Every margin `threshold` of a v1 policy includes the floor
+  - Printed scores under `diversity-balanced`: `score 0.600 (x spread 0.500 = 0.300)`, the unspread
+    score first, where it was `score 0.300 (base 0.600 x spread 0.500)` or, warm,
+    `score 0.600 (unspread base; value 0.300, spread 0.500)`. The cause no longer ends
+    `on unspread base scores`
+  - The three `diversity-balanced` entries of `tests/fixtures/policy-replay.json`: no choice or cause
+    moved; each loses `compared`, and with no heat in a frame every spread factor is 1 where the idle
+    factor made it 2, so each measured `metric.value`, `tuple` figure and `quota.score` halves to its
+    base
+  - The `diversity-balanced` simulator row: 145 warm switches to 139, 11 limit hits to 9, pay-per-token
+    share 16.1% to 16.3%
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -623,7 +655,7 @@ issue is named:
   - An interrupted write can leave a harmless `.view-*.tmp` orphan. Delete it by hand once the
     writer is known to have exited.
 - `router:rpc:usage` serves v1 `{ snapshots }` by default and deduplicated v2 `{ version: 2, snapshots, views }` by canonical `quotaGroup` when `params.version === 2`.
-- `diversity-balanced` (`policy.kind: "diversity-balanced"`, `switchMargin`, `stickiness: "none" | "continuation" | "session"`, optional `halfLifeMinutes`) weights reset-aware headroom by decaying dispatch heat and idle freshness across fresh sessions and `portable: true` admissions while keeping `continuation` and warm active-session user turns (< 5m) KV-cache sticky on unpenalized headroom.
+- `diversity-balanced` (`policy.kind: "diversity-balanced"`, `switchMargin`, `stickiness: "none" | "continuation" | "session"`, optional `halfLifeMinutes`) ranks on reset-aware headroom, spreads fresh sessions and `portable: true` admissions by decaying dispatch heat among the members within the switch margin of the best, and keeps `continuation` and warm user turns (under 5 min since the session's last response) on their model while it is inside that margin.
 - Not built yet: an end-to-end third-party collector proof (#1404)
 - Decision records live in this README and in commit bodies, not `docs/adr`
 
@@ -638,6 +670,9 @@ leaving the model that last answered discards its prompt cache. The profile line
   blocked, denied or gone from the chain.
 - The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
   margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
+  Under `diversity-balanced` that holds while the session is warm: within 5 minutes of the end of its last
+  response, whatever any other session did. Past that its prompt cache is gone, and the prompt is placed
+  like a new session's.
 - A new session, and a subagent started from a continuing session, have no previous response and take the
   current ranking. A resumed session carries its last successful response, so it follows the two rules above.
 - `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
@@ -655,8 +690,9 @@ this session (router/default, last answered by openai-codex/gpt-6-terra; lines a
 
 The bracket is the decision's cause: `ranked first`, `switched: ranked first` when the session would move,
 `kept:` with the rule that keeps it, or the switch margin with this model's score, the best other score and
-the threshold that one must exceed. `on unspread base scores` marks a warm `diversity-balanced` turn, which
-compares scores before dispatch heat and idle time are applied.
+the threshold that one must exceed. `spread inside the switch margin (0.900 against 1.000, out above 1.090)`
+marks a `diversity-balanced` placement that dispatch heat moved off the best member: its score, the best
+one's, and what the best would have to exceed to exclude it. Every figure is a score before heat.
 
 To move a session now, select the physical model, or start a new session.
 
@@ -875,8 +911,10 @@ Optional `stickiness: "none"|"continuation"` defaults to continuation for remain
 none for chain-only. Optional `switchMargin` is finite in `[0,1]`, legal only with a leading remaining
 metric, and applies only on user requests. Zero (also omission) disables incumbent retention even
 at measured/unlimited/unknown ties. Positive margin retains an eligible incumbent unless a challenger
-beats `(1+margin)*incumbent` beyond subtraction roundoff, or promotes its knowledge tier. A zero
-incumbent yields to any positive score. `strict-priority` accepts neither knob.
+beats `(1+margin)*incumbent + 0.01` beyond subtraction roundoff, or promotes its knowledge tier. The
+0.01 floor (`DEFAULTS.marginFloor`, one point of a window) keeps the margin from vanishing near zero: two
+members both under it never trade a session. Legacy `balanced` has no floor, so there a zero incumbent
+still yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
@@ -987,19 +1025,21 @@ status` prints the last five of this process. The entries are the durable record
 proving why a pick happened.
 
 A record says what decided, not what could be re-inferred from the outcome. `cause` is
-`ranked-first`, `switched`, `kept` by `continuation`, `direct` or `session`, or `kept` by `margin`
-with the incumbent's score, the best challenger's and the threshold. Each candidate's score is the
-one the request compared. Under a spread metric a measured candidate also carries `spread` (`value`,
-`base`, `factor`) and the record says which reading was `compared`: `value`, or `base` on a warm
-turn, where the chosen model would otherwise show the lower number. [`explain.ts`](src/explain.ts)
+`ranked-first`, `spread` (placed inside the switch margin of the best, off it, by dispatch heat: the
+chosen score, the best and the threshold), `switched` (with the same `spread` when the model moved to
+was placed that way), `kept` by `continuation`, `direct` or `session`, or `kept` by `margin` with the
+incumbent's score, the best challenger's and the threshold. Every score a record carries is the
+unspread one the margin compares. Under a spread metric a measured candidate also carries `spread`
+(`value`, `base`, `factor`): `factor` is `1 / (1 + heat)` and `value` orders the members inside the
+margin. [`explain.ts`](src/explain.ts)
 holds every renderer (`formatDecision`, `formatProfile`, `formatScore`, `formatCause`, `forecastOf`);
 each reads a `Decision` or its record and computes nothing, so every number printed is a field of it.
 A member whose usage cannot rank prints `fallback: <reason>` and no number.
 
 [`Router.decide`](src/router.ts) computes each routing decision once, as one `Decision`:
 the chosen model, every candidate and blocked entry, the v1 evaluation, a `cause`
-(`ranked-first`, `kept` by `continuation`, `direct`, `session` or `margin`, `switched`,
-`exhausted`), the reading `compared` under a spread metric and the chosen model's score. `route`,
+(`ranked-first`, `spread`, `kept` by `continuation`, `direct`, `session` or `margin`, `switched`,
+`exhausted`) and the chosen model's score. `route`,
 the session forecast, `/router status`,
 `/router explain`, admission and the tier preview all read that record, so for one cached
 observation and one request they cannot disagree. `toLegacyDecision` and `toEvaluationV1`
@@ -1024,28 +1064,59 @@ Every `strategy` and `policy.kind` compiles (`compilePolicy`, [`policy.ts`](src/
 `PolicySpec`: a rank metric and an affinity spec. The metric is `chain` (chain order alone),
 `remaining` (least remaining fraction of the selected windows) or `pace` (least remaining fraction
 per share of the window's time left to its reset; a rolling window has no reset, so its time left
-is 1), the last optionally capped and spread by its quota group's
-idle time and dispatch heat. Affinity says which request reasons `keep` an eligible previous model
-without comparing, the `margin` a user request's first-ranked score must exceed to move it, and the
-`warmMs` span in which that comparison reads the unspread score.
+is 1), the last optionally capped and spread by its quota group's dispatch heat. Affinity says which
+request reasons `keep` an eligible previous model without comparing, the `margin` (the substitution
+factor less one), the `floor` added to its threshold and the `warmMs` span after a session's last
+response in which the margin holds it.
 
 - `ordered` (also no `strategy`): `chain`; keep on `continuation`; margin 0
-- `balanced`: `pace`; keep on `continuation` and `direct`; margin 0.2
+- `balanced`: `pace`; keep on `continuation` and `direct`; margin 0.2, no floor
 - `strict-priority`, and `lexicographic` on chain index alone: `chain`; keep nothing; margin 0
 - `remaining-balanced`, and `lexicographic` on `remaining`: `remaining` over the selected windows;
-  keep by `stickiness` (default `continuation`); margin `switchMargin` (default 0)
+  keep by `stickiness` (default `continuation`); margin `switchMargin` (default 0), floor 0.01 when
+  the margin is positive
 - `diversity-balanced`: `pace` capped at 5 with spread at `halfLifeMinutes`; keep by `stickiness`
-  (`session` adds `user`); margin `switchMargin` (default 0.2); a 5 minute warm span unless
-  stickiness is `none`
+  (`session` adds `user`); margin `switchMargin` (default 0.2), floor 0.01 when the margin is
+  positive; a 5 minute warm span
 
 One `score` ([`selection.ts`](src/selection.ts)) turns a member's knowledge into a `Score` under
-any metric: `value` (what ranks), `base` (the limiting window's figure before spread), `limiter`,
-`measurement`, `spread` and `roundoff`, or an unknown reason. There is no uncertainty, confidence
-or size term: a member whose usage cannot rank is unknown and sorts after every measured one. One
-order (`compareScores`: measured first, then the higher figure, then chain index) and one margin
-comparator (`keepsIncumbent`) decide every policy; `evaluateObservation` applies them to one
-`Observation`. Every tunable number (switch margin, time-left floor, headroom cap, idle range, heat
-weight, heat half-life, warm span, stale grace) is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)).
+any metric: `base` (the limiting window's figure, which the margin compares), `value` (`base`
+divided by `1 + heat` under a spread metric, otherwise `base`), `limiter`, `measurement`, `spread`
+and `roundoff`, or an unknown reason. There is no uncertainty, confidence or size term, and no idle
+bonus: a member whose usage cannot rank is unknown and sorts after every measured one.
+
+One function, `settle` ([`affinity.ts`](src/affinity.ts)), keeps, moves or places every scored
+request, with one margin comparator (`keepsIncumbent`) used twice on `base`:
+
+```text
+inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff)
+```
+
+- The band is every eligible member `inBand` of the best (the first by `base`, then chain index).
+- A request whose reason is in `keep` stays on its eligible previous model, compared with nothing.
+- A warm `user` request stays on its eligible previous model while that model is in the band and the
+  margin is positive. Warm means less than `warmMs` since the session's last response ended
+  (`answeredAt`, read from the request's messages; unknown counts as warm). A spec without `warmMs`
+  (every metric without spread) is always warm.
+- Every other request is placed: on the band's first member by `value`, then chain index. Without
+  spread that is the best. With spread, heat reorders only inside the band, so a member outside it is
+  never chosen for a fresh dispatch whatever the heat, and fresh placement and warm retention agree:
+  a session placed on a member is kept there at its next warm prompt while no reading changes.
+- A zero margin keeps nothing; its band is the members tied with the best.
+
+Heat is written in one place, `Router.commit`: `route` calls it for a new or moved session (not for
+a session that stays, nor a continuation), and a `portable: true` admission for the child it admits.
+`decide`, `pick`, `explain`, admission, the forecast, `/router status`, `/router explain` and the
+tier preview never write it. `evaluateObservation` applies `settle` to one `Observation`. Every
+tunable number (switch margin, margin floor, time-left floor, headroom cap, heat weight, heat
+half-life, warm span, stale grace) is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). Legacy
+continuations and `balanced` direct calls still keep an eligible previous model in `Router.decide`
+before anything is observed, because the differential test pins their dependency-call order; that
+shortcut is the one keep outside `settle`.
+
+Not decided by the owner yet, and so only defaults: the substitution factor (1.2; the simulator rows
+below also carry 2), the warm span (5 min for every provider), the heat half-life (5 min) and the
+margin floor (0.01, new in #1879 and the smallest value that is one whole point of a window).
 
 Three adapters keep persisted and printed bytes: `toCompiledV1` serializes a spec as the policy
 expansion v1 evaluations have always carried (`fromCompiledV1` reads one back), each evaluation row
@@ -1201,13 +1272,15 @@ virtual. Existing selection/router/usage suites cover confirmation, exact bounda
 eligibility and the remaining reset parsing cases.
 
 `tests/decision-properties.test.ts` states the routing rule's invariants over fixed-seed cases
-(`tests/fixtures/seeded.ts`; 2,000 general ones and 2,000 warm `diversity-balanced` prompts, the same
-on Node and Bun), each observed by the production `Router.observe`. `evaluateObservation` is
-deterministic and mutates nothing on a frozen observation, never chooses a blocked member, chooses
-the first-ranked member unless its cause is `kept`, states a margin inequality that holds, says
-which reading it compared, and breaks ties by chain index. `Router.decide` never chooses a blocked
-member, the legacy shortcut included, and publishes for each candidate the score its cause was
-decided on. `formatDecision` prints no number that is not a field of the record. `score` never
+(`tests/fixtures/seeded.ts`; 2,000 general ones, 2,000 `diversity-balanced` prompts with heat on every
+provider and 2,000 with members close enough to share a band, the same on Node and Bun), each
+observed by the production `Router.observe`. `evaluateObservation` is deterministic and mutates
+nothing on a frozen observation, never chooses a blocked member, keeps a warm session exactly while it
+is inside the band, places every other request on the band's first member by spread value, never
+chooses outside the band unless a rule keeps the model, states margin and spread inequalities that
+hold, and breaks ties by chain index. `Router.decide` never chooses a blocked member, the legacy
+shortcut included, publishes each candidate's unspread score, and gives a cause for any chosen model
+that does not rank first. `formatDecision` prints no number that is not a field of the record. `score` never
 rises when a window's used share rises and does not change when a
 fixed-reset window's time left and duration scale together. A property that does not hold yet is
 written with `it.fails` and named after the issue that fixes it; that issue turns it into `it`.
@@ -1220,15 +1293,40 @@ readings, 200 ledgers) check that a rolling window scores as one of unknown dura
 window as an unmarked one, that the score ignores a rolling window's reset and duration, and that
 with no new usage it is constant until usage ages out and never falls when it does.
 
+`tests/affinity.test.ts` holds the one margin (#1879). A table drives `settle` through every branch.
+The four situations the issue reports run on the production router: a second fresh session is no
+longer spread to a member outside the band and pulled back a minute later, a session straight out of
+a tool loop is warm however long ago its user turn was, one recent dispatch no longer outvotes twice
+the quota, and 2.0% left holds against 2.5%. Seeded properties (2,000 cases each): a session placed
+fresh is kept at its next warm prompt when no reading changed; fresh placement and warm retention
+agree on which members the best does not displace; no fresh dispatch lands outside the band whatever
+the heat; a turn within the warm span of the last response is warm whatever the heat; two members
+under the floor never trade a warm session; and across 100 runs of 50 prompts with new readings and
+heat each time, a session never moves between two providers whose scores stay inside the band. The
+heat tests spy on the queue: `decide`, `pick`, `explain`, admission, the session forecast,
+`/router status`, `/router explain` and the tier preview write none, and a route or a portable
+admission writes exactly one placement.
+
 `tests/fixtures/policy-simulator.ts` is a pure loop over `evaluateObservation` in a synthetic world:
-subscriptions with a true capacity that resets whole, readings as old as a telemetry lag, a debit per
-dispatch, outside debits and a pay-per-token key that never refuses. `simulate(spec, world)` reports,
-per chain member, the turns it answered, the turns it refused (limit hits) and the mean share of its
-allowance unused at a reset, plus the pay-per-token share of answered cost and the warm sessions
-moved. A refused turn blocks nothing by itself, as for a collected provider: only the next reading
-does. `tests/policy-simulator.test.ts` pins one world's report for `ordered`, `balanced`,
-`remaining-balanced` and `diversity-balanced`. Those rows are measurements, not thresholds: a change
-that moves one replaces the row and says why.
+subscriptions with a true capacity that resets whole or rolls (each unit back one period after it was
+spent), readings as old as a telemetry lag, a debit per dispatch, outside debits and a pay-per-token
+key that never refuses. `simulate(spec, world)` reports, per chain member, the turns it answered, the
+turns it refused (limit hits) and the mean share of its allowance unused at a reset, plus the
+pay-per-token share of answered cost, the warm sessions moved and how many of those had to move
+because their model was blocked. A refused turn blocks nothing by itself, as for a collected provider:
+only the next reading does. `tests/policy-simulator.test.ts` pins the report of two worlds (one with a
+fixed five-hour allowance, one with it rolling, each beside a fixed weekly one and a pay-per-token key)
+for `ordered`, `balanced`, `remaining-balanced` and `diversity-balanced`, and for the v1 policies at
+substitution factors 1.2 and 2. Those rows are measurements, not thresholds: a change that moves one
+replaces the row and says why. A fan-out world places 120 fresh sessions at one instant: inside the
+band their shares are within one dispatch of proportional to headroom, and a member outside it gets
+none.
+
+Every session in those two worlds prompts every three minutes, so each is always warm and only three
+placements are fresh: they measure the margin, not the fan-out the heat exists for. At factor 1.2
+nearly every warm switch answers a real swing of more than 20% in pace, so the factor is what moves
+the count: `diversity-balanced` moves 139 warm sessions at 1.2 and 59 at 2 with the fixed allowance,
+150 and 59 with the rolling one.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an
@@ -1302,8 +1400,8 @@ legacy entry carries no policy, so its strategy names the spec and its choice, c
 cause must match, and one kept without scoring must be exactly the kept record. The entries are
 recorded bytes: a change that moves one replaces it and records the
 approved cut [above](#legacy-routing-receipts). Two limits: the frames carry no dispatch heat, and a
-persisted policy never recorded its headroom cap or warm span, so `fromCompiledV1` fills both from
-today's `DEFAULTS`.
+persisted policy never recorded its headroom cap, margin floor or warm span, so `fromCompiledV1`
+fills them from today's `DEFAULTS`.
 
 Legacy `balanced` keeps its fixed 20% margin. Versioned policies support the explicit
 `switchMargin` described [here](#routing-policies-v1); cross-process anti-herding remains unimplemented.

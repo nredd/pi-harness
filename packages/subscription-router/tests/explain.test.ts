@@ -1,6 +1,7 @@
 /** Status, explain and the decision log print the score and the cause a `Decision` carries (#1874). */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import {
+	buildSessionContext,
 	type ExtensionCommandContext,
 	type ModelRoute,
 	type ModelRouteRequest,
@@ -92,7 +93,8 @@ async function extension(profile: Omit<Profile, "id" | "name">) {
 					model: modelOf({ provider: "router", id: "default" }),
 					thinkingLevel: "medium",
 					reason,
-					messages: [],
+					// The session's projected context, as the host routes with it: prompts and answers only here.
+					messages: previous ? (buildSessionContext(sessionManager.getBranch()).messages as Message[]) : [],
 					...(previous ? { previous: { model: modelOf(previous) } } : {}),
 				},
 				ctx,
@@ -102,6 +104,7 @@ async function extension(profile: Omit<Profile, "id" | "name">) {
 				...fauxAssistantMessage("answer"),
 				provider: routed.model.provider,
 				model: routed.model.id,
+				timestamp: clock.now(),
 			});
 			return `${routed.model.provider}/${routed.model.id}`;
 		},
@@ -119,51 +122,49 @@ async function extension(profile: Omit<Profile, "id" | "name">) {
 }
 
 describe("/router status", () => {
-	it("prints the unpenalized score a warm diversity turn was decided on, for both members", async () => {
+	it("prints each member's unspread score beside its spread, and the score a warm turn was held on", async () => {
 		const h = await extension({ chain: [A, B], policy: diversity });
-		// A fresh session ranks on the spread value, printed beside its base and spread.
+		// With no dispatch heat a spread leaves the score as it is.
 		expect(await h.status()).toEqual([
 			"router/default (diversity-balanced) -> provider-a/model-x",
-			"  provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly",
-			"  provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly",
+			"  provider-a/model-x: score 0.600 (x spread 1.000 = 0.600), limiting weekly",
+			"  provider-b/model-y: score 0.500 (x spread 1.000 = 0.500), limiting weekly",
 		]);
 		expect(await h.turn("user")).toBe("provider-a/model-x");
 
-		// That dispatch heats `provider-a`: a new session now goes to `provider-b`, on the lower spread value.
-		// This session is warm, so its next prompt compares the unspread base, where `provider-a` is still first.
+		// That placement heats `provider-a`: a new session now goes to `provider-b`, inside the band on the higher
+		// spread value. This session is warm and on the best member, so its next prompt stays.
 		expect(await h.status()).toEqual([
 			"router/default (diversity-balanced) -> provider-b/model-y",
-			"  provider-a/model-x: score 0.300 (base 0.600 x spread 0.500), limiting weekly",
-			"  provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly",
+			"  provider-a/model-x: score 0.600 (x spread 0.500 = 0.300), limiting weekly",
+			"  provider-b/model-y: score 0.500 (x spread 1.000 = 0.500), limiting weekly",
 			"this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):",
-			"  next prompt -> provider-a/model-x (ranked first on unspread base scores)",
+			"  next prompt -> provider-a/model-x (ranked first)",
 			"  next tool continuation -> provider-a/model-x (kept: continuations stay on the model that last answered)",
 			"last decisions (newest last):",
 			`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first)`,
-			"    provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly, data 0m old",
-			"    provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly, data 0m old",
+			"    provider-a/model-x: score 0.600 (x spread 1.000 = 0.600), limiting weekly, data 0m old",
+			"    provider-b/model-y: score 0.500 (x spread 1.000 = 0.500), limiting weekly, data 0m old",
 		]);
 
-		// The warm turn is decided on 0.600 against 0.500, and the log prints those for both members: the chosen
-		// model no longer shows the lower number (its spread value, 0.300 against 1.000).
+		// The warm turn is decided on 0.600 against 0.500, and the log prints those first for both members: the
+		// chosen model shows the higher score, its lower spread value beside it.
 		expect(await h.turn("user", A)).toBe("provider-a/model-x");
 		expect((await h.status()).slice(-3)).toEqual([
-			`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first on unspread base scores)`,
-			"    provider-a/model-x: score 0.600 (unspread base; value 0.300, spread 0.500), limiting weekly, data 0m old",
-			"    provider-b/model-y: score 0.500 (unspread base; value 1.000, spread 2.000), limiting weekly, data 0m old",
+			`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first)`,
+			"    provider-a/model-x: score 0.600 (x spread 0.500 = 0.300), limiting weekly, data 0m old",
+			"    provider-b/model-y: score 0.500 (x spread 1.000 = 0.500), limiting weekly, data 0m old",
 		]);
 
 		// A warm session held by the margin says which scores it compared and the threshold to move.
 		h.usage.set(A.provider, 45);
 		h.usage.set(B.provider, 40);
 		expect((await h.status())[4]).toBe(
-			"  next prompt -> provider-a/model-x (kept: within the switch margin on unspread base scores (0.550 against 0.600, moves above 0.660))",
+			"  next prompt -> provider-a/model-x (kept: within the switch margin (0.550 against 0.600, moves above 0.670))",
 		);
 		// Past the margin it moves, and with every model exhausted the forecast names no route.
 		h.usage.set(A.provider, 60);
-		expect((await h.status())[4]).toBe(
-			"  next prompt -> provider-b/model-y (switched: ranked first on unspread base scores)",
-		);
+		expect((await h.status())[4]).toBe("  next prompt -> provider-b/model-y (switched: ranked first)");
 		h.usage.set(A.provider, 100);
 		h.usage.set(B.provider, 100);
 		expect((await h.status()).slice(0, 6)).toEqual([
@@ -196,8 +197,8 @@ describe("/router status", () => {
 		expect(await h.status()).toEqual([
 			"router/default (diversity-balanced) -> provider-c/model-z",
 			"  provider-d/model-w: fallback: usage missing",
-			"  provider-c/model-z: score 2.000 (base 1.000 x spread 2.000), limiting daily (local)",
-			"  provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly",
+			"  provider-c/model-z: score 1.000 (x spread 1.000 = 1.000), limiting daily (local)",
+			"  provider-a/model-x: score 0.600 (x spread 1.000 = 0.600), limiting weekly",
 		]);
 		expect(await h.turn("user")).toBe("provider-c/model-z");
 		expect((await h.status()).at(-3)).toBe("    provider-d/model-w: fallback: usage missing, no data");
@@ -240,21 +241,16 @@ describe("renderers", () => {
 	});
 	const unknown: QuotaScore = { kind: "fallback", reason: "usage missing" };
 
-	it("formatScore prints the compared score, then the other reading of a spread one", () => {
+	it("formatScore prints the unspread score, then the spread factor and value of a spread one", () => {
 		const spread = { value: 0.25, base: 0.5, factor: 0.5 };
 		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting weekly");
-		expect(formatScore(measured(0.25), spread, "value")).toBe(
-			"score 0.250 (base 0.500 x spread 0.500), limiting weekly",
-		);
-		expect(formatScore(measured(0.5), spread, "base")).toBe(
-			"score 0.500 (unspread base; value 0.250, spread 0.500), limiting weekly",
-		);
-		expect(formatScore(measured(0.5, { basis: "inferred", stale: 6 * 60_000 }), spread, "base")).toBe(
-			"~score 0.500 (unspread base; value 0.250, spread 0.500), limiting weekly (estimated), stale 6m",
+		expect(formatScore(measured(0.5), spread)).toBe("score 0.500 (x spread 0.500 = 0.250), limiting weekly");
+		expect(formatScore(measured(0.5, { basis: "inferred", stale: 6 * 60_000 }), spread)).toBe(
+			"~score 0.500 (x spread 0.500 = 0.250), limiting weekly (estimated), stale 6m",
 		);
 		expect(formatScore(measured(0.5, { basis: "observed" }))).toBe("score 0.500, limiting weekly (local)");
 		// No number for a member whose usage cannot rank, whatever else is passed.
-		expect(formatScore(unknown, spread, "base")).toBe("fallback: usage missing");
+		expect(formatScore(unknown, spread)).toBe("fallback: usage missing");
 	});
 
 	it("formatUnobserved prints what was sent and no limit; formatLearned the share or the level being re-checked", () => {
@@ -291,22 +287,26 @@ describe("renderers", () => {
 
 	it("formatCause says what decided, from the cause alone", () => {
 		expect(formatCause({ kind: "ranked-first" })).toBe("ranked first");
-		expect(formatCause({ kind: "ranked-first" }, "value")).toBe("ranked first");
-		expect(formatCause({ kind: "switched" }, "base")).toBe("switched: ranked first on unspread base scores");
-		expect(formatCause({ kind: "exhausted" }, "base")).toBe("every model is unavailable");
-		expect(formatCause({ kind: "kept", by: "session" }, "base")).toBe(
+		expect(formatCause({ kind: "switched" })).toBe("switched: ranked first");
+		expect(formatCause({ kind: "exhausted" })).toBe("every model is unavailable");
+		expect(formatCause({ kind: "kept", by: "session" })).toBe(
 			"kept: this session stays on the model that last answered",
 		);
 		expect(formatCause({ kind: "kept", by: "direct" })).toBe(
 			"kept: direct requests stay on the model that last answered",
 		);
 		expect(
-			formatCause({ kind: "kept", by: "margin", incumbent: measured(0.5), best: measured(0.6), threshold: 0.6 }),
-		).toBe("kept: within the switch margin (0.500 against 0.600, moves above 0.600)");
+			formatCause({ kind: "kept", by: "margin", incumbent: measured(0.5), best: measured(0.6), threshold: 0.61 }),
+		).toBe("kept: within the switch margin (0.500 against 0.600, moves above 0.610)");
 		// Unmeasured scores were not compared against a threshold, and none is printed.
 		expect(formatCause({ kind: "kept", by: "margin", incumbent: unknown, best: unknown })).toBe(
 			"kept: within the switch margin (fallback: usage missing against fallback: usage missing)",
 		);
+		// A placement heat moved off the best names both scores and where the band ends, moved session or not.
+		const spread = { chosen: measured(0.5), best: measured(0.6), threshold: 0.61 };
+		const text = "spread inside the switch margin (0.500 against 0.600, out above 0.610)";
+		expect(formatCause({ kind: "spread", ...spread })).toBe(text);
+		expect(formatCause({ kind: "switched", spread })).toBe(`switched: ${text}`);
 	});
 
 	it("formatDecision, formatProfile and forecastOf read one decision", async () => {
@@ -316,8 +316,8 @@ describe("renderers", () => {
 		expect(formatDecision({ ...record, candidates: record.candidates.map(({ ageMs, ...rest }) => rest) })).toBe(
 			[
 				`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first)`,
-				"    provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly, no data",
-				"    provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly, no data",
+				"    provider-a/model-x: score 0.600 (x spread 1.000 = 0.600), limiting weekly, no data",
+				"    provider-b/model-y: score 0.500 (x spread 1.000 = 0.500), limiting weekly, no data",
 			].join("\n"),
 		);
 		const blocked = { entry: B, reason: "weekly exhausted", quota: true };

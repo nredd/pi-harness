@@ -1,4 +1,5 @@
 /** Version 1's bounded, pure policy calculus. No I/O, clocks, randomness or observation mutation. */
+import { type AffinitySpec, settle } from "./affinity.ts";
 import type { Profile, Strategy } from "./config.ts";
 import { DEFAULTS } from "./defaults.ts";
 import type { DiversityState } from "./diversity.ts";
@@ -6,8 +7,6 @@ import { type ModelRef, refKey } from "./model-ref.ts";
 import { type Observation, type SafetyFilter, toKnowledge } from "./observation.ts";
 import {
 	basisOf,
-	compareScores,
-	keepsIncumbent,
 	PACE,
 	type QuotaScore,
 	type RankMetric,
@@ -19,6 +18,7 @@ import {
 import { CACHE_TTL_MS, type UsageSnapshot } from "./usage.ts";
 import { VIRTUAL_SNAPSHOT_TTL_MS } from "./virtual-usage.ts";
 
+export type { AffinitySpec } from "./affinity.ts";
 export type { FilterResult, SafetyFilter } from "./observation.ts";
 export type { RankMetric, WindowSelector } from "./selection.ts";
 
@@ -51,20 +51,12 @@ export interface PolicyMember {
 export interface PolicyContext {
 	reason: "user" | "direct" | "continuation" | "retry";
 	previous?: string;
+	/** When `previous` last answered this session: what a warm span is measured from. Unknown counts as warm. */
+	answeredAt?: number;
 	caller?: "interactive" | "subagent" | "background" | "unknown";
 	/** Read-only snapshot of decaying dispatch heat per `quotaGroup`, for a spread metric. */
 	diversity?: ReadonlyMap<string, DiversityState>;
 	/** A transport retry is not a fresh allocation; confirmation is outside evaluation. */
-}
-
-/** When a request stays on its eligible previous model. */
-export interface AffinitySpec {
-	/** Request reasons that keep it without comparing scores. */
-	keep: readonly PolicyContext["reason"][];
-	/** A `user` request keeps it unless the first-ranked score is more than this fraction better; zero keeps nothing. */
-	margin: number;
-	/** A `user` request this soon after its quota group's last dispatch compares `base`, not the spread `value`. */
-	warmMs?: number;
 }
 
 /**
@@ -93,20 +85,28 @@ export interface CompiledPolicy {
 export type Metric =
 	| { kind: "measured"; value: number; limiters: string[]; basis?: "observed" | "inferred" }
 	| { kind: "unknown"; reason: string };
+/** The scores a margin compared: the best's and, when both are measured, the threshold. */
+interface MarginBasis {
+	best: QuotaScore;
+	/** What `best` had to exceed to put the chosen member outside the band: `(1 + margin) * score + floor`. */
+	threshold?: number;
+}
+/** A placement heat moved off the best: the chosen member's unspread score beside the best's. */
+export type SpreadBasis = Required<MarginBasis> & { chosen: QuotaScore };
+
 /**
- * Why a decision chose its model. `kept` by `margin` carries the incumbent's and the best challenger's scores and,
- * when both are measured, the `threshold` the challenger had to exceed. JSON-safe.
+ * Why a decision chose its model. Every score is the unspread `base`. `kept` by `margin` carries the incumbent's
+ * and the best challenger's scores and, when both are measured, the `threshold` the challenger had to exceed.
+ * `spread` is a placement inside the band that dispatch heat moved off the best, with both scores and the
+ * threshold; `switched` carries the same when the model a session moved to was placed that way. JSON-safe.
  */
 export type DecisionCause =
 	| { kind: "ranked-first" }
+	| ({ kind: "spread" } & SpreadBasis)
 	| { kind: "kept"; by: "continuation" | "direct" | "session" }
-	| { kind: "kept"; by: "margin"; incumbent: QuotaScore; best: QuotaScore; threshold?: number }
-	| { kind: "switched" }
+	| ({ kind: "kept"; by: "margin"; incumbent: QuotaScore } & MarginBasis)
+	| { kind: "switched"; spread?: SpreadBasis }
 	| { kind: "exhausted" };
-type MarginBasis = Omit<Extract<DecisionCause, { by: "margin" }>, "kind" | "by">;
-
-/** Which reading of a score a request compared: the spread `value`, or the unspread `base` on a warm turn. */
-export type ScoreReading = "value" | "base";
 
 /** Both readings of one measured member under a spread metric: `value` is `base` times `factor`. */
 export interface SpreadScore {
@@ -115,7 +115,7 @@ export interface SpreadScore {
 	factor: number;
 }
 
-/** What a decision publishes for one member: its score as the request compared it, and its spread when it has one. */
+/** What a decision publishes for one member: its unspread score, and both readings when its metric spreads. */
 export interface PublishedScore {
 	score: QuotaScore;
 	spread?: SpreadScore;
@@ -204,6 +204,9 @@ const KEEP = {
 	"legacy-balanced": ["continuation", "direct"],
 } as const satisfies Record<CompiledPolicy["stickiness"], AffinitySpec["keep"]>;
 const compiled = new WeakMap<Profile, PolicySpec>();
+/** A v1 policy's margin, with the floor only a positive one has. */
+const marginOf = (margin: number): Pick<AffinitySpec, "margin" | "floor"> =>
+	margin > 0 ? { margin, floor: DEFAULTS.marginFloor } : { margin };
 const isRemaining = (key: { metric: string }): key is Extract<OrderKey, { metric: "remaining" }> =>
 	key.metric === "remaining";
 
@@ -217,7 +220,8 @@ export function compilePolicy(profile: Profile): PolicySpec {
 		const legacy = profile.strategy ?? "ordered";
 		result =
 			legacy === "balanced"
-				? { legacy, rank: PACE, affinity: { keep: KEEP["legacy-balanced"], margin: DEFAULTS.switchMargin } }
+				? // No floor: a legacy margin keeps its bytes.
+					{ legacy, rank: PACE, affinity: { keep: KEEP["legacy-balanced"], margin: DEFAULTS.switchMargin } }
 				: { legacy, rank: CHAIN, affinity: { keep: KEEP.continuation, margin: 0 } };
 	} else if (policy.kind === "diversity-balanced") {
 		const stickiness = policy.stickiness ?? "continuation";
@@ -226,8 +230,8 @@ export function compilePolicy(profile: Profile): PolicySpec {
 			rank: { kind: "pace", cap: DEFAULTS.headroomCap, spread: { halfLifeMs } },
 			affinity: {
 				keep: KEEP[stickiness],
-				margin: policy.switchMargin ?? DEFAULTS.switchMargin,
-				...(stickiness === "none" ? {} : { warmMs: DEFAULTS.warmSessionMs }),
+				...marginOf(policy.switchMargin ?? DEFAULTS.switchMargin),
+				warmMs: DEFAULTS.warmSessionMs,
 			},
 		};
 	} else if (policy.kind === "strict-priority") {
@@ -240,7 +244,7 @@ export function compilePolicy(profile: Profile): PolicySpec {
 			rank,
 			affinity: {
 				keep: KEEP[policy.stickiness ?? (rank.kind === "remaining" ? "continuation" : "none")],
-				margin: policy.switchMargin ?? 0,
+				...marginOf(policy.switchMargin ?? 0),
 			},
 		};
 	}
@@ -281,7 +285,7 @@ export function toCompiledV1(spec: PolicySpec): CompiledPolicy {
 
 /**
  * The `PolicySpec` a serialized policy expansion stands for, with today's defaults for what it never recorded (the
- * headroom cap and the warm span): what re-evaluates a persisted evaluation, or a hand-stated one.
+ * headroom cap, the margin floor and the warm span): what re-evaluates a persisted evaluation, or a hand-stated one.
  */
 export function fromCompiledV1(policy: CompiledPolicy): PolicySpec {
 	const { legacy, stickiness, halfLifeMs = DEFAULTS.halfLifeMs } = policy;
@@ -299,14 +303,14 @@ export function fromCompiledV1(policy: CompiledPolicy): PolicySpec {
 		rank,
 		affinity: {
 			keep: KEEP[stickiness],
-			margin: policy.switchMargin,
-			...(spread && stickiness !== "none" ? { warmMs: DEFAULTS.warmSessionMs } : {}),
+			...(legacy ? { margin: policy.switchMargin } : marginOf(policy.switchMargin)),
+			...(spread ? { warmMs: DEFAULTS.warmSessionMs } : {}),
 		},
 	};
 }
 
 /** The serialized v1 metric of a score, read by `value` or by the unspread `base`. */
-function toMetric(scored: Score, by: ScoreReading = "value"): Metric {
+function toMetric(scored: Score, by: "value" | "base" = "value"): Metric {
 	if (scored.kind === "unknown") return scored;
 	const basis = basisOf(scored.measurement);
 	return { kind: "measured", value: scored[by], limiters: scored.limiter, ...(basis ? { basis } : {}) };
@@ -318,18 +322,12 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 	return toMetric(score({ kind: "remaining", window: selector }, knowledge, now));
 }
 
-/** The scores a switch margin compared, with the threshold when both are measured. */
-function marginBasis(best: QuotaScore, incumbent: QuotaScore, switchMargin: number): MarginBasis {
-	const measured = best.kind === "measured" && incumbent.kind === "measured";
-	return { incumbent, best, ...(measured ? { threshold: (1 + switchMargin) * incumbent.score } : {}) };
-}
-
 /**
- * Evaluate one observation under one `PolicySpec`: captured safety verdicts, then affinity, then rank and the switch
- * margin. Every member is scored by the one `score` and compared by the one comparator. Returns the serialized v1
- * `evaluation` plus what a `Decision` adds beside it: the `cause`, every member's published score in observation
- * order (`scores`), the chosen member's (`score`), and under a spread metric which reading was `compared`. A
- * published score is the one the request compared (diagnostic only where chain order alone ranks). `cause` never
+ * Evaluate one observation under one `PolicySpec`: captured safety verdicts, then `settle`, which keeps the
+ * previous model or places the request inside the band of the best. Every member is scored by the one `score`.
+ * Returns the serialized v1 `evaluation` plus what a `Decision` adds beside it: the `cause`, every member's
+ * published score in observation order (`scores`) and the chosen member's (`score`). A published score is the
+ * unspread `base` the margin and the band compared (diagnostic only where chain order alone ranks). `cause` never
  * says `switched`: the caller knows the request's real previous model (`Router.decide`).
  */
 export function evaluateObservation(spec: PolicySpec, observation: Observation, context: PolicyContext) {
@@ -341,9 +339,10 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 	const entries = members.map((member) => {
 		const { knowledge } = member;
 		const { reading, windows } = knowledge;
-		const heat = context.diversity?.get(member.quotaGroup ?? member.ref.provider);
 		const pace = score(PACE, knowledge, now);
-		const scored = own ? score(rank, knowledge, now, heat) : pace;
+		const scored = own
+			? score(rank, knowledge, now, context.diversity?.get(member.quotaGroup ?? member.ref.provider))
+			: pace;
 		// Serialized for byte compatibility: the pace score as `legacyScore`, the ranked one as `metric`.
 		const legacyScore = toQuotaScore(pace, knowledge.staleMs);
 		const metric = own ? toMetric(scored) : undefined;
@@ -376,42 +375,47 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 			tuple: metric ? [metric, member.index] : rank.kind === "pace" ? [legacyScore, member.index] : [member.index],
 			metric,
 		};
-		return { row, scored, lastRoutedAt: heat?.lastRoutedAt };
+		return { row, scored };
 	});
 	type Entry = (typeof entries)[number];
-	/** The legacy shape of an entry's compared score. */
-	const quota = (entry: Entry, by: ScoreReading): QuotaScore =>
-		own ? metricScore(toMetric(entry.scored, by)) : entry.row.legacyScore;
+	/** The legacy shape of an entry's unspread score. */
+	const quota = (entry: Entry): QuotaScore =>
+		own ? metricScore(toMetric(entry.scored, "base")) : entry.row.legacyScore;
+	/** The best's score and what it had to exceed to put `entry` outside the band, when both are measured. */
+	const basis = (entry: Entry, best: Entry): MarginBasis => {
+		const [held, top] = [quota(entry), quota(best)];
+		const measured = held.kind === "measured" && top.kind === "measured";
+		return {
+			best: top,
+			...(measured ? { threshold: (1 + affinity.margin) * held.score + (affinity.floor ?? 0) } : {}),
+		};
+	};
 	const eligible = entries.filter(({ row }) => row.eligible);
-	const first = (by: ScoreReading): Entry | undefined =>
-		rank.kind === "chain"
-			? eligible[0]
-			: [...eligible].sort((a, b) => compareScores(a.scored, b.scored, by) || a.row.index - b.row.index)[0];
-	const incumbent = eligible.find(({ row }) => row.model === context.previous);
-	let selected = first("value");
-	let by: ScoreReading = "value";
+	const settled = settle(
+		affinity,
+		eligible,
+		eligible.find(({ row }) => row.model === context.previous),
+		{ reason: context.reason, at: now, answeredAt: context.answeredAt },
+		rank.kind === "chain",
+	);
+	const selected = settled?.chosen;
+	const moved = settled !== undefined && settled.chosen !== settled.best;
 	let override = "none";
-	let margin: MarginBasis | undefined;
-	if (incumbent && affinity.keep.includes(context.reason)) {
-		selected = incumbent;
+	let cause: DecisionCause = { kind: "ranked-first" };
+	if (!settled) cause = { kind: "exhausted" };
+	else if (settled.by === "kept-by-rule") {
 		override = "sticky";
-	} else if (incumbent && context.reason === "user") {
-		const warm =
-			affinity.warmMs !== undefined &&
-			incumbent.lastRoutedAt !== undefined &&
-			now - incumbent.lastRoutedAt < affinity.warmMs;
-		if (warm) by = "base";
-		// An eligible incumbent means a first-ranked member exists.
-		const best = (warm ? first(by) : selected) as Entry;
-		if (affinity.margin > 0 && keepsIncumbent(incumbent.scored, best.scored, affinity.margin, by)) {
-			if (best !== incumbent) margin = marginBasis(quota(best, by), quota(incumbent, by), affinity.margin);
-			selected = incumbent;
-			// A legacy evaluation never named its margin.
-			if (!spec.legacy) override = "hysteresis";
-		} else if (best !== selected) {
-			selected = best;
-			override = "warm";
-		}
+		cause = { kind: "kept", by: context.reason === "user" ? "session" : (context.reason as "continuation" | "direct") };
+	} else if (settled.by === "kept-in-band") {
+		// A legacy evaluation never named its margin.
+		if (!spec.legacy) override = "hysteresis";
+		if (moved)
+			cause = { kind: "kept", by: "margin", incumbent: quota(settled.chosen), ...basis(settled.chosen, settled.best) };
+	} else if (moved) {
+		// Only heat reorders the band, and only measured members share one with a measured best.
+		override = "spread";
+		const placed = basis(settled.chosen, settled.best) as Required<MarginBasis>;
+		cause = { kind: "spread", chosen: quota(settled.chosen), ...placed };
 	}
 	const rows = entries.map(({ row }) => row);
 	const rechecks = rows.flatMap((row) =>
@@ -437,26 +441,13 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 	const scores = entries.map((entry): PublishedScore => {
 		const { scored } = entry;
 		return {
-			score: quota(entry, by),
+			score: quota(entry),
 			...(spreads && scored.kind === "measured"
 				? { spread: { value: scored.value, base: scored.base, factor: scored.spread } }
 				: {}),
 		};
 	});
-	const cause: DecisionCause = !selected
-		? { kind: "exhausted" }
-		: override === "sticky"
-			? { kind: "kept", by: context.reason === "user" ? "session" : (context.reason as "continuation" | "direct") }
-			: margin
-				? { kind: "kept", by: "margin", ...margin }
-				: { kind: "ranked-first" };
-	return {
-		evaluation,
-		cause,
-		...(selected ? { score: quota(selected, by) } : {}),
-		scores,
-		...(spreads ? { compared: by } : {}),
-	};
+	return { evaluation, cause, ...(selected ? { score: quota(selected) } : {}), scores };
 }
 
 /**
