@@ -418,6 +418,7 @@ describe("router usage RPC", () => {
 				{
 					reason: "continuation",
 					thinkingLevel: "off",
+					messages: [],
 					previous: { model: { provider: "synthetic", id: "a" } },
 				} as never,
 				first.routeContext as never,

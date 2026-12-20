@@ -14,8 +14,7 @@ export type WindowSelector = "binding" | { name: string };
 /**
  * What a policy ranks by. `chain` is chain order alone. `remaining` is the least remaining fraction of the selected
  * windows. `pace` is the least remaining fraction per share of the window's time left to its reset (1 for a rolling
- * window, which has no reset), optionally capped, and with `spread` weighted by its quota group's idle time and
- * dispatch heat.
+ * window, which has no reset), optionally capped, and with `spread` divided by its quota group's dispatch heat.
  */
 export type RankMetric =
 	| { kind: "chain" }
@@ -107,19 +106,9 @@ export function score(
 	}
 	const { base } = limiting;
 	if (!paced || !metric.spread) return { kind: "measured", value: base, ...limiting, spread: 1 };
-	const [busy, idle] = DEFAULTS.idleRange;
-	const idleFactor =
-		heat?.lastRoutedAt === undefined
-			? idle
-			: idle - (idle - busy) * 2 ** (-Math.max(0, at - heat.lastRoutedAt) / metric.spread.halfLifeMs);
 	const load = 1 + DEFAULTS.heatWeight * (heat?.heat ?? 0);
 	// No headroom stays exactly zero whatever the heat.
-	return {
-		kind: "measured",
-		value: base <= 0 ? 0 : (base * idleFactor) / load,
-		...limiting,
-		spread: idleFactor / load,
-	};
+	return { kind: "measured", value: base <= 0 ? 0 : base / load, ...limiting, spread: 1 / load };
 }
 
 /** Rank order: measured before unknown, then the higher `by`. Zero leaves the tie to chain order. */
@@ -129,18 +118,18 @@ export function compareScores(a: Score, b: Score, by: "value" | "base" = "value"
 }
 
 /**
- * The one margin comparator: whether `incumbent` holds against `best`, the first-ranked member. It holds unless
- * `best` is measured and it is not, or `best` exceeds `(1 + margin) * incumbent` by more than the two scores'
- * roundoff. A zero incumbent yields to any positive score.
+ * The one margin comparator, on unspread `base` scores: whether `incumbent` holds against `best`, the first-ranked
+ * member. It holds unless `best` is measured and it is not, or `best` exceeds `(1 + margin) * incumbent + floor` by
+ * more than the two scores' roundoff. Without a floor a zero incumbent yields to any positive score.
  */
-export function keepsIncumbent(incumbent: Score, best: Score, margin: number, by: "value" | "base" = "value"): boolean {
+export function keepsIncumbent(incumbent: Score, best: Score, margin: number, floor = 0): boolean {
 	if (best.kind !== "measured") return true;
 	if (incumbent.kind !== "measured") return false;
-	if (incumbent[by] === 0) return best[by] === 0;
-	const threshold = (1 + margin) * incumbent[by];
+	if (incumbent.base === 0 && floor === 0) return best.base === 0;
+	const threshold = (1 + margin) * incumbent.base + floor;
 	const error =
-		ROUNDOFF * (Math.abs(best[by]) + Math.abs(threshold)) + best.roundoff + (1 + margin) * incumbent.roundoff;
-	return best[by] - threshold <= error;
+		ROUNDOFF * (Math.abs(best.base) + Math.abs(threshold)) + best.roundoff + (1 + margin) * incumbent.roundoff;
+	return best.base - threshold <= error;
 }
 
 /** The legacy serialized shape of an uncapped `pace` score; `staleMs` is its knowledge's. */

@@ -34,6 +34,14 @@ const WORLD: World = {
 	seed: 0x1873,
 };
 
+/** `WORLD` with `provider-a`'s five-hour allowance rolling: each unit comes back five hours after it was spent. */
+const ROLLING: World = {
+	...WORLD,
+	members: WORLD.members.map((member, index) =>
+		index === 0 && member.allowance ? { ...member, allowance: { ...member.allowance, rolling: true } } : member,
+	),
+};
+
 function specOf(policy: NonNullable<Profile["strategy"]> | PolicyV1): PolicySpec {
 	return compilePolicy({
 		id: "world",
@@ -48,6 +56,13 @@ const POLICIES = {
 	balanced: specOf("balanced"),
 	"remaining-balanced": specOf({ version: 1, kind: "remaining-balanced" }),
 	"diversity-balanced": specOf({ version: 1, kind: "diversity-balanced" }),
+};
+
+/** The same rules at other substitution factors (`1 + switchMargin`), for judging the default on numbers. */
+const FACTORS = {
+	"remaining-balanced x1.2": specOf({ version: 1, kind: "remaining-balanced", switchMargin: 0.2 }),
+	"remaining-balanced x2": specOf({ version: 1, kind: "remaining-balanced", switchMargin: 1 }),
+	"diversity-balanced x2": specOf({ version: 1, kind: "diversity-balanced", switchMargin: 1 }),
 };
 
 /** Turns the report accounts for: answered, refused or stalled. */
@@ -103,23 +118,126 @@ function byMetric(report: SimulationReport) {
 	};
 }
 
+type Row = readonly [
+	name: keyof typeof POLICIES | keyof typeof FACTORS,
+	answered: readonly number[],
+	limitHits: readonly number[],
+	unusedAtReset: readonly number[],
+	payPerTokenShare: number,
+	warmSwitches: number,
+	forcedSwitches: number,
+];
+
+function expectRow(world: World, [name, answered, limitHits, unusedAtReset, ...totals]: Row): void {
+	const [payPerTokenShare, warmSwitches, forcedSwitches] = totals;
+	expect(byMetric(simulate({ ...POLICIES, ...FACTORS }[name], world))).toEqual({
+		answered,
+		limitHits,
+		unusedAtReset,
+		payPerTokenShare,
+		warmSwitches,
+		forcedSwitches,
+		resets: [10, 1, 0],
+		stalled: 0,
+	});
+}
+
 describe("baseline", () => {
-	const world = { resets: [10, 1, 0], stalled: 0 };
-	it.each([
+	it.each<Row>([
 		// Drains the first subscription, at the price of the most refused turns on it.
-		["ordered", [1557, 1038, 270], [13, 2, 0], [0.0207, 0, 0], 0.0978, 46],
-		["balanced", [1370, 1062, 435], [9, 4, 0], [0.1393, 0, 0], 0.1535, 136],
+		["ordered", [1557, 1038, 270], [13, 2, 0], [0.0207, 0, 0], 0.0978, 46, 16],
+		["balanced", [1370, 1062, 435], [9, 4, 0], [0.1393, 0, 0], 0.1535, 136, 4],
 		// Blind to when an allowance expires: a quarter of the five-hour one lapses, and warm sessions move most.
-		["remaining-balanced", [1204, 1187, 480], [6, 3, 0], [0.2513, 0, 0], 0.1689, 315],
-		["diversity-balanced", [1360, 1054, 455], [9, 2, 0], [0.1537, 0, 0], 0.161, 145],
-	] as const)("%s", (name, answered, limitHits, unusedAtReset, payPerTokenShare, warmSwitches) => {
-		expect(byMetric(simulate(POLICIES[name], WORLD))).toEqual({
-			answered,
-			limitHits,
-			unusedAtReset,
-			payPerTokenShare,
-			warmSwitches,
+		["remaining-balanced", [1204, 1187, 480], [6, 3, 0], [0.2513, 0, 0], 0.1689, 315, 6],
+		// #1879: 145 warm switches before the one margin, 8 of them forced.
+		["diversity-balanced", [1358, 1053, 460], [8, 1, 0], [0.1557, 0, 0], 0.1626, 139, 6],
+	])("%s", (...row) => expectRow(WORLD, row));
+
+	// Every session here prompts every three minutes, so each is warm and its moves are the margin's: the
+	// factor decides how many there are.
+	it.each<Row>([
+		["remaining-balanced x1.2", [1184, 1193, 495], [6, 2, 0], [0.264, 0, 0], 0.1734, 82, 7],
+		["remaining-balanced x2", [1149, 1231, 490], [6, 4, 0], [0.2927, 0, 0], 0.172, 51, 6],
+		["diversity-balanced x2", [1278, 1069, 520], [13, 0, 0], [0.1993, 0, 0], 0.1821, 59, 7],
+	])("%s", (...row) => expectRow(WORLD, row));
+});
+
+describe("baseline with a rolling five-hour allowance beside the fixed weekly one", () => {
+	it.each<Row>([
+		// A rolling allowance never refills at once: it hovers near full, and lagging readings refuse far more turns.
+		["ordered", [1521, 951, 299], [107, 2, 0], [0.0363, 0, 0], 0.1058, 64, 26],
+		["balanced", [959, 1243, 591], [87, 0, 0], [0.389, 0, 0], 0.208, 154, 28],
+		["remaining-balanced", [1130, 1218, 249], [281, 2, 0], [0.2787, 0, 0], 0.0934, 715, 68],
+		// #1879: 154 warm switches before the one margin, 28 of them forced, with 87 refused turns.
+		["diversity-balanced", [944, 1258, 582], [96, 0, 0], [0.3857, 0, 0], 0.205, 150, 27],
+		["remaining-balanced x1.2", [1066, 1236, 446], [132, 0, 0], [0.3103, 0, 0], 0.1568, 244, 33],
+		["remaining-balanced x2", [1036, 1293, 403], [148, 0, 0], [0.322, 0, 0], 0.1439, 121, 12],
+		["diversity-balanced x2", [900, 1297, 618], [65, 0, 0], [0.4227, 0, 0], 0.2181, 59, 16],
+	])("%s", (...row) => expectRow(ROLLING, row));
+
+	it("gives a rolling allowance its units back one period after each was spent", () => {
+		// One session, ten units a turn against 100 an hour: ten turns fill it, and it refills a turn at a time.
+		const allowance = { capacity: 100, periodMs: HOUR, firstResetMs: HOUR, rolling: true } as const;
+		const world: World = {
+			members: [{ provider: "provider-a", id: "model-x", allowance }],
+			turns: 30,
+			turnMs: 5 * MINUTE,
+			sessions: 1,
+			lagMs: 0,
+			cost: [10, 10],
+			seed: 1,
+		};
+		const filled = simulate(POLICIES.ordered, world);
+		// Ten turns fill the hour; each later turn is answered only when a debit an hour old has come back, so the
+		// two turns that stalled at 50 and 55 minutes stall two more an hour later.
+		expect(filled.members[0]).toMatchObject({ dispatches: 26, limitHits: 0, resets: 2, unusedAtReset: 0.1 });
+		expect(filled.stalled).toBe(4);
+		// Usage on the books when the run starts comes back together, one period in.
+		const full = {
 			...world,
-		});
+			members: [{ provider: "provider-a", id: "model-x", allowance: { ...allowance, used: 100 } }],
+		};
+		const started = simulate(POLICIES.ordered, full);
+		expect(started.members[0]?.dispatches).toBe(16);
+		expect(started.stalled).toBe(14);
+	});
+});
+
+describe("a fan-out of fresh sessions at one instant", () => {
+	// 120 new sessions, one prompt each, before any reading can change: 100%, 90% and 50% left, then a key.
+	const allowance = { capacity: 1_000, periodMs: 168 * HOUR, firstResetMs: 168 * HOUR };
+	const fanOut: World = {
+		members: [
+			{ provider: "provider-a", id: "model-x", allowance },
+			{ provider: "provider-b", id: "model-x", allowance: { ...allowance, used: 100 } },
+			{ provider: "provider-c", id: "model-x", allowance: { ...allowance, used: 500 } },
+			{ provider: "provider-d", id: "model-x" },
+		],
+		turns: 120,
+		turnMs: 0,
+		sessions: 120,
+		lagMs: HOUR,
+		cost: [1, 1],
+		seed: 1,
+	};
+	const answered = (spec: PolicySpec) => simulate(spec, fanOut).members.map((member) => member.dispatches);
+
+	it("shares the band in proportion to headroom, and sends nothing outside it", () => {
+		const [a, b, c, d] = answered(POLICIES["diversity-balanced"]) as [number, number, number, number];
+		// 1.0 and 0.9 are within the factor of each other; 0.5 is not, whatever heat the band carries.
+		expect([c, d]).toEqual([0, 0]);
+		expect(a + b).toBe(120);
+		expect(Math.abs(a - (120 * 1.0) / 1.9)).toBeLessThanOrEqual(1);
+		expect(Math.abs(b - (120 * 0.9) / 1.9)).toBeLessThanOrEqual(1);
+		// A wider factor takes the third member into the band, in proportion again.
+		const wide = answered(FACTORS["diversity-balanced x2"]) as [number, number, number, number];
+		expect(wide[3]).toBe(0);
+		for (const [index, headroom] of [1.0, 0.9, 0.5].entries())
+			expect(Math.abs((wide[index] as number) - (120 * headroom) / 2.4)).toBeLessThanOrEqual(1);
+	});
+
+	it("herds on the best member under a metric without spread", () => {
+		expect(answered(POLICIES.balanced)).toEqual([120, 0, 0, 0]);
+		expect(answered(POLICIES["remaining-balanced"])).toEqual([120, 0, 0, 0]);
 	});
 });

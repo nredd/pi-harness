@@ -10,6 +10,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
+import { DEFAULTS } from "../src/defaults.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
@@ -290,7 +291,8 @@ describe("Router.decide", () => {
 			by: "margin",
 			incumbent: { kind: "measured", score: 0.5, window: "weekly" },
 			best: { kind: "measured", score: 0.6, window: "weekly" },
-			threshold: 0.6,
+			// A v1 margin adds the floor.
+			threshold: 1.2 * 0.5 + DEFAULTS.marginFloor,
 		});
 		expect(kept.score).toEqual({ kind: "measured", score: 0.5, window: "weekly" });
 		// The evaluation calls an incumbent that ranked first "hysteresis" too; the cause does not.
@@ -304,41 +306,52 @@ describe("Router.decide", () => {
 		});
 	});
 
-	it("publishes the unpenalized scores a warm diversity session is held on, and says it compared them", () => {
+	it("publishes unspread scores beside their spread, and says when heat placed a request off the best", () => {
 		const { router, heat, clock } = fixture();
-		// Cold session: the penalized scores are compared and published, each beside its base and spread.
-		const cold = router.decide(diversity, env, { reason: "user", previous: B });
-		expect(cold).toMatchObject({ compared: "value", cause: { by: "margin" } });
-		expect(cold.candidates.map(({ score, spread }) => ({ score, spread }))).toEqual([
-			{ score: { kind: "measured", score: 1.2, window: "weekly" }, spread: { value: 1.2, base: 0.6, factor: 2 } },
-			{ score: { kind: "measured", score: 1, window: "weekly" }, spread: { value: 1, base: 0.5, factor: 2 } },
+		const published = (decision: Decision) => decision.candidates.map(({ score, spread }) => ({ score, spread }));
+		const [best, held] = [
+			{ kind: "measured", score: 0.6, window: "weekly" },
+			{ kind: "measured", score: 0.5, window: "weekly" },
+		];
+		const threshold = 1.2 * 0.5 + DEFAULTS.marginFloor;
+		const margin = { kind: "kept", by: "margin", incumbent: held, best, threshold };
+		// No heat: each spread leaves its score as it is, and the session is held inside the band.
+		const kept = router.decide(diversity, env, { reason: "user", previous: B });
+		expect(kept).toMatchObject({ cause: margin, score: held });
+		expect(kept).not.toHaveProperty("compared");
+		expect(published(kept)).toEqual([
+			{ score: best, spread: { value: 0.6, base: 0.6, factor: 1 } },
+			{ score: held, spread: { value: 0.5, base: 0.5, factor: 1 } },
 		]);
 		expect(router.decide(diversity, env, { reason: "user", previous: A }).cause).toEqual({ kind: "ranked-first" });
-		// Warm session: heat on the incumbent's group lowers its penalized score, but not the score it is held on.
+		// Heat on the session's group lowers its spread value, never the score it is held on.
 		heat.record(B.provider, clock.now());
-		const warm = router.decide(diversity, env, { reason: "user", previous: B });
-		expect(warm.compared).toBe("base");
-		expect(warm.candidates.map(({ score, spread }) => ({ score, spread }))).toEqual([
-			{ score: { kind: "measured", score: 0.6, window: "weekly" }, spread: { value: 1.2, base: 0.6, factor: 2 } },
-			{ score: { kind: "measured", score: 0.5, window: "weekly" }, spread: { value: 0.25, base: 0.5, factor: 0.5 } },
-		]);
-		expect(warm.score).toEqual(warm.candidates[1]?.score);
-		expect(warm.cause).toEqual({
-			kind: "kept",
-			by: "margin",
-			incumbent: warm.candidates[1]?.score,
-			best: warm.candidates[0]?.score,
-			threshold: 0.6,
-		});
-		// A warm incumbent that is first by base ranked first on base: the decision says which reading that was.
+		const hot = router.decide(diversity, env, { reason: "user", previous: B });
+		expect(hot.cause).toEqual(margin);
+		expect(published(hot)[1]).toEqual({ score: held, spread: { value: 0.25, base: 0.5, factor: 0.5 } });
+		// Heat on the best moves a fresh request onto the other member of the band, and the cause says so.
 		heat.record(A.provider, clock.now());
-		const warmFirst = router.decide(diversity, env, { reason: "user", previous: A });
-		expect(warmFirst.evaluation?.override).toBe("hysteresis");
-		expect(warmFirst).toMatchObject({ compared: "base", cause: { kind: "ranked-first" }, score: { score: 0.6 } });
-		// A metric without spread has one reading and names none.
+		heat.record(A.provider, clock.now());
+		const spread = { chosen: held, best, threshold };
+		const placed = router.decide(diversity, env);
+		expect(placed).toMatchObject({ chosen: { entry: B }, cause: { kind: "spread", ...spread }, score: held });
+		expect(placed.evaluation?.override).toBe("spread");
+		// A session whose last response is a warm span old is placed the same way; one that moves there switched.
+		const answeredAt = clock.now() - DEFAULTS.warmSessionMs;
+		expect(router.decide(diversity, env, { reason: "user", previous: { ...B, answeredAt } }).cause).toEqual(
+			placed.cause,
+		);
+		expect(router.decide(diversity, env, { reason: "user", previous: { ...A, answeredAt } }).cause).toEqual({
+			kind: "switched",
+			spread,
+		});
+		// The best member's own session ranked first inside its band: the evaluation calls that "hysteresis" too.
+		const first = router.decide(diversity, env, { reason: "user", previous: A });
+		expect(first.evaluation?.override).toBe("hysteresis");
+		expect(first).toMatchObject({ cause: { kind: "ranked-first" }, score: best });
+		// A metric without spread publishes none.
 		for (const profile of [ordered, balanced, remaining]) {
 			const plain = router.decide(profile, env, { reason: "user", previous: B });
-			expect(plain).not.toHaveProperty("compared");
 			expect(plain.candidates.every((candidate) => candidate.spread === undefined)).toBe(true);
 		}
 	});

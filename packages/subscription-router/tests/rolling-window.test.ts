@@ -96,8 +96,8 @@ describe("a rolling window's score", () => {
 					roundoff: ROUNDOFF,
 				});
 			}
-			// Spread still weighs a rolling window: never routed doubles it.
-			expect(measured(scoreOf(SPREAD, [window("rolling")], at))).toMatchObject({ base: rolling, value: 2 * rolling });
+			// Without heat a spread score is its base.
+			expect(measured(scoreOf(SPREAD, [window("rolling")], at))).toMatchObject({ base: rolling, value: rolling });
 		},
 	);
 

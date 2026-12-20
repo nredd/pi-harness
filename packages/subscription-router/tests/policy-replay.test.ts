@@ -1,6 +1,6 @@
 /**
  * Replay check (#1873): every `router:decision` entry persisted in `tests/fixtures/policy-replay.json` recomputes to
- * itself from its frame's observation, its `cause` and compared scores included (#1874). The entries are recorded
+ * itself from its frame's observation, its `cause` and published scores included (#1874). The entries are recorded
  * bytes. Never regenerate one to make a change pass: a change that moves one replaces it and records the approved
  * cut in the README.
  */
@@ -94,6 +94,8 @@ describe("persisted decisions", () => {
 		/** `Router.decide` calls a first-ranked model that is not the request's previous one `switched`. */
 		const said = (cause: DecisionCause, chosen: string | null, previous: string | undefined): DecisionCause =>
 			cause.kind === "ranked-first" && previous !== undefined && chosen !== previous ? { kind: "switched" } : cause;
+		// No frame carries heat, so no recorded placement was spread off the best.
+		expect(decision.cause.kind).not.toBe("spread");
 		if (!recorded) {
 			// A legacy entry carries no policy: its strategy names the spec, and the frame its request.
 			const spec = compilePolicy(profile);
@@ -126,7 +128,7 @@ describe("persisted decisions", () => {
 			return;
 		}
 		// Only what the entry itself carries, plus the observation, decides it again.
-		const { evaluation, cause, scores, compared } = evaluateObservation(fromCompiledV1(recorded.policy), observation, {
+		const { evaluation, cause, scores } = evaluateObservation(fromCompiledV1(recorded.policy), observation, {
 			reason: recorded.reason,
 			...(recorded.previous === null ? {} : { previous: recorded.previous }),
 			caller: recorded.caller,
@@ -143,7 +145,6 @@ describe("persisted decisions", () => {
 				reason: recorded.reason as RouteDecision["reason"] & ("user" | "direct" | "continuation"),
 				chosen: resolved(evaluation.members.find((row) => row.model === evaluation.chosen) as { index: number }),
 				cause: said(cause, evaluation.chosen, recorded.previous ?? undefined),
-				...(compared ? { compared } : {}),
 				// Each open member's published score, in chain order.
 				candidates: evaluation.members.flatMap((row, at) =>
 					row.eligible

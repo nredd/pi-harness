@@ -35,7 +35,7 @@ function snap(provider: string, usedPercent: number, overrides: Partial<UsageSna
 }
 
 describe("diversity math and DiversityQueue", () => {
-	it("computes capped pace, idle growth in [1, 2], zero-quota preservation, and exponential heat decay", () => {
+	it("computes capped pace, division by heat alone, zero-quota preservation, and exponential heat decay", () => {
 		const spread = { kind: "pace", cap: DEFAULTS.headroomCap, spread: { halfLifeMs: DEFAULT_HALF_LIFE_MS } } as const;
 		// One window with `remaining` left and `timeLeft` of its duration to go.
 		const scored = (remaining: number, timeLeft: number, heat?: DiversityState) => {
@@ -56,28 +56,24 @@ describe("diversity math and DiversityQueue", () => {
 
 		expect(scored(0, 1).value).toBe(0);
 		expect(scored(0, 1, { heat: -1 }).value).toBe(0); // zero headroom never divides by a degenerate load
-		expect(scored(1, 1).value).toBeCloseTo(2); // never routed -> A = 2, h = 0
-		expect(scored(1, 1, { heat: 1, lastRoutedAt: T0 }).value).toBeCloseTo(0.5); // A = 1, h = 1 -> 1 / 2
-		expect(scored(1, 1, { heat: 0, lastRoutedAt: T0 - DEFAULT_HALF_LIFE_MS }).value).toBeCloseTo(1.5);
+		// No idle bonus: a group never routed to scores its base, and heat alone divides it.
+		expect(scored(1, 1)).toMatchObject({ value: 1, spread: 1 });
+		expect(scored(1, 1, { heat: 0 })).toMatchObject({ value: 1, spread: 1 });
+		expect(scored(1, 1, { heat: 1 })).toMatchObject({ value: 0.5, spread: 0.5 });
+		expect(scored(0.9, 1, { heat: 3 }).value).toBeCloseTo(0.225);
 
 		let now = T0;
 		const queue = new DiversityQueue(() => now);
 		expect(queue.heatAt("a")).toBe(0);
-		expect(queue.lastRoutedAt("a")).toBeUndefined();
-		queue.touch("untouched");
-		expect(queue.heatAt("untouched")).toBe(0);
-		expect(queue.lastRoutedAt("untouched")).toBe(T0);
 		queue.record("a");
 		expect(queue.heatAt("a")).toBeCloseTo(1);
-		expect(queue.lastRoutedAt("a")).toBe(T0);
 		now += DEFAULT_HALF_LIFE_MS;
 		expect(queue.heatAt("a")).toBeCloseTo(0.5);
-		queue.touch("a");
-		expect(queue.heatAt("a")).toBeCloseTo(0.5); // touch refreshes lastRoutedAt without adding heat
-		expect(queue.lastRoutedAt("a")).toBe(now);
 		queue.record("a");
 		expect(queue.heatAt("a")).toBeCloseTo(1.5);
-		expect(queue.snapshot().get("a")?.seq).toBe(3);
+		// A snapshot is the decayed heat and nothing else.
+		expect([...queue.snapshot()]).toEqual([["a", { heat: queue.heatAt("a") }]]);
+		expect(queue.snapshot(now + DEFAULT_HALF_LIFE_MS).get("a")?.heat).toBeCloseTo(0.75);
 		queue.clear();
 		expect(queue.heatAt("a")).toBe(0);
 		expect(queue.snapshot().size).toBe(0);
@@ -101,7 +97,7 @@ describe("diversity-balanced policy and KV-cache stickiness", () => {
 		],
 	};
 
-	it("spreads fresh sessions across healthy peers, stays KV-cache sticky on continuation and warm user turns, and keeps pick/explain read-only", async () => {
+	it("spreads fresh sessions inside the band, keeps a warm session whatever the heat, and writes heat only for a placement", async () => {
 		let now = T0;
 		const diversity = new DiversityQueue(() => now);
 		const snapshots = new Map<string, UsageSnapshot>([
@@ -117,89 +113,93 @@ describe("diversity-balanced policy and KV-cache stickiness", () => {
 			diversity,
 		);
 		const env: RouteEnv = { resolve: (e) => modelOf(e.provider, e.id), quotaGroup: (m) => m.provider };
-		const req = (reason: ModelRouteRequest["reason"], previous?: Model<Api>): ModelRouteRequest => ({
+		/** A request whose session last got a response from `previous`, ended at `answered`. */
+		const req = (reason: ModelRouteRequest["reason"], previous?: Model<Api>, answered = now): ModelRouteRequest => ({
 			model: modelOf("router", "div"),
 			reason,
 			thinkingLevel: "medium",
-			messages: [],
+			messages: previous
+				? [{ ...fauxAssistantMessage("ok"), provider: previous.provider, model: previous.id, timestamp: answered }]
+				: [],
 			...(previous ? { previous: { model: previous } } : {}),
 		});
+		const heat = () => [diversity.heatAt("a", now), diversity.heatAt("b", now)];
+		const refresh = (a: number, b: number) => {
+			snapshots.set("a", snap("a", a, { retrievedAt: now, expiresAt: now + 300_000 }));
+			snapshots.set("b", snap("b", b, { retrievedAt: now, expiresAt: now + 300_000 }));
+		};
 
 		// pick and explain are strictly read-only.
 		expect(router.pick(profile, env).ok).toBe(true);
 		expect(router.explain(profile, env).chosen).toBe("a/m1");
-		expect(diversity.heatAt("a", now)).toBe(0);
+		expect(heat()).toEqual([0, 0]);
 
-		// Fresh session 1 -> a, records heat on a.
+		// Fresh session 1 -> a, which commits heat on a.
 		const r1 = await router.route(profile, req("user"), env);
 		expect(r1.model.provider).toBe("a");
-		expect(diversity.heatAt("a", now)).toBe(1);
+		expect(heat()).toEqual([1, 0]);
 
-		// Fresh session 2 (parallel fan-out) -> b because a has heat!
+		// Fresh session 2 (parallel fan-out) -> b: both are in the band and a carries heat.
 		const r2 = await router.route(profile, req("user"), env);
 		expect(r2.model.provider).toBe("b");
-		expect(diversity.heatAt("b", now)).toBe(1);
+		expect(heat()).toEqual([1, 1]);
 
-		// Mid-run continuation stays sticky on a WITHOUT mutating diversity heat.
-		const heatBefore = diversity.heatAt("a", now);
-		const cont = await router.route(profile, req("continuation", r1.model), env);
-		expect(cont.model.provider).toBe("a");
-		expect(diversity.heatAt("a", now)).toBe(heatBefore);
+		// A continuation stays on a and writes no heat.
+		expect((await router.route(profile, req("continuation", r1.model), env)).model.provider).toBe("a");
+		expect(heat()).toEqual([1, 1]);
 
-		// Warm active-session user turn (< 5m since last route) compares unpenalized headroom with switchMargin -> stays on a and refreshes lastRoutedAt!
+		// A warm user turn stays on a however much hotter a is, and a session that stays writes no heat.
 		now += MINUTE;
-		diversity.record("a", now); // give a extra heat; warm session should still NOT thrash KV cache!
-		const warm = await router.route(profile, req("user", r1.model), env);
-		expect(warm.model.provider).toBe("a");
-		// Even 4.5m later (5.5m after initial dispatch), steady-state touch kept the session warm.
-		now += 4 * MINUTE;
-		const stillWarm = await router.route(profile, req("user", r1.model), env);
-		expect(stillWarm.model.provider).toBe("a");
+		for (let i = 0; i < 4; i++) diversity.record("a", now);
+		const hot = heat();
+		expect((await router.route(profile, req("user", r1.model), env)).model.provider).toBe("a");
+		expect(heat()).toEqual(hot);
+		// Warmth is the session's last response: one that just ended is warm long after its group was last routed to.
+		now += 2 * WARM_SESSION_MS;
+		for (let i = 0; i < 4; i++) diversity.record("a", now);
+		expect((await router.route(profile, req("user", r1.model, now - MINUTE), env)).model.provider).toBe("a");
+		// One that ended a warm span ago has no cache to keep: the prompt is placed like a new session's, on b.
+		const before = heat();
+		expect((await router.route(profile, req("user", r1.model, now - WARM_SESSION_MS), env)).model.provider).toBe("b");
+		expect(heat()).toEqual([before[0], (before[1] as number) + 1]);
 
-		// When challenger b's unpenalized headroom beats a by >20%, warm user turn switches to b with override: "warm" when b had lower diversity metric.
-		snapshots.set("a", snap("a", 80, { retrievedAt: now, expiresAt: now + 300_000 }));
-		snapshots.set("b", snap("b", 10, { retrievedAt: now, expiresAt: now + 300_000 }));
+		// A challenger more than the factor better moves a warm session, whatever the challenger's heat.
+		refresh(80, 10);
 		for (let i = 0; i < 8; i++) diversity.record("b", now);
-		const warmEval = evaluatePolicy(
+		const moved = evaluatePolicy(
 			compilePolicy(profile),
 			[
 				{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snapshots.get("a") },
 				{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snapshots.get("b") },
 			],
 			now,
-			{ reason: "user", previous: "a/m1", diversity: diversity.snapshot(now) },
+			{ reason: "user", previous: "a/m1", answeredAt: now, diversity: diversity.snapshot(now) },
 		);
-		expect(warmEval.chosen).toBe("b/m2");
-		expect(warmEval.override).toBe("warm");
-		const switched = await router.route(profile, req("user", r1.model), env);
-		expect(switched.model.provider).toBe("b");
+		expect(moved).toMatchObject({ chosen: "b/m2", override: "none" });
+		expect((await router.route(profile, req("user", r1.model), env)).model.provider).toBe("b");
 
-		// When stickiness is "none", warm user turn still uses diversity scoring instead of unpenalized warm override.
+		// A zero margin keeps nothing: every prompt is placed afresh, by heat among the members tied with the best.
 		const noSticky: Profile = {
 			...profile,
 			policy: { version: 1, kind: "diversity-balanced", switchMargin: 0, stickiness: "none" },
 		};
-		snapshots.set("a", snap("a", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
-		snapshots.set("b", snap("b", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
+		refresh(20, 20);
 		diversity.clear();
 		diversity.record("a", now);
-		const unsticky = evaluatePolicy(
-			compilePolicy(noSticky),
-			[
-				{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snapshots.get("a") },
-				{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snapshots.get("b") },
-			],
-			now,
-			{ reason: "user", previous: "a/m1", diversity: diversity.snapshot(now) },
-		);
-		expect(unsticky.chosen).toBe("b/m2");
-
-		// Cold session (>= 5m since last route) uses diversity score + switchMargin.
-		now += WARM_SESSION_MS + MINUTE;
-		snapshots.set("a", snap("a", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
-		snapshots.set("b", snap("b", 20, { retrievedAt: now, expiresAt: now + 300_000 }));
-		const coldKeep = await router.route(profile, req("user", switched.model), env);
-		expect(coldKeep.model.provider).toBe("b");
+		const members: PolicyMember[] = [
+			{ ref: { provider: "a", id: "m1" }, index: 0, filters: [], fresh: true, snapshot: snapshots.get("a") },
+			{ ref: { provider: "b", id: "m2" }, index: 1, filters: [], fresh: true, snapshot: snapshots.get("b") },
+		];
+		const context = { reason: "user", previous: "a/m1", answeredAt: now, diversity: diversity.snapshot(now) } as const;
+		expect(evaluatePolicy(compilePolicy(noSticky), members, now, context)).toMatchObject({
+			chosen: "b/m2",
+			override: "spread",
+		});
+		// The same prompt under the default margin is held.
+		expect(evaluatePolicy(compilePolicy(profile), members, now, context)).toMatchObject({
+			chosen: "a/m1",
+			override: "hysteresis",
+		});
 	});
 
 	it("handles session stickiness, missing/stale/invalid/model-scoped/unlimited-empty snapshots in diversity-balanced", () => {
@@ -589,7 +589,7 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		expect((toolResult?.content[0] as { text?: string } | undefined)?.text).toContain("openai-codex: 7d 40% used");
 	});
 
-	it("leaves override unset on warm user turn when unpenalized best already matches diversity winner", () => {
+	it("leaves override unset when a warm session moves to the best member", () => {
 		const diversity = new DiversityQueue();
 		diversity.record("a", T0 - 30_000);
 		const profile: Profile = {

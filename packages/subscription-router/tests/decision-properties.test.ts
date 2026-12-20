@@ -29,7 +29,7 @@ import {
 	Router,
 	toLegacyDecision,
 } from "../src/router.ts";
-import { PACE, type QuotaScore, type RankMetric, score } from "../src/selection.ts";
+import { PACE, type QuotaScore, type RankMetric, type Score, score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { Seeded } from "./fixtures/seeded.ts";
 
@@ -113,6 +113,12 @@ interface Case {
 	request: DecisionRequest;
 }
 
+/** `previous` as a session's last response: ended just now, inside the warm span, at its edge, past it, or unsaid. */
+function answered(random: Seeded, previous: ModelRef | undefined): DecisionRequest["previous"] {
+	const ago = random.choose([undefined, 0, MINUTE, DEFAULTS.warmSessionMs - 1, DEFAULTS.warmSessionMs, HOUR]);
+	return previous && ago !== undefined ? { ...previous, answeredAt: AT - ago } : previous;
+}
+
 function generate(random: Seeded): Case {
 	const chain = [...REFS];
 	for (let index = chain.length - 1; index > 0; index--) {
@@ -140,7 +146,10 @@ function generate(random: Seeded): Case {
 			.map((provider) => ({ provider, agoMs: random.choose([0, MINUTE, 4 * MINUTE, 10 * MINUTE, HOUR]) })),
 		request: {
 			reason: random.choose(["user", "user", "continuation", "direct"]),
-			previous: random.choose([...chain, ...chain, undefined, { provider: "provider-z", id: "model-x" }]),
+			previous: answered(
+				random,
+				random.choose([...chain, ...chain, undefined, { provider: "provider-z", id: "model-x" }]),
+			),
 		},
 	};
 }
@@ -193,15 +202,15 @@ function evaluationInput(state: Case): { spec: PolicySpec; observation: Observat
 		context: {
 			reason,
 			...(previous ? { previous: refKey(previous) } : {}),
+			...(previous?.answeredAt === undefined ? {} : { answeredAt: previous.answeredAt }),
 			diversity: heat.snapshot(AT, heatHalfLife(spec)),
 		},
 	};
 }
 
 /**
- * A warm session's next prompt under `diversity-balanced`: every provider was dispatched to within the last ten
- * minutes and the previous model is in the chain. Rare among general cases, and the one path that compares the
- * unspread score.
+ * A session's next prompt under `diversity-balanced`: every provider carries dispatch heat and the previous model
+ * is in the chain. Rare among general cases, and the path where heat reorders the band.
  */
 function generateWarm(random: Seeded): Case {
 	const state = generate(random);
@@ -213,13 +222,50 @@ function generateWarm(random: Seeded): Case {
 			provider,
 			agoMs: random.choose([0, MINUTE, 4 * MINUTE, 10 * MINUTE]),
 		})),
-		request: { reason: "user", previous: random.choose(chain) },
+		request: { reason: "user", previous: answered(random, random.choose(chain)) },
 	};
 }
 
-/** Run `check` over the fixed-seed cases, general then warm, labelled so a failure names its case. */
+/**
+ * Members close enough to share a band under `diversity-balanced`: every provider reports one window between 40%
+ * and 60% used, some carry heat, and the request is a new session's or a continuing one's. Rare among general
+ * cases, and the one path where heat places a request off the best.
+ */
+function generateBand(random: Seeded): Case {
+	const state = generate(random);
+	const { chain } = state.profile;
+	const providers = [...new Set(chain.map((entry) => entry.provider))];
+	const switchMargin = random.choose([undefined, undefined, 0, 1]);
+	return {
+		...state,
+		profile: {
+			id: "property",
+			name: "Seeded property",
+			chain,
+			policy: { version: 1, kind: "diversity-balanced", ...(switchMargin === undefined ? {} : { switchMargin }) },
+		},
+		snapshots: Object.fromEntries(
+			providers.map((provider) => [
+				provider,
+				{
+					provider,
+					status: "available",
+					retrievedAt: AT,
+					expiresAt: AT + MINUTE,
+					windows: [{ name: "weekly", scope: "provider", usedPercent: 40 + random.integer(21) }],
+				},
+			]),
+		),
+		routed: providers
+			.filter(() => random.oneIn(2))
+			.map((provider) => ({ provider, agoMs: random.choose([0, MINUTE, 10 * MINUTE]) })),
+		request: { reason: "user", previous: answered(random, random.choose([...chain, undefined, undefined])) },
+	};
+}
+
+/** Run `check` over the fixed-seed cases of every stream, labelled so a failure names its case. */
 function forCases(check: (state: Case, label: string) => void): void {
-	for (const [stream, next] of Object.entries({ general: generate, warm: generateWarm })) {
+	for (const [stream, next] of Object.entries({ general: generate, warm: generateWarm, band: generateBand })) {
 		const random = new Seeded(SEED);
 		for (let index = 0; index < CASES; index++)
 			check(next(random), `seed=0x${SEED.toString(16)} ${stream} case=${index}`);
@@ -241,41 +287,64 @@ function blocked(member: MemberObservation): boolean {
 	);
 }
 
-/**
- * The members a decision may choose, best first, in the order stated here and not by the production comparator:
- * measured before unknown, then the higher figure of the spec's metric read as `by`, then the lower chain index.
- */
-function ranking(
+/** An open member's score under the spec's metric; chain order ranks without one. */
+interface Standing {
+	key: string;
+	index: number;
+	scored: Score;
+}
+
+/** Every member a decision may choose, in chain order, scored here by the one `score` and nothing else. */
+function standings(
 	spec: PolicySpec,
 	observation: Observation,
 	diversity: ReadonlyMap<string, DiversityState> | undefined,
-	by: "value" | "base",
-): string[] {
-	const open = observation.members.filter((member) => !blocked(member));
+): Standing[] {
 	const { rank } = spec;
-	if (rank.kind === "chain") return open.map((member) => refKey(member.ref));
-	return open
-		.map((member) => {
-			const group = member.quotaGroup ?? member.ref.provider;
-			const scored = score(rank, member.knowledge, observation.at, diversity?.get(group));
-			return { member, figure: scored.kind === "measured" ? scored[by] : Number.NEGATIVE_INFINITY };
-		})
-		.sort((a, b) => (a.figure === b.figure ? a.member.index - b.member.index : b.figure - a.figure))
-		.map(({ member }) => refKey(member.ref));
+	return observation.members
+		.filter((member) => !blocked(member))
+		.map((member) => ({
+			key: refKey(member.ref),
+			index: member.index,
+			scored:
+				rank.kind === "chain"
+					? score(PACE, member.knowledge, observation.at)
+					: score(rank, member.knowledge, observation.at, diversity?.get(member.quotaGroup ?? member.ref.provider)),
+		}));
 }
 
 /**
- * Which reading of the scores a request compares, derived here from `AffinitySpec.warmMs` and not read off the
- * decision: the unspread `base` for a user prompt whose open previous model's quota group was dispatched to within
- * the warm span, the spread `value` otherwise. A request kept by rule compares nothing and publishes `value`.
+ * The first of `open` in the order stated here and not by the production comparator: measured before unknown,
+ * then the higher figure read as `by`, then the lower chain index.
  */
-function comparison(spec: PolicySpec, observation: Observation, context: PolicyContext): "value" | "base" {
-	const { warmMs, keep } = spec.affinity;
+function first(open: readonly Standing[], by: "value" | "base"): Standing | undefined {
+	const figure = ({ scored }: Standing) => (scored.kind === "measured" ? scored[by] : Number.NEGATIVE_INFINITY);
+	return [...open].sort((a, b) => (figure(a) === figure(b) ? a.index - b.index : figure(b) - figure(a)))[0];
+}
+
+/**
+ * The band, restated: `member` is inside it when `best`'s unspread score does not exceed
+ * `(1 + margin) * member + floor` by more than both scores' roundoff. An unknown best excludes nobody, an unknown
+ * member is outside a measured best's band, and with no floor an empty member is inside only an empty best's.
+ */
+function inBand(member: Score, best: Score, { margin, floor = 0 }: PolicySpec["affinity"]): boolean {
+	if (best.kind !== "measured") return true;
+	if (member.kind !== "measured") return false;
+	if (member.base === 0 && floor === 0) return best.base === 0;
+	const threshold = (1 + margin) * member.base + floor;
+	const slack = ROUNDOFF * (Math.abs(best.base) + Math.abs(threshold)) + best.roundoff + (1 + margin) * member.roundoff;
+	return best.base - threshold <= slack;
+}
+
+/**
+ * Whether a request is a user turn on an open previous model whose last response is inside the warm span, derived
+ * from `AffinitySpec.warmMs` and the request alone. A spec without a span, and a response with no time, are warm.
+ */
+function warmTurn(spec: PolicySpec, observation: Observation, context: PolicyContext): boolean {
 	const previous = observation.members.find((member) => refKey(member.ref) === context.previous);
-	if (warmMs === undefined || context.reason !== "user" || !previous || blocked(previous)) return "value";
-	if (keep.includes("user")) return "value";
-	const last = context.diversity?.get(previous.quotaGroup ?? previous.ref.provider)?.lastRoutedAt;
-	return last !== undefined && observation.at - last < warmMs ? "base" : "value";
+	if (context.reason !== "user" || !previous || blocked(previous)) return false;
+	const { warmMs } = spec.affinity;
+	return warmMs === undefined || context.answeredAt === undefined || observation.at - context.answeredAt < warmMs;
 }
 
 /** Whether serialized score `a` ranks strictly ahead of `b`: measured before unknown, then the higher figure. */
@@ -316,46 +385,84 @@ describe("evaluateObservation", () => {
 		expect(exhausted).toBeGreaterThan(10);
 	});
 
-	it("chooses the first-ranked member unless it keeps the previous one, and a margin cause states an inequality that holds", () => {
-		const seen = { ranked: 0, warm: 0, rule: 0, margin: 0, unmeasuredMargin: 0 };
+	it("keeps a warm session inside the band, places every other request on the band's first member by spread value, and states inequalities that hold", () => {
+		const seen = { ranked: 0, spread: 0, cold: 0, rule: 0, margin: 0, unmeasuredMargin: 0, floored: 0 };
 		forCases((state, label) => {
 			const { spec, observation, context } = evaluationInput(state);
-			const { evaluation, cause, compared } = evaluateObservation(spec, observation, context);
-			const by = comparison(spec, observation, context);
-			// Only a spread metric has two readings, and the decision says which one it compared.
-			expect(compared, label).toBe(heatHalfLife(spec) === undefined ? undefined : by);
+			const { evaluation, cause, ...rest } = evaluateObservation(spec, observation, context);
+			// One reading is compared, so a decision names none.
+			expect(rest, label).not.toHaveProperty("compared");
 			if (cause.kind === "exhausted") return;
 			expect(cause.kind, label).not.toBe("switched");
-			const ranked = ranking(spec, observation, context.diversity, by);
-			if (cause.kind !== "kept") {
-				if (by === "base") seen.warm++;
-				else seen.ranked++;
-				expect(evaluation.chosen, label).toBe(ranked[0]);
-				return;
-			}
-			expect(evaluation.chosen, label).toBe(context.previous);
-			if (cause.by !== "margin") {
+			const { affinity, rank } = spec;
+			const { margin, floor = 0 } = affinity;
+			const open = standings(spec, observation, context.diversity);
+			const best = (rank.kind === "chain" ? open[0] : first(open, "base")) as Standing;
+			const chosen = open.find(({ key }) => key === evaluation.chosen) as Standing;
+			const previous = open.find(({ key }) => key === context.previous);
+			const warm = warmTurn(spec, observation, context);
+			if (cause.kind === "kept" && cause.by !== "margin") {
 				seen.rule++;
-				expect(spec.affinity.keep, label).toContain(context.reason);
+				expect(evaluation.chosen, label).toBe(context.previous);
+				expect(affinity.keep, label).toContain(context.reason);
 				return;
 			}
-			seen.margin++;
-			const { incumbent, best, threshold } = cause;
-			const { margin } = spec.affinity;
-			expect(context.reason, label).toBe("user");
-			expect(margin, label).toBeGreaterThan(0);
-			if (incumbent.kind !== "measured" || best.kind !== "measured") {
-				// Only an unmeasured challenger fails to move a member without a comparison.
-				seen.unmeasuredMargin++;
-				expect({ best: best.kind, threshold }, label).toEqual({ best: "fallback", threshold: undefined });
+			// Whatever no rule kept is inside the band of the best, whatever the heat.
+			if (rank.kind !== "chain") expect(inBand(chosen.scored, best.scored, affinity), label).toBe(true);
+			// A warm session inside the band stays, and nothing else is kept.
+			const held = warm && previous !== undefined && margin > 0 && inBand(previous.scored, best.scored, affinity);
+			if (previous && !affinity.keep.includes(context.reason) && held) expect(chosen, label).toBe(previous);
+			if (cause.kind === "kept") {
+				seen.margin++;
+				if (floor > 0) seen.floored++;
+				expect(held, label).toBe(true);
+				expect(chosen, label).toBe(previous);
+				expect(chosen, label).not.toBe(best);
+				const { incumbent, best: challenger, threshold } = cause;
+				if (incumbent.kind !== "measured" || challenger.kind !== "measured") {
+					// Only an unmeasured challenger fails to move a member without a comparison.
+					seen.unmeasuredMargin++;
+					expect({ best: challenger.kind, threshold }, label).toEqual({ best: "fallback", threshold: undefined });
+					return;
+				}
+				expect(threshold, label).toBe((1 + margin) * incumbent.score + floor);
+				const slack =
+					ROUNDOFF * (Math.abs(challenger.score) + Math.abs(threshold as number)) +
+					(challenger.roundoff ?? ROUNDOFF) +
+					(1 + margin) * (incumbent.roundoff ?? ROUNDOFF);
+				expect(challenger.score - (threshold as number), label).toBeLessThanOrEqual(slack);
 				return;
 			}
-			expect(threshold, label).toBe((1 + margin) * incumbent.score);
-			const slack =
-				ROUNDOFF * (Math.abs(best.score) + Math.abs(threshold as number)) +
-				(best.roundoff ?? ROUNDOFF) +
-				(1 + margin) * (incumbent.roundoff ?? ROUNDOFF);
-			expect(best.score - (threshold as number), label).toBeLessThanOrEqual(slack);
+			if (previous && !held && !warm && context.reason === "user") seen.cold++;
+			if (cause.kind === "ranked-first") {
+				seen.ranked++;
+				expect(chosen, label).toBe(best);
+				// Held on the best, or placed: then no member of the band has a higher spread value.
+				if (!held && rank.kind !== "chain")
+					expect(chosen, label).toBe(
+						first(
+							open.filter(({ scored }) => inBand(scored, best.scored, affinity)),
+							"value",
+						),
+					);
+				return;
+			}
+			// Placed off the best: only heat does that, inside the band, on the highest spread value there.
+			seen.spread++;
+			expect(heatHalfLife(spec), label).toBeDefined();
+			expect(chosen, label).not.toBe(best);
+			expect(chosen, label).toBe(
+				first(
+					open.filter(({ scored }) => inBand(scored, best.scored, affinity)),
+					"value",
+				),
+			);
+			expect(cause, label).toEqual({
+				kind: "spread",
+				chosen: expect.objectContaining({ score: (chosen.scored as { base: number }).base }),
+				best: expect.objectContaining({ score: (best.scored as { base: number }).base }),
+				threshold: (1 + margin) * (chosen.scored as { base: number }).base + floor,
+			});
 		});
 		for (const [path, count] of Object.entries(seen)) expect(count, path).toBeGreaterThan(10);
 	});
@@ -406,36 +513,44 @@ describe("Router.decide", () => {
 			if (cause.kind === "kept") expect(previous && sameModel(chosen.entry, previous), label).toBe(true);
 			if (cause.kind === "switched") expect(previous && !sameModel(chosen.entry, previous), label).toBe(true);
 		});
-		expect([...causes].sort()).toEqual(["exhausted", "kept", "ranked-first", "switched"]);
+		expect([...causes].sort()).toEqual(["exhausted", "kept", "ranked-first", "spread", "switched"]);
 	});
 
-	// A warm `diversity-balanced` turn compares unspread scores: `candidates` carry those, not the spread ones, so
-	// the chosen model never shows the lower number (#1874).
-	it("publishes for each candidate the score its cause was decided on", () => {
-		const seen = { base: 0, value: 0, margin: 0, first: 0 };
+	// Every comparison reads the unspread score, so `candidates` carry that one: a model kept or ranked first never
+	// shows the lower number (#1874), and one that heat placed off the best says so in its cause.
+	it("publishes each candidate's unspread score, and a cause that explains any chosen model not ranked first", () => {
+		const seen = { spread: 0, plain: 0, margin: 0, first: 0, placed: 0, moved: 0 };
 		forCases((state, label) => {
 			const { router, env } = routerOf(state);
 			const decision = router.decide(state.profile, env, state.request, AT);
-			const { chosen, cause, candidates, compared, score: decidedOn } = decision;
+			const { chosen, cause, candidates, score: decidedOn } = decision;
+			expect(decision, label).not.toHaveProperty("compared");
 			if (!chosen || !decidedOn) return;
-			if (compared) seen[compared]++;
-			// A spread score is published as the reading that was compared, beside both readings.
+			const spreads = heatHalfLife(compilePolicy(state.profile)) !== undefined;
+			seen[spreads ? "spread" : "plain"]++;
+			// A spread score is published as its base, beside both readings.
 			for (const { score: published, spread } of candidates) {
-				expect(spread !== undefined, label).toBe(compared !== undefined && published.kind === "measured");
-				if (spread) expect(published, label).toMatchObject({ score: spread[compared as "value" | "base"] });
+				expect(spread !== undefined, label).toBe(spreads && published.kind === "measured");
+				if (spread) expect(published, label).toMatchObject({ score: spread.base });
 			}
 			const published = (ref: ModelRef) => candidates.find((candidate) => sameModel(candidate.entry, ref))?.score;
 			expect(published(chosen.entry), label).toEqual(decidedOn);
+			const scores = candidates.map((candidate) => candidate.score);
 			if (cause.kind === "kept" && cause.by === "margin") {
 				seen.margin++;
 				expect(published(chosen.entry), label).toEqual(cause.incumbent);
-				expect(
-					candidates.map((candidate) => candidate.score),
-					label,
-				).toContainEqual(cause.best);
+				expect(scores, label).toContainEqual(cause.best);
 			}
-			// Chain order ranks without scores; a kept model need not rank first.
-			if (cause.kind === "kept" || compilePolicy(state.profile).rank.kind === "chain") return;
+			const spread = cause.kind === "spread" ? cause : cause.kind === "switched" ? cause.spread : undefined;
+			if (spread) {
+				seen[cause.kind === "spread" ? "placed" : "moved"]++;
+				expect(published(chosen.entry), label).toEqual(spread.chosen);
+				expect(scores, label).toContainEqual(spread.best);
+				// The best ranks ahead of it, or ties it earlier in the chain.
+				expect(outranks(spread.chosen, spread.best), label).toBe(false);
+			}
+			// Chain order ranks without scores; a kept or spread model need not rank first.
+			if (cause.kind === "kept" || spread || compilePolicy(state.profile).rank.kind === "chain") return;
 			seen.first++;
 			for (const other of candidates) expect(outranks(other.score, decidedOn), label).toBe(false);
 		});
@@ -455,17 +570,24 @@ function printable(record: RouteDecision): { figures: Set<string>; minutes: Set<
 		for (const age of [ageMs, score.kind === "measured" ? score.stale : undefined])
 			if (age !== undefined) minutes.add(`${Math.floor(age / MINUTE)}m`);
 	}
-	if (record.cause.kind === "kept" && record.cause.by === "margin") {
-		quota(record.cause.incumbent);
-		quota(record.cause.best);
-		figure(record.cause.threshold);
+	const { cause } = record;
+	if (cause.kind === "kept" && cause.by === "margin") {
+		quota(cause.incumbent);
+		quota(cause.best);
+		figure(cause.threshold);
+	}
+	const spread = cause.kind === "spread" ? cause : cause.kind === "switched" ? cause.spread : undefined;
+	if (spread) {
+		quota(spread.chosen);
+		quota(spread.best);
+		figure(spread.threshold);
 	}
 	return { figures, minutes };
 }
 
 describe("formatDecision", () => {
 	it("prints no number that is not a field of the decision", () => {
-		const seen = { figures: 0, minutes: 0, spread: 0, margin: 0, kept: 0 };
+		const seen = { figures: 0, minutes: 0, spread: 0, margin: 0, kept: 0, placed: 0 };
 		forCases((state, label) => {
 			const { router, env } = routerOf(state);
 			const decision = router.decide(state.profile, env, state.request, AT);
@@ -492,6 +614,7 @@ describe("formatDecision", () => {
 				if (quota.kind === "fallback") expect(rows[at]?.replace(/, data \d+m old$/, ""), label).not.toMatch(/\d/);
 			if (record.candidates.some((candidate) => candidate.spread)) seen.spread++;
 			if (record.cause.kind === "kept") seen[record.cause.by === "margin" ? "margin" : "kept"]++;
+			if (record.cause.kind === "spread" || (record.cause.kind === "switched" && record.cause.spread)) seen.placed++;
 		});
 		for (const [path, count] of Object.entries(seen)) expect(count, path).toBeGreaterThan(100);
 	});
@@ -504,10 +627,7 @@ describe("score", () => {
 		snapshot.status = "available";
 		const fresh = !random.oneIn(4);
 		const metric = random.choose(METRICS);
-		const heat = random.choose<DiversityState | undefined>([
-			undefined,
-			{ heat: random.next() * 3, lastRoutedAt: AT - random.choose([0, MINUTE, HOUR]) },
-		]);
+		const heat = random.choose<DiversityState | undefined>([undefined, { heat: random.next() * 3 }]);
 		return {
 			snapshot,
 			of: (reading: UsageSnapshot) => score(metric, toKnowledge(reading, "model-x", AT, fresh), AT, heat),

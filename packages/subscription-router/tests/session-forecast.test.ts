@@ -1,6 +1,7 @@
 /** `/router status` names the route a continuing session uses, so it agrees with what dispatches (#1861). */
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import {
+	buildSessionContext,
 	type ExtensionCommandContext,
 	type ModelRoute,
 	type ModelRouteRequest,
@@ -10,6 +11,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
+import { DEFAULTS } from "../src/defaults.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { forecastOf } from "../src/explain.ts";
@@ -20,8 +22,8 @@ import { CachedUsage, Clock } from "./fixtures/router.ts";
 const NEW = { provider: "anthropic", id: "claude-sonnet-5-5" };
 const OLD = { provider: "openai-codex", id: "gpt-6-terra" };
 const STICKY = "kept: continuations stay on the model that last answered";
-/** A session that just dispatched is warm: the margin compares unspread scores, 0.8 against the new model's 0.9. */
-const MARGIN = "kept: within the switch margin on unspread base scores (0.800 against 0.900, moves above 0.960)";
+/** A session answered within the warm span holds inside the margin: 0.8 against the new model's 0.9. */
+const MARGIN = "kept: within the switch margin (0.800 against 0.900, moves above 0.970)";
 
 const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
 	({ ...entry, api: "test" }) as unknown as Model<Api>;
@@ -77,7 +79,9 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 				model: modelOf({ provider: "router", id: "default" }),
 				thinkingLevel: "medium",
 				reason,
-				messages: [],
+				// What the host routes with: the session's projected context (prompts and answers only here), the last
+				// response's time included.
+				messages: previous ? (buildSessionContext(sessionManager.getBranch()).messages as Message[]) : [],
 				...(previous ? { previous: { model: modelOf(previous) } } : {}),
 			},
 			ctx,
@@ -98,7 +102,7 @@ async function continuingSession(record: (session: SessionManager) => void = (se
 
 type Answer = Parameters<typeof fauxAssistantMessage>;
 
-/** Append a response from `entry` and return its entry id. */
+/** Append a response from `entry`, ended as the fixture clock starts, and return its entry id. */
 function respond(
 	session: SessionManager,
 	entry: { provider: string; id: string },
@@ -109,6 +113,8 @@ function respond(
 		...fauxAssistantMessage(content, options),
 		provider: entry.provider,
 		model: entry.id,
+		timestamp: new Clock().now() - 1_000,
+		durationMs: 1_000,
 	});
 }
 
@@ -141,15 +147,23 @@ describe("/router status for a continuing session", () => {
 		// A new session and a subagent admitted from this one carry no previous response: both rank afresh.
 		expect(await h.dispatch("user")).toBe("anthropic/claude-sonnet-5-5");
 
-		// `/router reset` clears local denials, cooldowns and heat, not the session's last response. With no heat
-		// the session is cold: the margin compares the spread scores, both doubled by idle time.
+		// `/router reset` clears local denials, cooldowns and heat, not the session's last response: warmth is the
+		// response's, so the session still holds.
 		await h.status("reset");
 		expect(h.session(await h.status()).slice(1)).toEqual([
-			"  next prompt -> openai-codex/gpt-6-terra (kept: within the switch margin (1.600 against 1.800, moves above 1.920))",
+			`  next prompt -> openai-codex/gpt-6-terra (${MARGIN})`,
 			`  next tool continuation -> openai-codex/gpt-6-terra (${STICKY})`,
 		]);
 		expect(await h.dispatch("continuation", OLD)).toBe("openai-codex/gpt-6-terra");
 		expect(await h.dispatch("user", OLD)).toBe("openai-codex/gpt-6-terra");
+
+		// Past the warm span of its last response the cache is gone: the next prompt is placed like a new session's.
+		h.clock.advance(DEFAULTS.warmSessionMs);
+		expect(h.session(await h.status()).slice(1)).toEqual([
+			"  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			`  next tool continuation -> openai-codex/gpt-6-terra (${STICKY})`,
+		]);
+		expect(await h.dispatch("user", OLD)).toBe("anthropic/claude-sonnet-5-5");
 	});
 
 	it("moves the next prompt, not a running continuation, once the new model clears the switch margin", async () => {

@@ -358,8 +358,8 @@
 								"window": "weekly",
 								"roundoff": 8.881784197001252e-16
 							},
-							"tuple": [{ "kind": "measured", "value": 0.8, "limiters": ["weekly"] }, 0],
-							"metric": { "kind": "measured", "value": 0.8, "limiters": ["weekly"] }
+							"tuple": [{ "kind": "measured", "value": 0.4, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 0.4, "limiters": ["weekly"] }
 						},
 						{
 							"model": "quota-1/sonnet-test",
@@ -395,8 +395,8 @@
 								"window": "weekly",
 								"roundoff": 8.881784197001252e-16
 							},
-							"tuple": [{ "kind": "measured", "value": 1.6, "limiters": ["weekly"] }, 1],
-							"metric": { "kind": "measured", "value": 1.6, "limiters": ["weekly"] }
+							"tuple": [{ "kind": "measured", "value": 0.8, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.8, "limiters": ["weekly"] }
 						}
 					],
 					"chosen": "quota-1/sonnet-test",
@@ -406,20 +406,19 @@
 				"candidates": [
 					{
 						"model": "quota-0/sonnet-test",
-						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
-						"spread": { "value": 0.8, "base": 0.4, "factor": 2 },
+						"quota": { "kind": "measured", "score": 0.4, "window": "weekly" },
+						"spread": { "value": 0.4, "base": 0.4, "factor": 1 },
 						"ageMs": 0
 					},
 					{
 						"model": "quota-1/sonnet-test",
-						"quota": { "kind": "measured", "score": 1.6, "window": "weekly" },
-						"spread": { "value": 1.6, "base": 0.8, "factor": 2 },
+						"quota": { "kind": "measured", "score": 0.8, "window": "weekly" },
+						"spread": { "value": 0.8, "base": 0.8, "factor": 1 },
 						"ageMs": 0
 					}
 				],
 				"blocked": [],
-				"cause": { "kind": "ranked-first" },
-				"compared": "value"
+				"cause": { "kind": "ranked-first" }
 			},
 			"lexicographic": {
 				"at": 1893456000000,
@@ -872,8 +871,8 @@
 								}
 							],
 							"legacyScore": { "kind": "measured", "score": 1, "window": "weekly", "roundoff": 8.881784197001252e-16 },
-							"tuple": [{ "kind": "measured", "value": 2, "limiters": ["weekly"] }, 0],
-							"metric": { "kind": "measured", "value": 2, "limiters": ["weekly"] }
+							"tuple": [{ "kind": "measured", "value": 1, "limiters": ["weekly"] }, 0],
+							"metric": { "kind": "measured", "value": 1, "limiters": ["weekly"] }
 						},
 						{
 							"model": "quota-1/sonnet-test",
@@ -909,8 +908,8 @@
 								"window": "weekly",
 								"roundoff": 8.881784197001252e-16
 							},
-							"tuple": [{ "kind": "measured", "value": 0.19999999999999996, "limiters": ["weekly"] }, 1],
-							"metric": { "kind": "measured", "value": 0.19999999999999996, "limiters": ["weekly"] }
+							"tuple": [{ "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }, 1],
+							"metric": { "kind": "measured", "value": 0.09999999999999998, "limiters": ["weekly"] }
 						}
 					],
 					"chosen": "quota-1/sonnet-test",
@@ -920,20 +919,19 @@
 				"candidates": [
 					{
 						"model": "quota-0/sonnet-test",
-						"quota": { "kind": "measured", "score": 2, "window": "weekly" },
-						"spread": { "value": 2, "base": 1, "factor": 2 },
+						"quota": { "kind": "measured", "score": 1, "window": "weekly" },
+						"spread": { "value": 1, "base": 1, "factor": 1 },
 						"ageMs": 0
 					},
 					{
 						"model": "quota-1/sonnet-test",
-						"quota": { "kind": "measured", "score": 0.19999999999999996, "window": "weekly" },
-						"spread": { "value": 0.19999999999999996, "base": 0.09999999999999998, "factor": 2 },
+						"quota": { "kind": "measured", "score": 0.09999999999999998, "window": "weekly" },
+						"spread": { "value": 0.09999999999999998, "base": 0.09999999999999998, "factor": 1 },
 						"ageMs": 0
 					}
 				],
 				"blocked": [],
-				"cause": { "kind": "kept", "by": "continuation" },
-				"compared": "value"
+				"cause": { "kind": "kept", "by": "continuation" }
 			},
 			"lexicographic": {
 				"at": 1893456060000,
@@ -1366,8 +1364,7 @@
 					{ "model": "quota-1/sonnet-test", "quota": { "kind": "fallback", "reason": "usage unavailable" }, "ageMs": 0 }
 				],
 				"blocked": [],
-				"cause": { "kind": "switched" },
-				"compared": "value"
+				"cause": { "kind": "switched" }
 			},
 			"lexicographic": {
 				"at": 1893456960001,

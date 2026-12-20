@@ -7,7 +7,7 @@
  * evidence (cuts R2-R4, D3): the extension keeps the failed model via `retain`.
  */
 
-import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Message, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { DiversityQueue } from "./diversity.ts";
@@ -30,7 +30,6 @@ import {
 	type PolicyContext,
 	type PolicyEvaluation,
 	type PublishedScore,
-	type ScoreReading,
 	type SpreadScore,
 } from "./policy.ts";
 import type { QuotaScore } from "./selection.ts";
@@ -105,7 +104,7 @@ export const RETRY_TARGET_UNKNOWN =
 export interface Candidate {
 	entry: ChainEntry;
 	model: Model<Api>;
-	/** The score as the request compared it. */
+	/** The unspread score the margin and the band compared. */
 	score: QuotaScore;
 	/** Both readings of a measured score under a spread metric. */
 	spread?: SpreadScore;
@@ -127,13 +126,11 @@ export interface RouteDecision {
 	reason: ModelRouteRequest["reason"];
 	/** `provider/id` of the chosen entry. */
 	chosen: string;
-	/** Each score as the request compared it; empty when the previous model was kept without scoring. */
+	/** Each unspread score; empty when the previous model was kept without scoring. */
 	candidates: { model: string; quota: QuotaScore; spread?: SpreadScore; ageMs?: number }[];
 	/** Entries skipped as ineligible, with the reason. */
 	blocked: { model: string; reason: string }[];
 	cause: DecisionCause;
-	/** Under a spread metric: which reading of the scores was compared. */
-	compared?: ScoreReading;
 }
 
 /** Outcome of `Router.pick`: the scoring stage of `Router.decide`, in the shape the legacy oracle pins. */
@@ -148,10 +145,30 @@ export type PickResult =
 	  }
 	| { ok: false; blocked: Ineligible[]; resetAt?: number; evaluation: PolicyEvaluation };
 
+/** The model that last answered a session, and when that response ended if the caller knows. */
+export interface PreviousResponse extends ModelRef {
+	/** What the warm span is measured from. Unknown counts as warm. */
+	answeredAt?: number;
+}
+
 /** The request a `Decision` answers. No `previous` is a fresh dispatch. */
 export interface DecisionRequest {
 	reason: Exclude<ModelRouteRequest["reason"], "retry">;
-	previous?: ModelRef;
+	previous?: PreviousResponse;
+}
+
+/**
+ * When the latest successful response in `messages` ended: the response `ModelRouteRequest.previous` names, and
+ * the last moment its provider's prompt cache was written. A message that never recorded its duration counts from
+ * its start.
+ */
+export function answeredAt(messages: readonly Message[]): number | undefined {
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index] as Message;
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		return message.timestamp + (message.durationMs ?? 0);
+	}
+	return undefined;
 }
 
 /** What `/router status`, `/router explain`, admission and the tier preview ask: a new session's first prompt. */
@@ -173,11 +190,9 @@ export interface Decision {
 	chosen?: { entry: ChainEntry; model: Model<Api> };
 	cause: DecisionCause;
 	/**
-	 * Under a spread metric: which reading of every score the request compared, and so which one `score`,
-	 * `candidates` and a margin `cause` carry. Absent when exhausted or kept unscored.
+	 * The chosen model's unspread score, as `candidates` and the `cause` carry it. Absent when exhausted or kept
+	 * unscored.
 	 */
-	compared?: ScoreReading;
-	/** The chosen model's score under the comparison that selected it. Absent when exhausted or kept unscored. */
 	score?: QuotaScore;
 	candidates: Candidate[];
 	blocked: Ineligible[];
@@ -195,11 +210,11 @@ export type ScoredDecision = ChosenDecision & Required<Pick<Decision, "evaluatio
 
 /**
  * The `router:decision` record of a decision that chose a model: the keys every persisted entry carries, then its
- * `cause` and compared reading. A v1 policy is stamped with its evaluation time and embeds the evaluation; a legacy
- * strategy, scored or kept without scoring, reads `now` instead.
+ * `cause`. A v1 policy is stamped with its evaluation time and embeds the evaluation; a legacy strategy, scored or
+ * kept without scoring, reads `now` instead.
  */
 export function toLegacyDecision(decision: ChosenDecision, now: () => number): RouteDecision {
-	const { evaluation, profile, strategy, reason, cause, compared } = decision;
+	const { evaluation, profile, strategy, reason, cause } = decision;
 	const chosen = refKey(decision.chosen.entry);
 	const candidates = decision.candidates.map((c) => ({
 		model: refKey(c.entry),
@@ -207,7 +222,6 @@ export function toLegacyDecision(decision: ChosenDecision, now: () => number): R
 		...(c.spread ? { spread: c.spread } : {}),
 		...(c.ageMs === undefined ? {} : { ageMs: c.ageMs }),
 	}));
-	const said = { cause, ...(compared ? { compared } : {}) };
 	if (!evaluation || evaluation.policy.legacy)
 		return {
 			at: now(),
@@ -217,7 +231,7 @@ export function toLegacyDecision(decision: ChosenDecision, now: () => number): R
 			chosen,
 			candidates,
 			blocked: decision.blocked.map((b) => ({ model: refKey(b.entry), reason: b.reason })),
-			...said,
+			cause,
 		};
 	return {
 		at: evaluation.at,
@@ -234,7 +248,7 @@ export function toLegacyDecision(decision: ChosenDecision, now: () => number): R
 				model: row.model,
 				reason: row.filters.flatMap(({ result }) => (result.outcome === "reject" ? [result.reason] : [])).join("; "),
 			})),
-		...said,
+		cause,
 	};
 }
 
@@ -454,7 +468,7 @@ export class Router {
 		observation: Observation,
 		incumbent: ModelRef | undefined,
 		context: PolicyContext,
-	): { picked: PickResult; cause: DecisionCause; score?: QuotaScore; compared?: ScoreReading } {
+	): { picked: PickResult; cause: DecisionCause; score?: QuotaScore } {
 		const { at: now, members } = observation;
 		const blocked: Ineligible[] = [];
 		const open: (Omit<Candidate, "score"> & { position: number })[] = [];
@@ -479,12 +493,12 @@ export class Router {
 		const halfLifeMs = heatHalfLife(compiled);
 		const diversity =
 			context.diversity ?? (halfLifeMs === undefined ? undefined : this.diversity?.snapshot(now, halfLifeMs));
-		const { evaluation, cause, score, scores, compared } = evaluateObservation(compiled, observation, {
+		const { evaluation, cause, score, scores } = evaluateObservation(compiled, observation, {
 			...context,
 			...(diversity ? { diversity } : {}),
 			previous: incumbent ? refKey(incumbent) : context.previous,
 		});
-		// Each candidate publishes the score the evaluation compared, never a second computation.
+		// Each candidate publishes the evaluation's score, never a second computation.
 		const candidates = open.map(({ position, entry, model, ...age }): Candidate => {
 			const published = scores[position] as PublishedScore;
 			return { entry, model, ...published, ...age };
@@ -495,7 +509,6 @@ export class Router {
 				picked: { ok: true, entry: selected.entry, model: selected.model, candidates, blocked, evaluation },
 				cause,
 				score,
-				...(compared ? { compared } : {}),
 			};
 		const resets = blocked.flatMap((item) => (item.resetAt === undefined ? [] : [item.resetAt]));
 		return {
@@ -506,9 +519,10 @@ export class Router {
 
 	/**
 	 * The one routing decision for `request` (default: a fresh dispatch) on cached data. Never records, never writes
-	 * heat and never throws for exhaustion: consumers act on the record. Legacy continuations and balanced direct
-	 * calls keep an eligible `previous` without scoring, so the pinned dependency call order holds. Reads the clock
-	 * once (`at`, or the caller's read) for the shortcut and the observation alike.
+	 * heat (only `commit` does) and never throws for exhaustion: consumers act on the record. Legacy continuations
+	 * and balanced direct calls keep an eligible `previous` without scoring, so the pinned dependency call order
+	 * holds: that shortcut is the one keep outside `settle`. Reads the clock once (`at`, or the caller's read) for the
+	 * shortcut and the observation alike.
 	 */
 	decide(profile: Profile, env: RouteEnv, request: DecisionRequest = FRESH_DISPATCH, at = this.now()): Decision {
 		const { reason, previous } = request;
@@ -536,12 +550,14 @@ export class Router {
 					};
 			}
 		}
-		const { picked, cause, score, compared } = this.score(
+		const { picked, cause, score } = this.score(
 			profile,
 			this.observe(profile, env, at),
 			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
 			// A legacy evaluation is told the request's reason, and its previous model only through the incumbent.
-			profile.policy ? { reason, previous: previous ? refKey(previous) : undefined } : { reason },
+			profile.policy
+				? { reason, previous: previous ? refKey(previous) : undefined, answeredAt: previous?.answeredAt }
+				: { reason },
 		);
 		const { blocked, evaluation } = picked;
 		if (!picked.ok)
@@ -554,12 +570,17 @@ export class Router {
 				evaluation,
 			};
 		// Only the request knows the real previous model: a legacy evaluation is not told it.
-		const moved = cause.kind === "ranked-first" && previous !== undefined && !sameModel(picked.entry, previous);
+		const moved = previous !== undefined && !sameModel(picked.entry, previous);
+		let said = cause;
+		if (moved && cause.kind === "ranked-first") said = { kind: "switched" };
+		if (moved && cause.kind === "spread") {
+			const { kind: _, ...spread } = cause;
+			said = { kind: "switched", spread };
+		}
 		return {
 			...base,
 			chosen: { entry: picked.entry, model: picked.model },
-			cause: moved ? { kind: "switched" } : cause,
-			...(compared ? { compared } : {}),
+			cause: said,
 			score,
 			candidates: picked.candidates,
 			blocked,
@@ -647,6 +668,15 @@ export class Router {
 		return this.routeSelection(profile, { ...request, reason: request.reason }, env, onDecision);
 	}
 
+	/**
+	 * Record one placement on `group` as dispatch heat, at the half-life `profile`'s policy reads (the default for a
+	 * physical model admitted without one). The only heat write: `route` commits a new or moved session, portable
+	 * admission the child it admits, and nothing else calls it.
+	 */
+	commit(profile: Profile | undefined, group: string, at: number): void {
+		this.diversity?.record(group, at, profile ? heatHalfLife(compilePolicy(profile)) : undefined);
+	}
+
 	private routeSelection(
 		profile: Profile,
 		request: Omit<ModelRouteRequest, "reason"> & { reason: Exclude<ModelRouteRequest["reason"], "retry"> },
@@ -654,7 +684,11 @@ export class Router {
 		onDecision: typeof this.onDecision,
 	): ModelRoute {
 		const { reason, previous } = request;
-		const decision = this.decide(profile, env, { reason, previous: previous?.model });
+		const { provider, id } = previous?.model ?? {};
+		const decision = this.decide(profile, env, {
+			reason,
+			previous: provider && id ? { provider, id, answeredAt: answeredAt(request.messages) } : undefined,
+		});
 		const { chosen, evaluation } = decision;
 		if (!chosen) throw new ChainExhaustedError(profile.id, decision.blocked, decision.resetAt);
 		// The optional call keeps a legacy record's clock read off routes nobody records.
@@ -664,15 +698,9 @@ export class Router {
 			record();
 			return this.toRoute(chosen.entry, chosen.model, request.thinkingLevel);
 		}
-		if (this.diversity && reason !== "continuation") {
-			const group = env.quotaGroup?.(chosen.model) ?? chosen.entry.provider;
-			const halfLifeMs = heatHalfLife(compilePolicy(profile));
-			if (!previous || !sameModel(chosen.entry, previous.model)) {
-				this.diversity.record(group, evaluation.at, halfLifeMs);
-			} else {
-				this.diversity.touch(group, evaluation.at, halfLifeMs);
-			}
-		}
+		// A session that stays adds no heat; a continuation forced off its model is not a placement either.
+		if (reason !== "continuation" && (!previous || !sameModel(chosen.entry, previous.model)))
+			this.commit(profile, env.quotaGroup?.(chosen.model) ?? chosen.entry.provider, evaluation.at);
 		record();
 		return this.toRoute(chosen.entry, chosen.model, request.thinkingLevel);
 	}
