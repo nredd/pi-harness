@@ -682,6 +682,44 @@ describe("FleetList rendering", () => {
 		expect(agentLine).toMatch(/\d+s · ↓/); // "<seconds>s · ↓ ..." (timing-agnostic)
 	});
 
+	it("paints each tail in the row's color around a state that keeps its own", () => {
+		const h = harness([makeRecord()]);
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s",
+			updatedAt: 1,
+			steps: [
+				{ title: "One", status: "in_progress" },
+				{ title: "Two", status: "pending" },
+			],
+		});
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s",
+			tasks: [
+				{
+					id: "t",
+					kind: "command",
+					title: "build",
+					status: "running",
+					startedAt: Date.now(),
+					stats: "3 lines",
+					summary: "",
+				},
+			],
+			getControls: () => undefined,
+		});
+		const rows = () => h.render(160);
+		// Every span is opened and closed once, and none sits inside another.
+		expect(rows()[2]).toMatch(/ {2}<accent>●<\/accent><dim> 0\/2 done<\/dim>$/);
+		expect(rows()[3]).toMatch(/ {2}<accent>▶ running<\/accent><dim> · \d+s · ↓ 13\.1k tokens<\/dim>$/);
+		expect(rows()[4]).toMatch(/ {2}<accent>▶ running<\/accent><dim> · 3 lines · \d+s<\/dim>$/);
+		// The selected row's tail takes the primary text color; its state does not change.
+		h.press(DOWN);
+		h.press(DOWN);
+		expect(rows()[2]).toMatch(/ {2}<accent>●<\/accent><text> 0\/2 done<\/text>$/);
+	});
+
 	it("orders agents earliest-launched first (top)", () => {
 		const agents = [
 			makeRecord({ id: "new", description: "newest", startedAt: 2000 }),

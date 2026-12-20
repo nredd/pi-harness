@@ -127,14 +127,33 @@ export interface AgentDetails {
 
 // ---- Formatting helpers ----
 
-/** Apply foreground styling while restoring it after nested foreground/full ANSI resets. */
+/** A stretch of a row: plain text that takes the row's color, or text that already carries its own. */
+export type StyledRun = string | { readonly styled: string };
+
+/**
+ * Paint a row's plain runs in `color`, pass its pre-styled runs through, and put `separator`
+ * between runs. The theme opens and closes every span once and none sits inside another, so
+ * no reset has to be found and repaired afterwards.
+ */
+export function fgRuns(theme: Theme, color: string, runs: readonly StyledRun[], separator = ""): string {
+	let line = "";
+	let plain = "";
+	for (const [index, run] of runs.entries()) {
+		if (index > 0) plain += separator;
+		if (typeof run === "string") {
+			plain += run;
+			continue;
+		}
+		if (plain) line += theme.fg(color, plain);
+		plain = "";
+		line += run.styled;
+	}
+	return plain ? line + theme.fg(color, plain) : line;
+}
+
+/** One span in `color`, for plain text. Text holding pre-styled runs goes through {@link fgRuns}. */
 export function fgPreservingNestedStyles(theme: Theme, color: string, text: string): string {
-	const styledEmpty = theme.fg(color, "");
-	const styleStart = styledEmpty.replace(/\u001b\[(?:0|39)m/g, "");
-	return theme.fg(
-		color,
-		text.replace(/\u001b\[(?:0|39)m/g, (reset) => `${reset}${styleStart}`),
-	);
+	return theme.fg(color, text);
 }
 
 /**
@@ -180,7 +199,7 @@ export function formatCost(cost: number): string {
 }
 
 /**
- * Token count with optional context-fill % and compaction-count annotations.
+ * Token count with optional context-fill % and compaction-count annotations, painted dim.
  * Thresholds for percent: <70% dim, 70–85% warning, ≥85% error.
  * Compaction count rendered as `⇊N` in dim.
  *
@@ -191,16 +210,15 @@ export function formatCost(cost: number): string {
  */
 export function formatSessionTokens(tokens: number, percent: number | null, theme: Theme, compactions = 0): string {
 	const tokenStr = formatTokens(tokens);
-	const annot: string[] = [];
+	const annot: StyledRun[] = [];
 	if (percent !== null) {
-		const color = percent >= 85 ? "error" : percent >= 70 ? "warning" : "dim";
-		annot.push(theme.fg(color, `${Math.round(percent)}%`));
+		const text = `${Math.round(percent)}%`;
+		annot.push(percent >= 70 ? { styled: theme.fg(percent >= 85 ? "error" : "warning", text) } : text);
 	}
-	if (compactions > 0) {
-		annot.push(theme.fg("dim", `⇊${compactions}`));
-	}
-	if (annot.length === 0) return tokenStr;
-	return `${tokenStr} (${annot.join(" · ")})`;
+	if (compactions > 0) annot.push(`⇊${compactions}`);
+	if (annot.length === 0) return theme.fg("dim", tokenStr);
+	const inner = annot.flatMap((run, index) => (index > 0 ? [" · ", run] : [run]));
+	return fgRuns(theme, "dim", [`${tokenStr} (`, ...inner, ")"]);
 }
 
 /** Format turn count with optional max limit: "↻5≤30" or "↻5". */
@@ -565,7 +583,7 @@ export class AgentWidget {
 			const tokenText = tokens > 0 ? formatSessionTokens(tokens, contextPercent, theme, a.compactionCount) : "";
 			const costText = this.showCost() ? formatCost(getLifetimeCost(a.lifetimeUsage)) : "";
 
-			const parts: string[] = [];
+			const parts: StyledRun[] = [];
 			if (this.showModel()) {
 				// Leading, and paired: a thinking level means nothing without the model
 				// it applies to. The tag is taken from buildInvocationTags rather than
@@ -577,10 +595,9 @@ export class AgentWidget {
 			}
 			if (bg) parts.push(formatTurns(bg.turnCount, bg.maxTurns));
 			if (toolUses > 0) parts.push(`${toolUses} tool use${toolUses === 1 ? "" : "s"}`);
-			if (tokenText) parts.push(tokenText);
+			if (tokenText) parts.push({ styled: tokenText });
 			if (costText) parts.push(costText);
 			parts.push(elapsed);
-			const statsText = parts.join(" · ");
 
 			const activity = bg
 				? describeActivity(bg.activeTools, bg.responseText, bg.modelCall, this.clock.now())
@@ -589,7 +606,7 @@ export class AgentWidget {
 			runningLines.push([
 				truncate(
 					theme.fg("dim", "├─") +
-						` ${theme.fg("accent", frame)} ${flag}${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`,
+						` ${theme.fg("accent", frame)} ${flag}${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgRuns(theme, "dim", parts, " · ")}`,
 				),
 				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)),
 			]);

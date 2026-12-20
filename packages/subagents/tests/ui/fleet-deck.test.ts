@@ -457,8 +457,11 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		const collapsed = h.render(54)!;
 		expect(collapsed).toHaveLength(1);
 		expect(collapsed[0]).toMatch(/^\[0\/1\] Test wide .*ctrl\+shift\+a to expand$/);
-		expect(stripTerminalSequences(h.render(24)![0]!)).toMatch(/^\[0\/1\] Test wide /);
-		expect(h.render(24)![0]).not.toContain("ctrl");
+		// The title is clipped as plain text, so the one dim span around the summary has nothing to lose.
+		const narrow = h.render(24)![0]!;
+		expect(narrow).toMatch(/^\[0\/1\] Test wide .*…$/);
+		expect(narrow).toBe(stripTerminalSequences(narrow));
+		expect(narrow).not.toContain("ctrl");
 		h.fleet.toggleCollapse();
 		for (const width of [32, 48, 54, 68, 140]) {
 			const lines = h.render(width)!;
