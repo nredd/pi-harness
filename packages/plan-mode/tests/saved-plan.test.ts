@@ -215,7 +215,10 @@ test("an RPC host keeps the ready selector under one short status line", async (
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
-	assert.deepEqual(titles, ["Proposed plan ready", "Plan mode\nPlan ready. /plan settings lists the allowed tools."]);
+	assert.deepEqual(titles, [
+		"Proposed plan ready",
+		"Proposed plan ready\nPlan ready. /plan settings lists the allowed tools.",
+	]);
 	assert.equal(context.statuses.get("plan-mode"), "plan saved");
 	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
 });

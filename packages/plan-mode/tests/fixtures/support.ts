@@ -11,11 +11,9 @@ import {
 	type RecordingPiOptions,
 } from "@nredd/pi-test-lib/pi";
 import { afterEach } from "vitest";
-import {
-	type FreshPlanModel,
-	showPlanModeMenu as showPlanModeMenuWithModel,
-	showReadyPlanMenu as showReadyPlanMenuWithModel,
-} from "../../src/plan-action-menus.ts";
+import { type FreshPlanModel, showReadyPlanMenu as showReadyPlanMenuWithModel } from "../../src/plan-action-menus.ts";
+
+export { showPlanModeMenu } from "../../src/plan-action-menus.ts";
 
 const created: RecordingPi[] = [];
 afterEach(() => {
@@ -322,14 +320,6 @@ export function samePlanModel(ctx: ExtensionContext): FreshPlanModel {
 }
 
 type WithOptionalPlanModel<T> = Omit<T, "planModel"> & { planModel?: FreshPlanModel };
-
-/** Supply the controller's default fresh model unless the test supplies one. */
-export function showPlanModeMenu(
-	ctx: ExtensionContext,
-	options: WithOptionalPlanModel<Parameters<typeof showPlanModeMenuWithModel>[1]>,
-) {
-	return showPlanModeMenuWithModel(ctx, { planModel: samePlanModel(ctx), ...options });
-}
 
 /** Supply the controller's default fresh model unless the test supplies one. */
 export function showReadyPlanMenu(

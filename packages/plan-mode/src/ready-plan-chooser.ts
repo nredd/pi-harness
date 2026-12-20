@@ -16,7 +16,8 @@ export const READY_PLAN_ACTIONS = [
 /** One action the ready-plan chooser can resolve to. */
 export type ReadyPlanAction = (typeof READY_PLAN_ACTIONS)[number];
 
-const READY_PLAN_LABELS: Record<ReadyPlanAction, string> = {
+/** The label of each ready-plan action, shared by the chooser and the selector RPC hosts get. */
+export const READY_PLAN_LABELS: Record<ReadyPlanAction, string> = {
 	show: "Show latest proposed plan",
 	"implement-here": "Implement here",
 	"implement-fresh": "Start fresh and implement",
@@ -52,9 +53,11 @@ const DESCRIPTION_GAP = 3;
 const LABEL_WIDTH = widest(Object.values(READY_PLAN_LABELS));
 const NUMBERED_WIDTH = CURSOR_WIDTH + NUMBER_WIDTH + LABEL_WIDTH;
 const DESCRIBED_WIDTH = NUMBERED_WIDTH + DESCRIPTION_GAP + widest(Object.values(READY_PLAN_DESCRIPTIONS));
-// Rows the chooser cannot have: the host keeps one transcript row, and its footer takes two rows
-// plus one for the Plan status. The host clips a taller component from the bottom.
-const RESERVED_ROWS = 4;
+// A fixed allowance, not the host's layout: the host passes a component no height and nothing public
+// measures the footer an extension may have replaced. One transcript row and four rows under the
+// chooser cover stock's footer (two rows and a status row) and a footer of two rows, a quota row and
+// a status row. Past that the host takes rows from the bottom of the chooser and of the footer.
+const ROW_ALLOWANCE = 5;
 
 interface ChooserLine {
 	text: string;
@@ -78,9 +81,10 @@ function heading(width: number, theme: Theme, keybindings: KeybindingsManager, p
 	const down = arrow("tui.select.down", "down", "↓");
 	const move = up.length + down.length === 2 ? up + down : `${up}/${down}`;
 	const stay = cancel ? [`${cancel} stay`] : [];
+	const pick = `1-${READY_PLAN_ACTIONS.length} pick`;
 	const hints = [
-		[`${move} move`, "1-8 pick", `${confirm} select`, ...stay, "ctrl+g edit"],
-		[`${move} move`, "1-8 pick", `${confirm} select`, ...stay],
+		[`${move} move`, pick, `${confirm} select`, ...stay, "ctrl+g edit"],
+		[`${move} move`, pick, `${confirm} select`, ...stay],
 		[`${move} move`, `${confirm} select`, ...stay],
 	].map((parts) => parts.join(" · "));
 	const room = width - visibleWidth(title);
@@ -146,7 +150,7 @@ export async function chooseReadyPlanAction(ctx: ExtensionContext): Promise<Read
 					targets = [];
 					if (width <= 0) return [];
 					const rows = Number.isFinite(tui.terminal.rows) ? Math.floor(tui.terminal.rows) : 24;
-					const maxRows = Math.max(1, rows - RESERVED_ROWS);
+					const maxRows = Math.max(1, rows - ROW_ALLOWANCE);
 					const current = READY_PLAN_ACTIONS[selected];
 					const spaced: ChooserLine[] = [];
 					for (const [index, action] of READY_PLAN_ACTIONS.entries()) {
