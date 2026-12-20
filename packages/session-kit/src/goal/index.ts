@@ -13,6 +13,7 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
+import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import {
 	applyUpdate,
@@ -39,11 +40,6 @@ const STATUS_KEY = "session-kit-goal";
 /** How long a goal that skipped its nudge for subagents waits for their notice before waking itself. */
 export const WAKE_MS = 4_000;
 const SUBCOMMANDS = ["status", "pause", "resume", "clear"];
-/**
- * The deferred-context engine's question: which tools is their own extension keeping inactive?
- * Answering it stops an `alwaysActive` pin from forcing `goal_update` back on every request.
- */
-export const WITHHELD_TOOLS_CHANNEL = "deferred-tools:withheld";
 
 interface UsageLike {
 	input?: number;
@@ -92,15 +88,23 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
-	// This extension alone decides when the goal tool is offered, and says so when asked.
+	// This extension alone decides when the goal tool is offered, and says so when asked. It
+	// listens from registration: an engine loaded first asks before this session's `session_start`.
 	let withheld = true;
-	let stopAnswering = (): void => {};
+	let stopAnswering: (() => void) | undefined;
 	const answerWithheld = (): void => {
-		stopAnswering = pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
-			const names = (query as { names?: unknown } | undefined)?.names;
-			if (withheld && names instanceof Set) names.add(GOAL_TOOL);
+		stopAnswering ??= pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
+			const asked = query as Partial<WithheldToolsQuery> | undefined;
+			if (!withheld || asked?.version !== 1 || !(asked.names instanceof Set)) return;
+			// A child session hides the tool; it has nothing to withhold.
+			if (!isChildSession(pi)) asked.names.add(GOAL_TOOL);
 		});
 	};
+	const stopWithheld = (): void => {
+		stopAnswering?.();
+		stopAnswering = undefined;
+	};
+	answerWithheld();
 
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const want = goal?.status === "active" && !isChildSession(pi) && !planModeActive(ctx);
@@ -149,12 +153,14 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		clearWake();
 		skippedForAgents = false;
 		tracker.dispose();
-		stopAnswering();
 		goal = undefined;
 		shared.goalActive = false;
 		shared.reconcilePlanMode = guardPlanMode;
 		shared.getGoal = getGoal;
-		if (isChildSession(pi)) return;
+		if (isChildSession(pi)) {
+			stopWithheld();
+			return;
+		}
 		tracker.attach(pi.events);
 		answerWithheld();
 		goal = restoreGoal(ctx.sessionManager.getBranch());
@@ -177,7 +183,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	pi.on("session_shutdown", () => {
 		clearWake();
 		tracker.dispose();
-		stopAnswering();
+		stopWithheld();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
 		shared.getGoal = undefined;

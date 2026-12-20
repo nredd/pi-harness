@@ -25,6 +25,18 @@ export interface StepsSnapshot {
 /** Event channel for querying the current session's step snapshot. */
 export const STEPS_QUERY_EVENT = "pi-harness:steps:v1:query";
 
+/**
+ * Question the deferred-context engine asks on each synchronize: which tools is their own
+ * extension keeping inactive? An owner adds the name to `names` while it withholds the tool.
+ */
+export interface WithheldToolsQuery {
+	version: 1;
+	names: Set<string>;
+}
+
+/** Event channel for the deferred-context engine's withheld-tools question. */
+export const WITHHELD_TOOLS_CHANNEL = "pi-harness:deferred-tools:v1:withheld";
+
 /** Task category exposed through the unified task snapshot contract. */
 export type ExternalTaskKind = "command" | "monitor" | "schedule";
 

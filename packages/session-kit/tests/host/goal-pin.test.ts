@@ -27,8 +27,16 @@ afterEach(async () => {
 	home = undefined;
 });
 
+/** `preset` is the order the preset's package list loads the two extensions in. */
+type Order = "preset" | "kit first";
+const ORDERS: Order[] = ["preset", "kit first"];
+const PINNED = { alwaysActive: ["goal_update"], neverDefer: ["goal_update"] };
+
+/** Every active-tool list the session held: after each write, starting with the bound session. */
+let lists: string[][] = [];
+
 /** A real session with the goal extension and the deferred-context engine under `policy`. */
-async function start(policy: Record<string, unknown>) {
+async function start(policy: Record<string, unknown>, order: Order) {
 	home = isolateStackHome();
 	const agentDir = join(home.root, "agent");
 	mkdirSync(agentDir, { recursive: true });
@@ -36,6 +44,8 @@ async function start(policy: Record<string, unknown>) {
 		join(agentDir, "deferred-tools.json"),
 		JSON.stringify({ deferByDefault: true, promotionLifetime: "session", ...policy }),
 	);
+	const kit = createSessionKit({ config: configFor("goal"), agentDir, clock: new FakeClock() });
+	const engine = await loadExtension("deferred-context-engine");
 	const loader = new DefaultResourceLoader({
 		cwd: home.root,
 		agentDir,
@@ -44,20 +54,28 @@ async function start(policy: Record<string, unknown>) {
 		noSkills: true,
 		noThemes: true,
 		noContextFiles: true,
-		extensionFactories: [
-			createSessionKit({ config: configFor("goal"), agentDir, clock: new FakeClock() }),
-			await loadExtension("deferred-context-engine"),
-		],
+		extensionFactories: order === "preset" ? [engine, kit] : [kit, engine],
 	});
 	await loader.reload();
 	h = await createHarness({ cwd: home.root, resourceLoader: loader });
-	await h.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext() });
-	return h;
+	const session = h.session;
+	const write = session.setActiveToolsByName.bind(session);
+	lists = [];
+	vi.spyOn(session, "setActiveToolsByName").mockImplementation((names) => {
+		write(names);
+		lists.push(session.getActiveToolNames());
+	});
+	const notices: string[] = [];
+	const uiContext = createTestUiContext();
+	uiContext.notify = (message) => void notices.push(message);
+	await session.bindExtensions({ mode: "rpc", uiContext });
+	lists.push(session.getActiveToolNames());
+	return { harness: h, notices };
 }
 
 /** The tool list of each provider request across two idle turns, a goal and two more idle turns. */
-async function goalLifetime(policy: Record<string, unknown>): Promise<string[][]> {
-	const harness = await start(policy);
+async function goalLifetime(policy: Record<string, unknown>, order: Order): Promise<string[][]> {
+	const { harness } = await start(policy, order);
 	const offered: string[][] = [];
 	const listTools: FauxResponseFactory = (context) => {
 		offered.push(getCurrentTools(context.messages).map((tool) => tool.name));
@@ -79,8 +97,8 @@ async function goalLifetime(policy: Record<string, unknown>): Promise<string[][]
 	return offered;
 }
 
-it("offers a pinned goal tool only while a goal runs, with the same list on idle turns", async () => {
-	const offered = await goalLifetime({ alwaysActive: ["goal_update"], neverDefer: ["goal_update"] });
+it.each(ORDERS)("offers a pinned goal tool only while a goal runs, idle lists alike (%s)", async (order) => {
+	const offered = await goalLifetime(PINNED, order);
 	expect(offered).toHaveLength(6);
 	const [one, two, during, afterComplete, three, four] = offered;
 	expect(one).toContain("search_tools");
@@ -93,10 +111,25 @@ it("offers a pinned goal tool only while a goal runs, with the same list on idle
 	expect(four).toEqual(one);
 });
 
-it("offers the same lists without the pin", async () => {
-	const pinned = await goalLifetime({ alwaysActive: ["goal_update"], neverDefer: ["goal_update"] });
+it.each(ORDERS)("never activates a pinned goal tool from session start on (%s)", async (order) => {
+	const { harness, notices } = await start(PINNED, order);
+	harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+	for (const prompt of ["one", "two"]) {
+		await harness.session.prompt(prompt);
+		await harness.session.waitForIdle();
+	}
+	expect(lists.length).toBeGreaterThan(0);
+	expect(lists.filter((list) => list.includes("goal_update"))).toEqual([]);
+	expect(notices.filter((notice) => notice.includes("alwaysActive pins withheld"))).toEqual([
+		"CAUTION: alwaysActive pins withheld tools=[goal_update] -- each is activated only by its own extension, " +
+			"so the pin does nothing while it is withheld. Remove the pin; neverDefer alone keeps a tool from being deferred",
+	]);
+});
+
+it.each(ORDERS)("offers the same lists without the pin (%s)", async (order) => {
+	const pinned = await goalLifetime(PINNED, order);
 	await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 	h?.cleanup();
 	home?.cleanup();
-	expect(await goalLifetime({ neverDefer: ["goal_update"] })).toEqual(pinned);
+	expect(await goalLifetime({ neverDefer: ["goal_update"] }, order)).toEqual(pinned);
 });

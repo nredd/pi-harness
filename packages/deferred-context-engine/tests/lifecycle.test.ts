@@ -468,8 +468,9 @@ describe("pins an extension manages itself", () => {
 		const state = { withheld: true, asked: [] as string[] };
 		const events = {
 			emit: (channel: string, data: unknown) => {
-				state.asked.push(channel);
-				if (state.withheld) (data as { names: Set<string> }).names.add("goal_tool");
+				const query = data as { version: number; names: Set<string> };
+				state.asked.push(`${channel}@${query.version}`);
+				if (state.withheld) query.names.add("goal_tool");
 			},
 		};
 		const h = await host(config, [tool("goal_tool"), tool("alpha")], { start: false, events });
@@ -486,7 +487,8 @@ describe("pins an extension manages itself", () => {
 
 	it("leaves a withheld pin inactive on every request and follows its owner", async () => {
 		const { h, state } = await owned(PINNED);
-		expect(new Set(state.asked)).toEqual(new Set([WITHHELD_TOOLS_CHANNEL]));
+		expect(new Set(state.asked)).toEqual(new Set(["pi-harness:deferred-tools:v1:withheld@1"]));
+		expect(WITHHELD_TOOLS_CHANNEL).toBe("pi-harness:deferred-tools:v1:withheld");
 		const idle = await turn(h);
 		expect(idle).not.toContain("goal_tool");
 		expect(await turn(h)).toEqual(idle);
