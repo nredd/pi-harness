@@ -9,13 +9,14 @@ import { collectedProviders, collectorFor } from "../src/collectors.ts";
 import { type ConfigResult, type Profile, parseConfigDocument, type WindowConfig } from "../src/config.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { AllowanceCooldown, DEFAULT_ALLOWANCE_COOLDOWN_MS, ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatScore } from "../src/explain.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
 import { automaticProfiles, resolveFamilies } from "../src/families.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { refKey } from "../src/model-ref.ts";
 import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainingMetric } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import { type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 

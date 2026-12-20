@@ -17,7 +17,7 @@ import type { UsageMeter, UsageSnapshot, UsageSpanSource, UsageWindow } from "./
 export const MAX_VIRTUAL_USAGE_BYTES = 256 * 1024;
 const BUCKET_MS = 60_000;
 const MAX_RETENTION_MS = 35 * 24 * 60 * 60_000;
-const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
+export const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
 
 const WEEKDAY_INDEX: Readonly<Record<DayOfWeek, number>> = {
 	sunday: 0,

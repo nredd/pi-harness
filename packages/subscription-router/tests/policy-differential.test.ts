@@ -9,8 +9,10 @@ import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatCause, formatDecision } from "../src/explain.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
-import { formatDecision, type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
+import type { DecisionCause } from "../src/policy.ts";
+import { type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
 import { type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { type UsageDecision, UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { ExhaustionTracker as LegacyTracker } from "./fixtures/legacy-oracle/exhaustion.ts";
@@ -265,6 +267,18 @@ function legacyPick(picked: PickResult) {
 	return legacy;
 }
 
+/** A record without the `cause` #1874 added beside the keys the oracle writes. */
+function legacyRecord(decision: RouteDecision) {
+	const { cause, ...legacy } = decision;
+	void cause;
+	return legacy;
+}
+
+/** A record the oracle never wrote: the previous model kept without scoring. */
+function keptUnscored(decision: RouteDecision): boolean {
+	return decision.cause.kind === "kept" && decision.cause.by !== "margin";
+}
+
 /** Capture the entire public error payload, without relying on cross-implementation instanceof. */
 async function outcome(call: () => Promise<unknown>) {
 	try {
@@ -298,6 +312,8 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 	let nonBestIncumbents = 0;
 	const reasons = new Set<string>();
 	const strategies = new Set<string>();
+	const causes = new Map<DecisionCause["kind"], number>();
+	let keptRecords = 0;
 	for (let index = 0; index < CASES; index++) {
 		const state = input(random);
 		const before = structuredClone(state);
@@ -323,12 +339,39 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 		const profiles = new Map([[state.profile.id, state.profile]]);
 		for (const ref of [`router/${state.profile.id}`, refKey(state.failed), "router/unknown", "malformed"])
 			expect(h.current.admit(ref, profiles, h.currentEnv), label).toEqual(h.oracle.admit(ref, profiles, h.oracleEnv));
-		expect(await outcome(() => h.current.route(state.profile, h.currentRequest, h.currentEnv)), label).toEqual(
-			await outcome(() => h.oracle.route(state.profile, h.oracleRequest, h.oracleEnv)),
-		);
-		expect(h.currentDecisions, label).toEqual(h.oracleDecisions);
-		expect(JSON.stringify(h.currentDecisions), label).toBe(JSON.stringify(h.oracleDecisions));
-		expect(h.currentDecisions.map(formatDecision), label).toEqual(h.oracleDecisions.map(legacyFormatDecision));
+		const routed = await outcome(() => h.current.route(state.profile, h.currentRequest, h.currentEnv));
+		expect(routed, label).toEqual(await outcome(() => h.oracle.route(state.profile, h.oracleRequest, h.oracleEnv)));
+		// Approved cut (#1874): every record also says its `cause`, and a previous model kept without scoring, which
+		// the oracle never recorded, is recorded with no candidates. The keys the oracle writes keep its bytes.
+		const scored = h.currentDecisions.filter((decision) => !keptUnscored(decision));
+		expect(scored.map(legacyRecord), label).toEqual(h.oracleDecisions);
+		expect(JSON.stringify(scored.map(legacyRecord)), label).toBe(JSON.stringify(h.oracleDecisions));
+		for (const [at, decision] of scored.entries()) {
+			const [head, ...rows] = formatDecision(decision).split("\n");
+			const [oracleHead, ...oracleRows] = legacyFormatDecision(h.oracleDecisions[at] as LegacyDecision).split("\n");
+			expect(head, label).toBe(`${oracleHead?.slice(0, -1)}; ${formatCause(decision.cause)})`);
+			expect(rows, label).toEqual(oracleRows);
+			causes.set(decision.cause.kind, (causes.get(decision.cause.kind) ?? 0) + 1);
+		}
+		const kept = h.currentDecisions.filter(keptUnscored);
+		keptRecords += kept.length;
+		if (kept.length) {
+			const previous = state.incumbent as ModelRef;
+			expect(h.oracleDecisions, label).toEqual([]);
+			expect(routed, label).toMatchObject({ ok: true, value: { model: previous } });
+			expect(kept, label).toEqual([
+				{
+					at: NOW,
+					profile: state.profile.id,
+					strategy: state.profile.strategy ?? "ordered",
+					reason: state.reason,
+					chosen: refKey(previous),
+					candidates: [],
+					blocked: [],
+					cause: { kind: "kept", by: state.reason },
+				},
+			]);
+		}
 		expect(h.current.admit(`router/${state.profile.id}`, profiles, h.currentEnv), label).toEqual(
 			h.oracle.admit(`router/${state.profile.id}`, profiles, h.oracleEnv),
 		);
@@ -354,6 +397,8 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 	expect(nonBestIncumbents).toBeGreaterThan(100);
 	expect([...reasons].sort()).toEqual(["continuation", "direct", "user"]);
 	expect([...strategies].sort()).toEqual(["balanced", "omitted", "ordered"]);
+	expect(keptRecords).toBeGreaterThan(100);
+	for (const kind of ["ranked-first", "switched", "kept"] as const) expect(causes.get(kind), kind).toBeGreaterThan(50);
 }, 30_000);
 
 it("credits.unlimited no longer outranks measured windows or bypasses exhausted windows (#1794)", () => {

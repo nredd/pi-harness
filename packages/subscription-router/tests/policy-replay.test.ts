@@ -1,14 +1,22 @@
 /**
  * Replay check (#1873): every `router:decision` entry persisted in `tests/fixtures/policy-replay.json` recomputes to
- * itself from its frame's observation. The entries are recorded bytes. Never regenerate one to make a change pass:
- * a change that moves one replaces it and records the approved cut in the README.
+ * itself from its frame's observation, its `cause` and compared scores included (#1874). The entries are recorded
+ * bytes. Never regenerate one to make a change pass: a change that moves one replaces it and records the approved
+ * cut in the README.
  */
 import { readFileSync } from "node:fs";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import type { ChainEntry } from "../src/config.ts";
 import { refKey } from "../src/model-ref.ts";
-import { compilePolicy, evaluateObservation, fromCompiledV1, type PolicyEvaluation } from "../src/policy.ts";
+import {
+	compilePolicy,
+	type DecisionCause,
+	evaluateObservation,
+	fromCompiledV1,
+	type PolicyEvaluation,
+	type PublishedScore,
+} from "../src/policy.ts";
 import { type RouteDecision, toLegacyDecision } from "../src/router.ts";
 import { FairnessSimulation, type ReplayFrame } from "./fixtures/fairness-simulator.ts";
 
@@ -70,43 +78,84 @@ describe("persisted decisions", () => {
 		expect(new Set(persisted.map(({ decision }) => decision.evaluation?.override))).toEqual(
 			new Set([undefined, "none", "sticky"]),
 		);
+		expect([...new Set(persisted.map(({ decision }) => decision.cause.kind))].sort()).toEqual([
+			"kept",
+			"ranked-first",
+			"switched",
+		]);
+		// A legacy entry kept without scoring, and a spread metric's two readings.
+		expect(persisted.filter(({ decision }) => !decision.evaluation && !decision.candidates.length)).toHaveLength(3);
+		expect(persisted.some(({ decision }) => decision.candidates.some((candidate) => candidate.spread))).toBe(true);
 	});
 
 	it.each(persisted)("frame $index under $policy recomputes to itself", ({ frame, decision }) => {
 		const { profile, env, observation } = observe(frame, decision);
 		const recorded = decision.evaluation;
+		/** `Router.decide` calls a first-ranked model that is not the request's previous one `switched`. */
+		const said = (cause: DecisionCause, chosen: string | null, previous: string | undefined): DecisionCause =>
+			cause.kind === "ranked-first" && previous !== undefined && chosen !== previous ? { kind: "switched" } : cause;
 		if (!recorded) {
-			// A legacy entry carries no policy: its strategy names the spec, and its evaluation was told neither the
-			// request's reason nor, except for a balanced user prompt, its previous model.
-			const previous =
-				decision.reason === "user" && decision.strategy === "balanced" && frame.previous !== undefined
-					? refKey(profile.chain[frame.previous] as ChainEntry)
-					: undefined;
-			const { evaluation } = evaluateObservation(compilePolicy(profile), observation, {
-				reason: "user",
-				...(previous ? { previous } : {}),
-			});
-			const { at, profile: id, strategy, reason, ...lists } = decision;
+			// A legacy entry carries no policy: its strategy names the spec, and the frame its request.
+			const spec = compilePolicy(profile);
+			const previous = frame.previous === undefined ? undefined : refKey(profile.chain[frame.previous] as ChainEntry);
+			const open = observation.members.some(
+				(member) => refKey(member.ref) === previous && member.filters.every(({ result }) => result.outcome === "pass"),
+			);
+			const { at, profile: id, strategy, reason, ...rest } = decision;
 			expect({ at, id, strategy, reason }).toEqual({ at: frame.at, id: profile.id, strategy, reason: frame.reason });
-			expect(JSON.stringify(legacyLists(evaluation))).toBe(JSON.stringify(lists));
+			if (open && spec.affinity.keep.includes(frame.reason)) {
+				// Kept without scoring: the record lists no candidate and says which rule kept the model.
+				expect(rest).toEqual({
+					chosen: previous,
+					candidates: [],
+					blocked: [],
+					cause: { kind: "kept", by: frame.reason },
+				});
+				return;
+			}
+			// A scored legacy evaluation is told the request's reason, and its previous model only for a balanced
+			// user prompt.
+			const incumbent = reason === "user" && strategy === "balanced" ? previous : undefined;
+			const { evaluation, cause } = evaluateObservation(spec, observation, {
+				reason: frame.reason,
+				...(incumbent ? { previous: incumbent } : {}),
+			});
+			expect(JSON.stringify({ ...legacyLists(evaluation), cause: said(cause, evaluation.chosen, previous) })).toBe(
+				JSON.stringify(rest),
+			);
 			return;
 		}
 		// Only what the entry itself carries, plus the observation, decides it again.
-		const { evaluation, cause } = evaluateObservation(fromCompiledV1(recorded.policy), observation, {
+		const { evaluation, cause, scores, compared } = evaluateObservation(fromCompiledV1(recorded.policy), observation, {
 			reason: recorded.reason,
 			...(recorded.previous === null ? {} : { previous: recorded.previous }),
 			caller: recorded.caller,
 		});
 		expect(JSON.stringify(evaluation)).toBe(JSON.stringify(recorded));
-		const entry = profile.chain.find((item) => refKey(item) === evaluation.chosen) as ChainEntry;
+		const resolved = (row: { index: number }) => {
+			const entry = profile.chain[row.index] as ChainEntry;
+			return { entry, model: env.resolve(entry) as Model<Api> };
+		};
 		const recomputed = toLegacyDecision(
 			{
 				profile: decision.profile,
 				strategy: decision.strategy,
 				reason: recorded.reason as RouteDecision["reason"] & ("user" | "direct" | "continuation"),
-				chosen: { entry, model: env.resolve(entry) as Model<Api> },
-				cause,
-				candidates: [],
+				chosen: resolved(evaluation.members.find((row) => row.model === evaluation.chosen) as { index: number }),
+				cause: said(cause, evaluation.chosen, recorded.previous ?? undefined),
+				...(compared ? { compared } : {}),
+				// Each open member's published score, in chain order.
+				candidates: evaluation.members.flatMap((row, at) =>
+					row.eligible
+						? [
+								{
+									...resolved(row),
+									...(scores[at] as PublishedScore),
+									...(row.snapshot.ageMs === null ? {} : { ageMs: row.snapshot.ageMs }),
+								},
+							]
+						: [],
+				),
 				blocked: [],
 				evaluation,
 			},

@@ -1,0 +1,301 @@
+/** Status, explain and the decision log print the score and the cause a `Decision` carries (#1874). */
+import type { Api, Model } from "@earendil-works/pi-ai";
+import {
+	type ExtensionCommandContext,
+	type ModelRoute,
+	type ModelRouteRequest,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { describe, expect, it, vi } from "vitest";
+import type { Profile, WindowConfig } from "../src/config.ts";
+import { forecastOf, formatCause, formatDecision, formatProfile, formatScore } from "../src/explain.ts";
+import { createSubscriptionRouter } from "../src/index.ts";
+import type { PolicyV1 } from "../src/policy.ts";
+import type { Explanation, RouteDecision } from "../src/router.ts";
+import type { QuotaScore } from "../src/selection.ts";
+import { CACHE_TTL_MS } from "../src/usage.ts";
+import { VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { CachedUsage, Clock } from "./fixtures/router.ts";
+
+/** Collected usage, a window declared in config and counted locally, and no usage source at all. */
+const A = { provider: "provider-a", id: "model-x" };
+const B = { provider: "provider-b", id: "model-y" };
+const LOCAL = { provider: "provider-c", id: "model-z" };
+const UNMEASURED = { provider: "provider-d", id: "model-w" };
+const MODELS = [A, B, LOCAL, UNMEASURED];
+const DECLARED: WindowConfig[] = [
+	{ name: "daily", kind: "rolling", durationMinutes: 1_440, unit: "requests", scope: "provider", limits: 100 },
+];
+const START = "2030-01-01T00:00:00Z";
+
+const modelOf = (entry: { provider: string; id: string }): Model<Api> =>
+	({ ...entry, api: "test" }) as unknown as Model<Api>;
+
+const diversity: PolicyV1 = { version: 1, kind: "diversity-balanced" };
+
+type Route = (request: ModelRouteRequest, ctx: unknown) => Promise<ModelRoute>;
+
+/** A real extension over a frozen clock: `provider-a` 40% used, `provider-b` 50% used, both collected. */
+async function extension(profile: Omit<Profile, "id" | "name">) {
+	const sessionManager = SessionManager.inMemory();
+	const clock = new Clock();
+	const usage = new CachedUsage(clock);
+	usage.set(A.provider, 40);
+	usage.set(B.provider, 50);
+	const registerVirtualModel = vi.fn();
+	const { pi, commands, handlers } = createRecordingPi({ overrides: { registerVirtualModel } });
+	await createSubscriptionRouter({
+		config: {
+			ok: true,
+			profiles: [{ id: "default", name: "default", ...profile }],
+			providers: { [LOCAL.provider]: { windows: DECLARED } },
+		},
+		usage,
+		virtualUsage: new VirtualUsageLedger(undefined, clock.now),
+		now: clock.now,
+	})(pi);
+	const notify = vi.fn();
+	const entries: RouteDecision[] = [];
+	const ctx = {
+		scopedModels: [],
+		ui: { notify },
+		model: modelOf({ provider: "router", id: "default" }),
+		sessionManager,
+		session: { sessionManager },
+		appendEntry: (_type: string, data: RouteDecision) => entries.push(data),
+		modelRegistry: {
+			getAvailable: () => MODELS.map(modelOf),
+			find: (provider: string, id: string) =>
+				MODELS.some((entry) => entry.provider === provider && entry.id === id) ? modelOf({ provider, id }) : undefined,
+			hasConfiguredAuth: () => true,
+		},
+	} as unknown as ExtensionCommandContext;
+	await handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
+	const route = registerVirtualModel.mock.calls[0]?.[0].route as Route;
+	return {
+		usage,
+		entries,
+		/** Route one request and record its answer the way the host does. */
+		turn: async (reason: "user" | "continuation", previous?: { provider: string; id: string }): Promise<string> => {
+			const routed = await route(
+				{
+					model: modelOf({ provider: "router", id: "default" }),
+					thinkingLevel: "medium",
+					reason,
+					messages: [],
+					...(previous ? { previous: { model: modelOf(previous) } } : {}),
+				},
+				ctx,
+			);
+			sessionManager.appendMessage({ role: "user", content: "prompt", timestamp: 0 });
+			sessionManager.appendMessage({
+				...fauxAssistantMessage("answer"),
+				provider: routed.model.provider,
+				model: routed.model.id,
+			});
+			return `${routed.model.provider}/${routed.model.id}`;
+		},
+		command: async (action: string): Promise<string[]> => {
+			await commands.get("router")?.handler(action, ctx);
+			return String(notify.mock.calls.at(-1)?.[0]).split("\n");
+		},
+		/** `/router status` from the profile's line on: usage lines for the session's providers come first. */
+		status: async (): Promise<string[]> => {
+			await commands.get("router")?.handler("status", ctx);
+			const lines = String(notify.mock.calls.at(-1)?.[0]).split("\n");
+			return lines.slice(lines.findIndex((line) => line.startsWith("router/default ")));
+		},
+	};
+}
+
+describe("/router status", () => {
+	it("prints the unpenalized score a warm diversity turn was decided on, for both members", async () => {
+		const h = await extension({ chain: [A, B], policy: diversity });
+		// A fresh session ranks on the spread value, printed beside its base and spread.
+		expect(await h.status()).toEqual([
+			"router/default (diversity-balanced) -> provider-a/model-x",
+			"  provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly",
+			"  provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly",
+		]);
+		expect(await h.turn("user")).toBe("provider-a/model-x");
+
+		// That dispatch heats `provider-a`: a new session now goes to `provider-b`, on the lower spread value.
+		// This session is warm, so its next prompt compares the unspread base, where `provider-a` is still first.
+		expect(await h.status()).toEqual([
+			"router/default (diversity-balanced) -> provider-b/model-y",
+			"  provider-a/model-x: score 0.300 (base 0.600 x spread 0.500), limiting weekly",
+			"  provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly",
+			"this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):",
+			"  next prompt -> provider-a/model-x (ranked first on unspread base scores)",
+			"  next tool continuation -> provider-a/model-x (kept: continuations stay on the model that last answered)",
+			"last decisions (newest last):",
+			`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first)`,
+			"    provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly, data 0m old",
+			"    provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly, data 0m old",
+		]);
+
+		// The warm turn is decided on 0.600 against 0.500, and the log prints those for both members: the chosen
+		// model no longer shows the lower number (its spread value, 0.300 against 1.000).
+		expect(await h.turn("user", A)).toBe("provider-a/model-x");
+		expect((await h.status()).slice(-3)).toEqual([
+			`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first on unspread base scores)`,
+			"    provider-a/model-x: score 0.600 (unspread base; value 0.300, spread 0.500), limiting weekly, data 0m old",
+			"    provider-b/model-y: score 0.500 (unspread base; value 1.000, spread 2.000), limiting weekly, data 0m old",
+		]);
+
+		// A warm session held by the margin says which scores it compared and the threshold to move.
+		h.usage.set(A.provider, 45);
+		h.usage.set(B.provider, 40);
+		expect((await h.status())[4]).toBe(
+			"  next prompt -> provider-a/model-x (kept: within the switch margin on unspread base scores (0.550 against 0.600, moves above 0.660))",
+		);
+		// Past the margin it moves, and with every model exhausted the forecast names no route.
+		h.usage.set(A.provider, 60);
+		expect((await h.status())[4]).toBe(
+			"  next prompt -> provider-b/model-y (switched: ranked first on unspread base scores)",
+		);
+		h.usage.set(A.provider, 100);
+		h.usage.set(B.provider, 100);
+		expect((await h.status()).slice(0, 6)).toEqual([
+			"router/default (diversity-balanced) -> exhausted",
+			"  provider-a/model-x: weekly exhausted",
+			"  provider-b/model-y: weekly exhausted",
+			"this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):",
+			"  next prompt -> exhausted (every model is unavailable)",
+			"  next tool continuation -> exhausted (every model is unavailable)",
+		]);
+	});
+
+	it("records a legacy continuation kept without scoring, with its cause and no score", async () => {
+		const h = await extension({ chain: [A, B], strategy: "balanced" });
+		expect(await h.turn("user")).toBe("provider-a/model-x");
+		h.usage.set(A.provider, 90);
+		expect(await h.turn("continuation", A)).toBe("provider-a/model-x");
+		expect((await h.status()).slice(-4)).toEqual([
+			`${START} router/default user -> provider-a/model-x (balanced; ranked first)`,
+			"    provider-a/model-x: score 0.600, limiting weekly, data 0m old",
+			"    provider-b/model-y: score 0.500, limiting weekly, data 0m old",
+			`${START} router/default continuation -> provider-a/model-x (balanced; kept: continuations stay on the model that last answered)`,
+		]);
+		// The session log holds the first pick only: the kept model is the one already persisted.
+		expect(h.entries.map((entry) => entry.cause)).toEqual([{ kind: "ranked-first" }]);
+	});
+
+	it("prints a reason and no number for a provider with no usage reading", async () => {
+		const h = await extension({ chain: [UNMEASURED, LOCAL, A], policy: diversity });
+		expect(await h.status()).toEqual([
+			"router/default (diversity-balanced) -> provider-c/model-z",
+			"  provider-d/model-w: fallback: usage missing",
+			"  provider-c/model-z: score 2.000 (base 1.000 x spread 2.000), limiting daily (local)",
+			"  provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly",
+		]);
+		expect(await h.turn("user")).toBe("provider-c/model-z");
+		expect((await h.status()).at(-3)).toBe("    provider-d/model-w: fallback: usage missing, no data");
+	});
+});
+
+describe("/router explain", () => {
+	it("reports each reading's real TTL and the cause of the decision", async () => {
+		const h = await extension({ chain: [A, LOCAL, UNMEASURED], policy: { version: 1, kind: "remaining-balanced" } });
+		const explained = JSON.parse((await h.command("explain default --json")).join("\n")) as Explanation;
+		// A collected reading lives for the collector cache's TTL and a locally counted one for the ledger's; a
+		// member with no reading reports the TTL a collected one would have.
+		expect(explained.members.map(({ model, snapshot }) => [model, snapshot.status, snapshot.ttlMs])).toEqual([
+			["provider-a/model-x", "available", CACHE_TTL_MS],
+			["provider-c/model-z", "available", VIRTUAL_SNAPSHOT_TTL_MS],
+			["provider-d/model-w", "missing", CACHE_TTL_MS],
+		]);
+		expect([CACHE_TTL_MS, VIRTUAL_SNAPSHOT_TTL_MS]).toEqual([300_000, 60_000]);
+		expect(explained).toMatchObject({ chosen: "provider-c/model-z", cause: { kind: "ranked-first" } });
+		expect((await h.command("explain default"))[0]).toBe(
+			"Cached fresh-dispatch forecast router/default -> provider-c/model-z (ranked first)",
+		);
+
+		// A legacy profile re-reads blocked members for display and still reports the decision's cause.
+		const legacy = await extension({ chain: [A, B], strategy: "balanced" });
+		legacy.usage.set(A.provider, 100);
+		legacy.usage.set(B.provider, 100);
+		const [head, ...json] = await legacy.command("explain default");
+		expect(head).toBe("Cached fresh-dispatch forecast router/default -> exhausted (every model is unavailable)");
+		expect(JSON.parse(json.join("\n"))).toMatchObject({ chosen: null, cause: { kind: "exhausted" } });
+	});
+});
+
+describe("renderers", () => {
+	const measured = (score: number, extra: Partial<Extract<QuotaScore, { kind: "measured" }>> = {}): QuotaScore => ({
+		kind: "measured",
+		score,
+		window: "weekly",
+		...extra,
+	});
+	const unknown: QuotaScore = { kind: "fallback", reason: "usage missing" };
+
+	it("formatScore prints the compared score, then the other reading of a spread one", () => {
+		const spread = { value: 0.25, base: 0.5, factor: 0.5 };
+		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting weekly");
+		expect(formatScore(measured(0.25), spread, "value")).toBe(
+			"score 0.250 (base 0.500 x spread 0.500), limiting weekly",
+		);
+		expect(formatScore(measured(0.5), spread, "base")).toBe(
+			"score 0.500 (unspread base; value 0.250, spread 0.500), limiting weekly",
+		);
+		expect(formatScore(measured(0.5, { basis: "inferred", stale: 6 * 60_000 }), spread, "base")).toBe(
+			"~score 0.500 (unspread base; value 0.250, spread 0.500), limiting weekly (estimated), stale 6m",
+		);
+		expect(formatScore(measured(0.5, { basis: "observed" }))).toBe("score 0.500, limiting weekly (local)");
+		// No number for a member whose usage cannot rank, whatever else is passed.
+		expect(formatScore(unknown, spread, "base")).toBe("fallback: usage missing");
+	});
+
+	it("formatCause says what decided, from the cause alone", () => {
+		expect(formatCause({ kind: "ranked-first" })).toBe("ranked first");
+		expect(formatCause({ kind: "ranked-first" }, "value")).toBe("ranked first");
+		expect(formatCause({ kind: "switched" }, "base")).toBe("switched: ranked first on unspread base scores");
+		expect(formatCause({ kind: "exhausted" }, "base")).toBe("every model is unavailable");
+		expect(formatCause({ kind: "kept", by: "session" }, "base")).toBe(
+			"kept: this session stays on the model that last answered",
+		);
+		expect(formatCause({ kind: "kept", by: "direct" })).toBe(
+			"kept: direct requests stay on the model that last answered",
+		);
+		expect(
+			formatCause({ kind: "kept", by: "margin", incumbent: measured(0.5), best: measured(0.6), threshold: 0.6 }),
+		).toBe("kept: within the switch margin (0.500 against 0.600, moves above 0.600)");
+		// Unmeasured scores were not compared against a threshold, and none is printed.
+		expect(formatCause({ kind: "kept", by: "margin", incumbent: unknown, best: unknown })).toBe(
+			"kept: within the switch margin (fallback: usage missing against fallback: usage missing)",
+		);
+	});
+
+	it("formatDecision, formatProfile and forecastOf read one decision", async () => {
+		const h = await extension({ chain: [A, B], policy: diversity });
+		await h.turn("user");
+		const record = h.entries[0] as RouteDecision;
+		expect(formatDecision({ ...record, candidates: record.candidates.map(({ ageMs, ...rest }) => rest) })).toBe(
+			[
+				`${START} router/default user -> provider-a/model-x (diversity-balanced; ranked first)`,
+				"    provider-a/model-x: score 1.200 (base 0.600 x spread 2.000), limiting weekly, no data",
+				"    provider-b/model-y: score 1.000 (base 0.500 x spread 2.000), limiting weekly, no data",
+			].join("\n"),
+		);
+		const blocked = { entry: B, reason: "weekly exhausted", quota: true };
+		const exhausted = {
+			profile: "default",
+			strategy: "balanced" as const,
+			reason: "user" as const,
+			cause: { kind: "exhausted" as const },
+			candidates: [],
+			blocked: [blocked],
+		};
+		expect(formatProfile(exhausted)).toEqual([
+			"router/default (balanced) -> exhausted",
+			"  provider-b/model-y: weekly exhausted",
+		]);
+		expect(forecastOf(exhausted)).toEqual({ why: "every model is unavailable" });
+		expect(
+			forecastOf({ ...exhausted, chosen: { entry: A, model: modelOf(A) }, cause: { kind: "switched" }, blocked: [] }),
+		).toEqual({ chosen: "provider-a/model-x", why: "switched: ranked first" });
+	});
+});

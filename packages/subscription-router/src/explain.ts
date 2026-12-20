@@ -1,0 +1,90 @@
+/**
+ * Human-readable forms of a routing decision for `/router status` and `/router explain`. Every renderer reads a
+ * `Decision` or its `router:decision` record and computes nothing: each number printed is a field of that record,
+ * rounded. Never injected into the prompt.
+ */
+import { refKey } from "./model-ref.ts";
+import type { DecisionCause, ScoreReading, SpreadScore } from "./policy.ts";
+import { type Decision, isoSeconds, type RouteDecision } from "./router.ts";
+import type { QuotaScore } from "./selection.ts";
+
+const KEPT = {
+	continuation: "continuations stay",
+	direct: "direct requests stay",
+	session: "this session stays",
+} as const;
+
+/** A score's figure alone, or why it has none. */
+function figure(quota: QuotaScore): string {
+	return quota.kind === "measured" ? quota.score.toFixed(3) : `fallback: ${quota.reason}`;
+}
+
+/**
+ * One member's score as the request compared it. A member whose usage cannot rank prints its reason and no number.
+ * Under a spread metric the other reading follows in brackets: `spread` and `compared` are the decision's.
+ */
+export function formatScore(quota: QuotaScore, spread?: SpreadScore, compared?: ScoreReading): string {
+	if (quota.kind === "fallback") return `fallback: ${quota.reason}`;
+	const prefix = quota.basis === "inferred" ? "~" : "";
+	const basis = quota.basis === "inferred" ? " (estimated)" : quota.basis === "observed" ? " (local)" : "";
+	const stale = quota.stale === undefined ? "" : `, stale ${Math.floor(quota.stale / 60_000)}m`;
+	const readings = !spread
+		? ""
+		: compared === "base"
+			? ` (unspread base; value ${spread.value.toFixed(3)}, spread ${spread.factor.toFixed(3)})`
+			: ` (base ${spread.base.toFixed(3)} x spread ${spread.factor.toFixed(3)})`;
+	return `${prefix}score ${quota.score.toFixed(3)}${readings}, limiting ${quota.window}${basis}${stale}`;
+}
+
+/**
+ * Why a decision chose its model, from its `cause` alone: ranked first, switched, kept by which rule, or kept by
+ * the switch margin with the incumbent's score, the best challenger's and the threshold it had to exceed.
+ * `compared` is the decision's: a comparison on the unspread base says so.
+ */
+export function formatCause(cause: DecisionCause, compared?: ScoreReading): string {
+	const on = compared === "base" ? " on unspread base scores" : "";
+	if (cause.kind === "exhausted") return "every model is unavailable";
+	if (cause.kind === "ranked-first") return `ranked first${on}`;
+	if (cause.kind === "switched") return `switched: ranked first${on}`;
+	if (cause.by !== "margin") return `kept: ${KEPT[cause.by]} on the model that last answered`;
+	const threshold = cause.threshold === undefined ? "" : `, moves above ${cause.threshold.toFixed(3)}`;
+	return `kept: within the switch margin${on} (${figure(cause.incumbent)} against ${figure(cause.best)}${threshold})`;
+}
+
+/** Multi-line form of one `router:decision` record for `/router status`. */
+export function formatDecision(decision: RouteDecision): string {
+	const { cause, compared } = decision;
+	const lines = [
+		`${isoSeconds(decision.at)} router/${decision.profile} ${decision.reason} -> ${decision.chosen} (${decision.strategy}; ${formatCause(cause, compared)})`,
+	];
+	for (const c of decision.candidates) {
+		const age = c.ageMs === undefined ? "no data" : `data ${Math.floor(c.ageMs / 60_000)}m old`;
+		lines.push(`    ${c.model}: ${formatScore(c.quota, c.spread, compared)}, ${age}`);
+	}
+	for (const b of decision.blocked) lines.push(`    ${b.model}: ${b.reason}`);
+	return lines.join("\n");
+}
+
+/** The `/router status` lines of a profile's fresh-dispatch decision: its route, then every chain member. */
+export function formatProfile(decision: Decision): string[] {
+	const { chosen, compared } = decision;
+	return [
+		`router/${decision.profile} (${decision.strategy}) -> ${chosen ? refKey(chosen.entry) : "exhausted"}`,
+		...decision.candidates.map(
+			(candidate) => `  ${refKey(candidate.entry)}: ${formatScore(candidate.score, candidate.spread, compared)}`,
+		),
+		...decision.blocked.map((block) => `  ${refKey(block.entry)}: ${block.reason}`),
+	];
+}
+
+/** Where a session's next request would route, and why, for `/router status`. Absent `chosen` means exhausted. */
+export interface SessionForecast {
+	chosen?: string;
+	why: string;
+}
+
+/** The forecast a decision makes for the request it answers (#1861): its route and its cause. */
+export function forecastOf(decision: Decision): SessionForecast {
+	const { chosen, cause, compared } = decision;
+	return { ...(chosen ? { chosen: refKey(chosen.entry) } : {}), why: formatCause(cause, compared) };
+}

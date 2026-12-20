@@ -38,7 +38,7 @@ import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
 /** How long a successful read is served from cache to plain `get` calls. */
-const CACHE_TTL_MS = 5 * 60_000;
+export const CACHE_TTL_MS = 5 * 60_000;
 /** Minimum spacing between user-initiated (`force`) refreshes per provider. */
 const MANUAL_REFRESH_INTERVAL_MS = 60_000;
 /** A `fresh` read reuses a snapshot retrieved this recently, so concurrent confirmations share one read. */

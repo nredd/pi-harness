@@ -45,6 +45,17 @@ export interface SafetyFilter {
  */
 export type Measurement = "reported" | "declared" | "estimated";
 
+/**
+ * Set on a snapshot the local ledger synthesized, by whoever asked the ledger for it. Such a reading lives for the
+ * ledger's TTL, not the collector cache's. Non-enumerable, so snapshot equality and serialization are unchanged.
+ */
+export const LOCAL_READING = Symbol.for("pi-subscription-router.local-reading");
+
+/** Mark `snapshot` as synthesized by the local ledger. */
+export function markLocalReading<T extends object>(snapshot: T): T {
+	return Object.defineProperty(snapshot, LOCAL_READING, { value: true });
+}
+
 /** One usage window that applies to the observed model, valid or not, with no sensitive snapshot field. */
 export interface WindowObservation {
 	name: string;
@@ -66,8 +77,8 @@ export interface WindowObservation {
 
 /** What cached usage says about one model at one instant. */
 export interface Knowledge {
-	/** The reading the windows came from; absent when nothing is cached. */
-	reading?: { status: UsageStatus; retrievedAt: number; expiresAt: number };
+	/** The reading the windows came from; absent when nothing is cached. `local` marks one the ledger synthesized. */
+	reading?: { status: UsageStatus; retrievedAt: number; expiresAt: number; local?: true };
 	/** Why the windows cannot rank the model; absent when they can. */
 	unknown?: string;
 	/** Age of an expired reading still ranked within `STALE_GRACE_MS`; absent on a fresh one. */
@@ -138,7 +149,11 @@ export function toKnowledge(
 ): Knowledge {
 	if (!snapshot) return { unknown: "usage missing", unlimited: false, windows: [] };
 	const { status, retrievedAt, expiresAt } = snapshot;
-	const known = { reading: { status, retrievedAt, expiresAt }, windows: observeWindows(snapshot, modelId, at) };
+	const local = (snapshot as { [LOCAL_READING]?: true })[LOCAL_READING];
+	const known = {
+		reading: { status, retrievedAt, expiresAt, ...(local ? { local } : {}) },
+		windows: observeWindows(snapshot, modelId, at),
+	};
 	if (status !== "available" && status !== "stale") return { ...known, unknown: `usage ${status}`, unlimited: false };
 	const age = Math.max(0, at - retrievedAt);
 	if (fresh) return { ...known, unlimited: Boolean(snapshot.credits?.unlimited) };

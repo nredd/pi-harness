@@ -16,7 +16,8 @@ import {
 	toQuotaScore,
 	type WindowSelector,
 } from "./selection.ts";
-import type { UsageSnapshot } from "./usage.ts";
+import { CACHE_TTL_MS, type UsageSnapshot } from "./usage.ts";
+import { VIRTUAL_SNAPSHOT_TTL_MS } from "./virtual-usage.ts";
 
 export type { FilterResult, SafetyFilter } from "./observation.ts";
 export type { RankMetric, WindowSelector } from "./selection.ts";
@@ -103,6 +104,22 @@ export type DecisionCause =
 	| { kind: "switched" }
 	| { kind: "exhausted" };
 type MarginBasis = Omit<Extract<DecisionCause, { by: "margin" }>, "kind" | "by">;
+
+/** Which reading of a score a request compared: the spread `value`, or the unspread `base` on a warm turn. */
+export type ScoreReading = "value" | "base";
+
+/** Both readings of one measured member under a spread metric: `value` is `base` times `factor`. */
+export interface SpreadScore {
+	value: number;
+	base: number;
+	factor: number;
+}
+
+/** What a decision publishes for one member: its score as the request compared it, and its spread when it has one. */
+export interface PublishedScore {
+	score: QuotaScore;
+	spread?: SpreadScore;
+}
 
 /** Strict object validation is confined to new syntax; legacy outer keys remain permissive. */
 function object(raw: unknown, path: string, keys: readonly string[]): Record<string, unknown> {
@@ -289,7 +306,7 @@ export function fromCompiledV1(policy: CompiledPolicy): PolicySpec {
 }
 
 /** The serialized v1 metric of a score, read by `value` or by the unspread `base`. */
-function toMetric(scored: Score, by: "value" | "base" = "value"): Metric {
+function toMetric(scored: Score, by: ScoreReading = "value"): Metric {
 	if (scored.kind === "unknown") return scored;
 	const basis = basisOf(scored.measurement);
 	return { kind: "measured", value: scored[by], limiters: scored.limiter, ...(basis ? { basis } : {}) };
@@ -310,15 +327,17 @@ function marginBasis(best: QuotaScore, incumbent: QuotaScore, switchMargin: numb
 /**
  * Evaluate one observation under one `PolicySpec`: captured safety verdicts, then affinity, then rank and the switch
  * margin. Every member is scored by the one `score` and compared by the one comparator. Returns the serialized v1
- * `evaluation` plus what a `Decision` adds beside it: the `cause` and the chosen member's `score` under the
- * comparison that selected it (diagnostic only where chain order alone ranks). `cause` never says `switched`: the
- * caller knows the request's real previous model (`Router.decide`).
+ * `evaluation` plus what a `Decision` adds beside it: the `cause`, every member's published score in observation
+ * order (`scores`), the chosen member's (`score`), and under a spread metric which reading was `compared`. A
+ * published score is the one the request compared (diagnostic only where chain order alone ranks). `cause` never
+ * says `switched`: the caller knows the request's real previous model (`Router.decide`).
  */
 export function evaluateObservation(spec: PolicySpec, observation: Observation, context: PolicyContext) {
 	const { at: now, members } = observation;
 	const { rank, affinity } = spec;
 	// A chain or uncapped unspread pace shows the diagnostic pace score; any other metric serializes its own.
-	const own = rank.kind === "remaining" || (rank.kind === "pace" && (rank.cap !== undefined || !!rank.spread));
+	const spreads = rank.kind === "pace" && !!rank.spread;
+	const own = rank.kind === "remaining" || (rank.kind === "pace" && (rank.cap !== undefined || spreads));
 	const entries = members.map((member) => {
 		const { knowledge } = member;
 		const { reading, windows } = knowledge;
@@ -339,7 +358,7 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 				status: reading?.status ?? "missing",
 				ageMs: reading ? Math.max(0, now - reading.retrievedAt) : null,
 				expiresAt: reading?.expiresAt ?? null,
-				ttlMs: 300_000,
+				ttlMs: reading?.local ? VIRTUAL_SNAPSHOT_TTL_MS : CACHE_TTL_MS,
 				graceMs: DEFAULTS.staleGraceMs,
 				futureRetrieval: reading ? reading.retrievedAt > now : false,
 			},
@@ -361,16 +380,16 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 	});
 	type Entry = (typeof entries)[number];
 	/** The legacy shape of an entry's compared score. */
-	const quota = (entry: Entry, by: "value" | "base"): QuotaScore =>
+	const quota = (entry: Entry, by: ScoreReading): QuotaScore =>
 		own ? metricScore(toMetric(entry.scored, by)) : entry.row.legacyScore;
 	const eligible = entries.filter(({ row }) => row.eligible);
-	const first = (by: "value" | "base"): Entry | undefined =>
+	const first = (by: ScoreReading): Entry | undefined =>
 		rank.kind === "chain"
 			? eligible[0]
 			: [...eligible].sort((a, b) => compareScores(a.scored, b.scored, by) || a.row.index - b.row.index)[0];
 	const incumbent = eligible.find(({ row }) => row.model === context.previous);
 	let selected = first("value");
-	let by: "value" | "base" = "value";
+	let by: ScoreReading = "value";
 	let override = "none";
 	let margin: MarginBasis | undefined;
 	if (incumbent && affinity.keep.includes(context.reason)) {
@@ -415,14 +434,29 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 		emptyReason: selected ? null : "no eligible members",
 		recheckAt: rechecks.length ? Math.min(...rechecks) : null,
 	};
-	if (!selected) return { evaluation, cause: { kind: "exhausted" } as DecisionCause };
-	const cause: DecisionCause =
-		override === "sticky"
+	const scores = entries.map((entry): PublishedScore => {
+		const { scored } = entry;
+		return {
+			score: quota(entry, by),
+			...(spreads && scored.kind === "measured"
+				? { spread: { value: scored.value, base: scored.base, factor: scored.spread } }
+				: {}),
+		};
+	});
+	const cause: DecisionCause = !selected
+		? { kind: "exhausted" }
+		: override === "sticky"
 			? { kind: "kept", by: context.reason === "user" ? "session" : (context.reason as "continuation" | "direct") }
 			: margin
 				? { kind: "kept", by: "margin", ...margin }
 				: { kind: "ranked-first" };
-	return { evaluation, cause, score: quota(selected, by) };
+	return {
+		evaluation,
+		cause,
+		...(selected ? { score: quota(selected, by) } : {}),
+		scores,
+		...(spreads ? { compared: by } : {}),
+	};
 }
 
 /**

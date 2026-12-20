@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { formatScore } from "../src/explain.ts";
 import type { ModelRef } from "../src/model-ref.ts";
-import {
-	formatScore,
-	scoreQuota as observedScore,
-	type QuotaScore,
-	STALE_GRACE_MS,
-	selectCandidate,
-} from "../src/selection.ts";
+import { scoreQuota as observedScore, type QuotaScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
 import { parseAnthropic, parseCodex, type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
 
 const NOW = 1_700_000_000_000;

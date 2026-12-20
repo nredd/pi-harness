@@ -3,10 +3,10 @@ import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
+import { formatDecision } from "../src/explain.ts";
 import { refKey } from "../src/model-ref.ts";
 import {
 	ChainExhaustedError,
-	formatDecision,
 	hasPartialOutput,
 	isoSeconds,
 	isQuotaError,
@@ -176,7 +176,7 @@ describe("balanced routing", () => {
 		};
 		return { ...h, router, snapshots, set };
 	}
-	it("records why each pick happened, including freshness, and skips sticky continuations", async () => {
+	it("records why each pick happened, including freshness, and a kept continuation with no scores", async () => {
 		const { tracker, env, snapshots, set } = balanced();
 		const decisions: RouteDecision[] = [];
 		const usage: UsageDecider = {
@@ -211,9 +211,21 @@ describe("balanced routing", () => {
 				{ model: refKey(TERRA), ageMs: 0, quota: { kind: "measured", window: "weekly" } },
 				{ model: refKey(third), quota: { kind: "fallback", reason: "usage missing" } },
 			],
+			cause: { kind: "ranked-first" },
 		});
 		await router.route(profile, request({ reason: "continuation", previous: { model: model(TERRA) } }), env);
-		expect(decisions).toHaveLength(1);
+		expect(decisions.slice(1)).toEqual([
+			{
+				at: T0,
+				profile: "default",
+				strategy: "balanced",
+				reason: "continuation",
+				chosen: refKey(TERRA),
+				candidates: [],
+				blocked: [],
+				cause: { kind: "kept", by: "continuation" },
+			},
+		]);
 	});
 	it("shares pure >=3-provider selection with admission and diagnostic pick", async () => {
 		const { router, env, set, refreshed } = balanced();
@@ -333,9 +345,10 @@ describe("formatDecision", () => {
 				{ model: refKey(TERRA), quota: { kind: "fallback", reason: "usage missing" } },
 			],
 			blocked: [{ model: refKey(SONNET_5), reason: "5h exhausted" }],
+			cause: { kind: "ranked-first" },
 		});
 		expect(text.split("\n")).toEqual([
-			"2026-09-30T18:50:03Z router/default user -> anthropic/claude-sonnet-5-5 (ordered)",
+			"2026-09-30T18:50:03Z router/default user -> anthropic/claude-sonnet-5-5 (ordered; ranked first)",
 			"    anthropic/claude-sonnet-5-5: fallback: usage missing, data 3m old",
 			"    openai-codex/gpt-5.6-terra: fallback: usage missing, no data",
 			"    anthropic/claude-sonnet-5: 5h exhausted",
