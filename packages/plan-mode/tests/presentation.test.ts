@@ -67,7 +67,7 @@ test("plain planning state has no above-editor widget, only a colored footer chi
 	const context = createPlanContext({ hasUI: true, theme });
 	const state: PlanModeState = { ...BASE_STATE, enabled: true, workflowToolPolicy: PLAN_POLICY };
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan active[/accent]");
@@ -77,7 +77,7 @@ test("plain planning state has no above-editor widget, only a colored footer chi
 	theme.fg = () => {
 		throw new Error("Theme not initialized");
 	};
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 });
 
@@ -92,7 +92,7 @@ test("a ready plan keeps its one-line widget and switches the footer chip to rea
 		awaitingAction: true,
 	};
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan ready[/accent]");
 	const widget = context.widgets.get("plan-mode-plan");
@@ -107,7 +107,7 @@ test("implementing a plan has no above-editor widget, only a colored footer chip
 		activeImplementation: { id: "plan-1", plan: "# Plan", source: "plan_mode_complete", startedAt: 0 },
 	};
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan implementing[/accent]");
@@ -118,7 +118,7 @@ test("a saved plan keeps its one-line widget and switches the footer chip to sav
 	const context = createPlanContext({ hasUI: true, theme });
 	const state: PlanModeState = { ...BASE_STATE, savedPlan: { plan: "# Plan", source: "plan_mode_complete" } };
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan saved[/accent]");
 	const widget = context.widgets.get("plan-mode-plan");
@@ -129,7 +129,7 @@ test("clears the footer chip and widget once Plan mode is fully off", () => {
 	const { theme } = fgTrackingTheme();
 	const context = createPlanContext({ hasUI: true, theme });
 
-	updatePlanModeUi(context.ctx, BASE_STATE, () => "unused");
+	updatePlanModeUi(context.ctx, BASE_STATE);
 
 	assert.equal(context.statuses.get("plan-mode"), undefined);
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);

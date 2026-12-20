@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findAvailableImplementationModel, snapshotAvailableImplementationModels } from "./implementation-models.ts";
+import type { MenuLifecycle } from "./menu-lifecycle.ts";
 import type { FreshPlanModel } from "./plan-action-menus.ts";
 import type { PlanExportDestination } from "./plan-export.ts";
 import {
@@ -11,12 +12,6 @@ import {
 import type { ImplementationRuntimeSelection, PlanModeState } from "./state.ts";
 
 type InteractiveUi = typeof import("./interactive-ui.ts");
-
-/** Owner of an open menu or viewer: aborted or no longer current once the session moves on. */
-export interface MenuLifecycle {
-	signal: AbortSignal;
-	isCurrent(): boolean;
-}
 
 interface PlanActionControllerOptions {
 	loadInteractiveUi(): Promise<InteractiveUi>;

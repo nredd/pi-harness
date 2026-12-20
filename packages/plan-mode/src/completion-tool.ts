@@ -1,7 +1,15 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown } from "@earendil-works/pi-tui";
-import { clipRow, isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
-import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
+import {
+	isQuietPlanRow,
+	type PlanRowTone,
+	planRowHeader,
+	planRowState,
+	planToolRow,
+	singleLineComponent,
+	type ToolRenderContext,
+} from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -111,21 +119,7 @@ const COMPLETION_ROW_STATE = Symbol("plan-mode-completion-row");
 const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
 
 function completionRowState(context?: ToolRenderContext): PlanCompletionRowState | undefined {
-	if (!context?.state) return undefined;
-	const bag = context.state as Record<symbol, PlanCompletionRowState | undefined>;
-	let state = bag[COMPLETION_ROW_STATE];
-	if (!state) {
-		state = {};
-		bag[COMPLETION_ROW_STATE] = state;
-	}
-	return state;
-}
-
-function singleLineComponent(line: () => string): Component {
-	return {
-		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
-		invalidate() {},
-	};
+	return planRowState<PlanCompletionRowState>(COMPLETION_ROW_STATE, context);
 }
 
 function formatCompletionHeader(
@@ -135,16 +129,9 @@ function formatCompletionHeader(
 	theme?: Theme,
 	quiet?: PlanRowTone,
 ): string {
-	const glyph = expanded ? "\u25be" : "\u25b8";
-	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
+	if (!theme || !quiet) return planRowHeader(label, detail, expanded, theme);
 	// A quiet row leads with a status bullet and is muted like collapsed tool activity; the plan title is its one accent.
-	if (quiet) {
-		return `${rowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
-	}
-	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
-	const title = theme.fg("toolTitle", theme.bold(label));
-	if (!detail) return `${arrow} ${title}`;
-	return `${arrow} ${title}${theme.fg("muted", " \u00b7 ")}${theme.fg("toolOutput", detail)}`;
+	return `${rowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
 }
 
 export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResult) {

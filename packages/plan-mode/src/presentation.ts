@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { planTitle } from "./completion-tool.ts";
-import type { MenuLifecycle } from "./plan-action-controller.ts";
+import type { MenuLifecycle } from "./menu-lifecycle.ts";
 import type { PlanModeState } from "./state.ts";
 
 const STATUS_KEY = "plan-mode";
@@ -47,7 +47,7 @@ export interface AutoReviewMessageDetails {
 const PLAN_WIDGET_KEY = "plan-mode-plan";
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
-export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState, toolSummary: () => string) {
+export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState) {
 	ctx.ui.setStatus(STATUS_KEY, formatStatus(state, ctx));
 	// Kept deliberately minimal: the full tool policy is one `/plan` or
 	// `/plan settings` away. The footer status chip (Codex-style,
@@ -55,7 +55,6 @@ export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState, to
 	// both are otherwise steady states with no immediate decision pending, so
 	// an above-editor line would just duplicate the footer. Only "ready" and
 	// "saved" -- states with a concrete pending action -- get a widget line.
-	void toolSummary;
 	if (state.enabled && state.latestPlan) return setReadyPlanReminder(ctx, true);
 	publishPlanModeWidget(ctx, state.savedPlan ? ["Plan saved — /plan to show, implement, or clear"] : undefined);
 }
