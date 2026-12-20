@@ -39,6 +39,11 @@ const STATUS_KEY = "session-kit-goal";
 /** How long a goal that skipped its nudge for subagents waits for their notice before waking itself. */
 export const WAKE_MS = 4_000;
 const SUBCOMMANDS = ["status", "pause", "resume", "clear"];
+/**
+ * The deferred-context engine's question: which tools is their own extension keeping inactive?
+ * Answering it stops an `alwaysActive` pin from forcing `goal_update` back on every request.
+ */
+export const WITHHELD_TOOLS_CHANNEL = "deferred-tools:withheld";
 
 interface UsageLike {
 	input?: number;
@@ -87,8 +92,19 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
+	// This extension alone decides when the goal tool is offered, and says so when asked.
+	let withheld = true;
+	let stopAnswering = (): void => {};
+	const answerWithheld = (): void => {
+		stopAnswering = pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
+			const names = (query as { names?: unknown } | undefined)?.names;
+			if (withheld && names instanceof Set) names.add(GOAL_TOOL);
+		});
+	};
+
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const want = goal?.status === "active" && !isChildSession(pi) && !planModeActive(ctx);
+		withheld = !want;
 		const active = pi.getActiveTools();
 		const has = active.includes(GOAL_TOOL);
 		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
@@ -133,12 +149,14 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		clearWake();
 		skippedForAgents = false;
 		tracker.dispose();
+		stopAnswering();
 		goal = undefined;
 		shared.goalActive = false;
 		shared.reconcilePlanMode = guardPlanMode;
 		shared.getGoal = getGoal;
 		if (isChildSession(pi)) return;
 		tracker.attach(pi.events);
+		answerWithheld();
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {
@@ -159,6 +177,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	pi.on("session_shutdown", () => {
 		clearWake();
 		tracker.dispose();
+		stopAnswering();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
 		shared.getGoal = undefined;

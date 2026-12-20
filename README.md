@@ -135,7 +135,7 @@ settings keys, selected checkout extensions and, when subagents is enabled, mode
 verified from `subagents.json`. Check names and fixed
 diagnostics are safe to display. The doctor inspects the stock executable, settings schema,
 keybindings, selected package paths and filters, enterprise manifest, router startup order,
-tier references and deferred memory tools, and (when configured) the pinned WSL2 Windows helper digest and lease
+tier references and deferred memory tools (with a warning for an `alwaysActive` pin on a tool its extension activates itself, such as `goal_update`), and (when configured) the pinned WSL2 Windows helper digest and lease
 path (`wsl-computer-use`, delegated read-only to `packages/computer-use`). The `model-tiers` count covers global bindings that survived
 any overlay and router tier declarations they enable. It counts each name once.
 Static model availability requires an actual dispatch, so it receives

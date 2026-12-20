@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
 import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
 
 const hosts: FakeHost[] = [];
@@ -455,5 +456,71 @@ describe("run-scoped promotions", () => {
 		expect(h.active).not.toContain("weather");
 		await h.run("promote_tools", { names: ["weather"] });
 		await h.emit("agent_end", undefined, undefined);
+	});
+});
+
+describe("pins an extension manages itself", () => {
+	const REQUEST = ["before_agent_start", "context_with_system", "before_provider_request"];
+	const PINNED = { replaceAlwaysActive: true, alwaysActive: ["goal_tool"], neverDefer: ["goal_tool"] };
+
+	/** A host whose `goal_tool` owner answers the withheld question while `state.withheld`. */
+	async function owned(config: Record<string, unknown>) {
+		const state = { withheld: true, asked: [] as string[] };
+		const events = {
+			emit: (channel: string, data: unknown) => {
+				state.asked.push(channel);
+				if (state.withheld) (data as { names: Set<string> }).names.add("goal_tool");
+			},
+		};
+		const h = await host(config, [tool("goal_tool"), tool("alpha")], { start: false, events });
+		// `defaultActive: false`: registered, never activated on registration.
+		h.active = h.active.filter((name) => name !== "goal_tool");
+		await h.emit("session_start");
+		return { h, state };
+	}
+
+	async function turn(h: FakeHost): Promise<string[]> {
+		for (const name of REQUEST) await h.emit(name, { messages: [], payload: {} });
+		return [...h.active];
+	}
+
+	it("leaves a withheld pin inactive on every request and follows its owner", async () => {
+		const { h, state } = await owned(PINNED);
+		expect(new Set(state.asked)).toEqual(new Set([WITHHELD_TOOLS_CHANNEL]));
+		const idle = await turn(h);
+		expect(idle).not.toContain("goal_tool");
+		expect(await turn(h)).toEqual(idle);
+
+		// A goal starts: the owner activates its tool and the engine keeps it.
+		state.withheld = false;
+		h.active = [...h.active, "goal_tool"];
+		const running = await turn(h);
+		expect(running).toEqual([...idle, "goal_tool"]);
+		expect(await turn(h)).toEqual(running);
+
+		// The goal ends: the owner removes its tool and nothing forces it back.
+		state.withheld = true;
+		h.active = h.active.filter((name) => name !== "goal_tool");
+		expect(await turn(h)).toEqual(idle);
+		expect(await turn(h)).toEqual(idle);
+
+		// Reload and resume start from the registration default again.
+		await h.emit("session_start");
+		expect(await turn(h)).toEqual(idle);
+	});
+
+	it("forces the pin when nobody withholds it and leaves an unpinned tool to its owner", async () => {
+		const { h, state } = await owned(PINNED);
+		state.withheld = false;
+		expect(await turn(h)).toContain("goal_tool");
+
+		const unpinned = await owned({ neverDefer: ["goal_tool"] });
+		const idle = await turn(unpinned.h);
+		expect(idle).not.toContain("goal_tool");
+		unpinned.state.withheld = false;
+		unpinned.h.active = [...unpinned.h.active, "goal_tool"];
+		expect(await turn(unpinned.h)).toEqual([...idle, "goal_tool"]);
+		unpinned.h.active = unpinned.h.active.filter((name) => name !== "goal_tool");
+		expect(await turn(unpinned.h)).toEqual(idle);
 	});
 });

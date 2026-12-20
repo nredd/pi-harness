@@ -61,11 +61,26 @@ function isChildActivation(): boolean {
 	return globals[CHILD_CONTEXT]?.getStore() === true;
 }
 
+/**
+ * Event-bus channel that asks which tools their own extension is keeping inactive. An extension
+ * that activates its tool itself (for example only while a goal runs) listens and adds the name to
+ * the payload's `names` set, synchronously, while it withholds the tool. An `alwaysActive` pin does
+ * not force such a tool active.
+ */
+export const WITHHELD_TOOLS_CHANNEL = "deferred-tools:withheld";
+
 export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 	const childSession = isChildActivation();
 	let config: Config = loadConfig();
 	let skills: SkillLike[] = [];
-	const controller = createDeferredController(pi, config);
+	const controller = createDeferredController(pi, config, () => {
+		const names = new Set<string>();
+
+		// Hosts without an event bus have no way to withhold; nothing is skipped there.
+		pi.events?.emit(WITHHELD_TOOLS_CHANNEL, { names });
+
+		return names;
+	});
 
 	// Pi and OMP deliver differently shaped events (e.g. `willContinue`, array prompts) that the handlers
 	// validate structurally, so subscribe through one loosely typed seam instead of per-event host types.

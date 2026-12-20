@@ -84,7 +84,15 @@ export function orderByPriority(names: string[], priority: unknown): string[] {
 	return ordered;
 }
 
-export function createDeferredController(pi: HostTools, initialConfig: Config) {
+/**
+ * Build the deferral controller for one host. `withheld` names the tools whose own extension is
+ * keeping them inactive right now; it is read on every synchronize.
+ */
+export function createDeferredController(
+	pi: HostTools,
+	initialConfig: Config,
+	withheld: () => ReadonlySet<string> = () => new Set(),
+) {
 	let config = initialConfig;
 	const deferred = new Set<string>();
 	const manuallyDeferred = new Set<string>();
@@ -291,7 +299,12 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		// Keep currently active non-deferred, non-blocked tools; force pins into the set.
 		const next = current.filter((name) => !deferred.has(name) && !blocked.has(name) && !hidden.has(name));
 
+		// A tool its own extension keeps inactive stays that way: forcing the pin back would
+		// flip the tool list on every request, since the owner removes it again before each run.
+		const held = withheld();
+
 		for (const name of pins) {
+			if (held.has(name)) continue;
 			if (known.has(name) && !blocked.has(name) && !hidden.has(name)) next.push(name);
 		}
 		// neverDefer alone does not force inactive tools active -- that is alwaysActive's job.

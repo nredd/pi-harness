@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test doubles stand in for pi's large runtime types
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHILD_ENTRY } from "../../src/child.ts";
-import { register, turnTokens, WAKE_MS } from "../../src/goal/index.ts";
+import { register, turnTokens, WAKE_MS, WITHHELD_TOOLS_CHANNEL } from "../../src/goal/index.ts";
 import { GOAL_ENTRY, GOAL_NUDGE_TYPE, GOAL_TOOL } from "../../src/goal/state.ts";
 import { coordination, isPlanModeActive } from "../../src/shared.ts";
 import { CONFIG, createGoalHost, type Fake, setPlanMode } from "../fixtures/goal-host.ts";
@@ -38,6 +38,61 @@ describe("registration", () => {
 		await goalCmd(fake, "x");
 		await goalCmd(fake, "clear");
 		expect(fake.activeTools).toEqual(["a", "b", "c"]);
+	});
+});
+
+describe("deferred-tools pin", () => {
+	/** What the deferred-context engine learns when it asks which tools are withheld. */
+	const withheld = (fake: Fake): string[] => {
+		const names = new Set<string>();
+		fake.events.emit(WITHHELD_TOOLS_CHANNEL, { names });
+		return [...names];
+	};
+
+	it("withholds the goal tool except while a goal runs", async () => {
+		const fake = createGoalHost();
+		register(fake.pi, CONFIG);
+		await fake.emit("session_start", { reason: "startup" });
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+		await goalCmd(fake, "ship it");
+		expect(withheld(fake)).toEqual([]);
+		await fake.emit("before_agent_start", {});
+		expect(withheld(fake)).toEqual([]);
+		await goalCmd(fake, "pause");
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+		await goalCmd(fake, "resume");
+		expect(withheld(fake)).toEqual([]);
+		setPlanMode(fake, true);
+		await fake.emit("before_agent_start", {});
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+	});
+	it("withholds again once the goal is cleared and after a reload restores it paused", async () => {
+		const fake = await boot();
+		await goalCmd(fake, "ship it");
+		await goalCmd(fake, "clear");
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+
+		await goalCmd(fake, "again");
+		expect(withheld(fake)).toEqual([]);
+		const listeners = fake.events.listenerCount();
+		await fake.emit("session_start", { reason: "reload" });
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+		expect(fake.events.listenerCount()).toBe(listeners);
+	});
+	it("answers nothing after shutdown or in a child session, where the tool is hidden", async () => {
+		const fake = await boot();
+		await fake.emit("session_shutdown", { reason: "quit" });
+		expect(withheld(fake)).toEqual([]);
+
+		const child = createGoalHost({ sessionName: "general-purpose#1a2b3c4d" });
+		register(child.pi, CONFIG);
+		await child.emit("session_start", { reason: "startup" });
+		expect(withheld(child)).toEqual([]);
+	});
+	it("ignores a question it cannot answer", async () => {
+		const fake = await boot();
+		for (const payload of [undefined, {}, { names: [] }]) fake.events.emit(WITHHELD_TOOLS_CHANNEL, payload);
+		expect(fake.recording.bus.errors).toEqual([]);
 	});
 });
 

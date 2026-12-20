@@ -46,7 +46,7 @@ export interface FakeHost {
 export async function createHost(
 	config: Dict,
 	tools: ToolLike[] = [],
-	options: { start?: boolean } = {},
+	options: { start?: boolean; events?: { emit: (channel: string, data: unknown) => void } } = {},
 ): Promise<FakeHost> {
 	const directory = makeTestTempDir("dce-host-", onTestFinished);
 	const configFile = path.join(directory, "config.json");
@@ -95,6 +95,7 @@ export async function createHost(
 		on: (name: string, handler: (event: Dict, ctx: Dict) => unknown) => {
 			host.handlers.set(name, handler);
 		},
+		...(options.events ? { events: options.events } : {}),
 	};
 
 	extension(pi as never);
