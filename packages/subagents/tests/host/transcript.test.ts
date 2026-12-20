@@ -1,7 +1,7 @@
 /** Stock renderers driven through the headless-terminal fixture. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
@@ -45,6 +45,7 @@ async function start(
 	rows: number,
 	factories: ExtensionFactory[] = [],
 	extraTools: string[] = [],
+	sessionManager?: SessionManager,
 ): Promise<Harness> {
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
@@ -70,6 +71,7 @@ async function start(
 			...extraTools,
 		],
 		extensionFactories: factories,
+		...(sessionManager ? { sessionManager } : {}),
 	});
 	return host.harness;
 }
@@ -616,4 +618,48 @@ it("collapsed tool activity, an Agent row and a Plan row lead with the same bull
 		(row) => host.viewport()[rowOf(host, row)]?.match(/^ *\S/)?.[0],
 	);
 	expect(leads).toEqual(["   ●", "   ●", "   ●"]);
+});
+
+it("a background agent still running after /reload keeps its live row", async () => {
+	stack = await GoalStack.create();
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("Missing child provider");
+	const entered = deferred<void>();
+	const release = deferred<void>();
+	releases.push(() => release.resolve());
+	// A saved session: only a session with a file hands its running agents to the next activation.
+	const sessions = SessionManager.create(join(stack.home.root, "repo"), join(stack.home.root, "sessions"));
+	const h = await start(
+		120,
+		40,
+		[await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])],
+		[],
+		sessions,
+	);
+	child.setResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return fauxAssistantMessage("SURVIVOR DONE");
+		},
+	]);
+	h.setResponses([
+		tool("Agent", {
+			subagent_type: "general-purpose",
+			description: "survivor child",
+			prompt: "work",
+			model: "kid/child",
+			run_in_background: true,
+		}),
+		fauxAssistantMessage(FINAL),
+	]);
+	await host.submit("go");
+	await entered.promise;
+	await host.settle();
+	const row = () => host.viewport()[rowOf(host, /survivor child/)]!;
+	const LIVE = /^ {3}○ Agent @general-purpose {2}survivor child · thinking… · 0s/;
+	expect(row()).toMatch(LIVE);
+	await reload(host);
+	expect(row()).toMatch(LIVE);
+	expect(row()).not.toContain("launched in background");
 });

@@ -2232,6 +2232,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		return mode === "always" || mode === "hidden" ? mode : "auto";
 	}
 
+	/** Agents the previous instance of this session left running (/reload, /new, ...). */
+	const runningDetached = () => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.());
 	// Claude Code-style FleetView: navigable list of main + subagents below the editor.
 	// The trailing arguments keep a conversation overlay opened here identical to
 	// one opened from `/agents`: same settings on the way in, same persist out.
@@ -2244,8 +2246,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		getFullscreenScrollbar,
 		backgroundActionFor,
 		isShowModelEnabled,
-		// Agents the previous instance of this session left running (/reload, /new, ...).
-		() => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.()),
+		runningDetached,
 		clock,
 	);
 	fleet.setParkedSource(
@@ -2295,11 +2296,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
-	/** What the Agent tool row reads at render time, so its summary stays live. */
+	/**
+	 * What the Agent tool row reads at render time, so its summary stays live. A reload leaves
+	 * this activation's manager empty while the agents it started keep running in the previous
+	 * one, so a row for one of those reads the survivor's record and activity, as FleetView does.
+	 */
+	const survivor = (id: string) => runningDetached().find((detached) => detached.record.id === id);
 	const agentRowLive: AgentRowLive = {
-		getRecord: (id) => manager.getRecord(id),
+		getRecord: (id) => manager.getRecord(id) ?? survivor(id)?.record,
 		getSaved: (id) => manager.getEvictedNote(id),
-		getActivity: (id) => agentActivity.get(id),
+		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,
 	};
 	let fleetViewEnabled = true;
