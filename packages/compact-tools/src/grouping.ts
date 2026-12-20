@@ -608,7 +608,9 @@ export function syncTranscriptBoundaries(): void {
 	const thinkingShown = runtime.showThinking?.() === true;
 	if (thinkingShown !== runtime.thinkingShown) {
 		runtime.thinkingShown = thinkingShown;
-		seedHistoricalGroups(inDisplayOrder(source.buildContextEntries()), { stream: runtime.stream, inPlace: true });
+		// The saved turn has to end its stream before the reseed replays that stream's calls.
+		regroupFromTranscript(source);
+		return;
 	}
 	const leafId = source.getLeafId?.();
 	const appended = appendedEntries(source, leafId, runtime.leafId);
