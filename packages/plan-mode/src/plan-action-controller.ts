@@ -85,6 +85,32 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 		return options.implementFresh(ctx, isCurrent, runtime);
 	};
 
+	const showReady = async (ctx: ExtensionContext, readyIsCurrent: () => boolean) => {
+		if (!ctx.hasUI) return;
+		const lifecycle = options.captureLifecycle();
+		const isCurrent = () => lifecycle.isCurrent() && readyIsCurrent();
+		if (!isCurrent() || lifecycle.signal.aborted) return;
+		const ui = await options.loadInteractiveUi();
+		if (!isCurrent() || lifecycle.signal.aborted) return;
+		await ui.showReadyPlanMenu(ctx, {
+			planThinkingLevel: options.getThinkingLevel(),
+			planModel: options.getFreshPlanModel(ctx),
+			implementationDefaults: configuredDefaults(),
+			implementationOutcome: options.implementationOutcome,
+			getExportDestination: () => options.getExportDestination(ctx),
+			signal: lifecycle.signal,
+			isCurrent,
+			show: () => options.show(ctx),
+			edit: () => options.edit(ctx, isCurrent),
+			implementHere: () => options.implementHere(ctx),
+			implementFresh: (runtime, signal) => freshAction(ctx, lifecycle, signal, runtime),
+			exportPlan: (path, signal) => options.exportPlan(ctx, path, signal, isCurrent),
+			save: () => options.save(ctx),
+			stay: () => options.stay(ctx),
+			exit: () => options.exitReady(ctx),
+		});
+	};
+
 	return {
 		async showSaved(ctx: ExtensionContext) {
 			const lifecycle = options.captureLifecycle();
@@ -106,34 +132,16 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 				clear: () => options.clearSaved(ctx),
 			});
 		},
-		async showReady(ctx: ExtensionContext, readyIsCurrent: () => boolean) {
-			if (!ctx.hasUI) return;
-			const lifecycle = options.captureLifecycle();
-			const isCurrent = () => lifecycle.isCurrent() && readyIsCurrent();
-			if (!isCurrent() || lifecycle.signal.aborted) return;
-			const ui = await options.loadInteractiveUi();
-			if (!isCurrent() || lifecycle.signal.aborted) return;
-			await ui.showReadyPlanMenu(ctx, {
-				planThinkingLevel: options.getThinkingLevel(),
-				planModel: options.getFreshPlanModel(ctx),
-				implementationDefaults: configuredDefaults(),
-				implementationOutcome: options.implementationOutcome,
-				getExportDestination: () => options.getExportDestination(ctx),
-				signal: lifecycle.signal,
-				isCurrent,
-				show: () => options.show(ctx),
-				edit: () => options.edit(ctx, isCurrent),
-				implementHere: () => options.implementHere(ctx),
-				implementFresh: (runtime, signal) => freshAction(ctx, lifecycle, signal, runtime),
-				exportPlan: (path, signal) => options.exportPlan(ctx, path, signal, isCurrent),
-				save: () => options.save(ctx),
-				stay: () => options.stay(ctx),
-				exit: () => options.exitReady(ctx),
-			});
-		},
+		showReady,
 		async showCurrent(ctx: ExtensionContext) {
 			if (!ctx.hasUI) {
 				ctx.ui.notify(options.statusText(), "info");
+				return;
+			}
+			// A ready plan reopens the chooser its proposal opened. A host that cannot draw the chooser
+			// (RPC) keeps the selector below.
+			if (ctx.mode === "tui" && options.getState().latestPlan !== undefined) {
+				await showReady(ctx, () => true);
 				return;
 			}
 			const lifecycle = options.captureLifecycle();

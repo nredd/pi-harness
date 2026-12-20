@@ -2027,6 +2027,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			settingsPath: dependencies.settingsPath,
 			updateSettings: dependencies.updateSettings ?? updatePlanModeSettings,
 			startupToggleShortcut,
+			...(state.enabled ? { activePolicy: `Active ${formatToolSummary()}` } : {}),
 			onSaved: (saved) => {
 				if (!isCurrent()) return;
 				settings = saved;

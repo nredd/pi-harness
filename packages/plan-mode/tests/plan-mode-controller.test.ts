@@ -572,6 +572,27 @@ test("the Plan menu status names an empty tool policy", async () => {
 	assert.match(statuses[0] ?? "", /Plan policy allows: none\./u);
 });
 
+test("Plan settings name the frozen tool policy only while Plan mode is active", async () => {
+	const mock = createPlanPi({ activeTools: ["read", "grep"] });
+	const policies: Array<string | undefined> = [];
+	planMode(mock.pi, {
+		readSettings: MISSING,
+		loadInteractiveUi: scriptedUi({
+			showPlanModeSettings: async (_ctx: never, options: never) => {
+				policies.push((options as { activePolicy?: string }).activePolicy);
+				return { kind: "closed", reason: "close" };
+			},
+		}),
+	});
+	const context = createPlanContext({ hasUI: true, mode: "tui" });
+
+	await command(mock, context, "settings");
+	await command(mock, context, "start");
+	await command(mock, context, "settings");
+
+	assert.deepEqual(policies, [undefined, "Active Plan policy allows: grep, read."]);
+});
+
 test("a busy workflow silently blocks headless Plan restoration", async () => {
 	const mock = createPlanPi({ activeTools: ["read"] });
 	planMode(mock.pi, { readSettings: MISSING });

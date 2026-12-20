@@ -46,6 +46,34 @@ test("settings adapters reject unknown thinking values and absent tools without 
 	}
 });
 
+test("the settings screen lists the active Plan policy under its defaults note", async () => {
+	const context = createPlanContext({ hasUI: true });
+	const shown: string[][] = [];
+	try {
+		vi.spyOn(kit, "runMenu").mockImplementation(async (ctx, definition, options) => {
+			const menu = definition as kit.MenuDefinition<unknown, string, string, ExtensionContext>;
+			const state = await options.getState({ ctx, signal: new AbortController().signal });
+			const screen = menu.screens.settings?.({ state }) as { lines: readonly string[] };
+			shown.push(screen.lines.slice(1));
+			return { kind: "closed", reason: "close" };
+		});
+		for (const activePolicy of [undefined, "Active Plan policy allows: read,\u001b[31m grep\u001b[0m."]) {
+			await showPlanModeSettings(context.ctx, {
+				tools: [],
+				signal: new AbortController().signal,
+				isCurrent: () => true,
+				readSettings: async () => ({ kind: "missing" }),
+				onSaved: () => assert.fail("nothing was saved"),
+				...(activePolicy ? { activePolicy } : {}),
+			});
+		}
+		const note = "Plan defaults apply to the next workflow; reinjection and export choices apply to their next action.";
+		assert.deepEqual(shown, [[note], [note, "Active Plan policy allows: read, grep."]]);
+	} finally {
+		vi.restoreAllMocks();
+	}
+});
+
 test("launch adapter rejects an unknown tool ID without broadening its selected policy", async () => {
 	const context = createPlanContext({ hasUI: true });
 	let started: string[] | undefined;

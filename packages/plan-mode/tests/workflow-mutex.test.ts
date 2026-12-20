@@ -400,7 +400,7 @@ test("fresh-session cancellation and pre-shutdown success preserve the source ow
 			readSettings: async () => ({ kind: "missing" as const }),
 			loadInteractiveUi: async () =>
 				({
-					showPlanModeMenu: async (
+					showReadyPlanMenu: async (
 						_ctx: unknown,
 						options: { implementFresh(runtime: object, signal: AbortSignal): Promise<void> },
 					) => {

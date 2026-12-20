@@ -49,8 +49,8 @@ const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
 export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState, toolSummary: () => string) {
 	ctx.ui.setStatus(STATUS_KEY, formatStatus(state, ctx));
-	// Kept deliberately minimal: the full tool policy and next-step guidance
-	// are still one `/plan` away. The footer status chip (Codex-style,
+	// Kept deliberately minimal: the full tool policy is one `/plan` or
+	// `/plan settings` away. The footer status chip (Codex-style,
 	// accent-colored) is the sole indicator for "planning" and "implementing";
 	// both are otherwise steady states with no immediate decision pending, so
 	// an above-editor line would just duplicate the footer. Only "ready" and
@@ -229,7 +229,8 @@ function messageText(content: PlanMessage["content"]): string {
 export function planModeStatusText(state: PlanModeState, toolSummary: () => string) {
 	if (state.enabled) {
 		if (state.latestPlan) {
-			return `Plan mode is active and a proposed plan is ready. ${toolSummary()}`;
+			// One line at 54 columns: the tool list would wrap to a block above the ready actions.
+			return "Plan ready. /plan settings lists the allowed tools.";
 		}
 		return `Plan mode is active. ${toolSummary()} Explore, ask, and finish with plan_mode_complete when decision-ready.`;
 	}
