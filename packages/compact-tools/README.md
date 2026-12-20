@@ -62,6 +62,8 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 
 A failed row, an expanded row or card, a `preview` or `diff` row and an export snapshot keep a background. Each is painted by a plain theme background around text cut with `clipRow`. Stock truncation ends every style at its ellipsis, the background included. `clipRow` measures and cuts with stock Pi's public width utilities and ends only the text styles there, so the block reaches the right edge and no code reads the escape sequences stock Pi writes. A line that another extension's renderer draws inside an expanded row is shown as written: if that renderer ends every style itself, the shade stops there, as it does in stock Pi.
 
+`isExportCall` tells a call that stock Pi renders for `/export` from a live row, by the render context the exporter passes. Every package asks it instead of keeping its own copy of the flags. `tests/export.test.ts` runs a turn in a real session and exports it with stock Pi's exporter, so a change in what the exporter passes fails that test.
+
 ## Configuration Path
 
 Config resolution checks paths in order:

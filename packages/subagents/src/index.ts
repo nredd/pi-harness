@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow } from "@nredd/pi-compact-tools/row";
+import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -2862,15 +2862,12 @@ Terse command-style prompts produce shallow, generic work.
 			// padding and block background without leading/trailing space padding or
 			// toolPendingBg (#1782).
 			const state = context.state as AgentRowState | undefined;
-			const isExportSnapshot = Boolean(
-				(context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) ||
-					state?.exportSnapshot,
-			);
-			if (state && isExportSnapshot) state.exportSnapshot = true;
+			const exportSnapshot = isExportCall(context) || Boolean(state?.exportSnapshot);
+			if (state && exportSnapshot) state.exportSnapshot = true;
 			const bgToken = agentRowBgToken(context);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const quiet = !isExportSnapshot && isQuietAgentRow(context);
-			const tinted = !isExportSnapshot && !quiet;
+			const quiet = !exportSnapshot && isQuietAgentRow(context);
+			const tinted = !exportSnapshot && !quiet;
 			const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
 			const muted = (text: string) => theme.fg("muted", text);
 			const desc = typeof args.description === "string" ? args.description : "";
@@ -2914,7 +2911,7 @@ Terse command-style prompts produce shallow, generic work.
 						}
 					: undefined,
 			);
-			if (isExportSnapshot) return callView;
+			if (exportSnapshot) return callView;
 			if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
 			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 		},

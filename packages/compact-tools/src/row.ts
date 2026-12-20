@@ -65,3 +65,23 @@ export function clipRow(text: string, width: number, ellipsis = "…", pad = fal
 	const clipped = `${kept}${PLAIN_TEXT}${link}${end}`;
 	return pad ? clipped + " ".repeat(width - keptWidth - visibleWidth(end)) : clipped;
 }
+
+/** The part of a `renderCall` context that tells an export snapshot from a live row. */
+export interface SnapshotContext {
+	executionStarted?: boolean;
+	argsComplete?: boolean;
+	isPartial?: boolean;
+	lastComponent?: unknown;
+}
+
+/**
+ * Whether stock Pi is rendering this call for `/export` instead of the live transcript.
+ * The exporter renders each saved call once, as started with complete arguments and no result,
+ * and passes no earlier component. A live row is first rendered before it starts and keeps its
+ * component from then on. Ask only in `renderCall`: the first streamed result of a live row
+ * carries the same flags, and the exporter renders results under another context. A caller
+ * that needs the answer there records it in the row state.
+ */
+export function isExportCall(context: SnapshotContext | undefined): boolean {
+	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
+}

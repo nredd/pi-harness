@@ -1,6 +1,6 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown } from "@earendil-works/pi-tui";
-import { clipRow, rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
 import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
@@ -121,10 +121,6 @@ function completionRowState(context?: ToolRenderContext): PlanCompletionRowState
 	return state;
 }
 
-function isExportSnapshot(context?: ToolRenderContext): boolean {
-	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
-}
-
 function singleLineComponent(line: () => string): Component {
 	return {
 		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
@@ -182,7 +178,7 @@ export function planTitle(plan: unknown): string {
  */
 export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = completionRowState(context);
-	const exportSnapshot = isExportSnapshot(context);
+	const exportSnapshot = isExportCall(context);
 	if (state) {
 		state.hasCall = true;
 		if (exportSnapshot) state.exportSnapshot = true;

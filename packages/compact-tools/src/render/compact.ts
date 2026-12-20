@@ -20,6 +20,7 @@ import {
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
+import { isExportCall } from "../row.ts";
 import { currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { recordOf, textOf } from "../util.ts";
@@ -185,9 +186,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 		renderCall(args, theme, context) {
 			return withRuntime(runtime, () => {
 				const state = rowState(context);
-				if (context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) {
-					state.exportSnapshot = true;
-				}
+				if (isExportCall(context)) state.exportSnapshot = true;
 				if (state.exportSnapshot) {
 					// /export renders renderCall(..., isPartial=true) into .tool-header before
 					// renderResult(). Paint a settled title-only header (no toolPendingBg, no

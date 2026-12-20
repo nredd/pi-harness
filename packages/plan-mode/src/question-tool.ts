@@ -1,7 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
-import { clipRow, rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
 import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
@@ -382,10 +382,6 @@ function questionRowState(context?: ToolRenderContext): PlanQuestionRowState | u
 	return state;
 }
 
-function isExportSnapshot(context?: ToolRenderContext): boolean {
-	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
-}
-
 function singleLineComponent(line: () => string): Component {
 	return {
 		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
@@ -428,7 +424,7 @@ function formatQuestionHeader(detail: string, expanded: boolean, theme?: Theme, 
  */
 export function renderPlanModeQuestionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = questionRowState(context);
-	const exportSnapshot = isExportSnapshot(context);
+	const exportSnapshot = isExportCall(context);
 	if (state) {
 		state.hasCall = true;
 		if (exportSnapshot) state.exportSnapshot = true;
