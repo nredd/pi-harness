@@ -1002,6 +1002,16 @@ does. `tests/policy-simulator.test.ts` pins one world's report for `ordered`, `b
 `remaining-balanced` and `diversity-balanced`. Those rows are measurements, not thresholds: a change
 that moves one replaces the row and says why.
 
+`tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
+pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an
+injected clock. `admit(cost)` answers ok or a refusal the router's own `parseAllowanceExhaustion`
+reads (`429: daily quota exceeded, resets in 6h`, composed by stock Pi's `formatProviderError`), and
+`setLimit` changes the limit mid-run. `hiddenLimitRouter` puts it behind an unmeasured subscription
+on the real extension, one fake clock and a recording Pi: each turn is routed by the registered
+`router/<profile>` model and its exact outcome and usage go to the `message_end` handler.
+`tests/hidden-limit.test.ts` records today's baseline: one refusal in every period, for requests
+and for tokens, rolling and fixed, because nothing about the limit outlives the cooldown.
+
 `tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
 `tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it
 carries (`fromCompiledV1`) and the frame's observation, and must serialize to its own bytes; a
