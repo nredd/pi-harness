@@ -8,7 +8,18 @@
  * reading blocks at 100% until its reset), the dispatch heat `Router.commit` writes and the session's response
  * clocks: when its last answer ended and when each turn refused since did. A refused turn blocks nothing by
  * itself, as for a collected provider: only the next reading does.
+ *
+ * What that leaves out, and every figure read from a report assumes:
+ * - It is not the router. `Router.observe`, `decide` and `route` are not called: the exhaustion verdict and the
+ *   heat write here are this file's own copies of theirs.
+ * - Every turn is a `user` prompt. No continuation, `direct` request or retry is routed, and a refused prompt is
+ *   dropped: its session asks again only at its next turn, with a new cost.
+ * - Every subscription is measured. The only member without a reading is the pay-per-token key, so nothing here
+ *   learns a limit or re-checks one.
+ * - A seed changes what each turn costs, when sessions pause and each reading's refresh offset. The chain, the
+ *   allowances and the order of the prompts are the world's and do not vary.
  */
+import { isWarm } from "../../src/affinity.ts";
 import { DEFAULTS } from "../../src/defaults.ts";
 import { DiversityQueue } from "../../src/diversity.ts";
 import { type ModelRef, refKey } from "../../src/model-ref.ts";
@@ -39,25 +50,54 @@ export interface WorldMember extends ModelRef {
 	allowance?: Allowance;
 }
 
+/**
+ * One run's world: the chain and its true allowances, who prompts when, how old readings get and what a turn
+ * costs. Turn `n` belongs to session `n % sessions` and is one `user` prompt; nothing here reacts to the policy, so
+ * every policy faces the same prompts at the same instants for the same costs.
+ */
 export interface World {
 	/** The chain, in order. */
 	members: readonly WorldMember[];
+	/** Turns in the run. Each is a prompt, or with `idle` a slot a silent session leaves empty. */
 	turns: number;
-	/** Time between turns. Sessions take turns in rotation, each a new user prompt. */
+	/** Time between instants. Without `burst` every turn is its own instant; zero puts the whole run at one. */
 	turnMs: number;
+	/** Sessions prompting in rotation, so each prompts every `sessions * turnMs`. Equal to `turns`, every prompt is a new session's. */
 	sessions: number;
 	/** How old a subscription's published reading gets before it is read again. Zero is live telemetry. */
 	lagMs: number;
 	/** Each turn costs a whole number of units in this inclusive range, drawn from `seed`. */
 	cost: readonly [number, number];
 	seed: number;
+	/** Turns that share one instant, after which the clock advances `turnMs`: a fan-out. Absent is 1. */
+	burst?: number;
+	/**
+	 * Idle gaps: after a prompt, once in `oneIn` on average (seeded), its session falls silent for `ms` and leaves
+	 * its turns in that time empty. Absent, no session pauses.
+	 */
+	idle?: { oneIn: number; ms: number };
+	/**
+	 * Each subscription takes its second reading a seeded offset in `[0, refreshJitterMs]` early and keeps that
+	 * phase, so the members refresh on their own schedules. Absent, all refresh on the same turn.
+	 */
+	refreshJitterMs?: number;
+	/**
+	 * Leave the refused turns out of a session's clocks, as a host that reports only its last answer would: warmth
+	 * is then measured from that answer alone, the rule before a refused turn carried warmth on (#1879). The
+	 * policy and the warm counters read the same clocks either way.
+	 */
+	answerOnlyWarmth?: true;
 }
 
+/** What one chain member did over a run. */
 export interface MemberReport {
 	model: string;
-	/** Turns it answered. */
+	/** Prompts it answered. */
 	dispatches: number;
-	/** Turns it refused: routed to it with its allowance already spent. */
+	/**
+	 * Prompts it refused: routed to it on a reading that showed room, with its true allowance already spent. The
+	 * prompt is lost: its cost is spent nowhere, and its session asks again only at its next turn.
+	 */
 	limitHits: number;
 	/** Resets; for a rolling allowance, whole periods elapsed. */
 	resets: number;
@@ -65,16 +105,35 @@ export interface MemberReport {
 	unusedAtReset: number;
 }
 
+/**
+ * One run's counters. "Previous model" is the member that last answered the session, as stock Pi reports it; a
+ * move is an answered prompt on any other member. Warm is the router's own `isWarm` on the clocks the router would
+ * read (the instant, the end of the last answer and of each refused turn since) over `DEFAULTS.warmSessionMs`,
+ * for every policy, including those that have no warm span of their own.
+ */
 export interface SimulationReport {
+	/** One entry per chain member, in chain order. */
 	members: MemberReport[];
-	/** Share of all answered cost that went to pay-per-token members. */
+	/**
+	 * Share of all answered cost that went to pay-per-token members. A refused prompt has no answered cost, so
+	 * refusing more lowers the total this is a share of: read it beside the limit hits.
+	 */
 	payPerTokenShare: number;
-	/** Answered prompts that left the session's previous model within the warm span of its last answer. */
-	warmSwitches: number;
-	/** Those of `warmSwitches` that had to move: the previous model was blocked. */
-	forcedSwitches: number;
-	/** Turns with no open member. */
+	/** Prompts of a session with a previous model that were warm, whatever came of them. */
+	warmPrompts: number;
+	/** Warm prompts answered by another member than the previous model: the moves a margin exists to prevent. */
+	warmMoves: number;
+	/** Those of `warmMoves` that had to move: a reading blocked the previous model at that prompt. */
+	forcedMoves: number;
+	/**
+	 * Those of `warmMoves` whose session was refused at least once since its last answer. They overlap
+	 * `forcedMoves`: a reading may have caught up with the allowance that refused.
+	 */
+	postRefusalMoves: number;
+	/** Prompts with no open member: every subscription read full and no pay-per-token key behind them. */
 	stalled: number;
+	/** Turns a silent session left empty (`World.idle`). Not prompts. */
+	idle: number;
 }
 
 /** Four decimals: enough to compare runs, and immune to the last bit of an engine's `2 ** x`. */
@@ -82,8 +141,19 @@ function rounded(value: number): number {
 	return Math.round(value * 1e4) / 1e4;
 }
 
+/**
+ * Run `spec` through `world` once and count what it cost. Pure: the same report for the same arguments, on Node
+ * and Bun, and neither argument is written to.
+ *
+ * Every turn, in this order: the truth ages (resets, a rolling allowance's returns, outside usage), each
+ * subscription publishes a new reading when its last is `lagMs` old, the turn's session is routed by
+ * `evaluateObservation` on those readings, and the chosen member answers and is debited, or refuses when its true
+ * allowance is spent. Answered, refused, stalled and idle turns add up to `world.turns`.
+ */
 export function simulate(spec: PolicySpec, world: World): SimulationReport {
 	const random = new Seeded(world.seed);
+	// Its own sequence, so pauses and refresh offsets leave every world's costs as they were.
+	const schedule = new Seeded(~world.seed);
 	let at = START;
 	const heat = new DiversityQueue(() => at);
 	const halfLifeMs = heatHalfLife(spec);
@@ -93,6 +163,8 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		debits: allowance?.rolling && allowance.used ? [{ at: START, units: allowance.used }] : [],
 		resetAt: START + (allowance?.firstResetMs ?? 0),
 		reading: undefined as { usedPercent: number; resetAt: number; retrievedAt: number } | undefined,
+		// When the next reading is due. The first comes early by the member's offset, which sets its phase.
+		refreshAt: START + world.lagMs - schedule.integer((world.refreshJitterMs ?? 0) + 1),
 		dispatches: 0,
 		limitHits: 0,
 		resets: 0,
@@ -103,12 +175,16 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		answeredAt: 0,
 		// Turns refused since the last answer, as `lastAnswer` reads them from a session's messages.
 		failedAt: [] as number[],
+		silentUntil: 0,
 	}));
 	let paid = 0;
 	let spent = 0;
-	let warmSwitches = 0;
-	let forcedSwitches = 0;
+	let warmPrompts = 0;
+	let warmMoves = 0;
+	let forcedMoves = 0;
+	let postRefusalMoves = 0;
 	let stalled = 0;
+	let idle = 0;
 	/** Debit `units` from a member's truth; a rolling allowance remembers when, to give them back. */
 	const spend = (index: number, units: number): void => {
 		const state = truth[index] as (typeof truth)[number];
@@ -116,9 +192,10 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		if (world.members[index]?.allowance?.rolling && units > 0) state.debits.push({ at, units });
 	};
 	for (let turn = 0; turn < world.turns; turn++) {
-		at = START + turn * world.turnMs;
-		// Drawn every turn, so every policy faces the same costs.
+		at = START + Math.floor(turn / (world.burst ?? 1)) * world.turnMs;
+		// Drawn every turn, so every policy faces the same costs and the same pauses.
 		const cost = world.cost[0] + random.integer(world.cost[1] - world.cost[0] + 1);
+		const pauses = world.idle !== undefined && schedule.oneIn(world.idle.oneIn);
 		const members = world.members.map((member, index): MemberObservation => {
 			const state = truth[index] as (typeof truth)[number];
 			const { allowance } = member;
@@ -148,13 +225,15 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 			const outside = allowance.outsidePerTurn ?? 0;
 			if (allowance.rolling) spend(index, Math.max(0, Math.min(outside, allowance.capacity - state.used)));
 			else state.used = Math.min(allowance.capacity, state.used + outside);
-			if (!state.reading || at - state.reading.retrievedAt >= world.lagMs)
+			if (!state.reading || at >= state.refreshAt) {
+				if (state.reading) state.refreshAt = at + world.lagMs;
 				state.reading = {
 					usedPercent: (100 * Math.min(state.used, allowance.capacity)) / allowance.capacity,
 					// A rolling window's reset is when its oldest usage ages out.
 					resetAt: allowance.rolling ? (state.debits[0]?.at ?? at) + allowance.periodMs : state.resetAt,
 					retrievedAt: at,
 				};
+			}
 			const { usedPercent, resetAt, retrievedAt } = state.reading;
 			const kind = allowance.rolling ? { kind: "rolling" as const } : {};
 			const knowledge = toKnowledge(
@@ -188,15 +267,23 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 			};
 		});
 		const session = sessions[turn % sessions.length] as (typeof sessions)[number];
+		if (at < session.silentUntil) {
+			idle++;
+			continue;
+		}
+		if (pauses) session.silentUntil = at + (world.idle?.ms ?? 0);
 		const previous = session.previous === undefined ? undefined : members[session.previous];
+		// The clocks `Router.decide` hands `settle`, read the way `settle` reads them.
+		const failedAt = world.answerOnlyWarmth ? [] : session.failedAt;
+		const clocks = { reason: "user", at, answeredAt: session.answeredAt, failedAt } as const;
+		const warm = previous !== undefined && isWarm(clocks, DEFAULTS.warmSessionMs);
+		if (warm) warmPrompts++;
 		const { evaluation } = evaluateObservation(
 			spec,
 			{ at, members },
 			{
 				reason: "user",
-				...(previous
-					? { previous: refKey(previous.ref), answeredAt: session.answeredAt, failedAt: session.failedAt }
-					: {}),
+				...(previous ? { previous: refKey(previous.ref), answeredAt: session.answeredAt, failedAt } : {}),
 				diversity: heat.snapshot(at, halfLifeMs),
 			},
 		);
@@ -218,13 +305,11 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		state.dispatches++;
 		spent += cost;
 		if (!allowance) paid += cost;
-		if (
-			session.previous !== undefined &&
-			session.previous !== index &&
-			at - session.answeredAt < DEFAULTS.warmSessionMs
-		) {
-			warmSwitches++;
-			if (previous?.filters.some(({ result }) => result.outcome === "reject")) forcedSwitches++;
+		const moved = session.previous !== undefined && session.previous !== index;
+		if (moved && warm) {
+			warmMoves++;
+			if (previous?.filters.some(({ result }) => result.outcome === "reject")) forcedMoves++;
+			if (session.failedAt.length) postRefusalMoves++;
 		}
 		session.previous = index;
 		session.answeredAt = at;
@@ -242,8 +327,11 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 			};
 		}),
 		payPerTokenShare: spent ? rounded(paid / spent) : 0,
-		warmSwitches,
-		forcedSwitches,
+		warmPrompts,
+		warmMoves,
+		forcedMoves,
+		postRefusalMoves,
 		stalled,
+		idle,
 	};
 }

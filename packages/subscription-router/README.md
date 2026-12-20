@@ -338,8 +338,9 @@ what changed, when it can differ and what it leaves alone.
     moved; each loses `compared`, and with no heat in a frame every spread factor is 1 where the idle
     factor made it 2, so each measured `metric.value`, `tuple` figure and `quota.score` halves to its
     base
-  - The `diversity-balanced` simulator row: 145 warm switches to 139, 11 limit hits to 9, pay-per-token
-    share 16.1% to 16.3%
+  - The `diversity-balanced` simulator rows moved with each of these steps. Their figures have one
+    home, the [simulator measurements](#simulator-measurements), which
+    `tests/policy-simulator.test.ts` pins
   - Owner decision, same step: the default margin of `diversity-balanced` is 1, a substitution factor
     of 2, where it was 0.2. `DEFAULTS.switchMargin` is 1 and the legacy 0.2 moved to
     `DEFAULTS.legacyMargin`; the automatic tiers no longer state `switchMargin: 0.2` and take the
@@ -374,16 +375,23 @@ what changed, when it can differ and what it leaves alone.
       dispatch order they assert is unchanged
     - `tests/google-ai-ultra.test.ts`: the measured provider reads 60% used (was 20%), so it stays
       outside the band of the untouched one and heat cannot place the second prompt on it
-    - `tests/policy-simulator.test.ts`, fixed allowance: the `diversity-balanced` row is now the
-      factor-2 row (59 warm switches, 7 forced, 13 limit hits, 18.2% pay-per-token; byte-equal to the
-      old `diversity-balanced x2` row) and the old default row is pinned as `diversity-balanced x1.2`
-      (139, 6, 9, 16.3%), byte-equal to before
-    - `tests/policy-simulator.test.ts`, rolling allowance: `diversity-balanced` at 1.2 goes from
-      answered 944/1258/582, 96 limit hits, 38.6% unused, 20.5% pay-per-token, 150 warm switches
-      (27 forced) to 948/1254/591, 87, 38.8%, 20.8%, 152 (28); at 2, now the default, from
-      900/1297/618, 65, 42.3%, 21.8%, 59 (16) to 900/1297/632, 51, 42.3%, 22.3%, 68 (20)
-    - The fan-out world: the default band now takes the member at 0.5 in proportion; at 1.2 it
-      still gets nothing
+    - `tests/policy-simulator.test.ts`: the `diversity-balanced` row is the factor-2 row and the
+      former default is pinned as `diversity-balanced x1.2`. Every single-seed row is replaced by a
+      least / median / most row over 21 seeds in eight worlds, and the `remaining-balanced x1.2` and
+      `x2` rows are gone. Warm moves are counted by the router's `isWarm` and split into forced and
+      post-refusal ones. The column they replace counted moves within 5 minutes of the last answer,
+      so it could not see a move after a refused turn: its change with the refused-turn rule compared
+      two different sets of moves. The rule itself is measured by the rows with warmth from the last
+      answer alone. All of it is under [simulator measurements](#simulator-measurements)
+    - Why the rolling `diversity-balanced` row read 59 warm switches (16 forced) before the refused-turn
+      rule and 68 (20) after it, seed `0x1873` only: the old column counted a move only within 5
+      minutes of the last answer. Under the new rule the same run makes 85 warm moves by `isWarm`
+      (32 forced), 17 of them of a session refused since its last answer. The old column could not
+      see those 17, and 85 less 17 is its 68. Under the old rule it made 59 moves, none after a
+      refusal, because a refusal then ended the warmth. So the rise was a change of what was
+      counted, not 9 more moves
+    - The fan-out at one instant: the default band now takes the member at 0.5 in proportion; at
+      1.2 it still gets nothing
 
 - #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
   which they already compiled equal to. Each decision still records the `kind` its profile was
@@ -1098,47 +1106,175 @@ To move a session now, select the physical model, or start a new session.
 ### Defaults open to change
 
 Every tunable number of the rule is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). The margin
-and its floor are decided (#1881). The warm span and the half-life are current defaults the owner
-has not finally chosen: they are documented as what the code does today, not as decisions, and
-either may change.
+of `diversity-balanced` and its floor are owner decisions (#1881). The
+[simulator measurements](#simulator-measurements) sit beside the margin; they are not its
+justification, and they show it better on some counters and worse on others. The warm span and the
+half-life are current defaults the owner has not finally chosen: they are documented as what the
+code does today, not as decisions, and either may change.
 
 | `DEFAULTS` key | Value | Status | What it sets | Per profile |
 | --- | --- | --- | --- | --- |
-| `switchMargin` | 1 (substitution factor 2) | Decided | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` only: a warm session moves when the best scores more than twice its own plus the floor. `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
-| `marginFloor` | 0.01 | Decided | Added to the threshold of a positive v1 margin: one point of a window | none |
+| `switchMargin` | 1 (substitution factor 2) | Owner decision | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` only: a warm session moves when the best scores more than twice its own plus the floor. `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
+| `marginFloor` | 0.01 | Owner decision | Added to the threshold of a positive v1 margin: one point of a window | none |
 | `warmSessionMs` | 5 min | Current default | How long a session may go without a response before its prompt cache is taken to be gone, for every provider. Read by `diversity-balanced` only | none |
 | `halfLifeMs` | 5 min | Current default | Half-life of dispatch heat | `policy.halfLifeMinutes` |
 
 `legacyMargin` (0.2, no floor) is the fixed margin of legacy `balanced`. It is not a default and no
 profile can set it: the legacy choices and bytes stay where they are.
 
-What the simulator measures for the margin, from the rows pinned in `tests/policy-simulator.test.ts`
-(the worlds are described under [evidence](#evidence)): substitution factor 2 against 1.2, that is
-margin 1.0 against 0.2. `diversity-balanced` defaults to 2 and `remaining-balanced` to 1 (margin 0).
+#### Simulator measurements
 
-| World | Policy | Factor | Warm sessions moved (forced) | Limit hits | Pay-per-token share | `provider-a` unused at reset |
-| --- | --- | --- | --- | --- | --- | --- |
-| Fixed five-hour allowance | `diversity-balanced` | 2 (default) | 59 (7) | 13 | 18.2% | 19.9% |
-| | | 1.2 | 139 (6) | 9 | 16.3% | 15.6% |
-| | `remaining-balanced` | 1 (default) | 315 (6) | 9 | 16.9% | 25.1% |
-| | | 1.2 | 82 (7) | 8 | 17.3% | 26.4% |
-| | | 2 | 51 (6) | 10 | 17.2% | 29.3% |
-| Rolling five-hour allowance | `diversity-balanced` | 2 (default) | 68 (20) | 51 | 22.3% | 42.3% |
-| | | 1.2 | 152 (28) | 87 | 20.8% | 38.8% |
-| | `remaining-balanced` | 1 (default) | 715 (68) | 283 | 9.3% | 27.9% |
-| | | 1.2 | 244 (33) | 132 | 15.7% | 31.0% |
-| | | 2 | 121 (12) | 148 | 14.4% | 32.2% |
+`simulate` ([`tests/fixtures/policy-simulator.ts`](tests/fixtures/policy-simulator.ts), described
+under [evidence](#evidence)) runs one rule through one synthetic world. This section is the only
+place in this README that states its figures, and `tests/policy-simulator.test.ts` pins every one
+of them. Each cell is least / median / most over 21 seeds (`0x1873` and the 20 after it). A seed
+changes what each prompt costs, when sessions pause and each reading's refresh offset, and nothing
+else.
 
-Every session in those worlds prompts every three minutes, so each is always warm, a refused turn
-included, and only three placements are new: the rows measure the margin, not the warm span, the
-half-life or the fan-out the heat exists for. Under `diversity-balanced` the factor of 2 moves fewer
-warm sessions than 1.2 (139 to 59, and 152 to 68 with the rolling allowance). In exchange it leaves
-more of the five-hour allowance unused (15.6% to 19.9%, and 38.8% to 42.3%) and sends more to the
-pay-per-token key (16.3% to 18.2%, and 20.8% to 22.3%). Its effect on limit hits has no one
-direction: 9 to 13 with the fixed allowance, 87 to 51 with the rolling one. "Warm sessions moved"
-counts moves within the warm span of the last answer, the cache a move discards, so a session moved
-after a refused turn counts only while that answer is under 5 minutes old. Each row describes one
-synthetic world.
+Worlds, each two days long with readings up to 5 minutes old:
+
+- **Steady.** Three sessions, each prompting every 3 minutes, so every prompt but a session's first
+  is warm (2,877 of 2,880). About 5,760 units of demand meet about 6,000 of allowance: `provider-a`
+  has 300 units every five hours, `provider-b` 1,500 a week that another client also spends, and a
+  pay-per-token key stands behind them.
+- **Fixed** or **rolling.** `provider-a`'s five-hour allowance resets whole, or each unit comes
+  back five hours after it was spent.
+- **Staggered readings.** Steady and rolling, with each member's reading refreshed at its own
+  seeded offset of up to 5 minutes. In every other world all readings refresh on the same turn.
+- **Idle gaps.** Four sessions, each prompting every 2 minutes; after one prompt in four a session
+  is silent for 12 minutes. About three prompts in four are warm (median 1,920 of 2,564).
+- **Cold.** Twelve sessions, each prompting every 12 minutes: no prompt is warm, so each is placed
+  inside the band like a new session's.
+- **Repeated fan-out.** Thirty new sessions at one instant, every hour, one prompt each. Two weekly
+  subscriptions of 800 units carry them beside one of 20 units every five hours, half spent at the
+  start, and a pay-per-token key.
+
+Columns:
+
+- **Warm moves**: warm prompts answered by another model than the one that last answered the
+  session. Warm is the router's `isWarm` over the 5 minute span, for every policy.
+- **Forced**: the warm moves whose previous model a reading blocked.
+- **Post-refusal**: the warm moves of a session refused at least once since its last answer. They
+  overlap the forced ones.
+- **Limit hits**: prompts routed to a subscription whose true allowance was spent. The prompt is
+  dropped.
+- **Pay-per-token share**: of all answered cost.
+- **Unused**: the mean share of the short allowance unspent at a reset. That is `provider-a`'s
+  five-hour allowance, and in the fan-out the 20-unit one.
+
+| World | Rule | Warm moves | Forced | Post-refusal | Limit hits | Pay-per-token share | Unused |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Steady, fixed | `diversity-balanced`, factor 2 (default) | 62 / 70 / 76 | 16 / 21 / 21 | 7 / 11 / 16 | 7 / 11 / 21 | 18.2 / 18.9 / 19.8% | 19.5 / 20.3 / 21.2% |
+|  | `diversity-balanced`, factor 1.2 | 98 / 135 / 148 | 13 / 14 / 18 | 1 / 8 / 13 | 1 / 9 / 16 | 16.3 / 17.1 / 17.8% | 14.8 / 15.8 / 16.9% |
+|  | `remaining-balanced`, factor 1 (default) | 322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
+|  | `balanced`, factor 1.2 (legacy) | 128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0% |
+|  | `ordered` | 60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
+| Steady, rolling | `diversity-balanced`, factor 2 (default) | 77 / 90 / 99 | 28 / 33 / 37 | 15 / 20 / 31 | 33 / 51 / 70 | 21.8 / 23.1 / 24.1% | 42.0 / 42.4 / 42.7% |
+|  | `diversity-balanced`, factor 1.2 | 167 / 190 / 216 | 46 / 59 / 71 | 22 / 39 / 53 | 77 / 96 / 133 | 19.9 / 21.1 / 22.3% | 37.8 / 38.6 / 39.6% |
+|  | `remaining-balanced`, factor 1 (default) | 732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
+|  | `balanced`, factor 1.2 (legacy) | 175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3% |
+|  | `ordered` | 94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
+| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 2 (default) | 53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6% |
+|  | `diversity-balanced`, factor 1.2 | 125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7% |
+| Staggered readings, rolling | `diversity-balanced`, factor 2 (default) | 79 / 88 / 98 | 30 / 32 / 39 | 13 / 19 / 31 | 33 / 45 / 73 | 22.1 / 23.2 / 24.0% | 41.8 / 42.4 / 42.6% |
+|  | `diversity-balanced`, factor 1.2 | 175 / 189 / 232 | 49 / 57 / 77 | 29 / 39 / 50 | 64 / 102 / 176 | 18.4 / 20.8 / 22.8% | 38.1 / 38.6 / 40.6% |
+|  | `remaining-balanced`, factor 1 (default) | 710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7% |
+|  | `balanced`, factor 1.2 (legacy) | 177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1% |
+|  | `ordered` | 88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8% |
+| Idle gaps, fixed | `diversity-balanced`, factor 2 (default) | 14 / 18 / 28 | 3 / 6 / 11 | 1 / 4 / 7 | 4 / 10 / 20 | 12.2 / 14.0 / 15.4% | 16.3 / 18.7 / 21.3% |
+|  | `diversity-balanced`, factor 1.2 | 33 / 47 / 57 | 4 / 6 / 14 | 0 / 4 / 9 | 3 / 10 / 19 | 11.6 / 13.2 / 14.9% | 14.9 / 17.4 / 20.3% |
+|  | `remaining-balanced`, factor 1 (default) | 144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6% |
+|  | `balanced`, factor 1.2 (legacy) | 42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0% |
+|  | `ordered` | 18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3% |
+| Idle gaps, rolling | `diversity-balanced`, factor 2 (default) | 57 / 81 / 106 | 26 / 41 / 57 | 9 / 21 / 32 | 63 / 124 / 201 | 11.0 / 15.8 / 18.7% | 40.9 / 42.5 / 44.1% |
+|  | `diversity-balanced`, factor 1.2 | 82 / 113 / 147 | 22 / 41 / 66 | 8 / 22 / 41 | 73 / 139 / 203 | 12.2 / 15.2 / 18.9% | 39.0 / 41.2 / 43.3% |
+|  | `remaining-balanced`, factor 1 (default) | 285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0% |
+|  | `balanced`, factor 1.2 (legacy) | 81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5% |
+|  | `ordered` | 80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5% |
+| Cold, fixed | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 17.2 / 18.1 / 18.8% | 17.1 / 17.7 / 18.6% |
+|  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 4 / 9 / 16 | 16.1 / 17.0 / 17.6% | 14.6 / 15.3 / 16.4% |
+|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
+|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9% |
+|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
+| Cold, rolling | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 210 / 237 / 307 | 14.3 / 17.1 / 18.5% | 39.4 / 39.6 / 40.4% |
+|  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 193 / 259 / 306 | 14.8 / 16.2 / 17.9% | 38.2 / 39.1 / 40.0% |
+|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
+|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2% |
+|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
+| Repeated fan-out | `diversity-balanced`, factor 2 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 95 / 117 / 133 | 13.3 / 13.7 / 15.7% | 0.0 / 0.6 / 1.7% |
+|  | `diversity-balanced`, factor 1.2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 132 / 154 / 168 | 9.1 / 11.6 / 13.5% | 0.0 / 0.0 / 0.0% |
+|  | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6% |
+|  | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0% |
+|  | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2% |
+
+In the rows with warmth from the last answer alone the rule and the warm columns both read that one
+clock (the rule before the refused-turn fix of #1879), so those columns leave out every move after
+a refusal.
+
+Factor 2 against factor 1.2 under `diversity-balanced`. Each cell says in how many of the 21 seeds
+factor 2's figure is higher or lower than factor 1.2's on the same seed, then `apart` when the two
+ranges share no value and `overlap` when they do:
+
+| World | Warm moves | Limit hits | Pay-per-token share | Unused |
+| --- | --- | --- | --- | --- |
+| Steady, fixed | lower in 21, apart | higher in 17, lower in 2, overlap | higher in 21, apart | higher in 21, apart |
+| Steady, rolling | lower in 21, apart | lower in 21, apart | higher in 21, overlap | higher in 21, apart |
+| Staggered readings, rolling | lower in 21, apart | lower in 21, overlap | higher in 21, overlap | higher in 21, apart |
+| Idle gaps, fixed | lower in 21, apart | higher in 10, lower in 9, overlap | higher in 20, lower in 1, overlap | higher in 21, overlap |
+| Idle gaps, rolling | lower in 21, overlap | higher in 10, lower in 11, overlap | higher in 11, lower in 10, overlap | higher in 21, overlap |
+| Cold, fixed | equal in all | higher in 12, lower in 8, overlap | higher in 21, overlap | higher in 21, apart |
+| Cold, rolling | equal in all | higher in 5, lower in 16, overlap | higher in 17, lower in 4, overlap | higher in 18, lower in 3, overlap |
+| Repeated fan-out | equal in all | lower in 21, overlap | higher in 21, overlap | higher in 13, overlap |
+
+One instant, no seeds: 120 new sessions against members with 100%, 90% and 50% left. At factor 2
+all three share them in proportion to what is left, within one prompt; at factor 1.2 the member at
+50% gets none. When that member's 50% is 10 units of 20, factor 2 routes 25 prompts to it and 15
+are refused; factor 1.2 routes none to it and refuses none.
+
+Warmth from the last answer alone against warmth a refused turn carries on, steady world: with the
+rolling allowance the last answer alone has more limit hits in 20 of 21 seeds at factor 2 and in 18
+of 21 at factor 1.2, and the ranges overlap. With the fixed allowance the ranges are the same.
+
+**Where factor 2 measures worse than 1.2:**
+
+- Steady world, fixed allowance: the pay-per-token share and the unused five-hour allowance are
+  higher in all 21 seeds and the ranges are apart. Limit hits are higher in 17 seeds, with
+  overlapping ranges.
+- The unused short allowance is higher in every seed of the steady, staggered, idle and fixed cold
+  worlds.
+- The fan-out at one instant against a member holding 10 units: 15 prompts refused against none.
+  The band shares by the fraction left, not by the units behind it.
+
+Where it measures better:
+
+- Warm moves are fewer in every seed of every world that has a warm prompt. The ranges are apart
+  except with idle gaps and the rolling allowance.
+- Limit hits with the rolling allowance in the steady world are fewer in every seed, ranges apart;
+  with staggered readings, and in the repeated fan-out, fewer in every seed with overlapping ranges.
+
+Not told apart: limit hits in the idle and cold worlds, and the pay-per-token share wherever its
+ranges overlap. A refused prompt is dropped, so the rule that refuses fewer answers more: in the
+steady rolling, staggered and repeated fan-out worlds part of factor 2's higher pay-per-token share
+is prompts factor 1.2 never answered.
+
+What these measurements can support:
+
+- A direction where the ranges are apart, in the world of that row.
+- That a wider margin moves fewer warm sessions under steady and paused prompting.
+- That neither factor is better on every counter.
+
+What they cannot support:
+
+- A choice of margin. Every world is synthetic and regular, and each has one demand ratio, one
+  chain and one cadence.
+- Any difference whose ranges overlap. The seeds vary costs, pauses and refresh offsets, not the
+  shape of the world.
+- The warm span, the half-life or the floor: no world varies them.
+- The cost of a move. Moves are counted, and a lost prompt cache is not priced.
+- Production behaviour. The loop calls `evaluateObservation` with its own exhaustion verdict and
+  heat write, not `Router.observe`, `decide` or `route`. Every turn is a `user` prompt, a refused
+  prompt is never retried, and no member is unmeasured, so nothing learns a limit.
+- Any real provider's limits, wording or timing.
 
 The other entries of `DEFAULTS` are not under review: the time-left floor (0.05), the headroom cap
 (5), the heat weight (1) and the stale grace (15 min). The seven days a learned limit blocks for is
@@ -1531,33 +1667,36 @@ admission writes exactly one placement.
 
 `tests/fixtures/policy-simulator.ts` is a pure loop over `evaluateObservation` in a synthetic world:
 subscriptions with a true capacity that resets whole or rolls (each unit back one period after it was
-spent), readings as old as a telemetry lag, a debit per dispatch, outside debits and a pay-per-token
-key that never refuses. `simulate(spec, world)` reports, per chain member, the turns it answered, the
-turns it refused (limit hits) and the mean share of its allowance unused at a reset, plus the
-pay-per-token share of answered cost, the warm sessions moved and how many of those had to move
-because their model was blocked. A refused turn blocks nothing by itself, as for a collected provider:
-only the next reading does. `tests/policy-simulator.test.ts` pins the report of two worlds (one with a
-fixed five-hour allowance, one with it rolling, each beside a fixed weekly one and a pay-per-token key)
-for `ordered`, `balanced`, `remaining-balanced` and `diversity-balanced`, and for the v1 policies at
-substitution factors 1.2 and 2. Each session carries the clocks a real one would: when its last
-answer ended and when each turn refused since did. Those rows are measurements, not thresholds: a change that moves one
-replaces the row and says why. A fan-out world places 120 fresh sessions at one instant: inside the
-band their shares are within one dispatch of proportional to headroom, and a member outside it gets
-none.
+spent), readings as old as a telemetry lag, a debit per dispatch, outside debits, idle gaps, fan-outs
+at one instant, readings that refresh on their own schedules and a pay-per-token key that never
+refuses. `simulate(spec, world)` reports, per chain member, the turns it answered, the turns it
+refused (limit hits) and the mean share of its allowance unused at a reset, plus the pay-per-token
+share of answered cost, the warm prompts, the warm moves counted by the router's `isWarm` (of which
+forced, and of which after a refusal), stalled turns and idle turns. A refused turn blocks nothing by
+itself, as for a collected provider: only the next reading does. Each session carries the clocks a
+real one would: when its last answer ended and when each turn refused since did.
+`tests/policy-simulator.test.ts` pins nine worlds for `ordered`, `balanced`, `remaining-balanced` and
+`diversity-balanced` at factors 2 and 1.2, each over 21 seeds as least / median / most. The pins
+add about 8 seconds to the package's tests on Node. They are measurements, not thresholds: a change
+that moves one replaces the row and says why. The figures, the worlds, what the rows can support and
+what they cannot are all under [simulator measurements](#simulator-measurements).
 
-How those rows move with the margin is tabulated under
-[defaults open to change](#defaults-open-to-change). At factor 1.2 nearly every warm switch answers a
-real swing of more than 20% in `pace`, so the factor is what moves the count.
+Assumptions the figures rest on: the loop calls `evaluateObservation` with its own exhaustion filter
+and heat write, not `Router.observe`, `decide` or `route`; every turn is a `user` prompt and a
+refused one is dropped; no world has a member that learns a limit.
 
-Fixed regression (#1879): under `diversity-balanced` in the world with the rolling five-hour
-allowance, limit hits rose from 87 to 96 at factor 1.2 (51 to 65 at factor 2) when the one margin
-landed. Warmth was measured from the last successful response alone, so a refused turn left the
-session's last answer older than the warm span and its next prompt was placed like a new session's,
-on the reading that had just sent it to a spent allowance. A refused turn now carries the session's
-warmth on ([keep, move or place](#keep-move-or-place)). Limit hits in that world are back at the
-figures from before the one margin: 87 at factor 1.2 and 51 at the default 2. The rows of the world
-with the fixed allowance did not move, and neither did any `ordered`, `balanced` or
-`remaining-balanced` row.
+How those rows move with the margin is under [simulator measurements](#simulator-measurements). The
+measurements do not show that the warm moves factor 1.2 makes answer a real swing in `pace`: no
+counter reads that.
+
+Fixed regression (#1879): with the rolling five-hour allowance, warmth measured from the last
+successful response alone left a refused turn's session cold, and its next prompt was placed like a
+new session's, on the reading that had just sent it to a spent allowance. A refused turn now carries
+the session's warmth on ([keep, move or place](#keep-move-or-place)). The
+[simulator measurements](#simulator-measurements) pin the rule before the fix as rows of their own:
+under it there are more limit hits in 20 of 21 seeds at factor 2 and in 18 of 21 at factor 1.2, with
+overlapping ranges. With the fixed allowance the figures are the same either way, and no `ordered`,
+`balanced` or `remaining-balanced` row was affected.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an
