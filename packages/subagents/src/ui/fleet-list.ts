@@ -1324,7 +1324,7 @@ export class FleetList {
 		}
 		if (entry.kind === "scheduled") {
 			if (this.openScheduled) {
-				this.viewingWorkflowId = `scheduled:${entry.job.id}`;
+				this.viewingWorkflowId = entryKey(entry);
 				void Promise.resolve(this.openScheduled(entry.job.id)).then(
 					() => this.clearViewer(),
 					() => this.clearViewer(),
@@ -1422,7 +1422,7 @@ export class FleetList {
 			if (e.kind === "agent") return e.record.id === viewed;
 			if (e.kind === "workflow") return e.workflow.id === viewed;
 			if (e.kind === "task") return e.task.id === viewed;
-			if (e.kind === "scheduled") return `scheduled:${e.job.id}` === viewed;
+			if (e.kind === "scheduled") return entryKey(e) === viewed;
 			return false;
 		});
 		if (row) this.selected.key = entryKey(row);
