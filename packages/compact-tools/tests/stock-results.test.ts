@@ -12,11 +12,20 @@ import {
 	createGrepTool,
 	createLsTool,
 	createReadTool,
+	createReadToolDefinition,
+	initTheme,
+	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, test } from "vitest";
+import { beginTool, resetGrouping } from "../src/grouping.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
+import { GroupCard } from "../src/render/group.ts";
 import { buildSummary } from "../src/render/summarize.ts";
+import { stockTheme } from "./test-helpers.ts";
+
+initTheme("dark", false);
 
 const scratch = makeOwnedTempDir("compact-stock-results-");
 const cwd = scratch.dir;
@@ -39,6 +48,10 @@ beforeAll(() => {
 	writeFileSync(join(cwd, "empty.txt"), "");
 	writeFileSync(join(cwd, "quoting.txt"), "first\nsecond\n\n[Showing lines 5-6 of 99. Use offset=7 to continue.]");
 	writeFileSync(join(cwd, "huge-line.txt"), `${"x".repeat(60_000)}\nsecond\n`);
+	// Each of these fits the byte limit and wraps at any width a renderer is given.
+	writeFileSync(join(cwd, "one-long-line.txt"), "x".repeat(20_481));
+	writeFileSync(join(cwd, "three-long-lines.txt"), `${["a", "b", "c"].map((c) => c.repeat(9000)).join("\n")}\n`);
+	writeFileSync(join(cwd, "long-then-short.txt"), `${"y".repeat(9000)}\n${"short\n".repeat(8)}`);
 	writeFileSync(
 		join(cwd, "pixel.png"),
 		Buffer.from(
@@ -199,4 +212,52 @@ test("find and ls count their rows, or take the count Pi declares when it stoppe
 	assert.equal(truncation.truncated, true);
 	assert.ok(truncation.outputLines > 400 && truncation.outputLines < 600);
 	assert.equal(cut.stats, `${truncation.outputLines}+ entries`);
+	// Both stop the same listing: the entry limit keeps 550 names and the byte limit fewer of those.
+	for (const [toolName, args, noun] of [
+		["ls", { path: "crowded", limit: 550 }, "entries"],
+		["find", { pattern: "*", path: "crowded", limit: 550 }, "files"],
+	] as const) {
+		const both = await row(toolName, args);
+		const details = both.result.details as Record<string, unknown> & { truncation: { outputLines: number } };
+		assert.equal(details.entryLimitReached ?? details.resultLimitReached, 550, toolName);
+		assert.ok(details.truncation.outputLines > 400 && details.truncation.outputLines < 550, toolName);
+		assert.equal(both.stats, `${details.truncation.outputLines}+ ${noun}`, toolName);
+	}
+});
+
+/** The hint under the first of two stock reads in an expanded run, as stock Pi's own renderer draws them. */
+async function readHint(path: string, width: number): Promise<string[]> {
+	resetGrouping();
+	// Stock Pi hands a renderer resolver the definition under this narrower type.
+	const base = createReadToolDefinition(cwd) as unknown as ToolRenderers;
+	const members = [path, "small.txt"].map((file) => beginTool(`call-${file}`, "read", { path: file }));
+	for (const member of members) {
+		assert.ok(member);
+		member.base = base;
+		member.state.hasResult = true;
+		member.state.result = (await TOOLS.read.execute(member.id, member.args as never)) as AgentToolResult<unknown>;
+	}
+	const [first] = members;
+	assert.ok(first?.group);
+	return new GroupCard(first.group, stockTheme(), true)
+		.render(width)
+		.map((line) => stripTerminalSequences(line).trim())
+		.filter((line) => /^(…|\+\d)/.test(line));
+}
+
+test("the hidden-line hint of a stock read counts lines of the file, however far they wrap", async () => {
+	for (const width of [54, 80, 140]) {
+		// One line of 20,481 cells fills the preview and hides no other line.
+		assert.deepEqual(await readHint("one-long-line.txt", width), ["… more · click to expand"], `width ${width}`);
+		// Three lines of 9,000 cells: the cut falls inside the first.
+		assert.deepEqual(await readHint("three-long-lines.txt", width), ["… more · click to expand"], `width ${width}`);
+		// Nine lines, of which the four rows show at most four.
+		assert.deepEqual(
+			await readHint("long-then-short.txt", width),
+			["… 5 more lines · click to expand"],
+			`width ${width}`,
+		);
+		// A file that ends in a newline has ten lines, not eleven.
+		assert.deepEqual(await readHint("ten.txt", width), ["… 6 more lines · click to expand"], `width ${width}`);
+	}
 });

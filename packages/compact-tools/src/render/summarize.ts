@@ -138,9 +138,10 @@ interface ResultLimitMarkers {
 	more: boolean;
 	linesTruncated: boolean;
 	/**
-	 * How many result rows the output holds, when Pi's details say so: the limit that
-	 * was reached, else the lines kept by a byte cut. Pi follows such output with a
-	 * notice for the model, which is not a row and whose wording is not ours to read.
+	 * How many result rows the output holds, when Pi's details say so: the lines kept
+	 * by a byte cut, else the limit that was reached. A cut comes after the limit and
+	 * keeps fewer rows. Pi follows such output with a notice for the model, which is
+	 * not a row and whose wording is not ours to read.
 	 */
 	rows?: number;
 }
@@ -153,7 +154,7 @@ function resultLimitMarkers(details: Record<string, unknown>, toolName: string):
 	return {
 		more: Boolean(limit) || cut,
 		linesTruncated: toolName === "grep" && details.linesTruncated === true,
-		rows: limit || (cut ? numeric(truncation.outputLines) : undefined),
+		rows: (cut ? numeric(truncation.outputLines) : undefined) ?? (limit || undefined),
 	};
 }
 

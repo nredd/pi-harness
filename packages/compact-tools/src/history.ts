@@ -75,13 +75,16 @@ function timestampOf(value: unknown, fallback: number): number {
 /**
  * When the calls of an assistant message could start: the end of its response.
  * A live turn and its replay read the same stored fields, so a run's duration
- * survives a reload. Messages saved without them fall back to the caller's clock.
+ * survives a reload. A message saved without a duration, as legacy ones are,
+ * counts from the start of its request: the entry is written later than the live
+ * clock reads, so neither can stand in. Only a message with no time of its own
+ * falls back to the caller's clock.
  */
 export function callsReadyAt(message: unknown, fallback: number): number {
 	const { timestamp, durationMs } = recordOf(message) ?? {};
-	if (typeof timestamp !== "number" || typeof durationMs !== "number") return fallback;
-	const ended = timestamp + durationMs;
-	return Number.isFinite(ended) ? ended : fallback;
+	if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return fallback;
+	const ended = timestamp + (typeof durationMs === "number" ? durationMs : 0);
+	return Number.isFinite(ended) ? ended : timestamp;
 }
 
 /** When a tool result message was created. */
