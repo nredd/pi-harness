@@ -250,7 +250,7 @@ That compatibility path remains accepted, but it is not the primary workflow.
 Empty, malformed, unclosed, or multiple legacy blocks keep Plan mode active and produce a warning.
 
 After completion, `/plan` reopens the ready-plan chooser in the TUI, the same one the proposal opened; see [Ready-plan approval](#ready-plan-approval).
-RPC cannot draw the chooser, so `/plan` there keeps a flat selector of the same eight actions under one status line, `Plan ready. /plan settings lists the allowed tools.`
+RPC cannot draw the chooser, so `/plan` there reopens the proposal's `Proposed plan ready` selector, which takes its eight actions and their order from the chooser, under one status line, `Plan ready. /plan settings lists the allowed tools.`
 Either way the actions include **Implement here** and **Start fresh and implement**; the fresh screen explains which conversation context each choice uses and previews the selected **Plan reinjection** policy.
 **Implement here**—and the compatibility route `/plan implement`—appends the Normal contract, lifts the Plan runtime policy, captures the reinjection setting, and starts implementation in the current session with its complete planning conversation and tool calls.
 **Start fresh and implement** opens a settings page before replacement.

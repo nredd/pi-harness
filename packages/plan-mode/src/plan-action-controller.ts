@@ -85,7 +85,7 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 		return options.implementFresh(ctx, isCurrent, runtime);
 	};
 
-	const showReady = async (ctx: ExtensionContext, readyIsCurrent: () => boolean) => {
+	const showReady = async (ctx: ExtensionContext, readyIsCurrent: () => boolean, statusText?: string) => {
 		if (!ctx.hasUI) return;
 		const lifecycle = options.captureLifecycle();
 		const isCurrent = () => lifecycle.isCurrent() && readyIsCurrent();
@@ -93,6 +93,7 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 		const ui = await options.loadInteractiveUi();
 		if (!isCurrent() || lifecycle.signal.aborted) return;
 		await ui.showReadyPlanMenu(ctx, {
+			...(statusText === undefined ? {} : { statusText }),
 			planThinkingLevel: options.getThinkingLevel(),
 			planModel: options.getFreshPlanModel(ctx),
 			implementationDefaults: configuredDefaults(),
@@ -138,10 +139,10 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 				ctx.ui.notify(options.statusText(), "info");
 				return;
 			}
-			// A ready plan reopens the chooser its proposal opened. A host that cannot draw the chooser
-			// (RPC) keeps the selector below.
-			if (ctx.mode === "tui" && options.getState().latestPlan !== undefined) {
-				await showReady(ctx, () => true);
+			// A ready plan reopens what its proposal opened: the chooser, or the selector of the same
+			// actions on a host that cannot draw it (RPC), there under the status line.
+			if (options.getState().latestPlan !== undefined) {
+				await showReady(ctx, () => true, options.statusText());
 				return;
 			}
 			const lifecycle = options.captureLifecycle();
@@ -150,20 +151,8 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 			if (!lifecycle.isCurrent() || lifecycle.signal.aborted) return;
 			await ui.showPlanModeMenu(ctx, {
 				statusText: options.statusText(),
-				planThinkingLevel: options.getThinkingLevel(),
-				planModel: options.getFreshPlanModel(ctx),
-				implementationDefaults: configuredDefaults(),
-				hasReadyPlan: options.getState().latestPlan !== undefined,
-				implementationOutcome: options.implementationOutcome,
-				getExportDestination: () => options.getExportDestination(ctx),
 				...lifecycle,
-				show: () => options.show(ctx),
-				edit: () => options.edit(ctx, lifecycle.isCurrent),
 				finalize: () => options.finalize(ctx),
-				implementHere: () => options.implementHere(ctx),
-				implementFresh: (runtime, signal) => freshAction(ctx, lifecycle, signal, runtime),
-				exportPlan: (path, signal) => options.exportPlan(ctx, path, signal, lifecycle.isCurrent),
-				save: () => options.save(ctx),
 				stay: () => options.stay(ctx),
 				exit: () => options.exitReady(ctx),
 			});

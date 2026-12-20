@@ -3,7 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as kit from "@narumitw/pi-tui-kit";
 import { test, vi } from "vitest";
 import { showActiveImplementationMenu } from "../src/active-implementation-menu.ts";
-import { showPlanModeMenu, showReadyPlanMenu } from "../src/plan-action-menus.ts";
+import { showReadyPlanMenu } from "../src/plan-action-menus.ts";
 import { showPlanLaunchMenu } from "../src/plan-launch-menu.ts";
 import { showSavedPlanMenu } from "../src/saved-plan-menu.ts";
 import { showPlanModeSettings } from "../src/settings-menu.ts";
@@ -223,14 +223,12 @@ test("every export action sends a missing value to the default destination and r
 		signal: new AbortController().signal,
 		isCurrent: () => true,
 		statusText: "ready",
-		hasReadyPlan: true,
 		planThinkingLevel: "medium" as const,
 		planModel: { model: undefined, label: "same as plan" as const },
 		implementationOutcome: () => "",
 		getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
 		edit: async () => undefined,
 		show: () => undefined,
-		finalize: () => undefined,
 		implementHere: () => undefined,
 		implementFresh: () => undefined,
 		exportPlan,
@@ -244,7 +242,6 @@ test("every export action sends a missing value to the default destination and r
 	const menus: [string, (ctx: ExtensionContext, options: ReturnType<typeof menuOptions>) => Promise<unknown>][] = [
 		["active", (ctx, options) => showActiveImplementationMenu(ctx, options)],
 		["saved", (ctx, options) => showSavedPlanMenu(ctx, options)],
-		["plan", (ctx, options) => showPlanModeMenu(ctx, options)],
 		["ready", (ctx, options) => showReadyPlanMenu(ctx, options)],
 	];
 	for (const [name, show] of menus) {

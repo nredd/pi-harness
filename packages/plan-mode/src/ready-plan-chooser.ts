@@ -16,7 +16,8 @@ export const READY_PLAN_ACTIONS = [
 /** One action the ready-plan chooser can resolve to. */
 export type ReadyPlanAction = (typeof READY_PLAN_ACTIONS)[number];
 
-const READY_PLAN_LABELS: Record<ReadyPlanAction, string> = {
+/** The label of each ready-plan action, shared by the chooser and the selector RPC hosts get. */
+export const READY_PLAN_LABELS: Record<ReadyPlanAction, string> = {
 	show: "Show latest proposed plan",
 	"implement-here": "Implement here",
 	"implement-fresh": "Start fresh and implement",

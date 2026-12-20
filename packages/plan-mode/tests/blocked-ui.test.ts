@@ -146,7 +146,6 @@ test("plan-action-menus propagate permission blocked metadata on TUI and RPC", a
 	const menuCallbacks = {
 		statusText: "Planning",
 		planThinkingLevel: undefined,
-		hasReadyPlan: false,
 		implementationOutcome: () => "",
 		getExportDestination: () => ({ configuredPath: "plan.md", resolvedPath: "/tmp/plan.md" }),
 		show() {},
