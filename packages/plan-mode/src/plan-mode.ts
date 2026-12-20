@@ -153,7 +153,8 @@ const DECLINE_RESET = { declinedPlans: 0, reproposalReview: undefined, planDecli
 interface ReadyPresentationIntent {
 	nonce: number;
 	plan: string;
-	source: PlanCompletionSource;
+	/** Absent on a plan restored from an entry that recorded none. */
+	source: PlanCompletionSource | undefined;
 }
 interface UnappliedPlanEdit {
 	/** The plan the text was edited from; a different current plan drops the text. */
@@ -287,7 +288,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	});
 	const planActions = createPlanActionController({
 		loadInteractiveUi,
-		getState: () => state,
+		armPresentation: armPlanPresentation,
 		captureLifecycle: captureMenuLifecycle,
 		statusText: planStatusText,
 		// ExtensionContext.thinkingLevel was added after the supported Pi 0.80.6 floor.
@@ -1259,14 +1260,13 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
 		if (readyPresentationInFlightNonce === intent.nonce) return;
 
-		readyPresentationInFlightNonce = intent.nonce;
+		const presentation = holdReadyPresentation(intent);
 		try {
-			await planActions.showReady(ctx, () => readyPresentationIsCurrent(intent));
+			await planActions.showReady(ctx, presentation.isCurrent);
 		} catch (error: unknown) {
 			if (!isStaleExtensionContextError(error)) throw error;
 		} finally {
-			if (readyPresentationIntent?.nonce === intent.nonce) readyPresentationIntent = undefined;
-			if (readyPresentationInFlightNonce === intent.nonce) readyPresentationInFlightNonce = undefined;
+			presentation.release();
 		}
 	});
 
@@ -1589,6 +1589,32 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		return current?.nonce === intent.nonce && completedPlanIsCurrent(current);
 	}
 
+	/** Marks `intent` as on screen, so a settling run does not present it again, until `release`. */
+	function holdReadyPresentation(intent: ReadyPresentationIntent) {
+		readyPresentationInFlightNonce = intent.nonce;
+		return {
+			isCurrent: () => readyPresentationIsCurrent(intent),
+			release: () => {
+				if (readyPresentationIntent?.nonce === intent.nonce) readyPresentationIntent = undefined;
+				if (readyPresentationInFlightNonce === intent.nonce) readyPresentationInFlightNonce = undefined;
+			},
+		};
+	}
+
+	/**
+	 * What `/plan` presents in Plan mode. A ready plan gets a new presentation, current on the
+	 * terms of the one its proposal opened, which retires any chooser still open over an earlier
+	 * one. With no plan ready the planning menu is current until a run proposes one.
+	 */
+	function armPlanPresentation() {
+		const plan = state.latestPlan;
+		if (plan === undefined) {
+			return { ready: false, isCurrent: () => state.latestPlan === undefined, release: () => {} };
+		}
+		readyPresentationIntent = { nonce: ++nextReadyPresentationNonce, plan, source: state.latestPlanSource };
+		return { ready: true, ...holdReadyPresentation(readyPresentationIntent) };
+	}
+
 	/**
 	 * Core defers `sendMessage` during a run while `persistState` writes at once, so the edit
 	 * message could land after a newer plan the run proposes. Edits apply only when idle.
@@ -1661,12 +1687,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return;
 		}
 		if (enabled) {
-			const presentation =
-				readyPresentationIntent && completedPlanIsCurrent(readyPresentationIntent)
-					? readyPresentationIntent
-					: undefined;
+			// `isCurrent` held above, so the editor opened from the current presentation: it keeps its nonce.
+			const presentation = readyPresentationIntent as ReadyPresentationIntent;
 			state = { ...state, latestPlan: review.plan, latestPlanSource: PLAN_EDIT_SOURCE };
-			if (presentation) readyPresentationIntent = { ...presentation, plan: review.plan, source: PLAN_EDIT_SOURCE };
+			readyPresentationIntent = { ...presentation, plan: review.plan, source: PLAN_EDIT_SOURCE };
 		} else {
 			state = { ...state, savedPlan: { plan: review.plan, source: PLAN_EDIT_SOURCE } };
 		}
