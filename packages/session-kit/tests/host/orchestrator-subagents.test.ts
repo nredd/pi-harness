@@ -2,6 +2,7 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DefaultResourceLoader, type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { toolCalls } from "@nredd/pi-test-lib/faux";
 import {
 	type FauxResponseFactory,
 	fauxAssistantMessage,
@@ -9,22 +10,30 @@ import {
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
+import type { NotificationDetails } from "../../../subagents/src/types.ts";
+import { renderNotification } from "../../../subagents/src/ui/notification-view.ts";
 import type { Feature } from "../../src/config.ts";
 import { advanceQuietly, goalStates, spoken, tick } from "../fixtures/session.ts";
 import { advance, reconcileTurn } from "../fixtures/watchdog.ts";
-import { deferred, GoalStack, tool } from "./goal-support.ts";
+import { deferred, GoalStack } from "./goal-support.ts";
 
 const HOUR = 3_600_000;
+const NOTICE = "subagent-notification";
 
-/** A real background Agent request; `name` is also the child's prompt, which picks its gate. */
-function agent(name: string) {
-	return tool("Agent", {
-		subagent_type: "general-purpose",
-		description: name,
-		prompt: name,
-		model: "kid/child",
-		run_in_background: true,
-	});
+/** One assistant message of real background Agent requests; each name is also the child's prompt, which picks its gate. */
+function spawn(...names: string[]) {
+	return toolCalls(
+		...names.map((name) => ({
+			name: "Agent",
+			args: {
+				subagent_type: "general-purpose",
+				description: name,
+				prompt: name,
+				model: "kid/child",
+				run_in_background: true,
+			},
+		})),
+	);
 }
 
 describe("orchestrator watchdog with real subagents", () => {
@@ -32,18 +41,23 @@ describe("orchestrator watchdog with real subagents", () => {
 	let events: ExtensionAPI["events"];
 	const gates = new Map<string, ReturnType<typeof deferred<void>>>();
 	const entered = new Map<string, ReturnType<typeof deferred<void>>>();
+	/** Agent ids by description, from the real `subagents:created` events. */
+	const ids = new Map<string, string>();
 	afterEach(async () => {
 		for (const gate of gates.values()) gate.resolve();
 		gates.clear();
 		entered.clear();
+		ids.clear();
 		await stack?.cleanup();
 	});
 
 	/** One provider serves every child: each request is held on the gate its prompt names. */
-	const child: FauxResponseFactory = async (ctx) => {
+	const child: FauxResponseFactory = async (ctx, options) => {
 		const name = ctx.messages.map((message) => getMessageText(message)).find((text) => gates.has(text));
 		if (!name) throw new Error("Unknown child prompt");
 		entered.get(name)?.resolve();
+		// A stopped child's request ends with its abort signal, as a real provider stream does.
+		options?.signal?.addEventListener("abort", () => gates.get(name)?.resolve());
 		await gates.get(name)?.promise;
 		return fauxAssistantMessage(`${name} result`);
 	};
@@ -79,6 +93,10 @@ describe("orchestrator watchdog with real subagents", () => {
 				stack.kit(...features),
 				(pi) => {
 					events = pi.events;
+					pi.events.on("subagents:created", (event) => {
+						const { id, description } = event as { id: string; description: string };
+						ids.set(description, id);
+					});
 				},
 			],
 		});
@@ -135,10 +153,57 @@ describe("orchestrator watchdog with real subagents", () => {
 	const kinds = (h: Harness) =>
 		h.sessionManager.getBranch().flatMap((entry) => (entry.type === "custom_message" ? [entry.customType] : []));
 
+	it("reports a child the user stopped as stopped, not failed, on the failed channel", async () => {
+		const failed: { status?: string }[] = [];
+		const h = await start(["one", "two"]);
+		events.on("subagents:failed", (event) => failed.push(event as { status?: string }));
+		h.setResponses([
+			spawn("one", "two"),
+			...reconcileTurn("external_wait"),
+			fauxAssistantMessage("dispatched"),
+			fauxAssistantMessage("read the wave"),
+			...reconcileTurn("external_wait"),
+			fauxAssistantMessage("reconciled"),
+		]);
+		await h.session.prompt("/orchestrator run the wave");
+		await Promise.all([entered.get("one")?.promise, entered.get("two")?.promise]);
+		const stopped = settled("two");
+		// The stop a viewer's `x` makes: no `stop_subagent` call, so the record is a human stop.
+		events.emit("subagents:rpc:stop", { requestId: "stop-two", agentId: ids.get("two") });
+		await stopped;
+		expect(failed).toEqual([expect.objectContaining({ description: "two", status: "stopped" })]);
+		const finished = settled("one");
+		gates.get("one")?.resolve();
+		await finished;
+		await tick(h, stack.clock, 200);
+		const notice = h.sessionManager
+			.getBranch()
+			.flatMap((entry) => (entry.type === "custom_message" && entry.customType === NOTICE ? [entry] : []))
+			.at(-1);
+		const details = notice?.details as NotificationDetails;
+		expect([details, ...(details.others ?? [])].map((d) => [d.description, d.status]).sort()).toEqual([
+			["one", "completed"],
+			["two", "stopped"],
+		]);
+		// What the parent model reads: the stop is named, and nothing counts it as a failure.
+		const content = String(notice?.content);
+		expect(content).toContain("Background agent group completed: 2 agent(s) finished");
+		expect(content).toContain('Agent "two" stopped (STOPPED BY THE USER before completion');
+		expect(content).toContain("<status>Stopped</status>");
+		expect(content).not.toMatch(/fail|error/i);
+		// What the user sees: the notice row carries the stopped mark of the agent row, not the failure mark.
+		const plain = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+		const [row] = renderNotification(details, false, plain, false).render(120);
+		expect(row).toMatch(/^2 agents finished · /);
+		expect(row).toContain("■ two");
+		expect(row).toContain("✓ one");
+		expect(row).not.toContain("✗");
+	});
+
 	describe("a user abort", () => {
 		it("suspends the watchdog: no provider call starts until the user sends input", async () => {
 			const h = await start(["one"]);
-			h.setResponses([agent("one"), ...reconcileTurn("external_wait"), fauxAssistantMessage("dispatched")]);
+			h.setResponses([spawn("one"), ...reconcileTurn("external_wait"), fauxAssistantMessage("dispatched")]);
 			await h.session.prompt("/orchestrator run the wave");
 			await entered.get("one")?.promise;
 			await abortTurn(h, "write a long status report");
@@ -165,7 +230,7 @@ describe("orchestrator watchdog with real subagents", () => {
 
 		it("still gets a completion held through it as a turn, with no nudge from the suspended watchdog", async () => {
 			const h = await start(["one"]);
-			h.setResponses([agent("one"), ...reconcileTurn("external_wait"), fauxAssistantMessage("dispatched")]);
+			h.setResponses([spawn("one"), ...reconcileTurn("external_wait"), fauxAssistantMessage("dispatched")]);
 			await h.session.prompt("/orchestrator run the wave");
 			await entered.get("one")?.promise;
 			const finished = settled("one");
@@ -183,7 +248,7 @@ describe("orchestrator watchdog with real subagents", () => {
 			expect(runs(h)).toBe(before + 1);
 			expect(spoken(h).at(-1)).toBe("read the result");
 			await advanceQuietly(h, stack.clock, 33 * HOUR);
-			expect(kinds(h)).toEqual(["subagent-notification"]);
+			expect(kinds(h)).toEqual([NOTICE]);
 			expect(await status(h)).toBe("orchestrator watchdog: suspended, epoch 2");
 		});
 

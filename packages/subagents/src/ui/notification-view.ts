@@ -8,6 +8,8 @@
  *   ✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s
  *   3 agents finished · ✓ a, ✓ b, ✗ c
  *
+ * A stopped agent is marked `■`, as its row is; `✗` is kept for `error` and `aborted`.
+ *
  * Expanded adds the stats, the result preview and the transcript as a link.
  */
 
@@ -21,9 +23,11 @@ import { fallbackFlag, groupFallbackFlags } from "./fallback-flag.ts";
 /** Lines of the result preview shown when expanded. */
 const EXPANDED_PREVIEW_LINES = 30;
 
-const FAILED = new Set(["error", "stopped", "aborted"]);
+const FAILED = new Set(["error", "aborted"]);
 
+/** The mark that leads a notice: a stop is not a failure, so it takes the dim `■` of a stopped agent row. */
 function icon(d: NotificationDetails, theme: Theme): string {
+	if (d.status === "stopped") return theme.fg("dim", "■");
 	return FAILED.has(d.status) ? theme.fg("error", "✗") : theme.fg("success", "✓");
 }
 

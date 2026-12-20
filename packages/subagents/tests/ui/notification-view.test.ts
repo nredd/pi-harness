@@ -29,11 +29,23 @@ describe("collapsed notice", () => {
 		expect(lines).toEqual(["✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s"]);
 	});
 
-	it("uses ✗ for failure, stop and abort", () => {
-		for (const status of ["error", "stopped", "aborted"]) {
+	it("uses ✗ for failure and abort", () => {
+		for (const status of ["error", "aborted"]) {
 			expect(render(details({ status }), false)[0]).toMatch(/^✗ /);
 		}
 		expect(render(details({ status: "steered" }), false)[0]).toMatch(/^✓ /);
+	});
+
+	it("marks a stopped agent with the dim ■ of its row, never the failure mark", () => {
+		const colored = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text };
+		const stopped = details({ status: "stopped" });
+		expect(render(stopped, false)[0]).toMatch(/^■ /);
+		expect(render(stopped, true)[0]).toMatch(/^■ /);
+		expect(renderNotification(stopped, false, colored, false).render(120)[0]).toMatch(/^dim:■ /);
+		expect(renderNotification(details({ status: "error" }), false, colored, false).render(120)[0]).toMatch(/^error:✗ /);
+		const members = [details({ description: "a" }), { ...stopped, description: "b" }];
+		expect(groupSummary(members, theme)).toBe("2 agents finished · ✓ a, ■ b");
+		expect(groupSummary(members, colored)).toContain("dim:■ b");
 	});
 
 	it("drops cost unless asked, and zero parts always", () => {
