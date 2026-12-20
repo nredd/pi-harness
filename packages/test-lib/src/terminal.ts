@@ -1,7 +1,43 @@
-/** Terminal constants shared by footer and status-line scenarios. */
+/** Terminal constants shared by footer and status-line scenarios, and a painted view of rendered rows. */
+
+import xterm, { type IBufferCell, type IBufferLine } from "@xterm/headless";
 
 /** Marker the status-line fixtures render, asserted verbatim at every width. */
 export const STATUS = "STATUS-LINE-OK";
 
 /** Widths every layout scenario must survive, from narrow to ultrawide. */
 export const WIDTHS = [60, 80, 120, 160, 200, 240, 320];
+
+/** One cell as a terminal shows it. A color is `undefined` when it is the terminal default. */
+export interface PaintedCell {
+	text: string;
+	background: number | undefined;
+	foreground: number | undefined;
+	bold: boolean;
+}
+
+/**
+ * Paint rendered `lines` into a headless terminal `columns` wide and read every cell back.
+ * The terminal interprets the escape sequences, so an assertion on a cell holds for any spelling of them.
+ */
+export async function paintRows(lines: readonly string[], columns: number): Promise<PaintedCell[][]> {
+	const emulator = new xterm.Terminal({ cols: columns, rows: Math.max(1, lines.length), allowProposedApi: true });
+	try {
+		await new Promise<void>((resolve) => emulator.write(lines.join("\r\n"), resolve));
+		const buffer = emulator.buffer.active;
+		// The terminal was created with exactly these rows and columns, so every cell exists.
+		return lines.map((_, row) =>
+			Array.from({ length: columns }, (_, column) => {
+				const cell = (buffer.getLine(row) as IBufferLine).getCell(column) as IBufferCell;
+				return {
+					text: cell.getChars(),
+					background: cell.isBgDefault() ? undefined : cell.getBgColor(),
+					foreground: cell.isFgDefault() ? undefined : cell.getFgColor(),
+					bold: cell.isBold() !== 0,
+				};
+			}),
+		);
+	} finally {
+		emulator.dispose();
+	}
+}

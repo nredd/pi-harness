@@ -1,6 +1,6 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
-import { rowBullet } from "@nredd/pi-compact-tools/row";
+import { type Component, Markdown } from "@earendil-works/pi-tui";
+import { clipRow, rowBullet } from "@nredd/pi-compact-tools/row";
 import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
@@ -127,7 +127,7 @@ function isExportSnapshot(context?: ToolRenderContext): boolean {
 
 function singleLineComponent(line: () => string): Component {
 	return {
-		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
+		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
 		invalidate() {},
 	};
 }

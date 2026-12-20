@@ -11,7 +11,7 @@ import {
 } from "../grouping.ts";
 import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
-import { rowBackground, rowBullet } from "../row.ts";
+import { clipRow, rowBullet } from "../row.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
@@ -328,7 +328,7 @@ function groupTitle(
 		const label = `${count} calls`;
 		const fits = width >= BULLET_WIDTH + visibleWidth(label) + ACTION_MIN_WIDTH;
 		const action = fits ? ink.detail(` · ${currentAction(active)}`) : "";
-		return truncateToWidth(`${rowBullet(theme, "live")} ${ink.verb(label)}${action}`, width, "…", false);
+		return clipRow(`${rowBullet(theme, "live")} ${ink.verb(label)}${action}`, width);
 	}
 	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, unsettled.length > 0 ? "live" : "done");
 	let remaining = width - BULLET_WIDTH;
@@ -373,7 +373,7 @@ function groupTitle(
 		return ink.verb(phrase.verb.past) + ink.detail(text.slice(phrase.verb.past.length));
 	});
 	const sections = [...sentence, live, elapsed].filter((section) => section !== undefined);
-	return truncateToWidth(`${mark} ${sections.join(ink.detail(" · "))}`, width, "…", false);
+	return clipRow(`${mark} ${sections.join(ink.detail(" · "))}`, width);
 }
 
 function memberBackground(member: GroupMember): ThemeBg {
@@ -411,8 +411,8 @@ function paintRow(
 	innerWidth: number,
 	width: number,
 ): string {
-	const content = truncateToWidth(line, innerWidth, "…", true);
-	return rowBackground(theme, background)(truncateToWidth(`${prefix}${content}`, width, "…", true));
+	const content = clipRow(line, innerWidth, "…", true);
+	return theme.bg(background, clipRow(`${prefix}${content}`, width, "…", true));
 }
 
 /**
@@ -555,7 +555,7 @@ export class GroupCard implements Component {
 			const groupBg = groupBackground(members);
 			const painted = (line: string, background: ThemeBg) =>
 				paintRow(this.theme, background, line, prefix, innerWidth, width);
-			const transparent = () => truncateToWidth(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
+			const transparent = () => clipRow(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
@@ -563,7 +563,7 @@ export class GroupCard implements Component {
 				const title = activityLine(innerWidth, (available) =>
 					groupTitle(this.theme, this.group, members, available, false),
 				);
-				return [truncateToWidth(`${prefix}${title}`, width, "…", true)];
+				return [clipRow(`${prefix}${title}`, width, "…", true)];
 			}
 
 			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];

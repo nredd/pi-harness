@@ -1,7 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { type Component, Text } from "@earendil-works/pi-tui";
 import type { QuestionnaireAnswer, QuestionnaireQuestion, RunQuestionnaireResult } from "@narumitw/pi-tui-kit";
-import { rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, rowBullet } from "@nredd/pi-compact-tools/row";
 import { withBlockedUiContext } from "./blocked-ui.ts";
 import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
@@ -388,7 +388,7 @@ function isExportSnapshot(context?: ToolRenderContext): boolean {
 
 function singleLineComponent(line: () => string): Component {
 	return {
-		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
+		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
 		invalidate() {},
 	};
 }

@@ -20,7 +20,6 @@ import {
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
-import { rowBackground } from "../row.ts";
 import { currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { recordOf, textOf } from "../util.ts";
@@ -243,7 +242,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					return foldable(new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate()));
 				}
 
-				const paint = (text: string) => rowBackground(theme, backgroundToken(context, state))(text);
+				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
 				const currentPolicy = policy();
 				const summarize = (width: number) =>
 					buildSummary({
@@ -347,7 +346,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					}
 					return new Frame(
 						editEmphasis(toolName, inner),
-						(text) => rowBackground(theme, backgroundToken(context, state))(text),
+						(text) => theme.bg(backgroundToken(context, state), text),
 						false,
 						() => true,
 						context.outputPad,
@@ -355,7 +354,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				const currentPolicy = policy();
-				const paint = (text: string) => rowBackground(theme, backgroundToken(context, state))(text);
+				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
 				// An export snapshot keeps its block: the page has no transcript rhythm to match.
 				const quiet = () => (state.exportSnapshot ? undefined : quietTone(context, state, currentPolicy));
 				// Interactive TUI repaints renderCall with the result and returns [] here;

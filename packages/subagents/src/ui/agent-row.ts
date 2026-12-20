@@ -15,7 +15,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
+import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -212,7 +212,8 @@ export function agentRowSummary(
 	return withLeadingFlag(
 		icon ? `${glyph} ` : "",
 		flag,
-		(space) => appendAgentStats(head, stats, theme, space),
+		// Cut here, so the stats follow on the row background instead of after a full reset.
+		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		width ?? Number.POSITIVE_INFINITY,
 	);
 }
@@ -321,11 +322,11 @@ export class AgentResultView implements Component {
 
 		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
 		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(truncateToWidth(tags, width));
+		if (tags) lines.push(clipRow(tags, width, "..."));
 		const note = modelSelectionNote(record) || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? this.details.outputFile;
-		if (transcript) lines.push(truncateToWidth(transcriptLink(transcript, this.theme), width));
+		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
 		if (this.details.status === "completed" || this.details.status === "steered") {
 			const body = this.resultText.split("\n");
@@ -351,7 +352,14 @@ const MIN_STATE_WIDTH = 6;
  * A quiet row sets `quiet` to its muted painter: the marker is then its status bullet, the
  * agent follows it directly without `Interacted with`, and the separator is muted.
  */
-type AgentHeading = { marker: string; target: string; description: string; quiet?: (text: string) => string };
+type AgentHeading = {
+	marker: string;
+	target: string;
+	description: string;
+	quiet?: (text: string) => string;
+	/** The row background to return to when the target is cut inside a badge, which has its own. */
+	background?: string;
+};
 
 /**
  * The call half: renders a static or lazy header (`Interacted with …`, or a bullet and the agent on a quiet row), optional
@@ -380,7 +388,7 @@ export class AgentCallView implements Component {
 	private heading(width: number): string {
 		const header = typeof this.header === "string" ? this.header : this.header();
 		const summary = this.summary?.();
-		if (typeof header === "string") return truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width);
+		if (typeof header === "string") return clipRow(`${header}${summary ? ` · ${summary}` : ""}`, width, "...");
 
 		const short = `${header.marker} ${header.target}`;
 		const full = header.quiet ? short : `${header.marker} Interacted with ${header.target}`;
@@ -391,15 +399,15 @@ export class AgentCallView implements Component {
 			if (visibleWidth(full + detail + " · " + summary) > width) title = short;
 			// A short verdict fits even if the target needs to be abbreviated.
 			const stateWidth = Math.min(MIN_STATE_WIDTH, visibleWidth(summary));
-			title = truncateToWidth(title, Math.max(0, width - 3 - stateWidth), "…");
+			title = clipRow(title, width - 3 - stateWidth, `${header.background ?? ""}…`);
 			const separator = title ? (header.quiet?.(" · ") ?? " · ") : "";
 			const space = width - visibleWidth(title + separator);
 			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
 			if (fitted) suffix = separator + fitted;
 		}
 		const room = width - visibleWidth(title + suffix) - 2;
-		const description = header.description && room > 1 ? `  ${truncateToWidth(header.description, room, "…")}` : "";
-		return truncateToWidth(title + description + suffix, width);
+		const description = header.description && room > 1 ? `  ${clipRow(header.description, room)}` : "";
+		return clipRow(title + description + suffix, width, "...");
 	}
 
 	render(width: number): string[] {

@@ -1,7 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
-import { type RowTone, rowIndent } from "../row.ts";
+import { clipRow, type RowTone, rowIndent } from "../row.ts";
 
 /** How a quiet row stands: settled, still working, or restored without a result. A failure is never quiet. */
 export type ActivityTone = Exclude<RowTone, "failed">;
@@ -58,8 +57,8 @@ export class CompactLines implements Component {
 		const prefix = " ".repeat(Math.max(0, this.pad));
 		const lines: string[] = [];
 		for (const line of this.build(innerWidth)) {
-			const content = `${prefix}${truncateToWidth(line, innerWidth, "…", true)}`;
-			lines.push(this.paint(truncateToWidth(content, width, "…", true)));
+			const content = `${prefix}${clipRow(line, innerWidth, "…", true)}`;
+			lines.push(this.paint(clipRow(content, width, "…", true)));
 		}
 		return lines;
 	}

@@ -58,7 +58,9 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 
 ## Shared Row Look
 
-`src/row.ts` is this package's one export, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and the background of a row that keeps its block. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
+`src/row.ts` is this package's one export, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and `clipRow`, which fits a styled row to its width. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
+
+A failed row, an expanded row or card, a `preview` or `diff` row and an export snapshot keep a background. Each is painted by a plain theme background around text cut with `clipRow`. Stock truncation ends every style at its ellipsis, the background included. `clipRow` measures and cuts with stock Pi's public width utilities and ends only the text styles there, so the block reaches the right edge and no code reads the escape sequences stock Pi writes. A line that another extension's renderer draws inside an expanded row is shown as written: if that renderer ends every style itself, the shade stops there, as it does in stock Pi.
 
 ## Configuration Path
 

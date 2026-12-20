@@ -2,8 +2,10 @@
  * The look of a quiet transcript row, shared with the packages that draw their own tool rows.
  * This is the only module other packages may import, as `@nredd/pi-compact-tools/row`.
  * It must not import any other module of this package: consumers bundle this file alone.
+ * Nothing here reads the escape sequences stock Pi writes: rows are measured and cut through its public width utilities.
  */
 import type { Component } from "@earendil-works/pi-tui";
+import { getOsc8LinkAtColumn, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 
 /** Narrower rows give the indent back to the text. */
 const INDENT_MIN_WIDTH = 32;
@@ -38,20 +40,28 @@ export function indentedRow(child: Component): Component {
 	};
 }
 
-/** A theme that can tint a row with the background `Token`. */
-export interface RowTint<Token extends string> {
-	bg(token: Token, text: string): string;
-	getBgAnsi(token: Token): string;
-}
+/**
+ * Ends every text style a cut can leave open. Unlike the full reset stock truncation writes,
+ * it leaves the background alone, so a clipped row keeps its block through the right edge.
+ */
+const PLAIN_TEXT = "\u001b[22;23;24;25;27;28;29;39m";
+/** Ends a hyperlink that a cut left open. */
+const LINK_END = "\u001b]8;;\u001b\\";
 
 /**
- * Painter for the background of a row that keeps its block. Truncation writes a full ANSI
- * reset on both sides of its ellipsis, so the tint is restored after each one and reaches the right edge.
+ * Fit styled `text` into `width` columns, ending in `ellipsis` when it is cut. The ellipsis and
+ * anything written after it start in plain text on whatever background the row already has.
+ * `pad` fills the row to `width` with spaces.
  */
-export function rowBackground<Token extends string>(theme: RowTint<Token>, token: Token): (text: string) => string {
-	return (text) =>
-		theme.bg(
-			token,
-			text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-		);
+export function clipRow(text: string, width: number, ellipsis = "…", pad = false): string {
+	if (width <= 0) return "";
+	const textWidth = visibleWidth(text);
+	if (textWidth <= width) return pad ? text + " ".repeat(width - textWidth) : text;
+	const room = width - visibleWidth(ellipsis);
+	const kept = sliceByColumn(text, 0, room, true);
+	const keptWidth = visibleWidth(kept);
+	const link = keptWidth > 0 && getOsc8LinkAtColumn(text, keptWidth - 1) ? LINK_END : "";
+	const end = room < 0 ? sliceByColumn(ellipsis, 0, width, true) : ellipsis;
+	const clipped = `${kept}${PLAIN_TEXT}${link}${end}`;
+	return pad ? clipped + " ".repeat(width - keptWidth - visibleWidth(end)) : clipped;
 }

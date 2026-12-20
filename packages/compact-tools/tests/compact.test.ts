@@ -15,6 +15,7 @@ import {
 	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Box,
 	stripTerminalSequences,
 	Text,
 	type TUI,
@@ -22,12 +23,14 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { beforeEach, test } from "vitest";
 import { createDefaultConfig, presetConfig, setConfig } from "../src/config.ts";
 import { activeGroup, memberOf, resetGrouping } from "../src/grouping.ts";
 import extension from "../src/index.ts";
 import { compactToolsResolver } from "../src/render/compact.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
+import { stockTheme } from "./test-helpers.ts";
 
 initTheme("dark", false);
 
@@ -1213,78 +1216,80 @@ test("only a collapsed compact call that did not fail drops its block", () => {
 	assert.deepEqual(tinted(preview), [true, true]);
 });
 
-/** Columns of `row` drawn outside any background, with the row's visible width. */
-function unshaded(row: string) {
-	let shaded = false;
-	let width = 0;
-	const columns: number[] = [];
-	for (const [index, part] of row.split("\x1b[").entries()) {
-		const end = index === 0 ? 0 : part.indexOf("m") + 1;
-		const code = part.slice(0, end);
-		if (code.startsWith("48;")) shaded = true;
-		else if (code === "0m" || code === "49m") shaded = false;
-		const cells = visibleWidth(part.slice(end));
-		for (let column = width; column < width + cells && !shaded; column++) columns.push(column);
-		width += cells;
-	}
-	return { width, columns };
+/** The background of every column of each row, as a terminal paints it. */
+async function backgrounds(lines: readonly string[], width: number) {
+	return (await paintRows(lines, width)).map((cells) => cells.map((cell) => cell.background));
 }
 
-test("a clipped row keeps its block through the ellipsis and the right edge", async () => {
+/** Every row fills `width` and carries one background on every column. */
+async function assertShaded(lines: readonly string[], width: number) {
+	assert.deepEqual(
+		lines.map(visibleWidth),
+		lines.map(() => width),
+	);
+	for (const row of await backgrounds(lines, width)) {
+		assert.notEqual(row[0], undefined);
+		assert.deepEqual(
+			row,
+			row.map(() => row[0]),
+		);
+	}
+}
+
+test("a row that keeps its block is shaded through a clipped ellipsis and the right edge", async () => {
 	const path = `src/${"directory/".repeat(10)}file.ts`;
 	const output = { content: [{ type: "text", text: "word ".repeat(40) }], details: {} };
 	const read = resolveTool("read", () => createReadToolDefinition(cwd));
 	const clipped = (lines: readonly string[]) => lines.filter((line) => stripTerminalSequences(line).includes("…"));
-	const check = (lines: readonly string[], rows: number) => {
+	const check = async (lines: readonly string[], rows: number) => {
 		assert.equal(lines.length, rows);
-		for (const line of lines) assert.deepEqual(unshaded(line), { width: 44, columns: [] });
+		await assertShaded(lines, 44);
 	};
 
 	// A failed call: the title and the error line are both clipped.
-	check(clipped(renderWith("read", { path }, output, { definition: read, error: true, width: 44 })), 2);
+	await check(clipped(renderWith("read", { path }, output, { definition: read, error: true, width: 44 })), 2);
 
+	// An expanded row whose title is ours, then one drawn by the stock renderer, below Pi's transparent spacer.
 	resetGrouping();
 	const plainTool = resolver("mcp/search", () => undefined);
-	check(
+	await check(
 		clipped(renderWith("mcp/search", { query: path }, output, { definition: plainTool, expanded: true, width: 44 })),
 		1,
 	);
+	resetGrouping();
+	const native = renderWith("read", { path }, output, { definition: read, expanded: true, width: 44 });
+	await check(native.slice(1), native.length - 1);
 
+	// The `preview` and `diff` densities keep their block while collapsed.
 	resetGrouping();
 	const config = createDefaultConfig();
 	config.tools.read = { mode: "preview" };
+	config.tools.edit = { mode: "diff" };
 	setConfig(config);
-	check(
+	await check(
 		clipped(renderWith("read", { path }, output, { definition: resolveTool("read", () => undefined), width: 44 })),
 		2,
 	);
+	resetGrouping();
+	const diff = { content: [{ type: "text", text: "edited" }], details: { diff: `-${path}\n+${path}.new` } };
+	// Below 50 columns a preview is the title and one line.
+	await check(clipped(render("edit", { path }, diff, { width: 44 })), 2);
 
+	// An expanded group card: its title and every member row.
 	setConfig(createDefaultConfig());
 	resetGrouping();
 	const head = createComponent("read", { path }, output, { definition: read });
 	createComponent("read", { path: `${path}.bak` }, output, { definition: read });
 	await tick();
 	head.setExpanded(true);
-	const members = head.render(44).filter((line) => stripTerminalSequences(line).includes("✓ read"));
-	check(clipped(members), 2);
-
-	// A host result renderer that clips its own line inside the expanded block.
-	resetGrouping();
-	const clipping: ToolRenderers = {
-		renderCall: () => new Text("call", 0, 0),
-		renderResult: () => ({ render: (width: number) => [truncateToWidth(path, width, "…")], invalidate() {} }),
-	};
-	const custom = resolver("custom-clip", () => clipping);
-	check(clipped(renderWith("custom-clip", {}, output, { definition: custom, expanded: true, width: 44 })), 1);
+	const card = head.render(44);
+	assert.ok(clipped(card).some((line) => stripTerminalSequences(line).includes("✓ read")));
+	// Pi's spacer above the card and the card's own spacer below it stay transparent.
+	await check(card.slice(1, -1), card.length - 2);
+	assert.deepEqual(await backgrounds([card.at(-1) ?? ""], 44), [Array.from({ length: 44 }, () => undefined)]);
 
 	// An export snapshot draws the result row once, outside the live transcript.
-	const tint = "\x1b[48;5;1m";
-	const theme = {
-		fg: (_token: string, text: string) => text,
-		bold: (text: string) => text,
-		bg: (_token: string, text: string) => `${tint}${text}\x1b[49m`,
-		getBgAnsi: () => tint,
-	} as unknown as Theme;
+	const theme = stockTheme();
 	const context = (isPartial: boolean, state: object) =>
 		({
 			cwd,
@@ -1309,7 +1314,27 @@ test("a clipped row keeps its block through the ellipsis and the right edge", as
 		theme,
 		context(false, state),
 	);
-	check(clipped(snapshot.render(44)), 1);
+	await check(clipped(snapshot.render(44)), 1);
+});
+
+test("a line a host renderer clips inside an expanded row is shaded as stock Pi shades it", async () => {
+	const path = `src/${"directory/".repeat(10)}file.ts`;
+	// Stock truncation ends every style at its ellipsis. Nothing here restores the tint after it.
+	const hostLine = () => ({ render: (width: number) => [truncateToWidth(path, width, "…")], invalidate() {} });
+	const custom = resolver("custom-clip", () => ({ renderCall: () => new Text("call", 0, 0), renderResult: hostLine }));
+	const output = { content: [{ type: "text", text: "ok" }], details: {} };
+	const rendered = renderWith("custom-clip", {}, output, { definition: custom, expanded: true, width: 44 });
+	const row = rendered.filter((line) => stripTerminalSequences(line).includes("…"));
+	assert.equal(row.length, 1);
+	const theme = stockTheme();
+	const stock = new Box(1, 0, (text) => theme.bg("toolSuccessBg", text));
+	stock.addChild(hostLine());
+	assert.deepEqual(await backgrounds(row, 44), await backgrounds(stock.render(44), 44));
+	// The row's own lines around it are still shaded through the right edge.
+	await assertShaded(
+		rendered.slice(1).filter((line) => !row.includes(line)),
+		44,
+	);
 });
 
 test("the current action stays on one line at every width", async () => {

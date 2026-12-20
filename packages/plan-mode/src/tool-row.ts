@@ -1,6 +1,6 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, type Component } from "@earendil-works/pi-tui";
-import { indentedRow, type RowTone, rowBackground } from "@nredd/pi-compact-tools/row";
+import { indentedRow, type RowTone } from "@nredd/pi-compact-tools/row";
 
 /** Render context Pi hands to a tool's `renderCall` and `renderResult`. */
 export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -29,7 +29,7 @@ export function planToolRow(
 	const quiet = theme !== undefined && options.quiet;
 	const tinted = theme && context && !options.exportSnapshot && !quiet;
 	const token = context?.isPartial ? "toolPendingBg" : context?.isError ? "toolErrorBg" : "toolSuccessBg";
-	const box = new Box(context?.outputPad ?? 0, 0, tinted ? rowBackground(theme, token) : undefined);
+	const box = new Box(context?.outputPad ?? 0, 0, tinted ? (text) => theme.bg(token, text) : undefined);
 	box.addChild(quiet ? indentedRow(child) : child);
 	return box;
 }

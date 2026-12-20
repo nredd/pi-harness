@@ -1,5 +1,7 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme, type Theme as StockTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { indentedRow } from "@nredd/pi-compact-tools/row";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -429,11 +431,13 @@ describe("quiet Agent rows", () => {
 		fg: (color: string, text: string) => `\u001b[38;5;${tones.indexOf(color)}m${text}\u001b[39m`,
 		bold: (s: string) => s,
 	};
+	// A cut ends its styles in its own way; only the tones and the text are asserted here.
 	const show = (line: string | undefined) =>
-		tones
-			.reduce((text, tone, index) => text.replaceAll(`\u001b[38;5;${index}m`, `<${tone}>`), line ?? "")
-			.replaceAll("\u001b[39m", "</>")
-			.trimEnd();
+		stripTerminalSequences(
+			tones
+				.reduce((text, tone, index) => text.replaceAll(`\u001b[38;5;${index}m`, `<${tone}>`), line ?? "")
+				.replaceAll("\u001b[39m", "</>"),
+		).trimEnd();
 	const muted = (text: string) => `<muted>${text}</>`;
 	/** A quiet row as the `Agent` tool builds it: the status bullet, the name as the accent, muted words. */
 	function quietRow(details: AgentDetails, record: AgentRecord | undefined, identity = " @reader") {
@@ -513,7 +517,7 @@ describe("quiet Agent rows", () => {
 		);
 		// Crowded, the description gives way before the state and its statistics.
 		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(
-			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Coun\u001b[0m…\u001b[0m${muted(" · ")}${stats}`,
+			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Coun…${muted(" · ")}${stats}`,
 		);
 		const running = quietRow(makeDetails({ status: "running" }), makeRecord());
 		const resumed = quietRow(settled, undefined, " agent-1");
@@ -532,7 +536,75 @@ describe("quiet Agent rows", () => {
 		expect(rows(resumed)).toEqual([
 			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
 			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
-			"   ● Explore agent-1  Coun\u001b[0m…\u001b[0m · done · 3s · 13.8k token",
+			"   ● Explore agent-1  Coun… · done · 3s · 13.8k token",
 		]);
+	});
+
+	it("shades a failed or expanded row through every clipped ellipsis and the right edge", async () => {
+		initTheme("dark", false);
+		let stock: StockTheme | undefined;
+		const capture = (_args: unknown, given: StockTheme) => {
+			stock = given;
+			return new Text("", 0, 0);
+		};
+		const ui = { requestRender() {} } as unknown as TUI;
+		new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall: capture } as never, ui, "/tmp").render(20);
+		if (!stock) throw new Error("Stock Pi did not render the probe row");
+		const real = stock;
+		const tint = real.getBgAnsi("toolErrorBg");
+		// A badge has its own background. A cut inside it returns to the row's.
+		const badge = `\u001b[48;5;21m Explore-the-whole-repository \u001b[39m${tint}`;
+		const failed = makeDetails({
+			status: "error",
+			error: "timeout ".repeat(40),
+			durationMs: 4_000,
+			tokens: "9k token",
+		});
+		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "" });
+		const describe = real.fg("muted", "Count the test files of every package in the repository");
+		const call = (target: string, details = failed) =>
+			new AgentRowShell(
+				new AgentCallView(
+					() => ({ marker: "▸", target, description: describe, background: tint }),
+					"Count every test file in the repository and report the total",
+					real,
+					(width) => agentRowSummary(details, live(undefined), real, NOW, width),
+				),
+				1,
+				(line) => real.bg("toolErrorBg", line),
+			);
+		const result = new AgentRowShell(
+			new AgentResultView(
+				makeDetails({ status: "completed", outputFile: "/tmp/agents/transcripts/a-long-transcript-name.jsonl" }),
+				"The result text of the run",
+				true,
+				live(undefined),
+				real,
+			),
+			1,
+			(line) => real.bg("toolErrorBg", line),
+		);
+		for (const [row, width] of [
+			[call(real.fg("toolTitle", "Explore")), 54],
+			// A settled run leaves room for the description, which is cut.
+			[call(real.fg("toolTitle", "Explore"), settled), 54],
+			[call(badge), 54],
+			[call(badge), 24],
+			[result, 24],
+		] as const) {
+			const lines = row.render(width);
+			expect(lines.some((line) => /…|\.\.\./u.test(stripTerminalSequences(line)))).toBe(true);
+			expect(lines.map(visibleWidth)).toEqual(lines.map(() => width));
+			for (const cells of await paintRows(lines, width)) {
+				const text = cells.map((cell) => cell.text).join("");
+				const cut = Math.max(text.indexOf("…"), text.indexOf("..."));
+				const rowTint = cells[0]?.background;
+				expect(rowTint).not.toBe(undefined);
+				// Only a badge may differ, and only before a cut: the ellipsis and everything after it are on the row tint.
+				const from = cut < 0 || !text.includes("Explore-") ? 0 : cut;
+				expect(cells.slice(from).map((cell) => cell.background)).toEqual(cells.slice(from).map(() => rowTint));
+				expect(cells.every((cell) => cell.background !== undefined)).toBe(true);
+			}
+		}
 	});
 });

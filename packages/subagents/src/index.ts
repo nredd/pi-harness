@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { indentedRow, rowBackground } from "@nredd/pi-compact-tools/row";
+import { indentedRow } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -2897,6 +2897,7 @@ Terse command-style prompts produce shallow, generic work.
 						target: name + (quiet && identity ? muted(identity) : identity),
 						description: desc ? muted(desc) : "",
 						quiet: quiet ? muted : undefined,
+						background: rowTint || undefined,
 					};
 				},
 				prompt,
@@ -2915,7 +2916,7 @@ Terse command-style prompts produce shallow, generic work.
 			);
 			if (isExportSnapshot) return callView;
 			if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
-			return new AgentRowShell(callView, context.outputPad ?? 0, rowBackground(theme, bgToken));
+			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
@@ -2930,10 +2931,8 @@ Terse command-style prompts produce shallow, generic work.
 					? inner
 					: isQuietAgentRow({ expanded, isError: renderContext.isError })
 						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
-						: new AgentRowShell(
-								inner,
-								renderContext.outputPad ?? 0,
-								rowBackground(theme, agentRowBgToken({ isPartial, isError: renderContext.isError })),
+						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
+								theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
 							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument
