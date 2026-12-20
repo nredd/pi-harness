@@ -7,7 +7,7 @@ import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { SubagentTracker } from "../../src/goal/subagents.ts";
+import { SubagentTracker } from "../../src/subagent-tracker.ts";
 import { complete, deferred, GoalStack, goalStates, nudges, outcomes, spoken, tick, tool } from "./goal-support.ts";
 
 /** A real Agent request, not a replacement manager/runner. */
@@ -73,7 +73,7 @@ describe("goal and real subagent sessions", () => {
 		const { h, child } = await start(
 			[
 				(pi) => {
-					tracker.attach(pi.events);
+					tracker.attach(pi);
 					pi.events.on("subagents:created", (event) => created.push((event as { id: string }).id));
 					pi.events.on("subagents:started", (event) => started.push((event as { id: string }).id));
 					pi.events.on("subagents:failed", (event) => failed.push(event as { id: string; status: string }));

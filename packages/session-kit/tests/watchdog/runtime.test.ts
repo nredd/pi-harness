@@ -826,6 +826,47 @@ describe("watchdog runtime", () => {
 		expect(session.getPendingResponseCount()).toBe(1);
 	});
 
+	it.each([
+		["an epoch above the current one", (epoch: number) => epoch + 5, /^Stale checkpoint; re-read status/],
+		[
+			"a negative epoch",
+			() => -1,
+			/^Validation failed for tool "orchestrator_checkpoint":\n {2}- epoch: expected >= 0/,
+		],
+	])("rejects %s for the current assignment as wrong input", async (_name, wrong, message) => {
+		const session = await start();
+		let error = "";
+		session.setResponses([
+			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
+			(ctx: CheckpointMessages) => {
+				const { assignment, epoch } = lastCheckpoint(ctx);
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("orchestrator_checkpoint", {
+							action: "reconcile",
+							assignment,
+							epoch: wrong(epoch),
+							result: "owner_wait",
+						}),
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(ctx: CheckpointMessages) => {
+				const result = ctx.messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+					.at(-1);
+				error = getMessageText(result as never);
+				return fauxAssistantMessage("rejected");
+			},
+		]);
+		await session.session.prompt("/orchestrator queue");
+		// The epoch never existed, so it did not go stale: an error row, not a retry offer.
+		expect(error).toMatch(message);
+		expect(session.eventsOfType("tool_execution_end").map((event) => event.isError)).toEqual([false, true]);
+		expect(spoken(session)).toEqual(["rejected"]);
+	});
+
 	it("requires explicit resume for a suspended assignment", async () => {
 		const session = await start();
 		session.setResponses([fauxAssistantMessage("failed", { stopReason: "error", errorMessage: "boom" })]);
