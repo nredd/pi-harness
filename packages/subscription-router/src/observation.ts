@@ -68,6 +68,8 @@ export interface WindowObservation {
 	resetAt: number | null;
 	/** Null when unknown or not finite. */
 	durationMs: number | null;
+	/** True for a `kind: "rolling"` window: `resetAt` is when its oldest usage ages out, not when it refills. */
+	rolling?: true;
 	measurement: Measurement;
 	/** False once a known reset has passed: the reading describes a window that is over. */
 	active: boolean;
@@ -128,6 +130,7 @@ export function observeWindows(snapshot: UsageSnapshot, modelId: string, at: num
 				used: Number.isFinite(window.usedPercent) && window.usedPercent >= 0 ? window.usedPercent : null,
 				resetAt,
 				durationMs: finite(window.durationMs),
+				...(window.kind === "rolling" ? { rolling: true as const } : {}),
 				measurement: window.basis === "observed" ? "declared" : window.basis === "inferred" ? "estimated" : "reported",
 				active: resetAt === null || resetAt > at,
 				blocks: window.usedPercent >= 100,
