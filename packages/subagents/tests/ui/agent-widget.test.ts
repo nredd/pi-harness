@@ -1,3 +1,5 @@
+import { Theme as StockTheme } from "@earendil-works/pi-coding-agent";
+import xterm from "@xterm/headless";
 import { describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentRecord, WidgetMode } from "../../src/types.ts";
@@ -5,48 +7,93 @@ import {
 	type AgentActivity,
 	AgentWidget,
 	fgPreservingNestedStyles,
+	fgRuns,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
 	formatTokens,
+	type Theme,
 } from "../../src/ui/agent-widget.ts";
+
+/** Paint `text` in a headless terminal and read back each cell's character, color and faintness. */
+async function paintedCells(text: string) {
+	const terminal = new xterm.Terminal({ cols: 80, rows: 2, allowProposedApi: true });
+	await new Promise<void>((resolve) => terminal.write(text, resolve));
+	const line = terminal.buffer.active.getLine(0);
+	const cells: { char: string; color: number | "default"; faint: boolean }[] = [];
+	for (let column = 0; column < terminal.cols; column++) {
+		const cell = line?.getCell(column);
+		if (!cell?.getChars()) break;
+		cells.push({
+			char: cell.getChars(),
+			color: cell.isFgDefault() ? "default" : cell.getFgColor(),
+			faint: cell.isDim() !== 0,
+		});
+	}
+	terminal.dispose();
+	return cells;
+}
 
 describe("formatSessionTokens", () => {
 	const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
-	const ansiTheme = {
-		fg: (c: string, s: string) => {
-			const codes: Record<string, string> = { dim: "2", warning: "33", accent: "35" };
-			return `\u001b[${codes[c] ?? "31"}m${s}\u001b[39m`;
-		},
-		bold: (s: string) => s,
-	};
 
 	it("applies threshold colors (<70 dim, 70–85 warning, ≥85 error)", () => {
-		expect(formatSessionTokens(1234, null, theme)).toBe("1.2k token");
-		expect(formatSessionTokens(1234, 50, theme)).toBe("1.2k token (<dim>50%</dim>)");
-		expect(formatSessionTokens(1234, 70, theme)).toBe("1.2k token (<warning>70%</warning>)");
-		expect(formatSessionTokens(1234, 84, theme)).toBe("1.2k token (<warning>84%</warning>)");
-		expect(formatSessionTokens(1234, 85, theme)).toBe("1.2k token (<error>85%</error>)");
-		expect(formatSessionTokens(1234, 99, theme)).toBe("1.2k token (<error>99%</error>)");
+		expect(formatSessionTokens(1234, null, theme)).toBe("<dim>1.2k token</dim>");
+		expect(formatSessionTokens(1234, 50, theme)).toBe("<dim>1.2k token (50%)</dim>");
+		expect(formatSessionTokens(1234, 70, theme)).toBe("<dim>1.2k token (</dim><warning>70%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 84, theme)).toBe("<dim>1.2k token (</dim><warning>84%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 85, theme)).toBe("<dim>1.2k token (</dim><error>85%</error><dim>)</dim>");
+		expect(formatSessionTokens(1234, 99, theme)).toBe("<dim>1.2k token (</dim><error>99%</error><dim>)</dim>");
 	});
 
 	it("annotates compaction count alongside percent", () => {
 		// compactions only (e.g. immediately post-compaction, percent null)
-		expect(formatSessionTokens(1234, null, theme, 1)).toBe("1.2k token (<dim>⇊1</dim>)");
-		expect(formatSessionTokens(1234, null, theme, 3)).toBe("1.2k token (<dim>⇊3</dim>)");
+		expect(formatSessionTokens(1234, null, theme, 1)).toBe("<dim>1.2k token (⇊1)</dim>");
+		expect(formatSessionTokens(1234, null, theme, 3)).toBe("<dim>1.2k token (⇊3)</dim>");
 		// percent + compactions, joined with ` · `
-		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("1.2k token (<dim>45%</dim> · <dim>⇊2</dim>)");
-		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("1.2k token (<error>88%</error> · <dim>⇊4</dim>)");
+		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("<dim>1.2k token (45% · ⇊2)</dim>");
+		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("<dim>1.2k token (</dim><error>88%</error><dim> · ⇊4)</dim>");
 		// compactions=0 omitted
-		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("1.2k token (<dim>45%</dim>)");
+		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("<dim>1.2k token (45%)</dim>");
+	});
+});
+
+describe("fgRuns", () => {
+	const DIM = 0x808080;
+	const WARNING = 0xffff00;
+	/**
+	 * The stock theme class, with `dim` as a plain color or as a faint token, which closes with a
+	 * compound reset. It refuses to build without the tokens its own fallbacks point at.
+	 */
+	const stockTheme = (faint: boolean) =>
+		new StockTheme(
+			{ dim: "#808080", warning: "#ffff00", muted: "#606060", text: "#ffffff", thinkingXhigh: "#ffffff" } as never,
+			{ selectedBg: "#000000" } as never,
+			"truecolor",
+			{ dim: faint ? ["dim"] : [] },
+		) as unknown as Theme;
+
+	it.each([false, true])("keeps the row color on both sides of a pre-styled run (faint dim: %s)", async (faint) => {
+		const theme = stockTheme(faint);
+		const stats = fgRuns(theme, "dim", ["3 tools", { styled: formatSessionTokens(1234, 70, theme, 2) }, "4s"], " · ");
+		const cells = await paintedCells(stats);
+		expect(cells.map((cell) => cell.char).join("")).toBe("3 tools · 1.2k token (70% · ⇊2) · 4s");
+		const percent = cells.findIndex((cell) => cell.char === "7");
+		for (const [column, cell] of cells.entries()) {
+			const own = column >= percent && column < percent + 3;
+			expect([column, cell.color, cell.faint]).toEqual([column, own ? WARNING : DIM, own ? false : faint]);
+		}
 	});
 
-	it("preserves the outer style after nested annotation styles reset", () => {
-		const tokenText = formatSessionTokens(1234, 70, ansiTheme);
-
-		expect(fgPreservingNestedStyles(ansiTheme, "accent", tokenText)).toBe(
-			"\u001b[35m1.2k token (\u001b[33m70%\u001b[39m\u001b[35m)\u001b[39m",
+	it("paints nothing around a row of only pre-styled runs, and one span around plain text", () => {
+		const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
+		expect(fgRuns(theme, "dim", [{ styled: "<a>x</a>" }, { styled: "<b>y</b>" }])).toBe("<a>x</a><b>y</b>");
+		expect(fgRuns(theme, "dim", [{ styled: "<a>x</a>" }, { styled: "<b>y</b>" }], " · ")).toBe(
+			"<a>x</a><dim> · </dim><b>y</b>",
 		);
+		expect(fgRuns(theme, "dim", ["x", "y"], " · ")).toBe("<dim>x · y</dim>");
+		expect(fgRuns(theme, "dim", [])).toBe("");
+		expect(fgPreservingNestedStyles(theme, "accent", "plain")).toBe("<accent>plain</accent>");
 	});
 });
 

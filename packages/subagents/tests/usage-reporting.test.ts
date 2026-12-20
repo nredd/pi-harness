@@ -23,7 +23,15 @@ import { registerAgents } from "../src/agent-types.ts";
 import { drainDetached } from "../src/detached-results.ts";
 import subagentsExtension from "../src/index.ts";
 import { addUsage, PendingUsagePool } from "../src/usage.ts";
-import { bootPi, ctx, flush, type Hermetic, hermeticDir, startSession } from "./fixtures/boot-extension.ts";
+import {
+	bootPi,
+	ctx,
+	flush,
+	type Hermetic,
+	hermeticDir,
+	mountWidget,
+	startSession,
+} from "./fixtures/boot-extension.ts";
 
 /** Drive one foreground run that spends `usage` on a single assistant message. */
 function runSpending(usage: { input: number; output: number; cacheWrite: number; cacheRead?: number; cost?: number }) {
@@ -301,7 +309,7 @@ describe("reporting subagent usage back to the parent session", () => {
 			const listeners: Array<(data: string) => { consume?: boolean } | undefined> = [];
 			const ui = {
 				setStatus: vi.fn(),
-				setWidget: vi.fn(),
+				setWidget: vi.fn(mountWidget),
 				notify: vi.fn(),
 				addAutocompleteProvider: vi.fn(),
 				onTerminalInput: vi.fn((handler: (data: string) => { consume?: boolean } | undefined) => {

@@ -66,7 +66,8 @@ function setup(agents: AgentRecord[] = []) {
 		clock,
 	);
 	let component: { render(width: number): string[]; invalidate(): void; dispose?(): void } | undefined;
-	const tui: { requestRender(): void; focusedComponent?: unknown } = { requestRender: vi.fn() };
+	let focused: unknown = { getText: () => "", setText: () => {} };
+	const tui = { requestRender: vi.fn(), getFocusedComponent: () => focused };
 	let editor = "";
 	const ui: FleetUICtx = {
 		setWidget: (_key, factory) => {
@@ -87,7 +88,9 @@ function setup(agents: AgentRecord[] = []) {
 	return {
 		fleet,
 		ui,
-		tui,
+		focus: (component: unknown) => {
+			focused = component;
+		},
 		clock,
 		abort,
 		steer,
@@ -541,7 +544,7 @@ describe("collapsed fleet", () => {
 
 	it("never toggles a disabled fleet or steals disclosure from another focused component", () => {
 		const h = setup([openable(1)]);
-		h.tui.focusedComponent = { handleInput: () => {} };
+		h.focus({ handleInput: () => {} });
 		h.fleet.toggleCollapse();
 		expect(h.render()).toHaveLength(1);
 		h.fleet.setEnabled(false);

@@ -35,14 +35,21 @@ import {
 	type AgentActivity,
 	buildInvocationTags,
 	describeActivity,
-	fgPreservingNestedStyles,
+	fgRuns,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
 	getPromptModeLabel,
+	type StyledRun,
 } from "./agent-widget.ts";
 import { fallbackFlag } from "./fallback-flag.ts";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.ts";
+
+/** The stock `ToolCall` declares a required `name`; a stored call may lack it, or carry `toolName` instead. */
+interface StoredToolCall {
+	name?: string;
+	toolName?: string;
+}
 
 /** Base lines consumed by chrome: top border + header + header sep + footer sep + footer + bottom border. */
 const CHROME_LINES_BASE = 6;
@@ -559,7 +566,7 @@ export class ConversationViewer implements Component, Focusable {
 						: th.fg("dim", "○");
 		const duration = formatDuration(this.record.startedAt, this.record.completedAt, this.clock.now());
 
-		const headerParts: string[] = [duration];
+		const headerParts: StyledRun[] = [duration];
 		const toolUses = this.activity?.toolUses ?? this.record.toolUses;
 		if (toolUses > 0) headerParts.unshift(`${toolUses} tool${toolUses === 1 ? "" : "s"}`);
 		// Spend from the record, context from the live session: the record is the
@@ -568,14 +575,14 @@ export class ConversationViewer implements Component, Focusable {
 		const tokens = getLifetimeTotal(this.record.lifetimeUsage);
 		if (tokens > 0) {
 			const percent = getSessionContextPercent(this.activity?.session);
-			headerParts.push(formatSessionTokens(tokens, percent, th, this.record.compactionCount));
+			headerParts.push({ styled: formatSessionTokens(tokens, percent, th, this.record.compactionCount) });
 		}
 		const cost = this.showCost ? formatCost(getLifetimeCost(this.record.lifetimeUsage)) : "";
 		if (cost) headerParts.push(cost);
 
 		lines.push(
 			row(
-				`${statusIcon} ${renderAgentName(this.record.type, th, { bold: true })}${modeTag}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`,
+				`${statusIcon} ${renderAgentName(this.record.type, th, { bold: true })}${modeTag}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${fgRuns(th, "dim", headerParts, " · ")}`,
 			),
 		);
 		const invocationLine = this.invocationLine();
@@ -889,7 +896,8 @@ export class ConversationViewer implements Component, Focusable {
 				for (const c of msg.content) {
 					if (c.type === "text" && c.text) textParts.push(c.text);
 					else if (c.type === "toolCall") {
-						toolCalls.push((c as any).name ?? (c as any).toolName ?? "unknown");
+						const call: StoredToolCall = c;
+						toolCalls.push(call.name ?? call.toolName ?? "unknown");
 					}
 				}
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
@@ -910,14 +918,13 @@ export class ConversationViewer implements Component, Focusable {
 				lines.push(th.fg("dim", "[Result]"));
 				lines.push(...(mode === "all" ? this.markdownLines(msg, text, width, true) : this.rawLines(text, width, true)));
 				if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
-			} else if ((msg as any).role === "bashExecution") {
-				const bash = msg as any;
+			} else if (msg.role === "bashExecution") {
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(truncateToWidth(th.fg("muted", `  $ ${bash.command}`), width));
-				if (bash.output?.trim()) {
+				lines.push(truncateToWidth(th.fg("muted", `  $ ${msg.command}`), width));
+				if (msg.output.trim()) {
 					// Same cap as a tool result, never Markdown: command output is the one
 					// thing here that is definitionally not authored as Markdown.
-					const { text, elided } = capResult(bash.output.trim());
+					const { text, elided } = capResult(msg.output.trim());
 					lines.push(...this.rawLines(text, width, true));
 					if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
 				}

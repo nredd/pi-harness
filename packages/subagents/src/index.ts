@@ -2211,8 +2211,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			if (isKeyRelease(data) || foregroundHandoffs.size === 0 || !matchesKey(data, "ctrl+b")) return undefined;
 			// Listeners run before the focused component, so a dialog or the
 			// viewer's composer would lose its ctrl+b (cursor-left). The viewer has
-			// its own `b`.
-			if (!fleet.editorHasFocus()) return undefined;
+			// its own `b`. With FleetView off no widget is mounted to read the focus
+			// from, so the key is claimed whenever a call is running.
+			if (isFleetViewEnabled() && !fleet.editorHasFocus()) return undefined;
 			const sent = sendForegroundToBackground(foregroundHandoffs.keys());
 			if (sent > 0) ui.notify(`Sent ${sent === 1 ? "1 agent" : `${sent} agents`} to the background.`, "info");
 			return { consume: true };

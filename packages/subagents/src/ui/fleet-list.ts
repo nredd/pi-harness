@@ -19,6 +19,8 @@ import {
 	Key,
 	matchesKey,
 	type ScrollViewScrollbar,
+	stripTerminalSequences,
+	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -44,9 +46,10 @@ import {
 	type AgentActivity,
 	buildInvocationTags,
 	compactThinkingTag,
-	fgPreservingNestedStyles,
+	fgRuns,
 	formatCompactTokens,
 	formatCost,
+	type StyledRun,
 	type Theme,
 } from "./agent-widget.ts";
 import {
@@ -308,7 +311,8 @@ function deckSummary(steps: readonly StepItem[], counts: string[], available: nu
 	}
 	const room = space - visibleWidth(progress) - 1;
 	const title = steps.find((step) => step.status === "in_progress")?.title || "steps";
-	const badge = room >= 2 ? `${progress} ${truncateToWidth(title, room, "…")}` : progress;
+	// Clipped as plain text: the summary is painted once, as a whole, by its caller.
+	const badge = room >= 2 ? `${progress} ${stripTerminalSequences(truncateToWidth(title, room, "…"))}` : progress;
 	return suffix ? `${badge} · ${suffix}` : badge;
 }
 
@@ -433,12 +437,7 @@ export function renderFleetSummary(
 			parked > 0 ? `${parked} parked` : "",
 			cost,
 		].filter(Boolean);
-		return withLeadingFlag(
-			"",
-			flag,
-			(available) => fgPreservingNestedStyles(theme, "dim", deckSummary(steps, parts, available)),
-			width,
-		);
+		return withLeadingFlag("", flag, (available) => theme.fg("dim", deckSummary(steps, parts, available)), width);
 	}
 	const rows: (AgentEntry | WorkflowEntry)[] = [
 		...agents.map((record) => ({ kind: "agent" as const, record })),
@@ -462,6 +461,7 @@ export function renderFleetSummary(
 
 export class FleetList {
 	private ui: FleetUICtx | undefined;
+	/** The host screen, from the first widget mount until the UI context goes: it outlives each widget. */
 	private tui: any | undefined;
 	private inputUnsub: (() => void) | undefined;
 	private widgetRegistered = false;
@@ -792,7 +792,6 @@ export class FleetList {
 			if (this.widgetRegistered) {
 				this.ui.setWidget(FLEET_KEY, undefined);
 				this.widgetRegistered = false;
-				this.tui = undefined;
 			}
 			// A just-spawned agent with no session yet counts in `hasRows` (the
 			// summary includes pending starts), and that path's `ensureTimer()` keeps
@@ -823,7 +822,6 @@ export class FleetList {
 						render: (w: number) => this.renderBar(w, theme),
 						invalidate: () => {
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 						// Core disposes extension widgets on /reload and plan-mode enter/exit.
 						// Reset the flag so the next update() registers a fresh one instead of
@@ -833,7 +831,6 @@ export class FleetList {
 							if (this.component !== component) return;
 							this.component = undefined;
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 					};
 					this.component = component;
@@ -1101,15 +1098,14 @@ export class FleetList {
 	 * (ui.setEditorComponent) and need not extend `Editor` (#374), so match pi-tui's
 	 * `EditorComponent` contract instead: `getText` + `setText`, which pi calls on
 	 * every editor and none of pi's dialogs, selectors or overlays implement.
-	 * `focusedComponent` is TUI-private (no public accessor), hence the best-effort
-	 * peek: unknowable focus (no tui seen yet, nothing focused) counts as the
-	 * editor so activation keeps working.
+	 * Both stock renderers expose the focus, but the `TUI` interface does not declare it.
+	 * Unknowable focus (no widget mounted yet, no accessor, nothing focused) is not
+	 * the editor's: the keys then stay with whatever does hold the keyboard.
 	 */
 	editorHasFocus(): boolean {
-		const focused = (this.tui as { focusedComponent?: unknown } | undefined)?.focusedComponent;
-		if (focused == null) return true;
-		const c = focused as { getText?: unknown; setText?: unknown };
-		return typeof c.getText === "function" && typeof c.setText === "function";
+		const tui = this.tui as (TUI & { getFocusedComponent?: () => unknown }) | undefined;
+		const focused = tui?.getFocusedComponent?.() as { getText?: unknown; setText?: unknown } | null | undefined;
+		return typeof focused?.getText === "function" && typeof focused.setText === "function";
 	}
 
 	private deactivate(): void {
@@ -1477,9 +1473,8 @@ export class FleetList {
 
 	/** Overflow indicator: dim, left-aligned with its arrow in the bullet column, truncated never wrapped. */
 	private renderOverflow(text: string, width: number, theme: Theme): string {
-		// Truncate the plain text first: pi-tui's truncation writes a reset before the ellipsis, which would
-		// end an enclosing dim span early and leave "..." bright. Strip it so the ellipsis stays inside the dim.
-		const body = truncateToWidth(text, Math.max(0, width - 2)).replaceAll("\u001b[0m", "");
+		// Clip the plain text and drop whatever styling the clip wrote, so the ellipsis stays inside the dim.
+		const body = stripTerminalSequences(truncateToWidth(text, Math.max(0, width - 2)));
 		return `  ${theme.fg("dim", body)}`;
 	}
 
@@ -1524,8 +1519,11 @@ export class FleetList {
 		const title = selected ? theme.fg("text", label) : label;
 		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}${label ? `  ${title}` : ""}`;
 		const style = stepStatusStyle(checklistStatus(steps));
-		const stats = `${theme.fg(style.color, style.glyph)} ${stepProgress(steps)} done`;
-		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
+		const stats = fgRuns(theme, selected ? "text" : "dim", [
+			{ styled: theme.fg(style.color, style.glyph) },
+			` ${stepProgress(steps)} done`,
+		]);
+		return rightAlign(left, stats, width);
 	}
 
 	private renderScheduledRow(
@@ -1559,12 +1557,17 @@ export class FleetList {
 		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${name}`;
 		const style = externalTaskStyle(task.status);
 		const elapsed = formatFleetElapsed((task.endedAt ?? this.clock.now()) - task.startedAt);
-		const stats = [
-			theme.fg(style.color, `${style.glyph} ${style.label}`),
-			...(task.stats ? [task.stats] : []),
-			elapsed,
-		].join(" · ");
-		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
+		const stats = fgRuns(
+			theme,
+			selected ? "text" : "dim",
+			[
+				{ styled: theme.fg(style.color, `${style.glyph} ${style.label}`) },
+				...(task.stats ? [task.stats] : []),
+				elapsed,
+			],
+			" · ",
+		);
+		return rightAlign(left, stats, width);
 	}
 
 	/**
@@ -1669,37 +1672,38 @@ export class FleetList {
 		const left = `${name}  ${description}`;
 		// Fixed-width slots (blank where a row has no value) keep each column at the
 		// same cells on every row; an all-empty column is dropped.
-		let stats = TAIL_SLOTS.map((slot, i) => {
+		const tone = selected ? "text" : "dim";
+		const columns = TAIL_SLOTS.map((slot, i): StyledRun | undefined => {
 			if (colWidths[i] === 0) return undefined;
 			// `tailCells` fills every slot, with "" where a row has no value.
 			const pad = " ".repeat(colWidths[i]! - visibleWidth(cells[i]!));
-			return slot.padEnd ? cells[i] + pad : pad + cells[i];
-		})
-			.filter((c): c is string => c !== undefined)
-			.join(" · ");
+			// The state cell carries its own color; every other cell takes the row's.
+			return slot.padEnd ? { styled: cells[i] + pad } : pad + cells[i];
+		}).filter((c) => c !== undefined);
+		let right = fgRuns(theme, tone, columns, " · ");
 		let flag = fallbackFlag(theme, record);
-		if (flag && visibleWidth(prefix + flag) + 1 + visibleWidth(stats) > width) {
+		if (flag && visibleWidth(prefix + flag) + 1 + visibleWidth(right) > width) {
 			// Description space is exhausted and fitColumns already dropped activity,
 			// thinking and model. Use the SHARED helper's compact marker, never slice
 			// the flag, before sacrificing any spend cell. Rendering an empty body in
 			// the flag budget selects [fb] or ! with the same policy as every renderer.
-			const flagBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(stats) - 1);
+			const flagBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(right) - 1);
 			flag = withLeadingFlag("", flag, "", flagBudget);
 		}
 		// Every row preserves spend, not just rows carrying a fallback marker.
 		const markerWidth = flag ? visibleWidth(flag) + 1 : 0;
-		if (visibleWidth(prefix) + markerWidth + visibleWidth(stats) > width) {
+		if (visibleWidth(prefix) + markerWidth + visibleWidth(right) > width) {
 			// A state word and padded separators are not spend. Keep its glyph and
 			// unpadded elapsed/tokens/cost, then remove navigation padding if needed.
 			const spend = cells.slice(4).filter(Boolean);
-			stats = [agentState(record.status).glyph, ...spend].join(" ");
+			let stats = [agentState(record.status).glyph, ...spend].join(" ");
 			if (visibleWidth(prefix) + markerWidth + visibleWidth(stats) > width) prefix = "";
 			const remaining = width - markerWidth;
 			if (visibleWidth(stats) > remaining) stats = spend.join(" ");
 			// Only when all three cannot physically fit may elapsed yield to spend.
 			if (visibleWidth(stats) > remaining) stats = spend.slice(1).join(" ");
+			right = theme.fg(tone, stats);
 		}
-		const right = fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats);
 		// The flag leads the row (even with `showModel` off: a substituted model is
 		// not cosmetic) and the name/description/tail are laid out in what is left.
 		return withLeadingFlag(prefix, flag, (inner) => rightAlign(left, right, inner), width);
