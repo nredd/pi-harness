@@ -1,8 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { findAvailableImplementationModel, snapshotAvailableImplementationModels } from "./implementation-models.ts";
-import type { MenuLifecycle } from "./menu-lifecycle.ts";
 import type { FreshPlanModel } from "./plan-action-menus.ts";
 import type { PlanExportDestination } from "./plan-export.ts";
+import type { MenuLifecycle } from "./presentation.ts";
 import {
 	configuredImplementationModel,
 	configuredImplementationThinkingLevel,

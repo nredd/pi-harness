@@ -8,8 +8,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { planTitle } from "./completion-tool.ts";
-import type { MenuLifecycle } from "./menu-lifecycle.ts";
 import type { PlanModeState } from "./state.ts";
+
+/** Owner of an open menu or viewer: aborted or no longer current once the session moves on. */
+export interface MenuLifecycle {
+	signal: AbortSignal;
+	isCurrent(): boolean;
+}
 
 const STATUS_KEY = "plan-mode";
 
