@@ -18,7 +18,6 @@ export const MAX_VIRTUAL_USAGE_BYTES = 256 * 1024;
 const BUCKET_MS = 60_000;
 const MAX_RETENTION_MS = 35 * 24 * 60 * 60_000;
 const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
-const SOFT_CAP_PERCENT = 99;
 
 const WEEKDAY_INDEX: Readonly<Record<DayOfWeek, number>> = {
 	sunday: 0,
@@ -39,35 +38,6 @@ const SHORT_WEEKDAY_INDEX: Readonly<Record<string, number>> = {
 	Fri: 5,
 	Sat: 6,
 };
-
-/**
- * Assumed token/request allowances for collectorless subscription OAuth providers (never `usd`).
- *
- * No provider reports these and none of the numbers is a provider figure: each is a deliberately low guess.
- * Token windows are a tenth of the router's first guesses (#1862); request windows keep the first guesses,
- * because a tenth of them is fewer requests than any plan plausibly allows.
- * Estimated windows never block (they soft-cap at 99%) and rank at a discount (`ESTIMATE_CONFIDENCE`), so a
- * guess that is too low makes the provider lose ground early, while one that is too high would claim headroom
- * nobody has confirmed. Declare `providers.<id>.windows` to replace them with real limits.
- */
-export const DEFAULT_VIRTUAL_WINDOWS: Readonly<Record<string, readonly WindowConfig[]>> = Object.freeze({
-	"google-ai-ultra": Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 2_000 },
-	] satisfies WindowConfig[]),
-	xai: Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 100 },
-		{ name: "24h", kind: "rolling", durationMinutes: 1_440, unit: "tokens", scope: "provider", limits: 400_000 },
-	] satisfies WindowConfig[]),
-	"github-copilot": Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "requests", scope: "provider", limits: 150 },
-		{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 1_500 },
-	] satisfies WindowConfig[]),
-	openai: Object.freeze([
-		{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 200_000 },
-		{ name: "7d", kind: "rolling", durationMinutes: 10_080, unit: "tokens", scope: "provider", limits: 1_500_000 },
-	] satisfies WindowConfig[]),
-});
 
 /** One minute-bucketed usage aggregate for a `(quotaGroup, modelId)` pair. */
 export interface UsageBucket {
@@ -353,7 +323,6 @@ export interface VirtualSnapshotInput {
 	provider: string;
 	quotaGroup: string;
 	declaredWindows?: readonly WindowConfig[];
-	defaultWindows?: readonly WindowConfig[];
 	now?: number;
 }
 
@@ -450,13 +419,10 @@ export class VirtualUsageLedger {
 		if (changed) this.persist();
 	}
 
-	/** Synthesize a `UsageSnapshot` from declared or default virtual windows plus any active clamp. */
+	/** Synthesize a `UsageSnapshot` from declared windows plus any active clamp; neither means no snapshot. */
 	snapshotFor(input: VirtualSnapshotInput): UsageSnapshot<UsageSpanSource> | undefined {
 		const at = input.now ?? this.now();
-		const isDeclared = input.declaredWindows !== undefined;
-		const specs: readonly WindowConfig[] = input.declaredWindows ?? input.defaultWindows ?? [];
-		const basis: "observed" | "inferred" = isDeclared ? "observed" : "inferred";
-		const spanSource: UsageSpanSource = isDeclared ? "reported" : "inferred";
+		const specs: readonly WindowConfig[] = input.declaredWindows ?? [];
 		const clamp = this.activeClamp(input.quotaGroup, at);
 		if (specs.length === 0 && !clamp) return undefined;
 
@@ -474,8 +440,8 @@ export class VirtualUsageLedger {
 				kind: spec.kind,
 				durationMs: bounds.durationMs,
 				...(spec.kind === "calendar" ? { resetRule: spec.resetRule } : {}),
-				spanSource,
-				basis,
+				spanSource: "reported" as const,
+				basis: "observed" as const,
 			};
 			const measure = (modelId?: string): { total: number; oldest?: number } => {
 				let total = 0;
@@ -505,7 +471,7 @@ export class VirtualUsageLedger {
 					});
 				} else {
 					const rawPercent = (used / limit) * 100;
-					const capped = clamp ? 100 : isDeclared ? Math.min(100, rawPercent) : Math.min(SOFT_CAP_PERCENT, rawPercent);
+					const capped = clamp ? 100 : Math.min(100, rawPercent);
 					const effectiveReset = clamp ? clampResetAt : resetAt;
 					windows.push({
 						...base,
@@ -519,7 +485,7 @@ export class VirtualUsageLedger {
 				for (const [modelId, limit] of Object.entries(spec.limits)) {
 					const { total: used, oldest } = measure(modelId);
 					const rawPercent = (used / limit) * 100;
-					const capped = clamp ? 100 : isDeclared ? Math.min(100, rawPercent) : Math.min(SOFT_CAP_PERCENT, rawPercent);
+					const capped = clamp ? 100 : Math.min(100, rawPercent);
 					const effectiveReset = clamp ? clampResetAt : windowReset(oldest);
 					windows.push({
 						...base,

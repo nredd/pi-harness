@@ -46,7 +46,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, DEFAULT_VIRTUAL_WINDOWS, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -328,12 +328,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			const useDefaults = autoEnabled && declaredWindows === undefined && !groupHasCollector(provider, subOAuth);
 			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
 				declaredWindows,
-				defaultWindows: useDefaults ? DEFAULT_VIRTUAL_WINDOWS[provider] : undefined,
 				now: now(),
 			});
 		};

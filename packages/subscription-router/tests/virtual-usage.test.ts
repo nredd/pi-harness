@@ -7,7 +7,6 @@ import { DEFAULT_ALLOWANCE_COOLDOWN_MS } from "../src/exhaustion.ts";
 import {
 	billableTokens,
 	calendarBounds,
-	DEFAULT_VIRTUAL_WINDOWS,
 	encodeBoundedState,
 	FileVirtualUsageStore,
 	MAX_VIRTUAL_USAGE_BYTES,
@@ -115,13 +114,6 @@ describe("calendarBounds", () => {
 });
 
 describe("VirtualUsageLedger", () => {
-	it("never uses usd in built-in default virtual windows", () => {
-		for (const windows of Object.values(DEFAULT_VIRTUAL_WINDOWS)) {
-			expect(windows.length).toBeGreaterThan(0);
-			for (const w of windows) expect(w.unit).not.toBe("usd");
-		}
-	});
-
 	it("tracks rolling and calendar windows across requests, tokens, usd, provider and model scopes", () => {
 		let now = T0;
 		const saved: VirtualUsagePersisted[] = [];
@@ -212,19 +204,25 @@ describe("VirtualUsageLedger", () => {
 		expect(ledger.activeClamps()).toEqual([]);
 	});
 
-	it("soft-caps default inferred windows at 99% unless clamped by 429, while user-declared windows hard-block at 100%", () => {
+	it("gives undeclared usage no windows unless clamped by 429, while user-declared windows hard-block at 100%", () => {
 		let now = T0;
 		const ledger = new VirtualUsageLedger(undefined, () => now);
+		const declaredWindows: WindowConfig[] = [
+			{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 2_000_000 },
+			{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 2_000 },
+		];
 		ledger.record({ quotaGroup: "google-ai-ultra", modelId: "gemini-4-neon", requests: 5000, tokens: 9_000_000 });
 
-		const inferred = ledger.snapshotFor({
+		// Recorded usage without declared windows is no reading at all: nothing is assumed about the limit.
+		expect(ledger.snapshotFor({ provider: "google-ai-ultra", quotaGroup: "google-ai-ultra", now })).toBeUndefined();
+		const declared = ledger.snapshotFor({
 			provider: "google-ai-ultra",
 			quotaGroup: "google-ai-ultra",
-			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			declaredWindows,
 			now,
 		});
 		expect(
-			inferred?.windows.every((w) => w.usedPercent === 99 && w.basis === "inferred" && w.spanSource === "inferred"),
+			declared?.windows.every((w) => w.usedPercent === 100 && w.basis === "observed" && w.spanSource === "reported"),
 		).toBe(true);
 
 		// Real 429 clamps to 100% until resetAt.
@@ -232,7 +230,7 @@ describe("VirtualUsageLedger", () => {
 		const clamped = ledger.snapshotFor({
 			provider: "google-ai-ultra",
 			quotaGroup: "google-ai-ultra",
-			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			declaredWindows,
 			now,
 		});
 		expect(clamped?.windows.every((w) => w.usedPercent === 100 && w.resetAt === now + 2 * HOUR)).toBe(true);
@@ -260,7 +258,7 @@ describe("VirtualUsageLedger", () => {
 		const unknownResetSnap = ledger.snapshotFor({
 			provider: "other",
 			quotaGroup: "other",
-			defaultWindows: DEFAULT_VIRTUAL_WINDOWS.xai,
+			declaredWindows,
 			now,
 		});
 		expect(unknownResetSnap?.windows.every((w) => w.usedPercent === 100 && w.resetAt === undefined)).toBe(true);
@@ -296,20 +294,20 @@ describe("VirtualUsageLedger", () => {
 			ledger.snapshotFor({
 				provider: "google-ai-ultra",
 				quotaGroup: "google-ai-ultra",
-				defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+				declaredWindows,
 				now,
 			})?.windows[0]?.usedPercent,
 		).toBe(0);
 
-		// Model-scoped inferred default window soft-caps at 99%.
-		const modelDefault: WindowConfig[] = [
+		// A model-scoped declared window hard-blocks at 100% too.
+		const modelDeclared: WindowConfig[] = [
 			{ name: "m-def", kind: "rolling", durationMinutes: 60, unit: "requests", scope: "model", limits: { m: 1 } },
 		];
 		ledger.record({ quotaGroup: "fresh", modelId: "m", requests: 10 });
 		expect(
-			ledger.snapshotFor({ provider: "p", quotaGroup: "fresh", defaultWindows: modelDefault, now })?.windows[0]
+			ledger.snapshotFor({ provider: "p", quotaGroup: "fresh", declaredWindows: modelDeclared, now })?.windows[0]
 				?.usedPercent,
-		).toBe(99);
+		).toBe(100);
 	});
 
 	it("persists atomically with 0o700/0o600 permissions, recovers from corrupt/symlink files, and enforces 256 KiB cap", () => {

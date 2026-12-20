@@ -793,14 +793,32 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			{ provider: "anthropic", id: "claude-haiku-99" },
 		]);
 		stack.usage.snapshots.delete("google-ai-ultra");
-		// Almost no measured headroom, so the estimated provider (a tenth of its assumed headroom) is admitted first.
-		stack.usage.set("anthropic", 99);
+		stack.usage.set("anthropic", 10);
 		const admissions: string[] = [];
 		const h = await stack.start(
 			[
 				await stack.subagents(),
 				createSubscriptionRouter({
-					config: { ok: true, profiles: [], auto: true },
+					config: {
+						ok: true,
+						profiles: [],
+						auto: true,
+						// Declared windows give the collectorless subscription a reading, so it is admitted first.
+						providers: {
+							"google-ai-ultra": {
+								windows: [
+									{
+										name: "5h",
+										kind: "rolling",
+										durationMinutes: 300,
+										unit: "requests",
+										scope: "provider",
+										limits: 100,
+									},
+								],
+							},
+						},
+					},
 					usage: stack.usage,
 					tracker: stack.tracker,
 					now: () => stack.clock.now(),

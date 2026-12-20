@@ -454,10 +454,10 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 		const viewProviders = v2.data.views?.map((v) => v.provider) ?? [];
 		expect(viewProviders).toContain("openai-codex");
 		expect(viewProviders).not.toContain("openai"); // deduplicated into chatgpt group with openai-codex
-		expect(viewProviders).toContain("google-ai-ultra");
+		// A collectorless subscription without declared windows has no reading, so it has no view yet.
+		expect(viewProviders).not.toContain("google-ai-ultra");
 		expect(viewProviders).toContain("custom");
 		expect(v2.data.views?.find((v) => v.provider === "openai-codex")?.display.full).toBe("Codex Custom");
-		expect(v2.data.views?.find((v) => v.provider === "google-ai-ultra")?.display.full).toBe("Google Ultra Custom");
 
 		// Calling v2 RPC before openai-codex is cached exercises groupHasCollector for openai OAuth.
 		usage.invalidate("openai-codex");
@@ -486,6 +486,9 @@ describe("quotaGroup unification, UsageService peer sharing, RPC v2 views, and o
 			stopReason: "error",
 			errorMessage: "429 Daily quota exceeded. Resets in 1h.",
 		});
+		// The allowance clamp is its first reading: one exhausted window under the declared label.
+		const clampedView = (await rpc({ version: 2 })).data.views?.find((v) => v.provider === "google-ai-ultra");
+		expect(clampedView?.display.full).toBe("Google Ultra Custom");
 		const notifications: string[] = [];
 		const statusCtx = {
 			...ctx,
