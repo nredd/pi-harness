@@ -4,19 +4,18 @@
  * `UsageSnapshot` stays the collector and `view.json` contract.
  */
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { DEFAULTS } from "./defaults.ts";
 import type { ModelRef } from "./model-ref.ts";
 import type { UsageSnapshot, UsageStatus } from "./usage.ts";
 
 /**
- * How long past `retrievedAt` a snapshot that has outlived its cache TTL still
- * counts as measured data (15 min, three TTLs). Usage only drifts slowly, and
- * routing never reads the network, so a just-expired read is a far better
- * signal than "unknown". Without this a new child whose first route races the
- * background refresh always saw its peers as fallback and picked chain[0].
- * Reduced trust means: marked `stale` in the score and decision log. It is not
- * discounted numerically, which would re-bias the ranking.
+ * `DEFAULTS.staleGraceMs`: how long past `retrievedAt` a snapshot that has outlived its cache TTL still counts as
+ * measured data. Usage only drifts slowly, and routing never reads the network, so a just-expired read is a far
+ * better signal than "unknown". Without this a new child whose first route races the background refresh always saw
+ * its peers as fallback and picked chain[0]. Reduced trust means: marked `stale` in the score and decision log. It
+ * is not discounted numerically, which would re-bias the ranking.
  */
-export const STALE_GRACE_MS = 15 * 60_000;
+export const STALE_GRACE_MS = DEFAULTS.staleGraceMs;
 
 /**
  * True when `family` appears in `modelId` as a whole token: bounded on each side

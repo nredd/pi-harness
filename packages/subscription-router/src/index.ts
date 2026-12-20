@@ -33,7 +33,7 @@ import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhau
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
-import { compilePolicy } from "./policy.ts";
+import { compilePolicy, heatHalfLife } from "./policy.ts";
 import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import {
@@ -827,7 +827,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const group = resolveQuotaGroup(resolved.provider, declarations, subOAuth);
 					const requested = parseAdmitRef(ref);
 					const admittedProfile = requested?.provider === ROUTER_PROVIDER ? pool.get(requested.id) : undefined;
-					const halfLifeMs = admittedProfile ? compilePolicy(admittedProfile).halfLifeMs : undefined;
+					const halfLifeMs = admittedProfile ? heatHalfLife(compilePolicy(admittedProfile)) : undefined;
 					diversity.record(group, now(), halfLifeMs);
 				}
 				return admission;

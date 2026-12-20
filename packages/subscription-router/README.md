@@ -213,6 +213,17 @@ SHA-256:
 
 **Approved cut (#1794): remove `unmeasured-subscription` and `unlimited` rank precedence.** `QuotaScore` and `Metric` use two ranks (`measured` > `fallback`/`unknown`). `credits` are display-only and never bypass exhausted windows in `UsageService.decisionFor`; an empty fresh snapshot (`windows: []`) with `credits.unlimited` scores neutral `1.0` instead of a rank-3 monopoly. `tests/policy-differential.test.ts` narrows generated `credits.unlimited` to `false` when comparing against the untouched frozen legacy oracle and adds explicit assertions for the new behavior.
 
+**Approved cuts (#1881): legacy bytes changed by the routing policy redesign.** Each entry records
+what changed, when it can differ and what it leaves alone. No pinned receipt, snapshot or oracle
+comparison changed for any of them.
+
+- #1871: a `remaining` metric labels its limiting window with that window's own `basis`. It used to
+  take the `basis` of the first window in the snapshot sharing the limiting window's name. The
+  `basis` of a `remaining-balanced` or `lexicographic` metric, and so the `~` and `(estimated)` or
+  `(local)` marks printed for it, can differ only when one snapshot holds two windows of the same name
+  with different `basis`. The metric's value and limiters are unchanged, so no choice
+  changes. Legacy `ordered` and `balanced` never read this metric.
+
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
 outcomes were dropped by D4 and R2-R6). Git blob pins prove the reference source is unchanged; the oracle never delegates to
@@ -460,7 +471,7 @@ To move a session now, select the physical model, or start a new session.
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
-- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
+- Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `DEFAULTS.staleGraceMs` (15 min, `src/defaults.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
 - When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
@@ -681,9 +692,9 @@ through the existing 15-minute-from-retrieval grace after the five-minute TTL; s
 unlimited. Blocking remains separate: an exhausted window with a future reset stays blocked even after
 scoring grace expires. Adding model references never creates provider capacity.
 
-Legacy `ordered` and `balanced` compile to legacy affinity and reset-headroom primitives. They retain
-historical numeric operations, 20% margin, direct/continuation affinity, serialized decisions and timing
-of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
+Legacy `ordered` and `balanced` compile to the same `PolicySpec` as every policy
+([one rule](#one-rule)). They retain historical numeric operations, 20% margin,
+direct/continuation affinity, serialized decisions and timing of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
 the failed member, confirmed-quota-only failover and partial-output replay refusal (the per-turn terminal
 recovery caps went with cut R1). `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
 only a recheck hint; dispatch may park again. No policy borrows a different router profile.
@@ -746,8 +757,8 @@ first route can run on expired data. Treating that as fallback ranked every
 just-expired provider below any fresh measured one, i.e. it always favoured whichever
 chain entry happened to have fresh data (usually `chain[0]`).
 
-Now a stale or TTL-expired snapshot whose `retrievedAt` is at most `STALE_GRACE_MS`
-(15 minutes, `observation.ts`) old scores as measured, normally, with `stale: <age>`
+Now a stale or TTL-expired snapshot whose `retrievedAt` is at most `DEFAULTS.staleGraceMs`
+(15 minutes, `defaults.ts`) old scores as measured, normally, with `stale: <age>`
 attached to the score. Reduced trust is structural, not numeric: it is flagged in
 `/router status` and the decision log, it is never unlimited (unlimited requires fresh
 data), and failed reads (`error`/`unavailable`) are still fallback. No discount is
@@ -784,12 +795,48 @@ state, in the dependency order the differential test pins. `toKnowledge` project
 `UsageSnapshot` onto the member's model: the applicable windows (`used`, `resetAt`, `durationMs`,
 a `measurement` of `reported`, `declared` or `estimated`, and `blocks`) and whether the reading can
 rank at all. It holds the only implementation of window applicability, of the `usedPercent >= 100`
-rule and of the stale-grace gate; `scoreQuota`, `remainingMetric`, the `diversity-balanced` metric
-and `UsageService.decisionFor` all read it. `Router.decide`, `Router.blockedBy` and admission pass
+rule and of the stale-grace gate; the one `score` and `UsageService.decisionFor` read it. `Router.decide`, `Router.blockedBy` and admission pass
 their one clock read along. Two reads stay outside it: a legacy `router:decision` record is stamped
 when it is recorded, and `UsageService` reads its own transport clock in `peek` and `decisionFor`,
 where the monotonic freshness and reset deadlines are latched. `UsageSnapshot` remains the collector
 and `view.json` contract.
+
+#### One rule
+
+Every `strategy` and `policy.kind` compiles (`compilePolicy`, [`policy.ts`](src/policy.ts)) to one
+`PolicySpec`: a rank metric and an affinity spec. The metric is `chain` (chain order alone),
+`remaining` (least remaining fraction of the selected windows) or `pace` (least remaining fraction
+per share of the window's time left), the last optionally capped and spread by its quota group's
+idle time and dispatch heat. Affinity says which request reasons `keep` an eligible previous model
+without comparing, the `margin` a user request's first-ranked score must exceed to move it, and the
+`warmMs` span in which that comparison reads the unspread score.
+
+- `ordered` (also no `strategy`): `chain`; keep on `continuation`; margin 0
+- `balanced`: `pace`; keep on `continuation` and `direct`; margin 0.2
+- `strict-priority`, and `lexicographic` on chain index alone: `chain`; keep nothing; margin 0
+- `remaining-balanced`, and `lexicographic` on `remaining`: `remaining` over the selected windows;
+  keep by `stickiness` (default `continuation`); margin `switchMargin` (default 0)
+- `diversity-balanced`: `pace` capped at 5 with spread at `halfLifeMinutes`; keep by `stickiness`
+  (`session` adds `user`); margin `switchMargin` (default 0.2); a 5 minute warm span unless
+  stickiness is `none`
+
+One `score` ([`selection.ts`](src/selection.ts)) turns a member's knowledge into a `Score` under
+any metric: `value` (what ranks), `base` (the limiting window's figure before spread), `limiter`,
+`measurement`, `spread` and `roundoff`, or an unknown reason. There is no uncertainty, confidence
+or size term: a member whose usage cannot rank is unknown and sorts after every measured one. One
+order (`compareScores`: measured first, then the higher figure, then chain index) and one margin
+comparator (`keepsIncumbent`) decide every policy; `evaluateObservation` applies them to one
+`Observation`. Every tunable number (switch margin, time-left floor, headroom cap, idle range, heat
+weight, heat half-life, warm span, stale grace) is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)).
+
+Three adapters keep persisted and printed bytes: `toCompiledV1` serializes a spec as the policy
+expansion v1 evaluations have always carried (`fromCompiledV1` reads one back), each evaluation row
+still lists the uncapped `pace` score as `legacyScore`, and a spec compiled from a `strategy` is
+marked `legacy`, which only serialization reads. `roundoff` also keeps what each margin allowed
+before the comparators merged: the uncapped `pace` scales it by time left and gives an unlimited
+reading none, every other metric uses the flat bound. `scoreQuota`, `remainingMetric`,
+`selectCandidate`, `evaluateDecision` and `evaluatePolicy` remain as thin wrappers over the one
+score, comparator and evaluator, for tests and for callers holding a raw snapshot.
 
 [`Router.pick`](src/router.ts), the scoring stage of `decide`, first filters unresolved models, missing credentials,
 tracker blocks and cached exhausted applicable windows. Scores never deny admission.
