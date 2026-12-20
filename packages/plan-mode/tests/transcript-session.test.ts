@@ -260,3 +260,121 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 		fixture.cleanup();
 	}
 });
+
+test("/plan reopens the ready chooser a proposal opened", async () => {
+	const fixture = new SessionFixture();
+	const mounts = [deferred<void>(), deferred<void>(), deferred<void>()];
+	const [proposed, reopened, selector] = mounts;
+	let mounted = 0;
+	const observe: ExtensionFactory = (pi) => {
+		pi.on("session_start", (_event, ctx) => {
+			const custom = ctx.ui.custom.bind(ctx.ui);
+			ctx.ui.custom = (factory, options) =>
+				custom((...args) => {
+					const component = factory(...args);
+					mounts[mounted++]?.resolve();
+					return component;
+				}, options);
+		});
+	};
+	const host = await createInteractiveHarness({
+		cwd: fixture.root,
+		columns: 140,
+		rows: 40,
+		allowedToolNames: ["plan_mode_question", "plan_mode_complete"],
+		settings: { retry: { enabled: false } },
+		extensionFactories: [planFactory, observe],
+	});
+	const REMINDER = "Plan ready — /plan to implement, save, revise, or exit";
+	/** The chooser's painted rows, from its heading to the row above the footer. */
+	const chooser = () => {
+		const rows = host.viewport().map((row) => row.trimEnd());
+		const start = rows.findIndex((row) => /^Plan ready {2,}↑↓ move/u.test(row));
+		expect(start, rows.join("\n")).toBeGreaterThanOrEqual(0);
+		const end = rows.findIndex((row, index) => index > start && row.includes("Discard plan and exit"));
+		return rows.slice(start, end + 1);
+	};
+	try {
+		await host.harness.session.prompt("/plan start");
+		host.harness.setResponses([complete("Tiny plan")]);
+		const run = host.harness.session.prompt("go");
+		await proposed?.promise;
+		await host.settle();
+		const atProposal = chooser();
+		expect(atProposal).toEqual([
+			`Plan ready${" ".repeat(72)}↑↓ move · 1-8 pick · enter select · esc stay · ctrl+g edit`,
+			"› 1  Show latest proposed plan   Read the plan in a viewer",
+			"",
+			"  2  Implement here              Build in this session, keeping the conversation",
+			"  3  Start fresh and implement   Build in a new session with only the plan",
+			"",
+			"  4  Export plan…                Write the plan to a Markdown file",
+			"  5  Edit plan…                  Revise the plan in your editor",
+			"  6  Save for later              Keep the plan and leave Plan mode",
+			"",
+			"  7  Stay in Plan mode           Keep the plan and continue planning",
+			"",
+			"  8  Discard plan and exit       Drop the plan and leave Plan mode",
+		]);
+		host.input("\x1b");
+		await run;
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain("Discard plan and exit");
+		expect(host.viewport().join("\n")).toContain(REMINDER);
+
+		const menu = host.harness.session.prompt("/plan");
+		await Promise.race([menu, reopened?.promise]);
+		await host.settle();
+		expect(mounted).toBe(2);
+		// The same rows, with no status block and no stock selector above or below them.
+		expect(chooser()).toEqual(atProposal);
+		const screen = host.viewport().join("\n");
+		expect(screen).not.toContain("Plan policy allows");
+		expect(screen).not.toContain("Plan mode is active");
+		expect(screen).not.toContain("navigate");
+		expect(screen).not.toContain(REMINDER);
+		// A narrow terminal follows the chooser's sizing: the descriptions and two hints go.
+		host.resize(54, 40);
+		await host.settle();
+		expect(chooser()).toEqual([
+			"Plan ready           ↑↓ move · enter select · esc stay",
+			"› 1  Show latest proposed plan",
+			"",
+			"  2  Implement here",
+			"  3  Start fresh and implement",
+			"",
+			"  4  Export plan…",
+			"  5  Edit plan…",
+			"  6  Save for later",
+			"",
+			"  7  Stay in Plan mode",
+			"",
+			"  8  Discard plan and exit",
+		]);
+		expect(host.wrappedRows()).toEqual([]);
+		// The discard digit still only selects its row.
+		host.input("8");
+		await host.settle();
+		expect(chooser().at(-1)).toBe("› 8  Discard plan and exit");
+		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
+		// Escape stays, as it does at the proposal.
+		host.input("\x1b");
+		await menu;
+		await host.settle();
+		expect(state(host.harness).enabled).toBe(true);
+		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
+		expect(host.viewport().join("\n")).toContain(REMINDER);
+		expect(host.viewport().join("\n")).not.toContain("Discard plan and exit");
+
+		// The frozen policy is listed in Plan settings while the workflow is active.
+		const settings = host.harness.session.prompt("/plan settings");
+		await Promise.race([settings, selector?.promise]);
+		await host.settle();
+		expect(host.viewport().join("\n")).toMatch(/Active Plan policy allows: [a-z_, ]+\./u);
+		host.input("\x1b");
+		await settings;
+	} finally {
+		await host.dispose();
+		fixture.cleanup();
+	}
+});

@@ -62,6 +62,7 @@ test("user-opened fresh actions stop after menu disposal", async () => {
 		loadInteractiveUi: async () =>
 			({
 				showSavedPlanMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "saved"),
+				showReadyPlanMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "current"),
 				showPlanModeMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "current"),
 			}) as never,
 		getState: () => ({
@@ -107,10 +108,11 @@ test("user-opened fresh actions stop after menu disposal", async () => {
 
 	await controller.showSaved(context.ctx);
 	await controller.showCurrent(context.ctx);
+	await controller.showCurrent(createPlanContext({ hasUI: true, mode: "rpc", model: context.ctx.model }).ctx);
 
 	assert.deepEqual(
 		currents.map((isCurrent) => isCurrent()),
-		[false, false],
+		[false, false, false],
 	);
 });
 
@@ -327,4 +329,43 @@ test("a ready menu stops when the ready plan is no longer current", async () => 
 	);
 	await controller.showReady(createPlanContext({ hasUI: true }).ctx, () => false);
 	assert.equal(loads, 0);
+});
+
+test("/plan opens the ready chooser only for a ready plan on a host that can draw it", async () => {
+	const policy = { kind: "automatic" as const, allowedNames: [], resolved: true };
+	const planning = { enabled: true as const, awaitingAction: false, declinedPlans: 0, workflowToolPolicy: policy };
+	const ready = { ...planning, awaitingAction: true, latestPlan: "# Plan" };
+	for (const [mode, state, expected] of [
+		["tui", ready, "chooser"],
+		["rpc", ready, "selector ready"],
+		["tui", planning, "selector planning"],
+		["rpc", planning, "selector planning"],
+	] as const) {
+		const opened: string[] = [];
+		let current = true;
+		const controller = createPlanActionController(
+			controllerOptions({
+				getState: () => state,
+				captureLifecycle: () => ({ signal: new AbortController().signal, isCurrent: () => current }),
+				loadInteractiveUi: async () =>
+					({
+						showReadyPlanMenu: (_ctx: unknown, menu: { isCurrent(): boolean }) => {
+							opened.push("chooser");
+							// The chooser /plan opens lives as long as its menu lifecycle.
+							assert.equal(menu.isCurrent(), true);
+							current = false;
+							assert.equal(menu.isCurrent(), false);
+						},
+						showPlanModeMenu: (_ctx: unknown, menu: { hasReadyPlan: boolean; statusText: string }) => {
+							assert.equal(menu.statusText, "status");
+							opened.push(`selector ${menu.hasReadyPlan ? "ready" : "planning"}`);
+						},
+					}) as never,
+			}),
+		);
+
+		await controller.showCurrent(createPlanContext({ hasUI: true, mode }).ctx);
+
+		assert.deepEqual(opened, [expected], `${mode} ${expected}`);
+	}
 });

@@ -159,16 +159,40 @@ test("plan save exits Plan mode, restores runtime state, and keeps the plan out 
 test("user-opened ready menu exposes Save for later", async () => {
 	const mock = createPlanPi({ activeTools: ["read", "edit"] });
 	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	// Ctrl+C closes the chooser the proposal opens; the digit runs Save in the one /plan reopens.
+	const keys = ["\u0003", "6"];
 	const context = createPlanContext({
 		mode: "tui",
 		hasUI: true,
 		custom: async (factory: unknown) => {
 			const harness = createCustomSelectorHarness(factory);
-			harness.handleInput("\u0003");
+			assert.equal(harness.isPiTuiKitScreen, false);
+			harness.handleInput(keys.shift() as string);
 			return harness.resultPromise;
 		},
+		select: async () => assert.fail("/plan must reopen the chooser, not a selector"),
+	});
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	await completePlan(mock, context.ctx);
+	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+	assert.equal(context.statuses.get("plan-mode"), "plan ready");
+
+	await mock.commands.get("plan")?.handler("", context.ctx);
+	assert.deepEqual(keys, []);
+	assert.equal(context.statuses.get("plan-mode"), "plan saved");
+	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
+});
+
+test("an RPC host keeps the ready selector under one short status line", async () => {
+	const mock = createPlanPi({ activeTools: ["read", "edit"] });
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const titles: string[] = [];
+	const context = createPlanContext({
+		mode: "rpc",
+		hasUI: true,
+		custom: async () => assert.fail("RPC cannot draw the chooser"),
 		select: async (title: string, options: string[]) => {
-			assert.doesNotMatch(title, /Plan reinjection: Off; use conversation history only/i);
+			titles.push(title);
 			assert.deepEqual(
 				options.filter((option) => option !== "Close"),
 				[
@@ -182,7 +206,7 @@ test("user-opened ready menu exposes Save for later", async () => {
 					"Discard plan and exit",
 				],
 			);
-			return "Save for later";
+			return titles.length === 1 ? undefined : "Save for later";
 		},
 	});
 	await mock.commands.get("plan")?.handler("start", context.ctx);
@@ -191,6 +215,7 @@ test("user-opened ready menu exposes Save for later", async () => {
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
+	assert.deepEqual(titles, ["Proposed plan ready", "Plan mode\nPlan ready. /plan settings lists the allowed tools."]);
 	assert.equal(context.statuses.get("plan-mode"), "plan saved");
 	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
 });

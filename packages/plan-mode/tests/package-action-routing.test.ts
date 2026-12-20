@@ -7,7 +7,8 @@ import { createPlanContext } from "./fixtures/support.ts";
 type InteractiveUi = typeof import("../src/interactive-ui.ts");
 
 test("action controller forwards saved, ready, and current menu callbacks with their original ownership", async () => {
-	const context = createPlanContext({ hasUI: true });
+	// An RPC host: in the TUI a ready plan reopens the chooser, so /plan never reaches the current menu.
+	const context = createPlanContext({ hasUI: true, mode: "rpc" });
 	const owner = new AbortController();
 	const action = new AbortController();
 	const calls: string[] = [];

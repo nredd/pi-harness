@@ -48,6 +48,8 @@ export interface PlanModeSettingsMenuOptions {
 	settingsPath?: string;
 	legacySettingsPath?: string;
 	startupToggleShortcut?: PlanModeSettings["toggleShortcut"];
+	/** The tools the active workflow's frozen Plan policy allows, as one sentence. */
+	activePolicy?: string;
 	readSettings?: (settingsPath?: string) => Promise<PlanModeSettingsLoadResult>;
 	updateSettings?: (patch: PlanModeSettingsPatch, options?: UpdatePlanModeSettingsOptions) => Promise<PlanModeSettings>;
 	onSaved(settings: PlanModeSettings): void;
@@ -118,7 +120,7 @@ export async function showPlanModeSettings(
 					: {
 							kind: "settings",
 							title: "Plan Mode Settings",
-							lines: settingsLines(settingsPath, state.notice),
+							lines: settingsLines(settingsPath, state.notice, options.activePolicy),
 							items: [
 								{
 									id: "thinkingLevel",
@@ -438,10 +440,11 @@ export async function showPlanModeSettings(
 	}
 }
 
-function settingsLines(settingsPath: string, notice: string | undefined) {
+function settingsLines(settingsPath: string, notice: string | undefined, activePolicy: string | undefined) {
 	return [
 		`User settings · ${safeTerminalText(settingsPath)}`,
 		"Plan defaults apply to the next workflow; reinjection and export choices apply to their next action.",
+		...(activePolicy ? [sanitizeTerminalText(activePolicy)] : []),
 		...(notice ? [safeTerminalText(notice)] : []),
 	];
 }
