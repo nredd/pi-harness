@@ -386,6 +386,8 @@ export interface OwnedPending {
 	notifying: number;
 	/** Foreground agents and RPC spawns without `isBackground`, whose settle notifies nobody. */
 	silent: number;
+	/** The pending agents' ids, so a caller can tell a new agent from one it already reported. */
+	ids: string[];
 }
 
 /** A record whose run is over. Every settle and stop stamps `completedAt`; only a (re)start clears it. */
@@ -2601,7 +2603,7 @@ export class AgentManager {
 			(r) => isTopLevelAgent(r) && (r.status === "running" || r.status === "queued"),
 		);
 		const notifying = pending.filter((r) => r.isBackground).length;
-		return { notifying, silent: pending.length - notifying };
+		return { notifying, silent: pending.length - notifying, ids: pending.map((r) => r.id) };
 	}
 
 	/** Keep only running background roots and descendants of surviving owners. */

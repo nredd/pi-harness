@@ -97,7 +97,9 @@ per-line and drain deadlines use the same `clock`. Controlled stdout callbacks r
 after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
 `SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
-(without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
+(without forcing it active). The goal extension alone activates `goal_update`: from registration, in either
+load order, it tells the engine that it withholds the tool while no goal runs, so an `alwaysActive` pin on it
+changes nothing. The engine README documents [that protocol and the warning the pin draws](https://github.com/nredd/pi-harness/blob/main/packages/deferred-context-engine/README.md#config). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
 
 ## Tasks and wakeup outbox
@@ -108,7 +110,7 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 - `manage_task`: `list`, `status`, `send_input`, and `kill` across commands, bridged monitors, and schedules (read-only `list`/`status` admitted in Plan Mode).
 - `/tasks [id | stop <id>]`: emits `pi-harness:ui:v1:open` in interactive TUI sessions (falling back to `ctx.ui.notify` when unclaimed or headless) and stops tasks via `/tasks stop <id>`.
 - `schedule`: pure TypeScript one-shot timers (`durationSeconds`, optional `timerCondition` early cancellation on `"any"` or `<senderId>`) and recurring 5-field cron jobs (`cronExpression`, optional `maxIterations`). Active schedules persist to `session-kit:schedules:v1` entries and recover across `session_start` and `session_tree` (overdue one-shot timers fire once immediately; overdue cron schedules emit at most one catch-up wakeup and re-arm for the next strictly future slot).
-- Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`), rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output.
+- Unified reactive wakeup outbox (`pi-harness:wakeup:v1:enqueue`): acknowledges `handled?.()` synchronously when bound, cancels matching `schedule` timers, and coalesces burst wakeups at turn boundaries into one structured `[Message]` follow-up (`session-kit:wakeup`), rendered via `src/tasks/wakeup-view.ts` as a compact 1-line collapsible pill (`⚡ Wakeup · <sender> (<kind>)` / `⚡ N wakeups · ...`) that expands to the full `[Message]` details and output. The pill lists each sender and kind once, with a repeat count (`×N`) for a source that recurs in a mixed batch. When the list does not fit, it shortens to the first sender and the number of other sources (`⚡ 5 wakeups · cmd-5 +1`), then to the total alone. Expanded headers and output wrap under the notice body, indented below the summary.
 - Publishes all tasks exclusively over `pi-harness:tasks:v1:changed` and answers `pi-harness:tasks:v1:query` (replacing the old `aboveEditor` `session-kit:monitors` widget).
 
 ## Long-running compaction engine
@@ -116,7 +118,7 @@ Compatible with stock Pi `1.10.0`. The `tasks` module registers a unified per-se
 The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction:
 
 - KV-cache-aligned stale tool-output micro-compaction (`context` hook): counts both `user` and `assistant` turns (so long autonomous single-prompt tool loops compact stale outputs) and advances a stepped checkpoint boundary only every 4 turns or 32 KiB of eligible bulky tool results (`> 2000` chars, older than the 8 most recent turns) when newly aged net savings reach `MIN_MICRO_SAVINGS_CHARS` (`4000` chars), keeping the compacted prefix byte-identical between checkpoints and resetting on `session_compact` / `session_tree`.
-- Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
+- Zero-stall background and pre-TTL idle pre-compaction (`turn_end` / `agent_end` -> `session_before_compact`): starts asynchronous compaction when context usage reaches 75% of `contextWindow - reserveTokens` (or after `compaction.idlePrecompactMs`, default 25m, when `agent_end` usage is at least `compaction.idleThresholdPercent`, default 50%, cancelled on `agent_start`), guards against tiny folds via `compaction.minNetSavingsTokens` (default `4000`), resolves `compaction.model` (`provider/id` or `@<tier>`, including `pi-virtual` models via `modelRegistry.streamSimple`), preflights cached `router:rpc:admit` (fail-open 100ms), emits `router:outcome` with the reported usage for physical responses, serves exact or anchored cached results within `1.5 * keepRecentTokens`, and records `pi.appendUsage({ kind: "precompact_discarded", ... })` only when a cached pre-compaction is discarded unconsumed.
 - Deterministic Orchestration Spine: collects live state from `/goal`, `/orchestrator` watchdog, `pi-plan-mode:state-snapshot`, `pi-harness:steps:v1:query`, `pi-harness:tasks:v1:query`, and `fileOps`, prepending a bounded `<orchestration_state>` block to `CompactionResult.summary` and attaching structured metadata in `CompactionResult.details`.
 
 ## Session ergonomics
@@ -126,48 +128,82 @@ The `compaction` module adds three layers on top of stock Pi `1.10.0` compaction
 
 ## Orchestrator watchdog
 
-A raw root `/orchestrator <scope>` (or `/skill:orchestrator <scope>`, to which `/orchestrator` transforms when the `orchestrator` skill is loaded) arms a session-local watchdog, but only in `tui` or `rpc` mode and only
-when a prompt template (`orchestrator`) or skill (`skill:orchestrator`) exists. Print and JSON modes, child sessions and unknown commands
-are never armed. At a completed yield it asks the root to reconcile when something material changed since
-the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
-material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
-then `reconcile` with the returned `assignment` and `epoch` and one of `actionable`, `owner_wait`,
-`external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
+**Arming.** A raw root `/orchestrator <scope>` (or `/skill:orchestrator <scope>`, to which `/orchestrator`
+transforms when the `orchestrator` skill is loaded) arms a session-local watchdog, but only in `tui` or `rpc`
+mode and only when a prompt template (`orchestrator`) or skill (`skill:orchestrator`) exists. Print and JSON
+modes, child sessions and unknown commands are never armed, and child sessions cannot use the checkpoint tool.
+State is in-process only and is discarded on session switch, reload or shutdown. Monitor and worker event
+delivery is best effort, not durable polling.
+
+**Nudges.** At a completed yield the watchdog asks the root to reconcile when something material changed
+since the last reconciliation, or when the root last reported `actionable`. Worker completions, monitor
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
-receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
-clears the nudge debt (an `actionable` answer is nudged again at its next yield). `status` only echoes
-the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. If an active
-assignment's receipt is stale, re-read `status` and reconcile the current assignment and epoch in the same
-turn; a suspended assignment instead requires explicit resume. Only
-`actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
-and the third yield warns that the actionable retry limit was reached. Reconciling several dispatches in one
-turn does not count, and a material
-event, human input, a wait receipt or an explicit resume restarts the count; a material event also clears a
-stall that came from the cap. A nudge that is ignored
-produces one visible stall rather than repeated turns; later events stay quiet until an explicit resume
-or human input.
+receipt and gives the next yield a fresh nudge. The first yield after arming, with no material event and no
+receipt, stays quiet, and so does every yield after a wait receipt. A running turn is never interrupted; it is
+evaluated at its own yield. A live continuation from another handler (e.g. a todo reminder) at the same yield
+supersedes the nudge, which then waits for the next real yield.
+
+**Checkpoint.** The root calls `orchestrator_checkpoint({action: "status"})`, then `reconcile` with the
+returned `assignment` and `epoch` and one of `actionable`, `owner_wait`, `external_wait`, or `complete`. The
+wake prompt spells out both argument shapes, and `status` returns a ready-to-send `reconcile` object
+(`action`, `assignment`, integer `epoch`) plus the allowed `results`, so the follow-up only adds `result`.
+Validation stays strict: a missing `action` or `result` or a string `epoch` is rejected. `status` only echoes
+the previous receipt, so every nudge needs a fresh `reconcile` for the current epoch, even an unchanged one;
+that receipt clears the nudge debt (an `actionable` answer is nudged again at its next yield).
 `actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
-watchdog reads no structured queue state. A live continuation from another handler (e.g. a todo reminder) at the same yield supersedes
-the nudge, which then waits for the next real yield. `/orchestrator-watchdog stop` is terminal for the
-assignment: there is no reversible pause, so start a new `/orchestrator` to re-arm.
+watchdog reads no structured queue state.
 
-With `pi-deferred-context-engine`, add `orchestrator_checkpoint` to both `alwaysActive` and
-`neverDefer` in `deferred-tools.json` to make it available on the first request without promotion or a
-keep-pinned dialog. Explicit blocks still win. This pin is session-independent: the tool remains visible
-outside an assignment, where calls return an error; it is not a scoped activation.
+A `reconcile` whose epoch went stale because a material event landed after `status` was read is not an
+error: it records nothing and returns a normal result with `stale: true`, a `note`, the current `epoch` and
+the same `reconcile` object and `results` as `status`, so the root retries in the same turn; left unretried,
+the missing receipt is simply nudged again. Epochs only rise, so only an epoch below the current one can be
+stale. A `reconcile` for another assignment, or for an epoch above the current one, is rejected (re-read
+`status`), as are a call on a suspended assignment and a call without an active assignment.
 
-Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
-watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
-One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
-provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a stall
-still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
-never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
-the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
-until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
-evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
-it unblocks. State is in-process only and is discarded on session switch, reload or
-shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
-the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
+**Stalls.** Only `actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most
+2 nudges are sent and the third yield warns that the actionable retry limit was reached. Reconciling several
+dispatches in one turn does not count, and a material event, human input, a wait receipt or an explicit
+resume restarts the count; a material event also clears a stall that came from the cap. A nudge that is
+ignored produces one visible stall rather than repeated turns; later events stay quiet until an explicit
+resume or human input. If the root ignored a nudge while blocked, the stall is surfaced at the wake after it
+unblocks.
+
+**Stop, suspend and resume.** Only an explicit stop, completion, or a provider error or abort quiets the
+watchdog; human input does not. `/orchestrator-watchdog stop` and a `complete` receipt are terminal for the
+assignment: there is no reversible pause, and only a new `/orchestrator` re-arms. A provider error or abort
+suspends it until `/orchestrator-watchdog resume`. Escape is such an abort: Pi skips `agent_before_settle`
+for it and reports it only as `aborted` on `agent_settled`, which is where the watchdog, `/goal` and `/loop`
+read it. A suspended watchdog starts no turn of its own. A completion notice that `pi-subagents` held through
+the abort still starts its turn, as that package documents; the suspended watchdog adds no nudge to it.
+Plan mode and parked quota defer wakes without suspending. `/orchestrator-watchdog resume` says why when it
+cannot resume, and what to do: a terminal assignment cannot be resumed, Plan mode has to be left first, and
+a quota park wakes the watchdog without a resume when it lifts.
+
+**Wakes.** One scheduler owns the wake: after every event (material event, yield, human input, quota park or
+unpark, provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a
+stall still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new
+agent run never drops a pending wake. A wake that finds the root blocked by Plan mode or parked quota
+re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up until the next
+material event, human input, an actual quota unpark (other schedule updates do not count) or resume.
+
+One completion, or one wave whose completions `pi-subagents` joins into one notice, wakes the root once:
+while a finished background agent's completion notice is still undelivered, no nudge is sent, neither by a
+wake nor at the yield of an unrelated turn. The notice starts the turn that reads the results, and the nudge
+follows at that turn's own yield. A wake waits one 30-second re-check per completion for the notice; if it
+has still not been delivered (the result was read some other way), the wake proceeds without it. A delivered
+notice or a `get_subagent_result` call ends the wait, the same rule `/goal` holds its nudge on. Only agents
+whose start this session saw are waited for.
+
+**Reload.** A `/reload` that discards an assignment (other than a stopped one) while agents this session
+started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
+running: N. Start a new /orchestrator to re-arm it`. The agents keep running and their completion notices
+still wake the parent, but nothing asks it to reconcile until then. Agents that already survived an earlier
+reload are not counted, and no other teardown prints the warning.
+
+**Deferred tools.** With `pi-deferred-context-engine`, `orchestrator_checkpoint` must stay available: add it
+to both `alwaysActive` and `neverDefer` in `deferred-tools.json` so it is there on the first request without
+promotion or a keep-pinned dialog. Explicit blocks still win. This pin is session-independent: the tool
+remains visible outside an assignment, where calls return an error; it is not a scoped activation.
 
 ## Goal and loop
 
@@ -185,7 +221,8 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
 - `/loop <interval> <prompt> [--max N]`: repeat a prompt in the current conversation, unlike
   `Agent({schedule: ...})`, which launches fresh children. Minimum interval 30s; maximum 50 runs.
   `list` and `stop [id|all]` manage loops. Busy ticks are skipped, never queued. Plan mode and an
-  active goal suspend ticks; settled errors pause loops. Loops are not persisted across restarts.
+  active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
+  persisted across restarts.
 
 ## Monitor
 
@@ -409,8 +446,10 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   legacy Haiku 4.5 logical key), then GPT 6 Luna. `titles.model` is an explicit, fail-closed
   selection: an invalid, unavailable or unauthenticated configured model skips title generation;
   it never walks aliases or defaults. No silent retry after provider failure; explicit names and session switches win races. Children, headless runs,
-  no-session runs and active planning are skipped. Output is capped at six words/60 characters;
-  shorter names are accepted.
+  no-session runs and active planning are skipped. The first exchange reaches the title model as `> ` quoted
+  data under an instruction not to follow it. Output is capped at six words/60 characters;
+  shorter names are accepted. A reply of up to nine words is cut to six; a longer one is a
+  sentence about the request, so it is rejected and the session stays unnamed.
 - Rules: Markdown files in `.pi/rules/` and the agent directory's `rules/`, with YAML frontmatter
   `paths: ["src/**/*.ts"]`. No `paths`, no injection. Successful read/edit/write results receive
   matching rules once per context lifetime. Compaction resets deduplication. Eight rules per turn,

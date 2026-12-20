@@ -29,6 +29,13 @@ export interface RouterOutcomeMessage {
 	model?: string;
 	stopReason?: string;
 	errorMessage?: string;
+	/**
+	 * Reported token usage, forwarded whole: these are the fields the router reads today. It ledgers a request
+	 * without usage as zero tokens.
+	 */
+	usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
+	/** When the response was produced, epoch ms. */
+	timestamp?: number;
 }
 
 /**
@@ -83,7 +90,8 @@ export function queryRouterAdmit(
 }
 
 /**
- * Emit a `router:outcome` event for a physical model response.
+ * Emit a `router:outcome` event for a physical model response, with the usage it reports so the router's
+ * local quota ledger counts its tokens and cost, not only the request.
  *
  * No-ops when `events` is absent, required string fields are missing, or `message.provider === "router"`.
  */
@@ -92,7 +100,7 @@ export function emitRouterOutcome(
 	message: RouterOutcomeMessage | undefined,
 ): void {
 	if (!events || !message) return;
-	const { provider, model, stopReason, errorMessage } = message;
+	const { provider, model, stopReason, errorMessage, usage, timestamp } = message;
 	if (typeof provider !== "string" || typeof model !== "string" || typeof stopReason !== "string") return;
 	if (provider === "router") return;
 	events.emit("router:outcome", {
@@ -100,5 +108,8 @@ export function emitRouterOutcome(
 		model,
 		stopReason,
 		...(errorMessage ? { errorMessage } : {}),
+		// Unprojected: the router validates every usage field on receipt, so a new one is not dropped here.
+		...(usage ? { usage } : {}),
+		...(typeof timestamp === "number" ? { timestamp } : {}),
 	});
 }

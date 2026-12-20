@@ -12,6 +12,8 @@ import { build } from "esbuild";
  * @param {string} options.temporaryPrefix Prefix for disposable build directories.
  * @param {string} options.banner Generated entry banner.
  * @param {Record<string, string>} [options.entries] Named source entrypoints, defaulting to `src/index.ts`.
+ * @param {Record<string, string>} [options.inline] Workspace specifiers to bundle instead of leaving external,
+ *   each mapped to its source file relative to the package root. No other file outside the package may be bundled.
  * @param {string[]} [options.forbiddenEagerInputs] Source modules that must stay lazy.
  * @param {string[]} [options.forbiddenEagerExternals] External modules that must stay lazy.
  * @param {string[]} [options.allowedEagerExternals] Explicit eager external exceptions.
@@ -25,6 +27,7 @@ export function createRuntimeBuilder({
 	temporaryPrefix,
 	banner,
 	entries,
+	inline = {},
 	forbiddenEagerInputs = [],
 	forbiddenEagerExternals = [],
 	allowedEagerExternals = [],
@@ -35,6 +38,7 @@ export function createRuntimeBuilder({
 }) {
 	packageRoot = resolve(packageRoot);
 	const entryPoints = entries ?? { index: "src/index.ts" };
+	const alias = Object.fromEntries(Object.entries(inline).map(([name, path]) => [name, resolve(packageRoot, path)]));
 
 	function normalizePath(path) {
 		const normalized = path.replaceAll("\\", "/");
@@ -53,11 +57,15 @@ export function createRuntimeBuilder({
 			entryPaths[name] = entry[0];
 		}
 		const allInputs = new Set();
+		const inlined = new Set(Object.values(alias).map(normalizePath));
 		for (const output of Object.values(outputs)) {
 			for (const input of Object.keys(output.inputs ?? {})) {
 				const normalized = normalizePath(input);
 				allInputs.add(normalized);
 				if (normalized.includes("/node_modules/")) throw new Error(`Bundled package input: ${normalized}`);
+				if (normalized.startsWith("/../") && !inlined.has(normalized)) {
+					throw new Error(`Bundled input outside the package: ${normalized}`);
+				}
 			}
 		}
 		const eagerOutputs = collectEagerOutputs(outputs, entryPaths.index);
@@ -202,6 +210,7 @@ export function createRuntimeBuilder({
 		try {
 			const result = await build({
 				absWorkingDir: packageRoot,
+				alias,
 				banner: { js: banner },
 				bundle: true,
 				chunkNames: "chunks/[name]-[hash]",

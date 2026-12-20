@@ -1013,11 +1013,11 @@ describe("SubagentWorkflow tool — script vs scriptPath vs name", () => {
 
 		// …and the inline card follows the background run rather than freezing at
 		// whatever `execute` returned.
-		const card = String(
-			tools
-				.get("SubagentWorkflow")
-				.renderResult(result, { expanded: false, isPartial: false }, plainTheme, { isError: false }).text ?? "",
-		);
+		const component = tools
+			.get("SubagentWorkflow")
+			.renderResult(result, { expanded: false, isPartial: false }, plainTheme, { isError: false });
+		const card = component.render(100).join("\n");
+		expect(component.render(29)[0]).toMatch(/from-inline +.*done$/);
 		expect(card).toContain("from-inline");
 		expect(card).toContain("scanned 3 files");
 		expect(card).toContain("done");
@@ -1343,14 +1343,48 @@ describe("--subagents-workflow-file", () => {
 		}
 		const rendered = renderer({ data }, { expanded: false }, theme);
 
-		const text = String(rendered.text ?? "");
+		const text = rendered.render(100).join("\n");
+		expect(rendered.render(29)[0]).toMatch(/from-file +.*done$/);
 		expect(text).toContain("from-file");
-		expect(text).toContain("step");
+		expect(text).not.toContain("step");
 		expect(text).toContain("1/1 agent");
 
 		// A reload keeps the bus, so a shut-down activation must stop answering.
 		await booted.lifecycle.get("session_shutdown")?.({ reason: "reload" } as never, {} as never);
 		expect(booted.busHandlers.has("pi-harness:entry-renderers:v1:query")).toBe(false);
+	});
+
+	it("folds the persisted entry to its header until tool output is expanded", () => {
+		const booted = bootPi();
+		subagentsExtension(booted.pi);
+		const renderer = booted.entryRenderers.get(WORKFLOW_ENTRY_TYPE);
+		const theme = { fg: (_c: string, t: string) => t, bold: (t: string) => t };
+		const entry = {
+			data: {
+				name: "from-file",
+				status: "completed",
+				startTime: 0,
+				endTime: 1000,
+				agentCount: 1,
+				totalTokens: 0,
+				progress: [
+					{ type: "workflow_agent", index: 0, label: "step", state: "done", agentType: "Explore" },
+					{ type: "workflow_log", message: "scanned" },
+				],
+			},
+		};
+		const collapsed = renderer(entry, { expanded: false }, theme);
+		expect(collapsed.render(29)).toEqual([expect.stringMatching(/^▸ from-file +.*done$/)]);
+		expect(collapsed.render(100)).toEqual([
+			expect.stringMatching(/^▸ SubagentWorkflow +from-file +1\/1 agent .*done$/),
+		]);
+
+		const expanded = renderer(entry, { expanded: true }, theme).render(100).join("\n");
+		expect(expanded).toMatch(/^▾ SubagentWorkflow +from-file/);
+		expect(expanded).toContain("✔ step");
+		expect(expanded).toContain("scanned");
+		// Pi rebuilds the entry on each toggle, so folding again restores the header.
+		expect(renderer(entry, { expanded: false }, theme).render(100)).toEqual(collapsed.render(100));
 	});
 });
 

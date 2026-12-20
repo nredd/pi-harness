@@ -13,7 +13,9 @@ import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
+import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
+import { SubagentTracker } from "../subagent-tracker.ts";
 import {
 	applyUpdate,
 	chipText,
@@ -33,7 +35,6 @@ import {
 	restoreGoal,
 	resumeGoal,
 } from "./state.ts";
-import { SubagentTracker } from "./subagents.ts";
 
 const STATUS_KEY = "session-kit-goal";
 /** How long a goal that skipped its nudge for subagents waits for their notice before waking itself. */
@@ -87,8 +88,27 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (skippedForAgents) armWake();
 	});
 
+	// This extension alone decides when the goal tool is offered, and says so when asked. It
+	// listens from registration: an engine loaded first asks before this session's `session_start`.
+	let withheld = true;
+	let stopAnswering: (() => void) | undefined;
+	const answerWithheld = (): void => {
+		stopAnswering ??= pi.events.on(WITHHELD_TOOLS_CHANNEL, (query) => {
+			const asked = query as Partial<WithheldToolsQuery> | undefined;
+			if (!withheld || asked?.version !== 1 || !(asked.names instanceof Set)) return;
+			// A child session hides the tool; it has nothing to withhold.
+			if (!isChildSession(pi)) asked.names.add(GOAL_TOOL);
+		});
+	};
+	const stopWithheld = (): void => {
+		stopAnswering?.();
+		stopAnswering = undefined;
+	};
+	answerWithheld();
+
 	const ensureTool = (ctx: ExtensionContext): void => {
 		const want = goal?.status === "active" && !isChildSession(pi) && !planModeActive(ctx);
+		withheld = !want;
 		const active = pi.getActiveTools();
 		const has = active.includes(GOAL_TOOL);
 		if (want && !has) pi.setActiveTools([...active, GOAL_TOOL]);
@@ -137,8 +157,12 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		shared.goalActive = false;
 		shared.reconcilePlanMode = guardPlanMode;
 		shared.getGoal = getGoal;
-		if (isChildSession(pi)) return;
-		tracker.attach(pi.events);
+		if (isChildSession(pi)) {
+			stopWithheld();
+			return;
+		}
+		tracker.attach(pi);
+		answerWithheld();
 		goal = restoreGoal(ctx.sessionManager.getBranch());
 		syncUi(ctx);
 		if (goal?.reason === "session restored") {
@@ -159,6 +183,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 	pi.on("session_shutdown", () => {
 		clearWake();
 		tracker.dispose();
+		stopWithheld();
 		shared.goalActive = false;
 		shared.reconcilePlanMode = undefined;
 		shared.getGoal = undefined;
@@ -242,13 +267,6 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 
 	pi.on("agent_settled", () => {
 		if (skippedForAgents) armWake();
-	});
-
-	pi.on("message_end", (event) => {
-		if ((event.message as { customType?: string }).customType === "subagent-notification") tracker.announced();
-	});
-	pi.on("tool_execution_end", (event) => {
-		if (event.toolName === "get_subagent_result") tracker.announced();
 	});
 
 	registerParentTool(pi, {

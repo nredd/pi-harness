@@ -19,6 +19,8 @@ import {
 	Key,
 	matchesKey,
 	type ScrollViewScrollbar,
+	stripTerminalSequences,
+	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -32,20 +34,24 @@ import {
 	type ExternalTaskStatus,
 	isLiveExternalTaskStatus,
 	type StepItem,
+	type StepStatus,
 	type StepsSnapshot,
 	type TasksChangedPayload,
 } from "../events.ts";
 import { describeModelCall } from "../model-call.ts";
+import { cleanTodoText } from "../status-note.ts";
 import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
 	buildInvocationTags,
 	compactThinkingTag,
-	fgPreservingNestedStyles,
-	formatCompactTokens,
+	fgRuns,
 	formatCost,
+	formatTokens,
+	type StyledRun,
 	type Theme,
+	TURN_LIMIT_MARK,
 } from "./agent-widget.ts";
 import {
 	ConversationViewer,
@@ -91,6 +97,8 @@ const FINISHED_LINGER_MS = 4000;
 
 /** Minimal UI surface the FleetView needs from `ctx.ui` (structural subset). */
 export type FleetUICtx = {
+	/** Footer status slot, when the host has one. A lone finished checklist moves there. */
+	setStatus?(key: string, text: string | undefined): void;
 	setWidget(
 		key: string,
 		content:
@@ -162,18 +170,39 @@ type ExternalTaskEntry = { kind: "task"; task: ExternalTaskSnapshot };
 type RosterRow = StepsEntry | WorkflowEntry | AgentEntry | ScheduledAgentEntry | ExternalTaskEntry;
 type FleetEntry = MainEntry | RosterRow;
 
+/** The key of the `main` row, which every roster starts with. */
+const MAIN_KEY = "main";
+
+/** What a roster row is, whatever position it holds: the selection follows this, never an index. */
+function entryKey(entry: FleetEntry): string {
+	switch (entry.kind) {
+		case "main":
+			return MAIN_KEY;
+		case "steps":
+			return "steps";
+		case "workflow":
+			return `workflow:${entry.workflow.id}`;
+		case "agent":
+			return `agent:${entry.record.id}`;
+		case "scheduled":
+			return `scheduled:${entry.job.id}`;
+		case "task":
+			return `task:${entry.task.id}`;
+	}
+}
+
 /** `11s` — integer seconds, no decimal/suffix (matches Claude Code, unlike formatMs). */
 export function formatFleetElapsed(ms: number): string {
 	return `${Math.max(0, Math.round(ms / 1000))}s`;
 }
 
-/** `↓ 13.1k tokens` — down-arrow prefix, compact magnitude, plural "tokens". */
+/** `↓ 13.1k tokens`: a down-arrow ahead of the shared token count. */
 export function formatFleetTokens(count: number): string {
-	return `↓ ${formatCompactTokens(count)} tokens`;
+	return `↓ ${formatTokens(count)}`;
 }
 
 /**
- * Place `right` flush to `width`, truncating `left` first so the stats survive.
+ * Place `right` flush to `width`, truncating `left` to what the stats leave.
  * The final clamp guarantees the line never exceeds `width` (which would wrap and
  * desync pi's line-diff → flicker) even on a terminal too narrow for the stats.
  */
@@ -193,11 +222,15 @@ interface TailSlot {
 	 */
 	readonly padEnd?: true;
 	/**
-	 * How early the column goes on a narrow terminal (1 first). Unset is never
-	 * dropped, so state, elapsed, tokens and cost survive and the description is
-	 * what truncates (#144).
+	 * How early the column goes when the tail leaves the name too little room (1 first),
+	 * while the row still has its columns. Unset stays for as long as the columns do.
 	 */
 	readonly drop?: number;
+	/**
+	 * How early the cell goes from a narrow row, whose tail has collapsed to a state mark and
+	 * unpadded cells (1 first). Unset stays: the state mark and the elapsed time outrank spend.
+	 */
+	readonly narrow?: number;
 }
 
 /** Agent-row tail columns, left to right. */
@@ -207,12 +240,63 @@ const TAIL_SLOTS: readonly TailSlot[] = [
 	{ drop: 2 }, // thinking level
 	{ drop: 1 }, // live model-call activity
 	{}, // elapsed
-	{}, // tokens
-	{}, // cost
+	{ narrow: 1 }, // tokens
+	{ narrow: 2 }, // cost
 ];
 
-/** Columns reserved for the bullet, name and the start of the description. */
+/**
+ * Columns the tail must leave for the bullet, the name and the start of the description.
+ * Every step that narrows the tail is taken to get back above this floor, so the name is
+ * what the row keeps: optional columns go first, then the columns collapse, then spend goes.
+ */
 const MIN_LEFT_WIDTH = 24;
+
+/** How the stats tail of every agent row is laid out at one width. */
+type TailPlan =
+	/** Padded columns under `widths`, one per {@link TAIL_SLOTS} entry; a zero width is a dropped column. */
+	| { readonly narrow: false; readonly widths: readonly number[] }
+	/** A narrow row: the state mark, then the unpadded cells of `slots`, a space apart. */
+	| { readonly narrow: true; readonly slots: readonly number[] };
+
+/** Columns a flag takes ahead of the name, with its separator. */
+interface FlagReserve {
+	/** The widest flag of any row. */
+	readonly any: number;
+	/** The widest flag that reports a fallback, the only kind a narrow row draws. */
+	readonly warning: number;
+}
+
+/**
+ * Lay out the tail for `width` columns from the widest cell of each slot. Columns are dropped
+ * lowest value first until the tail leaves {@link MIN_LEFT_WIDTH}. When it still does not, the
+ * row turns narrow, which keeps tokens and cost only while they fit above the same floor.
+ */
+function planTail(widths: readonly number[], width: number, flags: FlagReserve): TailPlan {
+	const fitted = [...widths];
+	const columns = () => {
+		const used = fitted.filter((w) => w > 0);
+		return used.reduce((sum, w) => sum + w, 0) + 3 * Math.max(0, used.length - 1);
+	};
+	const room = width - flags.any;
+	const droppable = TAIL_SLOTS.map((slot, i) => ({ i, rank: slot.drop ?? 0 }))
+		.filter((c) => c.rank > 0)
+		.sort((x, y) => x.rank - y.rank);
+	for (const { i } of droppable) {
+		if (room - columns() >= MIN_LEFT_WIDTH) break;
+		fitted[i] = 0;
+	}
+	if (room - columns() >= MIN_LEFT_WIDTH) return { narrow: false, widths: fitted };
+	// The state slot shrinks to its mark; the slots that are never dropped as columns follow it.
+	const cells = TAIL_SLOTS.map((slot, i) => ({ i, slot })).filter(
+		({ i, slot }) => i > 0 && !slot.drop && widths[i]! > 0,
+	);
+	const kept = cells.filter(({ slot }) => !slot.narrow).map(({ i }) => i);
+	const spend = cells.filter(({ slot }) => slot.narrow).sort((x, y) => x.slot.narrow! - y.slot.narrow!);
+	const tail = (slots: readonly number[]) => slots.reduce((sum, i) => sum + 1 + widths[i]!, 1);
+	const narrowRoom = width - flags.warning;
+	while (spend.length > 0 && narrowRoom - tail([...kept, ...spend.map(({ i }) => i)]) < MIN_LEFT_WIDTH) spend.shift();
+	return { narrow: true, slots: [...kept, ...spend.map(({ i }) => i)].sort((x, y) => x - y) };
+}
 
 /** Which bucket a state counts under in an overflow summary. */
 type StateBucket = "running" | "queued" | "paused" | "done" | "stopped" | "failed";
@@ -235,7 +319,7 @@ function agentState(status: AgentRecord["status"]): FleetState {
 		case "completed":
 			return { glyph: "✓", label: "done", color: "success", bucket: "done" };
 		case "steered":
-			return { glyph: "✓", label: "limit", color: "warning", bucket: "done" };
+			return { ...TURN_LIMIT_MARK, label: "limit", bucket: "done" };
 		case "stopped":
 			return { glyph: "■", label: "stopped", color: "dim", bucket: "stopped" };
 		case "aborted":
@@ -273,6 +357,74 @@ function externalTaskBucket(status: ExternalTaskStatus): StateBucket {
 	}
 }
 
+function stepProgress(steps: readonly StepItem[]): string {
+	return `${steps.filter((step) => step.status === "done").length}/${steps.length}`;
+}
+
+function fittingHint(hints: readonly string[], width: number): string | undefined {
+	return hints.find((text) => visibleWidth(text) <= width);
+}
+
+/**
+ * The checklist badge with the whole counts that fit beside it, and how many of `parts` those are.
+ * Counts and the expand shortcut stay whole. Only the step title can be clipped.
+ */
+function deckLayout(badge: string, title: string | undefined, parts: readonly string[], available: number) {
+	const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
+	const minimum = badge ? visibleWidth(`${badge}${title ? " steps" : ""} · `) : 0;
+	let suffix = "";
+	let kept = 0;
+	for (const part of parts) {
+		const next = suffix ? `${suffix} · ${part}` : part;
+		if (visibleWidth(next) + minimum > available) break;
+		suffix = next;
+		kept++;
+	}
+	if (visibleWidth(tail) + minimum <= available) suffix = tail;
+	const space = suffix ? available - visibleWidth(suffix) - 3 : available;
+	if (!badge || space < visibleWidth(badge)) return { text: suffix, kept };
+	const room = space - visibleWidth(badge) - 1;
+	// Clipped as plain text: the summary is painted once, as a whole, by its caller.
+	const titled = title && room >= 2 ? `${badge} ${stripTerminalSequences(truncateToWidth(title, room, "…"))}` : badge;
+	return { text: suffix ? `${titled} · ${suffix}` : titled, kept };
+}
+
+/**
+ * The collapsed checklist with its counts. Skipped steps spell `N skipped` only while every
+ * count fits beside it; otherwise they fold into the badge (`[2/4] ⊘1`), which leaves the
+ * columns to the active title and the other counts.
+ */
+function deckSummary(steps: readonly StepItem[], counts: string[], available: number): string {
+	const progress = steps.length ? `[${stepProgress(steps)}]` : "";
+	const active = steps.find((step) => step.status === "in_progress")?.title;
+	const skipped = steps.filter((step) => step.status === "skipped").length;
+	const labelled = deckLayout(
+		progress,
+		active || "steps",
+		skipped ? [`${skipped} skipped`, ...counts] : counts,
+		available,
+	);
+	const compact = `${progress} ⊘${skipped}`;
+	if (!skipped || labelled.kept > counts.length || visibleWidth(compact) > available) return labelled.text;
+	return deckLayout(compact, active, counts, available).text;
+}
+
+/** Keep failures visible even when another step supplies the active title. */
+function checklistStatus(steps: readonly StepItem[]): StepStatus {
+	for (const status of ["failed", "in_progress", "pending", "skipped"] as const) {
+		if (steps.some((step) => step.status === status)) return status;
+	}
+	return "done";
+}
+
+const STEP_BUCKET: Record<StepStatus, StateBucket> = {
+	failed: "failed",
+	in_progress: "running",
+	pending: "queued",
+	skipped: "done",
+	done: "done",
+};
+
 /** The bucket a roster row counts under in an overflow summary. */
 function rowBucket(row: RosterRow): StateBucket {
 	switch (row.kind) {
@@ -281,11 +433,7 @@ function rowBucket(row: RosterRow): StateBucket {
 		case "agent":
 			return agentState(row.record.status).bucket;
 		case "steps":
-			return row.steps.some((s) => s.status === "failed")
-				? "failed"
-				: row.steps.some((s) => s.status === "in_progress")
-					? "running"
-					: "done";
+			return STEP_BUCKET[checklistStatus(row.steps)];
 		case "scheduled":
 			return row.job.quotaParked ? "paused" : "queued";
 		case "task":
@@ -307,30 +455,21 @@ function summarizeHidden(rows: readonly RosterRow[]): string {
 		.join(", ");
 }
 
-/** One bounded line, including zero agents; the controller still hides an empty fleet. */
-export function renderFleetSummary(
+/** Unacknowledged failures and routing alerts stay ahead of counts and controls. */
+function fleetFlag(
 	agents: readonly AgentRecord[],
 	workflows: readonly FleetWorkflow[],
 	parked: number,
-	showCost: boolean,
+	externalTasks: readonly ExternalTaskSnapshot[],
+	steps: readonly StepItem[],
+	overflowFailures: number,
 	width: number,
 	theme: Theme,
-	overflowFailures = 0,
-	extras?: FleetSummaryExtras,
 ): string {
-	const steps = extras?.steps ?? [];
-	const externalTasks = extras?.externalTasks ?? [];
-	const scheduled = extras?.scheduled ?? [];
-	const rows: (AgentEntry | WorkflowEntry)[] = [
-		...agents.map((record) => ({ kind: "agent" as const, record })),
-		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
-	];
 	const failed =
-		rows.filter((row) =>
-			row.kind === "agent"
-				? agentState(row.record.status).bucket === "failed"
-				: workflowBucket(row.workflow.status) === "failed",
-		).length +
+		steps.filter((step) => step.status === "failed").length +
+		agents.filter((agent) => agentState(agent.status).bucket === "failed").length +
+		workflows.filter((workflow) => workflowBucket(workflow.status) === "failed").length +
 		externalTasks.filter((task) => task.status === "failed").length +
 		overflowFailures;
 	const paused = workflows.filter((run) => run.status === "paused").length;
@@ -359,44 +498,63 @@ export function renderFleetSummary(
 		// `withLeadingFlag` renders nothing at all at zero width.
 		if (visibleWidth(flagText) > width) flagText = "!";
 	}
-	const flag = theme.fg(failed ? "error" : "warning", flagText);
+	return flagText ? theme.fg(failed ? "error" : "warning", flagText) : "";
+}
+
+/** One bounded line, including zero agents; the controller still hides an empty fleet. */
+export function renderFleetSummary(
+	agents: readonly AgentRecord[],
+	workflows: readonly FleetWorkflow[],
+	parked: number,
+	showCost: boolean,
+	width: number,
+	theme: Theme,
+	overflowFailures = 0,
+	extras?: FleetSummaryExtras,
+): string {
+	const steps = extras?.steps ?? [];
+	const externalTasks = extras?.externalTasks ?? [];
+	const scheduled = extras?.scheduled ?? [];
+	const flag = fleetFlag(agents, workflows, parked, externalTasks, steps, overflowFailures, width, theme);
 	const cost = showCost ? formatCost(agents.reduce((sum, agent) => sum + getLifetimeCost(agent.lifetimeUsage), 0)) : "";
-	let text: string;
 	if (steps.length > 0 || externalTasks.length > 0 || scheduled.length > 0) {
-		const doneSteps = steps.filter((s) => s.status === "done").length;
-		const currentStep = steps.find((s) => s.status === "in_progress");
-		const stepBadge =
-			steps.length > 0
-				? currentStep
-					? `[${doneSteps}/${steps.length}] ${currentStep.title}`
-					: `[${doneSteps}/${steps.length}] steps`
-				: "";
 		const agentCount = agents.length + workflows.length;
 		const cmdCount = externalTasks.filter((t) => t.kind === "command").length;
 		const monitorCount = externalTasks.filter((t) => t.kind === "monitor").length;
 		const scheduleCount = externalTasks.filter((t) => t.kind === "schedule").length + scheduled.length;
 		const parts = [
-			stepBadge,
 			agentCount > 0 ? `${agentCount} agent${agentCount === 1 ? "" : "s"}` : "",
 			cmdCount > 0 ? `${cmdCount} cmd${cmdCount === 1 ? "" : "s"}` : "",
 			monitorCount > 0 ? `${monitorCount} monitor${monitorCount === 1 ? "" : "s"}` : "",
 			scheduleCount > 0 ? `${scheduleCount} schedule${scheduleCount === 1 ? "" : "s"}` : "",
 			parked > 0 ? `${parked} parked` : "",
 			cost,
-			`${FLEET_COLLAPSE_KEY} to expand`,
 		].filter(Boolean);
-		text = parts.join(" · ");
-	} else {
-		const summary =
-			[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
-			"0 running";
-		text = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""} · ${FLEET_COLLAPSE_KEY} to expand`;
+		return withLeadingFlag("", flag, (available) => theme.fg("dim", deckSummary(steps, parts, available)), width);
 	}
-	return withLeadingFlag("", alerts.length ? flag : "", theme.fg("dim", text), width);
+	const rows: (AgentEntry | WorkflowEntry)[] = [
+		...agents.map((record) => ({ kind: "agent" as const, record })),
+		...workflows.map((workflow) => ({ kind: "workflow" as const, workflow })),
+	];
+	const summary =
+		[summarizeHidden(rows), overflowFailures ? `${overflowFailures} more failed` : ""].filter(Boolean).join(", ") ||
+		"0 running";
+	const counts = `agents: ${summary}${parked ? `, ${parked} parked` : ""}${cost ? ` · ${cost}` : ""}`;
+	return withLeadingFlag(
+		"",
+		flag,
+		(available) => {
+			const shortcut = `${counts} · ${FLEET_COLLAPSE_KEY}`;
+			const text = fittingHint([`${shortcut} to expand`, shortcut], available);
+			return theme.fg("dim", text ?? truncateToWidth(counts, available, "…"));
+		},
+		width,
+	);
 }
 
 export class FleetList {
 	private ui: FleetUICtx | undefined;
+	/** The host screen, from the first widget mount until the UI context goes: it outlives each widget. */
 	private tui: any | undefined;
 	private inputUnsub: (() => void) | undefined;
 	private widgetRegistered = false;
@@ -419,8 +577,12 @@ export class FleetList {
 	private stopAllArmedAt: number | undefined;
 	/** Whether arrow keys currently navigate the list (vs. flow to the editor). */
 	private active = false;
-	/** 0 = `main`, 1..N = subagents. */
-	private selectedIndex = 0;
+	/**
+	 * The selected row by identity ({@link entryKey}), so a roster that changes between two keys
+	 * cannot move Enter onto another row. `index` is where the row last stood: when it leaves the
+	 * roster, the selection moves to the row now nearest that position.
+	 */
+	private selected = { key: MAIN_KEY, index: 0 };
 	/** Set while a conversation overlay is open; calling it closes the overlay. */
 	private viewerClose: (() => void) | undefined;
 	private viewingAgentId: string | undefined;
@@ -437,6 +599,8 @@ export class FleetList {
 	private viewingWorkflowId: string | undefined;
 	/** Active steps checklist from `pi-harness:steps:v1`. */
 	private steps: readonly StepItem[] = [];
+	/** Footer text standing in for the collapsed bar, with the host call that removes it. */
+	private stepStatus: { text: string; clear: () => void } | undefined;
 	/** External tasks and control lookup from `pi-harness:tasks:v1`. */
 	private externalTaskSnapshots: readonly ExternalTaskSnapshot[] = [];
 	private externalTaskControls: ((taskId: string) => ExternalTaskControls | undefined) | undefined;
@@ -527,7 +691,7 @@ export class FleetList {
 		this.disclosureTimer?.cancel();
 		this.disclosureTimer = this.clock.setTimeout(() => this.flushState(), FLEET_DISCLOSURE_SETTLE_MS);
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 		this.update();
 	}
 
@@ -540,7 +704,7 @@ export class FleetList {
 		this.disclosureTimer = undefined;
 		this.journal.restore(typeof entries === "function" ? entries : () => entries, persist);
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 	}
 
 	/** Flush while the activation's appendEntry/context is still valid. */
@@ -568,7 +732,7 @@ export class FleetList {
 
 	/** Update the active steps checklist snapshot from `pi-harness:steps:v1`. */
 	setSteps(snapshot: StepsSnapshot | undefined): void {
-		this.steps = snapshot?.steps ?? [];
+		this.steps = snapshot?.steps.map((step) => ({ ...step, title: cleanTodoText(step.title) })) ?? [];
 	}
 
 	/** Update external tasks and controls from `pi-harness:tasks:v1`. */
@@ -635,6 +799,7 @@ export class FleetList {
 	/** Capture the UI context and (re)register the global input handler. */
 	setUICtx(ui: FleetUICtx): void {
 		if (ui === this.ui) return;
+		this.clearStepStatus();
 		this.inputUnsub?.();
 		this.ui = ui;
 		this.widgetRegistered = false;
@@ -658,6 +823,7 @@ export class FleetList {
 
 	dispose(): void {
 		this.flushState();
+		this.clearStepStatus();
 		if (this.timer) {
 			this.timer.cancel();
 			this.timer = undefined;
@@ -683,26 +849,46 @@ export class FleetList {
 		this.ui = undefined;
 	}
 
+	private clearStepStatus(): void {
+		this.stepStatus?.clear();
+		this.stepStatus = undefined;
+	}
+
 	/** Re-register/refresh the below-editor widget; clears it when nothing remains. */
 	update(): void {
 		if (!this.ui) return;
 		// Summary existence includes pending starts and quota parking: neither has
 		// an openable row yet. Navigation still uses the openable roster only.
-		const hasRows =
+		const hasTickingWork =
 			this.enabled &&
-			(this.steps.length > 0 ||
-				this.agentRecords(true).length > 0 ||
+			(this.agentRecords(true).length > 0 ||
 				this.workflows().length > 0 ||
 				this.scheduledAgents().length > 0 ||
 				this.externalTasks().length > 0 ||
-				this.journal.count > 0 ||
 				this.parkedSource() > 0);
+		const hasOthers = hasTickingWork || this.journal.count > 0;
+		const hasRows = this.enabled && (this.steps.length > 0 || hasOthers);
+		// A lone finished checklist needs no row. The widget stays registered, with
+		// an empty body, so the shortcut and arrow navigation still reach the list.
+		const setStatus = this.ui.setStatus?.bind(this.ui);
+		const fold =
+			setStatus &&
+			hasRows &&
+			!hasOthers &&
+			this.journal.collapsed &&
+			!this.active &&
+			this.steps.every((step) => step.status === "done");
+		const text = `✓ ${stepProgress(this.steps)} ${FLEET_COLLAPSE_KEY}`;
+		if (!fold) this.clearStepStatus();
+		else if (text !== this.stepStatus?.text) {
+			setStatus(FLEET_KEY, text);
+			this.stepStatus = { text, clear: () => setStatus(FLEET_KEY, undefined) };
+		}
 
 		if (!hasRows) {
 			if (this.widgetRegistered) {
 				this.ui.setWidget(FLEET_KEY, undefined);
 				this.widgetRegistered = false;
-				this.tui = undefined;
 			}
 			// A just-spawned agent with no session yet counts in `hasRows` (the
 			// summary includes pending starts), and that path's `ensureTimer()` keeps
@@ -712,17 +898,11 @@ export class FleetList {
 				this.timer = undefined;
 			}
 			this.active = false;
-			this.selectedIndex = 0;
+			this.selectMain();
 			return;
 		}
 
-		this.clampSelection();
-		const hasTickingWork =
-			this.agentRecords(true).length > 0 ||
-			this.workflows().length > 0 ||
-			this.scheduledAgents().length > 0 ||
-			this.externalTasks().length > 0 ||
-			this.parkedSource() > 0;
+		this.selectionIndex();
 		if (hasTickingWork) {
 			this.ensureTimer(); // keep stats ticking whenever live/lingering work is shown
 		} else if (this.timer) {
@@ -739,7 +919,6 @@ export class FleetList {
 						render: (w: number) => this.renderBar(w, theme),
 						invalidate: () => {
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 						// Core disposes extension widgets on /reload and plan-mode enter/exit.
 						// Reset the flag so the next update() registers a fresh one instead of
@@ -749,7 +928,6 @@ export class FleetList {
 							if (this.component !== component) return;
 							this.component = undefined;
 							this.widgetRegistered = false;
-							this.tui = undefined;
 						},
 					};
 					this.component = component;
@@ -928,9 +1106,25 @@ export class FleetList {
 		];
 	}
 
-	private clampSelection(): void {
-		const max = this.roster().length - 1;
-		if (this.selectedIndex > max) this.selectedIndex = Math.max(0, max);
+	private selectMain(): void {
+		this.selected = { key: MAIN_KEY, index: 0 };
+	}
+
+	/** Select the row at `index` of `roster`, clamped to its ends. */
+	private selectAt(roster: readonly FleetEntry[], index: number): void {
+		const at = Math.max(0, Math.min(roster.length - 1, index));
+		// A roster always starts with `main`, so the clamped index holds a row.
+		this.selected = { key: entryKey(roster[at]!), index: at };
+	}
+
+	/**
+	 * Where the selected row stands in `roster` now. A row that left the roster hands the selection
+	 * to the row nearest its old position: the one that took its place, or the last one.
+	 */
+	private selectionIndex(roster: readonly FleetEntry[] = this.roster()): number {
+		const index = roster.findIndex((entry) => entryKey(entry) === this.selected.key);
+		this.selectAt(roster, index >= 0 ? index : this.selected.index);
+		return this.selected.index;
 	}
 
 	// ---- Key handling ----
@@ -975,7 +1169,7 @@ export class FleetList {
 			// render the row but refuse to move into it.
 			if (isActivator && this.roster().length > 1 && this.ui.getEditorText() === "") {
 				this.active = true;
-				this.selectedIndex = 0;
+				this.selectMain();
 				this.update();
 				return { consume: true };
 			}
@@ -984,17 +1178,19 @@ export class FleetList {
 
 		// Active — arrows navigate, Enter opens, Esc / Up-past-top exits.
 		if (matchesKey(data, "down")) {
-			const max = this.roster().length - 1;
-			this.selectedIndex = Math.min(max, this.selectedIndex + 1);
+			const roster = this.roster();
+			this.selectAt(roster, this.selectionIndex(roster) + 1);
 			this.update();
 			return { consume: true };
 		}
 		if (matchesKey(data, "up")) {
-			if (this.selectedIndex === 0) {
+			const roster = this.roster();
+			const index = this.selectionIndex(roster);
+			if (index === 0) {
 				this.deactivate();
 				return { consume: true };
 			}
-			this.selectedIndex -= 1;
+			this.selectAt(roster, index - 1);
 			this.update();
 			return { consume: true };
 		}
@@ -1017,26 +1213,29 @@ export class FleetList {
 	 * (ui.setEditorComponent) and need not extend `Editor` (#374), so match pi-tui's
 	 * `EditorComponent` contract instead: `getText` + `setText`, which pi calls on
 	 * every editor and none of pi's dialogs, selectors or overlays implement.
-	 * `focusedComponent` is TUI-private (no public accessor), hence the best-effort
-	 * peek: unknowable focus (no tui seen yet, nothing focused) counts as the
-	 * editor so activation keeps working.
+	 * Both stock renderers expose the focus, but the `TUI` interface does not declare it.
+	 * Unknowable focus (no widget mounted yet, no accessor, nothing focused) is not
+	 * the editor's: the keys then stay with whatever does hold the keyboard.
 	 */
 	editorHasFocus(): boolean {
-		const focused = (this.tui as { focusedComponent?: unknown } | undefined)?.focusedComponent;
-		if (focused == null) return true;
-		const c = focused as { getText?: unknown; setText?: unknown };
-		return typeof c.getText === "function" && typeof c.setText === "function";
+		const tui = this.tui as (TUI & { getFocusedComponent?: () => unknown }) | undefined;
+		const focused = tui?.getFocusedComponent?.() as { getText?: unknown; setText?: unknown } | null | undefined;
+		return typeof focused?.getText === "function" && typeof focused.setText === "function";
 	}
 
 	private deactivate(): void {
 		this.active = false;
-		this.selectedIndex = 0;
+		this.selectMain();
 		this.update();
 	}
 
-	/** Open the read-only steps checklist overlay if the Fleet Deck is enabled and idle. */
+	/**
+	 * Open the read-only steps checklist overlay if the Fleet Deck is enabled and idle.
+	 * An empty checklist stays unclaimed: the overlay would take the keyboard from the
+	 * prompt editor to show nothing, and the requester's own notice says so instead.
+	 */
 	openStepsOverlay(): boolean {
-		if (!this.ui || !this.enabled || this.hasOpenOverlay()) return false;
+		if (!this.ui || !this.enabled || this.hasOpenOverlay() || this.steps.length === 0) return false;
 		this.launchStepsOverlay(this.ui);
 		return true;
 	}
@@ -1061,7 +1260,8 @@ export class FleetList {
 		}
 		this.journal.collapsed = false;
 		this.active = true;
-		this.selectedIndex = this.roster().findIndex((entry) => entry.kind === "task");
+		// More than one task is listed here, so the first one has a row.
+		this.selected.key = entryKey({ kind: "task", task: tasks[0]! });
 		this.update();
 		return true;
 	}
@@ -1126,8 +1326,10 @@ export class FleetList {
 	}
 
 	private openSelected(ui: FleetUICtx): void {
-		const entry = this.roster()[this.selectedIndex];
-		if (!entry || entry.kind === "main") {
+		const roster = this.roster();
+		// The selection index always holds a row: a roster starts with `main`.
+		const entry = roster[this.selectionIndex(roster)]!;
+		if (entry.kind === "main") {
 			// `main` = return to the prompt; the native transcript is already shown.
 			this.deactivate();
 			return;
@@ -1138,7 +1340,7 @@ export class FleetList {
 		}
 		if (entry.kind === "scheduled") {
 			if (this.openScheduled) {
-				this.viewingWorkflowId = `scheduled:${entry.job.id}`;
+				this.viewingWorkflowId = entryKey(entry);
 				void Promise.resolve(this.openScheduled(entry.job.id)).then(
 					() => this.clearViewer(),
 					() => this.clearViewer(),
@@ -1226,24 +1428,20 @@ export class FleetList {
 
 	/** Reset overlay state and return to the list (on close, auto-close, or error). */
 	private clearViewer(acknowledge = false): void {
-		// Keep the cursor on the agent we were viewing — re-resolve by id so it
-		// still feels natural if the list reordered (an earlier agent finished)
-		// while the overlay was open. If that agent is gone, leave the index for
-		// update()'s clamp to settle.
+		// Keep the cursor on the row we were viewing. A viewer opened from the list
+		// already has it selected; one opened another way (`openTaskOverlay`, the
+		// steps overlay) puts it there. If that row is gone, update() settles on
+		// the nearest one.
 		const viewed = this.viewingAgentId ?? this.viewingWorkflowId ?? this.viewingTaskId;
-		if (this.viewingSteps) {
-			const idx = this.roster().findIndex((e) => e.kind === "steps");
-			if (idx >= 0) this.selectedIndex = idx;
-		} else if (viewed !== undefined) {
-			const idx = this.roster().findIndex((e) => {
-				if (e.kind === "agent") return e.record.id === viewed;
-				if (e.kind === "workflow") return e.workflow.id === viewed;
-				if (e.kind === "task") return e.task.id === viewed;
-				if (e.kind === "scheduled") return `scheduled:${e.job.id}` === viewed;
-				return false;
-			});
-			if (idx >= 0) this.selectedIndex = idx;
-		}
+		const row = this.roster().find((e) => {
+			if (e.kind === "steps") return this.viewingSteps;
+			if (e.kind === "agent") return e.record.id === viewed;
+			if (e.kind === "workflow") return e.workflow.id === viewed;
+			if (e.kind === "task") return e.task.id === viewed;
+			if (e.kind === "scheduled") return entryKey(e) === viewed;
+			return false;
+		});
+		if (row) this.selected.key = entryKey(row);
 		if (acknowledge && this.viewingAgentId) {
 			const record = this.agentRecords(true).find((a) => a.id === this.viewingAgentId);
 			if (record && isOutstandingFailure(record)) {
@@ -1274,7 +1472,9 @@ export class FleetList {
 	}
 
 	private renderBar(width: number, theme: Theme): string[] {
-		const rows = this.roster().slice(1) as RosterRow[];
+		if (this.stepStatus) return [];
+		const roster = this.roster();
+		const rows = roster.slice(1) as RosterRow[];
 		if ((this.journal.collapsed && !this.active) || rows.length === 0) {
 			return [
 				renderFleetSummary(
@@ -1289,30 +1489,42 @@ export class FleetList {
 				),
 			];
 		}
-		// Clamp locally so a render between a roster shrink and the next update()
-		// (e.g. on terminal resize) never loses the selection marker.
-		const sel = Math.min(this.selectedIndex, rows.length);
+		// Resolved here too, so a render between a roster change and the next
+		// update() (e.g. on terminal resize) marks the row Enter would open.
+		const sel = this.selectionIndex(roster);
 
-		const hint = this.active
-			? "↑↓ select · enter view · esc back"
-			: `esc to interrupt · ← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`;
-		const lines: string[] = [];
 		// Overflow details are deliberately bounded, but their exact failure count stays visible.
-		lines.push(
-			this.journal.overflowCount
-				? renderFleetSummary(
-						this.agentRecords(true),
-						this.workflows(),
-						this.parkedSource(),
-						this.showCost(),
-						width,
-						theme,
-						this.journal.overflowCount,
-						this.summaryExtras(),
-					)
-				: truncateToWidth(`  ${theme.fg("dim", hint)}`, width),
+		const flag = this.journal.overflowCount
+			? fleetFlag(
+					this.agentRecords(true),
+					this.workflows(),
+					this.parkedSource(),
+					this.externalTasks(),
+					this.steps,
+					this.journal.overflowCount,
+					width,
+					theme,
+				)
+			: "";
+		const hints = this.active
+			? ["↑↓ select · enter view · esc back", "↑↓ · enter · esc", "esc"]
+			: [
+					`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
+					`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY} collapse`,
+					`↓ · ${FLEET_COLLAPSE_KEY}`,
+					FLEET_COLLAPSE_KEY,
+				];
+		const header = withLeadingFlag(
+			flag ? "" : "  ",
+			flag,
+			(available) => {
+				const hint = fittingHint(hints, available);
+				return hint ? theme.fg("dim", hint) : "";
+			},
+			width,
 		);
-		lines.push("");
+		const lines = [header];
 		lines.push(truncateToWidth(`  ${this.bullet(0, sel, theme)} main`, width));
 
 		// At the cap, the row block holds rows alone. Once it overflows, the block
@@ -1336,32 +1548,34 @@ export class FleetList {
 		}
 		const hiddenBelow = rows.length - (start + visible);
 
-		// Column widths come from EVERY agent row, not the window, so scrolling
-		// never shifts a column; a column too wide for the terminal is dropped
-		// lowest-value first, never state, elapsed, tokens or cost.
+		// The tail is planned from EVERY agent row, not the window, so scrolling
+		// never shifts a column or changes which cells a row keeps.
 		const cells = new Map<AgentRecord, string[]>();
 		for (const r of rows) {
 			if (r.kind === "agent") cells.set(r.record, this.tailCells(r.record, theme));
 		}
-		// Reserve the widest leading flag across ALL rows before fitting optional
-		// columns, so a fallback cannot hide the alias or shift columns on scroll.
-		const flagWidth = Math.max(
-			0,
-			...[...cells.keys()].map((record) => {
-				const flag = fallbackFlag(theme, record);
-				return flag ? visibleWidth(flag) + 1 : 0;
-			}),
-		);
-		const colWidths = this.fitColumns(
+		// Reserve the widest leading flag across ALL rows before fitting the tail,
+		// so a fallback cannot hide the alias or shift columns on scroll.
+		const reserve = (records: readonly AgentRecord[]) =>
+			Math.max(
+				0,
+				...records.map((record) => {
+					const flag = fallbackFlag(theme, record);
+					return flag ? visibleWidth(flag) + 1 : 0;
+				}),
+			);
+		const records = [...cells.keys()];
+		const plan = planTail(
 			TAIL_SLOTS.map((_, i) => Math.max(0, ...[...cells.values()].map((c) => visibleWidth(c[i]!)))),
-			width - flagWidth,
+			width,
+			{ any: reserve(records), warning: reserve(records.filter(hasFallback)) },
 		);
 		if (start > 0) {
 			lines.push(this.renderOverflow(`↑ ${start} more: ${summarizeHidden(rows.slice(0, start))}`, width, theme));
 		}
 		for (let a = start; a < start + visible; a++) {
 			const row = rows[a]!;
-			lines.push(this.renderRosterRow(a + 1, sel, row, width, theme, cells, colWidths));
+			lines.push(this.renderRosterRow(a + 1, sel, row, width, theme, cells, plan));
 		}
 		if (hiddenBelow > 0) {
 			lines.push(
@@ -1376,9 +1590,8 @@ export class FleetList {
 
 	/** Overflow indicator: dim, left-aligned with its arrow in the bullet column, truncated never wrapped. */
 	private renderOverflow(text: string, width: number, theme: Theme): string {
-		// Truncate the plain text first: pi-tui's truncation writes a reset before the ellipsis, which would
-		// end an enclosing dim span early and leave "..." bright. Strip it so the ellipsis stays inside the dim.
-		const body = truncateToWidth(text, Math.max(0, width - 2)).replaceAll("\u001b[0m", "");
+		// Clip the plain text and drop whatever styling the clip wrote, so the ellipsis stays inside the dim.
+		const body = stripTerminalSequences(truncateToWidth(text, Math.max(0, width - 2)));
 		return `  ${theme.fg("dim", body)}`;
 	}
 
@@ -1393,7 +1606,7 @@ export class FleetList {
 		width: number,
 		theme: Theme,
 		cells: Map<AgentRecord, string[]>,
-		colWidths: number[],
+		plan: TailPlan,
 	): string {
 		switch (row.kind) {
 			case "steps":
@@ -1401,7 +1614,7 @@ export class FleetList {
 			case "workflow":
 				return this.renderWorkflowRow(rosterIndex, sel, row.workflow, width, theme);
 			case "agent":
-				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, colWidths);
+				return this.renderAgentRow(rosterIndex, sel, row.record, width, theme, cells.get(row.record)!, plan);
 			case "scheduled":
 				return this.renderScheduledRow(rosterIndex, sel, row.job, width, theme);
 			case "task":
@@ -1417,15 +1630,17 @@ export class FleetList {
 		theme: Theme,
 	): string {
 		const selected = rosterIndex === sel;
-		const done = steps.filter((s) => s.status === "done").length;
 		const active = steps.find((s) => s.status === "in_progress");
 		const kind = theme.fg(selected ? "text" : "muted", "steps");
-		const label = active ? `[${done}/${steps.length}] ${active.title}` : `[${done}/${steps.length}] checklist`;
+		const label = active?.title ?? "";
 		const title = selected ? theme.fg("text", label) : label;
-		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${title}`;
-		const activeStyle = stepStatusStyle(active ? "in_progress" : done === steps.length ? "done" : "pending");
-		const stats = `${theme.fg(activeStyle.color, activeStyle.glyph)} ${done}/${steps.length} done`;
-		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
+		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}${label ? `  ${title}` : ""}`;
+		const style = stepStatusStyle(checklistStatus(steps));
+		const stats = fgRuns(theme, selected ? "text" : "dim", [
+			{ styled: theme.fg(style.color, style.glyph) },
+			` ${stepProgress(steps)} done`,
+		]);
+		return rightAlign(left, stats, width);
 	}
 
 	private renderScheduledRow(
@@ -1459,12 +1674,17 @@ export class FleetList {
 		const left = `  ${this.bullet(rosterIndex, sel, theme)} ${kind}  ${name}`;
 		const style = externalTaskStyle(task.status);
 		const elapsed = formatFleetElapsed((task.endedAt ?? this.clock.now()) - task.startedAt);
-		const stats = [
-			theme.fg(style.color, `${style.glyph} ${style.label}`),
-			...(task.stats ? [task.stats] : []),
-			elapsed,
-		].join(" · ");
-		return rightAlign(left, fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats), width);
+		const stats = fgRuns(
+			theme,
+			selected ? "text" : "dim",
+			[
+				{ styled: theme.fg(style.color, `${style.glyph} ${style.label}`) },
+				...(task.stats ? [task.stats] : []),
+				elapsed,
+			],
+			" · ",
+		);
+		return rightAlign(left, stats, width);
 	}
 
 	/**
@@ -1490,23 +1710,6 @@ export class FleetList {
 		return rightAlign(left, selected ? theme.fg("text", stats) : theme.fg("dim", stats), width);
 	}
 
-	/** Zero the widths of droppable columns, lowest value first, until the tail leaves room for the description. */
-	private fitColumns(widths: number[], width: number): number[] {
-		const fitted = [...widths];
-		const tail = () => {
-			const used = fitted.filter((w) => w > 0);
-			return used.reduce((sum, w) => sum + w, 0) + 3 * Math.max(0, used.length - 1);
-		};
-		const droppable = TAIL_SLOTS.map((slot, i) => ({ i, rank: slot.drop ?? 0 }))
-			.filter((c) => c.rank > 0)
-			.sort((x, y) => x.rank - y.rank);
-		for (const { i } of droppable) {
-			if (width - tail() >= MIN_LEFT_WIDTH) break;
-			fitted[i] = 0;
-		}
-		return fitted;
-	}
-
 	/** One agent's stats tail as {@link TAIL_SLOTS} cells; "" where a slot has no value. */
 	private tailCells(record: AgentRecord, theme: Theme): string[] {
 		// The record, not the activity tracker — see the note in AgentWidget's
@@ -1524,10 +1727,11 @@ export class FleetList {
 		}
 		const state = agentState(record.status);
 		// What the in-flight model call is doing, only while the agent is running:
-		// a finished row has no call to describe.
+		// a finished row has no call to describe. Untimed: the elapsed cell beside
+		// it is the row's one duration.
 		const call =
 			record.status === "running"
-				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now())
+				? describeModelCall(this.activityFor(record.id)?.modelCall, this.clock.now(), false)
 				: undefined;
 		const cost = this.showCost() ? formatCost(getLifetimeCost(record.lifetimeUsage)) : "";
 		return [
@@ -1548,7 +1752,7 @@ export class FleetList {
 		width: number,
 		theme: Theme,
 		cells: string[],
-		colWidths: number[],
+		plan: TailPlan,
 	): string {
 		// The selected row renders in the theme's primary text color so it reads as
 		// one selection (#230). A configured badge survives — Claude Code's FleetView
@@ -1560,45 +1764,55 @@ export class FleetList {
 			theme,
 			selected ? { fallbackColor: "text", bold: hasAgentBadge(record.type) } : { fallbackColor: "muted" },
 		);
-		// The spawner's `name` leads when there is one, so two agents of one type
-		// with similar descriptions stay distinguishable after truncation.
-		const label = record.alias ? `${record.alias}: ${record.description}` : record.description;
-		const description = selected ? theme.fg("text", label) : label;
-		let prefix = `  ${this.bullet(rosterIndex, sel, theme)} `;
-		const left = `${name}  ${description}`;
-		// Fixed-width slots (blank where a row has no value) keep each column at the
-		// same cells on every row; an all-empty column is dropped.
-		let stats = TAIL_SLOTS.map((slot, i) => {
-			if (colWidths[i] === 0) return undefined;
-			// `tailCells` fills every slot, with "" where a row has no value.
-			const pad = " ".repeat(colWidths[i]! - visibleWidth(cells[i]!));
-			return slot.padEnd ? cells[i] + pad : pad + cells[i];
-		})
-			.filter((c): c is string => c !== undefined)
-			.join(" · ");
-		let flag = fallbackFlag(theme, record);
-		if (flag && visibleWidth(prefix + flag) + 1 + visibleWidth(stats) > width) {
-			// Description space is exhausted and fitColumns already dropped activity,
-			// thinking and model. Use the SHARED helper's compact marker, never slice
-			// the flag, before sacrificing any spend cell. Rendering an empty body in
-			// the flag budget selects [fb] or ! with the same policy as every renderer.
-			const flagBudget = Math.max(1, width - visibleWidth(prefix) - visibleWidth(stats) - 1);
-			flag = withLeadingFlag("", flag, "", flagBudget);
+		const text = (label: string) => (selected ? theme.fg("text", label) : label);
+		// The spawner's `name` leads the description when there is one, so two agents
+		// of one type with similar descriptions stay distinguishable after truncation.
+		// A narrow row puts it ahead of the type name too: it is what tells rows apart,
+		// and the left is cut from the right.
+		const left =
+			plan.narrow && record.alias
+				? `${text(record.alias)}  ${name}  ${text(record.description)}`
+				: `${name}  ${text(record.alias ? `${record.alias}: ${record.description}` : record.description)}`;
+		const bullet = this.bullet(rosterIndex, sel, theme);
+		const tone = selected ? "text" : "dim";
+		const state = agentState(record.status);
+		let right: string;
+		// Columns the tail and the navigation padding take, counted from the cells: the row is
+		// laid out by what it shows, whatever a theme writes around it.
+		let tailWidth: number;
+		if (plan.narrow) {
+			// A state word, separators and column padding are not what a narrow row is for:
+			// the state keeps its mark and color, and each cell left stands unpadded.
+			const kept = plan.slots.map((i) => cells[i]!).filter(Boolean);
+			right = fgRuns(theme, tone, [{ styled: theme.fg(state.color, state.glyph) }, ...kept], " ");
+			tailWidth = kept.reduce((sum, cell) => sum + 1 + visibleWidth(cell), visibleWidth(state.glyph));
+		} else {
+			// Fixed-width slots (blank where a row has no value) keep each column at the
+			// same cells on every row; an all-empty column is dropped.
+			const columns = TAIL_SLOTS.map((slot, i): StyledRun | undefined => {
+				if (plan.widths[i] === 0) return undefined;
+				// `tailCells` fills every slot, with "" where a row has no value.
+				const pad = " ".repeat(plan.widths[i]! - visibleWidth(cells[i]!));
+				// The state cell carries its own color; every other cell takes the row's.
+				return slot.padEnd ? { styled: cells[i] + pad } : pad + cells[i];
+			}).filter((c) => c !== undefined);
+			right = fgRuns(theme, tone, columns, " · ");
+			tailWidth = plan.widths.reduce((sum, w) => sum + w, 0) + 3 * (columns.length - 1);
 		}
-		// Every row preserves spend, not just rows carrying a fallback marker.
+		const padding = 4; // two columns of indent, the bullet and a space
+		// A narrow row draws a flag only for a fallback that happened: a healthy
+		// tier's identity yields to the name, as the model and thinking columns did.
+		let flag = plan.narrow && !hasFallback(record) ? "" : fallbackFlag(theme, record);
+		if (flag && padding + visibleWidth(flag) + 1 + tailWidth > width) {
+			// Only a pane too narrow for a fallback flag beside the state mark and the
+			// elapsed time gets here. Use the SHARED helper's compact marker, never slice
+			// the flag: an empty body in the flag budget selects [fb] or ! with the same
+			// policy as every renderer.
+			flag = withLeadingFlag("", flag, "", Math.max(1, width - padding - tailWidth - 1));
+		}
+		// Navigation padding goes last, once the tail no longer fits beside it.
 		const markerWidth = flag ? visibleWidth(flag) + 1 : 0;
-		if (visibleWidth(prefix) + markerWidth + visibleWidth(stats) > width) {
-			// A state word and padded separators are not spend. Keep its glyph and
-			// unpadded elapsed/tokens/cost, then remove navigation padding if needed.
-			const spend = cells.slice(4).filter(Boolean);
-			stats = [agentState(record.status).glyph, ...spend].join(" ");
-			if (visibleWidth(prefix) + markerWidth + visibleWidth(stats) > width) prefix = "";
-			const remaining = width - markerWidth;
-			if (visibleWidth(stats) > remaining) stats = spend.join(" ");
-			// Only when all three cannot physically fit may elapsed yield to spend.
-			if (visibleWidth(stats) > remaining) stats = spend.slice(1).join(" ");
-		}
-		const right = fgPreservingNestedStyles(theme, selected ? "text" : "dim", stats);
+		const prefix = padding + markerWidth + tailWidth > width ? "" : `  ${bullet} `;
 		// The flag leads the row (even with `showModel` off: a substituted model is
 		// not cosmetic) and the name/description/tail are laid out in what is left.
 		return withLeadingFlag(prefix, flag, (inner) => rightAlign(left, right, inner), width);

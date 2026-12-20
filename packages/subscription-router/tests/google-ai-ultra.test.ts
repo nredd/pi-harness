@@ -6,7 +6,7 @@ import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_COLLECTORS } from "../src/builtin-collectors.ts";
 import { collectedProviders, collectorFor } from "../src/collectors.ts";
-import { type Profile, parseConfigDocument } from "../src/config.ts";
+import { type ConfigResult, type Profile, parseConfigDocument, type WindowConfig } from "../src/config.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { AllowanceCooldown, DEFAULT_ALLOWANCE_COOLDOWN_MS, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { parseAllowanceExhaustion } from "../src/failure.ts";
@@ -17,7 +17,7 @@ import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainin
 import { type RouteEnv, Router } from "../src/router.ts";
 import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
-import { DEFAULT_VIRTUAL_WINDOWS, VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -38,6 +38,19 @@ const measured = (score: number, basis?: "observed" | "inferred"): QuotaScore =>
 	...(basis ? { basis } : {}),
 });
 const fallback: QuotaScore = { kind: "fallback", reason: "usage missing" };
+
+/** Windows a user declares for the collectorless subscription; without them it has no usage reading. */
+const ULTRA_WINDOWS: WindowConfig[] = [
+	{ name: "5h", kind: "rolling", durationMinutes: 300, unit: "tokens", scope: "provider", limits: 2_000_000 },
+	{ name: "30d", kind: "rolling", durationMinutes: 43_200, unit: "requests", scope: "provider", limits: 2_000 },
+];
+
+const ULTRA_CONFIG: ConfigResult = {
+	ok: true,
+	auto: true,
+	profiles: [],
+	providers: { "google-ai-ultra": { windows: ULTRA_WINDOWS } },
+};
 
 const ULTRA_MONTHLY_LIMIT =
 	"429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 12d 4h. Learn more: https://ai.dev/connect";
@@ -98,20 +111,19 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
 			quotaGroup: "google-ai-ultra",
-			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			declaredWindows: ULTRA_WINDOWS,
 			now: T0,
 		});
 		const ultraScore = scoreQuota(ULTRA_NEON, ultraSnap as UsageSnapshot, T0, true);
-		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "inferred" });
+		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "observed" });
 		expect(scoreQuota(GOOGLE_API, undefined, T0, false)).toEqual(fallback);
-		expect(formatScore(ultraScore)).toContain("~score 1.000");
-		expect(formatScore(ultraScore)).toContain("(estimated)");
+		expect(formatScore(ultraScore)).toBe("score 1.000, limiting 5h (local)");
 
 		// Collector-backed measured peer with higher headroom beats virtual subscription; no monopoly.
-		expect(selectCandidate([measured(0.5, "inferred"), measured(0.95), fallback], "balanced")).toBe(1);
+		expect(selectCandidate([measured(0.5, "observed"), measured(0.95), fallback], "balanced")).toBe(1);
 		// Virtual subscription with higher headroom beats busier collector peer, and both beat paid API fallback.
-		expect(selectCandidate([measured(0.3), measured(0.9, "inferred"), fallback], "balanced")).toBe(1);
-		expect(selectCandidate([fallback, measured(0.5, "inferred")], "balanced")).toBe(1);
+		expect(selectCandidate([measured(0.3), measured(0.9, "observed"), fallback], "balanced")).toBe(1);
+		expect(selectCandidate([fallback, measured(0.5, "observed")], "balanced")).toBe(1);
 	});
 
 	it("applies the same unified measured scale in policy v1 without unmeasured monopoly", () => {
@@ -119,7 +131,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
 			quotaGroup: "google-ai-ultra",
-			defaultWindows: DEFAULT_VIRTUAL_WINDOWS["google-ai-ultra"],
+			declaredWindows: ULTRA_WINDOWS,
 			now: T0,
 		}) as UsageSnapshot;
 		const ultraMember: PolicyMember = {
@@ -152,15 +164,24 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			kind: "measured",
 			value: 1,
 			limiters: ["5h", "30d"],
-			basis: "inferred",
+			basis: "observed",
 		});
 		expect(metricScore(remainingMetric(ultraMember, "binding", T0))).toEqual({
 			kind: "measured",
 			score: 1,
 			window: "5h,30d",
-			basis: "inferred",
+			basis: "observed",
 		});
 		expect(remainingMetric(apiMember, "binding", T0)).toEqual({ kind: "unknown", reason: "usage missing" });
+		// Without declared windows the only reading is an allowance clamp: one exhausted window the router inferred.
+		ledger.clamp("google-ai-ultra", T0, T0 + HOUR);
+		const clamped = ledger.snapshotFor({ provider: "google-ai-ultra", quotaGroup: "google-ai-ultra", now: T0 });
+		expect(remainingMetric({ ...ultraMember, snapshot: clamped as UsageSnapshot }, "binding", T0)).toEqual({
+			kind: "measured",
+			value: 0,
+			limiters: ["allowance"],
+			basis: "inferred",
+		});
 
 		const profile: Profile = {
 			id: "v1",
@@ -323,7 +344,7 @@ describe("router integration with google-ai-ultra", () => {
 						? (ledger.snapshotFor({
 								provider,
 								quotaGroup: provider,
-								defaultWindows: DEFAULT_VIRTUAL_WINDOWS[provider],
+								declaredWindows: ULTRA_WINDOWS,
 								now,
 							}) as UsageSnapshot)
 						: undefined),
@@ -449,7 +470,7 @@ describe("router integration with google-ai-ultra", () => {
 					pi.events.on("router:tiers", tiers);
 				},
 				createSubscriptionRouter({
-					config: { ok: true, auto: true, profiles: [] },
+					config: ULTRA_CONFIG,
 					usage,
 					tracker,
 					cooldowns,
@@ -552,7 +573,8 @@ describe("router integration with google-ai-ultra", () => {
 			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
 		]);
 
-		// Portable `router:rpc:admit` spreads across healthy providers via diversity heat and fails over during cooldown.
+		// Portable `router:rpc:admit` here has no declared windows for google-ai-ultra, so it has no usage reading
+		// and measured anthropic is admitted first, with or without dispatch heat, and during a cooldown.
 		const admitPortable = (requestId: string) =>
 			new Promise<unknown>((resolve) => {
 				emitter.once(`router:rpc:admit:reply:${requestId}`, resolve);
@@ -577,9 +599,8 @@ describe("router integration with google-ai-ultra", () => {
 		await handlers.get("session_start")?.[0]?.({ type: "session_start" }, subCtx);
 		expect(await admitPortable("portable-before")).toEqual({
 			success: true,
-			data: { ok: true, resolvedModel: "google-ai-ultra/gemini-4-neon" },
+			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },
 		});
-		// Second portable admission fans out to anthropic because google-ai-ultra carries dispatch heat.
 		expect(await admitPortable("portable-second")).toEqual({
 			success: true,
 			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },

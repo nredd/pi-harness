@@ -474,6 +474,59 @@ describe("settling with owned agents still running", () => {
 		},
 	);
 
+	it("says it once while the same agents are still running, and again when a new one joins", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot();
+		const said = () => {
+			const calls = notices(b.parentCtx).map(([message]) => message);
+			b.parentCtx.ui.notify.mockClear();
+			return calls;
+		};
+		const two = "Run ended with 2 agents running or queued, armed: 2 agent completion notices wake the parent";
+		const one = "Run ended with 1 agent running or queued, armed: 1 agent completion notice wakes the parent";
+		const [alpha] = await Promise.all([spawn(b, b.parentCtx, "alpha"), spawn(b, b.parentCtx, "beta")]);
+		runEnds(b);
+		said();
+
+		settled(b);
+		expect(said()).toEqual([two]);
+		// Later runs end with the same two agents still running: nothing new to say.
+		settled(b);
+		settled(b);
+		expect(said()).toEqual([]);
+		// One of them finishing leaves a subset of what was announced.
+		runs.settle("alpha");
+		await vi.advanceTimersByTimeAsync(60_000);
+		said();
+		settled(b);
+		expect(said()).toEqual([]);
+
+		// A new agent is news, counted with the one still running.
+		await spawn(b, b.parentCtx, "gamma");
+		settled(b);
+		expect(said()).toEqual([two]);
+		settled(b);
+		expect(said()).toEqual([]);
+
+		// Once nothing is pending the next wave is announced afresh.
+		runs.settle("beta");
+		runs.settle("gamma");
+		await vi.advanceTimersByTimeAsync(60_000);
+		said();
+		settled(b);
+		expect(said()).toEqual([]);
+		await spawn(b, b.parentCtx, "delta");
+		settled(b);
+		expect(said()).toEqual([one]);
+
+		// A finished agent that is resumed is pending again under its old id, which the last report did not hold.
+		await spawn(b, b.parentCtx, "alpha again", { resume: agentIdOf(alpha) });
+		said();
+		settled(b);
+		expect(said()).toEqual([two]);
+	});
+
 	it("says agent and notice in the singular", async () => {
 		vi.useFakeTimers();
 		controllableRuns();

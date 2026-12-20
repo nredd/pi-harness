@@ -35,7 +35,13 @@ function fixture(sessionFor?: (record: AgentRecord) => AgentRecord["session"]) {
 		finish = () => resolve(undefined);
 		reject = fail;
 	});
-	const tui = { mode: "regular", terminal: { columns: 120, rows: 30 }, requestRender: vi.fn() };
+	const tui = {
+		mode: "regular",
+		terminal: { columns: 120, rows: 30 },
+		requestRender: vi.fn(),
+		// The prompt editor holds the keyboard, as it does at an idle host prompt.
+		getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+	};
 	const custom = vi.fn((factory: Parameters<FleetUICtx["custom"]>[0]) => {
 		viewer = factory(tui, theme, {}, finish) as ConversationViewer;
 		return overlay;

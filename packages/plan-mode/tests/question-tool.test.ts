@@ -124,7 +124,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 		...overrides,
 	});
 
-	// Partial call shows headers on 1 shaded line with toolPendingBg.
+	// Partial call shows headers on 1 quiet line without the pending tint.
 	const partialState = {};
 	const partialCall = renderPlanModeQuestionCall(
 		{ questions },
@@ -133,7 +133,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	);
 	const partialLines = partialCall.render(80);
 	assert.equal(partialLines.length, 1);
-	assert.match(partialLines[0] ?? "", /^\[toolPendingBg\] ▸ plan question · Scope, Tests/);
+	assert.match(partialLines[0] ?? "", /^ {3}○ plan question · Scope, Tests +$/);
 	partialCall.invalidate();
 
 	// Empty-header call without theme or with theme renders `▸ plan question`.
@@ -143,7 +143,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 		/^\[toolErrorBg\]▸ plan question\s+\[\/toolErrorBg\]$/,
 	);
 
-	// Settled collapsed call + result: 1 shaded line with answer summary, zero result duplication.
+	// Settled collapsed call + result: 1 quiet line with answer summary, zero result duplication.
 	const settledState = {};
 	const settledCtx = makeContext({ state: settledState, outputPad: 1 });
 	const settledCall = renderPlanModeQuestionCall({ questions }, theme, settledCtx);
@@ -152,10 +152,7 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	settledRes.invalidate();
 	const settledLines = settledCall.render(80);
 	assert.equal(settledLines.length, 1);
-	assert.match(
-		settledLines[0] ?? "",
-		/^\[toolSuccessBg\] ▸ plan question · Scope → Small · Tests → Run the linter too/,
-	);
+	assert.match(settledLines[0] ?? "", /^ {3}● plan question · Scope → Small · Tests → Run the linter too +$/);
 
 	// Settled expanded: ▾ header + full Q&A lines, paddingY: 0.
 	const expandedCtx = makeContext({ state: settledState, expanded: true, outputPad: 1 });
@@ -168,6 +165,19 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	);
 	assert.ok(expandedBodyLines.length > 1);
 	assert.match(expandedBodyLines[0] ?? "", /^\[toolSuccessBg\] Scope: How broad\?/);
+
+	const cancelled = planModeQuestionCancelled(questions, "cancelled", "Cancelled.");
+	const cancelledCtx = makeContext({ expanded: true });
+	const cancelledCall = renderPlanModeQuestionCall({ questions }, theme, cancelledCtx);
+	const body = renderPlanModeQuestion(cancelled, { expanded: true }, theme, cancelledCtx).render(80);
+	assert.match(cancelledCall.render(80)[0] ?? "", /▾ plan question · cancelled/);
+	assert.match(body.join("\n"), /Scope: How broad\?/);
+	assert.doesNotMatch(body.join("\n"), /cancelled/);
+
+	const invalid = planModeQuestionCancelled([], "invalid_input", "Invalid input.");
+	assert.equal(planModeQuestionExpandedText(invalid), "cancelled (invalid input)");
+	assert.deepEqual(renderPlanModeQuestion(invalid, { expanded: true }, theme, cancelledCtx).render(80), []);
+	assert.match(cancelledCall.render(80)[0] ?? "", /cancelled \(invalid input\)/);
 
 	// Export snapshot: no toolPendingBg on call, collapsed result renders cleanly.
 	const exportState = {};
@@ -193,15 +203,26 @@ test("plan_mode_question collapses to `H1 -> answer` segments and expands to the
 	).render(80);
 	assert.equal(exportCollapsed.length, 1);
 	assert.equal((exportCollapsed[0] ?? "").trim(), collapsed);
+	const snapshot = renderPlanModeQuestion(cancelled, { expanded: true }, theme, makeContext({ state: exportState }));
+	assert.equal(snapshot.render(80).at(-1)?.trim(), "cancelled");
 });
 
-test("plan_mode_question collapses a cancelled question to `cancelled (reason)`", () => {
-	const result = planModeQuestionCancelled(questions, "ui_unavailable", "Unable to ask.");
-	assert.equal(planModeQuestionCollapsedText(result), "cancelled (ui_unavailable)");
-	const expanded = planModeQuestionExpandedText(result);
-	assert.match(expanded, /Scope: How broad\?/);
-	assert.match(expanded, /cancelled \(ui_unavailable\)/);
-	assert.doesNotMatch(expanded, /\{/);
+test("plan_mode_question shows one cancellation and keeps reason codes in the tool payload", () => {
+	for (const [reason, label] of [
+		["cancelled", "cancelled"],
+		["ui_unavailable", "cancelled (UI unavailable)"],
+		["plan_mode_inactive", "cancelled (Plan mode inactive)"],
+		["invalid_input", "cancelled (invalid input)"],
+	] as const) {
+		const result = planModeQuestionCancelled(questions, reason, "Unable to ask.");
+		assert.equal(planModeQuestionCollapsedText(result), label);
+		const expanded = planModeQuestionExpandedText(result);
+		assert.match(expanded, /Scope: How broad\?/);
+		assert.equal(expanded.split("\n").at(-1), label);
+		assert.doesNotMatch(expanded, /\{/);
+		assert.equal(result.details.reason, reason);
+		assert.deepEqual(JSON.parse(result.content[0]?.text ?? ""), { cancelled: true, reason, message: "Unable to ask." });
+	}
 });
 
 test("plan_mode_question renders cancellations without a reason and options without descriptions", () => {

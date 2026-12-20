@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { test } from "vitest";
 import type { ToolPolicy } from "../src/policy.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
-import { buildSummary, renderMemberTitle, renderPreviewLines, type Summary } from "../src/render/summarize.ts";
+import {
+	buildSummary,
+	renderMemberTitle,
+	renderPreviewLines,
+	renderTitleLine,
+	type Summary,
+} from "../src/render/summarize.ts";
 import type { RowState } from "../src/state.ts";
 
 const cwd = process.cwd();
@@ -97,6 +104,17 @@ test("read with an offset and no total reports the visible range", () => {
 	assert.equal(value.stats, "5-6");
 });
 
+test("single-line reads show the position once and keep whole-file counts", () => {
+	const read = (text: string, offset?: number, limit = 1) =>
+		summary("read", { path: "sample", offset, limit }, state({ result: result(text) })).stats;
+	assert.equal(read("sample · lines 10-10 of 10\nlast"), "L10/10");
+	assert.equal(read("middle", 7), "L7");
+	// A file of one line is a whole-file read, and a real range keeps both ends.
+	assert.equal(read("sample · 1 line\nonly"), "1 line");
+	assert.equal(read("only"), "1 line");
+	assert.equal(read("a\nb", 7, 2), "7-8");
+});
+
 test("diff context and success previews use their theme colors", () => {
 	const theme = { fg: (color: string, text: string) => `${color}:${text}` } as unknown as Theme;
 	const base: Summary = { toolName: "edit", target: "a", preview: "@@ hunk", previewKind: "diff" };
@@ -151,11 +169,14 @@ test("read summary reads a legacy ranged header", () => {
 	assert.equal(value.stats, "2-4/10");
 });
 
-test("a file line that quotes a notice never rewrites the read range", () => {
-	const body = ['log.info("[Showing lines 5-6 of 99]")', "{", '}("plain tail")'].join("\n");
-	const value = summary("read", { path: "src/a.ts" }, state({ result: result(body) }));
-	// Only the last non-empty line counts as a notice; this file has none.
-	assert.equal(value.stats, "3 lines");
+test("a truncated read whose details lack the line counts shows no range", () => {
+	// Not a shape Pi 1.10 writes: saved sessions can hold details from other releases.
+	const value = summary(
+		"read",
+		{ path: "src/a.ts" },
+		state({ result: result("a\nb", { truncation: { truncated: true } }) }),
+	);
+	assert.equal(value.stats, undefined);
 });
 
 test("running summaries use progress labels without a result", () => {
@@ -234,56 +255,6 @@ test("grep and find titles show a non-default search scope", () => {
 		summary("grep", { pattern: "foo", path: cwd }, state({ result: result("src/a.ts:1:foo") })).target,
 		'"foo"',
 	);
-});
-
-test("limit and byte truncation add an explicit lower-bound marker", () => {
-	const grep = summary(
-		"grep",
-		{ pattern: "foo" },
-		state({
-			result: result("src/a.ts:1:foo\nsrc/b.ts:2:foo", {
-				matchLimitReached: 100,
-				linesTruncated: true,
-			}),
-		}),
-	);
-	assert.equal(grep.stats, "2+ matches · 2 files · lines truncated");
-
-	const find = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({
-			result: result("src/a.ts\nsrc/b.ts", { resultLimitReached: 100 }),
-		}),
-	);
-	assert.equal(find.stats, "2+ files");
-
-	const ls = summary(
-		"ls",
-		{ path: "." },
-		state({
-			result: result("src\ntests", { entryLimitReached: 100 }),
-		}),
-	);
-	assert.equal(ls.stats, "2+ entries");
-
-	const truncated = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({
-			result: result("src/a.ts", { truncation: { truncated: true } }),
-		}),
-	);
-	assert.equal(truncated.stats, "1+ file");
-
-	const linesOnly = summary(
-		"grep",
-		{ pattern: "foo" },
-		state({
-			result: result("src/a.ts:1:foo", { linesTruncated: true }),
-		}),
-	);
-	assert.equal(linesOnly.stats, "1 match · 1 file · lines truncated");
 });
 
 test("write, shell success and shell failure expose their own stats", () => {
@@ -391,65 +362,6 @@ test("read summary drops an old header but keeps its total", () => {
 	);
 	assert.equal(value.stats, "8 lines");
 	assert.equal(value.preview, "abc|L1");
-});
-
-function fileLines(count: number, from = 1) {
-	return Array.from({ length: count }, (_, index) => `${from + index}\tline ${from + index}`).join("\n");
-}
-
-test("read summary uses offset/limit plus the trailing continuation notice", () => {
-	const ranged = summary(
-		"read",
-		{ path: "src/a.ts", offset: 41, limit: 40 },
-		state({ result: result(`${fileLines(40, 41)}\n\n[40 more lines in file. Use offset=81 to continue.]`) }),
-	);
-	assert.equal(ranged.stats, "41-80/120");
-
-	const zeroOffset = summary(
-		"read",
-		{ path: "src/a.ts", offset: 0, limit: 40 },
-		state({ result: result(`${fileLines(40)}\n\n[60 more lines in file. Use offset=41 to continue.]`) }),
-	);
-	assert.equal(zeroOffset.stats, "1-40/100");
-
-	const truncated = summary(
-		"read",
-		{ path: "src/big.ts" },
-		state({
-			result: result(`${fileLines(2000)}\n\n[Showing lines 1-2000 of 2500. Use offset=2001 to continue.]`, {
-				truncation: { truncated: true, totalLines: 2500, outputLines: 2000 },
-			}),
-		}),
-	);
-	assert.equal(truncated.stats, "1-2000/2500");
-
-	const complete = summary(
-		"read",
-		{ path: "src/small.ts" },
-		state({
-			result: result(fileLines(20), { truncation: { truncated: false, totalLines: 20, outputLines: 20 } }),
-		}),
-	);
-	assert.equal(complete.stats, "20 lines");
-});
-
-test("read, find and ls counts ignore the trailing notice block", () => {
-	const find = summary(
-		"find",
-		{ pattern: "*.ts" },
-		state({ result: result("src/a.ts\nsrc/b.ts\nsrc/c.ts\n\n[3 results limit reached]", { resultLimitReached: 3 }) }),
-	);
-	assert.equal(find.stats, "3+ files");
-
-	const ls = summary(
-		"ls",
-		{ path: "src" },
-		state({ result: result("a.ts\nb.ts\n\n[2 entries limit reached]", { entryLimitReached: 2 }) }),
-	);
-	assert.equal(ls.stats, "2+ entries");
-
-	const empty = summary("ls", { path: "empty" }, state({ result: result("(empty directory)") }));
-	assert.equal(empty.stats, "0 entries");
 });
 
 test('grep keeps a literal "no matches" hit', () => {
@@ -792,6 +704,70 @@ test("summarize covers edge inputs for counts, diffs, scopes, images, and narrow
 	assert.deepEqual(renderPreviewLines(memberTheme, { toolName: "read", target: "a.ts" }, 78), []);
 });
 
+test("step progress keeps the tool name and count ahead of a long title in either view", () => {
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	const steps = [
+		{ title: "Setup", status: "done" },
+		{ title: `Check\n${"columns ".repeat(20)}`, status: "in_progress" },
+	];
+	const row = summary("update_steps", { steps }, state({ result: result("ok") }));
+	for (const width of [32, 49, 54, 140]) {
+		for (const line of [
+			renderTitleLine(theme, row, width, false, false),
+			renderMemberTitle(theme, row, width, "success"),
+		]) {
+			assert.match(line, /^[▸✓] update_steps · 1\/2 done · Ch/);
+			assert.ok(!line.includes("\n"));
+			assert.ok(visibleWidth(line) <= width);
+			assert.ok(stripTerminalSequences(line).endsWith("…"));
+		}
+	}
+	const done = summary("update_steps", { steps: steps.slice(0, 1) }, state({ result: result("ok") }));
+	assert.equal(renderTitleLine(theme, done, 40, false, false), "▸ update_steps · 1/1 done");
+});
+
+test("narrow checklists keep whole progress and outcome fields", () => {
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as unknown as Theme;
+	const row = (statuses: string[]) =>
+		summary(
+			"update_steps",
+			{
+				steps: statuses.map((status) => ({ title: "Try again", status })),
+			},
+			state({ result: result("ok") }),
+		);
+	const render = (steps: Summary, width: number) =>
+		stripTerminalSequences(renderTitleLine(theme, steps, width, false, false));
+	const settled = row(["done", "failed", "skipped"]);
+	const retrying = row(["in_progress", "failed", "skipped"]);
+	assert.equal(render(retrying, 24), "▸ update_steps · 0/3 ✗1");
+	assert.equal(render(retrying, 54), "▸ update_steps · 0/3 done ✗1 ⊘1 · Try again");
+	assert.equal(render(retrying, 140), "▸ update_steps · 0/3 done ✗1 ⊘1 · Try again");
+	assert.equal(render(settled, 32), "▸ update_steps · 1/3 done ✗1 ⊘1");
+	assert.equal(render(settled, 26), "▸ update_steps · 1/3 ✗1 ⊘1");
+	assert.equal(render(settled, 24), "▸ update_steps · 1/3 ✗1");
+	assert.equal(render(settled, 20), "▸ update_steps · 1/3");
+	assert.equal(render(settled, 19), "▸ update_steps");
+	assert.equal(render(row(["done", "in_progress"]), 24), "▸ update_steps · 1/2");
+	assert.equal(render(row(["skipped"]), 24), "▸ update_steps · 0/1 ⊘1");
+	assert.equal(render(row(["done"]), 24), "▸ update_steps · 1/1");
+	assert.equal(render(row([]), 24), "▸ update_steps · 0 steps");
+});
+
+test("only active or pending titles describe the next step", () => {
+	const steps = [
+		{ title: "Checked", status: "done" },
+		{ title: "Optional", status: "skipped" },
+		{ title: "Missing input", status: "failed" },
+	];
+	const stats = () => summary("update_steps", { steps }, state({ result: result("ok") })).stats;
+	assert.equal(stats(), "1/3 done · 1 failed · 1 skipped");
+	steps.pop();
+	assert.equal(stats(), "1/2 done · 1 skipped");
+	steps.push({ title: "Retry", status: "pending" });
+	assert.equal(stats(), "1/3 done ⊘1 · Retry");
+});
+
 test("harness tool summarizers produce crisp English one-line targets and stats", () => {
 	// update_steps
 	const stepsActive = summary(
@@ -806,7 +782,7 @@ test("harness tool summarizers produce crisp English one-line targets and stats"
 		},
 		state({ result: result("ok") }),
 	);
-	assert.equal(stepsActive.target, "steps");
+	assert.equal(stepsActive.target, "");
 	assert.equal(stepsActive.stats, "2/4 done · Wire summarizers");
 	assert.equal(
 		summary("update_steps", { steps: [{ title: "All done", status: "done" }] }, state({ result: result("ok") })).stats,

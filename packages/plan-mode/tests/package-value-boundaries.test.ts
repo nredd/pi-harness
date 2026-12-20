@@ -126,17 +126,19 @@ test("restoration skips non-completion messages before recovering the last compl
 });
 
 test("active plan status reports the frozen tool summary", () => {
+	const active = {
+		enabled: true as const,
+		awaitingAction: false,
+		declinedPlans: 0,
+		workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
+	};
 	assert.equal(
-		planModeStatusText(
-			{
-				enabled: true,
-				awaitingAction: true,
-				declinedPlans: 0,
-				latestPlan: "# Ready",
-				workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-			},
-			() => "read only",
-		),
+		planModeStatusText(active, () => "read only"),
+		"Plan mode is active. read only Explore, ask, and finish with plan_mode_complete when decision-ready.",
+	);
+	// A ready plan keeps the policy in the text: a host without UI has no screen that lists it.
+	assert.equal(
+		planModeStatusText({ ...active, awaitingAction: true, latestPlan: "# Ready" }, () => "read only"),
 		"Plan mode is active and a proposed plan is ready. read only",
 	);
 	assert.equal(
@@ -157,17 +159,13 @@ test("message and widget components remain renderable after invalidation", () =>
 	component.invalidate();
 	assert.deepEqual(component.render(80), before);
 	const context = createPlanContext({ hasUI: true, mode: "tui", theme });
-	updatePlanModeUi(
-		context.ctx,
-		{
-			enabled: true,
-			awaitingAction: true,
-			declinedPlans: 0,
-			latestPlan: "# Task",
-			workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-		},
-		() => "read",
-	);
+	updatePlanModeUi(context.ctx, {
+		enabled: true,
+		awaitingAction: true,
+		declinedPlans: 0,
+		latestPlan: "# Task",
+		workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
+	});
 	const factory = context.widgets.get("plan-mode-plan") as (tui: unknown, theme: Theme) => Component;
 	const widget = factory({}, theme);
 	const lines = widget.render(40);

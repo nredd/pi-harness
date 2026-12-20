@@ -1,52 +1,81 @@
+import { Theme as StockTheme } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { AgentRecord, WidgetMode } from "../../src/types.ts";
 import {
 	type AgentActivity,
 	AgentWidget,
-	fgPreservingNestedStyles,
+	fgRuns,
+	fitActivity,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
 	formatTokens,
+	type Theme,
 } from "../../src/ui/agent-widget.ts";
 
 describe("formatSessionTokens", () => {
 	const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
-	const ansiTheme = {
-		fg: (c: string, s: string) => {
-			const codes: Record<string, string> = { dim: "2", warning: "33", accent: "35" };
-			return `\u001b[${codes[c] ?? "31"}m${s}\u001b[39m`;
-		},
-		bold: (s: string) => s,
-	};
 
 	it("applies threshold colors (<70 dim, 70–85 warning, ≥85 error)", () => {
-		expect(formatSessionTokens(1234, null, theme)).toBe("1.2k token");
-		expect(formatSessionTokens(1234, 50, theme)).toBe("1.2k token (<dim>50%</dim>)");
-		expect(formatSessionTokens(1234, 70, theme)).toBe("1.2k token (<warning>70%</warning>)");
-		expect(formatSessionTokens(1234, 84, theme)).toBe("1.2k token (<warning>84%</warning>)");
-		expect(formatSessionTokens(1234, 85, theme)).toBe("1.2k token (<error>85%</error>)");
-		expect(formatSessionTokens(1234, 99, theme)).toBe("1.2k token (<error>99%</error>)");
+		expect(formatSessionTokens(1234, null, theme)).toBe("<dim>1.2k tokens</dim>");
+		expect(formatSessionTokens(1234, 50, theme)).toBe("<dim>1.2k tokens (50%)</dim>");
+		expect(formatSessionTokens(1234, 70, theme)).toBe("<dim>1.2k tokens (</dim><warning>70%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 84, theme)).toBe("<dim>1.2k tokens (</dim><warning>84%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 85, theme)).toBe("<dim>1.2k tokens (</dim><error>85%</error><dim>)</dim>");
+		expect(formatSessionTokens(1234, 99, theme)).toBe("<dim>1.2k tokens (</dim><error>99%</error><dim>)</dim>");
 	});
 
 	it("annotates compaction count alongside percent", () => {
 		// compactions only (e.g. immediately post-compaction, percent null)
-		expect(formatSessionTokens(1234, null, theme, 1)).toBe("1.2k token (<dim>⇊1</dim>)");
-		expect(formatSessionTokens(1234, null, theme, 3)).toBe("1.2k token (<dim>⇊3</dim>)");
+		expect(formatSessionTokens(1234, null, theme, 1)).toBe("<dim>1.2k tokens (⇊1)</dim>");
+		expect(formatSessionTokens(1234, null, theme, 3)).toBe("<dim>1.2k tokens (⇊3)</dim>");
 		// percent + compactions, joined with ` · `
-		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("1.2k token (<dim>45%</dim> · <dim>⇊2</dim>)");
-		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("1.2k token (<error>88%</error> · <dim>⇊4</dim>)");
+		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("<dim>1.2k tokens (45% · ⇊2)</dim>");
+		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("<dim>1.2k tokens (</dim><error>88%</error><dim> · ⇊4)</dim>");
 		// compactions=0 omitted
-		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("1.2k token (<dim>45%</dim>)");
+		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("<dim>1.2k tokens (45%)</dim>");
+	});
+});
+
+describe("fgRuns", () => {
+	const DIM = 0x808080;
+	const WARNING = 0xffff00;
+	/**
+	 * The stock theme class, with `dim` as a plain color or as a faint token, which closes with a
+	 * compound reset. It refuses to build without the tokens its own fallbacks point at.
+	 */
+	const stockTheme = (faint: boolean) =>
+		new StockTheme(
+			{ dim: "#808080", warning: "#ffff00", muted: "#606060", text: "#ffffff", thinkingXhigh: "#ffffff" } as never,
+			{ selectedBg: "#000000" } as never,
+			"truecolor",
+			{ dim: faint ? ["dim"] : [] },
+		) as unknown as Theme;
+
+	it.each([false, true])("keeps the row color on both sides of a pre-styled run (faint dim: %s)", async (faint) => {
+		const theme = stockTheme(faint);
+		const stats = fgRuns(theme, "dim", ["3 tools", { styled: formatSessionTokens(1234, 70, theme, 2) }, "4s"], " · ");
+		const [row = []] = await paintRows([stats], 80);
+		const cells = row.filter((cell) => cell.text);
+		expect(cells.map((cell) => cell.text).join("")).toBe("3 tools · 1.2k tokens (70% · ⇊2) · 4s");
+		const percent = cells.findIndex((cell) => cell.text === "7");
+		for (const [column, cell] of cells.entries()) {
+			const own = column >= percent && column < percent + 3;
+			expect([column, cell.foreground, cell.faint]).toEqual([column, own ? WARNING : DIM, own ? false : faint]);
+		}
 	});
 
-	it("preserves the outer style after nested annotation styles reset", () => {
-		const tokenText = formatSessionTokens(1234, 70, ansiTheme);
-
-		expect(fgPreservingNestedStyles(ansiTheme, "accent", tokenText)).toBe(
-			"\u001b[35m1.2k token (\u001b[33m70%\u001b[39m\u001b[35m)\u001b[39m",
+	it("paints nothing around a row of only pre-styled runs, and one span around plain text", () => {
+		const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
+		expect(fgRuns(theme, "dim", [{ styled: "<a>x</a>" }, { styled: "<b>y</b>" }])).toBe("<a>x</a><b>y</b>");
+		expect(fgRuns(theme, "dim", [{ styled: "<a>x</a>" }, { styled: "<b>y</b>" }], " · ")).toBe(
+			"<a>x</a><dim> · </dim><b>y</b>",
 		);
+		expect(fgRuns(theme, "dim", ["x", "y"], " · ")).toBe("<dim>x · y</dim>");
+		expect(fgRuns(theme, "dim", [])).toBe("");
 	});
 });
 
@@ -124,6 +153,53 @@ describe("AgentWidget", () => {
 			],
 		};
 		expect(renderLines(finished, "f")).toContain(label);
+	});
+
+	it.each([
+		["thinking", 1_000, "thinking · call 41s", "thinking"],
+		["stalled", 161_000, "stalled? · silent 2m41s", "stalled?"],
+	])("labels the per-call time of a %s call on the activity line, whole or not at all", (_name, quiet, timed, bare) => {
+		const clock = new FakeClock();
+		const record = { ...makeRecord("r", { isBackground: true }), startedAt: clock.now() - 300_000 };
+		const modelCall = {
+			startedAt: clock.now() - (quiet > 41_000 ? 200_000 : 41_000),
+			lastEventAt: clock.now() - quiet,
+			kind: "thinking" as const,
+			writtenChars: 0,
+		};
+		const widget = new AgentWidget(
+			{ listAgents: () => [record] } as never,
+			new Map([["r", { ...makeActivity(), modelCall }]]),
+			undefined,
+			undefined,
+			undefined,
+			clock,
+		);
+		let factory: any;
+		widget.setUICtx({ setStatus: () => {}, setWidget: (_key, content) => (factory = content) });
+		widget.update();
+		const activityAt = (columns: number): string =>
+			factory({ terminal: { columns }, requestRender: () => {} }, theme)
+				.render()
+				.find((line: string) => line.includes("⎿"));
+		const lead = "     ⎿  ";
+		// The header beside it carries the agent's elapsed time; this one says it is the call's.
+		expect(activityAt(120)).toBe(`${lead}${timed}`);
+		expect(activityAt(lead.length + timed.length)).toBe(`${lead}${timed}`);
+		for (let columns = lead.length + bare.length; columns < lead.length + timed.length; columns++) {
+			expect(activityAt(columns), String(columns)).toBe(`${lead}${bare}`);
+		}
+		widget.dispose();
+	});
+
+	it("fits other activity as before: tools and response text have no time to drop", () => {
+		const call = { startedAt: 0, lastEventAt: 59_000, kind: "thinking" as const, writtenChars: 0 };
+		const tools = { activeTools: new Map([["t1", "read"]]), responseText: "", modelCall: call };
+		expect(fitActivity(tools, 60_000, 3)).toBe("reading…");
+		const idle = { activeTools: new Map<string, string>(), responseText: "Looking at the parser" };
+		expect(fitActivity(idle, 60_000, 3)).toBe("Looking at the parser");
+		expect(fitActivity({ ...idle, modelCall: call }, 60_000, 21)).toBe("thinking · call 1m00s");
+		expect(fitActivity({ ...idle, modelCall: call }, 60_000, 20)).toBe("thinking");
 	});
 
 	it("keeps a LEADING [fallback] flag ahead of a long description that truncation would cut", () => {
@@ -319,16 +395,24 @@ describe("AgentWidget", () => {
 // That happens exactly when the concurrency limit is saturated, i.e. when the
 // queue is the thing the user most needs to see.
 describe("formatTokens", () => {
+	it("names the unit in the plural, and in the singular for exactly one", () => {
+		expect(formatTokens(0)).toBe("0 tokens");
+		expect(formatTokens(1)).toBe("1 token");
+		expect(formatTokens(2)).toBe("2 tokens");
+		expect(formatTokens(228)).toBe("228 tokens");
+		expect(formatTokens(33_800)).toBe("33.8k tokens");
+	});
+
 	it("switches to millions once the thousands round to 1000", () => {
-		expect(formatTokens(999_949)).toBe("999.9k token");
-		expect(formatTokens(999_950)).toBe("1.0M token");
-		expect(formatTokens(999_999)).toBe("1.0M token");
-		expect(formatTokens(1_234_567)).toBe("1.2M token");
+		expect(formatTokens(999_949)).toBe("999.9k tokens");
+		expect(formatTokens(999_950)).toBe("1.0M tokens");
+		expect(formatTokens(999_999)).toBe("1.0M tokens");
+		expect(formatTokens(1_234_567)).toBe("1.2M tokens");
 	});
 
 	it("keeps whole counts below a thousand and switches to k at 1000", () => {
-		expect(formatTokens(999)).toBe("999 token");
-		expect(formatTokens(1_000)).toBe("1.0k token");
+		expect(formatTokens(999)).toBe("999 tokens");
+		expect(formatTokens(1_000)).toBe("1.0k tokens");
 	});
 });
 
@@ -434,19 +518,19 @@ describe("AgentWidget cost display", () => {
 
 	it("shows the cost beside the token count when enabled", () => {
 		const line = render(true, 0.0042);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).toContain("~$0.0042");
 	});
 
 	it("shows no cost when disabled", () => {
 		const line = render(false, 0.0042);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).not.toContain("$");
 	});
 
 	it("shows no cost for an unpriced model, even when enabled", () => {
 		const line = render(true, 0);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).not.toContain("$");
 	});
 
@@ -518,7 +602,7 @@ describe("AgentWidget cost display", () => {
 			.render()
 			.join("\n");
 
-		expect(out).toContain("1.2k token");
+		expect(out).toContain("1.2k tokens");
 		expect(out).toContain("~$0.0042");
 	});
 

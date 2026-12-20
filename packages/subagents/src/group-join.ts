@@ -6,6 +6,7 @@
  * then a single consolidated notification is sent.
  */
 
+import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import type { AgentRecord } from "./types.ts";
 
 export type DeliveryCallback = (records: AgentRecord[], partial: boolean) => void;
@@ -14,7 +15,7 @@ interface AgentGroup {
 	groupId: string;
 	agentIds: Set<string>;
 	completedRecords: Map<string, AgentRecord>;
-	timeoutHandle?: ReturnType<typeof setTimeout>;
+	timeoutHandle?: TimerHandle;
 	/** Shorter timeout for stragglers after a partial delivery. */
 	isStraggler: boolean;
 }
@@ -30,9 +31,16 @@ export class GroupJoinManager {
 
 	private deliverCb: DeliveryCallback;
 	private groupTimeout: number;
-	constructor(deliverCb: DeliveryCallback, groupTimeout = DEFAULT_TIMEOUT) {
+	private clock: Clock;
+	constructor(
+		deliverCb: DeliveryCallback,
+		groupTimeout = DEFAULT_TIMEOUT,
+		/** Shared with the completion outbox by hosts that control time in-process. */
+		clock: Clock = realClock,
+	) {
 		this.deliverCb = deliverCb;
 		this.groupTimeout = groupTimeout;
+		this.clock = clock;
 	}
 
 	/** Register a group of agent IDs that should be joined. */
@@ -74,7 +82,7 @@ export class GroupJoinManager {
 		// First completion in this batch — start timeout
 		if (!group.timeoutHandle) {
 			const timeout = group.isStraggler ? STRAGGLER_TIMEOUT : this.groupTimeout;
-			group.timeoutHandle = setTimeout(() => {
+			group.timeoutHandle = this.clock.setTimeout(() => {
 				this.onTimeout(group);
 			}, timeout);
 		}
@@ -108,7 +116,7 @@ export class GroupJoinManager {
 
 	private deliver(group: AgentGroup, partial: boolean): void {
 		if (group.timeoutHandle) {
-			clearTimeout(group.timeoutHandle);
+			group.timeoutHandle.cancel();
 			group.timeoutHandle = undefined;
 		}
 		this.deliverCb([...group.completedRecords.values()], partial);
@@ -141,7 +149,7 @@ export class GroupJoinManager {
 		group.agentIds.delete(agentId);
 		group.completedRecords.delete(agentId);
 		if (group.completedRecords.size === 0 && group.timeoutHandle) {
-			clearTimeout(group.timeoutHandle);
+			group.timeoutHandle.cancel();
 			group.timeoutHandle = undefined;
 		}
 		if (group.agentIds.size === 0) {
@@ -162,7 +170,7 @@ export class GroupJoinManager {
 
 	dispose(): void {
 		for (const group of this.groups.values()) {
-			if (group.timeoutHandle) clearTimeout(group.timeoutHandle);
+			if (group.timeoutHandle) group.timeoutHandle.cancel();
 		}
 		this.groups.clear();
 		this.agentToGroup.clear();

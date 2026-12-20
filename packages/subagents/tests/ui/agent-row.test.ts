@@ -1,4 +1,7 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme, type Theme as StockTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { indentedRow } from "@nredd/pi-compact-tools/row";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
 import type { AgentRecord } from "../../src/types.ts";
@@ -8,8 +11,13 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowBullet,
+	agentRowStateWidth,
 	agentRowSummary,
+	deferredRow,
 	formatInteractionIdentity,
+	isFailedAgentRow,
+	isQuietAgentRow,
 	isRowLive,
 	keepRowTicking,
 	keepTicking,
@@ -67,7 +75,27 @@ describe("agentRowSummary", () => {
 			writtenChars: 0,
 		};
 		const line = agentRowSummary(makeDetails(), live(record, activityWith(call)), theme, NOW);
-		expect(line).toMatch(/thinking · 2m41s · 12s · 3\.2k token$/);
+		expect(line).toMatch(/ thinking · 12s · 3\.2k tokens$/);
+	});
+
+	it.each([
+		["thinking", { kind: "thinking", lastEventAt: NOW - 1_000 }, new Map<string, string>(), "thinking"],
+		["writing", { kind: "writing", lastEventAt: NOW - 1_000 }, new Map<string, string>(), "writing · 1.6k tok"],
+		["stalled", { kind: "thinking", lastEventAt: NOW - 161_000 }, new Map<string, string>(), "stalled?"],
+		["tool", { kind: "thinking", lastEventAt: NOW - 1_000 }, new Map([["t1", "read"]]), "reading…"],
+	] as const)("shows exactly one duration on a running %s row, at 140 and 80 columns", (_name, call, tools, text) => {
+		const activity: AgentActivity = {
+			...activityWith({ startedAt: NOW - 161_000, writtenChars: 6_400, ...call }),
+			activeTools: tools,
+		};
+		for (const status of ["running", "background"] as const) {
+			const details = makeDetails({ status, backgroundHint: status === "running", activity: "thinking · 9s" });
+			for (const width of [undefined, 140, 80]) {
+				const line = agentRowSummary(details, live(makeRecord(), activity), theme, NOW, width);
+				const hint = status === "running" ? " · (ctrl+b to run in background)" : "";
+				expect(line.slice(2)).toBe(`${text} · 12s · 3.2k tokens${hint}`);
+			}
+		}
 	});
 
 	it("changes as the record changes, with no new result", () => {
@@ -76,19 +104,72 @@ describe("agentRowSummary", () => {
 		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toContain("thinking…");
 		record.status = "completed";
 		record.completedAt = NOW - 2_000;
-		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k token");
+		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k tokens");
 	});
 
-	it("falls back to the details when the record has been evicted", () => {
+	it("does not claim a launch is still running without a live record", () => {
 		const line = agentRowSummary(makeDetails({ status: "background", durationMs: 4_000 }), live(undefined), theme, NOW);
-		expect(line).toContain("running in background");
-		expect(line).toContain("4s");
+		expect(line).toBe("↗ launched in background");
+		expect(isRowLive(makeDetails(), live(undefined))).toBe(false);
+	});
+
+	it("prefers a live run over its saved status and never animates a saved launch", () => {
+		const getSaved = vi.fn(() => ({ status: "running" as const }));
+		const details = makeDetails();
+		expect(agentRowSummary(details, { ...live(makeRecord()), getSaved }, theme, NOW)).toContain(
+			"running in background",
+		);
+		expect(getSaved).not.toHaveBeenCalled();
+		expect(agentRowSummary(details, { ...live(undefined), getSaved }, theme, NOW)).toBe("↗ launched in background");
+		expect(getSaved).toHaveBeenCalledWith("a1");
+		expect(
+			agentRowSummary(
+				details,
+				{ ...live(undefined), getSaved: () => ({ status: "error", error: "lost output" }) },
+				theme,
+				NOW,
+			),
+		).toBe("✗ error: lost output");
+	});
+
+	it("flags a route that switched after launch the same live and on replay", () => {
+		const tagged = { fg: (color: string, text: string) => `<${color}>${text}</>`, bold: (text: string) => text };
+		const launched = { kind: "routed", tier: "cheap", admitted: "fixture/fast", answered: "fixture/fast" };
+		const switched = { ...launched, answered: "fixture/safer" };
+		const details = makeDetails({ modelTier: launched as AgentDetails["modelTier"] });
+		const settled = makeRecord({
+			status: "completed",
+			completedAt: NOW - 2_000,
+			modelTier: switched as AgentRecord["modelTier"],
+		});
+		const replayed = (saved: AgentRecord | undefined): AgentRowLive => ({ ...live(undefined), getSaved: () => saved });
+		// Live, the record carries the route the run ended on.
+		expect(agentRowSummary(details, live(settled), tagged, NOW)).toContain("<warning>[@cheap]</> <dim>done</>");
+		// After a reload the record is gone: the saved terminal record carries the same route.
+		expect(agentRowSummary(details, replayed(settled), tagged, NOW)).toBe(
+			"<success>✓</> <warning>[@cheap]</> <dim>done</>",
+		);
+		for (const view of [live(settled), replayed(settled)]) {
+			expect(agentRowStateWidth(details, view, theme, NOW)).toBe("✓ [@cheap] done".length);
+			const expanded = new AgentResultView(details, "", true, view, tagged).render(200).join("\n");
+			expect(expanded).toContain("<warning>");
+			expect(expanded).toContain("fixture/safer");
+		}
+		// A saved fallback is disclosed the same way.
+		const fallback = makeRecord({ status: "error", error: "boom", modelFallback: { input: "ghost" } as never });
+		expect(agentRowSummary(makeDetails(), replayed(fallback), tagged, NOW)).toContain("<warning>[fallback]</>");
+		// Without a saved outcome, or with one that never settled, the launch is all there is.
+		for (const saved of [undefined, makeRecord({ modelTier: switched as AgentRecord["modelTier"] })]) {
+			expect(agentRowSummary(details, replayed(saved), tagged, NOW)).toBe(
+				"<dim>↗</> <dim>[@cheap]</> <dim>launched in background</>",
+			);
+		}
 	});
 
 	it("trusts a terminal result over a stale record", () => {
 		const record = makeRecord({ status: "running" });
-		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k token" });
-		expect(agentRowSummary(details, live(record), theme, NOW)).toMatch(/^✓ wrapped up \(turn limit\)/);
+		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k tokens" });
+		expect(agentRowSummary(details, live(record), theme, NOW)).toMatch(/^◐ wrapped up \(turn limit\)/);
 	});
 
 	it.each([
@@ -115,6 +196,25 @@ describe("agentRowSummary", () => {
 });
 
 describe("AgentCallView", () => {
+	it("retains the fallback marker on narrow bars without an agent description", () => {
+		const details = makeDetails({ status: "completed", modelNote: "Using another model", durationMs: 12_000 });
+		const row = new AgentCallView(
+			() => ({ marker: "▸", target: "Plan @reader", description: "" }),
+			undefined,
+			theme,
+			(width) => agentRowSummary(details, live(undefined), theme, NOW, width),
+		);
+		for (let width = 0; width <= 90; width++) {
+			const line = row.render(width)[0]!;
+			expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+			if (width > 0) expect(line).toMatch(/\[fallback\]|\[fb\]|!/);
+			if (width >= 40) {
+				expect(line).toContain("@reader");
+				expect(line).toContain("done");
+			}
+		}
+	});
+
 	it("re-reads the shared identity and status on repaint", () => {
 		let name = "pending";
 		let status = "running";
@@ -181,7 +281,7 @@ describe("AgentResultView", () => {
 	});
 
 	const record = makeRecord({ status: "completed", completedAt: NOW - 1, outputFile: "/tmp/t/a1.output" });
-	const details = makeDetails({ status: "completed", durationMs: 12_000, tokens: "3.2k token" });
+	const details = makeDetails({ status: "completed", durationMs: 12_000, tokens: "3.2k tokens" });
 
 	it("collapses to the summary alone", () => {
 		const lines = new AgentResultView(details, "the full report", false, live(record), theme).render(120);
@@ -314,6 +414,70 @@ describe("agentRowSummary without a record", () => {
 		const details = makeDetails({ status: "completed", modelFallback: { input: "ghost", used: "anthropic/x" } });
 		expect(agentRowSummary(details, live(undefined), theme, NOW)).toMatch(/^✓ \[fallback\] done/);
 	});
+
+	it("shows no time for saved details that carry no duration, where it printed NaN", () => {
+		const saved = makeDetails({ status: "completed", durationMs: undefined, tokens: "3.2k tokens" });
+		expect(agentRowSummary(saved, live(undefined), theme, NOW)).toBe("✓ done · 3.2k tokens");
+	});
+});
+
+describe("a crowded row with a fallback", () => {
+	const tier = { kind: "unavailable", tier: "cheap" } as AgentDetails["modelTier"];
+	const identity = "Explore @a-reader-with-a-long-handle";
+	it.each([
+		["a short verdict", { status: "completed", modelNote: "Using another model" }, "[fallback]", "done"],
+		["a long verdict", { status: "steered", modelTier: tier }, "[@cheap unavailable]", "wrapp…"],
+		["a failure", { status: "error", error: "timeout", modelNote: "Using another model" }, "[fallback]", "error…"],
+	] as const)("keeps the agent, the flag and the state for %s at every narrow width", (_name, over, flag, verdict) => {
+		const details = makeDetails({ ...over, durationMs: 12_000, tokens: "3.2k tokens" });
+		for (const icon of [true, false]) {
+			const state = agentRowStateWidth(details, live(undefined), theme, NOW, icon);
+			// The mark when the row draws one, the whole flag, then up to six columns of wording.
+			expect(state).toBe((icon ? 2 : 0) + flag.length + 1 + verdict.length);
+			const row = new AgentCallView(
+				() => ({ marker: "●", target: identity, description: "Count test files", stateWidth: state }),
+				undefined,
+				theme,
+				(width) => agentRowSummary(details, live(undefined), theme, NOW, width, icon),
+			);
+			for (let width = state; width <= 90; width++) {
+				const line = row.render(width)[0]!;
+				expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+				expect(line, `${width}: ${line}`).toContain(`${flag} ${verdict.replace("…", "")}`);
+				// Four columns hold the bullet and the start of the name; three more the separator.
+				if (width >= state + 7) expect(line, `${width}: ${line}`).toMatch(/^● E/);
+			}
+			// With the whole identity and its statistics shown, the state is whole too.
+			expect(row.render(140)[0]).toContain(`${identity}  Count test files · `);
+		}
+	});
+
+	it("drops a healthy tier flag before it costs the row its state", () => {
+		const healthy = { kind: "static", tier: "cheap" } as AgentDetails["modelTier"];
+		const details = makeDetails({ status: "completed", modelTier: healthy, durationMs: 12_000 });
+		const at = (width: number, icon = true) => agentRowSummary(details, live(undefined), theme, NOW, width, icon);
+		expect(at(21)).toBe("✓ [@cheap] done · 12s");
+		expect(at(15)).toBe("✓ [@cheap] done");
+		// One column short of the whole verdict: the flag goes, the verdict and its time stay.
+		expect(at(14)).toBe("✓ done · 12s");
+		expect(at(13, false)).toBe("[@cheap] done");
+		expect(at(12, false)).toBe("done · 12s");
+		// A long status keeps the columns `agentRowStateWidth` reserves, clipped after the flag.
+		const failed = makeDetails({ status: "error", error: "timeout", modelTier: healthy });
+		const failedAt = (width: number) =>
+			stripTerminalSequences(agentRowSummary(failed, live(undefined), theme, NOW, width));
+		expect(failedAt(17)).toBe("✗ [@cheap] error…");
+		expect(failedAt(16)).toBe("✗ error: timeout");
+	});
+
+	it("reserves the flag only when it warns, and reads it from the record first", () => {
+		const healthy = { kind: "static", tier: "cheap" } as AgentDetails["modelTier"];
+		const details = makeDetails({ status: "completed", modelTier: healthy });
+		expect(agentRowStateWidth(details, live(undefined), theme, NOW, false)).toBe("done".length);
+		const record = makeRecord({ status: "completed", modelFallback: { input: "ghost", used: "anthropic/x" } as never });
+		expect(agentRowStateWidth(details, live(record), theme, NOW)).toBe("✓ [fallback] done".length);
+		expect(agentRowStateWidth(makeDetails({ status: "stopped" }), live(undefined), theme)).toBe("■ stoppe".length);
+	});
 });
 
 describe("formatInteractionIdentity and AgentCallView streaming guards", () => {
@@ -358,5 +522,227 @@ describe("AgentRowShell and agentRowBgToken", () => {
 		const narrow = new AgentRowShell(new AgentCallView("abcdef", undefined, theme), 1, (line) => line);
 		expect(narrow.render(2)).toHaveLength(1);
 		expect(visibleWidth(narrow.render(1)[0]!)).toBeLessThanOrEqual(1);
+	});
+});
+
+describe("quiet Agent rows", () => {
+	// Real escape codes, so widths are measured as a terminal would; `show` names them afterwards.
+	const tones = ["muted", "accent", "dim", "success", "error", "warning"];
+	const tagged = {
+		fg: (color: string, text: string) => `\u001b[38;5;${tones.indexOf(color)}m${text}\u001b[39m`,
+		bold: (s: string) => s,
+	};
+	// A cut ends its styles in its own way; only the tones and the text are asserted here.
+	const show = (line: string | undefined) =>
+		stripTerminalSequences(
+			tones
+				.reduce((text, tone, index) => text.replaceAll(`\u001b[38;5;${index}m`, `<${tone}>`), line ?? "")
+				.replaceAll("\u001b[39m", "</>"),
+		).trimEnd();
+	const muted = (text: string) => `<muted>${text}</>`;
+	/** A quiet row as the `Agent` tool builds it: the status bullet, the name as the accent, muted words. */
+	function quietRow(details: AgentDetails, record: AgentRecord | undefined, identity = " @reader") {
+		return new AgentRowShell(
+			indentedRow(
+				new AgentCallView(
+					() => ({
+						marker: agentRowBullet(details, live(record), tagged),
+						target: tagged.fg("accent", "Explore") + tagged.fg("muted", identity),
+						description: tagged.fg("muted", "Count test files"),
+						quiet: (text: string) => tagged.fg("muted", text),
+					}),
+					undefined,
+					tagged,
+					(width) => agentRowSummary(details, live(record), tagged, NOW, width, false),
+				),
+			),
+			1,
+		);
+	}
+	const plain = (line: string | undefined) => show(line).replace(/<\/?\w*>/g, "");
+
+	it("is quiet only while collapsed and not failed", () => {
+		expect(isQuietAgentRow({})).toBe(true);
+		expect(isQuietAgentRow({ expanded: false, isError: false })).toBe(true);
+		expect(isQuietAgentRow({ expanded: true })).toBe(false);
+		expect(isQuietAgentRow({ isError: true })).toBe(false);
+	});
+
+	it("leads with the bullet of collapsed tool activity for each state", () => {
+		const bullet = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
+			show(agentRowBullet(details, { ...live(record), getSaved: () => saved }, tagged));
+		// No result yet, queued or running: still working.
+		expect(bullet(undefined)).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "running" }))).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "queued" }))).toBe("<muted>○</>");
+		expect(bullet(makeDetails({ status: "background" }), makeRecord({ status: "running" }))).toBe("<muted>○</>");
+		// Finished.
+		expect(bullet(makeDetails({ status: "completed" }))).toBe("<success>●</>");
+		expect(bullet(makeDetails({ status: "background" }), makeRecord({ status: "completed" }))).toBe("<success>●</>");
+		// Wrapped up at its turn limit: the one mark of that state, never the bullet of a clean finish.
+		expect(bullet(makeDetails({ status: "steered" }))).toBe("<warning>◐</>");
+		expect(bullet(makeDetails({ status: "background" }), makeRecord({ status: "steered" }))).toBe("<warning>◐</>");
+		expect(bullet(makeDetails({ status: "background" }), undefined, makeRecord({ status: "steered" }))).toBe(
+			"<warning>◐</>",
+		);
+		// Failed, which the tool draws as a block. The tool's own terminal verdict wins over a later record.
+		expect(bullet(makeDetails({ status: "error" }), makeRecord({ status: "completed" }))).toBe("<error>●</>");
+		expect(bullet(makeDetails({ status: "aborted" }))).toBe("<error>●</>");
+		expect(bullet(makeDetails({ status: "background" }), undefined, makeRecord({ status: "error" }))).toBe(
+			"<error>●</>",
+		);
+		// Stopped, or a launch whose outcome is unknown after replay.
+		expect(bullet(makeDetails({ status: "stopped" }))).toBe("<dim>●</>");
+		expect(bullet(makeDetails({ status: "background" }))).toBe("<dim>●</>");
+		expect(bullet(makeDetails({ status: "background" }), undefined, makeRecord({ status: "running" }))).toBe(
+			"<dim>●</>",
+		);
+		expect(bullet(makeDetails({ status: "background", agentId: undefined }))).toBe("<dim>●</>");
+	});
+
+	it("keeps the block for a run that failed, by the tool's verdict, the live record or the saved outcome", () => {
+		const failed = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
+			isFailedAgentRow(details, { ...live(record), getSaved: () => saved }, tagged);
+		expect(failed(makeDetails({ status: "error" }))).toBe(true);
+		expect(failed(makeDetails({ status: "aborted" }))).toBe(true);
+		expect(failed(makeDetails({ status: "background" }), makeRecord({ status: "error" }))).toBe(true);
+		expect(failed(makeDetails({ status: "background" }), undefined, makeRecord({ status: "aborted" }))).toBe(true);
+		// The tool's own terminal verdict wins over a later record, both ways.
+		expect(failed(makeDetails({ status: "error" }), makeRecord({ status: "completed" }))).toBe(true);
+		expect(failed(makeDetails({ status: "completed" }), makeRecord({ status: "error" }))).toBe(false);
+		// No result yet, live, finished, turn-limited, stopped and unknown runs stay quiet.
+		expect(failed(undefined)).toBe(false);
+		for (const status of ["running", "queued", "completed", "steered", "stopped", "background"] as const) {
+			expect([status, failed(makeDetails({ status }))]).toEqual([status, false]);
+		}
+		expect(failed(makeDetails({ status: "background" }), makeRecord({ status: "running" }))).toBe(false);
+	});
+
+	it("builds a deferred row again on every draw", () => {
+		let text = "before";
+		const row = deferredRow(() => new Text(text, 0, 0));
+		expect(row.render(20).map((line) => line.trimEnd())).toEqual(["before"]);
+		text = "after";
+		row.invalidate();
+		expect(row.render(20).map((line) => line.trimEnd())).toEqual(["after"]);
+	});
+
+	it("draws running, settled, turn-limited and resumed rows muted with one accent at 140, 80 and 54 columns", () => {
+		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "13.8k tokens" });
+		const failed = makeDetails({ status: "error", error: "timeout", durationMs: 4_000, tokens: "" });
+		// The bullet carries the state, so the row has no `Interacted with` and no status icon.
+		const head = `<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
+		const stats = "<dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k tokens</>";
+		for (const width of [140, 80]) {
+			expect(show(quietRow(settled, undefined).render(width)[0])).toBe(`   <success>●</> ${head}${stats}`);
+			expect(show(quietRow(failed, undefined).render(width)[0])).toBe(
+				`   <error>●</> ${head}<error>error: timeout</> <dim>·</> <dim>4s</>`,
+			);
+		}
+		// A run that wrapped up at its turn limit leads with that state's own mark.
+		const steered = makeDetails({ status: "steered", durationMs: 4_000, tokens: "" });
+		expect(show(quietRow(steered, undefined).render(140)[0])).toBe(
+			`   <warning>◐</> ${head}<dim>wrapped up (turn limit)</> <dim>·</> <dim>4s</>`,
+		);
+		// A run cut off at its turn limit failed too; a stopped one did not.
+		const aborted = makeDetails({ status: "aborted", durationMs: 4_000, tokens: "" });
+		expect(show(quietRow(aborted, undefined).render(140)[0])).toBe(
+			`   <error>●</> ${head}<error>aborted (max turns exceeded)</> <dim>·</> <dim>4s</>`,
+		);
+		const stopped = makeDetails({ status: "stopped", durationMs: 4_000, tokens: "" });
+		expect(show(quietRow(stopped, undefined).render(140)[0])).toBe(
+			`   <dim>●</> ${head}<dim>stopped</> <dim>·</> <dim>4s</>`,
+		);
+		// Crowded, the description gives way before the state and its statistics.
+		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(
+			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Cou…${muted(" · ")}${stats}`,
+		);
+		const running = quietRow(makeDetails({ status: "running" }), makeRecord());
+		const resumed = quietRow(settled, undefined, " agent-1");
+		const rows = (row: AgentRowShell) =>
+			[140, 80, 54].map((width) => {
+				const [line = ""] = row.render(width);
+				expect(visibleWidth(line)).toBe(width);
+				return plain(line);
+			});
+		expect(rows(running)).toEqual([
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k tokens",
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k tokens",
+			"   ○ Explore @reader · thinking… · 12s · 3.2k tokens",
+		]);
+		expect(show(running.render(140)[0])).toContain(`${muted(" · ")}<dim>thinking…</>`);
+		expect(rows(resumed)).toEqual([
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k tokens",
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k tokens",
+			"   ● Explore agent-1  Cou… · done · 3s · 13.8k tokens",
+		]);
+	});
+
+	it("shades a failed or expanded row through every clipped ellipsis and the right edge", async () => {
+		initTheme("dark", false);
+		let stock: StockTheme | undefined;
+		const capture = (_args: unknown, given: StockTheme) => {
+			stock = given;
+			return new Text("", 0, 0);
+		};
+		const ui = { requestRender() {} } as unknown as TUI;
+		new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall: capture } as never, ui, "/tmp").render(20);
+		if (!stock) throw new Error("Stock Pi did not render the probe row");
+		const real = stock;
+		const tint = real.getBgAnsi("toolErrorBg");
+		// A badge has its own background. A cut inside it returns to the row's.
+		const badge = `\u001b[48;5;21m Explore-the-whole-repository \u001b[39m${tint}`;
+		const failed = makeDetails({
+			status: "error",
+			error: "timeout ".repeat(40),
+			durationMs: 4_000,
+			tokens: "9k tokens",
+		});
+		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "" });
+		const describe = real.fg("muted", "Count the test files of every package in the repository");
+		const call = (target: string, details = failed) =>
+			new AgentRowShell(
+				new AgentCallView(
+					() => ({ marker: "▸", target, description: describe, background: tint }),
+					"Count every test file in the repository and report the total",
+					real,
+					(width) => agentRowSummary(details, live(undefined), real, NOW, width),
+				),
+				1,
+				(line) => real.bg("toolErrorBg", line),
+			);
+		const result = new AgentRowShell(
+			new AgentResultView(
+				makeDetails({ status: "completed", outputFile: "/tmp/agents/transcripts/a-long-transcript-name.jsonl" }),
+				"The result text of the run",
+				true,
+				live(undefined),
+				real,
+			),
+			1,
+			(line) => real.bg("toolErrorBg", line),
+		);
+		for (const [row, width] of [
+			[call(real.fg("toolTitle", "Explore")), 54],
+			// A settled run leaves room for the description, which is cut.
+			[call(real.fg("toolTitle", "Explore"), settled), 54],
+			[call(badge), 54],
+			[call(badge), 24],
+			[result, 24],
+		] as const) {
+			const lines = row.render(width);
+			expect(lines.some((line) => /…|\.\.\./u.test(stripTerminalSequences(line)))).toBe(true);
+			expect(lines.map(visibleWidth)).toEqual(lines.map(() => width));
+			for (const cells of await paintRows(lines, width)) {
+				const text = cells.map((cell) => cell.text).join("");
+				const cut = Math.max(text.indexOf("…"), text.indexOf("..."));
+				const rowTint = cells[0]?.background;
+				expect(rowTint).not.toBe(undefined);
+				// Only a badge may differ, and only before a cut: the ellipsis and everything after it are on the row tint.
+				const from = cut < 0 || !text.includes("Explore-") ? 0 : cut;
+				expect(cells.slice(from).map((cell) => cell.background)).toEqual(cells.slice(from).map(() => rowTint));
+				expect(cells.every((cell) => cell.background !== undefined)).toBe(true);
+			}
+		}
 	});
 });

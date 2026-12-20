@@ -5,7 +5,7 @@
  * Uses the callback form of setWidget for themed rendering.
  */
 
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { renderAgentName } from "../agent-color.ts";
 import { type AgentManager, isTopLevelAgent } from "../agent-manager.ts";
 import { getConfig } from "../agent-types.ts";
@@ -21,7 +21,7 @@ import {
 	type LifetimeUsage,
 	type SessionLike,
 } from "../usage.ts";
-import { fallbackFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 // ---- Constants ----
 
@@ -33,6 +33,19 @@ export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 
 /** Statuses that indicate an error/non-success outcome (used for linger behavior and icon rendering). */
 export const ERROR_STATUSES = new Set(["error", "aborted", "steered", "stopped"]);
+
+/**
+ * The one mark of an agent that wrapped up at its turn limit (`steered`), in the warning color.
+ * The completion notice, the `Agent` row, FleetView and the widget all draw this, so the state
+ * reads the same in plain text: never the `✓` of a finished agent, the `✗` of a failed one or
+ * the `■` of a stopped one.
+ */
+export const TURN_LIMIT_MARK = { glyph: "◐", color: "warning" } as const;
+
+/** {@link TURN_LIMIT_MARK}, themed. */
+export function turnLimitMark(theme: Theme): string {
+	return theme.fg(TURN_LIMIT_MARK.color, TURN_LIMIT_MARK.glyph);
+}
 
 /** Tool name → human-readable action for activity descriptions. */
 const TOOL_DISPLAY: Record<string, string> = {
@@ -51,6 +64,18 @@ export type Theme = {
 	fg(color: string, text: string): string;
 	bold(text: string): string;
 };
+
+/** Fit the leading label first, then add only whole statistics and their separators. */
+export function appendAgentStats(head: string, stats: string[], theme: Theme, width: number): string {
+	let line = truncateToWidth(head, width, "…");
+	const dot = ` ${theme.fg("dim", "·")} `;
+	for (const stat of stats) {
+		const next = line + dot + stat;
+		if (visibleWidth(next) > width) break;
+		line = next;
+	}
+	return line;
+}
 
 export type UICtx = {
 	setStatus(key: string, text: string | undefined): void;
@@ -115,14 +140,28 @@ export interface AgentDetails {
 
 // ---- Formatting helpers ----
 
-/** Apply foreground styling while restoring it after nested foreground/full ANSI resets. */
-export function fgPreservingNestedStyles(theme: Theme, color: string, text: string): string {
-	const styledEmpty = theme.fg(color, "");
-	const styleStart = styledEmpty.replace(/\u001b\[(?:0|39)m/g, "");
-	return theme.fg(
-		color,
-		text.replace(/\u001b\[(?:0|39)m/g, (reset) => `${reset}${styleStart}`),
-	);
+/** A stretch of a row: plain text that takes the row's color, or text that already carries its own. */
+export type StyledRun = string | { readonly styled: string };
+
+/**
+ * Paint a row's plain runs in `color`, pass its pre-styled runs through, and put `separator`
+ * between runs. The theme opens and closes every span once and none sits inside another, so
+ * no reset has to be found and repaired afterwards.
+ */
+export function fgRuns(theme: Theme, color: string, runs: readonly StyledRun[], separator = ""): string {
+	let line = "";
+	let plain = "";
+	for (const [index, run] of runs.entries()) {
+		if (index > 0) plain += separator;
+		if (typeof run === "string") {
+			plain += run;
+			continue;
+		}
+		if (plain) line += theme.fg(color, plain);
+		plain = "";
+		line += run.styled;
+	}
+	return plain ? line + theme.fg(color, plain) : line;
 }
 
 /**
@@ -137,9 +176,12 @@ export function formatCompactTokens(count: number): string {
 	return `${count}`;
 }
 
-/** Format a token count compactly: "33.8k token", "1.2M token". */
+/**
+ * Format a token count with its unit: "1 token", "228 tokens", "33.8k tokens", "1.2M tokens".
+ * The one place the unit is spelled, so a notice, a row and FleetView count the same way.
+ */
 export function formatTokens(count: number): string {
-	return `${formatCompactTokens(count)} token`;
+	return `${formatCompactTokens(count)} token${count === 1 ? "" : "s"}`;
 }
 
 /**
@@ -168,27 +210,26 @@ export function formatCost(cost: number): string {
 }
 
 /**
- * Token count with optional context-fill % and compaction-count annotations.
+ * Token count with optional context-fill % and compaction-count annotations, painted dim.
  * Thresholds for percent: <70% dim, 70–85% warning, ≥85% error.
  * Compaction count rendered as `⇊N` in dim.
  *
- *   "12.3k token"               — no annotations
- *   "12.3k token (45%)"         — percent only
- *   "12.3k token (⇊2)"          — compactions only (e.g. right after compact)
- *   "12.3k token (45% · ⇊2)"    — both
+ *   "12.3k tokens"               — no annotations
+ *   "12.3k tokens (45%)"         — percent only
+ *   "12.3k tokens (⇊2)"          — compactions only (e.g. right after compact)
+ *   "12.3k tokens (45% · ⇊2)"    — both
  */
 export function formatSessionTokens(tokens: number, percent: number | null, theme: Theme, compactions = 0): string {
 	const tokenStr = formatTokens(tokens);
-	const annot: string[] = [];
+	const annot: StyledRun[] = [];
 	if (percent !== null) {
-		const color = percent >= 85 ? "error" : percent >= 70 ? "warning" : "dim";
-		annot.push(theme.fg(color, `${Math.round(percent)}%`));
+		const text = `${Math.round(percent)}%`;
+		annot.push(percent >= 70 ? { styled: theme.fg(percent >= 85 ? "error" : "warning", text) } : text);
 	}
-	if (compactions > 0) {
-		annot.push(theme.fg("dim", `⇊${compactions}`));
-	}
-	if (annot.length === 0) return tokenStr;
-	return `${tokenStr} (${annot.join(" · ")})`;
+	if (compactions > 0) annot.push(`⇊${compactions}`);
+	if (annot.length === 0) return theme.fg("dim", tokenStr);
+	const inner = annot.flatMap((run, index) => (index > 0 ? [" · ", run] : [run]));
+	return fgRuns(theme, "dim", [`${tokenStr} (`, ...inner, ")"]);
 }
 
 /** Format turn count with optional max limit: "↻5≤30" or "↻5". */
@@ -265,14 +306,16 @@ function truncateLine(text: string, len = 60): string {
 
 /**
  * Build a human-readable activity string: running tools first, then the model
- * call in flight (`thinking · 2m41s`, `writing · 3.2k tok`, `stalled? · 2m41s`),
- * then the latest response text.
+ * call in flight (`thinking · call 2m41s`, `writing · 3.2k tok`, `stalled? · silent 2m41s`),
+ * then the latest response text. `timed: false` leaves the per-call time off
+ * the model call (see {@link describeModelCall}).
  */
 export function describeActivity(
 	activeTools: Map<string, string>,
 	responseText?: string,
 	modelCall?: ModelCallState,
 	now: number = Date.now(),
+	timed = true,
 ): string {
 	if (activeTools.size > 0) {
 		const groups = new Map<string, number>();
@@ -292,7 +335,7 @@ export function describeActivity(
 		return `${parts.join(", ")}…`;
 	}
 
-	const call = describeModelCall(modelCall, now);
+	const call = describeModelCall(modelCall, now, timed);
 	if (call) return call;
 
 	// No tools active — show truncated response text if available
@@ -301,6 +344,40 @@ export function describeActivity(
 	}
 
 	return "thinking…";
+}
+
+/**
+ * {@link describeActivity} for a line `width` columns wide. The labelled per-call time
+ * (`thinking · call 2m41s`) is dropped whole when it does not fit, before the activity is cut.
+ */
+export function fitActivity(
+	activity: Pick<AgentActivity, "activeTools" | "responseText" | "modelCall">,
+	now: number,
+	width: number,
+): string {
+	const describe = (timed: boolean) =>
+		describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now, timed);
+	const timed = describe(true);
+	return visibleWidth(timed) <= width ? timed : describe(false);
+}
+
+/**
+ * One widget row, `width` columns at most: its connector and status mark, the agent's flag,
+ * its name, then the rest. The flag goes through the shared helper, so one that warns is
+ * never cut. A healthy tier's stays only beside the whole name.
+ */
+function flaggedRow(
+	lead: string,
+	carrier: FallbackCarrier,
+	name: string,
+	rest: string,
+	width: number,
+	theme: Theme,
+): string {
+	const flag = fallbackFlag(theme, carrier);
+	// The rest never fits where this matters, and its cut ends in a three-column ellipsis.
+	const named = visibleWidth(`${lead}${flag} ${name}...`) <= width;
+	return withLeadingFlag(lead, hasFallback(carrier) || named ? flag : "", `${name}${rest}`, width);
 }
 
 // ---- Widget manager ----
@@ -458,6 +535,7 @@ export class AgentWidget {
 			modelTier?: TierDisclosure;
 		},
 		theme: Theme,
+		width: number,
 	): string {
 		const modeLabel = getPromptModeLabel(a.type);
 		const duration = formatMs(a.completedAt - a.startedAt);
@@ -468,7 +546,7 @@ export class AgentWidget {
 			icon = theme.fg("success", "✓");
 			statusText = "";
 		} else if (a.status === "steered") {
-			icon = theme.fg("warning", "✓");
+			icon = turnLimitMark(theme);
 			statusText = theme.fg("warning", " (turn limit)");
 		} else if (a.status === "stopped") {
 			icon = theme.fg("dim", "■");
@@ -496,8 +574,14 @@ export class AgentWidget {
 		parts.push(duration);
 
 		const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-		const flag = fallbackFlag(theme, a) ? `${fallbackFlag(theme, a)} ` : "";
-		return `${icon} ${flag}${renderAgentName(a.type, theme, { fallbackColor: "dim" })}${modeTag}  ${theme.fg("dim", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`;
+		return flaggedRow(
+			`${theme.fg("dim", "├─")} ${icon} `,
+			a,
+			`${renderAgentName(a.type, theme, { fallbackColor: "dim" })}${modeTag}`,
+			`  ${theme.fg("dim", a.description)} ${theme.fg("dim", "·")} ${theme.fg("dim", parts.join(" · "))}${statusText}`,
+			width,
+			theme,
+		);
 	}
 
 	/**
@@ -530,14 +614,13 @@ export class AgentWidget {
 
 		const finishedLines: string[] = [];
 		for (const a of finished) {
-			finishedLines.push(truncate(`${theme.fg("dim", "├─")} ${this.renderFinishedLine(a, theme)}`));
+			finishedLines.push(this.renderFinishedLine(a, theme, w));
 		}
 
 		const runningLines: string[][] = []; // each entry is [header, activity]
 		for (const a of running) {
 			const modeLabel = getPromptModeLabel(a.type);
 			const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-			const flag = fallbackFlag(theme, a) ? `${fallbackFlag(theme, a)} ` : "";
 			const elapsed = formatMs(this.clock.now() - a.startedAt);
 
 			const bg = this.agentActivity.get(a.id);
@@ -551,7 +634,7 @@ export class AgentWidget {
 			const tokenText = tokens > 0 ? formatSessionTokens(tokens, contextPercent, theme, a.compactionCount) : "";
 			const costText = this.showCost() ? formatCost(getLifetimeCost(a.lifetimeUsage)) : "";
 
-			const parts: string[] = [];
+			const parts: StyledRun[] = [];
 			if (this.showModel()) {
 				// Leading, and paired: a thinking level means nothing without the model
 				// it applies to. The tag is taken from buildInvocationTags rather than
@@ -563,21 +646,23 @@ export class AgentWidget {
 			}
 			if (bg) parts.push(formatTurns(bg.turnCount, bg.maxTurns));
 			if (toolUses > 0) parts.push(`${toolUses} tool use${toolUses === 1 ? "" : "s"}`);
-			if (tokenText) parts.push(tokenText);
+			if (tokenText) parts.push({ styled: tokenText });
 			if (costText) parts.push(costText);
 			parts.push(elapsed);
-			const statsText = parts.join(" · ");
 
-			const activity = bg
-				? describeActivity(bg.activeTools, bg.responseText, bg.modelCall, this.clock.now())
-				: "thinking…";
+			const lead = "  ⎿  ";
+			const activity = bg ? fitActivity(bg, this.clock.now(), w - 3 - lead.length) : "thinking…";
 
 			runningLines.push([
-				truncate(
-					theme.fg("dim", "├─") +
-						` ${theme.fg("accent", frame)} ${flag}${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`,
+				flaggedRow(
+					`${theme.fg("dim", "├─")} ${theme.fg("accent", frame)} `,
+					a,
+					`${renderAgentName(a.type, theme, { bold: true })}${modeTag}`,
+					`  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgRuns(theme, "dim", parts, " · ")}`,
+					w,
+					theme,
 				),
-				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)),
+				truncate(theme.fg("dim", "│  ") + theme.fg("dim", `${lead}${activity}`)),
 			]);
 		}
 

@@ -10,6 +10,7 @@
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+	buildSessionContext,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type ExtensionFactory,
@@ -31,7 +32,7 @@ import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { parseAdmitRef, refKey } from "./model-ref.ts";
+import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { type Admission, formatDecision, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
@@ -45,7 +46,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, DEFAULT_VIRTUAL_WINDOWS, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -100,7 +101,8 @@ interface Shared {
 	cooldowns: AllowanceCooldown;
 	virtualUsage: VirtualUsageLedger;
 	diversity: DiversityQueue;
-	observedMessages: WeakSet<object>;
+	/** Usage already ledgered per observed message object, so a repeat adds only what it newly reports. */
+	observedUsage: WeakMap<object, { tokens: number; usd: number }>;
 	view?: ViewStore;
 }
 
@@ -149,21 +151,21 @@ function shared(): Shared {
 		const cooldowns = new AllowanceCooldown();
 		const virtualUsage = new VirtualUsageLedger(new FileVirtualUsageStore(agentDir));
 		const diversity = new DiversityQueue();
-		const observedMessages = new WeakSet<object>();
+		const observedUsage: Shared["observedUsage"] = new WeakMap();
 		host[SHARED_KEY] = {
 			usage,
 			tracker,
 			cooldowns,
 			virtualUsage,
 			diversity,
-			observedMessages,
+			observedUsage,
 			view: bindViewStore(agentDir, usage),
 		};
 	}
 	host[SHARED_KEY].cooldowns ??= new AllowanceCooldown();
 	host[SHARED_KEY].virtualUsage ??= new VirtualUsageLedger(new FileVirtualUsageStore(getAgentDir()));
 	host[SHARED_KEY].diversity ??= new DiversityQueue();
-	host[SHARED_KEY].observedMessages ??= new WeakSet<object>();
+	host[SHARED_KEY].observedUsage ??= new WeakMap();
 	return host[SHARED_KEY] as Shared;
 }
 
@@ -230,6 +232,24 @@ function usageGuidance(selectedTools: readonly string[]): string[] {
 	return reachable ? [USAGE_GUIDANCE, USAGE_TOOL_GUIDANCE] : [USAGE_GUIDANCE];
 }
 
+/**
+ * Physical model of the latest successful response in the session's projected context: what the host passes a
+ * route as `previous`. The host reads the compaction-aware projection, not the raw branch, so a response a
+ * compaction summarized away is no incumbent. Failed and aborted responses are skipped, and a model that is no
+ * longer registered is no incumbent.
+ */
+function lastAnswered(ctx: ExtensionContext): ModelRef | undefined {
+	const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index] as (typeof messages)[number];
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		return ctx.modelRegistry.find(message.provider, message.model)
+			? { provider: message.provider, id: message.model }
+			: undefined;
+	}
+	return undefined;
+}
+
 /** `router:rpc:admit` reply: the admission plus the relative wait the RPC derives from `resetAt`. */
 type AdmitReply = Admission & {
 	/** Milliseconds until `resetAt`, so callers can arm live timers against elapsed time instead of wall subtraction. */
@@ -291,7 +311,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					cooldowns: options.cooldowns ?? new AllowanceCooldown(),
 					virtualUsage: options.virtualUsage ?? new VirtualUsageLedger(undefined, now),
 					diversity: options.diversity ?? new DiversityQueue(now),
-					observedMessages: new WeakSet<object>(),
+					observedUsage: new WeakMap(),
 				}
 			: shared();
 		const { usage: cache, tracker, cooldowns, virtualUsage, diversity } = state;
@@ -308,12 +328,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
 			const group = resolveQuotaGroup(provider, declarations, subOAuth);
-			const useDefaults = autoEnabled && declaredWindows === undefined && !groupHasCollector(provider, subOAuth);
 			return virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
 				declaredWindows,
-				defaultWindows: useDefaults ? DEFAULT_VIRTUAL_WINDOWS[provider] : undefined,
 				now: now(),
 			});
 		};
@@ -490,6 +508,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			].join("\n");
 		});
 
+		/**
+		 * Account one physical response. Every tracked request counts once with the usage it reports; a response
+		 * that reports none counts as a request with nothing estimated (#1863). An aborted request counts only when
+		 * it reports billable usage, and is never evidence that an allowance recovered. A repeat of the same
+		 * `messageRef` adds only usage it newly reports, never another request.
+		 */
 		const observeOutcome = (
 			message: {
 				provider: string;
@@ -502,13 +526,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 			ctx: RegistryContext,
 		): boolean | undefined => {
-			if (message.stopReason === "aborted") return undefined;
-			if (message.stopReason === "error" && isProviderDenied(message.errorMessage)) {
-				return router.denyProvider(message.provider);
-			}
+			const failed = message.stopReason === "error";
+			if (failed && isProviderDenied(message.errorMessage)) return router.denyProvider(message.provider);
+			const aborted = message.stopReason === "aborted";
+			const rawCost = message.usage?.cost?.total;
+			let tokens = billableTokens(message.usage);
+			let usd = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0;
+			if (aborted && tokens === 0) return undefined;
+			let requests = 1;
 			if (message.messageRef) {
-				if (state.observedMessages.has(message.messageRef)) return undefined;
-				state.observedMessages.add(message.messageRef);
+				const seen = state.observedUsage.get(message.messageRef);
+				if (seen && (failed || (tokens <= seen.tokens && usd <= seen.usd))) return undefined;
+				state.observedUsage.set(message.messageRef, {
+					tokens: Math.max(tokens, seen?.tokens ?? 0),
+					usd: Math.max(usd, seen?.usd ?? 0),
+				});
+				if (seen) {
+					requests = 0;
+					tokens = Math.max(0, tokens - seen.tokens);
+					usd = Math.max(0, usd - seen.usd);
+				}
 			}
 			const env = routeEnv(ctx, declarations);
 			const resolved = env.resolve({ provider: message.provider, id: message.model });
@@ -519,7 +556,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				subOAuth ? new Set([message.provider]) : undefined,
 			);
 			const hasDeclaredWindows = declarations[message.provider]?.windows !== undefined;
-			if (message.stopReason === "error") {
+			if (failed) {
 				if (!groupHasCollector(message.provider, subOAuth ? new Set([message.provider]) : new Set())) {
 					const observedAt = now();
 					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
@@ -533,22 +570,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const isVirtualTracked =
 				hasDeclaredWindows ||
 				(autoEnabled && subOAuth && !groupHasCollector(message.provider, new Set([message.provider])));
-			if (subOAuth || hasDeclaredWindows) {
+			if (!aborted && (subOAuth || hasDeclaredWindows)) {
 				cooldowns.clear(group);
 				virtualUsage.clearClamp(group);
 			}
 			if (isVirtualTracked) {
 				const at =
 					typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
-				const rawCost = message.usage?.cost?.total;
-				virtualUsage.record({
-					quotaGroup: group,
-					modelId: message.model,
-					at,
-					requests: 1,
-					tokens: billableTokens(message.usage),
-					usd: typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : 0,
-				});
+				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd });
 			}
 			return undefined;
 		};
@@ -753,6 +782,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							lines.push(`  ${refKey(candidate.entry)}: ${formatScore(candidate.score)}`);
 					}
 					for (const block of picked.blocked) lines.push(`  ${refKey(block.entry)}: ${block.reason}`);
+				}
+				// The profile lines above forecast a NEW session. A session that already has a response keeps its
+				// model across continuations and within the switch margin, so say where ITS next request goes (#1861).
+				const active = ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
+				const previous = active?.chain.length ? lastAnswered(ctx) : undefined;
+				if (active && previous) {
+					lines.push(
+						`this session (router/${active.id}, last answered by ${refKey(previous)}; lines above forecast a new session):`,
+						...(["user", "continuation"] as const).map((reason) => {
+							const { chosen, why } = router.forecast(active, reason, previous, env);
+							return `  next ${reason === "user" ? "prompt" : "tool continuation"} -> ${chosen ?? "exhausted"} (${why})`;
+						}),
+					);
 				}
 				const own = sessionDecisions(ctx.sessionManager).recent;
 				const decisions = own.length > 0 ? own : registrantState.recent;

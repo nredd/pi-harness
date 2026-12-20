@@ -10,11 +10,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../../src/agent-manager.ts";
 import type { TierDisclosure } from "../../src/model-tiers.ts";
 import type { AgentRecord, NotificationDetails } from "../../src/types.ts";
-import { AgentResultView } from "../../src/ui/agent-row.ts";
+import { AgentResultView, agentRowSummary } from "../../src/ui/agent-row.ts";
 import { type AgentActivity, AgentWidget } from "../../src/ui/agent-widget.ts";
 import { ConversationViewer } from "../../src/ui/conversation-viewer.ts";
 import { boundedWrappedRows, hasFallback } from "../../src/ui/fallback-flag.ts";
 import { FleetList, type FleetUICtx } from "../../src/ui/fleet-list.ts";
+import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION } from "../../src/ui/fleet-state.ts";
 import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 import { layoutWorkflowCard, plainWorkflowCardLines, type WorkflowCardTask } from "../../src/ui/workflow-card.ts";
 import {
@@ -124,8 +125,11 @@ function fleetLine(rec: AgentRecord, width: number, renderTheme = theme): string
 		notify: () => {},
 		custom: (() => new Promise(() => {})) as FleetUICtx["custom"],
 	} as FleetUICtx);
+	fleet.restoreSession(
+		[{ type: "custom", customType: FLEET_STATE_ENTRY, data: { version: FLEET_STATE_VERSION, collapsed: false } }],
+		() => {},
+	);
 	fleet.update();
-	fleet.toggleCollapse();
 	const lines: string[] = factory(
 		{ requestRender: () => {}, terminal: { columns: width, rows: 40 } },
 		renderTheme,
@@ -307,6 +311,126 @@ it("keeps a routed response without an admission label healthy across every rend
 	expect(strip(fleetLine(tierRecord, 120, coloredTheme))).toContain("dim:[@cheap]");
 });
 
+it("drops a healthy tier flag that does not fit, and keeps [fb] for a fallback that happened", () => {
+	const healthy = TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>;
+	const switched: TierDisclosure = { ...healthy, admitted: "fixture/fast", answered: "fixture/safer" };
+	const SHORTENED = /\[fb\]|!|\[@/;
+
+	const fleetRow = (modelTier: TierDisclosure, width: number) =>
+		strip(fleetLine(record({ modelFallback: undefined, modelTier, description: "Audit the parser" }), width))
+			.split("\n")
+			.find((line) => line.includes("▶"));
+	expect(fleetRow(healthy, 120)).toContain("[@cheap]");
+	// A narrow row draws no flag for a healthy tier, and a fallback's flag whole while it fits.
+	expect(fleetRow(healthy, 40)).toBeDefined();
+	expect(fleetRow(healthy, 40)).not.toMatch(SHORTENED);
+	expect(fleetRow(switched, 40)).toContain("[@cheap]");
+	expect(fleetRow(switched, 24)).toMatch(/\[fb\]|!/);
+
+	const dialogRow = (modelTier: TierDisclosure, width: number) =>
+		plainWorkflowDialogLines(
+			layoutWorkflowDialog(dialogInput(width, [agentEntry({ label: "ZZ", modelNote: undefined, modelTier })], "agent")),
+		).find((line) => line.includes("❯"));
+	expect(dialogRow(healthy, 100)).toContain("❯ ✔ [@cheap] ZZ ");
+	expect(dialogRow(healthy, 40)).toContain("❯ ✔ ZZ");
+	expect(dialogRow(healthy, 40)).not.toMatch(SHORTENED);
+	expect(dialogRow(switched, 40)).toContain("❯ ✔ [fb]");
+
+	const details = (modelTier: TierDisclosure) => ({ status: "completed", agentId: "a1", modelTier });
+	const rowAt = (modelTier: TierDisclosure, width: number) =>
+		strip(
+			agentRowSummary(
+				{
+					displayName: "x",
+					description: "d",
+					subagentType: "x",
+					toolUses: 0,
+					tokens: "",
+					...details(modelTier),
+				} as any,
+				{ getRecord: () => undefined, getActivity: () => undefined, showCost: () => false },
+				theme,
+				NOW,
+				width,
+			),
+		);
+	expect(rowAt(healthy, 40)).toContain("[@cheap]");
+	expect(rowAt(healthy, 6)).not.toMatch(SHORTENED);
+	expect(rowAt(healthy, 6)).toContain("✓");
+	expect(rowAt(switched, 6)).toMatch(/\[fb\]|!/);
+});
+
+it.each([
+	["running", {}],
+	["finished", { status: "completed", completedAt: NOW }],
+] as const)("fits the tier flag whole on a %s widget row", (_name, over) => {
+	const healthy = TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>;
+	const switched: TierDisclosure = { ...healthy, admitted: "fixture/fast", answered: "fixture/safer" };
+	const rowAt = (modelTier: TierDisclosure, width: number) =>
+		strip(
+			widgetLine(record({ modelFallback: undefined, modelTier, description: "Audit the parser", ...over }), width),
+		).split("\n")[1]!;
+	// The agent's name as the full row writes it, between the flag and the description.
+	const name = /\[@cheap\] (.+?) {2}Audit/.exec(rowAt(healthy, 120))![1]!;
+	const lead = rowAt(healthy, 120).indexOf("[@cheap]");
+	const whole = lead + "[@cheap] ".length + name.length + "...".length;
+	// A healthy tier's flag is drawn beside the whole name, and gives way to it below that.
+	expect(rowAt(healthy, whole)).toContain(`[@cheap] ${name}...`);
+	expect(rowAt(healthy, whole - 1)).not.toContain("[");
+	expect(rowAt(healthy, whole - 1).slice(lead)).toMatch(new RegExp(`^${name.slice(0, 4)}`));
+	for (let width = 4; width <= 120; width++) {
+		const quiet = rowAt(healthy, width);
+		expect(quiet, `${width}: ${quiet}`).not.toMatch(/\[fb\]|!|\[@(?!cheap\] )/);
+		expect(quiet.includes("[@cheap]"), `${width}: ${quiet}`).toBe(width >= whole);
+		// A flag that warns is never cut: whole, then `[fb]`, then `!`.
+		const warned = rowAt(switched, width);
+		expect(warned, `${width}: ${warned}`).toContain(width >= 8 ? "[@cheap]" : "[fb]");
+		expect(visibleWidth(warned)).toBeLessThanOrEqual(width);
+	}
+	expect(rowAt(switched, 3)).toBe("!");
+});
+
+it("fits the tier flag whole in both workflow dialog panes", () => {
+	const healthy = TIER_FLAGS[0]!.modelTier as Extract<TierDisclosure, { kind: "routed" }>;
+	const switched: TierDisclosure = { ...healthy, admitted: "fixture/fast", answered: "fixture/safer" };
+	const rowAt = (level: "phases" | "agent", modelTier: TierDisclosure, width: number) => {
+		const entry = agentEntry({ label: "audit", modelNote: undefined, modelTier, durationMs: 4000 });
+		const lines = plainWorkflowDialogLines(layoutWorkflowDialog(dialogInput(width, [entry], level)));
+		// The overview lists agents in the right pane, the subview in the left; both rows carry the tick.
+		const row = lines.find((line) => line.includes("❯") && (level === "agent" || line.includes("4s")));
+		for (const line of lines) expect(line, `${width}: ${line}`).not.toContain("\x1b");
+		return level === "agent" ? row?.split("│")[1] : row?.split("│")[2];
+	};
+	// The phase overview: the flag yields to the label and its right-aligned duration.
+	expect(rowAt("phases", healthy, 29)).toBe(" ❯ ✔ aud… 4s ");
+	expect(rowAt("phases", healthy, 30)).toBe(" ❯ ✔ audit 4s ");
+	expect(rowAt("phases", healthy, 43)).toBe(" ❯ ✔ audit         4s ");
+	expect(rowAt("phases", healthy, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
+	// A route that switched warns: it degrades whole and the label is cut around it.
+	expect(rowAt("phases", switched, 24)).toBe(" ❯ ✔ ! 4s ");
+	expect(rowAt("phases", switched, 28)).toBe(" ❯ ✔ ! a 4s ");
+	expect(rowAt("phases", switched, 29)).toBe(" ❯ ✔ [fb] 4s ");
+	expect(rowAt("phases", switched, 34)).toBe(" ❯ ✔ [fb] au 4s ");
+	expect(rowAt("phases", switched, 35)).toBe(" ❯ ✔ [@cheap] 4s ");
+	expect(rowAt("phases", switched, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
+	// The agent list of the subview follows the same rule.
+	expect(rowAt("agent", healthy, 54)).toBe(" ❯ ✔ audit    ");
+	expect(rowAt("agent", healthy, 100)).toMatch(/^ ❯ ✔ audit +$/);
+	expect(rowAt("agent", switched, 48)).toBe(" ❯ ✔ [fb] au");
+	expect(rowAt("agent", switched, 56)).toBe(" ❯ ✔ [@cheap] a");
+	for (const level of ["phases", "agent"] as const) {
+		for (let width = 12; width <= 120; width++) {
+			const quiet = rowAt(level, healthy, width) ?? "";
+			// Whole beside a whole label, or not drawn: never a fragment, never a fallback mark.
+			expect(quiet, `${level} ${width}`).not.toMatch(/\[fb\]|!|\[@(?!cheap\] audit)/);
+			const warned = rowAt(level, switched, width) ?? "";
+			expect(warned, `${level} ${width}`).not.toMatch(/\[@(?!cheap\])|\[f(?!b\])|\[$|\[…/);
+			// From the first width with a column after the row's glyph, the warning is always there.
+			if (/✔ (?!4s )\S/.test(warned)) expect(warned, `${level} ${width}`).toMatch(/✔ (\[@cheap\]|\[fb\]|!)/);
+		}
+	}
+});
+
 it("individual and grouped notices distinguish tiers, outcome and real fallback counts", () => {
 	for (const { modelTier, flag } of TIER_FLAGS) {
 		const member = notice({ description: UGLY.ascii, modelTier });
@@ -446,7 +570,6 @@ const CASES: Case[] = [
 	},
 	{
 		name: "fleet list row",
-		compactFlag: { at: 40, marker: "!" },
 		render: (u, w) => fleetLine(record({ description: u, invocation: { modelName: u } }), w),
 	},
 ];

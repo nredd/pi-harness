@@ -10,6 +10,12 @@ import { type Component, Markdown, stripTerminalSequences, truncateToWidth } fro
 import { planTitle } from "./completion-tool.ts";
 import type { PlanModeState } from "./state.ts";
 
+/** Owner of an open menu or viewer: aborted or no longer current once the session moves on. */
+export interface MenuLifecycle {
+	signal: AbortSignal;
+	isCurrent(): boolean;
+}
+
 const STATUS_KEY = "plan-mode";
 
 /** `customType` of the transcript message that shows a proposed, saved, or active plan. */
@@ -46,23 +52,21 @@ export interface AutoReviewMessageDetails {
 const PLAN_WIDGET_KEY = "plan-mode-plan";
 const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 
-export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState, toolSummary: () => string) {
+export function updatePlanModeUi(ctx: ExtensionContext, state: PlanModeState) {
 	ctx.ui.setStatus(STATUS_KEY, formatStatus(state, ctx));
-	// Kept deliberately minimal: the full tool policy and next-step guidance
-	// are still one `/plan` away. The footer status chip (Codex-style,
+	// Kept deliberately minimal: the full tool policy is one `/plan` or
+	// `/plan settings` away. The footer status chip (Codex-style,
 	// accent-colored) is the sole indicator for "planning" and "implementing";
 	// both are otherwise steady states with no immediate decision pending, so
 	// an above-editor line would just duplicate the footer. Only "ready" and
 	// "saved" -- states with a concrete pending action -- get a widget line.
-	void toolSummary;
-	let lines: string[] | undefined;
-	if (state.enabled && state.latestPlan) {
-		lines = ["Plan ready — /plan to implement, save, revise, or exit"];
-	} else if (state.savedPlan) {
-		lines = ["Plan saved — /plan to show, implement, or clear"];
-	}
+	if (state.enabled && state.latestPlan) return setReadyPlanReminder(ctx, true);
+	publishPlanModeWidget(ctx, state.savedPlan ? ["Plan saved — /plan to show, implement, or clear"] : undefined);
+}
 
-	publishPlanModeWidget(ctx, lines);
+/** Only show the idle /plan reminder when the actions aren't already on screen. */
+export function setReadyPlanReminder(ctx: ExtensionContext, visible: boolean) {
+	publishPlanModeWidget(ctx, visible ? ["Plan ready — /plan to implement, save, revise, or exit"] : undefined);
 }
 
 export function renderPlanModeWidget(lines: readonly string[], theme: Theme, width: number): string[] {
@@ -89,7 +93,16 @@ export function clearPlanModeUi(ctx: ExtensionContext) {
 	ctx.ui.setWidget(PLAN_WIDGET_KEY, undefined);
 }
 
-export function showStoredPlan(pi: ExtensionAPI, ctx: ExtensionContext, state: PlanModeState) {
+/**
+ * Show the ready, saved or active plan without a model turn. The TUI opens a scrollable
+ * read-only viewer and leaves the transcript alone; other modes send a `proposed-plan` message.
+ */
+export async function showStoredPlan(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	state: PlanModeState,
+	lifecycle: MenuLifecycle,
+) {
 	const readyPlan = state.enabled ? state.latestPlan?.trim() : undefined;
 	const savedPlan = state.savedPlan?.plan.trim();
 	if (savedPlan && (ctx.mode === "print" || ctx.mode === "json")) {
@@ -102,6 +115,21 @@ export function showStoredPlan(pi: ExtensionAPI, ctx: ExtensionContext, state: P
 		return;
 	}
 	const title = readyPlan ? "Proposed Plan" : savedPlan ? "Saved Plan" : "Active Implementation Plan";
+	if (ctx.mode === "tui" && ctx.hasUI) {
+		// Read in place. A transcript message would add a second copy that expands with the tool row.
+		const { runDocumentReview } = await import("@narumitw/pi-tui-kit/document-review");
+		await runDocumentReview(ctx, {
+			title,
+			content: plan,
+			format: { kind: "markdown" },
+			viewportSize: "adaptive",
+			enableSearch: true,
+			hint: "close",
+			signal: lifecycle.signal,
+			isCurrent: lifecycle.isCurrent,
+		});
+		return;
+	}
 	showPlanModePlan(pi, ctx, title, plan);
 }
 
@@ -202,6 +230,10 @@ function messageText(content: PlanMessage["content"]): string {
 				.join("\n");
 }
 
+/**
+ * Where the workflow stands, for any host: it names the allowed tools itself and no command,
+ * since a host without UI can open none of the `/plan` screens.
+ */
 export function planModeStatusText(state: PlanModeState, toolSummary: () => string) {
 	if (state.enabled) {
 		if (state.latestPlan) {

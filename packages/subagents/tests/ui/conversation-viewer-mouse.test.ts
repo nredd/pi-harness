@@ -3,6 +3,7 @@ import {
 	Input,
 	ScrollView,
 	type ScrollViewScrollbar,
+	stripTerminalSequences,
 	type Terminal,
 	Text,
 	type TUI,
@@ -92,7 +93,7 @@ function setup(
 		return mouse({ type: "press", button: "left", x: lines[y]!.indexOf(label), y });
 	};
 	const emit: AgentSessionEventListener = (event) => listener(event);
-	return { viewer, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit };
+	return { viewer, record, tui, terminal, messages, render, mouse, click, done, stop, steer, unsubscribe, emit };
 }
 
 function firstRow(lines: string[]): string | undefined {
@@ -423,6 +424,124 @@ describe("fullscreen conversation observer", () => {
 		expect(render().join("\n")).toContain("row-000");
 	});
 
+	it("keeps whole actions and an exit as the observer narrows and widens", () => {
+		const { render, click, terminal, viewer, done, stop, steer } = setup();
+		const footer = () => stripTerminalSequences(render().at(-1)!).trim();
+		expect(footer()).toContain("PgUp/PgDn or Shift+↑↓ · Esc close");
+		terminal.columns = 54;
+		expect(footer()).toContain("↑↓ scroll · Esc close");
+		terminal.columns = 40;
+		expect(footer()).toMatch(/^Enter steer · x stop · m md +Esc close$/);
+		terminal.columns = 29;
+		expect(footer()).toMatch(/^Enter steer +Esc close$/);
+		click("Enter steer");
+		expect(footer()).toBe("Enter send · Esc cancel");
+		viewer.handleInput("draft");
+		click("Esc cancel");
+		expect(steer).not.toHaveBeenCalled();
+		viewer.handleInput("x");
+		expect(footer()).toMatch(/^x again to STOP +Esc close$/);
+		click("Esc close");
+		expect(stop).not.toHaveBeenCalled();
+		expect(done).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		[30, "x again to STOP", "Esc close"],
+		[27, "x again to STOP", "Esc close"],
+		[26, "x again to STOP", "Esc"],
+		[21, "x again to STOP", "Esc"],
+		// Too narrow for the words: a shorter confirmation, still whole and beside the way out.
+		[20, "x again", "Esc close"],
+		[19, "x again", "Esc close"],
+		[18, "x again", "Esc"],
+		[13, "x again", "Esc"],
+	])("keeps a whole armed stop and a way out at %i columns, each under its own click", (columns, confirm, exit) => {
+		for (const [label, stops, closes] of [
+			[confirm, 1, 0],
+			[exit, 0, 1],
+		] as const) {
+			const { render, click, terminal, viewer, done, stop } = setup();
+			viewer.handleInput("x");
+			terminal.columns = columns;
+			const footer = stripTerminalSequences(render().at(-1)!);
+			expect(visibleWidth(footer)).toBeLessThanOrEqual(columns);
+			expect(footer.trim().split(/ {1,}(?=Esc)/)).toEqual([confirm, exit]);
+			click(label);
+			expect([stop.mock.calls.length, done.mock.calls.length]).toEqual([stops, closes]);
+		}
+	});
+
+	it("leaves only the way out when no armed stop fits, with the key still confirming", () => {
+		const { render, click, terminal, viewer, done, stop } = setup();
+		viewer.handleInput("x");
+		terminal.columns = 12;
+		expect(stripTerminalSequences(render().at(-1)!).trim()).toBe("Esc");
+		viewer.handleInput("x");
+		expect(stop).toHaveBeenCalledOnce();
+		click("Esc");
+		expect(done).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		// The discard hint shortens to `Esc` before the draft loses its mark.
+		[30, "✎ unsent", "Esc discard"],
+		[22, "✎ unsent", "Esc discard"],
+		[21, "✎ unsent", "Esc"],
+		[16, "✎ unsent", "Esc"],
+		[14, "✎ unsent", "Esc"],
+		// Then the mark shortens to its word, and only then goes.
+		[13, "unsent", "Esc"],
+		[12, "unsent", "Esc"],
+		[11, undefined, "Esc"],
+		[8, undefined, "Esc"],
+	])("marks a draft unsent beside a whole, clickable way out at %i columns", (columns, mark, exit) => {
+		const { render, click, terminal, viewer, record, steer } = setup();
+		click("Enter steer");
+		viewer.handleInput("zz");
+		record.status = "completed";
+		terminal.columns = columns;
+		const footer = stripTerminalSequences(render().at(-1)!);
+		expect(visibleWidth(footer)).toBeLessThanOrEqual(columns);
+		expect(footer.trim().split(/ +(?=Esc)/)).toEqual(mark ? [mark, exit] : [exit]);
+		expect(render().join("\n")).toContain("zz");
+		// Enter is no longer offered and sends nothing; the hint under the pointer discards.
+		viewer.handleInput("\r");
+		expect(steer).not.toHaveBeenCalled();
+		expect(render().join("\n")).toContain("zz");
+		click(exit);
+		expect(render().join("\n")).not.toContain("zz");
+	});
+
+	it("marks a rejected draft unsent at every width that holds the mark and a way out", () => {
+		const { render, click, terminal, viewer, steer } = setup();
+		steer.mockReturnValue(false);
+		click("Enter steer");
+		viewer.handleInput("keep this");
+		click("Enter send");
+		for (let columns = 5; columns <= 120; columns++) {
+			terminal.columns = columns;
+			const footer = stripTerminalSequences(render().at(-1)!).trim();
+			expect(footer, String(columns)).toMatch(columns >= 12 ? /^(✎ )?unsent +Esc( discard)?$/ : /^Esc$/);
+			expect(footer.includes("✎"), String(columns)).toBe(columns >= 14);
+			expect(footer.includes("discard"), String(columns)).toBe(columns >= 22);
+		}
+	});
+
+	it("never shows a partial viewer action, even below the width of a full exit hint", () => {
+		const { render, terminal, viewer } = setup();
+		for (const composing of [false, true]) {
+			if (composing) viewer.handleInput("\r");
+			for (let width = 1; width <= 120; width++) {
+				terminal.columns = width;
+				const footer = stripTerminalSequences(render().at(-1)!).trim();
+				expect(footer, String(width)).not.toMatch(/\.\.\.|…/);
+				if (width < 4) expect(footer, String(width)).toBe("");
+				if (width >= 5) expect(footer).toContain("Esc");
+			}
+		}
+	});
+
 	it("clicks steer, sends only to the child, and closes without stopping it", () => {
 		const { click, mouse, viewer, render, steer, stop, done, unsubscribe } = setup();
 		click("Enter steer");
@@ -437,6 +556,42 @@ describe("fullscreen conversation observer", () => {
 		expect(stop).not.toHaveBeenCalled();
 		viewer.dispose();
 		expect(unsubscribe).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a draft when the agent finishes before the user submits", () => {
+		const { click, mouse, viewer, render, record, steer, done } = setup();
+		click("Enter steer");
+		viewer.handleInput("check appendix");
+		const active = render();
+		const y = active.length - 1;
+		const x = active[y]!.indexOf("Enter send");
+		expect(x).toBeGreaterThan(0);
+		record.status = "completed";
+		const footer = render().at(-1)!;
+		expect(footer).toContain("unsent");
+		expect(footer).not.toContain("Enter send");
+		mouse({ type: "press", button: "left", x, y });
+		viewer.handleInput("\r");
+		expect(steer).not.toHaveBeenCalled();
+		expect(render().join("\n")).toContain("check appendix");
+		click("Esc discard");
+		expect(render().join("\n")).not.toContain("check appendix");
+		expect(done).not.toHaveBeenCalled();
+	});
+
+	it("retains the draft when the manager rejects a steer before the record updates", () => {
+		const { click, viewer, render, steer } = setup();
+		steer.mockReturnValue(false);
+		click("Enter steer");
+		viewer.handleInput("keep this");
+		click("Enter send");
+		expect(render().at(-1)).toContain("unsent");
+		expect(render().at(-1)).not.toContain("Enter send");
+		viewer.handleInput("\r");
+		expect(steer).toHaveBeenCalledExactlyOnceWith("keep this");
+		expect(render().join("\n")).toContain("keep this");
+		viewer.handleInput("\x1b");
+		expect(render().join("\n")).not.toContain("keep this");
 	});
 
 	it("keeps two-step stop confirmation and disarms it on wheel input", () => {

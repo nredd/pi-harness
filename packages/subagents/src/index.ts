@@ -33,6 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
+import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -242,10 +243,17 @@ import {
 	type AgentRowLive,
 	AgentRowShell,
 	agentRowBgToken,
+	agentRowBullet,
+	agentRowStateWidth,
 	agentRowSummary,
+	deferredRow,
 	formatInteractionIdentity,
+	isFailedAgentRow,
+	isQuietAgentRow,
+	isRejectedDispatch,
 	keepRowTicking,
 	keepTicking,
+	REJECTED_DISPATCH,
 } from "./ui/agent-row.ts";
 import {
 	type AgentActivity,
@@ -340,8 +348,19 @@ function textResult(msg: string, details?: AgentDetails) {
 	return { content: [{ type: "text" as const, text: msg }], details: details as any };
 }
 
+/** A dispatch refused before anything spawned or was scheduled; its row draws the failure bullet. */
+function rejectedResult(msg: string) {
+	return { content: [{ type: "text" as const, text: msg }], details: REJECTED_DISPATCH };
+}
+
 function errorResult(msg: string) {
 	return { ...textResult(msg), isError: true };
+}
+
+/** The agent's `@alias` when the alias is a valid handle shorter than `description`, else undefined. */
+function shorterHandle(alias: string, description: string): string | undefined {
+	const name = formatInteractionIdentity(alias, undefined).trim();
+	return name.startsWith("@") && name.length < description.length ? name : undefined;
 }
 
 /** Format an agent's lifetime token total, or "" when zero. */
@@ -465,8 +484,8 @@ function buildDetails(
 /** Build notification details for the custom message renderer. */
 
 /**
- * The settle report for owned agents still pending, or `undefined` when none
- * are. Every package's settle notice shares one shape,
+ * The settle report for owned agents still pending; the caller has at least
+ * one. Every package's settle notice shares one shape,
  * `Run ended with N <work>, armed: <what wakes the parent>`, and names only
  * its own work, so one package saying nothing of its own is armed cannot read
  * as "nothing at all is armed" beside another's armed monitor.
@@ -478,9 +497,8 @@ function buildDetails(
  * agents and RPC spawns without `isBackground` are marked consumed at settle
  * and notify nobody, so they are named as not armed.
  */
-function formatOwnedPendingNotice({ notifying, silent }: OwnedPending): string | undefined {
+function formatOwnedPendingNotice({ notifying, silent }: Pick<OwnedPending, "notifying" | "silent">): string {
 	const total = notifying + silent;
-	if (total === 0) return undefined;
 	const plural = (n: number) => (n === 1 ? "" : "s");
 	const armed =
 		notifying > 0
@@ -633,6 +651,8 @@ const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steer
 /** Shared render state passed between `Agent.renderCall` and `Agent.renderResult`. */
 interface AgentRowState {
 	agentRowDetails?: AgentDetails;
+	/** The result was a dispatch refused before anything ran. */
+	rejected?: boolean;
 	summaryPainted?: boolean;
 	exportSnapshot?: boolean;
 }
@@ -675,6 +695,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
 		const d = message.details;
 		if (!d) return undefined;
+		if (!expanded && !d.others?.length) {
+			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
+			if (record?.alias && record.description === d.description) {
+				const name = shorterHandle(record.alias, d.description);
+				if (name) return renderNotification({ ...d, description: name }, false, theme, showCost);
+			}
+		}
 		return renderNotification(d, expanded, theme, showCost);
 	});
 
@@ -684,8 +711,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// result uses, not a second one. Custom entries with no registered renderer
 	// are silently dropped by the host, which is why this is registered at
 	// activation rather than lazily.
-	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
-		renderWorkflowEntryCard(entry.data, theme),
+	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
+		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
@@ -918,52 +945,56 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	}
 
 	// ---- Group join manager (`group` join mode only) ----
-	const groupJoin = new GroupJoinManager((records, partial) => {
-		for (const r of records) {
-			agentActivity.delete(r.id);
-			widget.markFinished(r.id);
-			fleet.onAgentFinished(r.id);
-		}
+	const groupJoin = new GroupJoinManager(
+		(records, partial) => {
+			for (const r of records) {
+				agentActivity.delete(r.id);
+				widget.markFinished(r.id);
+				fleet.onAgentFinished(r.id);
+			}
 
-		const members = records
-			.filter((r) => !r.resultConsumed)
-			.flatMap((r) => {
-				try {
-					return [snapshotNotice(r, GROUP_PREVIEW_RESULT_CHARS)];
-				} catch {
-					return []; /* as in sendIndividualNudge */
-				}
-			});
-		// Only the preview needs the pointer; a clipped full result carries its own.
-		const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
-		if (members.length > 0) {
-			outbox.add({
-				ids: members.map((m) => m.id),
-				resultChars: resultCharsOf(members),
-				build: (ids, caps) => {
-					const unread = members.filter((m) => ids.includes(m.id));
-					const rendered = unread.map((m) => ({ id: m.id, ...m.render(caps[m.id]) }));
-					const notifications = rendered.map((m) => m.text).join("\n\n");
-					const delivered = rendered.filter((m) => m.delivered).map((m) => m.id);
-					const noticed = rendered.filter((m) => m.complete).map((m) => m.id);
-					const label = partial
-						? `${unread.length} agent(s) finished (partial — others still running)`
-						: `${unread.length} agent(s) finished`;
+			const members = records
+				.filter((r) => !r.resultConsumed)
+				.flatMap((r) => {
+					try {
+						return [snapshotNotice(r, GROUP_PREVIEW_RESULT_CHARS)];
+					} catch {
+						return []; /* as in sendIndividualNudge */
+					}
+				});
+			// Only the preview needs the pointer; a clipped full result carries its own.
+			const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
+			if (members.length > 0) {
+				outbox.add({
+					ids: members.map((m) => m.id),
+					resultChars: resultCharsOf(members),
+					build: (ids, caps) => {
+						const unread = members.filter((m) => ids.includes(m.id));
+						const rendered = unread.map((m) => ({ id: m.id, ...m.render(caps[m.id]) }));
+						const notifications = rendered.map((m) => m.text).join("\n\n");
+						const delivered = rendered.filter((m) => m.delivered).map((m) => m.id);
+						const noticed = rendered.filter((m) => m.complete).map((m) => m.id);
+						const label = partial
+							? `${unread.length} agent(s) finished (partial — others still running)`
+							: `${unread.length} agent(s) finished`;
 
-					const [first, ...rest] = unread;
-					const details = first!.details;
-					if (rest.length > 0) details.others = rest.map((m) => m.details);
-					return {
-						content: `Background agent group completed: ${label}\n\n${notifications}${trailer}`,
-						details,
-						...(delivered.length > 0 ? { delivered } : {}),
-						...(noticed.length > 0 ? { noticed } : {}),
-					};
-				},
-			});
-		}
-		widget.update();
-	}, 30_000);
+						const [first, ...rest] = unread;
+						const details = first!.details;
+						if (rest.length > 0) details.others = rest.map((m) => m.details);
+						return {
+							content: `Background agent group completed: ${label}\n\n${notifications}${trailer}`,
+							details,
+							...(delivered.length > 0 ? { delivered } : {}),
+							...(noticed.length > 0 ? { noticed } : {}),
+						};
+					},
+				});
+			}
+			widget.update();
+		},
+		30_000,
+		clock,
+	);
 
 	/** Helper: build event data for lifecycle events from an AgentRecord. */
 	function buildEventData(record: AgentRecord) {
@@ -2199,8 +2230,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			if (isKeyRelease(data) || foregroundHandoffs.size === 0 || !matchesKey(data, "ctrl+b")) return undefined;
 			// Listeners run before the focused component, so a dialog or the
 			// viewer's composer would lose its ctrl+b (cursor-left). The viewer has
-			// its own `b`.
-			if (!fleet.editorHasFocus()) return undefined;
+			// its own `b`. With FleetView off no widget is mounted to read the focus
+			// from, so the key is claimed whenever a call is running.
+			if (isFleetViewEnabled() && !fleet.editorHasFocus()) return undefined;
 			const sent = sendForegroundToBackground(foregroundHandoffs.keys());
 			if (sent > 0) ui.notify(`Sent ${sent === 1 ? "1 agent" : `${sent} agents`} to the background.`, "info");
 			return { consume: true };
@@ -2216,6 +2248,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		return mode === "always" || mode === "hidden" ? mode : "auto";
 	}
 
+	/** Agents the previous instance of this session left running (/reload, /new, ...). */
+	const runningDetached = () => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.());
 	// Claude Code-style FleetView: navigable list of main + subagents below the editor.
 	// The trailing arguments keep a conversation overlay opened here identical to
 	// one opened from `/agents`: same settings on the way in, same persist out.
@@ -2228,8 +2262,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		getFullscreenScrollbar,
 		backgroundActionFor,
 		isShowModelEnabled,
-		// Agents the previous instance of this session left running (/reload, /new, ...).
-		() => listRunningDetached(currentCtx?.sessionManager?.getSessionFile?.()),
+		runningDetached,
 		clock,
 	);
 	fleet.setParkedSource(
@@ -2279,10 +2312,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
-	/** What the Agent tool row reads at render time, so its summary stays live. */
+	/**
+	 * What the Agent tool row reads at render time, so its summary stays live. A reload leaves
+	 * this activation's manager empty while the agents it started keep running in the previous
+	 * one, so a row for one of those reads the survivor's record and activity, as FleetView does.
+	 */
+	const survivor = (id: string) => runningDetached().find((detached) => detached.record.id === id);
 	const agentRowLive: AgentRowLive = {
-		getRecord: (id) => manager.getRecord(id),
-		getActivity: (id) => agentActivity.get(id),
+		getRecord: (id) => manager.getRecord(id) ?? survivor(id)?.record,
+		getSaved: (id) => manager.getEvictedNote(id),
+		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,
 	};
 	let fleetViewEnabled = true;
@@ -2480,6 +2519,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		outbox.onTurnEnd(event.message.role === "assistant" ? event.message.stopReason : undefined);
 	});
 	pi.on("agent_end", () => outbox.onAgentEnd());
+	/** The pending agents the last settle notice reported; empty once none of them is pending. */
+	let reportedPending = new Set<string>();
 	pi.on("agent_settled", () => {
 		outbox.onAgentEnd();
 		// The run is over but owned agents are not: say so, and say what will
@@ -2488,8 +2529,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// `session_shutdown`, and pi settles a run only inside a live session, so
 		// it is defined here.
 		const pending = manager.ownedPending();
-		const message = formatOwnedPendingNotice(pending);
-		if (message) currentCtx?.ui.notify(message, pending.notifying > 0 ? "info" : "warning");
+		// Said once per set of agents: every later run that ends with only agents already
+		// reported would repeat it word for word. An agent that was not pending then is news.
+		const news = pending.ids.some((id) => !reportedPending.has(id));
+		reportedPending = new Set(pending.ids);
+		if (news) currentCtx?.ui.notify(formatOwnedPendingNotice(pending), pending.notifying > 0 ? "info" : "warning");
 	});
 
 	/** Build the full type list text dynamically from available agents only. */
@@ -2839,81 +2883,104 @@ Terse command-style prompts produce shallow, generic work.
 		renderCall(args, theme, context) {
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
-			// A badge closes its own background, which would clear the row tint for the
-			// rest of the line, so the badge restores it when painted. During /export
+			// A collapsed row that did not fail is a quiet line: no tint, the indent and
+			// status bullet of collapsed tool activity (so no `Interacted with` and no
+			// second status icon), muted words and the agent name as the one accent.
+			// A configured agent color is that accent, as text instead of a badge.
+			// A failed, blocked or expanded row keeps its tinted block. There a badge
+			// closes its own background, which would clear the row tint for the rest
+			// of the line, so the badge restores it when painted. During /export
 			// HTML snapshots, return the raw call view unwrapped so HTML export CSS owns
 			// padding and block background without leading/trailing space padding or
 			// toolPendingBg (#1782).
 			const state = context.state as AgentRowState | undefined;
-			const isExportSnapshot = Boolean(
-				(context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) ||
-					state?.exportSnapshot,
-			);
-			if (state && isExportSnapshot) state.exportSnapshot = true;
-			const bgToken = agentRowBgToken(context);
+			const exportSnapshot = isExportCall(context) || Boolean(state?.exportSnapshot);
+			if (state && exportSnapshot) state.exportSnapshot = true;
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const rowBackground = hasAgentBadge(subagentType) && !isExportSnapshot ? theme.getBgAnsi(bgToken) : "";
+			const muted = (text: string) => theme.fg("muted", text);
 			const desc = typeof args.description === "string" ? args.description : "";
-			const name = renderAgentName(subagentType, theme, {
-				fallbackColor: "toolTitle",
-				restoreBackground: rowBackground || undefined,
-				bold: true,
-			});
 			const requestedName = typeof args.name === "string" ? args.name : undefined;
 			const requestedResume = typeof args.resume === "string" ? args.resume : undefined;
 			const prompt = context.expanded && typeof args.prompt === "string" ? args.prompt : undefined;
-			// Stock Pi renders the call and result separately. Both components share
-			// state, so the call can display the live result on the same line.
-			const callView = new AgentCallView(
-				() => {
-					const record = state?.agentRowDetails?.agentId
-						? agentRowLive.getRecord(state.agentRowDetails.agentId)
-						: undefined;
-					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
-					const identity = formatInteractionIdentity(handle, requestedResume);
-					return `${context.expanded ? "▾" : "▸"} Interacted with ${name}${identity}${desc ? `  ${theme.fg("muted", desc)}` : ""}`;
-				},
-				prompt,
-				theme,
-				state
-					? () =>
-							state.agentRowDetails ? agentRowSummary(state.agentRowDetails, agentRowLive, theme, clock.now()) : ""
-					: undefined,
-				state
-					? () => {
-							if (state.agentRowDetails) state.summaryPainted = true;
-						}
-					: undefined,
-			);
-			if (isExportSnapshot) return callView;
-			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
+			// Stock Pi renders the call before the result it shares state with, so whether the
+			// run failed, and with it the whole look of the row, is read when the row is drawn.
+			return deferredRow(() => {
+				const details = state?.agentRowDetails;
+				const failed = context.isError || isFailedAgentRow(details, agentRowLive, theme);
+				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
+				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
+				const tinted = !exportSnapshot && !quiet;
+				const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
+				const name = renderAgentName(subagentType, theme, {
+					fallbackColor: quiet ? "accent" : "toolTitle",
+					plain: quiet,
+					restoreBackground: rowTint || undefined,
+					bold: true,
+				});
+				// Both components share state, so the call can display the live result on the same line.
+				const callView = new AgentCallView(
+					() => {
+						const record = details?.agentId ? agentRowLive.getRecord(details.agentId) : undefined;
+						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
+						const identity = formatInteractionIdentity(handle, requestedResume);
+						return {
+							marker: quiet
+								? agentRowBullet(details, agentRowLive, theme, state?.rejected)
+								: context.expanded
+									? "▾"
+									: "▸",
+							target: name + (quiet && identity ? muted(identity) : identity),
+							description: desc ? muted(desc) : "",
+							quiet: quiet ? muted : undefined,
+							background: rowTint || undefined,
+							stateWidth: details && agentRowStateWidth(details, agentRowLive, theme, clock.now(), !quiet),
+						};
+					},
+					prompt,
+					theme,
+					state
+						? (width) => (details ? agentRowSummary(details, agentRowLive, theme, clock.now(), width, !quiet) : "")
+						: undefined,
+					state
+						? () => {
+								if (details) state.summaryPainted = true;
+							}
+						: undefined,
+				);
+				if (exportSnapshot) return callView;
+				if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
+				return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
+			});
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
-			const details = result.details as AgentDetails | undefined;
+			const given = result.details as Partial<AgentDetails> | undefined;
+			// Only a run with a status the row can draw is summarized. Pi reports pre-execution
+			// failures (extension block, abort, argument validation) as `{ content: [reason],
+			// details: {} }` with isError set, and a refused dispatch carries no run at all:
+			// those show the reason instead of an invented status (#199). So does anything else
+			// ("queued", or a status added later): raw text beats guessing at one.
+			const details =
+				!renderContext.isError && given?.status !== undefined && AGENT_ROW_STATUSES.has(given.status)
+					? (given as AgentDetails)
+					: undefined;
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
-				state.agentRowDetails = renderContext.isError ? undefined : details;
+				state.agentRowDetails = details;
+				state.rejected = !renderContext.isError && isRejectedDispatch(given);
 				state.summaryPainted = false;
 			}
+			const failed = renderContext.isError || isFailedAgentRow(details, agentRowLive, theme);
 			const wrapResult = (inner: Text | AgentResultView) =>
 				state?.exportSnapshot
 					? inner
-					: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
-							theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
-						);
+					: isQuietAgentRow({ expanded, isError: failed })
+						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
+						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
+								theme.bg(agentRowBgToken({ isPartial, isError: failed }), line),
+							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-			// Pi reports pre-execution failures (extension block, abort, argument
-			// validation) as `{ content: [reason], details: {} }` with isError set —
-			// no status to render, so show the reason instead of inventing one (#199).
-			if (renderContext.isError || !details?.status) {
-				return wrapResult(new Text(text, 0, 0));
-			}
-			// Anything else ("queued", or a status added later) has no rendering of
-			// its own — raw text beats guessing at one.
-			if (!AGENT_ROW_STATUSES.has(details.status)) {
-				return wrapResult(new Text(text, 0, 0));
-			}
+			if (!details) return wrapResult(new Text(text, 0, 0));
 
 			keepRowTicking(renderContext, details, agentRowLive, clock);
 			return wrapResult(
@@ -2949,7 +3016,7 @@ Terse command-style prompts produce shallow, generic work.
 			// but the parameter is required by the schema — so gating it here would
 			// make a live agent unresumable the moment its type is deleted, disabled,
 			// or gains a case-clashing sibling. Only a real spawn is gated.
-			if (!dispatch.ok && !params.resume) return textResult(dispatch.message);
+			if (!dispatch.ok && !params.resume) return rejectedResult(dispatch.message);
 			const subagentType = dispatch.ok ? dispatch.type : rawType;
 			// What the caller actually asked for, named once: `fellBackFrom` is "" for
 			// a blank request, so reading it inline invites the `??`-vs-`||` slip that
@@ -3132,33 +3199,33 @@ Terse command-style prompts produce shallow, generic work.
 			// ---- Schedule: register a job, don't spawn now ----
 			if (params.schedule) {
 				if (!isSchedulingEnabled()) {
-					return textResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
+					return rejectedResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
 				}
 				if (params.resume) {
-					return textResult("Cannot combine `schedule` with `resume` — schedules create fresh agents.");
+					return rejectedResult("Cannot combine `schedule` with `resume` — schedules create fresh agents.");
 				}
 				if (params.inherit_context) {
-					return textResult(
+					return rejectedResult(
 						"Cannot combine `schedule` with `inherit_context` — there is no parent conversation at fire time.",
 					);
 				}
 				if (params.run_in_background === false) {
-					return textResult(
+					return rejectedResult(
 						"Cannot combine `schedule` with `run_in_background: false` — scheduled jobs always run in background.",
 					);
 				}
 				if (cwd !== undefined) {
-					return textResult("Cannot combine `schedule` with `cwd` — scheduled jobs run in the session cwd.");
+					return rejectedResult("Cannot combine `schedule` with `cwd` — scheduled jobs run in the session cwd.");
 				}
 				if (requiredTools !== undefined) {
-					return textResult("Cannot combine `schedule` with `required_tools`.");
+					return rejectedResult("Cannot combine `schedule` with `required_tools`.");
 				}
 				if (!scheduler.isActive()) {
-					return textResult(
+					return rejectedResult(
 						"Scheduler is not active in this session yet. Try again after the session has fully started.",
 					);
 				}
-				if (planningNow(pi.events)) return textResult(PLAN_SCHEDULE_REFUSAL);
+				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
 					const job = scheduler.addJob({
 						name: params.description as string,
@@ -3182,7 +3249,7 @@ Terse command-style prompts produce shallow, generic work.
 							`Manage via /agents → Scheduled jobs.`,
 					);
 				} catch (err) {
-					return textResult(errorMessage(err));
+					return rejectedResult(errorMessage(err));
 				}
 			}
 
@@ -3598,7 +3665,7 @@ Terse command-style prompts produce shallow, generic work.
 					agentId: fgId,
 					activity:
 						queuedAhead === undefined
-							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall)
+							? describeActivity(fgState.activeTools, fgState.responseText, fgState.modelCall, clock.now(), false)
 							: `queued — waiting for a foreground slot${queuedAhead > 0 ? ` (${queuedAhead} ahead)` : ""}`,
 					spinnerFrame: spinnerFrame % SPINNER.length,
 					// One hint per batch, as in Claude Code: on the earliest call still

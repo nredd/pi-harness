@@ -7,7 +7,9 @@ import { createPlanContext } from "./fixtures/support.ts";
 type InteractiveUi = typeof import("../src/interactive-ui.ts");
 
 test("action controller forwards saved, ready, and current menu callbacks with their original ownership", async () => {
-	const context = createPlanContext({ hasUI: true });
+	const context = createPlanContext({ hasUI: true, mode: "rpc" });
+	// /plan reaches the current menu only while no plan is ready.
+	let latestPlan: string | undefined = "# Plan";
 	const owner = new AbortController();
 	const action = new AbortController();
 	const calls: string[] = [];
@@ -28,6 +30,7 @@ test("action controller forwards saved, ready, and current menu callbacks with t
 			assert.equal(await menu.exportPlan("saved.md", action.signal), true);
 		},
 		async showReadyPlanMenu(_ctx, menu) {
+			assert.equal(menu.statusText, undefined);
 			assert.equal(menu.getExportDestination(), destination);
 			menu.show();
 			await menu.implementHere();
@@ -41,25 +44,15 @@ test("action controller forwards saved, ready, and current menu callbacks with t
 			current = true;
 		},
 		async showPlanModeMenu(_ctx, menu) {
-			assert.equal(menu.getExportDestination(), destination);
-			menu.show();
+			assert.equal(menu.statusText, "ready");
 			menu.finalize();
-			await menu.implementHere();
-			menu.save();
 			menu.stay();
 			menu.exit();
-			assert.equal(await menu.exportPlan("current.md", action.signal), true);
 		},
 	};
 	const controller = createPlanActionController({
 		loadInteractiveUi: async () => ui as InteractiveUi,
-		getState: () => ({
-			enabled: true,
-			awaitingAction: true,
-			declinedPlans: 0,
-			latestPlan: "# Plan",
-			workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-		}),
+		armPresentation: () => ({ ready: latestPlan !== undefined, isCurrent: () => true, release: () => undefined }),
 		captureLifecycle: () => ({ signal: owner.signal, isCurrent: () => current }),
 		statusText: () => "ready",
 		getThinkingLevel: () => "medium",
@@ -101,6 +94,7 @@ test("action controller forwards saved, ready, and current menu callbacks with t
 	});
 	await controller.showSaved(context.ctx);
 	await controller.showReady(context.ctx, () => true);
+	latestPlan = undefined;
 	await controller.showCurrent(context.ctx);
 	const headless = createPlanContext({ hasUI: false });
 	await controller.showCurrent(headless.ctx);
@@ -118,13 +112,9 @@ test("action controller forwards saved, ready, and current menu callbacks with t
 		"exit",
 		"fresh",
 		"ready.md",
-		"show",
 		"finalize",
-		"here",
-		"save",
 		"stay",
 		"exit",
-		"current.md",
 	]);
 });
 

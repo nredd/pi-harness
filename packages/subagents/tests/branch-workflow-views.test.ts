@@ -111,7 +111,7 @@ describe("workflow session entry", () => {
 	});
 
 	it("draws nothing for an entry that carries no data", () => {
-		expect(renderWorkflowEntryCard(undefined, plainTheme)).toBeUndefined();
+		expect(renderWorkflowEntryCard(undefined, plainTheme, false)).toBeUndefined();
 	});
 });
 

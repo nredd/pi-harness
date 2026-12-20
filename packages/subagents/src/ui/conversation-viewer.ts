@@ -34,15 +34,22 @@ import type { Theme } from "./agent-widget.ts";
 import {
 	type AgentActivity,
 	buildInvocationTags,
-	describeActivity,
-	fgPreservingNestedStyles,
+	fgRuns,
+	fitActivity,
 	formatCost,
 	formatDuration,
 	formatSessionTokens,
 	getPromptModeLabel,
+	type StyledRun,
 } from "./agent-widget.ts";
 import { fallbackFlag } from "./fallback-flag.ts";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.ts";
+
+/** The stock `ToolCall` declares a required `name`; a stored call may lack it, or carry `toolName` instead. */
+interface StoredToolCall {
+	name?: string;
+	toolName?: string;
+}
 
 /** Base lines consumed by chrome: top border + header + header sep + footer sep + footer + bottom border. */
 const CHROME_LINES_BASE = 6;
@@ -58,7 +65,7 @@ export function getConversationOverlayOptions(tui: Pick<TUI, "mode">): OverlayOp
 		: { anchor: "center", width: "90%", maxHeight: `${VIEWPORT_HEIGHT_PCT}%` };
 }
 
-/** Ticks the header and activity line forward while an agent runs, so `thinking · 2m41s` keeps counting. */
+/** Ticks the header and activity line forward while an agent runs, so `thinking · call 2m41s` keeps counting. */
 const LIVE_TICK_MS = 1000;
 
 /**
@@ -80,6 +87,9 @@ export interface ViewerBackgroundAction {
 	send(): void;
 }
 
+/** The manager returns false when the agent stopped accepting messages. */
+type SteerHandler = (message: string) => boolean | void;
+
 /** Cycle order for the viewer's `m` key. */
 const MARKDOWN_MODES: readonly ViewerMarkdownMode[] = ["off", "assistant", "all"];
 
@@ -89,6 +99,9 @@ const MARKDOWN_MODE_LABELS: Record<ViewerMarkdownMode, string> = {
 	assistant: "md",
 	all: "md+",
 };
+
+/** The armed stop action, spelled out while it fits beside `Esc`. */
+const STOP_CONFIRM = "x again to STOP";
 
 /**
  * Both options keep the renderer from *rewriting* source that only looks like
@@ -225,7 +238,7 @@ export class ConversationViewer implements Component, Focusable {
 	private theme: Theme;
 	private done: (result: undefined) => void;
 	private onStop?: () => void;
-	private onSteer?: (message: string) => void;
+	private onSteer?: SteerHandler;
 	private showCost: boolean;
 	private viewerMarkdown?: () => ViewerMarkdownMode;
 	private onMarkdownMode?: (mode: ViewerMarkdownMode) => void;
@@ -243,7 +256,7 @@ export class ConversationViewer implements Component, Focusable {
 		/** User keybindings from `ctx.ui.custom()`. Omitted → hardcoded defaults. */
 		keybindings?: ViewerKeybindings,
 		/** Send a steering message to the agent. Omitted → no compose affordance. */
-		onSteer?: (message: string) => void,
+		onSteer?: SteerHandler,
 		/**
 		 * Whether the header shows an estimated cost after the token count. Read
 		 * once, at construction: the overlay is opened from a menu, so the setting
@@ -556,7 +569,7 @@ export class ConversationViewer implements Component, Focusable {
 						: th.fg("dim", "○");
 		const duration = formatDuration(this.record.startedAt, this.record.completedAt, this.clock.now());
 
-		const headerParts: string[] = [duration];
+		const headerParts: StyledRun[] = [duration];
 		const toolUses = this.activity?.toolUses ?? this.record.toolUses;
 		if (toolUses > 0) headerParts.unshift(`${toolUses} tool${toolUses === 1 ? "" : "s"}`);
 		// Spend from the record, context from the live session: the record is the
@@ -565,14 +578,14 @@ export class ConversationViewer implements Component, Focusable {
 		const tokens = getLifetimeTotal(this.record.lifetimeUsage);
 		if (tokens > 0) {
 			const percent = getSessionContextPercent(this.activity?.session);
-			headerParts.push(formatSessionTokens(tokens, percent, th, this.record.compactionCount));
+			headerParts.push({ styled: formatSessionTokens(tokens, percent, th, this.record.compactionCount) });
 		}
 		const cost = this.showCost ? formatCost(getLifetimeCost(this.record.lifetimeUsage)) : "";
 		if (cost) headerParts.push(cost);
 
 		lines.push(
 			row(
-				`${statusIcon} ${renderAgentName(this.record.type, th, { bold: true })}${modeTag}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${fgPreservingNestedStyles(th, "dim", headerParts.join(" · "))}`,
+				`${statusIcon} ${renderAgentName(this.record.type, th, { bold: true })}${modeTag}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${fgRuns(th, "dim", headerParts, " · ")}`,
 			),
 		);
 		const invocationLine = this.invocationLine();
@@ -636,34 +649,49 @@ export class ConversationViewer implements Component, Focusable {
 		} else {
 			lines.push(hrMid);
 		}
+		// Keep complete controls. A clipped shortcut is neither legible nor clickable.
+		const align = (left: string, right: string) => {
+			const gap = innerW - visibleWidth(left) - visibleWidth(right);
+			return gap > 0 ? left + " ".repeat(gap) + right : undefined;
+		};
+		const escapeHint = (label: string, reserve: number) => {
+			if (innerW < 3) return "";
+			const text = innerW < label.length + reserve ? "Esc" : label;
+			footerActions.push({ label: text, key: "\x1b" });
+			return text;
+		};
 		if (this.composer) {
 			// Composer row: the Input renders its own `> ` prompt and cursor.
 			this.composer.focused = this.focused;
 			// Input always renders exactly one row.
 			lines.push(row(this.composer.render(innerW)[0]!));
-			footerActions.push({ label: "Enter send", key: "\r" }, { label: "Esc cancel", key: "\x1b" });
-			const composeHint = th.fg("dim", "Enter send · Esc cancel");
-			const composeLeft = th.fg("accent", "✎ steer");
-			const composeGap = Math.max(1, innerW - visibleWidth(composeLeft) - visibleWidth(composeHint));
-			lines.push(row(composeLeft + " ".repeat(composeGap) + composeHint));
+			const active = this.canSteer();
+			if (active) footerActions.push({ label: "Enter send", key: "\r" });
+			// A draft that can no longer be sent says so before its way out spells `discard`:
+			// the hint shortens to `Esc` first, then the mark to its word.
+			const unsent = active ? undefined : ["✎ unsent", "unsent"].find((mark) => innerW > visibleWidth(mark) + 3);
+			const reserve = unsent ? visibleWidth(unsent) + 1 : 0;
+			const cancel = th.fg("dim", escapeHint(active ? "Esc cancel" : "Esc discard", reserve));
+			const composeHint = th.fg("dim", footerActions.map((action) => action.label).join(" · "));
+			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", unsent ?? "");
+			lines.push(row(align(composeLeft, composeHint) ?? (visibleWidth(composeHint) <= innerW ? composeHint : cancel)));
 		} else {
-			// Actions on the left, navigation on the right. The scroll hint keeps its
-			// full key list so the less-obvious bindings stay discoverable; it leads
-			// the right group so "Esc close" is the only part that truncates first.
 			const sep = th.fg("dim", " · ");
 			if (this.canSteer()) footerActions.push({ label: "Enter steer", key: "\r" });
 			// Abbreviated for the same reason as the Markdown group below.
 			if (this.canSendToBackground()) footerActions.push({ label: "b bg", key: "b" });
 			if (this.isStoppable()) {
-				footerActions.push({ label: this.stopArmed ? "x again to STOP" : "x stop", key: "x" });
+				// Armed, the confirmation shortens before it would leave the row: with `Esc` beside it.
+				const confirm = innerW > STOP_CONFIRM.length + 3 ? STOP_CONFIRM : "x again";
+				footerActions.push({ label: this.stopArmed ? confirm : "x stop", key: "x" });
 			}
 			// Abbreviated (`raw`/`md`/`md+`) because the idle footer is already full
-			// at 80 columns with steer + stop present, and this group has no
-			// degradation step below "drop the line-count readout".
+			// at 80 columns with steer + stop present.
 			footerActions.push({ label: `m ${MARKDOWN_MODE_LABELS[this.markdownMode()]}`, key: "m" });
 			const actions = footerActions.map((a) => th.fg(a.key === "x" && this.stopArmed ? "error" : "dim", a.label));
-			footerActions.push({ label: "Esc close", key: "\x1b" });
-			const footerRight = th.fg("dim", "↑↓ scroll · PgUp/PgDn or Shift+↑↓ · Esc close");
+			const confirmation = actions[footerActions.findIndex((action) => action.key === "x" && this.stopArmed)];
+			const close = th.fg("dim", escapeHint("Esc close", confirmation ? visibleWidth(confirmation) + 1 : 0));
+			const navigation = th.fg("dim", "↑↓ scroll · PgUp/PgDn or Shift+↑↓ · ") + close;
 
 			// Prepend the line-count/scroll-% readout only when there's spare width —
 			// it's the first thing dropped so it never crowds out the hints.
@@ -673,11 +701,21 @@ export class ConversationViewer implements Component, Focusable {
 					: `${Math.round(((visibleStart + viewportHeight) / contentLines.length) * 100)}%`;
 			const count = th.fg("dim", `${contentLines.length} lines · ${scrollPct}`);
 			const withCount = [count, ...actions].join(sep);
-			const footerLeft =
-				visibleWidth(withCount) + visibleWidth(footerRight) + 1 <= innerW ? withCount : actions.join(sep);
-
-			const footerGap = Math.max(1, innerW - visibleWidth(footerLeft) - visibleWidth(footerRight));
-			lines.push(row(footerLeft + " ".repeat(footerGap) + footerRight));
+			// Keep the confirmation under the pointer while the preceding controls fit.
+			while (actions.length && !align(actions.join(sep), close)) {
+				if (actions.at(-1) === confirmation) actions.shift();
+				else actions.pop();
+			}
+			const left = actions.join(sep);
+			lines.push(
+				row(
+					align(withCount, navigation) ??
+						align(left, navigation) ??
+						align(left, th.fg("dim", "↑↓ scroll · ") + close) ??
+						align(left, close) ??
+						close,
+				),
+			);
 		}
 		if (!this.fullscreen) {
 			lines.push(hrBot);
@@ -778,8 +816,14 @@ export class ConversationViewer implements Component, Focusable {
 		input.focused = true;
 		input.onSubmit = (value: string) => {
 			const message = value.trim();
-			this.composer = undefined;
-			if (message) this.onSteer?.(message);
+			const send = this.onSteer;
+			if (!message) this.composer = undefined;
+			else if (send && this.canSteer()) {
+				// A stale viewer can still show a running record after its manager
+				// has released it. Keep the draft and retire that send action.
+				if (send(message) === false) this.onSteer = undefined;
+				else this.composer = undefined;
+			}
 			this.tui.requestRender();
 		};
 		input.onEscape = () => {
@@ -861,7 +905,8 @@ export class ConversationViewer implements Component, Focusable {
 				for (const c of msg.content) {
 					if (c.type === "text" && c.text) textParts.push(c.text);
 					else if (c.type === "toolCall") {
-						toolCalls.push((c as any).name ?? (c as any).toolName ?? "unknown");
+						const call: StoredToolCall = c;
+						toolCalls.push(call.name ?? call.toolName ?? "unknown");
 					}
 				}
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
@@ -882,14 +927,13 @@ export class ConversationViewer implements Component, Focusable {
 				lines.push(th.fg("dim", "[Result]"));
 				lines.push(...(mode === "all" ? this.markdownLines(msg, text, width, true) : this.rawLines(text, width, true)));
 				if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
-			} else if ((msg as any).role === "bashExecution") {
-				const bash = msg as any;
+			} else if (msg.role === "bashExecution") {
 				if (needsSeparator) lines.push(th.fg("dim", "───"));
-				lines.push(truncateToWidth(th.fg("muted", `  $ ${bash.command}`), width));
-				if (bash.output?.trim()) {
+				lines.push(truncateToWidth(th.fg("muted", `  $ ${msg.command}`), width));
+				if (msg.output.trim()) {
 					// Same cap as a tool result, never Markdown: command output is the one
 					// thing here that is definitionally not authored as Markdown.
-					const { text, elided } = capResult(bash.output.trim());
+					const { text, elided } = capResult(msg.output.trim());
 					lines.push(...this.rawLines(text, width, true));
 					if (elided) lines.push(truncateToWidth(th.fg("dim", truncationNote(elided)), width));
 				}
@@ -918,12 +962,7 @@ export class ConversationViewer implements Component, Focusable {
 
 		// Streaming indicator for running agents
 		if (this.record.status === "running" && this.activity) {
-			const act = describeActivity(
-				this.activity.activeTools,
-				this.activity.responseText,
-				this.activity.modelCall,
-				this.clock.now(),
-			);
+			const act = fitActivity(this.activity, this.clock.now(), width - 2);
 			lines.push("");
 			lines.push(truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
 		}

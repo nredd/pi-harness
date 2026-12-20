@@ -1,11 +1,18 @@
 /** Read lookup diagnostics and resume metadata from the saved parent branch. */
 import { capRetained, type EvictedNote } from "./agent-manager.ts";
+import type { ModelFallback } from "./model-resolver.ts";
+import { isTierDisclosure } from "./model-tiers.ts";
 
 interface SavedAgentNote extends EvictedNote {
 	handle: string;
 	alias?: string;
 	previousId?: string;
 	completedAt: number;
+}
+
+/** Whether saved data has the one field every {@link ModelFallback} carries. */
+function isSavedFallback(raw: unknown): raw is ModelFallback {
+	return !!raw && typeof raw === "object" && typeof (raw as Partial<ModelFallback>).input === "string";
 }
 
 /** Validate saved custom-entry data before handing it to the eviction-note index. */
@@ -44,5 +51,8 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 		...(transcript ? { transcript } : {}),
 		...(typeof row.result === "string" ? { result: capRetained(row.result, transcript) } : {}),
 		...(typeof row.error === "string" ? { error: capRetained(row.error, transcript) } : {}),
+		// The route the run ended on, so a replayed row and a later lookup disclose it as the live ones did.
+		...(isSavedFallback(row.modelFallback) ? { modelFallback: row.modelFallback } : {}),
+		...(isTierDisclosure(row.modelTier) ? { modelTier: row.modelTier } : {}),
 	};
 }

@@ -3,7 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as kit from "@narumitw/pi-tui-kit";
 import { test, vi } from "vitest";
 import { showActiveImplementationMenu } from "../src/active-implementation-menu.ts";
-import { showPlanModeMenu, showReadyPlanMenu } from "../src/plan-action-menus.ts";
+import { showReadyPlanMenu } from "../src/plan-action-menus.ts";
 import { showPlanLaunchMenu } from "../src/plan-launch-menu.ts";
 import { showSavedPlanMenu } from "../src/saved-plan-menu.ts";
 import { showPlanModeSettings } from "../src/settings-menu.ts";
@@ -41,6 +41,34 @@ test("settings adapters reject unknown thinking values and absent tools without 
 		});
 		assert.equal(checked, 3);
 		assert.deepEqual(context.notifications, []);
+	} finally {
+		vi.restoreAllMocks();
+	}
+});
+
+test("the settings screen lists the active Plan policy under its defaults note", async () => {
+	const context = createPlanContext({ hasUI: true });
+	const shown: string[][] = [];
+	try {
+		vi.spyOn(kit, "runMenu").mockImplementation(async (ctx, definition, options) => {
+			const menu = definition as kit.MenuDefinition<unknown, string, string, ExtensionContext>;
+			const state = await options.getState({ ctx, signal: new AbortController().signal });
+			const screen = menu.screens.settings?.({ state }) as { lines: readonly string[] };
+			shown.push(screen.lines.slice(1));
+			return { kind: "closed", reason: "close" };
+		});
+		for (const activePolicy of [undefined, "Active Plan policy allows: read,\u001b[31m grep\u001b[0m."]) {
+			await showPlanModeSettings(context.ctx, {
+				tools: [],
+				signal: new AbortController().signal,
+				isCurrent: () => true,
+				readSettings: async () => ({ kind: "missing" }),
+				onSaved: () => assert.fail("nothing was saved"),
+				...(activePolicy ? { activePolicy } : {}),
+			});
+		}
+		const note = "Plan defaults apply to the next workflow; reinjection and export choices apply to their next action.";
+		assert.deepEqual(shown, [[note], [note, "Active Plan policy allows: read, grep."]]);
 	} finally {
 		vi.restoreAllMocks();
 	}
@@ -195,14 +223,12 @@ test("every export action sends a missing value to the default destination and r
 		signal: new AbortController().signal,
 		isCurrent: () => true,
 		statusText: "ready",
-		hasReadyPlan: true,
 		planThinkingLevel: "medium" as const,
 		planModel: { model: undefined, label: "same as plan" as const },
 		implementationOutcome: () => "",
 		getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
 		edit: async () => undefined,
 		show: () => undefined,
-		finalize: () => undefined,
 		implementHere: () => undefined,
 		implementFresh: () => undefined,
 		exportPlan,
@@ -216,7 +242,6 @@ test("every export action sends a missing value to the default destination and r
 	const menus: [string, (ctx: ExtensionContext, options: ReturnType<typeof menuOptions>) => Promise<unknown>][] = [
 		["active", (ctx, options) => showActiveImplementationMenu(ctx, options)],
 		["saved", (ctx, options) => showSavedPlanMenu(ctx, options)],
-		["plan", (ctx, options) => showPlanModeMenu(ctx, options)],
 		["ready", (ctx, options) => showReadyPlanMenu(ctx, options)],
 	];
 	for (const [name, show] of menus) {

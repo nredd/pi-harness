@@ -1,5 +1,4 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
 import { recordOf } from "./util.ts";
 
@@ -8,6 +7,8 @@ export interface TranscriptVisibility {
 	showCacheWarming?: () => boolean;
 	showCacheMisses?: () => boolean;
 	showReasoningDrops?: () => boolean;
+	/** Whether Pi draws a row for the thinking of an assistant message: the text, or a label in its place. */
+	showThinking?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
 }
 
@@ -19,32 +20,26 @@ export interface HistoricalMemberSeed {
 	toolName: string;
 	/** Tool arguments recorded in the transcript. */
 	args: unknown;
-	/** Timestamp (ms) when the call appeared in the transcript. */
+	/** Time (ms) the call could start: the end of the assistant response that made it. */
 	startedAt: number;
+	/** Time (ms) its result was created, once one is saved. */
+	finishedAt?: number;
 }
 
-/** Seed data for one historical tool group, including a trailing single call. */
+/** Seed data for one historical activity row: a run of calls, or one call on its own. */
 export interface HistoricalGroupSeed {
 	/** Only the trailing run, with no visible boundary after it, can accept more calls. */
 	open?: boolean;
 	/** Ordered group members. */
 	members: HistoricalMemberSeed[];
-	/** Timestamp (ms) of the first member call. */
-	startedAt: number;
-	/** Timestamp (ms) of the final member call or result. */
-	endedAt: number;
 }
 
 /** Result of scanning compacted session history for tool grouping boundaries. */
 export interface HistoricalPlan {
 	/** Every tool call id visible in the history, including standalone calls. */
 	toolCallIds: Set<string>;
-	/** Runs of two or more calls, plus the trailing unbroken run, which stays open for the next call. */
+	/** Every activity row. The trailing unbroken run stays open for the next call. */
 	groups: HistoricalGroupSeed[];
-}
-
-interface PlannedGroup extends HistoricalGroupSeed {
-	lastTimestamp: number;
 }
 
 /** Fields needed to replay a streamed call before its message is persisted. */
@@ -76,21 +71,39 @@ function timestampOf(value: unknown, fallback: number): number {
 	return fallback;
 }
 
-function noteTimestamp(group: PlannedGroup | undefined, timestamp: number): void {
-	if (group && timestamp > group.lastTimestamp) group.lastTimestamp = timestamp;
+/**
+ * When the calls of an assistant message could start: the end of its response.
+ * A live turn and its replay read the same stored fields, so a run's duration
+ * survives a reload. A message saved without a duration, as legacy ones are,
+ * counts from the start of its request: the entry is written later than the live
+ * clock reads, so neither can stand in. Only a message with no time of its own
+ * falls back to the caller's clock.
+ */
+export function callsReadyAt(message: unknown, fallback: number): number {
+	const { timestamp, durationMs } = recordOf(message) ?? {};
+	if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return fallback;
+	const ended = timestamp + (typeof durationMs === "number" ? durationMs : 0);
+	return Number.isFinite(ended) ? ended : timestamp;
 }
 
-/** Close the current run, keeping its duration non-negative. */
-function endRun(group: PlannedGroup | undefined): undefined {
-	if (group) group.lastTimestamp = Math.max(group.lastTimestamp, group.startedAt);
-	return undefined;
+/** When a tool result message was created. */
+export function resultAt(message: unknown, fallback: number): number {
+	return timestampOf(recordOf(message)?.timestamp, fallback);
+}
+
+/** Milliseconds from the first call of a run to its last result. Calls that left the run do not count. */
+export function runSpan(members: readonly Pick<HistoricalMemberSeed, "startedAt" | "finishedAt">[]): number {
+	const [first] = members;
+	if (!first) return 0;
+	const end = members.reduce((latest, member) => Math.max(latest, member.finishedAt ?? member.startedAt), 0);
+	return end - first.startedAt;
 }
 
 /**
  * A visual boundary for grouping. This mirrors the live event rules and also
  * covers the summary/custom message roles that Pi renders while rebuilding chat.
  */
-export function messageBreaksGroup(message: unknown): boolean {
+export function messageBreaksGroup(message: unknown, visibility: TranscriptVisibility = {}): boolean {
 	const record = recordOf(message);
 	if (!record) return false;
 	const role = record.role;
@@ -104,9 +117,12 @@ export function messageBreaksGroup(message: unknown): boolean {
 	const content = record.content;
 	if (typeof content === "string") return content.trim().length > 0;
 	if (!Array.isArray(content)) return false;
+	// Pi draws thinking in the assistant row as it draws text, above the calls of the same message.
+	const thinking = visibility.showThinking?.() === true;
 	const prose = content.some((part) => {
 		const block = recordOf(part);
-		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
+		const text = block?.type === "text" ? block.text : thinking && block?.type === "thinking" ? block.thinking : "";
+		return typeof text === "string" && text.trim().length > 0;
 	});
 	// A failed turn with calls shows the failure on their rows. Without calls Pi adds an error line.
 	return prose || (turnFailed(message) && !content.some(isToolCall));
@@ -146,17 +162,16 @@ export function planHistoricalGroups(
 	nativeRow?: (toolCallId: string) => boolean,
 ): HistoricalPlan {
 	const toolCallIds = new Set<string>();
-	const groupsByKey = new Map<number, PlannedGroup>();
-	const groupByToolCallId = new Map<string, PlannedGroup>();
+	const planned: HistoricalGroupSeed[] = [];
+	const byToolCallId = new Map<string, { group: HistoricalGroupSeed; member: HistoricalMemberSeed }>();
 	const fallbackNow = Date.now();
-	let current: PlannedGroup | undefined;
-	let nextGroupKey = 1;
+	let current: HistoricalGroupSeed | undefined;
 
 	for (const entry of entries) {
 		const timestamp = timestampOf(entry.timestamp, fallbackNow);
 
 		if (entry.type !== "message") {
-			if (entryBreaksGroup(entry, visibility)) current = endRun(current);
+			if (entryBreaksGroup(entry, visibility)) current = undefined;
 			continue;
 		}
 
@@ -164,41 +179,32 @@ export function planHistoricalGroups(
 		const record = recordOf(message);
 		if (!record) continue;
 
-		if (messageBreaksGroup(message)) current = endRun(current);
+		if (messageBreaksGroup(message, visibility)) current = undefined;
 
 		if (record.role === "assistant") {
 			const content = record.content;
 			if (!Array.isArray(content)) continue;
 			const failed = turnFailed(message);
+			const startedAt = callsReadyAt(message, timestamp);
 			for (const part of content) {
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
 
 				if (failed || !isGroupKind(part.name) || nativeRow?.(part.id)) {
-					current = endRun(current);
+					current = undefined;
 					continue;
 				}
 
 				if (!current) {
-					current = {
-						members: [],
-						startedAt: timestamp,
-						endedAt: timestamp,
-						lastTimestamp: timestamp,
-					};
-					groupsByKey.set(nextGroupKey++, current);
+					current = { members: [] };
+					planned.push(current);
 				}
 
-				current.members.push({
-					id: part.id,
-					toolName: part.name,
-					args: part.arguments ?? {},
-					startedAt: timestamp,
-				});
-				groupByToolCallId.set(part.id, current);
-				noteTimestamp(current, timestamp);
+				const member = { id: part.id, toolName: part.name, args: part.arguments ?? {}, startedAt };
+				current.members.push(member);
+				byToolCallId.set(part.id, { group: current, member });
 			}
-			if (noticeMayFollow(visibility)) current = endRun(current);
+			if (noticeMayFollow(visibility)) current = undefined;
 			continue;
 		}
 
@@ -206,55 +212,38 @@ export function planHistoricalGroups(
 		const toolCallId = record.toolCallId;
 		if (typeof toolCallId !== "string") continue;
 
-		const group = groupByToolCallId.get(toolCallId);
-		if (!group) continue;
+		const tracked = byToolCallId.get(toolCallId);
+		if (!tracked) continue;
+		const { group, member } = tracked;
 		const isError = record.isError === true;
 		if (!hasImage(record.content) && !isError) {
-			noteTimestamp(group, timestamp);
+			member.finishedAt = resultAt(message, timestamp);
 			continue;
 		}
 
 		// Pi appends images outside the renderer and errors must never hide inside
-		// a collapsed activity card. Keep a valid prefix grouped, detach the
-		// image/errored member itself, and let later members form a fresh run.
-		for (const detach of group.members.flatMap((member, index) =>
-			member.id === toolCallId ? [buildDetachPlan(group.members, index, member)] : [],
-		)) {
-			groupByToolCallId.delete(detach.image.id);
-			group.members = [...detach.prefix];
-			if (!detach.keepPrefix) {
-				for (const member of group.members) groupByToolCallId.delete(member.id);
-				group.members = [];
-			}
+		// a collapsed activity card. Keep the calls before it in their run, detach the
+		// image/errored member itself, and let later members start a fresh run.
+		const index = group.members.indexOf(member);
+		const rest = group.members.slice(index + 1);
+		byToolCallId.delete(toolCallId);
+		group.members = group.members.slice(0, index);
 
-			let later: PlannedGroup | undefined;
-			if (detach.keepRest) {
-				later = {
-					members: [...detach.rest],
-					startedAt: detach.rest.slice(0, 1).reduce((_, member) => member.startedAt, group.startedAt),
-					endedAt: timestamp,
-					lastTimestamp: Math.max(timestamp, group.lastTimestamp),
-				};
-				groupsByKey.set(nextGroupKey++, later);
-				for (const member of detach.rest) groupByToolCallId.set(member.id, later);
-			} else {
-				for (const member of detach.rest) groupByToolCallId.delete(member.id);
-			}
-
-			if (current === group) current = later;
+		let later: HistoricalGroupSeed | undefined;
+		if (rest.length > 0) {
+			later = { members: rest };
+			planned.push(later);
+			for (const candidate of rest) byToolCallId.set(candidate.id, { group: later, member: candidate });
 		}
+
+		if (current === group) current = later;
 	}
 
 	const groups: HistoricalGroupSeed[] = [];
-	for (const group of groupsByKey.values()) {
-		const open = group === current;
-		if (!open && group.members.length < 2) continue;
-		groups.push({
-			open,
-			members: group.members,
-			startedAt: group.startedAt,
-			endedAt: Math.max(group.startedAt, group.lastTimestamp),
-		});
+	for (const group of planned) {
+		// A run that lost every call to a failure or an image draws no row of its own.
+		if (group.members.length === 0) continue;
+		groups.push({ open: group === current, members: group.members });
 	}
 
 	return { toolCallIds, groups };

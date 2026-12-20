@@ -128,6 +128,12 @@ export type PickResult =
 	  }
 	| { ok: false; blocked: Ineligible[]; resetAt?: number; evaluation: PolicyEvaluation };
 
+/** Where a session's next request would route, and why, for `/router status`. Absent `chosen` means exhausted. */
+export interface SessionForecast {
+	chosen?: string;
+	why: string;
+}
+
 /** Multi-line, human-readable form of a decision for `/router status`. */
 export function formatDecision(decision: RouteDecision): string {
 	const lines = [
@@ -423,6 +429,63 @@ export class Router {
 		return this.routeSelection(profile, { ...request, reason: request.reason }, env, onDecision);
 	}
 
+	/**
+	 * Cached-only selection for one request, shared by `route` and `forecast` so they cannot disagree. Legacy
+	 * continuations and balanced direct calls keep an eligible `previous` without scoring (`kept`).
+	 */
+	private select(
+		profile: Profile,
+		reason: Exclude<ModelRouteRequest["reason"], "retry">,
+		previous: ModelRef | undefined,
+		env: RouteEnv,
+	): { kept: { entry: ChainEntry; model: Model<Api> } } | { picked: PickResult } {
+		if (
+			!profile.policy &&
+			(reason === "continuation" || (reason === "direct" && profile.strategy === "balanced")) &&
+			previous
+		) {
+			const entry = profile.chain.find((item) => sameModel(item, previous));
+			if (entry && !this.blockedBy(previous, env)) {
+				const model = env.resolve(entry);
+				if (model) return { kept: { entry, model } };
+			}
+		}
+		return {
+			picked: this.pick(
+				profile,
+				env,
+				reason === "user" && profile.strategy === "balanced" ? previous : undefined,
+				profile.policy ? { reason, previous: previous ? refKey(previous) : undefined } : { reason: "user" },
+			),
+		};
+	}
+
+	/**
+	 * Where the session whose latest successful response came from `previous` routes its next `reason` request
+	 * (#1861). Runs the selection `route` runs, cached only: no decision, heat, affinity or error is produced.
+	 */
+	forecast(
+		profile: Profile,
+		reason: "user" | "continuation",
+		previous: ModelRef | undefined,
+		env: RouteEnv,
+	): SessionForecast {
+		const selected = this.select(profile, reason, previous, env);
+		const stays = "continuations stay on the model that last answered";
+		if ("kept" in selected) return { chosen: refKey(selected.kept.entry), why: `kept: ${stays}` };
+		const { picked } = selected;
+		if (!picked.ok) return { why: "every model is unavailable" };
+		const chosen = refKey(picked.entry);
+		if (picked.evaluation.override === "sticky")
+			return {
+				chosen,
+				why: `kept: ${reason === "continuation" ? stays : "this session stays on the model that last answered"}`,
+			};
+		if (previous && chosen === refKey(previous))
+			return { chosen, why: "kept: ranked first or within the switch margin" };
+		return { chosen, why: "ranked first" };
+	}
+
 	private routeSelection(
 		profile: Profile,
 		request: Omit<ModelRouteRequest, "reason"> & { reason: Exclude<ModelRouteRequest["reason"], "retry"> },
@@ -430,23 +493,9 @@ export class Router {
 		onDecision: typeof this.onDecision,
 	): ModelRoute {
 		const { reason, previous } = request;
-		if (
-			!profile.policy &&
-			(reason === "continuation" || (reason === "direct" && profile.strategy === "balanced")) &&
-			previous
-		) {
-			const entry = profile.chain.find((item) => sameModel(item, previous.model));
-			if (entry && !this.blockedBy(previous.model, env)) {
-				const model = env.resolve(entry);
-				if (model) return this.toRoute(entry, model, request.thinkingLevel);
-			}
-		}
-		const picked = this.pick(
-			profile,
-			env,
-			reason === "user" && profile.strategy === "balanced" ? previous?.model : undefined,
-			profile.policy ? { reason, previous: previous ? refKey(previous.model) : undefined } : { reason: "user" },
-		);
+		const selected = this.select(profile, reason, previous?.model, env);
+		if ("kept" in selected) return this.toRoute(selected.kept.entry, selected.kept.model, request.thinkingLevel);
+		const { picked } = selected;
 		if (!picked.ok) throw new ChainExhaustedError(profile.id, picked.blocked, picked.resetAt);
 		if (this.diversity && reason !== "continuation") {
 			const group = env.quotaGroup?.(picked.model) ?? picked.entry.provider;

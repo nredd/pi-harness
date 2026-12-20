@@ -113,6 +113,49 @@ describe("emitRouterOutcome", () => {
 		});
 	});
 
+	it("forwards reported usage and the response time so the router ledgers tokens, not only a request", () => {
+		const emit = vi.fn();
+		const response = {
+			provider: "openai-codex",
+			model: "gpt-6-luna",
+			stopReason: "stop",
+			content: [{ type: "text", text: "Session title" }],
+			usage: {
+				input: 400,
+				output: 12,
+				cacheRead: 0,
+				cacheWrite: 30,
+				totalTokens: 442,
+				cost: { input: 0.1, output: 0.2, cacheRead: 0, cacheWrite: 0, total: 0.3 },
+			},
+			timestamp: 1_800_000_000_000,
+		};
+		emitRouterOutcome({ emit }, response);
+		// Usage leaves whole, so a field the router learns to read later is not dropped here; content stays behind.
+		expect(emit.mock.calls.at(-1)).toStrictEqual([
+			"router:outcome",
+			{
+				provider: "openai-codex",
+				model: "gpt-6-luna",
+				stopReason: "stop",
+				usage: response.usage,
+				timestamp: 1_800_000_000_000,
+			},
+		]);
+
+		// Usage without a cost keeps its tokens; a response that reports no usage sends none to estimate from.
+		emitRouterOutcome({ emit }, { provider: "xai", model: "grok", stopReason: "stop", usage: { input: 5, output: 1 } });
+		expect(emit.mock.calls.at(-1)).toStrictEqual([
+			"router:outcome",
+			{ provider: "xai", model: "grok", stopReason: "stop", usage: { input: 5, output: 1 } },
+		]);
+		emitRouterOutcome({ emit }, { provider: "xai", model: "grok", stopReason: "stop" });
+		expect(emit.mock.calls.at(-1)).toStrictEqual([
+			"router:outcome",
+			{ provider: "xai", model: "grok", stopReason: "stop" },
+		]);
+	});
+
 	it("skips virtual router responses, missing events, and incomplete messages", () => {
 		const emit = vi.fn();
 		emitRouterOutcome(undefined, { provider: "anthropic", model: "m", stopReason: "stop" });

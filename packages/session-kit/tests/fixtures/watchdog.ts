@@ -18,7 +18,7 @@ export async function advance(harness: Pick<Harness, "session"> | undefined, clo
 	await harness?.session.waitForIdle();
 }
 
-/** Two faux responses: read `status`, then `reconcile` that exact assignment and epoch. */
+/** Two faux responses: read `status`, then send the `reconcile` arguments it returned plus a `result`. */
 export function reconcileTurn(result: Reconciliation) {
 	return [
 		fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
@@ -26,14 +26,12 @@ export function reconcileTurn(result: Reconciliation) {
 			const message = ctx.messages
 				.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
 				.at(-1);
-			const { assignment, epoch } = JSON.parse(getMessageText(message as never)) as {
-				assignment: string;
-				epoch: number;
+			const { reconcile } = JSON.parse(getMessageText(message as never)) as {
+				reconcile: { action: "reconcile"; assignment: string; epoch: number };
 			};
-			return fauxAssistantMessage(
-				[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result })],
-				{ stopReason: "toolUse" },
-			);
+			return fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { ...reconcile, result })], {
+				stopReason: "toolUse",
+			});
 		},
 	];
 }

@@ -86,18 +86,20 @@ test("disabled tool admission bypasses policy resolution before and after a work
 	}
 });
 
-/** Drive the real RPC menu while a supported agent-start event invalidates its plan. */
+/** The real menus drop a stale action. This one runs it, so the implement guard answers alone. */
 test("implementing from an open menu after a run clears its plan warns without sending a handoff", async () => {
 	const mock = createPlanPi({ activeTools: ["read"] });
-	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
-	const context = createPlanContext({
-		mode: "rpc",
-		hasUI: true,
-		select: async (_title: string, choices: string[]) => {
-			assert.ok(choices.includes("Implement here"));
-			await mock.handlers.get("before_agent_start")?.[0]?.({ prompt: "revise the proposal" }, context.ctx);
-			return "Implement here";
-		},
+	const context = createPlanContext({ mode: "rpc", hasUI: true });
+	planMode(mock.pi, {
+		readSettings: async () => ({ kind: "missing" as const }),
+		loadInteractiveUi: async () => ({
+			...(await import("../src/interactive-ui.ts")),
+			showReadyPlanMenu: async (_ctx, menu) => {
+				await mock.handlers.get("before_agent_start")?.[0]?.({ prompt: "revise the proposal" }, context.ctx);
+				assert.equal(menu.isCurrent(), false);
+				await menu.implementHere();
+			},
+		}),
 	});
 	await mock.commands.get("plan")?.handler("start", context.ctx);
 	const complete = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute;
@@ -118,6 +120,221 @@ test("implementing from an open menu after a run clears its plan warns without s
 	const state = mock.entries.at(-1)?.data as { enabled: boolean; latestPlan?: string };
 	assert.equal(state.enabled, true);
 	assert.equal(state.latestPlan, undefined);
+});
+
+/** The chooser `/plan` reopens is current only while a plan is ready, like the one a proposal opens. */
+test("a chooser reopened by /plan restores no reminder and runs no action once a run clears its plan", async () => {
+	for (const choice of [undefined, "implement-here", "save", "exit"] as const) {
+		const mock = createPlanPi({ activeTools: ["read"] });
+		planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+		let opened = 0;
+		const context = createPlanContext({
+			mode: "tui",
+			hasUI: true,
+			custom: async () => {
+				opened += 1;
+				// The open chooser is the readiness cue, until an extension-sent user message starts a run.
+				assert.equal(context.widgets.get("plan-mode-plan"), undefined);
+				await mock.handlers.get("before_agent_start")?.[0]?.({ prompt: "revise the proposal" }, context.ctx);
+				return choice;
+			},
+		});
+		await mock.commands.get("plan")?.handler("start", context.ctx);
+		const complete = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute;
+		await (complete as (...args: unknown[]) => Promise<unknown>)(
+			"ready",
+			{ plan: "# Initial plan" },
+			undefined,
+			undefined,
+			context.ctx,
+		);
+		assert.ok(context.widgets.get("plan-mode-plan"), "the ready plan shows its reminder");
+		const notices = context.notifications.length;
+		await mock.commands.get("plan")?.handler("", context.ctx);
+
+		assert.equal(opened, 1, String(choice));
+		assert.equal(context.widgets.get("plan-mode-plan"), undefined, String(choice));
+		assert.deepEqual(context.notifications.slice(notices), [], String(choice));
+		assert.deepEqual(mock.sentUserMessages, [], String(choice));
+		const state = mock.entries.at(-1)?.data as { enabled: boolean; latestPlan?: string; savedPlan?: unknown };
+		assert.equal(state.enabled, true, String(choice));
+		assert.equal(state.latestPlan, undefined, String(choice));
+		assert.equal(state.savedPlan, undefined, String(choice));
+	}
+});
+
+type PlanStateEntry = {
+	enabled: boolean;
+	latestPlan?: string;
+	savedPlan?: unknown;
+	declinedPlans: number;
+	planDeclined?: boolean;
+};
+
+/** A TUI host whose choosers stay open until the test answers them, as stock stacks its dialogs. */
+async function createReadyPlanHost(editor?: () => Promise<string>) {
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const choosers: ReturnType<typeof deferred<string | undefined>>[] = [];
+	let opened = deferred();
+	const context = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		...(editor ? { editor } : {}),
+		custom: () => {
+			const chooser = deferred<string | undefined>();
+			choosers.push(chooser);
+			opened.resolve();
+			return chooser.promise;
+		},
+	});
+	const complete = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute as (
+		...args: unknown[]
+	) => Promise<unknown>;
+	const propose = (plan: string) => complete("ready", { plan }, undefined, undefined, context.ctx);
+	const nextChooser = () => {
+		opened = deferred();
+		return opened.promise;
+	};
+	/** Runs a handler that opens a chooser; resolves, once it is on screen, to when the handler returns. */
+	const open = async (run: () => unknown) => {
+		const onScreen = nextChooser();
+		const closed = Promise.resolve(run());
+		await onScreen;
+		return { closed };
+	};
+	const reopen = () => open(() => mock.commands.get("plan")?.handler("", context.ctx));
+	const settle = () => open(() => mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx));
+	const startRun = () => mock.handlers.get("before_agent_start")?.[0]?.({ prompt: "revise it" }, context.ctx);
+	const state = () => mock.entries.at(-1)?.data as PlanStateEntry;
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	await propose("# Plan A");
+	return { mock, context, choosers, nextChooser, propose, reopen, settle, startRun, state };
+}
+
+/**
+ * A chooser stays mounted across a run, so the plan that run proposes must not inherit its rows,
+ * even when it is the same text again.
+ */
+test("a chooser /plan left open lands nothing on the plan a later run proposes", async () => {
+	for (const proposed of ["# Plan B", "# Plan A"]) {
+		for (const choice of [undefined, "stay", "implement-here", "save", "exit"] as const) {
+			const label = `${proposed} ${choice}`;
+			const host = await createReadyPlanHost();
+			const stale = await host.reopen();
+			await host.startRun();
+			await host.propose(proposed);
+			const entries = host.mock.entries.length;
+			const notices = host.context.notifications.length;
+
+			host.choosers[0]?.resolve(choice);
+			await stale.closed;
+
+			assert.equal(host.mock.entries.length, entries, label);
+			assert.deepEqual(host.context.notifications.slice(notices), [], label);
+			assert.deepEqual(host.mock.sentUserMessages, [], label);
+			const state = host.state();
+			assert.equal(state.enabled, true, label);
+			assert.equal(state.latestPlan, proposed, label);
+			assert.equal(state.savedPlan, undefined, label);
+			assert.equal(state.declinedPlans, 0, label);
+			assert.equal(state.planDeclined, false, label);
+			assert.ok(host.context.widgets.get("plan-mode-plan"), `${label}: the new plan keeps its reminder`);
+		}
+	}
+});
+
+/** An edit replaces the plan without retiring the chooser that opened the editor. */
+test("a chooser /plan opened reopens on the plan edited from it and still acts on it", async () => {
+	const host = await createReadyPlanHost(async () => "# Plan A, edited");
+	const reopened = await host.reopen();
+	const edited = host.nextChooser();
+	host.choosers[0]?.resolve("edit");
+	await edited;
+	assert.equal(host.state().latestPlan, "# Plan A, edited");
+
+	host.choosers[1]?.resolve("stay");
+	await reopened.closed;
+	assert.equal(host.state().declinedPlans, 1);
+	assert.equal(host.choosers.length, 2);
+});
+
+/** Stock keeps the earlier chooser under the one the new plan opens: it must be inert, not a second live one. */
+test("the chooser a new plan opens is the only live one over a chooser /plan left open", async () => {
+	const host = await createReadyPlanHost();
+	const stale = await host.reopen();
+	await host.startRun();
+	await host.propose("# Plan B");
+	const live = await host.settle();
+	assert.equal(host.context.widgets.get("plan-mode-plan"), undefined, "the open chooser is the readiness cue");
+
+	host.choosers[0]?.resolve("stay");
+	await stale.closed;
+	assert.equal(host.context.widgets.get("plan-mode-plan"), undefined, "no reminder under the live chooser");
+	assert.equal(host.state().declinedPlans, 0);
+
+	host.choosers[1]?.resolve("stay");
+	await live.closed;
+	assert.ok(host.context.widgets.get("plan-mode-plan"), "dismissing the live chooser restores the reminder");
+	assert.equal(host.state().declinedPlans, 1);
+	assert.equal(host.state().latestPlan, "# Plan B");
+	assert.equal(host.choosers.length, 2);
+});
+
+/** `/plan` presents the plan anew, so a chooser it is run over is retired and a settling run adds none. */
+test("a second /plan retires the chooser it opens over and is not presented again when the run settles", async () => {
+	const host = await createReadyPlanHost();
+	const first = await host.reopen();
+	const second = await host.reopen();
+	await host.mock.handlers.get("agent_settled")?.[0]?.({}, host.context.ctx);
+	assert.equal(host.choosers.length, 2);
+
+	host.choosers[0]?.resolve("exit");
+	await first.closed;
+	assert.equal(host.state().enabled, true);
+	assert.equal(host.state().latestPlan, "# Plan A");
+	assert.equal(host.context.widgets.get("plan-mode-plan"), undefined);
+
+	host.choosers[1]?.resolve("stay");
+	await second.closed;
+	assert.equal(host.state().declinedPlans, 1);
+	assert.ok(host.context.widgets.get("plan-mode-plan"));
+	await host.mock.handlers.get("agent_settled")?.[0]?.({}, host.context.ctx);
+	assert.equal(host.choosers.length, 2);
+});
+
+/** The planning menu offers no plan actions, so a plan proposed under it is not declined or discarded by it. */
+test("the planning menu /plan opened runs no action on a plan proposed while it is open", async () => {
+	for (const label of ["Request final plan", "Stay in Plan mode", "Exit Plan mode"]) {
+		const mock = createPlanPi({ activeTools: ["read"] });
+		planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+		const context = createPlanContext({
+			mode: "rpc",
+			hasUI: true,
+			select: async (_title: string, choices: string[]) => {
+				assert.ok(choices.includes(label), label);
+				const complete = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute;
+				await (complete as (...args: unknown[]) => Promise<unknown>)(
+					"ready",
+					{ plan: "# Plan A" },
+					undefined,
+					undefined,
+					context.ctx,
+				);
+				return label;
+			},
+		});
+		await mock.commands.get("plan")?.handler("start", context.ctx);
+		const notices = context.notifications.length;
+		await mock.commands.get("plan")?.handler("", context.ctx);
+
+		assert.deepEqual(context.notifications.slice(notices), [], label);
+		assert.deepEqual(mock.sentUserMessages, [], label);
+		const state = mock.entries.at(-1)?.data as PlanStateEntry;
+		assert.equal(state.enabled, true, label);
+		assert.equal(state.latestPlan, "# Plan A", label);
+		assert.equal(state.declinedPlans, 0, label);
+	}
 });
 
 /** A blocked runtime application has no pending-admission marker, but still owns queued inputs. */

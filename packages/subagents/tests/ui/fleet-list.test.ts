@@ -5,7 +5,7 @@ import type { AgentManager } from "../../src/agent-manager.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { Clock } from "../../src/clock.ts";
 import type { AgentConfig, AgentRecord, ViewerMarkdownMode } from "../../src/types.ts";
-import { type AgentActivity, getDisplayName } from "../../src/ui/agent-widget.ts";
+import { type AgentActivity, formatTokens, getDisplayName } from "../../src/ui/agent-widget.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import {
 	FleetList,
@@ -14,7 +14,7 @@ import {
 	formatFleetElapsed,
 	formatFleetTokens,
 } from "../../src/ui/fleet-list.ts";
-import { FLEET_STATE_ENTRY, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
+import { FLEET_STATE_ENTRY, FLEET_STATE_VERSION, type FleetJournalEntry } from "../../src/ui/fleet-state.ts";
 
 // ---- Key sequences (see node_modules/@earendil-works/pi-tui/dist/keys.js) ----
 const DOWN = "\x1b[B";
@@ -27,6 +27,12 @@ const ENTER = "\r";
 const DOWN_RELEASE = "\x1b[1;1:3B";
 
 const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => `*${s}*` };
+/** The expanded disclosure choice, as a resumed session restores it. */
+const EXPANDED: FleetJournalEntry = {
+	type: "custom",
+	customType: FLEET_STATE_ENTRY,
+	data: { version: FLEET_STATE_VERSION, collapsed: false },
+};
 type WidgetFactory = Exclude<Parameters<FleetUICtx["setWidget"]>[1], undefined>;
 
 /** An agent that renders as a badge — no default agent configures a color. */
@@ -105,8 +111,8 @@ interface Harness {
 	overlayClosed: () => boolean;
 	/** Simulate the viewer closing itself (Esc → done); flushes the close microtask. */
 	closeOverlay: () => Promise<void>;
-	/** The fake `tui` handed to the widget factory; tests set `focusedComponent` on it. */
-	widgetTui: { requestRender(): void; focusedComponent?: unknown };
+	/** The fake `tui` handed to the widget factory; tests replace its focus accessor. */
+	widgetTui: { requestRender(): void; getFocusedComponent?: () => unknown };
 }
 
 function makeWorkflow(over: Partial<FleetWorkflow> = {}): FleetWorkflow {
@@ -142,16 +148,20 @@ function harness(
 	let overlayDone: ((r: undefined) => void) | undefined;
 	let overlayComponent: { handleInput(data: string): void } | undefined;
 	let overlayOptions: OverlayOptions | undefined;
-	const fakeTui = {
+	const promptEditor = { getText: () => "", setText: () => {} };
+	const fakeTui: Harness["widgetTui"] & Record<string, unknown> = {
 		mode: opts.tuiMode ?? "regular",
 		handleMouse: () => undefined,
 		requestRender: () => {},
 		terminal: { columns: 120, rows: 40 },
+		getFocusedComponent: () => promptEditor,
 	};
 
 	const ui: FleetUICtx = {
+		// Like the host, build the widget as it is mounted: that is when the list first sees the `tui`.
 		setWidget: (_key, content) => {
 			widgetFactory = content as any;
+			widgetFactory?.(fakeTui, theme);
 		},
 		onTerminalInput: (h) => {
 			inputHandler = h;
@@ -194,13 +204,13 @@ function harness(
 		undefined,
 		opts.clock,
 	);
-	const journal: FleetJournalEntry[] = [];
+	// Existing row tests exercise the expanded rendering: restore that choice, as a resumed session would.
+	const journal: FleetJournalEntry[] = opts.collapsed ? [] : [EXPANDED];
 	fleet.restoreSession(
 		() => journal,
 		(data) => journal.push({ type: "custom", customType: FLEET_STATE_ENTRY, data }),
 	);
 	fleet.setUICtx(ui);
-	if (!opts.collapsed) fleet.toggleCollapse(); // existing row tests exercise the expanded rendering
 	let workflows: FleetWorkflow[] = [];
 	const openedWorkflows: string[] = [];
 	let closeWorkflowDialog: (() => void) | undefined;
@@ -267,6 +277,11 @@ describe("formatFleetTokens", () => {
 		expect(formatFleetTokens(1_200_000)).toBe("↓ 1.2M tokens");
 	});
 
+	it("shares the notice's unit, singular included", () => {
+		expect(formatFleetTokens(1)).toBe("↓ 1 token");
+		expect(formatFleetTokens(228)).toBe(`↓ ${formatTokens(228)}`);
+	});
+
 	it("picks the unit after rounding, so the k/M boundary never reads 1000.0k", () => {
 		expect(formatFleetTokens(999_949)).toBe("↓ 999.9k tokens");
 		expect(formatFleetTokens(999_950)).toBe("↓ 1.0M tokens");
@@ -299,9 +314,9 @@ describe("FleetList detached agents", () => {
 			undefined,
 			orphans,
 		);
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		const render = () =>
 			factory
 				? factory({ requestRender: () => {} }, theme)
@@ -355,7 +370,7 @@ describe("FleetList navigation", () => {
 				const main = lines.findIndex((line) => line.includes(" main"));
 				const lastContent = lines.findLastIndex((line) => line.trim() !== "");
 				expect(lines.slice(main, lastContent + 1).every((line) => line.trim() !== "")).toBe(true);
-				expect(lines).toHaveLength(4 + Math.min(count, 5));
+				expect(lines).toHaveLength(3 + Math.min(count, 5));
 				expect(
 					lines.some((line) => line.includes("●") && line.includes(selection ? `child ${selection - 1}` : " main")),
 				).toBe(true);
@@ -591,10 +606,9 @@ describe("FleetList vs other focused components (#123)", () => {
 		return new Editor(fakeTui as any, theme as any);
 	}
 
-	/** Hand the fleet list its `tui` (happens on first widget render in pi) with the given focus. */
+	/** Give the mounted widget's `tui` the given focus. */
 	function focusInHarness(h: Harness, focused: unknown): void {
-		h.widgetTui.focusedComponent = focused;
-		h.render();
+		h.widgetTui.getFocusedComponent = () => focused;
 	}
 
 	it("does not steal ↓ from a focused selector (activation)", () => {
@@ -641,10 +655,21 @@ describe("FleetList vs other focused components (#123)", () => {
 		expect(h.press(DOWN)).toBeUndefined();
 	});
 
-	it("assumes the editor when focus is unknowable (no tui yet / nothing focused)", () => {
+	it.each([
+		["nothing is focused", (h: Harness) => focusInHarness(h, null)],
+		[
+			"the host has no focus accessor",
+			(h: Harness) => {
+				h.widgetTui.getFocusedComponent = undefined;
+			},
+		],
+		["the list has left its UI context", (h: Harness) => h.fleet.dispose()],
+	])("leaves the keys alone when %s", (_case, lose) => {
 		const h = harness([makeRecord()]);
-		// No render yet → the list has never seen a tui: activation must still work.
-		expect(h.press(DOWN)).toEqual({ consume: true });
+		expect(h.fleet.editorHasFocus()).toBe(true);
+		lose(h);
+		expect(h.fleet.editorHasFocus()).toBe(false);
+		expect(h.press(DOWN)).toBeUndefined();
 	});
 });
 
@@ -652,7 +677,7 @@ describe("FleetList rendering", () => {
 	it("renders main + agent rows with markers, type, description and right-aligned stats", () => {
 		const h = harness([makeRecord({ description: "Sleep then report 1" })]);
 		const lines = h.render(120);
-		// hint + blank + main + one agent + blank
+		// hint + main + one agent + footer spacer
 		expect(lines[0]).toContain("← for tasks");
 		expect(lines.find((l) => l.includes("main"))).toContain("●"); // main selected by default
 		const agentLine = lines.find((l) => l.includes("Sleep then report 1"))!;
@@ -660,6 +685,44 @@ describe("FleetList rendering", () => {
 		expect(agentLine).toContain(getDisplayName("general-purpose"));
 		expect(agentLine).toContain("↓ 13.1k tokens");
 		expect(agentLine).toMatch(/\d+s · ↓/); // "<seconds>s · ↓ ..." (timing-agnostic)
+	});
+
+	it("paints each tail in the row's color around a state that keeps its own", () => {
+		const h = harness([makeRecord()]);
+		h.fleet.setSteps({
+			version: 1,
+			sessionId: "s",
+			updatedAt: 1,
+			steps: [
+				{ title: "One", status: "in_progress" },
+				{ title: "Two", status: "pending" },
+			],
+		});
+		h.fleet.setExternalTasks({
+			version: 1,
+			sessionId: "s",
+			tasks: [
+				{
+					id: "t",
+					kind: "command",
+					title: "build",
+					status: "running",
+					startedAt: Date.now(),
+					stats: "3 lines",
+					summary: "",
+				},
+			],
+			getControls: () => undefined,
+		});
+		const rows = () => h.render(160);
+		// Every span is opened and closed once, and none sits inside another.
+		expect(rows()[2]).toMatch(/ {2}<accent>●<\/accent><dim> 0\/2 done<\/dim>$/);
+		expect(rows()[3]).toMatch(/ {2}<accent>▶ running<\/accent><dim> · \d+s · ↓ 13\.1k tokens<\/dim>$/);
+		expect(rows()[4]).toMatch(/ {2}<accent>▶ running<\/accent><dim> · 3 lines · \d+s<\/dim>$/);
+		// The selected row's tail takes the primary text color; its state does not change.
+		h.press(DOWN);
+		h.press(DOWN);
+		expect(rows()[2]).toMatch(/ {2}<accent>●<\/accent><text> 0\/2 done<\/text>$/);
 	});
 
 	it("orders agents earliest-launched first (top)", () => {
@@ -688,7 +751,7 @@ describe("FleetList rendering", () => {
 		for (let count = 1; count <= 12; count++) {
 			const agents = Array.from({ length: count }, (_, i) => makeRecord({ id: `a${i}`, description: `report ${i}` }));
 			const h = harness(agents);
-			const expectedHeight = 4 + Math.min(count, 5); // hint, blank, main, spacer + row block
+			const expectedHeight = 3 + Math.min(count, 5); // hint, main, spacer + row block
 			for (let selection = 0; selection <= count; selection++) {
 				expect(h.render(120), `${count} rows, selection ${selection}`).toHaveLength(expectedHeight);
 				h.press(DOWN);
@@ -711,7 +774,7 @@ describe("FleetList rendering", () => {
 		agents.pop();
 		h.fleet.update();
 		heights.push(h.render(120).length);
-		expect(new Set(heights)).toEqual(new Set([9]));
+		expect(new Set(heights)).toEqual(new Set([8]));
 	});
 
 	it("changes height one line per row below the cap", () => {
@@ -971,6 +1034,76 @@ describe("FleetList selection and stop edges", () => {
 		expect(h.render().find((l) => l.includes("first"))).toContain("<accent>●</accent>");
 	});
 
+	/** Three running agents, the list active with `two` highlighted, and the ids of the viewers opened. */
+	function highlighted() {
+		const agents = [
+			makeRecord({ id: "a1", description: "one" }),
+			makeRecord({ id: "a2", description: "two", startedAt: Date.now() + 1 }),
+			makeRecord({ id: "a3", description: "three", startedAt: Date.now() + 2 }),
+		];
+		const viewed: string[] = [];
+		const h = harness(agents, {
+			backgroundAction: (record) => {
+				viewed.push(record.id);
+				return { available: () => false, send: () => {} };
+			},
+		});
+		h.press(DOWN); // main
+		h.press(DOWN); // one
+		h.press(DOWN); // two
+		const marked = () =>
+			h
+				.render()
+				.filter((l) => l.includes("<accent>●</accent>"))
+				.map((l) => ["main", "one", "two", "three"].find((name) => plain(l).includes(name)));
+		expect(marked()).toEqual(["two"]);
+		return { agents, viewed, h, marked };
+	}
+
+	it("opens the highlighted agent when an earlier agent finishes between two keys", () => {
+		const { agents, viewed, h } = highlighted();
+		agents.splice(0, 1); // `one` drops out: `two` moves from the third row to the second
+		h.press(ENTER);
+		expect(viewed).toEqual(["a2"]);
+	});
+
+	it("opens the highlighted agent when a workflow appears above it between two keys", () => {
+		const { viewed, h, marked } = highlighted();
+		h.setWorkflows([makeWorkflow()]); // takes the row under `main`, pushing every agent down
+		expect(marked()).toEqual(["two"]);
+		h.press(ENTER);
+		expect(h.openedWorkflows()).toEqual([]);
+		expect(viewed).toEqual(["a2"]);
+	});
+
+	it("keeps the highlight on its agent in a render that precedes the next update", () => {
+		const { agents, h, marked } = highlighted();
+		agents.splice(0, 1);
+		expect(marked()).toEqual(["two"]);
+		h.press(DOWN);
+		expect(marked()).toEqual(["three"]);
+		h.press(UP);
+		h.press(UP);
+		expect(marked()).toEqual(["main"]);
+	});
+
+	it("moves to the nearest remaining row when the highlighted agent disappears", () => {
+		const { agents, viewed, h, marked } = highlighted();
+		agents.splice(1, 1); // `two` is gone: `three` now holds its row
+		expect(marked()).toEqual(["three"]);
+		h.press(ENTER);
+		expect(viewed).toEqual(["a3"]);
+	});
+
+	it("never lands Enter on main when the row above the highlight leaves with it", () => {
+		const { agents, viewed, h, marked } = highlighted();
+		agents.splice(1, 2); // `two` and `three` are gone: `one` is the nearest row left
+		expect(marked()).toEqual(["one"]);
+		h.press(ENTER);
+		expect(viewed).toEqual(["a1"]);
+		expect(h.overlayOpened()).toBe(true);
+	});
+
 	it("keeps a valid selection when the viewed agent is gone by the time its viewer closes", async () => {
 		const agents = [
 			makeRecord({ id: "a1", description: "first" }),
@@ -1013,7 +1146,12 @@ describe("FleetList re-registration after core disposes it", () => {
 		const registered: { render(w: number): string[]; invalidate(): void; dispose?(): void }[] = [];
 		const ui: FleetUICtx = {
 			setWidget: (_key, content) => {
-				if (content) registered.push(content({ requestRender: () => {}, terminal: { columns: 120, rows: 40 } }, theme));
+				const tui = {
+					requestRender: () => {},
+					terminal: { columns: 120, rows: 40 },
+					getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+				};
+				if (content) registered.push(content(tui, theme));
 			},
 			onTerminalInput: () => () => {},
 			getEditorText: () => "",
@@ -1037,6 +1175,17 @@ describe("FleetList re-registration after core disposes it", () => {
 
 		expect(registered).toHaveLength(2);
 		fleet.dispose();
+	});
+
+	it("still reads the focus after the host repaints or disposes the widget", () => {
+		const { fleet, registered } = setup();
+		// The screen outlives the widget: the keys must not go dead until the next update().
+		registered[0]!.invalidate();
+		expect(fleet.editorHasFocus()).toBe(true);
+		registered[0]!.dispose?.();
+		expect(fleet.editorHasFocus()).toBe(true);
+		fleet.dispose();
+		expect(fleet.editorHasFocus()).toBe(false);
 	});
 
 	it("ignores the disposal of a component that was already replaced", () => {
@@ -1069,9 +1218,9 @@ describe("FleetList cost display", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		return factory!({ requestRender: () => {}, terminal: { columns: 120, rows: 40 } }, theme)
 			.render(120)
 			.join("\n");
@@ -1141,9 +1290,9 @@ describe("FleetList model and activity", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
-		fleet.toggleCollapse();
 		return factory!({ requestRender: () => {}, terminal: { columns: 160, rows: 40 } }, theme)
 			.render(160)
 			.join("\n");
@@ -1225,10 +1374,10 @@ describe("FleetList model and activity", () => {
 			notify: () => {},
 			custom: (() => new Promise<undefined>(() => {})) as FleetUICtx["custom"],
 		};
+		fleet.restoreSession([EXPANDED], () => {});
 		fleet.setUICtx(ui);
 		fleet.update();
 
-		fleet.toggleCollapse();
 		const cellStart = (line: string, text: string) => {
 			expect(line).toContain(text);
 			return visibleWidth(line.split(text, 1)[0]!);
@@ -1301,7 +1450,10 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, thinking)).toMatch(/thinking · 2m4\ds/);
+		const thinkingRow = row(withModel(), false, thinking);
+		// One duration: the activity is a bare word and the elapsed cell follows it.
+		expect(thinkingRow).toMatch(/· thinking · \d+s · ↓/);
+		expect(thinkingRow).not.toContain("2m4");
 
 		const writing = new Map<string, AgentActivity>([
 			[
@@ -1329,7 +1481,9 @@ describe("FleetList model and activity", () => {
 				},
 			],
 		]);
-		expect(row(withModel(), false, stalled)).toMatch(/stalled\? · 2m4\ds/);
+		const stalledRow = row(withModel(), false, stalled);
+		expect(stalledRow).toMatch(/· stalled\? · \d+s · ↓/);
+		expect(stalledRow).not.toContain("2m4");
 	});
 
 	it("shows no call for a finished row", () => {
@@ -1439,7 +1593,12 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		rows: number,
 		selected = 0,
 		showModel = true,
-		extra: { styled?: boolean; showCost?: boolean; activity?: Map<string, AgentActivity> } = {},
+		extra: {
+			styled?: boolean;
+			showCost?: boolean;
+			activity?: Map<string, AgentActivity>;
+			theme?: typeof styledTheme;
+		} = {},
 	): string[] {
 		const activity =
 			extra.activity ??
@@ -1474,9 +1633,17 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		);
 		let factory: WidgetFactory | undefined;
 		let input: ((data: string) => unknown) | undefined;
+		// The prompt editor holds the keyboard, as it does at an idle host prompt.
+		const mounted = {
+			requestRender: () => {},
+			terminal: { columns, rows },
+			getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+		};
 		const ui: FleetUICtx = {
+			// Like the host, build the widget as it is mounted.
 			setWidget: (_k, c) => {
 				factory = c;
+				c?.(mounted, plainTheme);
 			},
 			onTerminalInput: (h) => {
 				input = h;
@@ -1491,9 +1658,9 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		for (let i = 0; i <= selected; i++) input?.(DOWN);
 		const lines = factory!(
 			{ requestRender: () => {}, terminal: { columns, rows } },
-			extra.styled ? styledTheme : plainTheme,
+			extra.theme ?? (extra.styled ? styledTheme : plainTheme),
 		).render(columns);
-		return extra.styled ? lines : lines.map(plain);
+		return extra.styled || extra.theme ? lines : lines.map(plain);
 	}
 
 	it.each([80, 120, 200])("snapshots mixed states and activity cells at %i columns", (columns) => {
@@ -1534,7 +1701,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 	});
 
 	it.each([false, true].flatMap((fallback) => [false, true].map((showModel) => ({ fallback, showModel }))))(
-		"preserves paid stats at 40 columns (fallback=$fallback, showModel=$showModel)",
+		"keeps the alias and elapsed ahead of paid stats at 40 columns (fallback=$fallback, showModel=$showModel)",
 		({ fallback, showModel }) => {
 			const record = makeRecord({
 				startedAt: NOW - 60_000,
@@ -1545,18 +1712,16 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				lifetimeUsage: { input: 13_100, output: 0, cacheWrite: 0, cost: 0.0042 },
 			});
 			const lines = renderAt([record], 40, 24, 1, showModel, { styled: true, showCost: true }).map(plain);
-			const line = lines[3];
-			if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fb\]|!)(?:\s|$)/);
-			else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
-			expect(line).toContain("60s");
-			expect(line).toContain("↓ 13.1k tokens");
-			expect(line).toContain("~$0.0042");
+			// A whole fallback flag costs the row its cost cell too; without one the cost still fits.
+			expect(lines.at(-2)).toBe(
+				fallback ? "  ● [fallback] audit  Agent  Re... ▶ 60s" : "  ● audit  Agent  Revi... ▶ 60s ~$0.0042",
+			);
 			for (const row of lines) expect(visibleWidth(row)).toBeLessThanOrEqual(40);
 		},
 	);
 
-	it.each([false, true].flatMap((fallback) => Array.from({ length: 91 }, (_, i) => ({ fallback, columns: i + 30 }))))(
-		"preserves physically fitting spend at $columns columns (fallback=$fallback)",
+	it.each([false, true].flatMap((fallback) => Array.from({ length: 101 }, (_, i) => ({ fallback, columns: i + 20 }))))(
+		"keeps the state mark, elapsed and any fallback flag at $columns columns (fallback=$fallback)",
 		({ fallback, columns }) => {
 			for (const [input, cost, tokenText, costText] of [
 				[13_100, 0.0042, "↓ 13.1k tokens", "~$0.0042"],
@@ -1571,20 +1736,168 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 					lifetimeUsage: { input, output: 0, cacheWrite: 0, cost },
 				});
 				const lines = renderAt([record], columns, 24, 1, true, { styled: true, showCost: true }).map(plain);
-				const line = lines[3];
-				if (fallback) expect(line).toMatch(/^\s*(?:[●○]\s*)?(?:\[fallback\]|\[fb\]|!)(?:\s|$)/);
+				const line = lines.at(-2)!;
+				// The flag stays whole from 20 columns up, ahead of the alias.
+				if (fallback) expect(line).toMatch(/^ {2}● \[fallback\] /);
 				else expect(line).not.toMatch(/\[fallback\]|\[fb\]|!/);
-				// Independent lower bound from literal expected stats, with a marker only if needed.
-				const marker = fallback ? "! " : "";
-				if (visibleWidth(`${marker}${tokenText} ${costText}`) <= columns) {
-					expect(line).toContain(tokenText);
-					expect(line).toContain(costText);
-				}
-				if (visibleWidth(`${marker}60s ${tokenText} ${costText}`) <= columns) expect(line).toContain("60s");
+				expect(line).toMatch(/▶ (?:running .*)?60s/);
+				if (columns >= 24 + (fallback ? 11 : 0)) expect(line).toContain("audit");
+				// Independent bounds from the literal cells: spend shows exactly when it leaves the name 24 columns.
+				const flag = fallback ? visibleWidth("[fallback] ") : 0;
+				const fits = (tail: string) => columns >= 24 + flag + visibleWidth(tail);
+				expect(line.includes(tokenText), line).toBe(fits(`▶ 60s ${tokenText} ${costText}`));
+				expect(line.includes(costText), line).toBe(fits(`▶ 60s ${costText}`));
 				for (const row of lines) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 			}
 		},
 	);
+
+	it("compacts a fallback flag only once it cannot stand beside the state mark and the elapsed time", () => {
+		const record = makeRecord({
+			startedAt: NOW - 60_000,
+			alias: "audit",
+			description: "d",
+			modelFallback: { input: "ghost", used: "anthropic/x" },
+		});
+		const row = (columns: number) => renderAt([record], columns, 24, 0, false).find((l) => l.includes("60s"));
+		expect(row(20)).toBe("  ○ [fallback] ▶ 60s");
+		expect(row(19)).toBe("  ○ [fb] a... ▶ 60s");
+		expect(row(12)).toBe("  ○ !  ▶ 60s");
+		expect(row(11)).toBe("  ○ ! ▶ 60s");
+		// Too narrow for the navigation padding beside the marker and the tail.
+		expect(row(10)).toBe("! .. ▶ 60s");
+		for (let columns = 1; columns <= 20; columns++) {
+			const line = row(columns) ?? renderAt([record], columns, 24, 0, false).at(-2)!;
+			expect(visibleWidth(line)).toBeLessThanOrEqual(columns);
+		}
+	});
+
+	/** Aliased, unaliased and settled rows with spend, as a long orchestrator run lists them. */
+	function fleet(): AgentRecord[] {
+		const row = (id: string, over: Partial<AgentRecord>, cost: number, input: number) =>
+			makeRecord({
+				id,
+				invocation: { modelName: "opus 4.6", modelId: "a/o", thinking: "high" },
+				lifetimeUsage: { input, output: 0, cacheWrite: 0, cost },
+				...over,
+			});
+		return [
+			row(
+				"r1",
+				{ alias: "pr-1412", description: "Spec review of the harness change", startedAt: NOW - 754_000 },
+				0.8078,
+				250_000,
+			),
+			row("r2", { alias: "docs-sweep", description: "Plan the migration", startedAt: NOW - 61_000 }, 0.0512, 13_100),
+			row(
+				"r3",
+				{
+					description: "Audit the retry path",
+					status: "steered",
+					startedAt: NOW - 40_000,
+					completedAt: NOW - 1_000,
+				},
+				1.57,
+				987_654,
+			),
+		];
+	}
+	const fleetRows = (columns: number, agents = fleet()) =>
+		renderAt(agents, columns, 40, 0, true, { showCost: true }).filter((l) => /[▶◐]/.test(l));
+
+	it("keeps the bullet, the alias, the state mark and the elapsed time in a 54-column row, dropping tokens", () => {
+		expect(fleetRows(54)).toEqual([
+			"  ○ pr-1412  Agent  Spec review of ... ▶ 754s ~$0.8078",
+			"  ○ docs-sweep  Agent  Plan the migr... ▶ 61s ~$0.0512",
+			"  ○ Agent  Audit the retry path           ◐ 39s ~$1.57",
+		]);
+	});
+
+	it("brings tokens and cost back as soon as the pane is wide enough", () => {
+		expect(fleetRows(64)).toEqual([
+			"  ○ pr-1412  Agent  Spec revi... ▶ 754s ↓ 250.0k tokens ~$0.8078",
+			"  ○ docs-sweep  Agent  Plan the... ▶ 61s ↓ 13.1k tokens ~$0.0512",
+			"  ○ Agent  Audit the retry path     ◐ 39s ↓ 987.7k tokens ~$1.57",
+		]);
+		expect(fleetRows(80)).toEqual([
+			"  ○ Agent  pr-1412: ... ▶ running · opus 4.6 · 754s · ↓ 250.0k tokens · ~$0.8078",
+			"  ○ Agent  docs-swee... ▶ running · opus 4.6 ·  61s ·  ↓ 13.1k tokens · ~$0.0512",
+			"  ○ Agent  Audit the... ◐ limit   · opus 4.6 ·  39s · ↓ 987.7k tokens ·   ~$1.57",
+		]);
+		expect(fleetRows(100)).toEqual([
+			"  ○ Agent  pr-1412: Spec re... ▶ running · opus 4.6 · think:high · 754s · ↓ 250.0k tokens · ~$0.8078",
+			"  ○ Agent  docs-sweep: Plan... ▶ running · opus 4.6 · think:high ·  61s ·  ↓ 13.1k tokens · ~$0.0512",
+			"  ○ Agent  Audit the retry ... ◐ limit   · opus 4.6 · think:high ·  39s · ↓ 987.7k tokens ·   ~$1.57",
+		]);
+	});
+
+	it("drops tokens, then cost, only when the name would get fewer than 24 columns, and never elapsed", () => {
+		// The widest cells of the fixture: a narrow tail is the mark and each cell, a space apart.
+		const needs = (tail: string) => 24 + visibleWidth(tail);
+		const withTokens = needs("▶ 754s ↓ 987.7k tokens ~$0.8078");
+		const withCost = needs("▶ 754s ~$0.8078");
+		expect([withTokens, withCost]).toEqual([55, 39]);
+		for (let columns = 20; columns <= 120; columns++) {
+			const rows = fleetRows(columns);
+			expect(rows).toHaveLength(3);
+			for (const row of rows) {
+				expect(visibleWidth(row), `${columns}: ${row}`).toBeLessThanOrEqual(columns);
+				expect(row, `${columns}`).toMatch(/^ {2}○ .*[▶◐] (?:running|limit)?.*\d+s/);
+				expect(row.includes("tokens"), `${columns}: ${row}`).toBe(columns >= withTokens);
+				expect(row.includes("~$"), `${columns}: ${row}`).toBe(columns >= withCost);
+			}
+			// A narrow row from 24 columns up has room for both aliases whole, ahead of the type name.
+			if (columns >= 24 && !rows[0]!.includes("running"))
+				expect(rows.map((row) => row.match(/pr-1412|docs-sweep/)?.[0])).toEqual(["pr-1412", "docs-sweep", undefined]);
+		}
+	});
+
+	it("gives a healthy tier flag's columns back to the name in a narrow row", () => {
+		const agents = fleet();
+		agents[0]!.modelTier = {
+			kind: "routed",
+			tier: "cheap",
+			profile: "router/cheap",
+			model: { provider: "router", id: "cheap", name: "Cheap", api: "pi-virtual" },
+		};
+		expect(fleetRows(120, agents)[0]).toMatch(/^ {2}○ \[@cheap\] Agent {2}pr-1412: /);
+		// Narrow rows draw no flag for a healthy route and reserve nothing for it: spend fits as without one.
+		expect(fleetRows(55, agents)).toEqual(fleetRows(55));
+		expect(fleetRows(55, agents)[0]).toContain("↓ 250.0k tokens");
+	});
+
+	it("puts the alias ahead of the type name in a narrow row only", () => {
+		expect(fleetRows(68)[1]).toMatch(/^ {2}○ docs-sweep {2}Agent {2}Plan the mig/);
+		expect(fleetRows(120)[1]).toMatch(/^ {2}○ Agent {2}docs-sweep: Plan the migration +▶ running/);
+		// A row without an alias keeps its type name first at every width.
+		expect(fleetRows(54)[2]).toMatch(/^ {2}○ Agent {2}Audit the retry path/);
+	});
+
+	it("renders the selected narrow row in the primary text color around its own state color", () => {
+		// One SGR code per theme color, so widths are real and each span can be read back by name.
+		const codes: Record<string, number> = { accent: 36, dim: 90, muted: 37, text: 97 };
+		const named = {
+			fg: (color: string, text: string) => `\u001b[${codes[color]}m${text}\u001b[39m`,
+			bold: (text: string) => text,
+		};
+		const names = Object.fromEntries(Object.entries(codes).map(([name, code]) => [String(code), name]));
+		const row = (selected: number) =>
+			renderAt(
+				[makeRecord({ id: "r", alias: "pr-1412", description: "Spec review", startedAt: NOW - 60_000 })],
+				40,
+				24,
+				selected,
+				false,
+				{ theme: named },
+			)
+				.find((l) => l.includes("pr-1412"))
+				?.replace(/\u001b\[(\d+)m/g, (_all, code: string) => (code === "39" ? "</>" : `<${names[code]}>`));
+		// Unselected: the alias and description are plain, the tail dim, the state mark in its own color.
+		expect(row(0)).toBe("  <dim>○</> pr-1412  <muted>Agent</>  Spec review    <accent>▶</><dim> 60s</>");
+		expect(row(1)).toBe(
+			"  <accent>●</> <text>pr-1412</>  <text>Agent</>  <text>Spec review</>    <accent>▶</><text> 60s</>",
+		);
+	});
 
 	it("gives every state a glyph and a word, at 120x40", () => {
 		const lines = renderAt(mixed().slice(0, 1).concat(mixed().slice(3, 7)), 120, 40);
@@ -1596,6 +1909,24 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(text).toContain("■ stopped");
 	});
 
+	it("marks a turn-limited agent with the warning ◐, apart from done, failed and stopped", () => {
+		const steered = makeRecord({
+			id: "t",
+			status: "steered",
+			startedAt: NOW - 5_000,
+			completedAt: NOW - 1_000,
+			description: "Wrapped up at the limit",
+		});
+		const lines = renderAt([...mixed().slice(4, 7), steered], 120, 40);
+		expect(lines.find((l) => l.includes("Wrapped up"))).toContain("◐ limit");
+		const marks = lines.flatMap((l) => l.match(/[✓✗■◐] (?:done|failed|stopped|limit)/) ?? []);
+		expect(marks).toEqual(["✓ done", "✗ failed", "■ stopped", "◐ limit"]);
+		// Narrow enough for the compact tail, where the word is gone and only the mark is left.
+		const narrow = renderAt([steered], 30, 24).find((l) => l.includes("Wrapped"));
+		expect(narrow).toContain("◐");
+		expect(narrow).not.toContain("✓");
+	});
+
 	it("aligns every column across rows with and without activity, at 120x40", () => {
 		const lines = renderAt(mixed().slice(0, 3), 120, 40);
 		const rows = lines.filter((l) => /▶ running/.test(l));
@@ -1605,7 +1936,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(new Set(rows.map((l) => l.search(/\d\ds · +↓/))).size).toBe(1);
 		expect(new Set(rows.map((l) => visibleWidth(l.trimEnd()))).size).toBe(1);
 		expect(rows[0]).toContain("think:high");
-		expect(rows[1]).toContain("thinking · 4s");
+		expect(rows[1]).toMatch(/· thinking · \d\ds · +↓/);
 	});
 
 	it("keeps the name handle ahead of a truncated description, at 80x24", () => {
@@ -1649,7 +1980,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(stateAt(top)).toBe(stateAt(bottom));
 	});
 
-	it("drops activity, then thinking, then model as the terminal narrows, never elapsed, tokens or cost", () => {
+	it("drops activity, then thinking, then model as the terminal narrows, and spend only from a narrow row", () => {
 		const record = makeRecord({
 			id: "r",
 			startedAt: NOW - 41_000,
@@ -1669,7 +2000,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				},
 			],
 		]);
-		const cells = { activity: "thinking · 4s", thinking: "think:high", model: "opus 4.6" };
+		const cells = { activity: "thinking · 41s", thinking: "think:high", model: "opus 4.6" };
 		const survivors = (columns: number) => {
 			const line = renderAt(
 				[record, makeRecord({ id: "x", description: "other", startedAt: NOW - 5_000 })],
@@ -1680,18 +2011,28 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 				{ showCost: true, activity },
 			).find((l) => l.includes("Review") || l.includes("▶ running"))!;
 			expect(visibleWidth(line)).toBeLessThanOrEqual(columns);
-			// The tail the terminal must always keep.
-			expect(line).toContain("41s");
-			expect(line).toContain("↓ 8.2k tokens");
-			expect(line).toContain("~$0.0042");
-			expect(line).toContain("▶ running");
-			return Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, line.includes(v)]));
+			// The state mark and the elapsed time stay at every width.
+			expect(line).toMatch(/▶ .*41s/);
+			const columnsMode = line.includes("▶ running");
+			// A row that still has its columns has all of its spend.
+			if (columnsMode) {
+				expect(line).toContain("↓ 8.2k tokens");
+				expect(line).toContain("~$0.0042");
+			}
+			return {
+				columnsMode,
+				...Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, line.includes(v)])),
+			} as { columnsMode: boolean; activity: boolean; thinking: boolean; model: boolean };
 		};
 		// Widest each optional column still shows, scanning down from a roomy terminal; once gone it never returns.
 		const lastWith = { activity: 0, thinking: 0, model: 0 };
 		const gone = new Set<string>();
-		for (let columns = 160; columns >= 50; columns--) {
+		let narrowFrom = 0;
+		for (let columns = 160; columns >= 30; columns--) {
 			const seen = survivors(columns);
+			// Once the columns collapse they stay collapsed, and no optional cell is left by then.
+			if (!seen.columnsMode) narrowFrom ||= columns;
+			expect(seen.columnsMode).toBe(narrowFrom === 0);
 			for (const k of Object.keys(lastWith) as (keyof typeof lastWith)[]) {
 				if (seen[k]) {
 					expect(gone.has(k)).toBe(false);
@@ -1701,7 +2042,10 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		}
 		expect(lastWith.activity).toBeGreaterThan(lastWith.thinking);
 		expect(lastWith.thinking).toBeGreaterThan(lastWith.model);
-		expect(lastWith.model).toBeGreaterThan(0);
+		expect(lastWith.model).toBeGreaterThan(narrowFrom);
+		// The widest cells, "▶ running · 41s · ↓ 13.1k tokens · ~$0.0042", take 43 columns: below 67 the
+		// name would get under 24.
+		expect(narrowFrom).toBe(66);
 		// Pin the boundaries: at the width the cell survives, one column narrower drops it.
 		expect(survivors(lastWith.activity).activity).toBe(true);
 		expect(survivors(lastWith.activity - 1).activity).toBe(false);
@@ -1710,8 +2054,8 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(survivors(lastWith.model).model).toBe(true);
 		expect(survivors(lastWith.model - 1).model).toBe(false);
 		// Order between boundaries: activity goes first, then thinking, model last.
-		expect(survivors(lastWith.thinking)).toEqual({ activity: false, thinking: true, model: true });
-		expect(survivors(lastWith.model)).toEqual({ activity: false, thinking: false, model: true });
+		expect(survivors(lastWith.thinking)).toMatchObject({ activity: false, thinking: true, model: true });
+		expect(survivors(lastWith.model)).toMatchObject({ activity: false, thinking: false, model: true });
 	});
 
 	it.each([
@@ -2044,7 +2388,7 @@ describe("FleetList overflow window (#857)", () => {
 			const overflow = count > 5;
 			expect(rows).toHaveLength(5);
 			// Only the footer spacer is empty; nothing else is blank or whitespace-only.
-			expect(lines.filter((l) => l === "")).toHaveLength(2); // hint/main spacer + footer spacer
+			expect(lines.filter((l) => l === "")).toHaveLength(1); // footer spacer
 			for (const row of rows) {
 				if (width >= 80) expect(row).toMatch(GLYPH); // narrower rows drop their bullet to keep stats whole
 				expect(row.trim()).not.toBe("");
@@ -2084,7 +2428,7 @@ describe("FleetList overflow window (#857)", () => {
 				// main, then every row incl. the bottom edge
 				const lines = h.render(120).map(plain);
 				expect(block(lines)).toHaveLength(5);
-				expect(lines).toHaveLength(9);
+				expect(lines).toHaveLength(8);
 				expect(lines.some((r) => r.startsWith("  ● "))).toBe(true); // selection visible at every step
 				if (prev) {
 					for (const [i, line] of lines.entries()) {

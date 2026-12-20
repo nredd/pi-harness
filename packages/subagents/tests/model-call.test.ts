@@ -63,7 +63,19 @@ describe("describeModelCall", () => {
 			[{ type: "start" }, T0],
 			[{ type: "delta", kind: "thinking", chars: 40 }, T0 + 160_000],
 		]);
-		expect(describeModelCall(state, T0 + 161_000)).toBe("thinking · 2m41s");
+		expect(describeModelCall(state, T0 + 161_000)).toBe("thinking · call 2m41s");
+	});
+
+	it("drops its own time when untimed, for a row that shows total elapsed", () => {
+		const thinking = run([[{ type: "start" }, T0]]);
+		expect(describeModelCall(thinking, T0 + 13_000, false)).toBe("thinking");
+		expect(describeModelCall(thinking, T0 + STALL_MS, false)).toBe("stalled?");
+		const writing = run([
+			[{ type: "start" }, T0],
+			[{ type: "delta", kind: "writing", chars: 6_400 }, T0 + 1_000],
+		]);
+		expect(describeModelCall(writing, T0 + 2_000, false)).toBe("writing · 1.6k tok");
+		expect(describeModelCall(undefined, T0, false)).toBeUndefined();
 	});
 
 	it("reports tokens once it is writing, estimated from characters", () => {
@@ -88,13 +100,13 @@ describe("describeModelCall", () => {
 	it("says stalled? after two minutes without any stream event, however it started", () => {
 		const thinking = run([[{ type: "start" }, T0]]);
 		expect(describeModelCall(thinking, T0 + STALL_MS - 1)).toMatch(/^thinking/);
-		expect(describeModelCall(thinking, T0 + STALL_MS + 41_000)).toBe("stalled? · 2m41s");
+		expect(describeModelCall(thinking, T0 + STALL_MS + 41_000)).toBe("stalled? · silent 2m41s");
 
 		const writing = run([
 			[{ type: "start" }, T0],
 			[{ type: "delta", kind: "writing", chars: 10 }, T0 + 1_000],
 		]);
-		expect(describeModelCall(writing, T0 + 1_000 + STALL_MS)).toBe("stalled? · 2m00s");
+		expect(describeModelCall(writing, T0 + 1_000 + STALL_MS)).toBe("stalled? · silent 2m00s");
 	});
 
 	it("a beat (a block boundary) is proof of life", () => {

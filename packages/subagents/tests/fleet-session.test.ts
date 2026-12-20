@@ -31,7 +31,7 @@ async function start(description: string) {
 	await host.settle();
 	fixture.clock.advance(200);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+/.test(line)) ?? "";
 	expect(host.viewport().join("\n")).toContain("SPAWNED");
 	expect(host.viewport().join("\n")).toContain("agents: 1 running");
 	expect(row()).toBe("");
@@ -168,7 +168,7 @@ it.each([false, true])(
 		if (!terminal) throw new Error("Missing resumed host");
 		fixture.clock.advance(200);
 		await terminal.settle();
-		const row = terminal.viewport().find((line) => /^\s+[●○] Agent\s+after resume/.test(line));
+		const row = terminal.viewport().find((line) => /^ {2}[●○] Agent\s+after resume/.test(line));
 		if (collapsed) {
 			expect(row).toBeUndefined();
 			expect(terminal.viewport().join("\n")).toContain("agents: 1 running");
@@ -435,21 +435,21 @@ it("fleet paints model and live thinking activity", async () => {
 	expect(row()).toMatch(/\bchild\b/);
 	fixture.clock.advance(2800);
 	await host.settle();
-	expect(row()).toContain("thinking · 3s");
+	expect(row()).toMatch(/· thinking · 3s · ↓/);
 });
 
 it("silent stream repaints at the stall threshold without input", async () => {
 	const { host, row } = await start("silent child");
 	fixture.clock.advance(119_600 - FLEET_DISCLOSURE_SETTLE_MS);
 	await host.settle();
-	expect(row()).toContain("thinking · 1m59s");
+	expect(row()).toMatch(/· thinking · 120s · ↓/);
 	expect(row()).not.toContain("stalled?");
 	fixture.clock.advance(199);
 	await host.settle();
 	expect(row()).not.toContain("stalled?");
 	fixture.clock.advance(1);
 	await host.settle();
-	expect(row()).toContain("stalled? · 2m00s");
+	expect(row()).toMatch(/· stalled\? · 120s · ↓/);
 });
 
 interface ThinkingCase {
@@ -524,7 +524,7 @@ async function thinkTags(
 	await host.settle();
 	host.input(TOGGLE);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+probe child/.test(line)) ?? "";
 	const routing = row();
 	stream.release();
 	await hold.entered;
@@ -630,7 +630,7 @@ async function twoTurnTags(
 	await host.settle();
 	host.input(TOGGLE);
 	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
+	const row = () => host.viewport().find((line) => /^ {2}[●○] Agent\s+probe child/.test(line)) ?? "";
 	const first = row();
 	hold.release();
 	await h.session.agent.waitForIdle();

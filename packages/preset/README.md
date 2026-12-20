@@ -84,10 +84,35 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
 ## Footer behavior and configuration
 
 - TUI only, installed on `session_start`; print, JSON and RPC modes never mount it or poll.
+- One row by default: the location and session on the left, then any statuses (plan, checklist),
+  context use and the route outcome on the right, e.g.
+  `~/project (branch) • Session name  ✓ 3/3 ctrl+shift+a  7.1%/1.0M (auto)  default • medium -> (provider) model • medium`.
+  Token, cache and cost counters and healthy quota stay off screen. Nothing on the row is clipped:
+  as it crowds, the shortcut hints go first, then the path's parent directories, then the route
+  shortens to `default -> model`, and after that the row stacks as the project row above a
+  `context | route` row that follows the narrow-width rules below.
+- A detail row returns only while it needs attention, and leaves when it no longer does:
+  - The quota row, while a shown provider has a window at or below 20% left (`WARNING_AT` in
+    `src/footer-quota.ts`, the warning color; exhausted and the 5% `ERROR_AT` color are below it),
+    a failed snapshot (`quota error`, `quota unavailable`, `quota stale`), an active block, or
+    readings that have stayed `(stale)` for 72s (`STALE_GRACE_MS`: one 60s poll plus its 12s reply
+    window, counted from the reading's expiry or the first reply that failed to refresh it). One
+    missed or late reply therefore never adds the row, and a reading that never had an expiry
+    does not wait. The whole quota row comes back, healthy providers included.
+  - The usage row with every counter, while context use is above 90% (`CONTEXT_LIMIT_AT` in
+    `src/index.ts`, the context error color). Context and the route then sit on that row.
+- `{"piHarness":{"footer":"full"}}` in `~/.pi/agent/settings.json` keeps the project, usage and
+  quota rows at all times. Any other value, or none, is the one-row default. The footer reads it
+  on each repaint, so `/reload` or a restart applies an edit; the preset need not be reapplied.
 - Cwd/home abbreviation, branch, session name; usage totals for assistant/tool-result messages,
   standalone usage, compaction and branch summaries. Sorted, whitespace-sanitized statuses
   align right on the project row when they fit and follow the quota otherwise. Long paths
   yield to the project, branch and session name.
+- At the empty, focused stock prompt, spare space on the project row shows `/ commands`,
+  `@ files` and the current tool-output shortcut (`ctrl+o tools` by default), between the
+  location and any statuses. Whole hints drop from the right on narrow screens, and all of
+  them hide during input, autocomplete, dialogs and active turns. The preset never replaces
+  the editor: a custom editor factory, key handling and Plan questions stay untouched.
 - Unpriced usage keeps its tokens but contributes no invented spend: mixed totals show the priced
   subtotal plus `N unpriced`; wholly unpriced totals show `unknown`, including on subscriptions.
   Free requests with billable tokens count as priced; zero-usage failures count as neither.
@@ -178,11 +203,12 @@ The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot overrid
   blocked count longest: `+2 more (1 blocked): /router status`, `+2 more (1 blocked)`, `+1!`
   (blocked providers hidden), `!`; without hidden blocks `+2 more: /router status`, `+2 more`,
   `+2`, `+`. Deferred
-  startup, 60s polling, one outstanding request, unique reply channel, 12s timeout, expiry repaint,
+  startup, 60s polling, one outstanding request, unique reply channel, 12s timeout, expiry and stale-grace repaint,
   stale retained readings and recovery. Without a valid reply the row stays hidden. Disposal
   cancels listeners and timers; unreferenced default timers do not keep the process alive.
 
-There is no footer config file, command, or custom settings key. It reads model metadata,
+There is no footer config file or command. Besides `piHarness.footer` and Pi's auto-compaction
+setting, it reads model metadata,
 OAuth state, context usage, branch/session entries and footer data from Pi; home abbreviation
 uses `HOME`, then `USERPROFILE`, then the OS home; SDK callers can instead inject `homeDir` through
 `createExpandedFooter`. It does not read `settings/defaults.json`,

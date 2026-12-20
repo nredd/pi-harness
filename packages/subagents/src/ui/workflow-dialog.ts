@@ -642,26 +642,29 @@ function agentRow(options: {
 		dialogRowGlyph(display, glyphs, options.spinnerFrame),
 		{ text: " " },
 	];
-	const flag = entry.modelTier || hasFallback(entry) ? fallbackFlagText(1, entry) : "";
-	const flagColor = hasFallback(entry) ? ("warning" as const) : ("dim" as const);
-	// The narrow pane holds the label and nothing else; reserve its status prefix,
-	// then let the shared flag degrade rather than clipping it to `[fal…`.
-	if (options.compact && flag) {
-		const flagWidth = Math.max(0, width - lineWidth(prefix));
-		const compactFlag = withLeadingFlag("", flag, "", flagWidth);
-		const labelWidth = Math.max(0, flagWidth - visibleWidth(compactFlag) - 1);
-		const label = truncateToWidth(entry.label, labelWidth, "");
-		return [
-			...prefix,
-			{ text: compactFlag, color: flagColor },
-			...(label ? [{ text: ` ${label}`, color: selected ? ("accent" as const) : undefined }] : []),
-		];
+	// The duration sits flush right, so a column of rows reads as a column of
+	// durations rather than as ragged text. Only the wide pane has one.
+	const duration =
+		!options.compact && entry.durationMs
+			? [{ text: `${formatDuration(entry.durationMs)} `, color: "dim" as const }]
+			: [];
+	const warning = hasFallback(entry);
+	const tag = entry.modelTier || warning ? fallbackFlagText(1, entry) : "";
+	const room = Math.max(0, width - lineWidth(prefix) - (duration.length > 0 ? lineWidth(duration) + 1 : 0));
+	// Either pane sizes the flag first, through the shared helper. One that warns is never cut:
+	// it degrades whole. A healthy tier's is dropped unless the whole label fits after it, so
+	// it never costs the row its label.
+	const flag = withLeadingFlag("", tag, "", warning ? room : room - 1 - visibleWidth(entry.label), warning);
+	const labelColor = selected ? ("accent" as const) : undefined;
+	const head: WorkflowCardLine = [...prefix];
+	if (flag) {
+		// Cut around the flag here, so no later clamp can reach it.
+		const label = stripTerminalSequences(truncateToWidth(entry.label, Math.max(0, room - visibleWidth(flag) - 1), ""));
+		head.push({ text: flag, color: warning ? "warning" : "dim" });
+		if (label) head.push({ text: ` ${label}`, color: labelColor });
+	} else {
+		head.push({ text: entry.label, color: labelColor });
 	}
-	const head: WorkflowCardLine = [
-		...prefix,
-		...(flag ? [{ text: `${flag} `, color: flagColor }] : []),
-		{ text: entry.label, color: selected ? "accent" : undefined },
-	];
 	if (options.compact) return clampLine(head, width);
 
 	const model = formatModel(entry);
@@ -669,9 +672,6 @@ function agentRow(options: {
 	for (const part of [...subStatusAnnotations(entry, display, options.now), ...rowStatSegments(entry)]) {
 		head.push({ text: " · ", color: "dim" }, { text: part, color: "dim" });
 	}
-	// The duration sits flush right, so a column of rows reads as a column of
-	// durations rather than as ragged text.
-	const duration = entry.durationMs ? [{ text: `${formatDuration(entry.durationMs)} `, color: "dim" as const }] : [];
 	return duration.length > 0 ? rightAlign(head, duration, width) : clampLine(head, width);
 }
 

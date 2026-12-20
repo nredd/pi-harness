@@ -660,32 +660,39 @@ describe("durable tier disclosure", () => {
 		});
 	});
 
-	it.each([0, 1, 2, 4, 8, 12, 40, 80])("preserves a whole leading tier flag at width %i", async (width) => {
-		setModelTiers({ cheap: [ref("b")] }, {});
-		const modelTier = tierDisclosure(await resolveTier("cheap", { registry, admit: open }));
-		const details: AgentDetails = {
-			displayName: "Scout",
-			description: "a".repeat(200),
-			subagentType: "Scout",
-			toolUses: 0,
-			tokens: "",
-			durationMs: 0,
-			status: "completed",
-			modelTier,
-			modelNote: modelSelectionNote({ modelTier }),
-		};
-		const view = new AgentResultView(
-			details,
-			"answer",
-			false,
-			{ getRecord: () => undefined, getActivity: () => undefined, showCost: () => false },
-			{ fg: (_color, text) => text, bold: (text) => text },
-		);
-		const [line] = view.render(width);
-		expect(visibleWidth(line!)).toBeLessThanOrEqual(width);
-		if (width) expect(line).toMatch(/\[@cheap\]|\[fb\]|!/);
-		else expect(line).toBe("");
-	});
+	it.each([0, 1, 2, 4, 8, 12, 14, 15, 40, 80])(
+		"shows a healthy tier flag whole or not at all at width %i",
+		async (width) => {
+			setModelTiers({ cheap: [ref("b")] }, {});
+			const modelTier = tierDisclosure(await resolveTier("cheap", { registry, admit: open }));
+			const details: AgentDetails = {
+				displayName: "Scout",
+				description: "a".repeat(200),
+				subagentType: "Scout",
+				toolUses: 0,
+				tokens: "",
+				durationMs: 0,
+				status: "completed",
+				modelTier,
+				modelNote: modelSelectionNote({ modelTier }),
+			};
+			const view = new AgentResultView(
+				details,
+				"answer",
+				false,
+				{ getRecord: () => undefined, getActivity: () => undefined, showCost: () => false },
+				{ fg: (_color, text) => text, bold: (text) => text },
+			);
+			const [line] = view.render(width);
+			expect(visibleWidth(line!)).toBeLessThanOrEqual(width);
+			// "✓ [@cheap] done" takes 15 columns. Below that the flag is dropped, so the verdict stays
+			// whole, and it is never shortened to the `[fb]` or `!` of a fallback, which this route is not.
+			if (width >= 15) expect(line).toMatch(/^✓ \[@cheap\] done/);
+			else expect(line).not.toMatch(/\[@|\[fb\]|!/);
+			if (width >= 6 && width < 15) expect(line).toMatch(/^✓ done/);
+			if (width === 0) expect(line).toBe("");
+		},
+	);
 });
 
 describe("tier configuration boundary", () => {

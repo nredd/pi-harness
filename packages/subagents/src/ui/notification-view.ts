@@ -5,25 +5,42 @@
  * it to the renderer's first line, and toggles it on click. So the first line is
  * the whole collapsed notice and no marker is drawn here:
  *
- *   ✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s
+ *   ✓ audit the RPC path · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s
  *   3 agents finished · ✓ a, ✓ b, ✗ c
+ *
+ * A stopped agent is marked `■` and one that wrapped up at its turn limit `◐`, as their rows are;
+ * `✗` is kept for `error` and `aborted`.
  *
  * Expanded adds the stats, the result preview and the transcript as a link.
  */
 
 import { pathToFileURL } from "node:url";
-import { type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
 import type { NotificationDetails } from "../types.ts";
-import { formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
-import { fallbackFlag, fallbackFlagText, hasFallback } from "./fallback-flag.ts";
+import {
+	appendAgentStats,
+	formatCost,
+	formatMs,
+	formatTokens,
+	formatTurns,
+	type Theme,
+	turnLimitMark,
+} from "./agent-widget.ts";
+import { fallbackFlag, groupFallbackFlags } from "./fallback-flag.ts";
 
 /** Lines of the result preview shown when expanded. */
 const EXPANDED_PREVIEW_LINES = 30;
 
-const FAILED = new Set(["error", "stopped", "aborted"]);
+const FAILED = new Set(["error", "aborted"]);
 
+/**
+ * The mark that leads a notice, the one its row and FleetView draw: a stop is not a failure, so it
+ * takes the dim `■`, and a wrap-up at the turn limit is not a clean finish, so it takes the warning `◐`.
+ */
 function icon(d: NotificationDetails, theme: Theme): string {
+	if (d.status === "stopped") return theme.fg("dim", "■");
+	if (d.status === "steered") return turnLimitMark(theme);
 	return FAILED.has(d.status) ? theme.fg("error", "✗") : theme.fg("success", "✓");
 }
 
@@ -40,18 +57,17 @@ function statParts(d: NotificationDetails, showCost: boolean): string[] {
 	return parts;
 }
 
-/** `✓ desc · 12 tools · 33.8k token · ~$0.0042 · 41.2s`. */
-export function noticeSummary(d: NotificationDetails, theme: Theme, showCost: boolean): string {
+/** Reserve the recovery action ahead of the title and optional statistics. */
+function noticeHeading(d: NotificationDetails, theme: Theme, width = Number.POSITIVE_INFINITY): string {
 	const dot = ` ${theme.fg("dim", "·")} `;
 	// Leading, before the unbounded description: the collapsed line is truncated
 	// from the right, and a substituted model must not be what gets cut.
-	const flag = fallbackFlag(theme, d) ? `${fallbackFlag(theme, d)} ` : "";
+	const flag = fallbackFlag(theme, d);
 	const deferred = d.deferredTodos?.length ? `${theme.fg("warning", `[${CHILD_DEFERRED_FLAG}]`)} ` : "";
-	const head = `${icon(d, theme)} ${flag}${deferred}${theme.bold(d.description)}`;
-	// Ahead of the stats for the same reason: truncation must not cut it.
-	const resume = d.resumeHint ? [theme.fg("warning", `resume ${d.id} to continue`)] : [];
-	const stats = statParts(d, showCost).map((p) => theme.fg("dim", p));
-	return [head, ...resume, ...stats].join(dot);
+	const prefix = `${icon(d, theme)} ${flag ? flag + " " : ""}${deferred}`;
+	const resume = d.resumeHint ? dot + theme.fg("warning", `resume ${d.id} to continue`) : "";
+	const room = Math.max(0, width - visibleWidth(prefix + resume));
+	return truncateToWidth(prefix + truncateToWidth(theme.bold(d.description), room, "…") + resume, width, "…");
 }
 
 /** `3 agents finished · ✓ a, ✓ b, ✗ c`. */
@@ -59,14 +75,9 @@ export function groupSummary(all: NotificationDetails[], theme: Theme): string {
 	const names = all.map((d) => `${icon(d, theme)} ${d.description}`).join(theme.fg("dim", ", "));
 	// In the heading, ahead of the member list that truncation eats from the end,
 	// so a fallback member listed last is still counted.
-	const groups = new Map<string, { carrier: NotificationDetails; count: number }>();
-	for (const carrier of all.filter((d) => d.modelTier !== undefined || hasFallback(d))) {
-		const key = `${hasFallback(carrier)}:${fallbackFlagText(1, carrier)}`;
-		const group = groups.get(key);
-		if (group) group.count++;
-		else groups.set(key, { carrier, count: 1 });
-	}
-	const flags = [...groups.values()].map(({ carrier, count }) => fallbackFlag(theme, carrier, count)).join(" ");
+	const flags = groupFallbackFlags(all)
+		.map(({ carrier, count }) => fallbackFlag(theme, carrier, count))
+		.join(" ");
 	const flag = flags ? ` ${flags}` : "";
 	const deferredCount = all.filter((d) => d.deferredTodos?.length).length;
 	const deferredFlag = deferredCount
@@ -108,15 +119,15 @@ function detailLines(d: NotificationDetails, theme: Theme, showCost: boolean, in
 
 /** First line truncated (core folds on it), the rest wrapped. */
 class NoticeView implements Component {
-	private readonly first: string;
+	private readonly first: (width: number) => string;
 	private readonly rest: string[];
-	constructor(first: string, rest: string[]) {
+	constructor(first: (width: number) => string, rest: string[]) {
 		this.first = first;
 		this.rest = rest;
 	}
 
 	render(width: number): string[] {
-		return [truncateToWidth(this.first, width), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, width))];
+		return [this.first(width), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, width))];
 	}
 
 	invalidate(): void {
@@ -132,15 +143,16 @@ export function renderNotification(
 ): Component {
 	const all = [details, ...(details.others ?? [])];
 	if (all.length === 1) {
+		const stats = expanded ? [] : statParts(details, showCost).map((p) => theme.fg("dim", p));
 		return new NoticeView(
-			noticeSummary(details, theme, showCost),
+			(width) => appendAgentStats(noticeHeading(details, theme, width), stats, theme, width),
 			expanded ? detailLines(details, theme, showCost, "  ") : [],
 		);
 	}
 	const rest: string[] = [];
 	if (expanded) {
 		for (const d of all) {
-			rest.push(noticeSummary(d, theme, showCost));
+			rest.push(noticeHeading(d, theme));
 			rest.push(...detailLines(d, theme, showCost, "  "));
 		}
 		if (showCost) {
@@ -151,5 +163,5 @@ export function renderNotification(
 			}
 		}
 	}
-	return new NoticeView(groupSummary(all, theme), rest);
+	return new NoticeView((width) => truncateToWidth(groupSummary(all, theme), width), rest);
 }

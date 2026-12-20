@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { initTheme, keyHint, keyText } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
 import { test } from "vitest";
 import planMode from "../src/plan-mode.ts";
 import {
@@ -15,6 +16,7 @@ import {
 	renderPlanModeWidget,
 	sanitizePlanModeWidgetLine,
 	showPlanModePlan,
+	showStoredPlan,
 	updatePlanModeUi,
 } from "../src/presentation.ts";
 import type { DisabledPlanModeState, PlanModeState, PlanModeWorkflowToolPolicy } from "../src/state.ts";
@@ -65,7 +67,7 @@ test("plain planning state has no above-editor widget, only a colored footer chi
 	const context = createPlanContext({ hasUI: true, theme });
 	const state: PlanModeState = { ...BASE_STATE, enabled: true, workflowToolPolicy: PLAN_POLICY };
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan active[/accent]");
@@ -75,7 +77,7 @@ test("plain planning state has no above-editor widget, only a colored footer chi
 	theme.fg = () => {
 		throw new Error("Theme not initialized");
 	};
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 });
 
@@ -90,7 +92,7 @@ test("a ready plan keeps its one-line widget and switches the footer chip to rea
 		awaitingAction: true,
 	};
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan ready[/accent]");
 	const widget = context.widgets.get("plan-mode-plan");
@@ -105,7 +107,7 @@ test("implementing a plan has no above-editor widget, only a colored footer chip
 		activeImplementation: { id: "plan-1", plan: "# Plan", source: "plan_mode_complete", startedAt: 0 },
 	};
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan implementing[/accent]");
@@ -116,7 +118,7 @@ test("a saved plan keeps its one-line widget and switches the footer chip to sav
 	const context = createPlanContext({ hasUI: true, theme });
 	const state: PlanModeState = { ...BASE_STATE, savedPlan: { plan: "# Plan", source: "plan_mode_complete" } };
 
-	updatePlanModeUi(context.ctx, state, () => "unused");
+	updatePlanModeUi(context.ctx, state);
 
 	assert.equal(context.statuses.get("plan-mode"), "[accent]plan saved[/accent]");
 	const widget = context.widgets.get("plan-mode-plan");
@@ -127,7 +129,7 @@ test("clears the footer chip and widget once Plan mode is fully off", () => {
 	const { theme } = fgTrackingTheme();
 	const context = createPlanContext({ hasUI: true, theme });
 
-	updatePlanModeUi(context.ctx, BASE_STATE, () => "unused");
+	updatePlanModeUi(context.ctx, BASE_STATE);
 
 	assert.equal(context.statuses.get("plan-mode"), undefined);
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
@@ -147,6 +149,47 @@ function planMessage(overrides: Partial<PlanMessage> = {}): PlanMessage {
 		...overrides,
 	};
 }
+
+test("Show scrolls through saved and active plans without publishing a message", async () => {
+	const plan = ["# First step", ...Array.from({ length: 60 }, (_, i) => `- Step ${i}`), "Last step"].join("\n");
+	for (const [title, state] of [
+		["Saved Plan", { ...BASE_STATE, savedPlan: { plan, source: "plan_mode_complete" } }],
+		[
+			"Active Implementation Plan",
+			{ ...BASE_STATE, activeImplementation: { id: "sample", plan, source: "plan_mode_complete", startedAt: 0 } },
+		],
+	] as const) {
+		const mock = createPlanPi();
+		const owner = new AbortController();
+		const tui = createTuiHarness({ width: 56, rows: 18 });
+		try {
+			const context = createPlanContext({ mode: "tui", hasUI: true, custom: tui.custom });
+			const show = showStoredPlan(mock.pi, context.ctx, state, { signal: owner.signal, isCurrent: () => true });
+			await tui.waitForOpen();
+			const first = tui.render().join("\n");
+			assert.ok(first.includes(title), first);
+			assert.match(first, /First step/u);
+			assert.doesNotMatch(first, /Last step/u);
+			for (let page = 0; page < 12; page++) tui.send("\x1b[6~");
+			assert.match(tui.render().join("\n"), /Last step/u);
+			// A replaced session closes the viewer; otherwise Escape does.
+			if (state.savedPlan) owner.abort();
+			else tui.press("tui.select.cancel");
+			await show;
+			assert.equal(mock.sentMessages.length, 0);
+			// A stale owner opens nothing.
+			await showStoredPlan(mock.pi, context.ctx, state, { signal: owner.signal, isCurrent: () => false });
+			await showStoredPlan(mock.pi, context.ctx, state, {
+				signal: new AbortController().signal,
+				isCurrent: () => false,
+			});
+			assert.equal(tui.openCount, 1);
+			assert.equal(mock.sentMessages.length, 0);
+		} finally {
+			tui.dispose();
+		}
+	}
+});
 
 test("showPlanModePlan sends a proposed-plan message with structured details", () => {
 	const mock = createPlanPi();

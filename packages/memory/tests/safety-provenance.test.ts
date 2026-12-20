@@ -627,6 +627,7 @@ describe("exit summary virtual models, @tier shorthand, router admission, outcom
 				model: "claude-haiku",
 				stopReason: "stop",
 				usage,
+				timestamp: 1_800_000_000_000,
 				content: [{ type: "text", text: "### Decisions\n- Routed cleanly" }],
 			}),
 		}));
@@ -647,7 +648,10 @@ describe("exit summary virtual models, @tier shorthand, router admission, outcom
 		expect(find).toHaveBeenCalledWith("router", "fast");
 		expect(getApiKeyAndHeaders).not.toHaveBeenCalled();
 		expect(streamSimple).toHaveBeenCalledOnce();
-		expect(outcomes).toEqual([{ provider: "anthropic", model: "claude-haiku", stopReason: "stop" }]);
+		// The outcome carries the usage and response time, so the router ledgers its tokens, not only a request.
+		expect(outcomes).toEqual([
+			{ provider: "anthropic", model: "claude-haiku", stopReason: "stop", usage, timestamp: 1_800_000_000_000 },
+		]);
 		expect(rec.usages).toEqual([{ kind: "memory_exit_summary", provider: "anthropic", model: "claude-haiku", usage }]);
 		expect(fs.readFileSync(dailyPath(todayStr()), "utf-8")).toContain("- Routed cleanly");
 	});
@@ -754,7 +758,7 @@ describe("exit summary virtual models, @tier shorthand, router admission, outcom
 			}),
 		);
 		expect(outcomes).toEqual([
-			{ provider: "openai", model: "gpt-test", stopReason: "error", errorMessage: "rate limited" },
+			{ provider: "openai", model: "gpt-test", stopReason: "error", errorMessage: "rate limited", usage },
 		]);
 		expect(rec.usages).toEqual([{ kind: "memory_exit_summary", provider: "openai", model: "gpt-test", usage }]);
 	});

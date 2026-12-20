@@ -11,11 +11,9 @@ import {
 	type RecordingPiOptions,
 } from "@nredd/pi-test-lib/pi";
 import { afterEach } from "vitest";
-import {
-	type FreshPlanModel,
-	showPlanModeMenu as showPlanModeMenuWithModel,
-	showReadyPlanMenu as showReadyPlanMenuWithModel,
-} from "../../src/plan-action-menus.ts";
+import { type FreshPlanModel, showReadyPlanMenu as showReadyPlanMenuWithModel } from "../../src/plan-action-menus.ts";
+
+export { showPlanModeMenu } from "../../src/plan-action-menus.ts";
 
 const created: RecordingPi[] = [];
 afterEach(() => {
@@ -183,11 +181,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function selectedKitRow(lines: readonly string[]): string | undefined {
-	const line = lines.find((candidate) => candidate.startsWith("→ ") || candidate.startsWith("› "));
+export function selectedKitRow(lines: readonly string[]): string | undefined {
+	const line = lines.find((candidate) => /^(?:→ |› (?:\d {2})?)/u.test(candidate));
 	if (!line) return undefined;
 	return line
-		.slice(2)
+		.replace(/^(?:→ |› (?:\d {2})?)/u, "")
 		.replace(/^\[(?:x| |-)\]\s+/u, "")
 		.split(/\s{2,}/u)[0]
 		?.trim();
@@ -322,14 +320,6 @@ export function samePlanModel(ctx: ExtensionContext): FreshPlanModel {
 }
 
 type WithOptionalPlanModel<T> = Omit<T, "planModel"> & { planModel?: FreshPlanModel };
-
-/** Supply the controller's default fresh model unless the test supplies one. */
-export function showPlanModeMenu(
-	ctx: ExtensionContext,
-	options: WithOptionalPlanModel<Parameters<typeof showPlanModeMenuWithModel>[1]>,
-) {
-	return showPlanModeMenuWithModel(ctx, { planModel: samePlanModel(ctx), ...options });
-}
 
 /** Supply the controller's default fresh model unless the test supplies one. */
 export function showReadyPlanMenu(

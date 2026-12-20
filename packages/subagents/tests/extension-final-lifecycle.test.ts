@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import { setFallbackSubagent } from "../src/agent-types.ts";
 import { detachedDir, listRunningDetached } from "../src/detached-results.ts";
+import { STEPS_CHANGED_EVENT } from "../src/events.ts";
 import { createSubagentsExtension, WORKFLOW_FILE_FLAG } from "../src/index.ts";
 import { sessionTaskDir } from "../src/output-file.ts";
 import { resetBudgetForTests } from "../src/process-budget.ts";
@@ -450,6 +451,13 @@ describe("index menu and branch races", () => {
 		bound.context.sessionManager.getBranch = () =>
 			[{ type: "custom", customType: "subagents:fleet-state", data: { version: 1, collapsed: true } }] as never;
 		const toggle = () => {
+			// The deck takes keys once it has been shown: one step puts it on screen.
+			bound.bus.emit(STEPS_CHANGED_EVENT, {
+				version: 1,
+				sessionId: "index-final-parent",
+				steps: [{ title: "Shown", status: "pending" }],
+				updatedAt: 1,
+			});
 			for (const listener of listeners) listener("\u001b[97;6u");
 			clock.advance(1000);
 		};

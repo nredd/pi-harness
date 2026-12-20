@@ -1,6 +1,7 @@
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { NotificationDetails } from "../../src/types.ts";
-import { groupSummary, noticeSummary, renderNotification } from "../../src/ui/notification-view.ts";
+import { groupSummary, renderNotification } from "../../src/ui/notification-view.ts";
 
 const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
 
@@ -25,14 +26,44 @@ const render = (d: NotificationDetails, expanded: boolean, showCost = true, widt
 describe("collapsed notice", () => {
 	it("is one line: ✓ desc · tools · tokens · cost · duration", () => {
 		const lines = render(details(), false);
-		expect(lines).toEqual(["✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s"]);
+		expect(lines).toEqual(["✓ audit the RPC path · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s"]);
 	});
 
-	it("uses ✗ for failure, stop and abort", () => {
-		for (const status of ["error", "stopped", "aborted"]) {
+	it("counts tokens in the plural, as FleetView does", () => {
+		expect(render(details({ totalTokens: 228, toolUses: 0 }), false, false)).toEqual([
+			"✓ audit the RPC path · 228 tokens · 41.2s",
+		]);
+		expect(render(details({ totalTokens: 1, toolUses: 0 }), false, false)).toEqual([
+			"✓ audit the RPC path · 1 token · 41.2s",
+		]);
+	});
+
+	it("uses ✗ for failure and abort", () => {
+		for (const status of ["error", "aborted"]) {
 			expect(render(details({ status }), false)[0]).toMatch(/^✗ /);
 		}
-		expect(render(details({ status: "steered" }), false)[0]).toMatch(/^✓ /);
+	});
+
+	it("marks a turn-limited agent with the warning ◐ of its row, never a tick", () => {
+		const colored = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text };
+		const steered = details({ status: "steered" });
+		expect(render(steered, false)[0]).toMatch(/^◐ /);
+		expect(render(steered, true)[0]).toMatch(/^◐ /);
+		expect(renderNotification(steered, false, colored, false).render(120)[0]).toMatch(/^warning:◐ /);
+		const group = details({ description: "a", others: [details({ status: "steered", description: "b" })] });
+		expect(render(group, false)[0]).toBe("2 agents finished · ✓ a, ◐ b");
+	});
+
+	it("marks a stopped agent with the dim ■ of its row, never the failure mark", () => {
+		const colored = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text };
+		const stopped = details({ status: "stopped" });
+		expect(render(stopped, false)[0]).toMatch(/^■ /);
+		expect(render(stopped, true)[0]).toMatch(/^■ /);
+		expect(renderNotification(stopped, false, colored, false).render(120)[0]).toMatch(/^dim:■ /);
+		expect(renderNotification(details({ status: "error" }), false, colored, false).render(120)[0]).toMatch(/^error:✗ /);
+		const members = [details({ description: "a" }), { ...stopped, description: "b" }];
+		expect(groupSummary(members, theme)).toBe("2 agents finished · ✓ a, ■ b");
+		expect(groupSummary(members, colored)).toContain("dim:■ b");
 	});
 
 	it("drops cost unless asked, and zero parts always", () => {
@@ -44,6 +75,21 @@ describe("collapsed notice", () => {
 
 	it("singularises one tool", () => {
 		expect(render(details({ toolUses: 1 }), false)[0]).toContain("1 tool ·");
+	});
+
+	it("drops optional stats whole and keeps the resume action ahead of long titles", () => {
+		const d = details();
+		const fields = ["✓ audit the RPC path", "12 tools", "33.8k tokens", "~$0.0042", "41.2s"];
+		for (let width = 20; width <= 75; width++) {
+			const line = stripTerminalSequences(render(d, false, true, width)[0]!);
+			const largest = fields
+				.map((_, i) => fields.slice(0, i + 1).join(" · "))
+				.filter((s) => visibleWidth(s) <= width)
+				.at(-1);
+			expect(line).toBe(largest);
+		}
+		const failure = details({ description: "Check the layout ".repeat(10), resumeHint: "retry", status: "error" });
+		expect(render(failure, false, true, 54)[0]).toContain("resume a1 to continue");
 	});
 
 	it("draws no disclosure marker of its own", () => {
@@ -63,13 +109,13 @@ describe("resumable failure (#456)", () => {
 
 	it("leads the collapsed line with the agent to resume, ahead of stats truncation can cut", () => {
 		const [line] = render(details({ status: "error", resumeHint }), false);
-		expect(line).toBe("✗ audit the RPC path · resume a1 to continue · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
+		expect(line).toBe("✗ audit the RPC path · resume a1 to continue · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s");
 	});
 
 	it("spells the hint out under the error when expanded", () => {
 		const lines = render(details({ status: "error", error: "API key auth failed", resumeHint }), true);
 		expect(lines.slice(1, 4)).toEqual([
-			"  error · ↻5 · 12 tools · 33.8k token · ~$0.0042 · 41.2s",
+			"  error · ↻5 · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
 			"  API key auth failed",
 			`  ${resumeHint}`,
 		]);
@@ -125,7 +171,8 @@ describe("grouped notice", () => {
 	it("expands to a block per agent, then the total when cost is on", () => {
 		const lines = render(group, true);
 		expect(lines[0]).toBe("3 agents finished · ✓ a, ✓ b, ✗ c");
-		expect(lines).toContain(noticeSummary(group, theme, true));
+		expect(lines).toContain("✓ a");
+		expect(lines.filter((line) => line.includes("12 tools"))).toHaveLength(3);
 		expect(lines.filter((l) => l.startsWith("✓ b") || l.startsWith("✗ c"))).toHaveLength(2);
 		expect(lines.at(-1)).toMatch(/in total$/);
 	});
@@ -139,15 +186,15 @@ describe("grouped notice", () => {
 			...details({ description: "a", totalCost: undefined }),
 			others: [details({ id: "b", description: "b" })],
 		};
-		expect(render(unpriced, true).at(-1)).toBe("67.6k token · ~$0.0042 in total");
+		expect(render(unpriced, true).at(-1)).toBe("67.6k tokens · ~$0.0042 in total");
 	});
 });
 
 describe("expanded notice", () => {
-	it("keeps the summary first, then stats, the preview and nothing else without a transcript", () => {
+	it("shows stats once under the description, then the preview without a transcript", () => {
 		const lines = render(details(), true);
-		expect(lines[0]).toBe("✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
-		expect(lines[1]).toBe("  ↻5 · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
+		expect(lines[0]).toBe("✓ audit the RPC path");
+		expect(lines[1]).toBe("  ↻5 · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s");
 		expect(lines.slice(2)).toEqual(["  line one", "  line two"]);
 	});
 

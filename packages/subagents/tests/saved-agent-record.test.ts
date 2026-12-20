@@ -50,6 +50,32 @@ describe("saved agent lookup notes", () => {
 		},
 	);
 
+	it("recovers the route the run ended on, and ignores malformed routing data", () => {
+		const modelTier = {
+			kind: "routed",
+			tier: "cheap",
+			profile: "router/cheap",
+			model: { provider: "router", id: "cheap", name: "Cheap", api: "pi-virtual" },
+			admitted: "fixture/fast",
+			answered: "fixture/safer",
+		};
+		const modelFallback = { input: "ghost", used: "fixture/safer" };
+		const note = savedAgentNote({ ...base, modelTier, modelFallback })!;
+		expect(note.modelTier).toEqual(modelTier);
+		expect(note.modelFallback).toEqual(modelFallback);
+		expect(describeEvicted(note)).toContain("fixture/safer");
+		for (const bad of [
+			{ modelTier: { tier: 1 } },
+			{ modelTier: "cheap" },
+			{ modelFallback: {} },
+			{ modelFallback: 1 },
+		]) {
+			const plain = savedAgentNote({ ...base, ...bad })!;
+			expect(plain.modelTier).toBeUndefined();
+			expect(plain.modelFallback).toBeUndefined();
+		}
+	});
+
 	it("labels a possibly running refusal as a snapshot from session start", () => {
 		const note = savedAgentNote({ ...base, status: "running" })!;
 		const refusal =

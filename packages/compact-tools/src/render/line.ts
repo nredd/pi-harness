@@ -1,5 +1,35 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { clipRow, type RowTone, rowIndent } from "../row.ts";
+
+/** How a quiet row stands: settled, still working, or restored without a result. A failure is never quiet. */
+export type ActivityTone = Exclude<RowTone, "failed">;
+
+/** Painters for the verbs and the details of an activity sentence. */
+export interface ActivityInk {
+	/** The bold verb that says what happened. */
+	verb(text: string): string;
+	/** Counts, targets, separators and times. */
+	detail(text: string): string;
+}
+
+/** A sentence on the transcript background stays muted. One on a tinted block needs more contrast. */
+export function activityInk(theme: Theme, onPage: boolean): ActivityInk {
+	return {
+		verb: (text) => theme.fg(onPage ? "muted" : "toolTitle", theme.bold(text)),
+		detail: (text) => theme.fg(onPage ? "dim" : "muted", text),
+	};
+}
+
+/**
+ * Collapsed activity between messages: a quiet sentence on the transcript
+ * background. A single call and the run it grows into share the same indent, so the
+ * status bullet stays in one column. `title` fits and paints itself for the width it is given.
+ */
+export function activityLine(width: number, title: (available: number) => string): string {
+	const indent = rowIndent(width);
+	return indent + title(width - indent.length);
+}
 
 /** Callback that produces unframed lines for a given inner column width. */
 export type LineBuilder = (width: number) => string[];
@@ -27,8 +57,8 @@ export class CompactLines implements Component {
 		const prefix = " ".repeat(Math.max(0, this.pad));
 		const lines: string[] = [];
 		for (const line of this.build(innerWidth)) {
-			const content = `${prefix}${truncateToWidth(line, innerWidth, "…", true)}`;
-			lines.push(this.paint(truncateToWidth(content, width, "…", true)));
+			const content = `${prefix}${clipRow(line, innerWidth, "…", true)}`;
+			lines.push(this.paint(clipRow(content, width, "…", true)));
 		}
 		return lines;
 	}

@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import type { ToolPolicy } from "../policy.ts";
+import { clipRow, rowBullet } from "../row.ts";
 import type { RowState } from "../state.ts";
 import {
 	displayPath,
@@ -19,9 +20,19 @@ import {
 	truncateMiddle,
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { type ActivityTone, activityInk } from "./line.ts";
+import { type ActivityVerb, activityVerb } from "./verbs.ts";
 
 /** Visual styling category for a collapsed preview row. */
 export type PreviewKind = "normal" | "diff" | "error" | "success" | "muted";
+
+interface Checklist {
+	done: number;
+	total: number;
+	title: string;
+	failed: number;
+	skipped: number;
+}
 
 /** Structured one-line title and optional preview summary for a tool call. */
 export interface Summary {
@@ -31,6 +42,8 @@ export interface Summary {
 	target: string;
 	/** Optional compact metrics or running status shown after `·`. */
 	stats?: string;
+	/** Checklist fields are fitted again at the final member or standalone width. */
+	checklist?: Checklist;
 	/** Optional single-line preview body. */
 	preview?: string;
 	/** Optional multi-line preview body (used for `edit` diff previews). */
@@ -107,43 +120,6 @@ function statsContent(result: RowState["result"], stable: boolean): { text: stri
 	return value;
 }
 
-// Pi appends one bracketed notice block after the real output (limits, byte
-// truncation, extra read lines). It is actionable text for the model, not a
-// result row, so ranges and counts must ignore it.
-const NOTICE_PATTERNS: readonly RegExp[] = [
-	/^\[\d+ (?:results?|entries?|files?) limit reached\b/,
-	/^\[\d+(?:\.\d+)? ?(?:B|KB|MB|GB) limit reached\b/,
-	/^\[\d+ matches limit reached\b/,
-	/^\[Some lines truncated to \d+ chars\b/,
-	/^\[Showing lines \d+-\d+ of \d+\b/,
-	/^\[\d+ more lines in file\. Use offset=\d+\b/,
-	/^\[Line \d+ is [^\]]+, exceeds [^\]]+\]/,
-	/^\[Truncated\]$/,
-];
-
-function isNoticeLine(line: string): boolean {
-	const trimmed = line.trim();
-	return trimmed.startsWith("[") && NOTICE_PATTERNS.some((pattern) => pattern.test(trimmed));
-}
-
-// Pi annotates an image read with a caption and optional resize hints in the text
-// block that sits next to the image. They describe the image, not a line of it, so
-// ranges and counts must ignore them exactly like a truncation notice.
-const READ_IMAGE_NOTES: readonly RegExp[] = [/^Read image file \[/, /^\[Image converted from /, /^\[Image: original /];
-
-function isReadImageNote(line: string): boolean {
-	const trimmed = line.trim();
-	return READ_IMAGE_NOTES.some((pattern) => pattern.test(trimmed));
-}
-
-function contentLinesOf(lines: readonly string[]): string[] {
-	const reversed = [...lines].reverse();
-	const nonNotice = reversed.findIndex((line) => !isNoticeLine(line));
-	const withoutNotices = nonNotice < 0 ? [] : reversed.slice(nonNotice);
-	const nonBlank = withoutNotices.findIndex((line) => line.trim() !== "");
-	return nonBlank < 0 ? [] : withoutNotices.slice(nonBlank).reverse();
-}
-
 /** A line that stands for a real result row: not blank, not a Pi truncation marker. */
 function isCountableLine(line: string): boolean {
 	return line.trim().length > 0 && !line.startsWith("...") && !line.startsWith("[Truncated");
@@ -161,15 +137,24 @@ function countLabel(count: number, more: boolean): string {
 interface ResultLimitMarkers {
 	more: boolean;
 	linesTruncated: boolean;
+	/**
+	 * How many result rows the output holds, when Pi's details say so: the lines kept
+	 * by a byte cut, else the limit that was reached. A cut comes after the limit and
+	 * keeps fewer rows. Pi follows such output with a notice for the model, which is
+	 * not a row and whose wording is not ours to read.
+	 */
+	rows?: number;
 }
 
 function resultLimitMarkers(details: Record<string, unknown>, toolName: string): ResultLimitMarkers {
 	const truncation = recordOf(details.truncation);
 	const limit =
 		numeric(details.matchLimitReached) ?? numeric(details.resultLimitReached) ?? numeric(details.entryLimitReached);
+	const cut = truncation?.truncated === true;
 	return {
-		more: Boolean(limit) || truncation?.truncated === true,
+		more: Boolean(limit) || cut,
 		linesTruncated: toolName === "grep" && details.linesTruncated === true,
+		rows: (cut ? numeric(truncation.outputLines) : undefined) ?? (limit || undefined),
 	};
 }
 
@@ -314,23 +299,33 @@ function parseReadHeader(line: string | undefined): ReadRange | undefined {
 	return undefined;
 }
 
-/** Pi 1.10 puts the range/total in a trailing `[...]` notice instead. */
-function parseReadNotice(lines: readonly string[]): ReadRange | undefined {
-	// Pi appends exactly one notice as the last non-empty line. Scanning further back
-	// would let a file line that happens to quote a notice rewrite the range.
-	const line = [...lines]
-		.reverse()
-		.find((candidate) => candidate.trim() !== "")
-		?.trim();
-	if (!line?.startsWith("[")) return undefined;
-	const shown = /^\[Showing lines (\d+)-(\d+) of (\d+)/.exec(line);
-	if (shown) return { start: Number(shown[1]), end: Number(shown[2]), total: Number(shown[3]) };
-	const more = /^\[(\d+) more lines in file\. Use offset=(\d+)/.exec(line);
-	if (more) {
-		const next = Number(more[2]);
-		return { end: next - 1, total: next - 1 + Number(more[1]) };
+/**
+ * What a Pi 1.10 text read returned, from the call's own arguments and the result's
+ * declared `details.truncation`. Pi also appends a notice for the model when lines
+ * remain; its wording is never read, so a reworded notice cannot change a count.
+ */
+function readShape(
+	offset: number | undefined,
+	limit: number | undefined,
+	truncation: Record<string, unknown> | undefined,
+	lines: readonly string[],
+): { shown: number; total?: number; partial?: boolean } | undefined {
+	// Pi's offset is 1-indexed and treats 0 as "from the start".
+	const before = Math.max(1, offset ?? 1) - 1;
+	if (truncation?.truncated === true) {
+		const shown = numeric(truncation.outputLines);
+		// The lines Pi selected before it cut them: the rest of the file, or what `limit` asked for.
+		const selected = numeric(truncation.totalLines);
+		// Session data from another release may lack the counts. A first line over the
+		// byte limit keeps no line, and a read that shows none has no range.
+		if (shown === undefined || selected === undefined) return undefined;
+		return { shown, total: limit === undefined || selected < limit ? before + selected : undefined, partial: true };
 	}
-	return undefined;
+	if (limit === undefined) return { shown: lines.length };
+	// Any other limit selects lines by rules that are not a plain count.
+	if (!Number.isInteger(limit) || limit < 1) return undefined;
+	// More text than the limit allows is the notice that lines remain.
+	return { shown: Math.min(lines.length, limit), partial: lines.length > limit };
 }
 
 function readStats(
@@ -342,34 +337,32 @@ function readStats(
 	const record = objectOf(args);
 	const offset = numeric(record.offset);
 	const header = parseReadHeader(headerLine);
-	const notice = parseReadNotice(lines);
 	// A header line is metadata, not file content; counting it would shift ranges.
-	const body = header ? lines.slice(1) : lines;
-	const content = contentLinesOf(body);
-	const truncation = recordOf(details.truncation);
-	const total = notice?.total ?? header?.total ?? numeric(truncation?.totalLines);
+	const shape = header
+		? { shown: lines.length - 1, total: header.total }
+		: readShape(offset, numeric(record.limit), recordOf(details.truncation), lines);
+	if (!shape) return undefined;
+	const { shown: visible, total } = shape;
 	// An empty file still has a meaningful count: one row saying `0 lines` beats a
 	// blank title. A file made only of blank lines stays uncounted because the
 	// trailing blanks were trimmed above.
-	if (content.length === 0) {
+	if (visible === 0) {
 		return total === 0 || lines.length === 0 ? "0 lines" : undefined;
 	}
-	// Blank lines inside a file are real lines; only trailing blanks were dropped.
-	const visible = content.length;
 
-	// Pi's offset is 1-indexed and treats 0 as "from the start"; never show `0-…`.
-	const start = Math.max(1, offset ?? notice?.start ?? header?.start ?? 1);
-	const end = Math.max(
-		start,
-		Math.min(total ?? Number.POSITIVE_INFINITY, notice?.end ?? header?.end ?? start + visible - 1),
-	);
+	// Never show `0-…`.
+	const start = Math.max(1, offset ?? header?.start ?? 1);
+	const end = Math.max(start, Math.min(total ?? Number.POSITIVE_INFINITY, header?.end ?? start + visible - 1));
 
+	// One line names its position once: `L7`, not `7-7`.
+	const range = start === end ? `L${start}` : `${start}-${end}`;
 	if (total !== undefined && total > 0) {
 		if (start <= 1 && end >= total) return `${total} ${plural(total, "line", "lines")}`;
-		return `${start}-${end}/${total}`;
+		return `${range}/${total}`;
 	}
-	if (start <= 1) return `${visible} ${plural(visible, "line", "lines")}`;
-	return `${start}-${end}`;
+	// A read that stopped short of the file is a range even from the first line.
+	if (start <= 1 && !shape.partial) return `${visible} ${plural(visible, "line", "lines")}`;
+	return range;
 }
 
 /**
@@ -421,7 +414,8 @@ function grepStats(text: string, lines: readonly string[], markers: ResultLimitM
 	if (/^No matches found\b/i.test(text.trim())) return "0 matches";
 	const files = new Set<string>();
 	let matches = 0;
-	for (const line of contentLinesOf(lines)) {
+	// Only a match row has this shape, so the notice Pi may append is never counted.
+	for (const line of lines) {
 		if (!isCountableLine(line)) continue;
 		const match = line.match(/^(.+?):(\d+)(?::\d+)?:/);
 		if (match) {
@@ -443,11 +437,11 @@ function plainCount(
 	markers: ResultLimitMarkers,
 ): string {
 	if (/^No (?:files|entries|results) found\b/i.test(text.trim())) return `0 ${pluralWord}`;
-	const visible = contentLinesOf(lines).filter(isCountableLine);
+	const visible = lines.filter(isCountableLine);
 	if (singular === "entry" && visible.length === 1 && visible.every((line) => line.trim() === "(empty directory)")) {
 		return "0 entries";
 	}
-	const count = visible.length;
+	const count = markers.rows ?? visible.length;
 	return `${countLabel(count, markers.more)} ${plural(count, singular, pluralWord)}`;
 }
 
@@ -509,15 +503,34 @@ function writeStats(args: unknown): string | undefined {
 	return `+${lines} ${plural(lines, "line", "lines")} · ${formatBytes(Buffer.byteLength(content, "utf8"))}`;
 }
 
-function summarizeSteps(record: Record<string, unknown>): string {
+function checklistOf(record: Record<string, unknown>): Checklist {
 	const steps = Array.isArray(record.steps) ? record.steps.map(recordOf).filter((step) => step !== undefined) : [];
-	if (steps.length === 0) return "0 steps";
 	const isDone = (step: Record<string, unknown>): boolean => step.status === "completed" || step.status === "done";
 	const done = steps.filter(isDone).length;
-	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => !isDone(step));
-	const activeTitle = active ? firstText(active, ["title", "content", "label"]) : "";
-	const progress = `${done}/${steps.length} done`;
-	return activeTitle ? `${progress} · ${activeTitle}` : progress;
+	const active = steps.find((step) => step.status === "in_progress") ?? steps.find((step) => step.status === "pending");
+	return {
+		done,
+		total: steps.length,
+		title: active ? firstText(active, ["title", "content", "label"]) : "",
+		failed: steps.filter((step) => step.status === "failed").length,
+		skipped: steps.filter((step) => step.status === "skipped").length,
+	};
+}
+
+function stepStats({ done, total, title, failed, skipped }: Checklist, width = Number.POSITIVE_INFINITY): string {
+	const count = total ? `${done}/${total}` : "0";
+	const progress = total ? `${count} done` : "0 steps";
+	const flags = [failed && `✗${failed}`, skipped && `⊘${skipped}`].filter(Boolean);
+	const compact = [progress, ...flags].join(" ");
+	if (title) {
+		// Reserve the separator and at least two cells of the title after all outcomes.
+		if (visibleWidth(compact) + 5 <= width) return `${compact} · ${title}`;
+	} else {
+		const full = [progress, failed && `${failed} failed`, skipped && `${skipped} skipped`].filter(Boolean).join(" · ");
+		if (visibleWidth(full) <= width) return full;
+	}
+	const options = [[compact], [count, ...flags], [count, flags[0]], [count]];
+	return options.map((parts) => parts.filter(Boolean).join(" ")).find((text) => visibleWidth(text) <= width) ?? "";
 }
 
 function listTarget(items: readonly string[]): string {
@@ -616,7 +629,7 @@ function harnessTarget(
 		case "stop_subagent":
 			return subagentTarget(record, details);
 		case "update_steps":
-			return "steps";
+			return "";
 		case "manage_task":
 			return [firstText(record, ["action", "Action"]), firstText(record, ["taskId", "TaskId", "id"])]
 				.filter(Boolean)
@@ -720,7 +733,7 @@ function harnessTarget(
 }
 
 function lineCountStats(lines: readonly string[], singular: string, pluralWord: string): string {
-	const count = contentLinesOf(lines).filter(isCountableLine).length;
+	const count = lines.filter(isCountableLine).length;
 	return `${capCount(count)} ${plural(count, singular, pluralWord)}`;
 }
 
@@ -741,8 +754,6 @@ function harnessStats(
 			return running ? "steering…" : "steered";
 		case "stop_subagent":
 			return running ? "stopping…" : "stopped";
-		case "update_steps":
-			return summarizeSteps(record);
 		case "manage_task":
 			return running ? "managing…" : "done";
 		case "schedule":
@@ -919,6 +930,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 	const wantsPreview = policy.density === "preview" || policy.density === "diff";
 
 	let stats: string | undefined;
+	let checklist: Checklist | undefined;
 	let preview: string | undefined;
 	let previewLines: string[] | undefined;
 	let previewKind: PreviewKind = "normal";
@@ -938,19 +950,18 @@ export function buildSummary(input: SummarizeInput): Summary {
 	switch (toolName) {
 		case "read": {
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
-			// Image captions and resize hints live in the text block next to the image.
-			// Treat them as metadata, otherwise a one-image read counts as one line.
-			const statsLines = images > 0 ? statsSource.lines.filter((line) => !isReadImageNote(line)) : statsSource.lines;
+			const statsLines = statsSource.lines;
 			const contentLines = readContentLines(statsLines);
 			const header = contentLines.length === statsLines.length ? undefined : statsLines[0];
-			stats = readStats(args, resultDetails, header, statsLines);
-			const imageCount = `${images} ${plural(images, "image", "images")}`;
-			// A read of an image has no text lines; say so instead of leaving the row blank.
-			if (images > 0 && (!stats || stats === "0 lines")) stats = imageCount;
+			// Next to an image the text block is Pi's caption and resize hints, never file
+			// lines: the read has images to count and no line range.
+			stats =
+				images > 0
+					? `${images} ${plural(images, "image", "images")}`
+					: readStats(args, resultDetails, header, statsLines);
 			if (running) stats = "reading…";
 			if (wantsPreview) {
-				preview =
-					contentLines[0] ?? statsLines[0] ?? (images > 0 ? `[${images} image${images === 1 ? "" : "s"}]` : undefined);
+				preview = images > 0 ? `[${images} image${images === 1 ? "" : "s"}]` : (contentLines[0] ?? statsLines[0]);
 			}
 			break;
 		}
@@ -1017,7 +1028,10 @@ export function buildSummary(input: SummarizeInput): Summary {
 			break;
 		}
 		default: {
-			stats = harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
+			if (toolName === "update_steps") checklist = checklistOf(objectOf(args));
+			stats = checklist
+				? stepStats(checklist)
+				: harnessStats(toolName, objectOf(args), resultDetails, statsSource.lines, running);
 			const images = result ? result.content.filter((part) => part.type === "image").length : 0;
 			const bodyLines = toolName === "codemode" ? codemodePreviewLines(lines) : lines;
 			preview =
@@ -1035,7 +1049,7 @@ export function buildSummary(input: SummarizeInput): Summary {
 		preview = toolName === "edit" ? undefined : "(no output)";
 	}
 
-	return { toolName, target, stats, preview, previewLines, previewKind, status };
+	return { toolName, target, stats, checklist, preview, previewLines, previewKind, status };
 }
 
 function marker(theme: Theme, expanded: boolean, error: boolean, status: Summary["status"]): string {
@@ -1049,17 +1063,40 @@ function fitTarget(toolName: string, target: string, width: number): string {
 	if (!target) return "";
 	const shell = toolName === "bash" || toolName === "powershell";
 	const search = (toolName === "grep" || toolName === "find") && target.includes(" in ");
-	return shell || search ? truncateMiddle(target, width) : truncateToWidth(target, width, "…", false);
+	return shell || search ? truncateMiddle(target, width) : clipRow(target, width);
 }
 
-function renderTitle(theme: Theme, summary: Summary, width: number, mark: string, statsText: string): string {
+/** Painters for the parts of a title after its name. */
+interface TitleInk {
+	target(text: string): string;
+	detail(text: string): string;
+}
+
+function renderTitle(summary: Summary, width: number, name: string, statsText: string, ink: TitleInk): string {
+	// A checklist has no separate target. Let the title yield before the name and count.
+	if (summary.checklist) {
+		const available = width - visibleWidth(name) - 3;
+		const stats =
+			summary.stats && visibleWidth(summary.stats) <= available
+				? summary.stats
+				: stepStats(summary.checklist, available);
+		const label = stats ? `${name} ${ink.detail(`· ${stats}`)}` : name;
+		return clipRow(label, width);
+	}
 	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
-	const name = `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
 	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
 	const target = fitTarget(summary.toolName, summary.target, targetWidth);
-	const head = name + (target ? ` ${theme.fg("accent", target)}` : "");
-	const clipped = truncateToWidth(head, headWidth, "…", false);
-	return statsText ? truncateToWidth(`${clipped}${statsText}`, width, "…", false) : clipped;
+	const head = name + (target ? ` ${ink.target(target)}` : "");
+	const clipped = clipRow(head, headWidth);
+	return statsText ? clipRow(`${clipped}${statsText}`, width) : clipped;
+}
+
+function toolInk(theme: Theme): TitleInk {
+	return { target: (text) => theme.fg("accent", text), detail: (text) => theme.fg("muted", text) };
+}
+
+function toolName(theme: Theme, mark: string, summary: Summary): string {
+	return `${mark} ${theme.fg("toolTitle", theme.bold(summary.toolName))}`;
 }
 
 /** Render a standalone tool row's single-line title with marker, target, and optional stats. */
@@ -1073,7 +1110,34 @@ export function renderTitleLine(
 	const statusMark = summary.status === "success" ? theme.fg("success", "✓") : "";
 	const statsBody = [statusMark, summary.stats ? theme.fg("muted", summary.stats) : ""].filter(Boolean).join(" ");
 	const statsText = statsBody && width >= 50 ? ` ${theme.fg("muted", "· ")}${statsBody}` : "";
-	return renderTitle(theme, summary, width, marker(theme, expanded, error, summary.status), statsText);
+	const mark = marker(theme, expanded, error, summary.status);
+	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
+}
+
+/** `reading…` and `running 3s` repeat the verb that leads a live row. Keep what they add to it. */
+function liveStats(stats: string | undefined, verb: ActivityVerb): string | undefined {
+	const own = verb.live.toLowerCase();
+	if (!stats?.startsWith(own)) return stats;
+	return stats.slice(own.length).replace(/^(?:…| )(?: · )?/, "") || undefined;
+}
+
+/**
+ * Render a quiet standalone call as a sentence: a status bullet, a bold verb, then
+ * the target and stats, as in `● Read notes.md · 42 lines` or `○ Running npm test`.
+ */
+export function renderActivityTitle(theme: Theme, summary: Summary, width: number, tone: ActivityTone): string {
+	const verb = activityVerb(summary.toolName);
+	const ink = activityInk(theme, true);
+	const live = tone === "live";
+	const bullet = rowBullet(theme, tone);
+	// Pi draws the row while the arguments still stream, before there is a target to name.
+	if (summary.status === "pending") {
+		return clipRow(`${bullet} ${ink.verb(`${verb.live}…`)}`, width);
+	}
+	const stats = live ? liveStats(summary.stats, verb) : summary.stats;
+	const statsText = stats && width >= 50 ? ink.detail(` · ${stats}`) : "";
+	const name = `${bullet} ${ink.verb(live ? verb.live : verb.past)}`;
+	return renderTitle(summary, width, name, statsText, { target: ink.detail, detail: ink.detail });
 }
 
 /** Completion status of a single member row inside an expanded group card. */
@@ -1088,7 +1152,7 @@ export function renderMemberTitle(theme: Theme, summary: Summary, width: number,
 				? theme.fg("success", "✓")
 				: theme.fg("dim", "▸");
 	const statsText = summary.stats && width >= 50 ? ` ${theme.fg("muted", `· ${summary.stats}`)}` : "";
-	return renderTitle(theme, summary, width, mark, statsText);
+	return renderTitle(summary, width, toolName(theme, mark, summary), statsText, toolInk(theme));
 }
 
 /**
@@ -1115,7 +1179,7 @@ function renderPreviewText(theme: Theme, summary: Summary, text: string, width: 
 	} else if (summary.previewKind === "muted") {
 		painted = theme.fg("muted", safe);
 	}
-	return truncateToWidth(painted, width, "…", false);
+	return clipRow(painted, width);
 }
 
 /** Render the optional preview lines beneath a collapsed tool title. */

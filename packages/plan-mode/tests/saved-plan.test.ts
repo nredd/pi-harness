@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
+import { onTestFinished, test } from "vitest";
 import planMode, { completePlanArguments } from "../src/plan-mode.ts";
 import { restorePlanModeState } from "../src/state.ts";
 import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
@@ -158,16 +159,40 @@ test("plan save exits Plan mode, restores runtime state, and keeps the plan out 
 test("user-opened ready menu exposes Save for later", async () => {
 	const mock = createPlanPi({ activeTools: ["read", "edit"] });
 	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	// Ctrl+C closes the chooser the proposal opens; the digit runs Save in the one /plan reopens.
+	const keys = ["\u0003", "6"];
 	const context = createPlanContext({
 		mode: "tui",
 		hasUI: true,
 		custom: async (factory: unknown) => {
 			const harness = createCustomSelectorHarness(factory);
-			harness.handleInput("\u0003");
+			assert.equal(harness.isPiTuiKitScreen, false);
+			harness.handleInput(keys.shift() as string);
 			return harness.resultPromise;
 		},
+		select: async () => assert.fail("/plan must reopen the chooser, not a selector"),
+	});
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	await completePlan(mock, context.ctx);
+	await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+	assert.equal(context.statuses.get("plan-mode"), "plan ready");
+
+	await mock.commands.get("plan")?.handler("", context.ctx);
+	assert.deepEqual(keys, []);
+	assert.equal(context.statuses.get("plan-mode"), "plan saved");
+	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
+});
+
+test("an RPC host keeps the ready selector under one short status line", async () => {
+	const mock = createPlanPi({ activeTools: ["read", "edit"] });
+	planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+	const titles: string[] = [];
+	const context = createPlanContext({
+		mode: "rpc",
+		hasUI: true,
+		custom: async () => assert.fail("RPC cannot draw the chooser"),
 		select: async (title: string, options: string[]) => {
-			assert.doesNotMatch(title, /Plan reinjection: Off; use conversation history only/i);
+			titles.push(title);
 			assert.deepEqual(
 				options.filter((option) => option !== "Close"),
 				[
@@ -181,7 +206,7 @@ test("user-opened ready menu exposes Save for later", async () => {
 					"Discard plan and exit",
 				],
 			);
-			return "Save for later";
+			return titles.length === 1 ? undefined : "Save for later";
 		},
 	});
 	await mock.commands.get("plan")?.handler("start", context.ctx);
@@ -190,13 +215,38 @@ test("user-opened ready menu exposes Save for later", async () => {
 	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 
 	await mock.commands.get("plan")?.handler("", context.ctx);
+	assert.deepEqual(titles, [
+		"Proposed plan ready",
+		"Proposed plan ready\nPlan ready. /plan settings lists the allowed tools.",
+	]);
 	assert.equal(context.statuses.get("plan-mode"), "plan saved");
 	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
 });
 
+test("print and JSON reject bare /plan on a ready plan and keep it ready", async () => {
+	for (const mode of ["print", "json"] as const) {
+		const mock = createPlanPi({ activeTools: ["read", "edit"] });
+		planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+		const context = createPlanContext({ mode, hasUI: false });
+		await mock.commands.get("plan")?.handler("start", context.ctx);
+		await completePlan(mock, context.ctx);
+		await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+		const before = context.notifications.length;
+
+		await assert.rejects(
+			mock.commands.get("plan")?.handler("", context.ctx) as Promise<unknown>,
+			/^Error: The interactive \/plan menu is unavailable in print and JSON modes\. Use \/plan start or \/plan <prompt>\.$/u,
+		);
+
+		// The route is refused before the status line: nothing here names `/plan settings`.
+		assert.equal(context.notifications.length, before);
+		assert.equal(context.statuses.get("plan-mode"), "plan ready");
+	}
+});
+
 test("saved Plan management can show, implement, clear, or cancel", async () => {
 	for (const scenario of [
-		{ mode: "tui", selection: "Show saved plan", expected: "saved" },
+		{ mode: "rpc", selection: "Show saved plan", expected: "saved" },
 		{ mode: "rpc", selection: "Implement here", expected: "history" },
 		{ mode: "tui", selection: "Clear saved plan", expected: "cleared" },
 		{ mode: "tui", selection: undefined, expected: "saved" },
@@ -289,6 +339,8 @@ test("failed ready implementation restores a manual Plan thinking level", async 
 });
 
 test("saved Plan direct routes show, reject busy implementation, roll back failures, and clear", async () => {
+	const tui = createTuiHarness();
+	onTestFinished(() => tui.dispose());
 	let idle = true;
 	const savedEntry = stateEntry({
 		enabled: false,
@@ -300,6 +352,7 @@ test("saved Plan direct routes show, reject busy implementation, roll back failu
 	const context = createPlanContext({
 		mode: "tui",
 		hasUI: true,
+		custom: tui.custom,
 		isIdle: () => idle,
 		model: MODEL,
 		modelRegistry: AVAILABLE_MODEL_REGISTRY,
@@ -311,12 +364,29 @@ test("saved Plan direct routes show, reject busy implementation, roll back failu
 	});
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 
-	await mock.commands.get("plan")?.handler("show", context.ctx);
-	assert.equal(mock.sentUserMessages.length, 0);
-	assert.match(
-		String((mock.sentMessages.at(-1)?.message as { content?: string })?.content),
-		/Saved Plan.*Saved implementation plan/is,
-	);
+	const before = mock.sentMessages.length;
+	for (const command of ["show", ""]) {
+		let closed = false;
+		const showing = mock.commands.get("plan")?.handler(command, context.ctx);
+		void showing?.then(() => {
+			closed = true;
+		});
+		await tui.waitForOpen();
+		if (!command) {
+			assert.match(tui.render().join("\n"), /Show saved plan/u);
+			const menu = tui.resultPromise;
+			tui.press("tui.select.confirm");
+			await menu;
+			await tui.waitForOpen();
+		}
+		assert.match(tui.render().join("\n"), /Saved Plan.*Saved implementation plan/is);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(closed, false, "the command waits for the viewer");
+		tui.press("tui.select.cancel");
+		await showing;
+		assert.equal(mock.sentMessages.length, before);
+		assert.equal(mock.sentUserMessages.length, 0);
+	}
 
 	mock.pi.sendUserMessage = () => {
 		throw new Error("saved handoff failed");

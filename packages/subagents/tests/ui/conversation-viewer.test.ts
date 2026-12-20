@@ -1,3 +1,4 @@
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
@@ -64,6 +65,8 @@ function mockSession(messages: any[] = []) {
 		getSessionStats: () => ({ tokens: { input: 0, output: 0, cacheWrite: 0 } }),
 	} as any;
 }
+
+const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
 
 function mockRecord(overrides: Partial<AgentRecord> = {}): AgentRecord {
 	return {
@@ -166,6 +169,58 @@ describe("ConversationViewer invocation line", () => {
 	});
 });
 
+describe("ConversationViewer live activity", () => {
+	const plain = { fg: (_c: string, t: string) => t, bold: (t: string) => t } as any;
+	function indicator(columns: number, quiet: number): string {
+		const clock = new FakeClock();
+		const activity = {
+			activeTools: new Map(),
+			toolUses: 0,
+			responseText: "",
+			turnCount: 1,
+			modelCall: {
+				startedAt: clock.now() - 200_000,
+				lastEventAt: clock.now() - quiet,
+				kind: "thinking",
+				writtenChars: 0,
+			},
+		};
+		const viewer = new ConversationViewer(
+			mockTui(30, columns),
+			mockSession([{ role: "user", content: "go" }]),
+			mockRecord({ status: "running", startedAt: clock.now() - 300_000 }),
+			activity as any,
+			plain,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			clock,
+		);
+		const row = viewer.render(columns).find((line) => line.includes("▍")) ?? "";
+		return row.slice(row.indexOf("▍")).replace(/\s*│\s*$/, "");
+	}
+
+	// The header already shows the agent's elapsed time, so the call's own time says what it is.
+	it.each([
+		["thinking", 1_000, "thinking · call 3m20s", "thinking"],
+		["stalled", 161_000, "stalled? · silent 2m41s", "stalled?"],
+	])("labels the per-call time of a %s call, whole or not at all", (_name, quiet, timed, bare) => {
+		expect(indicator(120, quiet)).toBe(`▍ ${timed}`);
+		// The floating viewer frames its content in four columns.
+		const fits = timed.length + 2 + 4;
+		expect(indicator(fits, quiet)).toBe(`▍ ${timed}`);
+		for (let columns = bare.length + 2 + 4; columns < fits; columns++) {
+			expect(indicator(columns, quiet), String(columns)).toBe(`▍ ${bare}`);
+		}
+	});
+});
+
 describe("ConversationViewer cost display", () => {
 	/** The header line, with a cost of `cost` on the record and showCost `on`. */
 	function header(on: boolean, cost: number): string {
@@ -191,13 +246,13 @@ describe("ConversationViewer cost display", () => {
 		// The viewer opens on finished agents, whose live activity entry is gone —
 		// so this reads the record, and would show nothing if it did not.
 		const out = header(true, 0.0042);
-		expect(out).toContain("1.2k token");
+		expect(out).toContain("1.2k tokens");
 		expect(out).toContain("~$0.0042");
 	});
 
 	it("shows no cost when disabled", () => {
 		const out = header(false, 0.0042);
-		expect(out).toContain("1.2k token");
+		expect(out).toContain("1.2k tokens");
 		expect(out).not.toContain("$");
 	});
 
@@ -455,9 +510,6 @@ describe("ConversationViewer", () => {
 	});
 
 	describe("Markdown rendering", () => {
-		/** ANSI stripped, so an assertion is about the text and not the styling. */
-		const strip = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
-
 		function viewerFor(
 			messages: any[],
 			mode?: "off" | "assistant" | "all",
@@ -1067,6 +1119,18 @@ describe("ConversationViewer", () => {
 			const viewer = backgroundViewer(mockRecord({ status: "running", blocking: true }), undefined);
 			expect(viewer.render(W).join("\n")).not.toContain("b bg");
 			expect(() => viewer.handleInput("b")).not.toThrow();
+		});
+
+		it("keeps the stop confirmation while dropping lower-priority actions", () => {
+			const viewer = backgroundViewer(mockRecord({ status: "running" }), oneShotAction());
+			viewer.handleInput("x");
+			for (const width of [30, 24, 80]) {
+				const lines = viewer.render(width);
+				const footer = strip(lines[lines.length - 2]!);
+				expect(footer).toContain("x again to STOP");
+				expect(footer).toContain("Esc");
+				if (width === 80) expect(footer).toContain("Enter steer · b bg · x again to STOP");
+			}
 		});
 
 		it("keeps the footer within width at 80 columns with every action showing", () => {

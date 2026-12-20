@@ -336,11 +336,46 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 
 - `label` takes both `full` and `compact` display names and feeds `router:rpc:usage` `version: 2` views.
 - `quotaGroup` groups providers that share one allowance. By default, `openai-codex` and subscription-OAuth `openai` map to `"chatgpt"` (sharing `openai-codex`'s `wham/usage` snapshot), while `OPENAI_API_KEY` stays in `"openai"`.
-- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). User-declared windows (`basis: "observed"`) hard-block at 100%; when `auto: true`, collectorless subscription OAuth providers (`google-ai-ultra`, `xai`, `github-copilot`, and collectorless `openai` OAuth) receive conservative token/request defaults (`basis: "inferred"`, soft-capped at 99% unless clamped to 100% by a confirmed allowance `429`).
+- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). Declared windows (`basis: "observed"`) hard-block at 100%.
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
-  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` with local virtual quota tracking.
+  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and has no usage reading unless windows are declared.
+
+A subscription that no collector measures (`google-ai-ultra`, `xai`, `github-copilot`, `openai` OAuth
+without a collector) has no usage reading. The router assumes no limit for it:
+
+- `/router status` shows `fallback: usage missing`, and the provider has no row in `router:rpc:usage` views.
+- It ranks after every measured provider, including a nearly exhausted one, and ties with pay-per-token
+  keys; chain order decides among them.
+- With `auto: true` its requests are still ledgered, and a terminal allowance `429` still blocks it
+  (`allowance exhausted`) until the reset.
+
+To rank it by usage, declare its limits:
+
+```json
+{
+  "providers": {
+    "google-ai-ultra": {
+      "windows": [{ "name": "5h", "kind": "rolling", "durationHours": 5, "unit": "tokens", "scope": "provider", "limits": 2000000 }]
+    }
+  }
+}
+```
+
+#### What the ledger counts
+
+The ledger sees a session's own responses (`message_end`) and nested or background calls that another
+extension reports on the `router:outcome` event: `{ provider, model, stopReason, errorMessage?, usage?,
+timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheWrite, cost: { total } }`.
+
+- Every tracked response counts as one request with the usage it reports. A reporter that omits `usage`
+  gets a request with zero tokens and zero cost; nothing is estimated in its place. Send `usage` for titles,
+  summaries and other direct model calls, or their tokens never reach a token window.
+- An aborted request counts only when it reports billable tokens, and never clears an allowance clamp.
+- A failed request counts nothing; a terminal allowance error clamps the group instead.
+- `messageRef` is the response object. The same object reported again (a child's response seen by its own
+  session and forwarded by its parent) adds only usage it newly reports, never a second request.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -385,6 +420,33 @@ issue is named:
 - `diversity-balanced` (`policy.kind: "diversity-balanced"`, `switchMargin`, `stickiness: "none" | "continuation" | "session"`, optional `halfLifeMinutes`) weights reset-aware headroom by decaying dispatch heat and idle freshness across fresh sessions and `portable: true` admissions while keeping `continuation` and warm active-session user turns (< 5m) KV-cache sticky on unpenalized headroom.
 - Not built yet: an end-to-end third-party collector proof (#1404)
 - Decision records live in this README and in commit bodies, not `docs/adr`
+
+### Continuing sessions
+
+A session that already has a response does not follow a change in the ranking at once. This is intended:
+leaving the model that last answered discards its prompt cache. The profile lines in `/router status`
+(`router/<profile> (...) -> <model>`) forecast a new session; they are not the route of the session you are in.
+
+- A tool continuation stays on the model that last answered while it is eligible (every legacy strategy and
+  every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
+  blocked, denied or gone from the chain.
+- The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
+  margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
+- A new session, and a subagent started from a continuing session, have no previous response and take the
+  current ranking. A resumed session carries its last successful response, so it follows the two rules above.
+- `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
+  dispatch heat. None of them clears the session's last response.
+
+When the selected model is a `router/<profile>` and the session has a successful response, `/router status`
+adds what that session will do, from the same cached selection the route uses:
+
+```text
+this session (router/default, last answered by openai-codex/gpt-6-terra; lines above forecast a new session):
+  next prompt -> openai-codex/gpt-6-terra (kept: ranked first or within the switch margin)
+  next tool continuation -> openai-codex/gpt-6-terra (kept: continuations stay on the model that last answered)
+```
+
+To move a session now, select the physical model, or start a new session.
 
 ### Routing with legacy strategies
 
@@ -605,7 +667,8 @@ incumbent yields to any positive score. `strict-priority` accepts neither knob.
 
 Evaluation order is mandatory registry/auth, confirmed block and cached exhaustion filters, then
 declared sticky boundary, lex ranking, then prompt hysteresis. Unknown filter outcomes have an explicit
-pass/reject rule. Ranking knowledge is fresh unlimited, unmeasured subscription, measured, unknown; ties use stable chain order.
+pass/reject rule. Ranking knowledge is measured, then unknown; ties use stable chain order. A subscription with no
+collector and no declared windows is unknown, and a fresh unlimited snapshot is measured at a neutral `1.0`.
 The core evaluator consumes observations and an injected timestamp, without network, RNG, wall-clock
 reads or mutation. Caller defaults to `unknown`; v1 is caller-independent. Never infer workload class
 from request reason or agent names.
@@ -670,9 +733,10 @@ s_model = min_w s_w
 
 Negative/nonfinite utilization and passed finite resets are ignored. Missing or invalid
 timing gives `f_w = 1`. Model-scoped windows count only for matching families. A fresh
-unlimited snapshot ranks above unmeasured subscriptions (`isSubscription` OAuth with no collector),
-which rank above every measured score; other absent, error, unavailable, inapplicable or
-long-expired data (including paid API keys) is fallback, below every measured score. Chain order breaks ties.
+unlimited snapshot with no active window is measured at a neutral `1.0`. An unmeasured subscription
+(`isSubscription` OAuth with no collector and no declared `providers.<id>.windows`) reports
+`fallback: usage missing` and ranks after every measured provider, as does other absent, error,
+unavailable, inapplicable or long-expired data (including paid API keys). Chain order breaks ties.
 A positive credit balance alone is not unlimited.
 
 #### Stale grace

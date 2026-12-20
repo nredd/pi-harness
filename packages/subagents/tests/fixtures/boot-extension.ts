@@ -121,6 +121,22 @@ export function bootPi(flags: Record<string, boolean | string> = {}, options: Bo
 	};
 }
 
+/**
+ * `ui.setWidget` as the host runs it: a widget factory is called as the widget is mounted, on a
+ * `tui` whose prompt editor holds the keyboard.
+ */
+export function mountWidget(_key: string, content?: unknown): void {
+	if (typeof content !== "function") return;
+	content(
+		{
+			requestRender: () => {},
+			terminal: { columns: 120, rows: 40 },
+			getFocusedComponent: () => ({ getText: () => "", setText: () => {} }),
+		},
+		{ fg: (_color: string, text: string) => text, bold: (text: string) => text },
+	);
+}
+
 /** A mock ExtensionContext — the second half of what a tool's `execute` receives. */
 export function ctx(overrides: Record<string, unknown> = {}) {
 	return createRecordingContext({
@@ -133,7 +149,7 @@ export function ctx(overrides: Record<string, unknown> = {}) {
 		overrides: {
 			// Replaced wholesale, never merged: the extension feature-detects members, so a fuller
 			// default changes which paths it takes.
-			ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn(), addAutocompleteProvider: vi.fn() },
+			ui: { setStatus: vi.fn(), setWidget: vi.fn(mountWidget), notify: vi.fn(), addAutocompleteProvider: vi.fn() },
 			modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
 			sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
 			...overrides,

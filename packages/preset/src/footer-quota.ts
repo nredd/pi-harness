@@ -13,6 +13,11 @@ import { randomUUID } from "node:crypto";
 export const USAGE_CHANNEL = "router:rpc:usage";
 export const POLL_INTERVAL_MS = 60_000;
 export const REPLY_TIMEOUT_MS = 12_000;
+/**
+ * How long staleness may last before it needs attention: one poll and its reply window, which is
+ * the latest the poll after a missed one can answer.
+ */
+export const STALE_GRACE_MS = POLL_INTERVAL_MS + REPLY_TIMEOUT_MS;
 export const WARNING_AT = 20;
 export const ERROR_AT = 5;
 
@@ -109,6 +114,8 @@ interface QuotaFields {
 	cells: Frozen<StoredCell>[];
 	stale: boolean;
 	expiresAt?: number;
+	/** When a reply first failed to refresh this reading; unset while the last reply was fresh. */
+	staleAt?: number;
 	/** Rendered with the legacy Anthropic/Codex rules, which keep those rows byte-identical. */
 	legacy: boolean;
 	/** A failed snapshot status, shown in place of the row's values when none is rendered. */
@@ -429,6 +436,7 @@ export function parseUsageReply(reply: unknown, now: number, previous?: QuotaSta
 			legacy,
 			stale: !fresh,
 			expiresAt: fresh ? expiresAt : prior?.expiresAt,
+			...(!fresh && { staleAt: prior?.staleAt ?? now }),
 			cells,
 			...(failed && { failed }),
 		};
@@ -436,9 +444,13 @@ export function parseUsageReply(reply: unknown, now: number, previous?: QuotaSta
 	return deepFreeze(state);
 }
 
-/** Mark every provider stale, retaining values (error, timeout). */
-export function markStale(state: QuotaState): QuotaState {
-	return deepFreeze(Object.fromEntries(Object.entries(state).map(([id, quota]) => [id, { ...quota, stale: true }])));
+/** Mark every provider stale from `now` unless it already is, retaining values (error, timeout). */
+export function markStale(state: QuotaState, now: number): QuotaState {
+	return deepFreeze(
+		Object.fromEntries(
+			Object.entries(state).map(([id, quota]) => [id, { ...quota, stale: true, staleAt: quota.staleAt ?? now }]),
+		),
+	);
 }
 
 /** Whether a provider reading is stale at `now`: flagged, or expiry missing, invalid or passed. */
@@ -446,6 +458,17 @@ export function isStale(quota: ProviderQuota, now: number): boolean {
 	return (
 		quota.stale || typeof quota.expiresAt !== "number" || !Number.isFinite(quota.expiresAt) || quota.expiresAt <= now
 	);
+}
+
+/**
+ * When a reading's staleness starts to need attention: `STALE_GRACE_MS` after it began, at its
+ * expiry or at the first reply that failed to refresh it. A reading with no expiry was never fresh,
+ * so it has nothing to wait out.
+ */
+export function staleDue(quota: ProviderQuota): number {
+	const { expiresAt } = quota;
+	if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) return Number.NEGATIVE_INFINITY;
+	return Math.min(expiresAt, quota.staleAt ?? expiresAt) + STALE_GRACE_MS;
 }
 
 /** Copy of `state` with effective staleness at `now`; cached figures are kept. */
@@ -942,6 +965,21 @@ export function fitQuotaRows(state: QuotaState, width: number, colorize: Coloriz
 	return providerRows(segments, layout, colorize, resolved);
 }
 
+/**
+ * Whether a shown provider needs attention at `opts.now`: a failed snapshot, staleness that has
+ * outlasted `STALE_GRACE_MS` (so a missed or late reply does not add and remove the row), an active
+ * block, or a percentage at or below `WARNING_AT`, which covers an exhausted one. Unknown values
+ * are not low.
+ */
+export function quotaNeedsAttention(state: QuotaState, opts: FormatOptions & { now: number }): boolean {
+	return segmentsOf(state, opts).some(
+		({ quota, cells }) =>
+			quota.failed !== undefined ||
+			staleDue(quota) <= opts.now ||
+			cells.some((cell) => cell.kind === "mark" || (cell.kind === "percent" && (cell.remaining ?? 101) <= WARNING_AT)),
+	);
+}
+
 /** Minimal event bus (matches `pi.events`). */
 export interface EventBus {
 	on(channel: string, handler: (data: unknown) => void): () => void;
@@ -973,7 +1011,8 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /**
  * Nonblocking poller: one outstanding request, unique reply channel, 12s timeout.
- * A separate expiry timer calls `onChange` when a fresh reading passes `expiresAt`.
+ * A separate expiry timer calls `onChange` when a fresh reading passes `expiresAt` and when
+ * staleness outlasts its grace.
  */
 export function createQuotaPoller(deps: PollerDeps): QuotaPoller {
 	const now = deps.now ?? Date.now;
@@ -995,7 +1034,8 @@ export function createQuotaPoller(deps: PollerDeps): QuotaPoller {
 	}
 
 	/**
-	 * Arm a timer for the earliest expiry of a fresh reading or an active mark in `current`.
+	 * Arm a timer for the earliest expiry of a fresh reading or an active mark in `current`, or the
+	 * end of a stale reading's grace.
 	 * Only `settle` (never after `dispose`, which drops the in-flight token) and this
 	 * timer (cleared by `settle` and `dispose`) call it, so `current` is always the live state.
 	 * The timer re-arms only while live, since its `onChange` may dispose the poller.
@@ -1007,6 +1047,8 @@ export function createQuotaPoller(deps: PollerDeps): QuotaPoller {
 		for (const quota of Object.values(current)) {
 			if (!quota.stale && typeof quota.expiresAt === "number" && quota.expiresAt > t)
 				next = Math.min(next, quota.expiresAt);
+			const due = staleDue(quota);
+			if (due > t) next = Math.min(next, due);
 			for (const cell of quota.cells) {
 				if (cell.kind === "mark" && cell.until > t) next = Math.min(next, cell.until);
 			}
@@ -1029,7 +1071,7 @@ export function createQuotaPoller(deps: PollerDeps): QuotaPoller {
 		clearT(inflight.timer);
 		inflight = undefined;
 		if (next) state = next;
-		else if (state) state = markStale(state);
+		else if (state) state = markStale(state, now());
 		else return;
 		scheduleExpiry(state);
 		deps.onChange();

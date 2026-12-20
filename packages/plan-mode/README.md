@@ -6,15 +6,16 @@ Maintained fork of [`@narumitw/pi-plan-mode`](https://github.com/narumiruna/pi-e
 
 Differences from upstream. The presentational ones come first; the ready-plan flow, decline gate, and bash policy changes follow:
 
-- "Planning" and "implementing" (Plan mode on with no plan ready yet, and actively implementing an approved plan) have no above-editor widget at all -- no `Plan mode — ...` / `Implementing plan — ...` line, no divider. Both are steady states with nothing pending, so the widget only duplicated the footer. The only indicator is the footer status chip, colored with the theme's `accent` role like Codex's `Plan mode` footer badge, instead of upstream's plain unstyled text. The tool policy is still reachable via `/plan` and `/plan settings`.
-- States with a concrete pending action (`plan ready`, `plan saved`) keep their existing one-line above-editor widget, since there's a decision to make that the footer chip alone doesn't surface. After a valid plan settles, Pi opens a compact, once-only action chooser with no policy prose: use arrows, Tab, Enter, or click an action cell. The completed plan remains directly above it for review.
-- Plan tool rows (`plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`) use `renderShell: "self"` with horizontal-only shading (`Box(outputPad, 0, paint)`, zero vertical padding) and toggle expansion with `Ctrl+O`:
-  - `plan_mode_question`: collapsed renders one shaded line (`▸ plan question · Scope → Small · Tests → Full`, `▸ plan question · cancelled (reason)`, or `▸ plan question · Scope, Tests` while partial) with no duplicated result row; expanded renders `▾ plan question · ...` plus every question with its options (the chosen one marked) and notes. No more raw JSON.
-  - `plan_mode_complete` and `exit_plan_mode`: collapsed renders one shaded line (`▸ plan proposed · <planTitle>`) with no duplicated result row; expanded renders `▾ plan proposed · <planTitle>` plus the full Markdown plan body.
-  - The `proposed-plan` transcript message (shown when a plan settles, and by `/plan show`) has a registered renderer too: collapsed it is `Proposed Plan · <title>` (or `Saved Plan`, `Active Implementation Plan`), `Ctrl+O` expands the full plan. The message carries `details: { version: 1, title, plan }`; messages persisted before this fall back to parsing the `**Title**` content.
-- Ready-plan approval opens by itself once a valid `plan_mode_complete` settles idle with no queued messages. Upstream leaves it closed until `/plan`. Cancellation, incomplete prose, reload, supersession, exit, and session replacement don't open it.
-- Escape in the ready-plan chooser runs `Stay in Plan mode`: the plan is kept and Plan mode stays active. Ctrl+C closes the chooser with no action. The plan is discarded *only* through the explicit `Discard plan and exit` item.
-- `Edit plan…` in the ready-plan chooser (or `Ctrl+G` while it is open), the `/plan` ready menu and the saved-plan menu opens the plan in `ctx.ui.editor`, which Pi wires to `externalEditor`/`$VISUAL`/`$EDITOR` through its own `Ctrl+G` (RPC uses its `editor` dialog). Saving replaces the stored plan with the same 50,000-character limit and empty-plan rejection as `plan_mode_complete`, persists it with the Plan state as source `user_edit` so reload, resume and tree moves restore it, and reopens the menu on the edited plan. The model is told once through a hidden `plan-mode-plan-edit` message carrying a unified diff. Implement here, Start fresh, `/plan show`, export and `pi-plan-mode:plan-approved` all use the edited text verbatim. Editing is refused while an agent run is active. A cancelled or unchanged edit changes nothing. An edit refused after the editor closes (run started, rejected, or the plan changed meanwhile) is reported and not applied, and its text prefills the editor the next time you edit the same plan in this session; a tree move or session switch drops it. Editing is not a decline.
+- "Planning" and "implementing" (Plan mode on with no plan ready yet, and actively implementing an approved plan) have no above-editor widget at all -- no `Plan mode — ...` / `Implementing plan — ...` line, no divider. Both are steady states with nothing pending, so the widget only duplicated the footer. The only indicator is the footer status chip, colored with the theme's `accent` role like Codex's `Plan mode` footer badge, instead of upstream's plain unstyled text. The tool policy is still reachable via `/plan` while planning and via [`/plan settings`](#pi-plan-mode-settings-reference).
+- Ready and saved plans get a one-line reminder above the editor. When a plan settles, the interactive `Plan ready` chooser takes the reminder's place, so readiness shows once, and dismissing it restores the reminder for the current plan. [Ready-plan approval](#ready-plan-approval) describes the chooser's rows, keys and sizing.
+- Plan tool rows (`plan_mode_question`, `plan_mode_complete`, `exit_plan_mode`) use `renderShell: "self"` with zero vertical padding and toggle expansion with `Ctrl+O`. Collapsed, a row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet (`○` while waiting, a green `●` once settled, a dim `●` when cancelled), a muted label, and the headers, answers or plan title as the one accent; `cancelled` stays muted. A failed row keeps the error block, and an expanded row keeps its horizontally shaded card (`Box(outputPad, 0, paint)`); export snapshots are unchanged:
+  - `plan_mode_question` shows the headers while waiting, then the answers (`● plan question · Scope → Small · Tests → Full`) or `cancelled`. Only distinct causes add detail, such as `cancelled (UI unavailable)`. Expand to see questions, choices and notes. The tool payload retains its original reason code.
+  - `plan_mode_complete` and `exit_plan_mode` show `● plan proposed · <planTitle>` when collapsed. Expand a completed plan to see `▾ plan proposed` and the full Markdown body with its own title. Errors, other tool output, exports and the tool response keep their text.
+  - A title too long for the row is clipped, and a row that keeps its block stays shaded through the ellipsis to the right edge.
+  - In the TUI, `/plan show` and every `Show` menu action open the proposed, saved or active plan in a scrollable Markdown viewer: arrows or Page Up/Down scroll, Space searches, Escape closes. Reading adds nothing to the transcript and leaves tool expansion, approval and session state alone. Other modes still send a `proposed-plan` message with `details: { version: 1, title, plan }`. Its renderer stays registered, so existing messages replay as `Proposed Plan · <title>` (or `Saved Plan`, `Active Implementation Plan`) and expand with `Ctrl+O`, including older ones stored without structured details.
+- Ready-plan approval opens by itself once a completed plan settles. Upstream leaves it closed until `/plan`. [Ready-plan approval](#ready-plan-approval) says when it opens.
+- Escape in the ready-plan chooser runs `Stay in Plan mode`, and the plan is discarded *only* through the explicit `Discard plan and exit` item. [Ready-plan approval](#ready-plan-approval) lists every key.
+- `Edit plan…` in the ready-plan chooser (or `Ctrl+G` while it is open), the RPC ready selector and the saved-plan menu opens the plan in `ctx.ui.editor`, which Pi wires to `externalEditor`/`$VISUAL`/`$EDITOR` through its own `Ctrl+G` (RPC uses its `editor` dialog). Saving replaces the stored plan with the same 50,000-character limit and empty-plan rejection as `plan_mode_complete`, persists it with the Plan state as source `user_edit` so reload, resume and tree moves restore it, and reopens the menu on the edited plan. The model is told once through a hidden `plan-mode-plan-edit` message carrying a unified diff. Implement here, Start fresh, `/plan show`, export and `pi-plan-mode:plan-approved` all use the edited text verbatim. Editing is refused while an agent run is active. A cancelled or unchanged edit changes nothing. An edit refused after the editor closes (run started, rejected, or the plan changed meanwhile) is reported and not applied, and its text prefills the editor the next time you edit the same plan in this session; a tree move or session switch drops it. Editing is not a decline.
 - Declined plans (decline gate). Escape / `Stay in Plan mode` on a ready plan, or sending a message while a plan awaits action, counts as a decline (`declinedPlans`, once per proposal, persisted with the Plan state). Editing the plan is not a decline. The counter resets when a new planning workflow starts or Plan mode exits.
   - Hard gate: after a decline `plan_mode_complete` returns an error until `plan_mode_question` runs in explicit `reproposal_confirmation` mode and its canonical `Re-propose now` choice is selected, or you run `/plan finalize`. Ordinary clarification, `Not yet`, cancellation, custom text, and answer-label inference never grant permission. A `<proposed_plan>` block is ignored with a warning while blocked.
   - Contract: with 1 decline the model is told to restate what changed and what is open and re-verify the facts your feedback touched. With 2 or more it must list every thread raised since the last proposal as resolved/open. Before either replacement, confirmation mode uses its fixed review-only question and tool-produced `Re-propose now` / `Not yet` choices, not model-provided labels. On `ui_unavailable` it tells the user to run `/plan finalize`; after cancellation or `Not yet`, it continues material planning or awaits input rather than repeating the confirmation. `declinedPlans` remains historical while persisted `reproposalReview` derives both the guard and injected contract. The text is injected per request (`src/decline-contract.ts`), not into the stable Plan contract. Upstream's "clarification-only, resubmit the unchanged plan" rule is removed.
@@ -78,13 +79,13 @@ make install
 pi -e ./packages/plan-mode
 ```
 
-The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it.
+The package declares `dist/index.ts`, which is gitignored build output: run `make install` (or `npm run build`) in a fresh checkout before Pi loads the package directory. Published tarballs ship it. The build bundles the quiet row look from `@nredd/pi-compact-tools/row`, an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
 Install only from sources you trust because Pi extensions run with Pi's permissions.
 
 ## 🚀 Quick start
 
 Run `/plan` to open the state-aware menu, then start Plan mode and ask the agent to inspect and design the change.
-Run `/plan <prompt>` when the first planning request is already known. When the plan is ready, Pi opens a compact action chooser after the run settles; review the completed plan above it, then use the keyboard or click an action cell.
+Run `/plan <prompt>` when the first planning request is already known. When the plan is ready, Pi opens the ready-plan action list after the run settles; review the completed plan above it, then use the keyboard or click an action row.
 
 ## 🗺️ How it works
 
@@ -95,7 +96,7 @@ flowchart LR
     start["Start: /plan or /plan with a prompt"]
     start --> explore["Explore safely: inspect and clarify"]
     explore --> complete["Complete the plan with plan_mode_complete"]
-    complete --> review["After settlement: compact ready-plan actions"]
+    complete --> review["After settlement: ready-plan action list"]
     review -->|Revise| explore
     review -->|Implement here| current["Current session: planning context retained"]
     review -->|Start fresh| fresh["Fresh session: approved plan transferred"]
@@ -117,7 +118,7 @@ sequenceDiagram
     Plan->>User: Ask material questions when needed
     User-->>Plan: Answer or refine the request
     Plan->>Pi: Submit the complete plan
-    Pi-->>User: Show compact ready-plan action cells after settlement
+    Pi-->>User: Show the ready-plan action list after settlement
     User->>Pi: Review and choose with keyboard or mouse
     alt Implement here
         Pi->>Work: Restore Normal mode in the current session
@@ -134,7 +135,7 @@ sequenceDiagram
 | `/plan start` | Enter Plan mode without sending a model message. |
 | `/plan <prompt>` | Start planning with a prompt, or send a follow-up while already active. |
 | `/plan tools` | Choose a session-specific tool policy, then start; cancellation changes nothing. |
-| `/plan show` | Display the stored plan without starting a model turn. |
+| `/plan show` | Review the stored plan without starting a model turn. In the TUI, press Space to search. |
 | `/plan finalize` | Ask the active planner to finish or ask one remaining material question. Also lifts the decline gate. |
 | `/plan implement` | Implement a completed or saved plan in this session, without a selector. |
 | `/plan save` | Save a ready plan in this Pi session and leave Plan mode. |
@@ -248,8 +249,8 @@ Legacy sessions and models may still submit one non-empty `<proposed_plan>` bloc
 That compatibility path remains accepted, but it is not the primary workflow.
 Empty, malformed, unclosed, or multiple legacy blocks keep Plan mode active and produce a warning.
 
-After completion, `/plan` opens the ready actions when interactive UI is available.
-The same flat menu shows **Implement here** and **Start fresh and implement**, explains which conversation context each choice uses, and previews the selected **Plan reinjection** policy.
+After completion, `/plan` reopens the ready-plan actions the proposal opened; [Ready-plan approval](#ready-plan-approval) describes them for the TUI and for RPC.
+Either way the actions include **Implement here** and **Start fresh and implement**; the fresh screen explains which conversation context each choice uses and previews the selected **Plan reinjection** policy.
 **Implement here**—and the compatibility route `/plan implement`—appends the Normal contract, lifts the Plan runtime policy, captures the reinjection setting, and starts implementation in the current session with its complete planning conversation and tool calls.
 **Start fresh and implement** opens a settings page before replacement.
 Its searchable model list snapshots the session's scoped models when configured, otherwise Pi's currently available models, and shows each provider, model ID, and friendly name.
@@ -294,7 +295,7 @@ Starting another workflow with `/plan start`, `/plan <prompt>`, or `/plan tools`
 Resuming that session keeps the plan saved; open `/plan` to review, implement, export, or clear it.
 Cancellation or failed implementation preflight leaves it unchanged.
 
-Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state; use `/plan start` for direct no-prompt activation or `/plan <prompt>` to start planning with a prompt.
+Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state, a ready plan included; use `/plan start` for direct no-prompt activation or `/plan <prompt>` to start planning with a prompt.
 `/plan tools` also rejects before changing state because its staged selector requires TUI or RPC.
 These modes can export any stored plan with `/plan export [path]`, save a ready plan with `/plan save`, and clear it with `/plan exit` or `/plan off`.
 Successful export is observable through the created file; exporting a ready plan also leaves Plan mode, while saved and active implementation state remains unchanged.
@@ -513,6 +514,7 @@ Back to README
 ### ⚙️ Settings
 
 Run `/plan settings` or open **Settings** from an inactive `/plan` menu to edit **Plan thinking**, **Plan policy tools**, **Plan reinjection**, **Fresh model**, **Fresh thinking**, **Export destination**, **Plan mode shortcut**, and **Plan model**.
+While Plan mode is active, the screen also carries an `Active Plan policy allows: ...` line naming every tool the running workflow's frozen policy admits; the ready-plan menus do not repeat that list.
 You can also edit `$PI_CODING_AGENT_DIR/pi-plan-mode.json` (normally `~/.pi/agent/pi-plan-mode.json`) manually.
 `safeSubcommands` and `trustedDirectories` are JSON-only, and are read from this global file only (there are no project-level plan-mode settings, so a repository cannot widen its own shell policy).
 The optional file is read at session start, watched for changes, and created only by an explicit Settings save or manual edit.
@@ -819,13 +821,15 @@ See [Planning and implementation](#-planning-and-implementation) for the first-r
 
 After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit.
 
-The fullscreen chooser has no policy or reinjection copy. It packs `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` into responsive action cells. Use arrows or Tab to select, Enter to confirm, or click a cell. Escape runs `Stay in Plan mode` (the plan is kept); Ctrl+C closes the chooser with no action; Ctrl+G runs `Edit plan…`. Only `Discard plan and exit` discards the plan. Narrow terminals wrap cells safely. RPC retains the same description-free selector fallback.
+The fullscreen chooser has no policy or reinjection copy. It lists `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` one per row at every width, numbered 1 to 8, with a blank row between the review, implement, keep and stay groups and another before `Discard plan and exit`, which stands alone. The first action shows the plan for review, and the selected row is marked `›` in the accent color. Use up, down or Tab to select and Enter or Space to confirm, or press a row's digit to run it. Escape runs `Stay in Plan mode` (the plan is kept and Plan mode stays active); Ctrl+G runs `Edit plan…`. The heading names those keys. Ctrl+C closes the chooser with no action, and you can click anywhere on a row. Only `Discard plan and exit` discards the plan: its row turns the error color when selected, and its digit selects it without running it, so discarding always takes a confirm or a click.
 
-The stored plan and ready state remain intact until the selected action completes. `/plan` still opens the state-aware management menu when needed.
+From 80 columns each row carries a short dim one-line description; below that the descriptions go as a set. Below 30 columns the digits go too and labels wrap between words under an indent, with every wrapped row still a click target. When the terminal is too short for the whole list, the chooser gives up the group spacing, then the hint row, then scrolls under a `Plan ready 3/8` heading so the selected row stays in view. The host gives the chooser no height and nothing public measures a footer an extension has replaced, so it keeps a fixed allowance of five rows: one transcript row and four below the chooser, enough for stock's footer or one of two rows, a quota row and a status row. Past that allowance, with a taller footer or widgets other extensions add around the editor, the host takes rows from the bottom of the chooser and of the footer, which can hide the last rows shown, the selected one included. RPC retains its description-free selector fallback.
+
+The stored plan and ready state remain intact until the selected action completes. While the plan is ready, `/plan` reopens this chooser with the same order, default row, digit rules, discard guard and sizing, so Escape there is also `Stay in Plan mode` and counts as the proposal's decline. RPC cannot draw the chooser, so `/plan` there reopens the proposal's `Proposed plan ready` selector, which takes its eight actions and their order from the chooser, under one status line, `Plan ready. /plan settings lists the allowed tools.`; its Escape only closes it. Print and JSON modes [reject bare `/plan`](#-planning-and-implementation) in this state as in any other. In every other state `/plan` opens that state's management menu.
 
 ### Edit a plan
 
-`Edit plan…` in the ready-plan chooser, the `/plan` ready menu, and the saved-plan menu opens the plan in Pi's editor (`ctx.ui.editor`, so `externalEditor`/`$VISUAL`/`$EDITOR`; RPC uses its `editor` dialog). Saving applies the `plan_mode_complete` limits (trimmed, non-empty, at most 50,000 characters), replaces the ready or saved plan with source `user_edit`, persists it with the Plan state, and reopens the same menu. The next model request carries one hidden `plan-mode-plan-edit` message with a unified diff from the earlier version. Implement here, Start fresh, export, `/plan show`, and `pi-plan-mode:plan-approved` use the edited text; under **Off — conversation history only**, Implement here sends the edited plan in its prompt instead of `Implement the plan.`, and Start fresh transfers only the edited plan.
+`Edit plan…` in the ready-plan chooser, the RPC ready selector, and the saved-plan menu opens the plan in Pi's editor (`ctx.ui.editor`, so `externalEditor`/`$VISUAL`/`$EDITOR`; RPC uses its `editor` dialog). Saving applies the `plan_mode_complete` limits (trimmed, non-empty, at most 50,000 characters), replaces the ready or saved plan with source `user_edit`, persists it with the Plan state, and reopens the same menu. The next model request carries one hidden `plan-mode-plan-edit` message with a unified diff from the earlier version. Implement here, Start fresh, export, `/plan show`, and `pi-plan-mode:plan-approved` use the edited text; under **Off — conversation history only**, Implement here sends the edited plan in its prompt instead of `Implement the plan.`, and Start fresh transfers only the edited plan.
 
 Editing is refused with a warning while an agent run is active, both before the editor opens and when it closes, because a deferred edit message could land after a newer plan. Cancelling the editor or saving unchanged text changes nothing. An edit refused after the editor closes (a run started, the text is empty or over the limit, the plan changed meanwhile, or the edit could not be recorded) is reported and not applied; its text is kept in memory and prefills the editor the next time you edit the same plan in this session, until it is saved or that plan changes; a tree move or session switch drops it. Cancelling that restored text keeps it; saving text identical to the plan drops it. Editing is not a decline. Print and JSON modes have no editor and reach none of these menus.
 

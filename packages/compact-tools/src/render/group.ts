@@ -1,6 +1,6 @@
 import type { Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import type { Component, TuiMouseEvent } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import {
 	type GroupMember,
@@ -9,16 +9,30 @@ import {
 	syncStreamingGroup,
 	type ToolGroup,
 } from "../grouping.ts";
+import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
+import { clipRow, rowBullet } from "../row.ts";
 import { type CompactRuntime, currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
+import { activityInk, activityLine } from "./line.ts";
 import { diffBodyLines } from "./result-text.ts";
 import { buildSummary, type MemberStatus, renderMemberTitle, type Summary, targetOf } from "./summarize.ts";
+import { type ActivityVerb, activityVerb, byWeight, countedPhrase, NEUTRAL_LIVE } from "./verbs.ts";
 
 const MAX_VISIBLE_BODY_LINES = 4;
 const TRAILING_COUNT_RE = /^(.+?)\s+\+([1-9]\d*)$/;
+/** What separates a `4/6` count from the words around it. */
+const COUNT_BREAK_RE = /[^\d/]+/;
+const SEPARATOR_WIDTH = 3;
+/** The status bullet and the space after it. */
+const BULLET_WIDTH = 2;
+const TARGET_MAX_WIDTH = 24;
+/** A lone command or path is the whole phrase, so it may run longer than a listed name. */
+const INLINE_TARGET_MAX_WIDTH = 40;
+/** A name clipped below this says too little to earn its cells. */
+const TARGET_MIN_WIDTH = 8;
 
 function groupMembers(group: ToolGroup): GroupMember[] {
 	return group.members.filter((member) => !member.detached);
@@ -96,20 +110,37 @@ function trimBlank(lines: readonly string[]): string[] {
  * A member body is only ever shown as `MAX_VISIBLE_BODY_LINES` plus a `… N more`
  * row unless the user expanded it. Rendering a 2000-line file just to slice four
  * lines repeats on every head repaint, so collapsed bodies clip the result text
- * first; the clipped line count is added back to keep the overflow number exact.
+ * first and the hint counts the lines of the whole text.
  */
 const BODY_CLIP_MARGIN = 8;
 
-function clippedResult(
-	result: NonNullable<GroupMember["state"]["result"]>,
-	maxLines: number,
-): { result: NonNullable<GroupMember["state"]["result"]>; extra: number } {
+type MemberResult = NonNullable<GroupMember["state"]["result"]>;
+
+/** The rows of one member body and what the hidden-line count needs beside them. */
+interface BodyLines {
+	lines: string[];
+	/** Source lines clipped away before rendering: rows the cut body would still have drawn. */
+	extra: number;
+	/**
+	 * Lines of the whole output, when `lines` draws them one by one. Rows say nothing
+	 * about lines, since one long line wraps into many at any width. A renderer that
+	 * draws something other than the text leaves no count, which reads as zero.
+	 */
+	source: number;
+}
+
+/** The text of a result, one entry per line of output. */
+function textLines(result: MemberResult): string[] {
+	return trimBlank(result.content.flatMap((part) => (part.type === "text" ? part.text.split(/\r?\n/) : [])));
+}
+
+function clippedResult(result: MemberResult, maxLines: number): { result: MemberResult; extra: number } {
 	if (!Number.isFinite(maxLines)) return { result, extra: 0 };
 	let budget = Math.max(0, maxLines);
 	let extra = 0;
 	const content: typeof result.content = [];
 	// A result may carry several text blocks; clip across all of them so the total
-	// body really stops after `maxLines` and the overflow count stays exact.
+	// body really stops after `maxLines`.
 	for (const part of result.content) {
 		if (part.type !== "text") {
 			content.push(part);
@@ -132,13 +163,9 @@ function clippedResult(
 	return extra > 0 ? { result: { ...result, content }, extra } : { result, extra: 0 };
 }
 
-function renderBaseLines(
-	member: GroupMember,
-	theme: Theme,
-	width: number,
-	maxLines: number,
-): { lines: string[]; extra: number } {
-	if (!member.state.result) return { lines: [], extra: 0 };
+function renderBaseLines(member: GroupMember, theme: Theme, width: number, maxLines: number): BodyLines {
+	if (!member.state.result) return { lines: [], extra: 0, source: 0 };
+	const source = textLines(member.state.result).length;
 	const prepared = clippedResult(member.state.result, maxLines + BODY_CLIP_MARGIN);
 	const base: ToolRenderers | undefined = member.base;
 	if (base?.renderResult) {
@@ -158,7 +185,11 @@ function renderBaseLines(
 			const lines = trimBlank(component.render(Math.max(1, width)));
 			// A host renderer that cannot read this tool's result shape draws an empty
 			// block here too; fall through to the text instead of leaving the body blank.
-			if (lines.length > 0) return { lines, extra: prepared.extra };
+			if (lines.length > 0) {
+				// Fewer rows than the lines handed over: the renderer drew something else.
+				const drawsText = lines.length >= textLines(prepared.result).length;
+				return { lines, extra: prepared.extra, source: drawsText ? source : 0 };
+			}
 		} catch {
 			// Fall through to plain result text.
 		}
@@ -172,64 +203,123 @@ function renderBaseLines(
 		const kept = Number.isFinite(limit) ? diffLines.slice(0, limit) : diffLines;
 		const lines = trimBlank(kept);
 		if (lines.length > 0) {
-			return { lines, extra: diffLines.length - kept.length };
+			const extra = diffLines.length - kept.length;
+			return { lines, extra, source: lines.length + extra };
 		}
 	}
-	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra };
+	return { lines: trimBlank(textOf(prepared.result).split(/\r?\n/)), extra: prepared.extra, source };
 }
 
-function hasText(value: string | undefined): value is string {
-	return Boolean(value?.trim());
+/** Whether a painted line carries `count` as a whole token, whatever words surround it. */
+function showsCount(line: string, count: string): boolean {
+	return stripTerminalSequences(line).split(COUNT_BREAK_RE).includes(count);
 }
 
-function groupDuration(group: ToolGroup): string | undefined {
-	// Only a finished run reports its total; while it is open the header shows
-	// running/pending state instead of a number that keeps changing.
-	if (!group.closed || group.endedAt === undefined) return undefined;
-	const elapsed = group.endedAt - group.startedAt;
+function groupDuration(members: readonly GroupMember[]): string | undefined {
+	const elapsed = runSpan(members);
 	if (!Number.isFinite(elapsed) || elapsed < 1) return undefined;
 	return formatDuration(elapsed);
 }
 
-function groupCounts(members: readonly GroupMember[]): string {
-	const order = groupKindOrder().filter((kind) => kind !== "*");
-	// Count by the configured kind that covers the call, not by the raw tool name:
-	// a wildcard kind such as `mcp` then reads as `mcp 3` instead of one part per
-	// `mcp__<server>__<tool>`, which keeps long MCP names from crowding out the
-	// target and duration. Wildcard `*` is excluded so heterogeneous activity cards
-	// still list each tool family (e.g. `read 2 · bash 1`).
-	const counts = new Map<string, number>();
-	for (const member of members) {
-		const label = matchKind(order, member.toolName) ?? member.toolName;
-		counts.set(label, (counts.get(label) ?? 0) + 1);
-	}
-	const parts: string[] = [];
-	for (const kind of order) {
-		const count = counts.get(kind);
-		if (count === undefined) continue;
-		parts.push(`${kind} ${count}`);
-		counts.delete(kind);
-	}
-	// Kinds that left `grouping.kinds` while the run was open keep their own name
-	// at the end, so the parts still add up to the total.
-	for (const [label, count] of counts) parts.push(`${label} ${count}`);
-	return parts.join(" · ");
+/** The calls of one tool family in a run, and the distinct things they acted on. */
+interface Phrase {
+	verb: ActivityVerb;
+	count: number;
+	targets: string[];
+	/** `Read 3 files`: what the phrase says when its targets do not fit. */
+	text: string;
+	shown: boolean;
 }
 
-function pendingCount(members: readonly GroupMember[]): number {
-	return members.filter((member) => !member.restored && !isSettled(member.state)).length;
+/** The configured kinds that give the tools they cover a label of their own. */
+function namedKinds(): string[] {
+	return groupKindOrder().filter((kind) => kind !== "*");
 }
 
-function groupTargets(members: readonly GroupMember[]): string[] {
-	const seen = new Set<string>();
-	const targets: string[] = [];
+/**
+ * One phrase per tool family: the family with the most calls first, changes ahead
+ * on a tie, and bookkeeping such as checklist updates last. A wildcard kind
+ * such as `mcp` reads as one label instead of one phrase per `mcp__<server>__<tool>`,
+ * which keeps long MCP names from crowding out the rest of the sentence.
+ */
+function groupPhrases(members: readonly GroupMember[]): Phrase[] {
+	const order = namedKinds();
+	const phrases = new Map<string, Phrase>();
 	for (const member of members) {
+		const verb = activityVerb(member.toolName, matchKind(order, member.toolName));
+		let phrase = phrases.get(verb.id);
+		if (!phrase) {
+			phrase = { verb, count: 0, targets: [], text: "", shown: false };
+			phrases.set(verb.id, phrase);
+		}
+		phrase.count++;
 		const target = memberTarget(member).trim();
-		if (!target || seen.has(target)) continue;
-		seen.add(target);
-		targets.push(target);
+		if (target && !phrase.targets.includes(target)) phrase.targets.push(target);
 	}
-	return targets;
+	const sorted = [...phrases.values()].sort(byWeight);
+	for (const phrase of sorted) phrase.text = countedPhrase(phrase.verb, phrase.count);
+	return sorted;
+}
+
+/**
+ * A phrase with what it acted on, when `room` more cells hold its name: whole, or
+ * with `clip` down to a readable stub. One call names its target directly, as in
+ * `Ran npm test`. Several list the first and count the rest, as in
+ * `Read 3 files (notes.md, +2)`. The count stays whole: only the name gives up cells.
+ */
+function phraseWithTarget(phrase: Phrase, room: number, clip: boolean): string | undefined {
+	const [first] = phrase.targets;
+	if (first === undefined) return undefined;
+	const inline = phrase.count === 1 && !phrase.verb.fixed;
+	let base = first;
+	let extra = phrase.targets.length - 1;
+	const match = TRAILING_COUNT_RE.exec(first);
+	const parsed = match ? Number(match[2]) : 0;
+	if (!inline && match !== null && Number.isSafeInteger(parsed) && Number.isSafeInteger(parsed + extra)) {
+		base = match[1] as string;
+		extra += parsed;
+	}
+	const open = inline ? `${phrase.verb.past} ` : `${phrase.text} (`;
+	const close = inline ? "" : `${extra > 0 ? `, +${extra}` : ""})`;
+	const nameRoom = room + visibleWidth(phrase.text) - visibleWidth(open) - visibleWidth(close);
+	const whole = Math.min(inline ? INLINE_TARGET_MAX_WIDTH : TARGET_MAX_WIDTH, visibleWidth(base));
+	if (nameRoom < (clip ? Math.min(TARGET_MIN_WIDTH, whole) : whole)) return undefined;
+	// Pi wraps the ellipsis in resets, so the caller styles the phrase after clipping.
+	return open + stripTerminalSequences(truncateToWidth(base, Math.min(whole, nameRoom), "…", false)) + close;
+}
+
+function pendingMembers(members: readonly GroupMember[]): GroupMember[] {
+	return members.filter((member) => !member.restored && !isSettled(member.state));
+}
+
+/**
+ * What a pending call is doing, with its target once the arguments are complete,
+ * when `room` cells hold the verb whole. A narrower row cuts the target, so with
+ * no cell to spare for that ellipsis the verb stands alone.
+ */
+function currentAction(member: GroupMember, room: number): string | undefined {
+	const { toolName, context, state } = member;
+	// The call in flight reads under the same label as its phrase once the run settles.
+	const verb = activityVerb(toolName, matchKind(namedKinds(), toolName));
+	// A tool outside the table reads `Using <name>`: the name is what that verb acts on.
+	const word = verb.name === undefined ? verb.live : NEUTRAL_LIVE;
+	const wordWidth = visibleWidth(word);
+	if (room < wordWidth) return undefined;
+	if (room === wordWidth) return word;
+	// Pi draws a row while the arguments still stream. A half-written path would flash a wrong target.
+	const drafting = !state.hasResult && context?.argsComplete === false && !context.executionStarted;
+	// A fixed phrase is complete, and other tools take arbitrary arguments.
+	const target = verb.name ?? (verb.fixed || drafting ? "" : memberTarget(member));
+	const text = target ? `${word} ${target}` : verb.fixed ? word : `${word}…`;
+	if (visibleWidth(text) <= room) return text;
+	// The cut lands in the target. A space is not left hanging before the ellipsis.
+	return `${stripTerminalSequences(truncateToWidth(text, room - 1, "")).trimEnd()}…`;
+}
+
+/** The call to name in a growing header: the latest one executing, else the latest one queued. */
+function activeMember(pending: readonly GroupMember[]): GroupMember | undefined {
+	const executing = pending.filter((member) => member.context?.executionStarted || member.state.hasResult);
+	return executing.at(-1) ?? pending.at(-1);
 }
 
 function groupTitle(
@@ -239,57 +329,65 @@ function groupTitle(
 	width: number,
 	expanded: boolean,
 ): string {
-	const mark = expanded ? theme.fg("accent", "▾") : theme.fg("dim", "▸");
 	const count = members.length;
-	let failures = 0;
-	let passed = 0;
-	for (const member of members) {
-		if (member.state.isError) failures++;
-		else if (isSettled(member.state)) passed++;
+	const unsettled = pendingMembers(members);
+	const running = group.closed ? [] : unsettled;
+	const pending = running.length;
+	const active = activeMember(running);
+	// Only a quiet row sits on the transcript background. A card is a tinted block.
+	const ink = activityInk(theme, !expanded);
+	// While the run grows, the count stays put and the work in progress follows it.
+	if (!expanded && active) {
+		const label = `${count} calls`;
+		const action = currentAction(active, width - BULLET_WIDTH - visibleWidth(label) - SEPARATOR_WIDTH);
+		const doing = action === undefined ? "" : ink.detail(` · ${action}`);
+		return clipRow(`${rowBullet(theme, "live")} ${ink.verb(label)}${doing}`, width);
 	}
-	const pending = group.closed ? 0 : pendingCount(members);
-	const parts: string[] = [];
-	if (width >= 60) {
-		parts.push(theme.fg("accent", theme.bold(groupCounts(members))));
+	const mark = expanded ? theme.fg("accent", "▾") : rowBullet(theme, unsettled.length > 0 ? "live" : "done");
+	let remaining = width - BULLET_WIDTH;
+	// Whole sections claim the row in priority order and paint in reading order.
+	const fit = (part: string): string | undefined => {
+		const cells = SEPARATOR_WIDTH + visibleWidth(part);
+		if (cells > remaining) return undefined;
+		remaining -= cells;
+		return part;
+	};
+	const phrases = groupPhrases(members);
+	// The leading phrase always shows: a sentence needs its first verb. A run always has
+	// one, so an `if` on it would add a branch that no run can take.
+	for (const phrase of phrases.slice(0, 1)) {
+		remaining -= visibleWidth(phrase.text);
+		phrase.shown = true;
 	}
-	if (failures > 0) {
-		parts.push(theme.fg("error", `${failures} failed`));
-		if (passed > 0) parts.push(theme.fg("success", `${passed} passed`));
+	const live = pending > 0 ? fit(ink.detail(pending === count ? "running…" : `${pending} running`)) : undefined;
+	// Only a finished run reports its total; while it is open the header shows
+	// running/pending state instead of a number that keeps changing.
+	const duration = group.closed && unsettled.length === 0 ? groupDuration(members) : undefined;
+	const elapsed = duration ? fit(ink.detail(duration)) : undefined;
+	// Every family is named before any of them lists what it acted on. The sentence
+	// ends at the first family that does not fit, so it never skips to a lesser one.
+	let sentenceOpen = true;
+	for (const phrase of phrases.slice(1)) {
+		sentenceOpen = sentenceOpen && fit(phrase.text) !== undefined;
+		phrase.shown = sentenceOpen;
 	}
-	if (pending > 0 && width >= 50) {
-		parts.push(theme.fg("muted", pending === count ? "running…" : `${pending} running`));
-	}
-	const targets = groupTargets(members);
-	const firstTarget = targets[0];
-	if (firstTarget !== undefined && width >= 70) {
-		const rest = targets.length - 1;
-		const match = TRAILING_COUNT_RE.exec(firstTarget);
-		const parsed = match ? Number(match[2]) : 0;
-		let base = firstTarget;
-		let extra = rest;
-		if (match !== null && Number.isSafeInteger(parsed) && Number.isSafeInteger(parsed + rest)) {
-			base = match[1] as string;
-			extra = parsed + rest;
+	const shown = phrases.filter((phrase) => phrase.shown);
+	// A name that fits whole comes before a clipped one, so a long path cannot starve a short command.
+	const named = new Map<Phrase, string>();
+	for (const clip of [false, true]) {
+		for (const phrase of shown) {
+			const text = named.has(phrase) ? undefined : phraseWithTarget(phrase, remaining, clip);
+			if (text === undefined) continue;
+			remaining -= visibleWidth(text) - visibleWidth(phrase.text);
+			named.set(phrase, text);
 		}
-		const first = truncateToWidth(base, 24, "…", false);
-		const label = extra > 0 ? `${first} +${extra}` : first;
-		parts.push(theme.fg("muted", label));
 	}
-	const duration = groupDuration(group);
-	if (duration && pending === 0 && width >= 50) parts.push(theme.fg("muted", duration));
-
-	let head = `${mark} ${theme.fg("toolTitle", theme.bold(`${count} calls`))}`;
-	if (parts.length > 0) head += ` ${theme.fg("muted", "·")} ${parts.join(theme.fg("muted", " · "))}`;
-	return truncateToWidth(head, width, "…", false);
-}
-
-function groupErrorLine(theme: Theme, members: readonly GroupMember[], width: number): string | undefined {
-	const failed = members.find((member) => member.state.isError);
-	if (!failed) return undefined;
-	const summary = memberSummary(failed, width);
-	const detail = hasText(summary.preview) ? summary.preview : "failed";
-	const target = hasText(summary.target) ? `${failed.toolName} ${summary.target}` : failed.toolName;
-	return truncateToWidth(theme.fg("error", `✗ ${target} · ${detail}`), width, "…", false);
+	const sentence = shown.map((phrase) => {
+		const text = named.get(phrase) ?? phrase.text;
+		return ink.verb(phrase.verb.past) + ink.detail(text.slice(phrase.verb.past.length));
+	});
+	const sections = [...sentence, live, elapsed].filter((section) => section !== undefined);
+	return clipRow(`${mark} ${sections.join(ink.detail(" · "))}`, width);
 }
 
 function memberBackground(member: GroupMember): ThemeBg {
@@ -308,6 +406,18 @@ function groupBackground(members: readonly GroupMember[]): ThemeBg {
 	return pending ? "toolPendingBg" : "toolSuccessBg";
 }
 
+/**
+ * The widest whole hint that fits: the invitation, then the count, then a bare `+N`,
+ * then a lone ellipsis. A number is never cut, since `+1…` would name another count.
+ * A body cut inside its last wrapped line hides no whole line, so it shows no number.
+ */
+function overflowHint(hidden: number, width: number): string {
+	const counted = hidden > 0;
+	const count = counted ? `… ${hidden} more ${hidden === 1 ? "line" : "lines"}` : "… more";
+	const hints = [`${count} · click to expand`, count, ...(counted ? [`+${hidden}`] : [])];
+	return hints.find((text) => visibleWidth(text) <= width) ?? "…";
+}
+
 function paintRow(
 	theme: Theme,
 	background: ThemeBg,
@@ -316,8 +426,8 @@ function paintRow(
 	innerWidth: number,
 	width: number,
 ): string {
-	const content = truncateToWidth(line, innerWidth, "…", true);
-	return theme.bg(background, truncateToWidth(`${prefix}${content}`, width, "…", true));
+	const content = clipRow(line, innerWidth, "…", true);
+	return theme.bg(background, clipRow(`${prefix}${content}`, width, "…", true));
 }
 
 /**
@@ -367,21 +477,32 @@ function memberView(
 		Math.max(1, innerWidth - 4),
 		bodyExpanded ? Number.POSITIVE_INFINITY : MAX_VISIBLE_BODY_LINES,
 	);
+	// Reserve the disclosure cells before fitting the title: dropping a heading below
+	// must not widen it and change what it shows.
+	const reserve = body.lines.length + body.extra > MAX_VISIBLE_BODY_LINES ? 2 : 0;
+	const titleWidth = Math.max(1, innerWidth - 2 - reserve);
+	const summary = memberSummary(member, titleWidth);
+	const title = renderMemberTitle(theme, summary, titleWidth, memberStatus(member));
+	// A checklist result opens with a heading that counts the steps done. When the fitted
+	// title already shows that count, the heading only repeats it and costs a step its
+	// preview row. The count comes from the call, so the heading's wording is free to change.
+	const [heading] = body.lines;
+	if (summary.checklist && heading !== undefined && body.lines.length > 1) {
+		const count = `${summary.checklist.done}/${summary.checklist.total}`;
+		if (showsCount(heading, count)) {
+			// The rows under this heading are the steps of the call, one line each. The
+			// result text is a sentence for the model and holds none of them.
+			body.source = summary.checklist.total + 1;
+			if (showsCount(title, count)) {
+				body.lines.shift();
+				body.source--;
+			}
+		}
+	}
 	const totalBodyLines = body.lines.length + body.extra;
 	const truncated = totalBodyLines > MAX_VISIBLE_BODY_LINES;
 	const marker = truncated ? `${theme.fg(bodyExpanded ? "accent" : "dim", bodyExpanded ? "▾" : "▸")} ` : "";
-	const titleWidth = Math.max(1, innerWidth - 2 - (truncated ? 2 : 0));
-	const summary = memberSummary(member, titleWidth);
-	lines.push(
-		paintRow(
-			theme,
-			background,
-			`  ${marker}${renderMemberTitle(theme, summary, titleWidth, memberStatus(member))}`,
-			prefix,
-			innerWidth,
-			width,
-		),
-	);
+	lines.push(paintRow(theme, background, `  ${marker}${title}`, prefix, innerWidth, width));
 	if (truncated) targets.push(0);
 
 	const visibleBody = truncated && !bodyExpanded ? body.lines.slice(0, MAX_VISIBLE_BODY_LINES) : body.lines;
@@ -389,12 +510,13 @@ function memberView(
 		lines.push(paintRow(theme, background, `    ${line}`, prefix, innerWidth, width));
 	}
 	if (truncated && !bodyExpanded) {
-		const hidden = totalBodyLines - MAX_VISIBLE_BODY_LINES;
+		// Four rows show at most four lines, so this never exceeds what is really hidden.
+		const hidden = body.source - MAX_VISIBLE_BODY_LINES;
 		lines.push(
 			paintRow(
 				theme,
 				background,
-				`    ${theme.fg("muted", `… ${hidden} more lines · click to expand`)}`,
+				`    ${theme.fg("muted", overflowHint(hidden, innerWidth - 4))}`,
 				prefix,
 				innerWidth,
 				width,
@@ -456,14 +578,15 @@ export class GroupCard implements Component {
 			const groupBg = groupBackground(members);
 			const painted = (line: string, background: ThemeBg) =>
 				paintRow(this.theme, background, line, prefix, innerWidth, width);
-			const transparent = () => truncateToWidth(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
+			const transparent = () => clipRow(`${prefix}${" ".repeat(innerWidth)}`, width, "…", true);
 
 			if (!this.expanded) {
 				for (const member of members) member.bodyExpanded = false;
-				const lines = [painted(groupTitle(this.theme, this.group, members, innerWidth, false), groupBg)];
-				const error = groupErrorLine(this.theme, members, innerWidth);
-				if (error) lines.push(painted(`  ${error}`, groupBg));
-				return lines;
+				// A failed call leaves its run in the `renderResult` that reports it, so no row here is a failure.
+				const title = activityLine(innerWidth, (available) =>
+					groupTitle(this.theme, this.group, members, available, false),
+				);
+				return [clipRow(`${prefix}${title}`, width, "…", true)];
 			}
 
 			const lines: string[] = [painted(groupTitle(this.theme, this.group, members, innerWidth, true), groupBg)];

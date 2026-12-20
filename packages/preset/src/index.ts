@@ -12,9 +12,12 @@
  * Always on: registers ctx.ui.setFooter() from session_start, no toggle command.
  * Row layout and crowding rules: README, "Footer behavior and configuration".
  *
- * Quota appears below the stats once the subscription
- * router answers `router:rpc:usage` (polled in the background, see src/footer-quota.ts).
- * Without the router the row stays hidden.
+ * By default one row carries the location, statuses, context and route. The usage row returns
+ * while context is above `CONTEXT_LIMIT_AT`, the quota row while a quota needs attention, and
+ * `piHarness.footer: "full"` in Pi's settings keeps both.
+ *
+ * Quota comes from the subscription router's `router:rpc:usage` reply (polled in the
+ * background, see src/footer-quota.ts). Without the router the row stays hidden.
  *
  * `hit N%` carries a prompt-cache marker (`warm`/`cold`, compact `w`/`c`) and, after a hit-rate
  * drop, a cause tag (see src/footer-cache.ts). A one-shot timer repaints when the cache goes cold.
@@ -22,15 +25,18 @@
 
 import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
-import type {
-	ExtensionAPI,
-	ExtensionContext,
-	ExtensionFactory,
-	MessageStartEvent,
+import {
+	CustomEditor,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ExtensionFactory,
+	keyText,
+	type MessageStartEvent,
+	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TUI, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { analyzeCache, cacheTtlSeconds, formatCacheMarker } from "./footer-cache.ts";
-import { createQuotaPoller, fitQuotaRows } from "./footer-quota.ts";
+import { createQuotaPoller, fitQuotaRows, quotaNeedsAttention } from "./footer-quota.ts";
 
 /** Format token counts for compact footer display. Mirrors the stock footer's formatTokens. */
 function formatTokens(count: number): string {
@@ -56,11 +62,36 @@ export function formatCwd(cwd: string, home?: string, environment: NodeJS.Proces
 }
 
 const COLUMN_GAP = 2;
+/** Context use strictly above these percentages is painted as a warning, then as an error. */
+const CONTEXT_WARNING_AT = 70;
+/** The error level also brings the usage row back to the one-row footer. */
+const CONTEXT_LIMIT_AT = 90;
 
 /** Separate whole fields with at least two cells. ANSI paint does not consume width. */
 function aligned(left: string, right: string, width: number): string | undefined {
 	const space = width - visibleWidth(left) - visibleWidth(right);
 	return space >= COLUMN_GAP ? left + " ".repeat(space) + right : undefined;
+}
+
+/** Shortcut hints for the empty, focused stock prompt. Render only: never install an editor or read input. */
+function promptHints(ctx: ExtensionContext, tui: TUI, theme: Theme): string[] {
+	// Both stock renderers expose the focus, but the `TUI` interface does not declare it.
+	const editor = (tui as TUI & { getFocusedComponent?: () => unknown }).getFocusedComponent?.();
+	// A dialog takes the focus, a replacement editor owns its own hints, and autocomplete only opens on typed text.
+	if (!(editor instanceof CustomEditor) || ctx.ui.getEditorComponent() || !ctx.isIdle() || editor.getText()) return [];
+	const hint = (key: string, label: string) => theme.fg("text", key) + theme.fg("dim", ` ${label}`);
+	const tools = keyText("app.tools.expand");
+	return [hint("/", "commands"), hint("@", "files"), ...(tools ? [hint(tools, "tools")] : [])];
+}
+
+/** Put as many whole hints as fit between the location and the statuses. Neither of those moves. */
+function guided(location: string, statuses: string, hints: string[], separator: string, width: number) {
+	for (let count = hints.length; count > 0; count--) {
+		const guide = hints.slice(0, count).join(separator);
+		const row = aligned(location, statuses ? guide + " ".repeat(COLUMN_GAP) + statuses : guide, width);
+		if (row) return row;
+	}
+	return undefined;
 }
 
 /** Drop parent directories before the project, branch and session name. */
@@ -278,8 +309,13 @@ export function createExpandedFooter(
 					invalidate() {},
 					render(width: number): string[] {
 						let autoSuffix: string;
+						let everyRow: boolean;
 						try {
-							autoSuffix = pi.getSettings().compaction?.enabled === false ? "" : " (auto)";
+							// `piHarness` is this harness's own key in Pi's settings, so stock types do not declare it.
+							const settings: { compaction?: { enabled?: boolean }; piHarness?: { footer?: unknown } } =
+								pi.getSettings();
+							autoSuffix = settings.compaction?.enabled === false ? "" : " (auto)";
+							everyRow = settings.piHarness?.footer === "full";
 						} catch (error) {
 							// Pi can drain a queued frame after invalidating this footer's extension.
 							// subagents (`STALE_CTX_RE`) and plan-mode match the same Pi message.
@@ -295,14 +331,19 @@ export function createExpandedFooter(
 							.map(([, text]) => text.replace(/[\r\n\t ]+/g, " ").trim())
 							.filter(Boolean)
 							.join(" ");
-						const location = locationLabel(
-							formatCwd(ctx.cwd, options.homeDir),
-							footerData.getGitBranch(),
-							ctx.sessionManager.getSessionName(),
-							width,
-							statuses,
-						);
-						const pwdLine = theme.fg("dim", location);
+						const dim = (text: string) => theme.fg("dim", text);
+						// Everything that shares the project row sits to the right of the location.
+						const located = (beside: string) =>
+							dim(
+								locationLabel(
+									formatCwd(ctx.cwd, options.homeDir),
+									footerData.getGitBranch(),
+									ctx.sessionManager.getSessionName(),
+									width,
+									beside,
+								),
+							);
+						const pwdLine = located(statuses);
 						const combined = statuses && aligned(pwdLine, statuses, width);
 
 						// --- Usage totals across the whole session (unchanged from stock) ---
@@ -346,10 +387,10 @@ export function createExpandedFooter(
 								: `${contextPercent}%/${formatTokens(contextWindow)}${autoSuffix}`;
 						let contextSegmentPlain = contextDisplayRaw;
 						let contextSegmentFull = `ctx ${contextDisplayRaw}`;
-						if (contextPercentValue > 90) {
+						if (contextPercentValue > CONTEXT_LIMIT_AT) {
 							contextSegmentPlain = theme.fg("error", contextSegmentPlain);
 							contextSegmentFull = theme.fg("error", contextSegmentFull);
-						} else if (contextPercentValue > 70) {
+						} else if (contextPercentValue > CONTEXT_WARNING_AT) {
 							contextSegmentPlain = theme.fg("warning", contextSegmentPlain);
 							contextSegmentFull = theme.fg("warning", contextSegmentFull);
 						}
@@ -412,7 +453,9 @@ export function createExpandedFooter(
 						const provider =
 							!virtual && ctx.model && footerData.getAvailableProviderCount() > 1 ? `(${ctx.model.provider}) ` : "";
 						const full = buildParts("full").join(" ");
-						const dim = (text: string) => theme.fg("dim", text);
+						const brief = modelName + (physical ? ` -> ${physical.model}` : "") + status;
+						// The usage row is a detail: always under `full`, else only near the context limit.
+						const detailed = everyRow || contextPercentValue > CONTEXT_LIMIT_AT;
 						// Context warnings end in a foreground reset. Start the model column in its own color.
 						function statsRow(usage: string, model: string): string | undefined {
 							return aligned(dim(usage), dim(model), width);
@@ -422,8 +465,7 @@ export function createExpandedFooter(
 						}
 
 						function compactLine(): string {
-							const parts = buildParts("compact");
-							const brief = modelName + (physical ? ` -> ${physical.model}` : "") + status;
+							const parts = detailed ? buildParts("compact") : [contextSegmentPlain];
 							// Drop whole counters from the left, context last, before shortening the route.
 							// Never leave half a provider or a dangling arrow.
 							const tiers = parts.map((_, index) => parts.slice(index).join(" "));
@@ -449,18 +491,36 @@ export function createExpandedFooter(
 							return clipped ?? dim(visibleWidth(label) <= width ? label : truncateToWidth("…", width, ""));
 						}
 
-						const lines = [combined || pwdLine, fit(full) ?? compactLine()];
+						const hints = promptHints(ctx, tui, theme);
+						const hinted = (location: string, beside: string, plain: string) =>
+							guided(location, beside, hints, dim(" · "), width) ?? plain;
+						// One row: statuses, context and the route share the project row whole. The path gives up
+						// its parents before the route shortens, and nothing is clipped: a crowded row stacks instead.
+						let joined: string | undefined;
+						for (const route of detailed ? [] : [provider + right, right, brief]) {
+							const beside = [statuses, dim(contextSegmentPlain), dim(route)]
+								.filter(Boolean)
+								.join(" ".repeat(COLUMN_GAP));
+							const location = located(beside);
+							const row = aligned(location, beside, width);
+							if (!row) continue;
+							joined = hinted(location, beside, row);
+							break;
+						}
+						const lines = joined
+							? [joined]
+							: [
+									hinted(pwdLine, combined ? statuses : "", combined || pwdLine),
+									(detailed ? fit(full) : undefined) ?? compactLine(),
+								];
 
-						// --- Quota row: only once the router has answered at least once ---
+						// --- Quota row: once the router has answered, and by default only while it needs attention ---
 						const quotaState = quota.getState();
-						if (quotaState) {
+						const model = virtual ? physical && { provider: physical.provider, id: physical.model } : ctx.model;
+						const quotaOptions = { model, now: clock.now(), timeZone: options.timeZone };
+						if (quotaState && (everyRow || quotaNeedsAttention(quotaState, quotaOptions))) {
 							const colorize = (color: "warning" | "error" | "dim", text: string) => theme.fg(color, text);
-							const model = virtual ? physical && { provider: physical.provider, id: physical.model } : ctx.model;
-							for (const row of fitQuotaRows(quotaState, width, colorize, {
-								model,
-								now: clock.now(),
-								timeZone: options.timeZone,
-							}))
+							for (const row of fitQuotaRows(quotaState, width, colorize, quotaOptions))
 								lines.push(truncateToWidth(row, width, theme.fg("dim", "…")));
 						}
 

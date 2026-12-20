@@ -799,7 +799,26 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			[
 				await stack.subagents(),
 				createSubscriptionRouter({
-					config: { ok: true, profiles: [], auto: true },
+					config: {
+						ok: true,
+						profiles: [],
+						auto: true,
+						// Declared windows give the collectorless subscription a reading, so it is admitted first.
+						providers: {
+							"google-ai-ultra": {
+								windows: [
+									{
+										name: "5h",
+										kind: "rolling",
+										durationMinutes: 300,
+										unit: "requests",
+										scope: "provider",
+										limits: 100,
+									},
+								],
+							},
+						},
+					},
 					usage: stack.usage,
 					tracker: stack.tracker,
 					now: () => stack.clock.now(),

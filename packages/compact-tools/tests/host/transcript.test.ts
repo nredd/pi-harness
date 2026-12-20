@@ -1,0 +1,602 @@
+/**
+ * Grouping against the rows stock `InteractiveMode` really paints. The component tests replay our own
+ * idea of the event order; this suite lets the host decide what sits between two tool rows, so a Pi
+ * release that draws something new there, or stops drawing something the grouping model lists, fails here.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import {
+	type FauxResponseStep,
+	fauxAssistantMessage,
+	fauxText,
+	fauxThinking,
+	fauxToolCall,
+} from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, expect, it } from "vitest";
+import registerCompactTools from "../../src/index.ts";
+
+/** A one-pixel PNG, so stock `read` returns an image block. */
+const PIXEL = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+	"base64",
+);
+const RELOADED = " Reloaded keybindings, extensions, skills, prompts, themes, and context files";
+const A = "   ● Read a.txt · 2 lines";
+const B = "   ● Read b.txt · 2 lines";
+const BOTH = "   ● Read 2 files (a.txt, +1)";
+/** A closed run ends in its duration, which depends on the clock. */
+const DURATION = / · \d[\d.]*m?s$/;
+
+interface Stage {
+	host: InteractiveHarness;
+	pi: ExtensionAPI;
+	ui: ExtensionContext["ui"];
+	/** Resolves when Pi hands a user shell command to extensions. */
+	shell: ReturnType<typeof deferred<void>>;
+}
+
+interface Scene {
+	settings?: Record<string, unknown>;
+	/** Continue a saved session, as a resume does. */
+	sessionManager?: SessionManager;
+	factories?: ((pi: ExtensionAPI) => void)[];
+}
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+let cwd: string;
+
+/** Stock interactive mode with the stock built-in tools and this extension, on a fresh scratch project. */
+async function open(scene: Scene = {}): Promise<Stage> {
+	if (!scene.sessionManager) {
+		const scratch = makeOwnedTempDir("compact-host-");
+		cleanups.push(scratch.remove);
+		cwd = join(scratch.dir, "repo");
+		mkdirSync(cwd);
+		for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(join(cwd, name), "alpha\nbeta\n");
+		writeFileSync(join(cwd, "dot.png"), PIXEL);
+	}
+	const stage = { shell: deferred<void>() } as Stage;
+	stage.host = await createInteractiveHarness({
+		cwd,
+		columns: 100,
+		rows: 50,
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
+		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
+		sessionManager: scene.sessionManager,
+		extensionFactories: [
+			registerCompactTools,
+			(pi) => {
+				stage.pi = pi;
+				pi.on("session_start", (_event, ctx) => {
+					stage.ui = ctx.ui;
+				});
+				// An extension answers a user shell command, so no real shell runs. Pi draws and saves the block itself.
+				pi.on("user_bash", () => {
+					stage.shell.resolve();
+					return { result: { output: "shell-output\n", exitCode: 0, cancelled: false, truncated: false } };
+				});
+				// A custom entry draws a row only when a renderer is registered, and grouping learns of it by this query.
+				pi.registerEntryRenderer("card", () => new Text("ENTRY CARD", 1, 0));
+				pi.events.on("pi-harness:entry-renderers:v1:query", (query) => {
+					(query as { register(type: string, visible: () => boolean): void }).register("card", () => true);
+				});
+			},
+			...(scene.factories ?? []),
+		],
+	});
+	cleanups.push(() => stage.host.dispose());
+	return stage;
+}
+
+/** Every painted row above the editor, as text with one style signature per run of equal cells. */
+function painted(host: InteractiveHarness): string[] {
+	const rows = host.viewport().map((row) => row.trimEnd());
+	// The editor's two borders are the last two rules; a shell block draws its own above them.
+	const end = rows.flatMap((row, index) => (/^─{20,}$/.test(row) ? [index] : [])).at(-2);
+	// Fullscreen mode pins the editor to the bottom, below the chat's unused rows.
+	let last = end ?? 0;
+	while (last > 0 && rows[last - 1] === "") last--;
+	return rows.slice(0, last).map((row, index) => {
+		const cells = host.terminal.getStyledLine(index).slice(0, row.length);
+		const styles = cells.map((cell) => `${cell.foregroundMode}:${cell.foreground}:${cell.bold}`);
+		return `${row}\u0000${styles.filter((style, at) => style !== styles[at - 1]).join(",")}`;
+	});
+}
+
+/** The transcript rows as text, without durations. */
+function transcript(host: InteractiveHarness): string[] {
+	return painted(host).map((row) => (row.split("\u0000")[0] as string).replace(DURATION, ""));
+}
+
+/** The transcript without blank rows, for cases that are about order and not spacing. */
+function visible(host: InteractiveHarness): string[] {
+	return texts(painted(host));
+}
+
+/** The text of painted rows that are not blank. */
+function texts(rows: string[]): string[] {
+	return rows.map((row) => (row.split("\u0000")[0] as string).replace(DURATION, "")).filter(Boolean);
+}
+
+/** Stock `/reload` rebuilds the chat from the saved session. Returns the rows it drew, minus its own status line. */
+async function reload(host: InteractiveHarness): Promise<string[]> {
+	host.input("/reload");
+	host.input("\r");
+	await host.settle();
+	const rows = painted(host);
+	expect(rows.slice(-2).map((row) => row.split("\u0000")[0])).toEqual(["", RELOADED]);
+	return rows.slice(0, -2);
+}
+
+/** The rebuilt chat must paint the very rows the live session painted: same text, same styles, same durations. */
+async function expectSameAfterReload(host: InteractiveHarness): Promise<void> {
+	const live = painted(host);
+	expect(await reload(host)).toEqual(live);
+}
+
+/** Start a turn with a message that draws nothing, so only what the test put on screen separates the rows. */
+async function continueQuietly({ host, pi }: Stage): Promise<void> {
+	pi.sendMessage({ customType: "wake", content: "continue", display: false }, { triggerTurn: true });
+	await host.harness.session.waitForIdle();
+	await host.settle();
+}
+
+type Content = Parameters<typeof fauxAssistantMessage>[0];
+type TurnOptions = Parameters<typeof fauxAssistantMessage>[1];
+
+/**
+ * A scripted model turn. A real provider reports how long each response took and a run's duration
+ * starts where the response ended.
+ */
+function turn(content: Content, options: TurnOptions = {}) {
+	return Object.assign(fauxAssistantMessage(content, options), { durationMs: 1 });
+}
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) => fauxToolCall(name, args);
+/** A turn that asks for these calls and nothing else. */
+const calls = (...blocks: ReturnType<typeof call>[]) => turn(blocks, { stopReason: "toolUse" });
+const read = (path: string) => calls(call("read", { path }));
+/** A turn that thinks before its call. */
+const pondering = (path: string) =>
+	turn([fauxThinking("Considering"), call("read", { path })], { stopReason: "toolUse" });
+/** A turn that says something before its call. */
+const narrating = (path: string) =>
+	turn([fauxText("Looking further"), call("read", { path })], { stopReason: "toolUse" });
+/** A turn that ends the run without drawing a row. */
+const silent = () => turn([]);
+
+it("counts a run of calls across assistant turns on one row and leaves no row where a call hides", async () => {
+	const stage = await open();
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("read", { path: "b.txt" }), call("ls", { path: "." })),
+		read("c.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	// Exact rows: one spacer above the run and above the reply, and nothing for the three hidden calls.
+	expect(transcript(host)).toEqual(["", " go", "", "", "   ● Read 3 files (a.txt, +2) · Listed .", "", " DONE"]);
+	await expectSameAfterReload(host);
+});
+
+it.each([
+	["no thinking", (path: string) => read(path)],
+	["hidden thinking in every turn", (path: string) => pondering(path)],
+])("keeps one row and no blank row between turns with %s", async (_name, ask) => {
+	const { host } = await open();
+	host.harness.setResponses([ask("a.txt"), ask("b.txt"), ask("c.txt"), turn("DONE")]);
+	await host.submit("go");
+	// `setHiddenThinkingLabel("")` must leave a hidden thinking block without a row or a spacer.
+	expect(transcript(host)).toEqual(["", " go", "", "", "   ● Read 3 files (a.txt, +2)", "", " DONE"]);
+	await expectSameAfterReload(host);
+});
+
+it("starts a new run under thinking that Pi shows in full", async () => {
+	// Stock's default. Each turn's thinking sits above that turn's calls, as assistant text does.
+	const { host } = await open({ settings: { hideThinkingBlock: false } });
+	host.harness.setResponses([pondering("a.txt"), pondering("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", " Considering", A, " Considering", B]);
+	await expectSameAfterReload(host);
+});
+
+it("starts a new run under the label Pi draws for hidden thinking, and joins the runs once the label is blank", async () => {
+	const { host } = await open();
+	// The extension restores Pi's own label in this mode, so a hidden block draws one row.
+	await host.harness.session.prompt("/compact-tools thinking native");
+	host.harness.setResponses([pondering("a.txt"), pondering("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host).slice(1)).toEqual([" go", " Thinking...", A, " Thinking...", B]);
+	// The mode was set for this run only: a reload blanks the label again and the rows between the calls go.
+	expect(texts(await reload(host))).toEqual([" go", BOTH]);
+});
+
+it("splits the run at assistant text, with the later calls below it", async () => {
+	const { host } = await open();
+	host.harness.setResponses([read("a.txt"), narrating("b.txt"), read("c.txt"), turn("DONE")]);
+	await host.submit("go");
+	expect(transcript(host)).toEqual([
+		"",
+		" go",
+		"",
+		"",
+		A,
+		"",
+		" Looking further",
+		"",
+		"   ● Read 2 files (b.txt, +1)",
+		"",
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+/** Something Pi can put on screen between two calls: how to cause it, and the rows it must draw. */
+interface Between extends Scene {
+	/** Runs before the first prompt. */
+	before?: (stage: Stage) => void;
+	/** Runs after the first call settled and before the model asks for the second one. */
+	during?: (stage: Stage) => void;
+	/** Runs once the first turn has ended, when the element needs an idle session. */
+	idle?: (stage: Stage) => Promise<void>;
+	/** The model response that carries the element, in place of a plain second call. */
+	second?: FauxResponseStep;
+	/** The rows between the two activity rows. */
+	rows: string[];
+	/** The rows a rebuild draws, when Pi does not save the element. */
+	replayed?: string[];
+}
+
+const USAGE = {
+	input: 1000,
+	output: 10,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 1010,
+	cost: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+};
+const warm = ({ pi }: Stage) => pi.appendUsage({ kind: "cache_warm", provider: "faux", model: "faux-1", usage: USAGE });
+const SKILL = '<skill name="demo" location="/skills/demo/SKILL.md">\nDo the demo.\n</skill>';
+
+const BREAKS: Record<string, Between> = {
+	"a displayed extension message": {
+		idle: async ({ host, pi }) => {
+			pi.sendMessage({ customType: "note", content: "VISIBLE NOTE", display: true }, { triggerTurn: true });
+			await host.harness.session.waitForIdle();
+			await host.settle();
+		},
+		second: silent(),
+		rows: [" [note]", " VISIBLE NOTE"],
+	},
+	"a custom entry with a renderer": {
+		during: ({ pi }) => pi.appendEntry("card", {}),
+		rows: [" ENTRY CARD"],
+	},
+	"a cache-warming notice": {
+		settings: { notices: { cacheWarming: true } },
+		during: warm,
+		rows: [" Cache warmed: $1.000"],
+	},
+	"a reasoning-drop notice": {
+		settings: { notices: { reasoningDrops: true } },
+		second: Object.assign(read("b.txt"), {
+			diagnostics: [
+				{
+					type: "anthropic_input_transformations",
+					details: { transformations: [{ type: "thinking_dropped", reason: "expired" }] },
+				},
+			],
+		}),
+		// Pi draws the notice under the turn that reported it, so the split is above the next turn.
+		rows: [B, " Anthropic dropped 1 thinking block: expired (details in session)"],
+		replayed: [B],
+	},
+	"a cache-miss notice": {
+		settings: { notices: { cacheMisses: true } },
+		factories: [
+			(pi) => {
+				// A provider with a prompt cache, and a prompt whose start changes once: the second request re-bills it.
+				let requests = 0;
+				pi.on("context", (event) => ({
+					messages: [
+						{ role: "user", content: `${requests++ === 0 ? "first" : "later"} ${"x".repeat(100_000)}`, timestamp: 0 },
+						...event.messages,
+					],
+				}));
+			},
+		],
+		// Stock names the session to the provider, which keys the prompt cache.
+		before: ({ host }) => {
+			host.harness.session.agent.sessionId = "cached";
+		},
+		second: read("b.txt"),
+		rows: [B, " Cache miss: 25k tokens re-billed"],
+	},
+	"the line for a truncated response": {
+		idle: continueQuietly,
+		second: turn([], { stopReason: "length" }),
+		rows: [" Response was truncated before completion."],
+	},
+	"the error line of a failed turn without calls": {
+		idle: continueQuietly,
+		second: turn([], { stopReason: "error", errorMessage: "boom" }),
+		rows: [" Error: boom", " If this looks like a pi bug, use /bug to send a report to the developers."],
+		replayed: [" Error: boom"],
+	},
+	"a user message": {
+		idle: async ({ host }) => host.submit("more"),
+		second: silent(),
+		rows: [" more"],
+	},
+	"a skill invocation": {
+		idle: async ({ host }) => {
+			await host.harness.session.prompt(SKILL);
+			await host.settle();
+		},
+		second: silent(),
+		rows: [" [skill] demo (ctrl+o to expand)"],
+	},
+	"a shell command the user runs": {
+		idle: async (stage) => {
+			stage.host.input("!echo shell-output");
+			stage.host.input("\r");
+			await stage.shell.promise;
+			await stage.host.settle();
+			await continueQuietly(stage);
+		},
+		second: silent(),
+		rows: ["─".repeat(100), " $ echo shell-output", " shell-output", "─".repeat(100)],
+	},
+};
+
+it.each(Object.entries(BREAKS))("draws %s between two calls and splits the run there", async (_name, between) => {
+	const stage = await open(between);
+	const { host } = stage;
+	between.before?.(stage);
+	const third = between.second ? [read("c.txt")] : [];
+	host.harness.setResponses([
+		read("a.txt"),
+		between.second ??
+			(() => {
+				between.during?.(stage);
+				return read("b.txt");
+			}),
+		...(between.idle ? [] : [...third, silent()]),
+	]);
+	await host.submit("go");
+	if (between.idle) {
+		host.harness.setResponses([read("b.txt"), silent()]);
+		await between.idle(stage);
+	}
+	const last = between.idle || !between.second ? B : "   ● Read c.txt · 2 lines";
+	// The element is on screen, the earlier call is above it and the later call is below it.
+	expect(visible(host)).toEqual([" go", A, ...between.rows, last]);
+	expect(texts(await reload(host))).toEqual([" go", A, ...(between.replayed ?? between.rows), last]);
+});
+
+/** What the model calls hidden: each must draw no row, or the count would grow across something visible. */
+const HIDDEN: Record<string, (stage: Stage) => void> = {
+	"an extension message that is not displayed": () => {},
+	"a custom entry without a renderer": ({ pi }) => pi.appendEntry("state", {}),
+	"cache warming with its notice off": warm,
+};
+
+it.each(Object.entries(HIDDEN))("draws nothing for %s and keeps the run whole", async (_name, add) => {
+	const stage = await open();
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), silent()]);
+	await host.submit("go");
+	host.harness.setResponses([read("b.txt"), turn("DONE")]);
+	add(stage);
+	// The next turn starts from an extension message that is not displayed.
+	await continueQuietly(stage);
+	expect(transcript(host)).toEqual(["", " go", "", "", BOTH, "", " DONE"]);
+	await expectSameAfterReload(host);
+});
+
+it("keeps a failed call and an image result on their own rows and out of the runs around them", async () => {
+	const { host } = await open();
+	host.harness.setResponses([
+		read("a.txt"),
+		read("b.txt"),
+		read("missing.txt"),
+		read("c.txt"),
+		read("dot.png"),
+		read("a.txt"),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+	await host.submit("go");
+	const rows = visible(host);
+	expect(rows[3]).toMatch(/^ {3}✗ ENOENT/);
+	rows.splice(3, 1);
+	expect(rows).toEqual([
+		" go",
+		BOTH,
+		" ✗ read missing.txt",
+		"   ● Read c.txt · 2 lines",
+		"   ● Read dot.png · 1 image",
+		BOTH,
+		" DONE",
+	]);
+	await expectSameAfterReload(host);
+});
+
+it("separates the runs around a tool row that is not compact", async () => {
+	const { host } = await open();
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("edit", { path: "a.txt", edits: [{ oldText: "beta", newText: "gamma" }] })),
+		read("b.txt"),
+		silent(),
+	]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", A, " ▸ edit a.txt · +1 -1", "   -2 beta", "   +2 gamma", B]);
+	await expectSameAfterReload(host);
+});
+
+it("keeps the calls of an interrupted turn on their own failed rows", async () => {
+	const { host } = await open();
+	host.harness.setResponses([
+		read("a.txt"),
+		turn([call("read", { path: "b.txt" })], { stopReason: "error", errorMessage: "boom" }),
+	]);
+	await host.submit("go");
+	const failed = [" go", A, " ✗ read b.txt", "   ✗ boom"];
+	expect(visible(host)).toEqual([
+		...failed,
+		" If this looks like a pi bug, use /bug to send a report to the developers.",
+	]);
+	expect(texts(await reload(host))).toEqual(failed);
+});
+
+it("puts the next call below the summary of a compaction and regroups the retained rows on a rebuild", async () => {
+	const stage = await open({ settings: { compaction: { enabled: false, keepRecentTokens: 10, reserveTokens: 1000 } } });
+	const { host } = stage;
+	host.harness.setResponses([turn("old answer")]);
+	await host.submit("first");
+	host.harness.setResponses([read("a.txt"), silent()]);
+	await host.submit("go");
+	host.harness.setResponses([turn("SUMMARY"), read("b.txt"), silent()]);
+	await host.harness.session.compact();
+	await continueQuietly(stage);
+	// Live, Pi redraws the retained rows above its summary.
+	const summary = [" [compaction]", expect.stringMatching(/^ Compacted from [\d,]+ tokens \(ctrl\+o to expand\)$/)];
+	expect(visible(host)).toEqual([" old answer", " go", A, ...summary, B]);
+	// A rebuild draws the summary first, so nothing separates the two calls any more.
+	expect(texts(await reload(host))).toEqual([...summary, " old answer", " go", BOTH]);
+});
+
+it("replays a resumed session to the rows the live session painted, and splits at a branch summary", async () => {
+	const first = await open();
+	first.host.harness.setResponses([
+		read("a.txt"),
+		pondering("b.txt"),
+		narrating("c.txt"),
+		read("missing.txt"),
+		read("a.txt"),
+		silent(),
+	]);
+	await first.host.submit("go");
+	const live = painted(first.host);
+	expect(texts(live).filter((row) => !row.includes("ENOENT"))).toEqual([
+		" go",
+		BOTH,
+		" Looking further",
+		"   ● Read c.txt · 2 lines",
+		" ✗ read missing.txt",
+		A,
+	]);
+	const { sessionManager } = first.host.harness;
+	await first.host.dispose();
+
+	const resumed = await open({ sessionManager });
+	expect(painted(resumed.host)).toEqual(live);
+
+	// Leaving a branch saves a summary at the leaf. Pi draws it when the session is next opened.
+	sessionManager.branchWithSummary(sessionManager.getLeafId(), "Tried the other way");
+	await resumed.host.dispose();
+	const branched = await open({ sessionManager });
+	branched.host.harness.setResponses([read("b.txt"), silent()]);
+	await continueQuietly(branched);
+	expect(visible(branched.host).slice(texts(live).length - 1)).toEqual([
+		A,
+		" [branch]",
+		" Branch summary (ctrl+o to expand)",
+		B,
+	]);
+});
+
+it("regroups the rows on screen when thinking is switched to visible", async () => {
+	const stage = await open();
+	const { host } = stage;
+	host.harness.setResponses([pondering("a.txt"), pondering("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", BOTH]);
+	// ctrl+t: Pi reveals the thinking in the rows it already has and sends extensions no event.
+	host.input("\x14");
+	host.harness.setResponses([pondering("c.txt"), silent()]);
+	await continueQuietly(stage);
+	expect(visible(host)).toEqual([
+		" go",
+		" Considering",
+		A,
+		" Considering",
+		B,
+		" Thinking blocks: visible",
+		" Considering",
+		"   ● Read c.txt · 2 lines",
+	]);
+});
+
+it("ends the run at a card drawn while a call runs, when thinking was switched before the turn was saved", async () => {
+	const stage = await open({
+		factories: [
+			(pi) => {
+				let switched = false;
+				let drawn = false;
+				// After this extension's own handler and before Pi saves the turn.
+				pi.on("message_end", (event) => {
+					if (switched || event.message.role !== "assistant") return;
+					switched = true;
+					stage.host.input("\x14");
+				});
+				pi.on("tool_execution_start", () => {
+					if (!drawn) pi.appendEntry("card", {});
+					drawn = true;
+				});
+			},
+		],
+	});
+	const { host } = stage;
+	host.harness.setResponses([read("a.txt"), read("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", A, " Thinking blocks: visible", " ENTRY CARD", B]);
+});
+
+it("cannot see a status line Pi draws for `ctx.ui.notify`, so the run stays whole above it", async () => {
+	// A known gap, pinned so that a change in either direction is noticed. Pi tells extensions nothing
+	// about status lines and does not save them, so the count grows above the line and a rebuild drops it.
+	const stage = await open();
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		() => {
+			stage.ui.notify("HEADS UP", "info");
+			return read("b.txt");
+		},
+		silent(),
+	]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", BOTH, " HEADS UP"]);
+	expect(texts(await reload(host))).toEqual([" go", BOTH]);
+});
+
+it("cannot see a thinking block the user hides with a click, so the run stays split around it", async () => {
+	// A known gap, pinned so that a change in either direction is noticed. Pi keeps a clicked block's
+	// visibility inside the message row and tells extensions nothing, so the calls below it start their own count.
+	const stage = await open({ settings: { hideThinkingBlock: false } });
+	const { host } = stage;
+	host.harness.setResponses([pondering("a.txt"), pondering("b.txt"), silent()]);
+	await host.submit("go");
+	expect(visible(host)).toEqual([" go", " Considering", A, " Considering", B]);
+	const second = host
+		.viewport()
+		.map((row) => row.trimEnd())
+		.lastIndexOf(" Considering");
+	await host.click(2, second);
+	// The block is gone and nothing is drawn in its place, yet the two rows do not join.
+	expect(visible(host)).toEqual([" go", " Considering", A, B]);
+	host.harness.setResponses([read("c.txt"), silent()]);
+	await continueQuietly(stage);
+	expect(visible(host)).toEqual([" go", " Considering", A, "   ● Read 2 files (b.txt, +1)"]);
+});

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WITHHELD_TOOLS_CHANNEL } from "../src/index.ts";
 import { createHost, type FakeHost } from "./fixtures/fake-host.ts";
 
 const hosts: FakeHost[] = [];
@@ -455,5 +456,118 @@ describe("run-scoped promotions", () => {
 		expect(h.active).not.toContain("weather");
 		await h.run("promote_tools", { names: ["weather"] });
 		await h.emit("agent_end", undefined, undefined);
+	});
+});
+
+describe("pins an extension manages itself", () => {
+	const REQUEST = ["before_agent_start", "context_with_system", "before_provider_request"];
+	const PINNED = { replaceAlwaysActive: true, alwaysActive: ["goal_tool"], neverDefer: ["goal_tool"] };
+
+	/** A host whose `goal_tool` owner answers the withheld question while `state.withheld`. */
+	async function owned(config: Record<string, unknown>) {
+		const state = { withheld: true, asked: [] as string[] };
+		const events = {
+			emit: (channel: string, data: unknown) => {
+				const query = data as { version: number; names: Set<string> };
+				state.asked.push(`${channel}@${query.version}`);
+				if (state.withheld) query.names.add("goal_tool");
+			},
+		};
+		const h = await host(config, [tool("goal_tool"), tool("alpha")], { start: false, events });
+		// `defaultActive: false`: registered, never activated on registration.
+		h.active = h.active.filter((name) => name !== "goal_tool");
+		await h.emit("session_start");
+		return { h, state };
+	}
+
+	async function turn(h: FakeHost): Promise<string[]> {
+		for (const name of REQUEST) await h.emit(name, { messages: [], payload: {} });
+		return [...h.active];
+	}
+
+	it("leaves a withheld pin inactive on every request and follows its owner", async () => {
+		const { h, state } = await owned(PINNED);
+		expect(new Set(state.asked)).toEqual(new Set(["pi-harness:deferred-tools:v1:withheld@1"]));
+		expect(WITHHELD_TOOLS_CHANNEL).toBe("pi-harness:deferred-tools:v1:withheld");
+		const idle = await turn(h);
+		expect(idle).not.toContain("goal_tool");
+		expect(await turn(h)).toEqual(idle);
+
+		// A goal starts: the owner activates its tool and the engine keeps it.
+		state.withheld = false;
+		h.active = [...h.active, "goal_tool"];
+		const running = await turn(h);
+		expect(running).toEqual([...idle, "goal_tool"]);
+		expect(await turn(h)).toEqual(running);
+
+		// The goal ends: the owner removes its tool and nothing forces it back.
+		state.withheld = true;
+		h.active = h.active.filter((name) => name !== "goal_tool");
+		expect(await turn(h)).toEqual(idle);
+		expect(await turn(h)).toEqual(idle);
+
+		// Reload and resume start from the registration default again.
+		await h.emit("session_start");
+		expect(await turn(h)).toEqual(idle);
+	});
+
+	it("forces the pin when nobody withholds it and leaves an unpinned tool to its owner", async () => {
+		const { h, state } = await owned(PINNED);
+		state.withheld = false;
+		expect(await turn(h)).toContain("goal_tool");
+
+		const unpinned = await owned({ neverDefer: ["goal_tool"] });
+		const idle = await turn(unpinned.h);
+		expect(idle).not.toContain("goal_tool");
+		unpinned.state.withheld = false;
+		unpinned.h.active = [...unpinned.h.active, "goal_tool"];
+		expect(await turn(unpinned.h)).toEqual([...idle, "goal_tool"]);
+		unpinned.h.active = unpinned.h.active.filter((name) => name !== "goal_tool");
+		expect(await turn(unpinned.h)).toEqual(idle);
+	});
+
+	const CAUTION =
+		"CAUTION: alwaysActive pins withheld tools=[goal_tool] -- each is activated only by its own extension, " +
+		"so the pin does nothing while it is withheld. Remove the pin; neverDefer alone keeps a tool from being deferred";
+	const cautions = (h: FakeHost) => h.notices.filter((notice) => notice.text.includes("alwaysActive pins withheld"));
+
+	it("warns about a withheld pin once per session start, on reload and in status", async () => {
+		const { h, state } = await owned(PINNED);
+		expect(cautions(h)).toEqual([{ text: CAUTION, level: "warning" }]);
+		await turn(h);
+		await turn(h);
+		expect(cautions(h)).toHaveLength(1);
+
+		await h.command("status");
+		expect(lastNotice(h)).toMatchObject({ level: "warning" });
+		expect(lastNotice(h)?.text).toContain(" | withheldPins=goal_tool");
+		await h.command("reload");
+		expect(cautions(h)).toHaveLength(2);
+		await h.emit("session_start");
+		expect(cautions(h)).toHaveLength(3);
+
+		// A goal runs: the pin and its owner agree, so status has nothing to report.
+		state.withheld = false;
+		await h.command("status");
+		expect(lastNotice(h)).toMatchObject({ level: "info" });
+		expect(lastNotice(h)?.text).not.toContain("withheldPins");
+	});
+
+	it("stays quiet when the pin is not withheld, not configured or deferral is off", async () => {
+		const free = await owned(PINNED);
+		free.h.notices.length = 0;
+		free.state.withheld = false;
+		await free.h.emit("session_start");
+		await free.h.command("reload");
+		expect(cautions(free.h)).toEqual([]);
+
+		const unpinned = await owned({ neverDefer: ["goal_tool"] });
+		await unpinned.h.command("status");
+		expect(unpinned.h.notices.map((notice) => notice.text).join("\n")).not.toMatch(/withheld/i);
+
+		const off = await owned({ ...PINNED, enabled: false });
+		await off.h.command("status");
+		expect(off.h.notices.map((notice) => notice.text).join("\n")).not.toMatch(/withheld/i);
+		expect(off.state.asked).toEqual([]);
 	});
 });

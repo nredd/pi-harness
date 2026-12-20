@@ -5,11 +5,18 @@
  * renderer to their first line. Collapsed shows a single summary line matching
  * `subagent-notification` ergonomics (`⚡ Wakeup · sched-2 (schedule)` or
  * `⚡ 2 wakeups · sched-2 (schedule), cmd-5 (command)`); expanded shows the structured
- * `[Message]` headers and full notice output.
+ * `[Message]` headers and full notice output. A sender and kind that repeat in a batch are
+ * listed once. A summary too wide for the row shortens to `⚡ 5 wakeups · cmd-5 +1`.
  */
 
 import type { MessageRenderer, MessageRenderOptions, Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import type { WakeupNotice } from "../contracts.ts";
 
 type WakeupMessage = Parameters<MessageRenderer>[0];
@@ -74,41 +81,91 @@ function extractFallbackText(content: WakeupMessage["content"]): string {
 		.join("\n");
 }
 
-function formatSenderLabel(notice: Pick<WakeupNotice, "senderId" | "kind">, theme: Theme): string {
-	const sender = sanitizeWakeupLine(notice.senderId).trim() || "unknown";
-	const kind = sanitizeWakeupLine(notice.kind).trim();
-	return kind ? `${sender} ${theme.fg("dim", `(${kind})`)}` : sender;
+/** Narrowest sender prefix worth showing beside the total. */
+const SENDER_MIN_WIDTH = 6;
+
+/** The collapsed heading in the forms a row of any width can show. */
+export interface WakeupHeading {
+	/** Icon and total. */
+	title: string;
+	/** The title and the separator that precedes the sources. */
+	lead: string;
+	/** Every source, the form used when it fits. */
+	full: string;
+	/** First sender without its kind, for a narrow row. Empty without notices. */
+	sender: string;
+	/** Count of the other sources, for a narrow row. */
+	more: string;
 }
 
-/** Format the 1-line collapsed wakeup summary header. */
-export function formatWakeupSummary(
+/** Build the collapsed heading: `full` is the 1-line summary, the rest serves a narrow row. */
+export function wakeupHeading(
 	notices: readonly Pick<WakeupNotice, "senderId" | "kind">[],
 	priority: "high" | "normal",
 	theme: Theme,
-): string {
+): WakeupHeading {
 	const icon = priority === "high" ? theme.fg("warning", "⚡") : theme.fg("accent", "⚡");
-	const dot = ` ${theme.fg("dim", "·")} `;
-	const [firstNotice] = notices;
-	if (!firstNotice) return `${icon} ${theme.bold("Wakeup")}`;
-	if (notices.length === 1) {
-		return `${icon} ${theme.bold("Wakeup")}${dot}${formatSenderLabel(firstNotice, theme)}`;
+	const title = `${icon} ${theme.bold(notices.length > 1 ? `${notices.length} wakeups` : "Wakeup")}`;
+	// Pattern matches and the exit of one command can arrive in a single batch.
+	// Fold on the displayed text so two ids that read the same share a label.
+	const sources = new Map<string, { sender: string; kind: string; count: number }>();
+	for (const notice of notices) {
+		const sender = sanitizeWakeupLine(notice.senderId).trim() || "unknown";
+		const kind = sanitizeWakeupLine(notice.kind).trim();
+		const key = JSON.stringify([sender, kind]);
+		const source = sources.get(key);
+		if (source) source.count++;
+		else sources.set(key, { sender, kind, count: 1 });
 	}
-	const items = notices.map((notice) => formatSenderLabel(notice, theme)).join(theme.fg("dim", ", "));
-	return `${icon} ${theme.bold(`${notices.length} wakeups`)}${dot}${items}`;
+	const [first] = sources.values();
+	const lead = `${title} ${theme.fg("dim", "·")} `;
+	if (!first) return { title, lead, full: title, sender: "", more: "" };
+	const items = Array.from(sources.values(), ({ sender, kind, count }) => {
+		const label = kind ? `${sender} ${theme.fg("dim", `(${kind})`)}` : sender;
+		// The total already counts a lone source.
+		return sources.size > 1 && count > 1 ? `${label} ${theme.fg("dim", `×${count}`)}` : label;
+	});
+	return {
+		title,
+		lead,
+		full: lead + items.join(theme.fg("dim", ", ")),
+		sender: first.sender,
+		more: sources.size > 1 ? ` +${sources.size - 1}` : "",
+	};
 }
 
 class WakeupView implements Component {
-	private readonly first: string;
+	private readonly heading: WakeupHeading;
 	private readonly rest: readonly string[];
 
-	constructor(first: string, rest: readonly string[]) {
-		this.first = first;
+	constructor(heading: WakeupHeading, rest: readonly string[]) {
+		this.heading = heading;
 		this.rest = rest;
 	}
 
 	render(width: number): string[] {
 		const w = Math.max(1, width);
-		return [truncateToWidth(this.first, w), ...this.rest.flatMap((line) => wrapTextWithAnsi(line, w))];
+		// Wrap inside the indent so continuation rows stay under the notice body.
+		// Reserve two cells for a wide glyph before indenting.
+		const indent = " ".repeat(Math.min(2, Math.max(0, w - 2)));
+		const rows = [this.fitHeading(w)];
+		for (const line of this.rest) {
+			for (const part of wrapTextWithAnsi(line, w - indent.length)) {
+				rows.push(indent + (w === 1 ? truncateToWidth(part, w, "…") : part));
+			}
+		}
+		return rows;
+	}
+
+	/** Cutting the full list would split a kind and lose the count of other sources. */
+	private fitHeading(width: number): string {
+		const { title, lead, full, sender, more } = this.heading;
+		if (visibleWidth(full) <= width) return full;
+		const room = width - visibleWidth(lead) - visibleWidth(more);
+		if (sender && room >= Math.min(visibleWidth(sender), SENDER_MIN_WIDTH)) {
+			return lead + truncateToWidth(sender, room, "…") + more;
+		}
+		return truncateToWidth(title, width, "…");
 	}
 
 	invalidate(): void {
@@ -127,7 +184,7 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 		(isRecord(message.details) && message.details.priority === "high") || notices.some((n) => n.priority === "high")
 			? "high"
 			: "normal";
-	const first = formatWakeupSummary(notices, priority, theme);
+	const heading = wakeupHeading(notices, priority, theme);
 	const rest: string[] = [];
 	if (options.expanded) {
 		if (notices.length > 0) {
@@ -135,19 +192,19 @@ export function renderWakeupMessage(message: WakeupMessage, options: MessageRend
 				const noticePriority = notice.priority === "high" ? "high" : "normal";
 				const iso = new Date(notice.timestamp).toISOString();
 				const header = `[Message] sender=${sanitizeWakeupLine(notice.senderId)} kind=${sanitizeWakeupLine(notice.kind)} priority=${noticePriority} timestamp=${iso}`;
-				rest.push(`  ${theme.fg("dim", header)}`);
+				rest.push(theme.fg("dim", header));
 				for (const line of notice.content.split("\n")) {
-					rest.push(`  ${sanitizeWakeupLine(line)}`);
+					rest.push(sanitizeWakeupLine(line));
 				}
 			}
 		} else {
 			const fallback = extractFallbackText(message.content);
 			if (fallback) {
 				for (const line of fallback.split("\n")) {
-					rest.push(`  ${sanitizeWakeupLine(line)}`);
+					rest.push(sanitizeWakeupLine(line));
 				}
 			}
 		}
 	}
-	return new WakeupView(first, rest);
+	return new WakeupView(heading, rest);
 }

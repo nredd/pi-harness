@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { editPlanThenReopen } from "../src/plan-edit.ts";
+import { READY_PLAN_ACTIONS, READY_PLAN_LABELS } from "../src/ready-plan-chooser.ts";
 import { showSavedPlanMenu } from "../src/saved-plan-menu.ts";
 import {
 	createCustomSelectorHarness,
@@ -19,7 +20,6 @@ function menuOptions(overrides: Record<string, unknown> = {}) {
 		signal: new AbortController().signal,
 		isCurrent: () => true,
 		statusText: "Plan is ready for review.",
-		hasReadyPlan: true,
 		planThinkingLevel: "medium" as const,
 		implementationOutcome: () => "The plan remains available until implementation ends.",
 		getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
@@ -52,97 +52,65 @@ function rpcContext(choices: readonly string[], input = "review.md") {
 }
 
 test("Plan menu choices invoke their corresponding lifecycle outcomes", async () => {
-	for (const [hasReadyPlan, choice, expected] of [
-		[false, "Request final plan", "finalize"],
-		[false, "Stay in Plan mode", "stay"],
-		[false, "Exit Plan mode", "exit"],
-		[true, "Show latest proposed plan", "show"],
-		[true, "Implement here", "implementHere"],
-		[true, "Save for later", "save"],
-		[true, "Discard plan and exit", "exit"],
+	for (const [choice, expected] of [
+		["Request final plan", "finalize"],
+		["Stay in Plan mode", "stay"],
+		["Exit Plan mode", "exit"],
 	] as const) {
 		const actions: string[] = [];
-		const context = rpcContext([choice]);
+		const shown: unknown[] = [];
+		const context = createPlanContext({
+			mode: "rpc",
+			hasUI: true,
+			select: async (title: string, options: string[]) => {
+				shown.push(title, ...options.filter((option) => option !== "Close"));
+				return choice;
+			},
+		});
 
 		await showPlanModeMenu(
 			context.ctx,
 			menuOptions({
-				hasReadyPlan,
 				finalize: () => actions.push("finalize"),
-				show: () => actions.push("show"),
-				implementHere: () => actions.push("implementHere"),
-				save: () => actions.push("save"),
 				stay: () => actions.push("stay"),
 				exit: () => actions.push("exit"),
 			}),
 		);
 
 		assert.deepEqual(actions, [expected]);
+		// A ready plan's actions belong to the ready selector alone.
+		assert.deepEqual(shown, [
+			"Plan mode\nPlan is ready for review.",
+			"Request final plan",
+			"Stay in Plan mode",
+			"Exit Plan mode",
+		]);
 	}
 });
 
-test("Plan menu carries selected models and submitted export paths to their outcomes", async () => {
-	const runtime: unknown[] = [];
-	const exports: string[] = [];
-	const models = [
-		{ provider: "provider-one", id: "model-one", name: "First" },
-		{ provider: "provider-two", id: "model-two", name: "Second" },
-	];
-	let settingsVisits = 0;
-	const freshContext = createPlanContext({
-		mode: "rpc",
-		hasUI: true,
-		model: models[0],
-		modelRegistry: { getAvailable: () => models },
-		select: async (title: string, options: string[]) => {
-			if (title.startsWith("Plan mode")) return "Start fresh and implement";
-			if (title.startsWith("Fresh implementation settings")) {
-				settingsVisits += 1;
-				return settingsVisits === 1 ? "Model" : "Start fresh implementation";
-			}
-			if (title.startsWith("Implementation model")) {
-				return options.find((option) => option.includes("model-two [provider-two]"));
-			}
-			return undefined;
-		},
-	});
-
-	await showPlanModeMenu(
-		freshContext.ctx,
-		menuOptions({ implementFresh: (selection: unknown) => runtime.push(selection) }),
-	);
-
-	assert.deepEqual(runtime, [{ model: { provider: "provider-two", modelId: "model-two" }, thinkingLevel: "medium" }]);
-
-	const exportContext = rpcContext(["Export plan…"], "review.md");
-	await showPlanModeMenu(
-		exportContext.ctx,
-		menuOptions({
-			hasReadyPlan: true,
-			exportPlan: async (path: string) => {
-				exports.push(path);
-				return true;
+test("the ready selector lists the chooser's actions in its order, under a status line only when given one", async () => {
+	for (const [statusText, expected] of [
+		[undefined, "Proposed plan ready"],
+		["Plan ready.", "Proposed plan ready\nPlan ready."],
+	] as const) {
+		const shown: unknown[] = [];
+		const context = createPlanContext({
+			mode: "rpc",
+			hasUI: true,
+			select: async (title: string, options: string[]) => {
+				shown.push(title, ...options.filter((option) => option !== "Close"));
+				return undefined;
 			},
-		}),
-	);
-
-	assert.deepEqual(exports, ["review.md"]);
-
-	const thinkingRuntime: unknown[] = [];
-	const thinkingContext = rpcContext([
-		"Start fresh and implement",
-		"Thinking level",
-		"max",
-		"Start fresh implementation",
-	]);
-	await showPlanModeMenu(
-		thinkingContext.ctx,
-		menuOptions({ implementFresh: (selection: unknown) => thinkingRuntime.push(selection) }),
-	);
-	assert.deepEqual(thinkingRuntime, [{ thinkingLevel: "max" }]);
+		});
+		await showReadyPlanMenu(
+			context.ctx,
+			menuOptions({ statusText, stay: () => assert.fail("Escape only closes the selector") }),
+		);
+		assert.deepEqual(shown, [expected, ...READY_PLAN_ACTIONS.map((action) => READY_PLAN_LABELS[action])]);
+	}
 });
 
-test("Plan menu awaits deferred implementation outcomes", async () => {
+test("Ready-plan full menu awaits deferred implementation outcomes", async () => {
 	let startImplementation!: () => void;
 	const started = new Promise<void>((resolve) => {
 		startImplementation = resolve;
@@ -154,7 +122,7 @@ test("Plan menu awaits deferred implementation outcomes", async () => {
 	let settled = false;
 	let menuReturned = false;
 	const context = rpcContext(["Implement here"]);
-	const running = showPlanModeMenu(
+	const running = showReadyPlanMenu(
 		context.ctx,
 		menuOptions({
 			implementHere: async () => {
@@ -178,7 +146,7 @@ test("Plan menu awaits deferred implementation outcomes", async () => {
 	assert.equal(menuReturned, true);
 });
 
-test("Plan menu keeps a rejected export input open for cancellation", async () => {
+test("Ready-plan full menu keeps a rejected export input open for cancellation", async () => {
 	let inputs = 0;
 	let exports = 0;
 	let selections = 0;
@@ -195,7 +163,7 @@ test("Plan menu keeps a rejected export input open for cancellation", async () =
 		},
 	});
 
-	await showPlanModeMenu(
+	await showReadyPlanMenu(
 		context.ctx,
 		menuOptions({
 			exportPlan: async (path: string) => {
@@ -291,6 +259,19 @@ test("Ready-plan full menu applies selected model and exports submitted paths", 
 	);
 
 	assert.deepEqual(exports, ["ready.md"]);
+
+	const thinkingRuntime: unknown[] = [];
+	const thinkingContext = rpcContext([
+		"Start fresh and implement",
+		"Thinking level",
+		"max",
+		"Start fresh implementation",
+	]);
+	await showReadyPlanMenu(
+		thinkingContext.ctx,
+		menuOptions({ implementFresh: (selection: unknown) => thinkingRuntime.push(selection) }),
+	);
+	assert.deepEqual(thinkingRuntime, [{ thinkingLevel: "max" }]);
 });
 
 test("Ready-plan chooser renders at narrow widths and routes explicit choices", async () => {
@@ -307,7 +288,7 @@ test("Ready-plan chooser renders at narrow widths and routes explicit choices", 
 				const harness = createCustomSelectorHarness(factory, 80);
 				for (const width of [20, 40, 80]) {
 					const rendered = harness.render(width).join("\n");
-					assert.match(rendered, /Proposed plan ready/u);
+					assert.match(rendered, /Plan ready/u);
 					assert.match(rendered.replace(/\s+/gu, " "), /Show latest proposed plan.*Discard plan and exit/u);
 				}
 				for (let move = 0; move < moves; move += 1) harness.handleInput("tui.select.down");
@@ -380,18 +361,6 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 	);
 	assert.deepEqual(ready, ["edit", "implementHere"]);
 
-	const current: string[] = [];
-	await showPlanModeMenu(
-		rpcContext(["Edit plan…", "Stay in Plan mode"]).ctx,
-		menuOptions({
-			edit: async () => {
-				current.push("edit");
-			},
-			stay: () => current.push("stay"),
-		}),
-	);
-	assert.deepEqual(current, ["edit", "stay"]);
-
 	const saved: string[] = [];
 	const titles: string[] = [];
 	await showSavedPlanMenu(
@@ -410,7 +379,9 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 			getExportDestination: () => ({ configuredPath: "PLAN.md", resolvedPath: "/tmp/PLAN.md" }),
 			signal: new AbortController().signal,
 			isCurrent: () => true,
-			show: () => saved.push("show"),
+			show: () => {
+				saved.push("show");
+			},
 			edit: async () => {
 				saved.push("edit");
 			},
@@ -423,6 +394,24 @@ test("Edit plan in every ready and saved menu edits after closing, then reopens 
 	);
 	assert.deepEqual(saved, ["edit", "show"]);
 	assert.equal(titles.length, 2);
+});
+
+test("a dismissed chooser never restores a reminder over another plan or session", async () => {
+	for (const abort of [true, false]) {
+		const lifecycle = new AbortController();
+		let current = true;
+		const context = createPlanContext({
+			mode: "tui",
+			hasUI: true,
+			custom: async () => {
+				context.ctx.ui.setWidget("plan-mode-plan", ["Replacement"]);
+				if (abort) lifecycle.abort();
+				else current = false;
+			},
+		});
+		await showReadyPlanMenu(context.ctx, menuOptions({ signal: lifecycle.signal, isCurrent: () => current }));
+		assert.deepEqual(context.widgets.get("plan-mode-plan"), ["Replacement"]);
+	}
 });
 
 test("Ctrl+G in the ready chooser edits, then reopens the chooser on the edited plan", async () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { createPlanActionController } from "../src/plan-action-controller.ts";
+import { createPlanActionController, READY_SELECTOR_STATUS } from "../src/plan-action-controller.ts";
+import { planModeStatusText } from "../src/presentation.ts";
 import { createPlanContext } from "./fixtures/support.ts";
 
 test("stale Plan actions do not load interactive UI", async () => {
@@ -10,7 +11,7 @@ test("stale Plan actions do not load interactive UI", async () => {
 			interactiveLoads += 1;
 			return {} as never;
 		},
-		getState: () => ({ enabled: false, awaitingAction: false, declinedPlans: 0 }),
+		armPresentation: () => ({ ready: false, isCurrent: () => true, release: () => undefined }),
 		captureLifecycle: () => ({
 			signal: new AbortController().signal,
 			isCurrent: () => false,
@@ -62,16 +63,9 @@ test("user-opened fresh actions stop after menu disposal", async () => {
 		loadInteractiveUi: async () =>
 			({
 				showSavedPlanMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "saved"),
-				showPlanModeMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "current"),
+				showReadyPlanMenu: (_ctx: unknown, options: Record<string, unknown>) => invokeFresh(options, "current"),
 			}) as never,
-		getState: () => ({
-			enabled: true,
-			awaitingAction: true,
-			declinedPlans: 0,
-			latestPlan: "# Plan",
-			latestPlanSource: "plan_mode_complete",
-			workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-		}),
+		armPresentation: () => ({ ready: true, isCurrent: () => true, release: () => undefined }),
 		captureLifecycle: () => ({
 			signal: new AbortController().signal,
 			isCurrent: () => true,
@@ -107,10 +101,11 @@ test("user-opened fresh actions stop after menu disposal", async () => {
 
 	await controller.showSaved(context.ctx);
 	await controller.showCurrent(context.ctx);
+	await controller.showCurrent(createPlanContext({ hasUI: true, mode: "rpc", model: context.ctx.model }).ctx);
 
 	assert.deepEqual(
 		currents.map((isCurrent) => isCurrent()),
-		[false, false],
+		[false, false, false],
 	);
 });
 
@@ -135,12 +130,7 @@ test("saved-plan fresh actions use persistent defaults and fall back from missin
 						await (menuOptions.implementFresh as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
 					},
 				}) as never,
-			getState: () => ({
-				enabled: false,
-				awaitingAction: false,
-				declinedPlans: 0,
-				savedPlan: { plan: "# Plan", source: "plan_mode_complete" },
-			}),
+			armPresentation: () => ({ ready: false, isCurrent: () => true, release: () => undefined }),
 			captureLifecycle: () => ({
 				signal: new AbortController().signal,
 				isCurrent: () => true,
@@ -207,7 +197,7 @@ type ControllerOptions = Parameters<typeof createPlanActionController>[0];
 function controllerOptions(overrides: Partial<ControllerOptions>): ControllerOptions {
 	return {
 		loadInteractiveUi: async () => ({}) as never,
-		getState: () => ({ enabled: false, awaitingAction: false, declinedPlans: 0 }),
+		armPresentation: () => ({ ready: false, isCurrent: () => true, release: () => undefined }),
 		captureLifecycle: () => ({ signal: new AbortController().signal, isCurrent: () => true }),
 		statusText: () => "status",
 		getThinkingLevel: () => "medium",
@@ -327,4 +317,111 @@ test("a ready menu stops when the ready plan is no longer current", async () => 
 	);
 	await controller.showReady(createPlanContext({ hasUI: true }).ctx, () => false);
 	assert.equal(loads, 0);
+});
+
+test("a Start fresh opened from a ready menu stops when the menu's presentation is retired", async () => {
+	let presented = true;
+	const currents: Array<() => boolean> = [];
+	const controller = createPlanActionController(
+		controllerOptions({
+			armPresentation: () => ({ ready: true, isCurrent: () => presented, release: () => undefined }),
+			loadInteractiveUi: async () =>
+				({
+					showReadyPlanMenu: (
+						_ctx: unknown,
+						menu: { implementFresh(runtime: Record<string, never>, signal: AbortSignal): void },
+					) => menu.implementFresh({}, new AbortController().signal),
+				}) as never,
+			implementFresh: (_ctx, isCurrent) => {
+				currents.push(isCurrent);
+			},
+		}),
+	);
+
+	await controller.showCurrent(createPlanContext({ hasUI: true }).ctx);
+
+	assert.equal(currents[0]?.(), true);
+	presented = false;
+	assert.equal(currents[0]?.(), false);
+});
+
+test("/plan opens the ready entry for a ready plan on every host and the planning menu otherwise", async () => {
+	for (const [mode, ready, expected] of [
+		["tui", true, `ready ${READY_SELECTOR_STATUS}`],
+		["rpc", true, `ready ${READY_SELECTOR_STATUS}`],
+		["tui", false, "planning status"],
+		["rpc", false, "planning status"],
+	] as const) {
+		const opened: string[] = [];
+		let current = true;
+		let presented = true;
+		let released = 0;
+		// The entry /plan opens lives as long as its menu lifecycle and the presentation it was armed with.
+		const expire = (menu: { isCurrent(): boolean }) => {
+			assert.equal(menu.isCurrent(), true);
+			current = false;
+			assert.equal(menu.isCurrent(), false);
+			current = true;
+			presented = false;
+			assert.equal(menu.isCurrent(), false);
+			assert.equal(released, 0);
+		};
+		const controller = createPlanActionController(
+			controllerOptions({
+				armPresentation: () => ({
+					ready,
+					isCurrent: () => presented,
+					release: () => {
+						released += 1;
+					},
+				}),
+				captureLifecycle: () => ({ signal: new AbortController().signal, isCurrent: () => current }),
+				loadInteractiveUi: async () =>
+					({
+						showReadyPlanMenu: (_ctx: unknown, menu: { isCurrent(): boolean; statusText?: string }) => {
+							opened.push(`ready ${menu.statusText}`);
+							expire(menu);
+						},
+						showPlanModeMenu: (_ctx: unknown, menu: { isCurrent(): boolean; statusText: string }) => {
+							opened.push(`planning ${menu.statusText}`);
+							expire(menu);
+						},
+					}) as never,
+			}),
+		);
+
+		await controller.showCurrent(createPlanContext({ hasUI: true, mode }).ctx);
+
+		assert.deepEqual(opened, [expected], `${mode} ${expected}`);
+		assert.equal(released, 1, `${mode} ${expected}`);
+	}
+});
+
+test("a host without UI is told the ready plan's tool policy and no command it cannot run", async () => {
+	const ready = {
+		enabled: true as const,
+		awaitingAction: true,
+		declinedPlans: 0,
+		latestPlan: "# Plan",
+		workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
+	};
+	const controller = createPlanActionController(
+		controllerOptions({
+			armPresentation: () => assert.fail("nothing to present without a host UI"),
+			loadInteractiveUi: async () => assert.fail("no UI to load without a host UI"),
+			statusText: () => planModeStatusText(ready, () => "Plan policy allows: read, grep."),
+		}),
+	);
+	const headless = createPlanContext({ hasUI: false, mode: "print" });
+
+	await controller.showCurrent(headless.ctx);
+
+	assert.deepEqual(headless.notifications, [
+		{
+			message: "Plan mode is active and a proposed plan is ready. Plan policy allows: read, grep.",
+			level: "info",
+		},
+	]);
+	// `/plan settings`, `/plan tools` and the bare menu all need a UI.
+	assert.doesNotMatch(headless.notifications[0]?.message ?? "", /\/plan/u);
 });

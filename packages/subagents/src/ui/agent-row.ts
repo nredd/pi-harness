@@ -7,7 +7,15 @@
  */
 
 import { pathToFileURL } from "node:url";
-import { Box, type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	Box,
+	type Component,
+	hyperlink,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -16,14 +24,15 @@ import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
 	type AgentDetails,
+	appendAgentStats,
 	describeActivity,
-	fgPreservingNestedStyles,
 	formatCost,
 	formatTokens,
 	SPINNER,
 	type Theme,
+	turnLimitMark,
 } from "./agent-widget.ts";
-import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
+import { fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /** Pi row background color token for a tool render state. */
 export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
@@ -31,6 +40,28 @@ export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
 /** Resolve the Pi row background token for a tool render context. */
 export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolean }): AgentRowBgToken {
 	return context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
+}
+
+/**
+ * Whether an `Agent` row is a quiet line on the transcript background, like collapsed
+ * tool activity. A failed or blocked call and an expanded card keep their tinted block.
+ * `isError` is the host's flag or a run that failed ({@link isFailedAgentRow}).
+ */
+export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean }): boolean {
+	return !context.expanded && !context.isError;
+}
+
+/**
+ * A row built each time it is drawn. Stock Pi renders the call before the result that shares
+ * its state, so a call row that depends on the result reads it at draw time.
+ */
+export function deferredRow(build: () => Component): Component {
+	return {
+		render: (width: number) => build().render(width),
+		invalidate: () => {
+			/* nothing kept between draws */
+		},
+	};
 }
 
 /**
@@ -64,6 +95,8 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
+	/** What a run that left the registry ended as, with the route it ended on. */
+	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
 	showCost(): boolean;
 }
@@ -84,6 +117,17 @@ export function formatInteractionIdentity(resolvedHandle: string | undefined, ra
 	return ` ${resolvedHandle || candidate.startsWith("@") ? "@" : ""}${clean}`;
 }
 
+/**
+ * The details of a dispatch refused before anything spawned or was scheduled. There is no
+ * run to describe, so they say only that it was rejected; the reason is the result text.
+ */
+export const REJECTED_DISPATCH = { rejected: true } as const;
+
+/** Whether tool-result details, live or read back from a saved session, are {@link REJECTED_DISPATCH}. */
+export function isRejectedDispatch(details: unknown): boolean {
+	return (details as Partial<typeof REJECTED_DISPATCH> | undefined)?.rejected === true;
+}
+
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
@@ -91,53 +135,140 @@ export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 	return details.status === "running" || details.status === "queued";
 }
 
-/** The icon and wording for a run's state, reading the record when the details are not final. */
+/** How a run stands: a tone of the shared bullet, or `limit` for a wrap-up at the turn limit, which that bullet cannot draw. */
+type AgentTone = RowTone | "limit";
+
+/**
+ * The tone, icon and wording for a run's state, reading the record when the details are not final.
+ * The tone picks the lead of a quiet row, the block of a failed one and the color of the wording:
+ * a failed run's wording takes the error color.
+ */
 function statusOf(
 	details: AgentDetails,
-	record: AgentRecord | undefined,
+	record: Pick<AgentRecord, "status" | "error"> | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
-): { icon: string; text: string } {
+): { tone: AgentTone; icon: string; text: string } {
 	// A terminal result is the tool's own verdict (it also knows the worktree note
 	// and the final error). Only a non-final one is replaced by the live record.
 	const status = TERMINAL.has(details.status) ? details.status : (record?.status ?? details.status);
 	switch (status) {
+		case "background":
+			return { tone: "idle", icon: theme.fg("dim", "↗"), text: "launched in background" };
 		case "completed":
-			return { icon: theme.fg("success", "✓"), text: "done" };
+			return { tone: "done", icon: theme.fg("success", "✓"), text: "done" };
 		case "steered":
-			return { icon: theme.fg("warning", "✓"), text: "wrapped up (turn limit)" };
+			return { tone: "limit", icon: turnLimitMark(theme), text: "wrapped up (turn limit)" };
 		case "stopped":
-			return { icon: theme.fg("dim", "■"), text: "stopped" };
+			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
 		case "aborted":
-			return { icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
+			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
 		case "error":
-			return { icon: theme.fg("error", "✗"), text: `error: ${record?.error ?? details.error ?? "unknown"}` };
+			return {
+				tone: "failed",
+				icon: theme.fg("error", "✗"),
+				text: `error: ${record?.error ?? details.error ?? "unknown"}`,
+			};
 		case "queued":
-			return { icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
+			return { tone: "live", icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
 		default: {
 			const frame = SPINNER[Math.floor(now / 80) % SPINNER.length]!;
+			// Untimed: the summary's one duration is the agent's total elapsed time.
 			const text = activity
-				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now)
+				? describeActivity(activity.activeTools, activity.responseText, activity.modelCall, now, false)
 				: details.status === "background"
 					? "running in background"
 					: (details.activity ?? "thinking…");
-			return { icon: theme.fg("accent", frame), text };
+			return { tone: "live", icon: theme.fg("accent", frame), text };
 		}
 	}
 }
 
-/** `✓ done · 12s · 33.8k token`: the first line of the result, and half of the folded row. */
+/** The live record of a run, and the record or saved outcome that decides how the row reads. */
+function verdictOf(details: AgentDetails, live: AgentRowLive) {
+	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
+	// A background tool result records a launch, never a live heartbeat. Match
+	// the original id only, even if another run has since taken its handle.
+	const launch = !record && details.status === "background";
+	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
+	return { record, launch, verdict: saved && TERMINAL.has(saved.status) ? saved : record };
+}
+
+/**
+ * Whether the run a row describes failed (`error`, or `aborted` at its turn limit), by the tool's
+ * own verdict or the record's. Such a row keeps the error block even when the host did not flag
+ * the result: a child that fails still returns a normal tool result.
+ */
+export function isFailedAgentRow(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): boolean {
+	return (
+		details !== undefined && statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0).tone === "failed"
+	);
+}
+
+/**
+ * The mark that leads a quiet `Agent` row. It is the status bullet of collapsed tool activity:
+ * `○` muted while the run is live or its result has not arrived, `●` in the success color once
+ * it finished, in the error color when the dispatch was `rejected`, and dim when it was stopped
+ * or its outcome is unknown. A run that wrapped up at its turn limit leads with
+ * {@link turnLimitMark}, the mark every other surface draws for it, in place of a bullet.
+ */
+export function agentRowBullet(
+	details: AgentDetails | undefined,
+	live: AgentRowLive,
+	theme: Theme,
+	rejected = false,
+): string {
+	if (rejected) return rowBullet(theme, "failed");
+	if (!details) return rowBullet(theme, "live");
+	const { tone, icon } = statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0);
+	return tone === "limit" ? icon : rowBullet(theme, tone);
+}
+
+/** The run's state as its summary leads with it, and the carrier of its fallback flag. */
+function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
+	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
+	const { record, launch, verdict } = verdictOf(details, live);
+	// The route the run ended on, live or saved, ahead of the one it launched with.
+	const carrier = verdict?.modelFallback || verdict?.modelTier ? verdict : details;
+	return { record, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
+}
+
+/** Columns of the status wording a crowded row always keeps, so a short verdict such as `done` stays whole. */
+const MIN_STATE_WIDTH = 6;
+
+/**
+ * The columns {@link agentRowSummary} needs to show how the run stands: the icon when the row
+ * draws one, a fallback flag that warns (it is never cut) and the start of the status wording.
+ * A crowded row leaves this much after the agent's name, so neither hides the other.
+ */
+export function agentRowStateWidth(
+	details: AgentDetails,
+	live: AgentRowLive,
+	theme: Theme,
+	now: number = Date.now(),
+	icon = true,
+): number {
+	const { carrier, icon: glyph, text } = leadOf(details, live, theme, now);
+	const flag = hasFallback(carrier) ? `${fallbackFlag(theme, carrier)} ` : "";
+	return visibleWidth((icon ? `${glyph} ` : "") + flag) + Math.min(MIN_STATE_WIDTH, visibleWidth(text));
+}
+
+/**
+ * `✓ done · 12s · 33.8k tokens`: the first line of the result, and half of the
+ * folded row. The one duration is always the agent's total elapsed time; a
+ * running row names its activity without a time of its own (`thinking · 38s`).
+ * A row led by {@link agentRowBullet} passes `icon: false`, so the state shows once.
+ */
 export function agentRowSummary(
 	details: AgentDetails,
 	live: AgentRowLive,
 	theme: Theme,
 	now: number = Date.now(),
 	width?: number,
+	icon = true,
 ): string {
-	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
-	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
-	const { icon, text } = statusOf(details, record, activity, theme, now);
+	const { record, launch, carrier, icon: glyph, text, tone } = leadOf(details, live, theme, now);
 
 	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
 	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
@@ -145,16 +276,27 @@ export function agentRowSummary(
 	const tokenText = record ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
 	const cost = live.showCost() ? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (details.cost ?? 0)) : "";
 
-	const parts = [text, formatClock(elapsed)];
+	// Details read back from a saved session may predate the duration: no time beats `NaN`.
+	const parts = launch || !Number.isFinite(elapsed) ? [] : [formatClock(elapsed)];
 	if (tokenText) parts.push(tokenText);
 	if (cost) parts.push(cost);
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
-	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
-	const body = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p)).join(` ${theme.fg("dim", "·")} `);
-	return width === undefined
-		? `${icon} ${flag ? `${flag} ` : ""}${body}`
-		: withLeadingFlag(`${icon} `, flag, body, width);
+	const flag = fallbackFlag(theme, carrier);
+	const head = theme.fg(tone === "failed" ? "error" : "dim", text);
+	const stats = parts.map((p) => theme.fg("dim", p));
+	const lead = icon ? `${glyph} ` : "";
+	const room = width ?? Number.POSITIVE_INFINITY;
+	// A healthy tier's flag never costs the row its state: it goes unless the wording that
+	// `agentRowStateWidth` keeps still fits after it. One that warns is never cut.
+	const stated = visibleWidth(`${lead}${flag} `) + Math.min(MIN_STATE_WIDTH, visibleWidth(text)) <= room;
+	return withLeadingFlag(
+		lead,
+		hasFallback(carrier) || stated ? flag : "",
+		// Cut here, so the stats follow on the row background instead of after a full reset.
+		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
+		room,
+	);
 }
 
 /**
@@ -259,13 +401,13 @@ export class AgentResultView implements Component {
 		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
-		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
+		const { record, verdict } = verdictOf(this.details, this.live);
 		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(truncateToWidth(tags, width));
-		const note = modelSelectionNote(record) || this.details.modelNote;
+		if (tags) lines.push(clipRow(tags, width, "..."));
+		const note = modelSelectionNote(verdict) || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? this.details.outputFile;
-		if (transcript) lines.push(truncateToWidth(transcriptLink(transcript, this.theme), width));
+		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
 		if (this.details.status === "completed" || this.details.status === "steered") {
 			const body = this.resultText.split("\n");
@@ -285,20 +427,35 @@ export class AgentResultView implements Component {
 }
 
 /**
- * The call half: renders a static or lazy header (`Interacted with …`), optional
+ * A quiet row sets `quiet` to its muted painter: the marker is then its status bullet, the
+ * agent follows it directly without `Interacted with`, and the separator is muted.
+ */
+type AgentHeading = {
+	marker: string;
+	target: string;
+	description: string;
+	quiet?: (text: string) => string;
+	/** The row background to return to when the target is cut inside a badge, which has its own. */
+	background?: string;
+	/** {@link agentRowStateWidth} of the summary, when it is an agent's. */
+	stateWidth?: number;
+};
+
+/**
+ * The call half: renders a static or lazy header (`Interacted with …`, or a bullet and the agent on a quiet row), optional
  * expanded prompt body, optional live summary suffix, and optional paint hook.
  */
 export class AgentCallView implements Component {
-	private readonly header: string | (() => string);
+	private readonly header: string | (() => string | AgentHeading);
 	private readonly prompt: string | undefined;
 	private readonly theme: Theme;
-	private readonly summary: (() => string) | undefined;
+	private readonly summary: ((width?: number) => string) | undefined;
 	private readonly onRender: (() => void) | undefined;
 	constructor(
-		header: string | (() => string),
+		header: string | (() => string | AgentHeading),
 		prompt: string | undefined,
 		theme: Theme,
-		summary?: () => string,
+		summary?: (width?: number) => string,
 		onRender?: () => void,
 	) {
 		this.header = header;
@@ -308,11 +465,34 @@ export class AgentCallView implements Component {
 		this.onRender = onRender;
 	}
 
+	private heading(width: number): string {
+		const header = typeof this.header === "string" ? this.header : this.header();
+		const summary = this.summary?.();
+		if (typeof header === "string") return clipRow(`${header}${summary ? ` · ${summary}` : ""}`, width, "...");
+
+		const short = `${header.marker} ${header.target}`;
+		const full = header.quiet ? short : `${header.marker} Interacted with ${header.target}`;
+		let title = full;
+		let suffix = "";
+		if (summary) {
+			const detail = header.description ? "  " + header.description : "";
+			if (visibleWidth(full + detail + " · " + summary) > width) title = short;
+			// The state fits even if the target needs to be abbreviated.
+			const stateWidth = Math.min(header.stateWidth ?? MIN_STATE_WIDTH, visibleWidth(summary));
+			title = clipRow(title, width - 3 - stateWidth, `${header.background ?? ""}…`);
+			const separator = title ? (header.quiet?.(" · ") ?? " · ") : "";
+			const space = width - visibleWidth(title + separator);
+			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
+			if (fitted) suffix = separator + fitted;
+		}
+		const room = width - visibleWidth(title + suffix) - 2;
+		const description = header.description && room > 1 ? `  ${clipRow(header.description, room)}` : "";
+		return clipRow(title + description + suffix, width, "...");
+	}
+
 	render(width: number): string[] {
 		this.onRender?.();
-		const summary = this.summary?.();
-		const header = typeof this.header === "string" ? this.header : this.header();
-		const lines = [truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width)];
+		const lines = [this.heading(width)];
 		if (typeof this.prompt === "string" && this.prompt.length > 0) {
 			const wrapped = this.prompt
 				.split("\n")

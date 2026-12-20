@@ -9,7 +9,13 @@ import {
 } from "./implementation-models.ts";
 import { deferPlanEdit, editPlanThenReopen, type PlanEditOption } from "./plan-edit.ts";
 import { type PlanExportDestinationProvider, planExportInputScreen } from "./plan-export-screen.ts";
-import { chooseReadyPlanAction } from "./ready-plan-chooser.ts";
+import { setReadyPlanReminder } from "./presentation.ts";
+import {
+	chooseReadyPlanAction,
+	READY_PLAN_ACTIONS,
+	READY_PLAN_LABELS,
+	type ReadyPlanAction,
+} from "./ready-plan-chooser.ts";
 import { IMPLEMENTATION_THINKING_LEVELS, type PlanModeFixedThinkingLevel } from "./settings.ts";
 import type { ImplementationRuntimeSelection } from "./state.ts";
 
@@ -23,107 +29,36 @@ const THINKING_LEVEL_DESCRIPTIONS: Record<PlanModeFixedThinkingLevel, string> = 
 	max: "Maximum reasoning",
 };
 
-interface PlanMenuOptions extends PlanEditOption {
+interface PlanMenuOptions {
 	statusText: string;
-	planThinkingLevel: PlanModeFixedThinkingLevel | undefined;
-	/** The model Start fresh treats as the plan's, with the label the menu shows for it. */
-	planModel: FreshPlanModel;
-	implementationDefaults?: ImplementationRuntimeSelection;
-	hasReadyPlan: boolean;
-	implementationOutcome(): string;
-	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	signal: AbortSignal;
+	isCurrent(): boolean;
 	finalize(): void;
-	implementHere(): void | Promise<void>;
-	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
-	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
-	save(): void;
 	stay(): void;
 	exit(): void;
 }
 
+/** The `/plan` menu while planning. A ready plan opens `showReadyPlanMenu` instead. */
 export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuOptions): Promise<void> {
-	type Screen = "main" | "fresh" | "models" | "thinking" | "export";
-	type Action =
-		| "show"
-		| "edit"
-		| "finalize"
-		| "implement-here"
-		| "select-model"
-		| "select-thinking"
-		| "start-fresh"
-		| "export"
-		| "save"
-		| "stay"
-		| "exit";
-	const freshFlow = createFreshImplementationFlow(
-		ctx,
-		options.planModel,
-		options.planThinkingLevel,
-		options.implementationDefaults,
-		options.implementFresh,
-	);
-	const deferredEdit = deferPlanEdit(options);
-	const menu = defineMenu<undefined, Screen, Action, ExtensionContext>({
+	type Action = "finalize" | "stay" | "exit";
+	const menu = defineMenu<undefined, "main", Action, ExtensionContext>({
 		start: "main",
 		screens: {
 			main: () => ({
 				kind: "actions",
 				title: "Plan mode",
 				lines: [options.statusText],
-				items: options.hasReadyPlan
-					? [
-							{ id: "show", label: "Show latest proposed plan", action: "show" },
-							{ id: "implement-here", label: "Implement here", action: "implement-here" },
-							{ id: "implement-fresh", label: "Start fresh and implement", to: "fresh" },
-							{ id: "export", label: "Export plan…", to: "export" },
-							{ id: "edit", label: "Edit plan…", action: "edit" },
-							{ id: "save", label: "Save for later", action: "save" },
-							{ id: "stay", label: "Stay in Plan mode", action: "stay" },
-							{ id: "exit", label: "Discard plan and exit", action: "exit" },
-						]
-					: [
-							{ id: "finalize", label: "Request final plan", action: "finalize" },
-							{ id: "stay", label: "Stay in Plan mode", action: "stay" },
-							{ id: "exit", label: "Exit Plan mode", action: "exit" },
-						],
+				items: [
+					{ id: "finalize", label: "Request final plan", action: "finalize" },
+					{ id: "stay", label: "Stay in Plan mode", action: "stay" },
+					{ id: "exit", label: "Exit Plan mode", action: "exit" },
+				],
 				hint: "close",
 			}),
-			fresh: freshFlow.settingsScreen,
-			models: freshFlow.modelScreen,
-			thinking: freshFlow.thinkingScreen,
-			export: () => planExportInputScreen(options.getExportDestination),
 		},
 		actions: {
-			show: async () => {
-				options.show();
-				return { kind: "close" };
-			},
-			edit: deferredEdit.action,
 			finalize: async () => {
 				options.finalize();
-				return { kind: "close" };
-			},
-			"implement-here": async () => {
-				await options.implementHere();
-				return { kind: "close" };
-			},
-			"select-model": async ({ itemId }) => {
-				freshFlow.selectModel(itemId);
-				return { kind: "back" };
-			},
-			"select-thinking": async ({ itemId }) => {
-				freshFlow.selectThinking(itemId);
-				return { kind: "back" };
-			},
-			"start-fresh": async ({ signal }) => {
-				await freshFlow.start(signal);
-				return { kind: "close" };
-			},
-			export: async ({ value, signal }) =>
-				(await options.exportPlan(value ?? "", signal)) ? { kind: "close" } : { kind: "rejected" },
-			save: async () => {
-				options.save();
 				return { kind: "close" };
 			},
 			stay: async () => {
@@ -141,17 +76,18 @@ export async function showPlanModeMenu(ctx: ExtensionContext, options: PlanMenuO
 		signal: options.signal,
 		isCurrent: options.isCurrent,
 	});
-	await deferredEdit.reopenAfter(() => showPlanModeMenu(ctx, options));
 }
 
 interface ReadyPlanMenuOptions extends PlanEditOption {
+	/** Shown above the selector RPC hosts get. The chooser has no status line. */
+	statusText?: string;
 	planThinkingLevel: PlanModeFixedThinkingLevel | undefined;
 	/** The model Start fresh treats as the plan's, with the label the menu shows for it. */
 	planModel: FreshPlanModel;
 	implementationDefaults?: ImplementationRuntimeSelection;
 	implementationOutcome(): string;
 	getExportDestination: PlanExportDestinationProvider;
-	show(): void;
+	show(): void | Promise<void>;
 	implementHere(): void | Promise<void>;
 	implementFresh(runtime: ImplementationRuntimeSelection, signal: AbortSignal): void | Promise<void>;
 	exportPlan(path: string, signal: AbortSignal): Promise<boolean>;
@@ -160,17 +96,27 @@ interface ReadyPlanMenuOptions extends PlanEditOption {
 	exit(): void;
 }
 
+/** The screen a ready-plan action opens before it runs. Every other action runs when picked. */
+const READY_PLAN_SCREENS = { "implement-fresh": "fresh", export: "export" } as const;
+
+function opensScreen(action: ReadyPlanAction): action is keyof typeof READY_PLAN_SCREENS {
+	return Object.hasOwn(READY_PLAN_SCREENS, action);
+}
+
 export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPlanMenuOptions): Promise<void> {
 	let start: "ready" | "fresh" | "export" = "ready";
 	if (ctx.mode === "tui" && ctx.hasUI) {
-		const action = await chooseReadyPlanAction(ctx);
+		setReadyPlanReminder(ctx, false);
+		const action = await chooseReadyPlanAction(ctx).finally(() => {
+			if (!options.signal.aborted && options.isCurrent()) setReadyPlanReminder(ctx, true);
+		});
 		if (!action || options.signal.aborted || !options.isCurrent()) return;
 		if (action === "edit") {
 			if (await editPlanThenReopen(options)) await showReadyPlanMenu(ctx, options);
 			return;
 		}
 		if (action === "show") {
-			options.show();
+			await options.show();
 			return;
 		}
 		if (action === "implement-here") {
@@ -189,7 +135,7 @@ export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPla
 			options.exit();
 			return;
 		}
-		start = action === "implement-fresh" ? "fresh" : "export";
+		start = READY_PLAN_SCREENS[action];
 	}
 	await runReadyPlanMenu(ctx, options, start);
 }
@@ -225,16 +171,12 @@ async function runReadyPlanMenu(
 			ready: () => ({
 				kind: "actions",
 				title: "Proposed plan ready",
-				items: [
-					{ id: "show", label: "Show latest proposed plan", action: "show" },
-					{ id: "implement-here", label: "Implement here", action: "implement-here" },
-					{ id: "implement-fresh", label: "Start fresh and implement", to: "fresh" },
-					{ id: "export", label: "Export plan…", to: "export" },
-					{ id: "edit", label: "Edit plan…", action: "edit" },
-					{ id: "save", label: "Save for later", action: "save" },
-					{ id: "stay", label: "Stay in Plan mode", action: "stay" },
-					{ id: "exit", label: "Discard plan and exit", action: "exit" },
-				],
+				...(options.statusText === undefined ? {} : { lines: [options.statusText] }),
+				items: READY_PLAN_ACTIONS.map((id) => ({
+					id,
+					label: READY_PLAN_LABELS[id],
+					...(opensScreen(id) ? { to: READY_PLAN_SCREENS[id] } : { action: id }),
+				})),
 				hint: "close",
 			}),
 			fresh: freshFlow.settingsScreen,
@@ -244,7 +186,7 @@ async function runReadyPlanMenu(
 		},
 		actions: {
 			show: async () => {
-				options.show();
+				await options.show();
 				return { kind: "close" };
 			},
 			edit: deferredEdit.action,

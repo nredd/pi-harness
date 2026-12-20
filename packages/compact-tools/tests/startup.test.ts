@@ -187,7 +187,7 @@ test("session events report invalid configuration and rebuild history", async ()
 		);
 		const keptLines = keptRow.render(80).map((line) => stripTerminalSequences(line).trim());
 		assert.ok(
-			keptLines.some((line) => line.includes("read kept.ts")),
+			keptLines.some((line) => line.includes("Read kept.ts")),
 			"kept tail must become standalone after compaction",
 		);
 		assert.equal(invalidateOld, 0);
@@ -348,9 +348,9 @@ test("session start asks loaded extensions which custom entries paint a row", as
 		["sample:card", "yes"],
 	];
 	for (const [cards, expected] of [
-		[false, /3 calls/],
-		[true, /2 calls/],
-		[malformed, /3 calls/],
+		[false, /Read 3 files/],
+		[true, /Read 2 files/],
+		[malformed, /Read 3 files/],
 	] as [boolean | [unknown, unknown][], RegExp][]) {
 		const host = makeHost({}, cards);
 		register(host.pi);
@@ -395,13 +395,13 @@ test("a call after a manual or automatic compaction starts below the summary Pi 
 	await emit("session_compact", {});
 	await emit("message_start", { message: { role: "assistant", content: [] } });
 	text("b");
-	assert.match(text("c"), /read c/);
-	assert.match(text("a"), /2 calls/);
+	assert.match(text("c"), /○ Reading c/);
+	assert.match(text("a"), /● Read 2 files/);
 
 	// A reload draws the summary first, so the kept run is the tail again.
 	entries.push(assistantEntry("m2", "m1", [["c", "c"]]));
 	await emit("session_start", {});
-	assert.match(text("a"), /3 calls/);
+	assert.match(text("a"), /Read 3 files/);
 	assert.equal(text("c"), "");
 });
 
@@ -418,16 +418,17 @@ for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 			for (const handler of host.handlers.get(name) ?? []) await handler(event, ctx);
 		};
 
-		for (const [kept, saved] of [
-			[[["a", "a"]], /2 calls/],
+		for (const [kept, growing, saved] of [
+			[[["a", "a"]], /○ 2 calls · Reading next/, /● Read 2 files/],
 			[
 				[
 					["a", "a"],
 					["b", "b"],
 				],
-				/3 calls/,
+				/○ 3 calls · Reading next/,
+				/● Read 3 files/,
 			],
-		] as [[string, string][], RegExp][]) {
+		] as [[string, string][], RegExp, RegExp][]) {
 			const entries: SessionEntry[] = [assistantEntry("m1", null, kept)];
 			const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
 			const live = makeHost();
@@ -435,7 +436,7 @@ for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 			await emit(live, reseed, {}, ctx);
 			await emit(live, "message_start", { message: { role: "assistant", content: [] } }, ctx);
 			callTool(tool(live), { path: "next" }, renderCallContext({ toolCallId: "next" }));
-			assert.match(head(live), saved);
+			assert.match(head(live), growing);
 
 			entries.push(assistantEntry("m2", "m1", [["next", "next"]]));
 			const replay = makeHost();
@@ -457,8 +458,8 @@ for (const reseed of ["session_start", "session_tree", "session_compact"]) {
 		await emit(host, reseed, {}, ctx);
 		await emit(host, "message_start", { message: { role: "user", content: "go on" } }, ctx);
 		const next = callTool(tool(host), { path: "next" }, renderCallContext({ toolCallId: "next" }));
-		assert.match(head(host), /2 calls/);
-		assert.match(next.render(100).map(stripTerminalSequences).join(""), /read next/);
+		assert.match(head(host), /● Read 2 files/);
+		assert.match(next.render(100).map(stripTerminalSequences).join(""), /○ Reading next/);
 	});
 }
 
@@ -476,11 +477,11 @@ test("each completed turn keeps its own count while a turn notice is enabled", a
 	const turn = (stopReason: string) => ({ message: { role: "assistant", content: [], stopReason } });
 
 	for (const [notices, stopReason, expected] of [
-		[{}, "toolUse", /2 calls/],
-		[{ cacheMisses: true }, "toolUse", /read a/],
-		[{ reasoningDrops: true }, "toolUse", /read a/],
+		[{}, "toolUse", /○ 2 calls · Reading b/],
+		[{ cacheMisses: true }, "toolUse", /○ Reading a/],
+		[{ reasoningDrops: true }, "toolUse", /○ Reading a/],
 		// Pi draws its own error line for an interrupted turn that made no calls.
-		[{}, "aborted", /read a/],
+		[{}, "aborted", /○ Reading a/],
 	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, string, RegExp][]) {
 		const entries: SessionEntry[] = [];
 		const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
@@ -500,9 +501,9 @@ test("each completed turn keeps its own count while a turn notice is enabled", a
 	const ctx = { hasUI: true, ui: { notify() {} }, sessionManager: { buildContextEntries: () => entries } };
 	// A rebuild follows the same rule as the live turn, whichever notice Pi redraws.
 	for (const [notices, expected] of [
-		[{}, /2 calls/],
-		[{ reasoningDrops: true }, /read a/],
-		[{ cacheMisses: true }, /read a/],
+		[{}, /Read 2 files/],
+		[{ reasoningDrops: true }, /Read a/],
+		[{ cacheMisses: true }, /Read a/],
 	] as [{ cacheMisses?: boolean; reasoningDrops?: boolean }, RegExp][]) {
 		const cacheMisses = Object.keys(notices).length > 0;
 		const replay = makeHost(notices);
@@ -512,7 +513,7 @@ test("each completed turn keeps its own count while a turn notice is enabled", a
 		// The last turn ended its own run too, so the next call starts another.
 		await emit(replay, "message_start", turn("toolUse"), ctx);
 		text(replay, "c");
-		assert.match(text(replay, "b"), cacheMisses ? /read b/ : /^$/);
+		assert.match(text(replay, "b"), cacheMisses ? /Read b/ : /^$/);
 	}
 });
 
@@ -558,15 +559,15 @@ test("cache warming splits live and restored rows only while transcript notices 
 	assert.deepEqual(render("b"), []);
 	entries.push(assistantEntry("m2", "u1", [["b", "b"]]));
 	for (const handler of host.handlers.get("session_tree") ?? []) await handler({}, ctx);
-	assert.match(render("a").join(""), /2 calls/);
+	assert.match(render("a").join(""), /Read 2 files/);
 
 	// Pi rebuilds the chat on a notice toggle and sends no event. The recreated row reseeds.
 	notices.cacheWarming = true;
-	assert.match(render("a").join(""), /read a/);
-	assert.match(render("b").join(""), /read b/);
+	assert.match(render("a").join(""), /Read a/);
+	assert.match(render("b").join(""), /Read b/);
 	render("c");
 	entries.push(assistantEntry("m3", "m2", [["c", "c"]]), warm("u2", "m3"));
-	assert.match(render("d").join(""), /read d/);
+	assert.match(render("d").join(""), /○ Reading d/);
 });
 
 test("boundary compaction without session_compact reseeds recreated rows and clears stale callbacks", async () => {
@@ -674,7 +675,7 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 		renderCallContext({ toolCallId: "b-tail", invalidate: () => {} }),
 	);
 	const tailLines = recreatedTail.render(80).map((line) => stripTerminalSequences(line).trim());
-	assert.ok(tailLines.some((line) => line.includes("read tail.ts")));
+	assert.ok(tailLines.some((line) => line.includes("Read tail.ts")));
 	staleInvalidates = 0;
 	await host.getCommand()("group on", ctx);
 	assert.equal(staleInvalidates, 0);
@@ -707,7 +708,7 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 		{ path: "3.ts" },
 		renderCallContext({ toolCallId: "g3", invalidate: () => {} }),
 	);
-	assert.ok(promotedHead.render(80).some((line) => stripTerminalSequences(line).includes("2 calls")));
+	assert.ok(promotedHead.render(80).some((line) => stripTerminalSequences(line).includes("Read 2 files")));
 	assert.deepEqual(hiddenFollower.render(80), []);
 	assert.ok(firstHeadComp);
 
@@ -737,7 +738,7 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 		await handler({ toolCallId: "r3", toolName: "read", args: { path: "three.ts" } }, ctx);
 	}
 	const r3Comp = callTool(toolDef, { path: "three.ts" }, renderCallContext({ toolCallId: "r3", invalidate: () => {} }));
-	assert.ok(r3Comp.render(80).some((line) => stripTerminalSequences(line).includes("read three.ts")));
+	assert.ok(r3Comp.render(80).some((line) => stripTerminalSequences(line).includes("Reading three.ts")));
 
 	// Direct tool_execution_start after a boundary compaction (no message_start) also resets stale group,
 	// and a broken parentId link safely falls back to buildContextEntries() without looping.
@@ -749,7 +750,7 @@ test("boundary compaction without session_compact reseeds recreated rows and cle
 		await handler({ toolCallId: "r4", toolName: "read", args: { path: "four.ts" } }, ctx);
 	}
 	const r4Comp = callTool(toolDef, { path: "four.ts" }, renderCallContext({ toolCallId: "r4", invalidate: () => {} }));
-	assert.ok(r4Comp.render(80).some((line) => stripTerminalSequences(line).includes("read four.ts")));
+	assert.ok(r4Comp.render(80).some((line) => stripTerminalSequences(line).includes("Read four.ts")));
 
 	// Missing getEntry falls back cleanly to buildContextEntries().
 	sessionManager.getEntry = undefined;
