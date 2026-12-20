@@ -266,6 +266,26 @@ what changed, when it can differ and what it leaves alone.
   or two processes); the group then stays blocked until the later reset. A single refusal, the clamp's
   end and a success clearing it are unchanged, and a window without a `blocks` flag blocks exactly as
   before.
+- #1877: a subscription with `auto: true`, no collector and no declared windows learns its limit from
+  quota refusals. Nothing changes for a measured provider, a provider with declared windows, a
+  pay-per-token key or a config without `auto`: the oracle comparison and the simulator baseline did
+  not move. What changed for the learning provider:
+  - After a recognised refusal that names a period, the provider has a usage reading: a rolling
+    window per learned period. It then ranks as measured, ahead of unknown members, where it used to
+    tie with them on chain order, and it is ineligible while a learned window is at 100%, where it
+    used to be eligible again as soon as the clamp ended. Its status rows, `router:decision` entries
+    and `/router explain` rows carry a score and windows, and it gains a `router:rpc:usage` view and
+    a footer row. Before its first refusal every one of those is unchanged
+  - `/router status` gains one line per such quota group, after the collected providers' lines:
+    `limit not observed; ...` before a refusal, `~62% of 24h (learned 12 Dec)` after
+  - `virtual-usage.json` gains `last` on such a group from its first answered request, and `levels`
+    from its first refusal
+  - `parseAllowanceExhaustion` returns `periodMs` beside `resetAt` for a wording that names a period
+    length; what it recognises is unchanged
+  - `tests/hidden-limit.test.ts` refusals per period went from `[1, 1, 1, 1]` to `[1, 0, 0, 0]` in
+    all four cases, with the subscription answering `[12, 11, 11, 11]` (requests) and
+    `[11, 10, 10, 10]` (tokens) where it answered 12 and 11 every period; after the limit drops to 5,
+    from `[1, 1]` answering `[5, 5]` to `[1, 0, 0]` answering `[5, 4, 4]`
 
 The independent, verbatim merge-base oracle in `tests/fixtures/legacy-oracle/` adds a fixed-seed 4,096-case
 differential property over random snapshots, incumbents and request reasons (tracker marks and retry
@@ -398,15 +418,64 @@ Merge declarations from [here](examples/providers.json) into an existing config,
   client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and has no usage reading unless windows are declared.
 
 A subscription that no collector measures (`google-ai-ultra`, `xai`, `github-copilot`, `openai` OAuth
-without a collector) has no usage reading. The router assumes no limit for it:
+without a collector) states no limit, and the router assumes none: no number, no discount, no size
+or confidence factor. Until the provider has refused a request its limit is unknown:
 
-- `/router status` shows `fallback: usage missing`, and the provider has no row in `router:rpc:usage` views.
+- `/router status` shows `fallback: usage missing` for its models, and the provider has no row in
+  `router:rpc:usage` views and none in the footer. With `auto: true` one more status line says what
+  it was sent and nothing else: `limit not observed; 84 requests, 1.2M tokens in 30d`.
 - It ranks after every measured provider, including a nearly exhausted one, and ties with pay-per-token
   keys; chain order decides among them.
 - With `auto: true` its requests are still ledgered, and a terminal allowance `429` still blocks it
   (`allowance exhausted`) until the reset.
 
-To rank it by usage, declare its limits:
+#### Learned limits
+
+With `auto: true`, the router learns such a provider's limit from the provider's own refusals. One
+failed turn is the price of learning a limit, and of learning that it dropped.
+
+- **Learn.** A recognised quota refusal that names a period (`monthly` or `per month` is 30 d,
+  `weekly` 7 d, `daily`, `today's` or `per day` 24 h, `N-hour` N h) stores a level for that quota
+  group and period: the requests and billable tokens the group had sent in the period, less its last
+  answered request, which the provider admitted while still under the limit. The period is measured
+  from `resetAt - period` when the refusal states a reset inside it, else over the last `period`. A
+  `session` wording names no length and teaches nothing; so does a refusal with nothing sent before
+  the last request, and a period longer than the ledger's 35 days. The clamp applies either way.
+- **Raise.** A success that started from more usage than the level raises each learned unit to where
+  it started. A success never creates a level and never lowers one.
+- **Replace.** A refusal that measures at or below the level in every learned unit replaces it: the
+  plan was downgraded, or other clients are spending the same allowance. A refusal that measures
+  above it in some unit changes nothing but the level's time.
+- **Rank and block.** Each level is one `kind: "rolling"` provider window named after its period
+  (`5h`, `24h`, `7d`, `30d`), `basis: "inferred"`, with `usedPercent` from whichever unit is fuller,
+  the level in `quantity.limit` and the refusal's time in `learnedAt`. The provider then has a
+  percentage, ranks like a measured one (`~score 0.380, limiting 24h (estimated)`), blocks at 100%
+  until enough usage ages out, and has a `router:rpc:usage` row. Status says
+  `~62% of 24h (learned 12 Dec)`, the day in UTC; the footer shows the window like any other with an
+  inferred span. A unit that counted nothing when the level was learned (a reporter that sends no
+  token usage) is not learned and not measured.
+- A level outlives the clamp: the success that clears a clamp leaves it. It blocks for as long as it
+  is stored, and `/router reset` does not forget it yet (#1878 adds the re-check and the reset).
+- Declared `windows` are the user's statement of the limit: a provider with any learns nothing, and a
+  level stored before they were declared is ignored. A provider with a collector learns nothing either.
+- Only counts and timestamps are stored, never error text.
+
+Assumed, and not tested against any real provider:
+
+- Only the refusal wording `parseAllowanceExhaustion` already matches is recognised. A provider that
+  words its refusal otherwise is never learned and behaves as before.
+- A refusal arrives at request start, so the refused request added no usage.
+- Every learned period is read as rolling, the stricter reading. Against a limit that resets whole
+  the router lags behind the real reset and sends less; it is not refused more.
+- Requests in flight together can overshoot a limit by at most their number before the first refusal
+  is heard. The level then comes out low, the safe side.
+
+The level is the usage a request is known to have started from, so the router stops one request
+short of where the provider would refuse, and a level learned low (outside usage, a burst) stays low
+until a success above it or the re-check of #1878. A learned window at 0% used scores 1.000
+whatever its size.
+
+To state the limits instead, declare them:
 
 ```json
 {
@@ -428,7 +497,8 @@ timestamp?, messageRef? }`, where `usage` is `{ input, output, cacheRead, cacheW
   gets a request with zero tokens and zero cost; nothing is estimated in its place. Send `usage` for titles,
   summaries and other direct model calls, or their tokens never reach a token window.
 - An aborted request counts only when it reports billable tokens, and never clears an allowance clamp.
-- A failed request counts nothing; a terminal allowance error clamps the group instead.
+- A failed request counts nothing; a terminal allowance error clamps the group instead, and for a
+  subscription with no collector and no declared windows also sets its [learned limit](#learned-limits).
 - `messageRef` is the response object. The same object reported again (a child's response seen by its own
   session and forwarded by its parent) adds only usage it newly reports, never a second request.
 
@@ -452,6 +522,18 @@ running keeps the later reset, so a second refusal never shortens it and two pro
 order; a stated reset wins a tie over the default cooldown. The file format is unchanged
 (`version: 1`), so a release from before #1876 reads it as its own, but that release still replaces
 the file with its own counts and so drops what other processes wrote meanwhile.
+
+A learned level has one copy, the stored one. A refusal and a success are changes like any other: the
+ledger reloads the file, applies its rule to the level it finds and writes. Every process measures
+the same usage, so they learn the same level; two refusals of which one is at or below the other
+leave the lower level in either order, with the later time; and a refusal lost to a write in the
+same instant is learned from the next one. A group that learns adds two optional keys beside
+`buckets` and `clamp`: `levels`, a list of `{ periodMs, requests, tokens, at }` by ascending period,
+and `last`, the `{ requests, tokens }` of its latest answered request. The file is still
+`version: 1`, a file without the keys loads as before, and a group whose buckets have all aged out
+is kept for its levels. A release from before #1877 ignores both keys and reads the rest as its own
+format; when it writes it drops them, so the provider is unknown again until its next refusal. The
+size cap evicts buckets before levels.
 
 The [schema](schemas/subscription-router.schema.json) rejects unknown keys inside provider
 settings except inside `collector.options`; `evidence`, `fallbackOnReadError` and `failure` were removed (cut D4) and are now unknown keys. The loader also checks that `timeZone` is known
@@ -542,7 +624,7 @@ Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-f
 
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`, and so does every `kind: "rolling"` window, which has no reset moment to pace against
 - Measured usage (collector-backed or virtually tracked) ranks above missing/failed/empty/non-applicable/API-key fallback usage. Ties retain chain order. Usage whose snapshot is at most `DEFAULTS.staleGraceMs` (15 min, `src/defaults.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback.
-- When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
+- When a collectorless subscription provider hits a terminal monthly, weekly, daily, N-hour, or session allowance `429` (not a transient per-minute limit), the router clamps its `quotaGroup` to 100% until the parsed `Resets in ...` duration (accepted from `1m` through `31d`; otherwise a 15-minute fallback) from either parent `message_end` or forwarded child `router:outcome` events, persisting the clamp under `<agentDir>/router-state/v1/virtual-usage.json` until reset, non-error completion, or `/router reset`. With no declared windows the same refusal also sets the group's [learned limit](#learned-limits), which outlives the clamp. Active local provider denials and allowance cooldowns are surfaced in `/router status` and `/router refresh`
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes a fallback incumbent; tied kinds retain the incumbent.
 - The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
@@ -1106,8 +1188,15 @@ reads (`429: daily quota exceeded, resets in 6h`, composed by stock Pi's `format
 `setLimit` changes the limit mid-run. `hiddenLimitRouter` puts it behind an unmeasured subscription
 on the real extension, one fake clock and a recording Pi: each turn is routed by the registered
 `router/<profile>` model and its exact outcome and usage go to the `message_end` handler.
-`tests/hidden-limit.test.ts` records today's baseline: one refusal in every period, for requests
-and for tokens, rolling and fixed, because nothing about the limit outlives the cooldown.
+`tests/hidden-limit.test.ts` holds the learned behaviour over four periods of thirty prompts: one
+refusal in the first period and none after, for requests and for tokens, rolling and fixed (it was
+one in every period before #1877), and after the limit drops from 12 to 5 one more refusal and then
+none. The subscription answers one request a period fewer than its limit admits. The same file pins
+`/router status`, `/router explain`, the `router:rpc:usage` reply and the footer row before the
+first refusal (no window, percentage or limit), right after it and at 62% of a learned limit, that a
+per-minute limit, a server error and a model that is not on the plan leave the persisted state
+byte-identical, and that declared windows or a wording with no period learn nothing. The simulator
+baseline rows did not move: that world has no unmeasured member.
 
 `tests/window-blocks.test.ts` holds the `blocks` flag: a full window that says `blocks: false` is
 observed as full and not blocking, never blocks in `UsageService.decisionFor`, and leaves its member a
@@ -1120,7 +1209,11 @@ each with both ledgers at the same state when the first begins: a request racing
 exactly one request, and a clamp reset racing a request loses the reset. Three or more writers in one
 instant, and a write the operating system fails, are not enumerated; each losing writer still loses
 only its one change. `tests/virtual-usage.test.ts` loads a state file in the bytes an earlier release
-wrote and checks a write keeps that shape.
+wrote and checks a write keeps that shape. Its learned-limit rows cover the level a refusal stores,
+the period start, replace and keep, raise, a unit that counted nothing, every way a clamp ends,
+pruning, the state file's bytes and reload, malformed stored levels and the size cap; the merge file
+puts a level on two ledgers: learned from both writers' usage, the lower of two refusals in either
+order, and a refusal lost to a racing write.
 
 `tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
 `tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it

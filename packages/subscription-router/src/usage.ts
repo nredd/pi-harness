@@ -104,6 +104,11 @@ export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanS
 	quantity?: Quantity;
 	/** Absent means reported. */
 	basis?: "reported" | "observed" | "inferred";
+	/**
+	 * Epoch milliseconds of the quota refusal that last set or confirmed this window's limit. Present only on a
+	 * window the local ledger learned for a provider that states no limit; `quantity.limit` is the learned level.
+	 */
+	learnedAt?: number;
 }
 
 /** A bucket without a truthful percentage. An absent limit is unknown. */

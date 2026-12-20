@@ -9,9 +9,14 @@
  */
 import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { formatProviderError } from "@earendil-works/pi-ai/utils/error-body";
-import type { ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionCommandContext,
+	ExtensionContext,
+	ModelRoute,
+	ModelRouteRequest,
+} from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
-import type { Profile } from "../../src/config.ts";
+import type { Profile, ProviderConfig } from "../../src/config.ts";
 import { AllowanceCooldown } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
 import { VirtualUsageLedger, type VirtualUsagePersisted } from "../../src/virtual-usage.ts";
@@ -125,11 +130,13 @@ export interface HiddenTurn {
 /**
  * The real extension on a recording Pi, one fake clock and one `HiddenLimit` behind `HIDDEN`. `turn` is a new
  * session's first prompt: the registered `router/<profile>` route picks, the pick is served, and the exact outcome
- * goes to the extension's `message_end` handler, where the ledger and the allowance cooldown hear it.
+ * goes to the extension's `message_end` handler, where the ledger and the allowance cooldown hear it. `providers`
+ * are the config's provider declarations; none by default, so the subscription can only learn its limit.
  */
 export async function hiddenLimitRouter(
 	limit: Omit<HiddenLimitOptions, "now">,
 	strategy: Profile["strategy"] | Profile["policy"] = "balanced",
+	providers?: Record<string, ProviderConfig>,
 ) {
 	const clock = new Clock();
 	const hidden = new HiddenLimit({ ...limit, now: clock.now });
@@ -142,7 +149,7 @@ export async function hiddenLimitRouter(
 	};
 	type Route = (request: ModelRouteRequest, ctx: ExtensionContext) => ModelRoute | Promise<ModelRoute>;
 	const routes = new Map<string, Route>();
-	const { pi, handlers } = createRecordingPi({
+	const { pi, handlers, commands, bus } = createRecordingPi({
 		overrides: {
 			registerVirtualModel: (model) => {
 				routes.set(model.id, model.route as Route);
@@ -154,6 +161,7 @@ export async function hiddenLimitRouter(
 		config: {
 			ok: true,
 			auto: true,
+			...(providers ? { providers } : {}),
 			profiles: [
 				{
 					id: PROFILE,
@@ -170,9 +178,14 @@ export async function hiddenLimitRouter(
 	})(pi);
 	const models = [HIDDEN, PAID].map((entry) => ({ ...entry, api: "test" }) as unknown as Model<Api>);
 	const subscription = (provider: string): boolean => provider === HIDDEN.provider;
+	let notice = "";
 	const ctx = {
 		scopedModels: [],
-		ui: { notify: () => {} },
+		ui: {
+			notify: (text: string) => {
+				notice = text;
+			},
+		},
 		modelRegistry: {
 			getAvailable: () => models,
 			find: (provider: string, id: string) => models.find((model) => model.provider === provider && model.id === id),
@@ -188,11 +201,46 @@ export async function hiddenLimitRouter(
 	await on("session_start", {});
 	const route = routes.get(PROFILE);
 	if (!route) throw new Error("router did not register its profile");
+	/** What `/router <action>` prints. */
+	const command = async (action: string): Promise<string> => {
+		await commands.get("router")?.handler(action, ctx as ExtensionCommandContext);
+		return notice;
+	};
+	/** Report one response of the subscription that the hidden limit never saw. */
+	const report = (fields: object): Promise<void> =>
+		on("message_end", {
+			message: {
+				...fauxAssistantMessage("ok"),
+				provider: HIDDEN.provider,
+				model: HIDDEN.id,
+				timestamp: clock.now(),
+				...fields,
+			},
+		});
 	return {
 		clock,
 		hidden,
 		/** What the ledger last persisted; undefined before the first write. */
 		saved: (): VirtualUsagePersisted | undefined => saved,
+		/** `/router status`, line by line. */
+		status: async (): Promise<string[]> => (await command("status")).split("\n"),
+		/** The `/router explain` JSON of the profile's fresh-dispatch forecast. */
+		explain: async (): Promise<{ chosen: string | null; members: Record<string, unknown>[] }> =>
+			JSON.parse(await command(`explain ${PROFILE} --json`)),
+		/** The `router:rpc:usage` reply the preset footer polls. */
+		usageReply: (): Promise<unknown> =>
+			new Promise((resolve) => {
+				const off = bus.on("router:rpc:usage:reply:hidden", (reply) => {
+					off();
+					resolve((reply as { data: unknown }).data);
+				});
+				bus.emit("router:rpc:usage", { requestId: "hidden", version: 2 });
+			}),
+		/** An answer of the subscription with `tokens` billable tokens, reported without asking the hidden limit. */
+		answered: (tokens: number): Promise<void> =>
+			report({ usage: { ...fauxAssistantMessage("ok").usage, input: tokens } }),
+		/** A failure of the subscription with this error text. */
+		failed: (errorMessage: string): Promise<void> => report({ stopReason: "error", errorMessage }),
 		/** Route, serve and report one fresh prompt that costs `tokens` billable tokens when it is answered. */
 		turn: async (tokens: number): Promise<HiddenTurn> => {
 			const { model } = await route(

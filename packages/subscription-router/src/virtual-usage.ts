@@ -2,7 +2,7 @@
  * Local virtual quota tracking for subscription providers without a collector and for
  * user-declared `providers.<id>.windows`.
  *
- * Persists minute-bucketed usage and confirmed 429 allowance clamps atomically under
+ * Persists minute-bucketed usage, confirmed 429 allowance clamps and the limits learned from them atomically under
  * `<agentDir>/router-state/v1/virtual-usage.json`, bounded to 256 KiB. Every process on one agent directory
  * shares that file with no lock: a ledger reloads it before each change and writes that one change onto what it
  * reloaded, so two writers that race lose the earlier writer's one change and nothing else.
@@ -19,6 +19,10 @@ import type { UsageMeter, UsageSnapshot, UsageSpanSource, UsageWindow } from "./
 export const MAX_VIRTUAL_USAGE_BYTES = 256 * 1024;
 const BUCKET_MS = 60_000;
 const MAX_RETENTION_MS = 35 * 24 * 60 * 60_000;
+const HOUR_MS = 60 * BUCKET_MS;
+const DAY_MS = 24 * HOUR_MS;
+/** The span a group with no learned limit reports its counts over: the longest period a refusal names in words. */
+const UNOBSERVED_SPAN_MS = 30 * DAY_MS;
 export const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
 
 const WEEKDAY_INDEX: Readonly<Record<DayOfWeek, number>> = {
@@ -61,10 +65,80 @@ export interface AllowanceClamp {
 	hasReset: boolean;
 }
 
+/**
+ * A limit learned from quota refusals: what the group had sent in one period, less its last request, when the
+ * provider refused. A unit at 0 was not learned; at least one unit is positive.
+ */
+export interface LearnedLevel {
+	/** Length of the period the refusal named. Every learned period is read as rolling. */
+	periodMs: number;
+	requests: number;
+	/** Billable tokens. */
+	tokens: number;
+	/** Epoch ms of the latest refusal that set or confirmed the level. */
+	at: number;
+}
+
+/** The size of one answered request. */
+export interface RequestSize {
+	requests: number;
+	tokens: number;
+}
+
+/** One quota group's stored state. `levels` (ascending `periodMs`) and `last` exist only for a group that learns. */
+export interface GroupUsage {
+	buckets: UsageBucket[];
+	clamp?: AllowanceClamp;
+	levels?: LearnedLevel[];
+	/** The latest answered request, which a refusal subtracts: the provider admitted it below the limit. */
+	last?: RequestSize;
+}
+
 /** On-disk representation of virtual usage state. */
 export interface VirtualUsagePersisted {
 	version: 1;
-	groups: Record<string, { buckets: UsageBucket[]; clamp?: AllowanceClamp }>;
+	groups: Record<string, GroupUsage>;
+}
+
+/** Whether `entry` holds nothing worth keeping. A request size alone is no state. */
+function idle(entry: GroupUsage): boolean {
+	return entry.buckets.length === 0 && !entry.clamp && !entry.levels?.length;
+}
+
+/** Copy `entry` with only the fields it holds, in the stored key order. */
+function copyGroup(entry: GroupUsage, buckets: UsageBucket[] = entry.buckets): GroupUsage {
+	return {
+		buckets,
+		...(entry.clamp ? { clamp: { ...entry.clamp } } : {}),
+		...(entry.levels?.length ? { levels: entry.levels.map((level) => ({ ...level })) } : {}),
+		...(entry.last ? { last: { ...entry.last } } : {}),
+	};
+}
+
+/** How a period is named: whole days from two days up, hours below (`30d`, `7d`, `24h`, `5h`). */
+function spanLabel(ms: number): string {
+	return ms >= 2 * DAY_MS && ms % DAY_MS === 0 ? `${ms / DAY_MS}d` : `${ms / HOUR_MS}h`;
+}
+
+/** First bucket a rolling span of `durationMs` ending at `at` still counts: the one after the cutoff's. */
+function rollingStart(at: number, durationMs: number): number {
+	return Math.floor((at - durationMs) / BUCKET_MS) * BUCKET_MS + 1;
+}
+
+function count(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** Requests and billable tokens in buckets from `start` to `at`, and the oldest bucket that holds any. */
+function sum(buckets: readonly UsageBucket[], start: number, at: number): RequestSize & { oldest?: number } {
+	const total: RequestSize & { oldest?: number } = { requests: 0, tokens: 0 };
+	for (const bucket of buckets) {
+		if (bucket.t < start || bucket.t > at) continue;
+		total.requests += bucket.r;
+		total.tokens += bucket.k;
+		if (bucket.r + bucket.k > 0 && (total.oldest === undefined || bucket.t < total.oldest)) total.oldest = bucket.t;
+	}
+	return total;
 }
 
 /** Injectable persistence seam for deterministic tests. */
@@ -230,7 +304,30 @@ function sanitizePersisted(raw: unknown): VirtualUsagePersisted | undefined {
 				clamp = { resetAt: c.resetAt, hasReset: c.hasReset };
 			}
 		}
-		if (buckets.length > 0 || clamp) groups[group] = clamp ? { buckets, clamp } : { buckets };
+		const levels: LearnedLevel[] = [];
+		for (const l of Array.isArray(rec.levels) ? rec.levels : []) {
+			if (!l || typeof l !== "object") continue;
+			const { periodMs, requests, tokens, at } = l as Record<string, unknown>;
+			if (
+				count(periodMs) &&
+				periodMs > 0 &&
+				periodMs <= MAX_RETENTION_MS &&
+				count(requests) &&
+				count(tokens) &&
+				requests + tokens > 0 &&
+				typeof at === "number" &&
+				Number.isFinite(at) &&
+				!levels.some((level) => level.periodMs === periodMs)
+			) {
+				levels.push({ periodMs, requests, tokens, at });
+			}
+		}
+		levels.sort((a, b) => a.periodMs - b.periodMs);
+		const size = rec.last && typeof rec.last === "object" ? (rec.last as Record<string, unknown>) : {};
+		const last =
+			count(size.requests) && count(size.tokens) ? { requests: size.requests, tokens: size.tokens } : undefined;
+		const kept = copyGroup({ buckets, ...(clamp ? { clamp } : {}), levels, ...(last ? { last } : {}) });
+		if (!idle(kept)) groups[group] = kept;
 	}
 	return { version: 1, groups };
 }
@@ -245,7 +342,7 @@ export function encodeBoundedState(state: VirtualUsagePersisted, maxBytes = MAX_
 		groups: Object.fromEntries(
 			Object.entries(state.groups).map(([g, entry]) => [
 				g,
-				{ buckets: [...entry.buckets].sort((a, b) => a.t - b.t), ...(entry.clamp ? { clamp: entry.clamp } : {}) },
+				{ ...entry, buckets: [...entry.buckets].sort((a, b) => a.t - b.t) },
 			]),
 		),
 	};
@@ -260,15 +357,15 @@ export function encodeBoundedState(state: VirtualUsagePersisted, maxBytes = MAX_
 			}
 		}
 		if (!oldestGroup) {
-			// Only clamps remain and still exceed cap: drop groups until within cap.
+			// Only clamps and learned levels remain and still exceed cap: drop groups until within cap.
 			const drop = Object.keys(working.groups)[0];
 			if (!drop) break;
 			delete working.groups[drop];
 		} else {
-			const target = working.groups[oldestGroup] as { buckets: UsageBucket[]; clamp?: AllowanceClamp };
+			const target = working.groups[oldestGroup] as GroupUsage;
 			// Drop oldest quarter (at least 1) for fast convergence on large histories.
 			target.buckets.splice(0, Math.max(1, Math.ceil(target.buckets.length / 4)));
-			if (target.buckets.length === 0 && !target.clamp) delete working.groups[oldestGroup];
+			if (idle(target)) delete working.groups[oldestGroup];
 		}
 		json = JSON.stringify(working);
 	}
@@ -334,6 +431,19 @@ export interface VirtualUsageRecord {
 	requests?: number;
 	tokens?: number;
 	usd?: number;
+	/**
+	 * The group learns its limit from refusals (no collector, no declared windows): remember this request's size and
+	 * raise a learned level this request started above.
+	 */
+	learns?: boolean;
+}
+
+/** What a group with no learned limit has sent over `span`, for status. Counts only: no limit, no percentage. */
+export interface SentUsage {
+	requests: number;
+	tokens: number;
+	/** The span's name, e.g. `30d`. */
+	span: string;
 }
 
 /** Input to `VirtualUsageLedger.snapshotFor`. */
@@ -344,9 +454,9 @@ export interface VirtualSnapshotInput {
 	now?: number;
 }
 
-/** Tracks local request, token and USD usage plus persisted 429 allowance clamps per `quotaGroup`. */
+/** Tracks local request, token and USD usage, persisted 429 allowance clamps and learned limits per `quotaGroup`. */
 export class VirtualUsageLedger {
-	private readonly groups = new Map<string, { buckets: UsageBucket[]; clamp?: AllowanceClamp }>();
+	private readonly groups = new Map<string, GroupUsage>();
 	/** The store revision this ledger last read. Its own write does not advance it, so that write is read back. */
 	private seen: string | undefined;
 
@@ -364,10 +474,13 @@ export class VirtualUsageLedger {
 		if (!loaded) return;
 		this.groups.clear();
 		for (const [group, entry] of Object.entries(loaded.groups)) {
-			this.groups.set(group, {
-				buckets: entry.buckets.map((bucket) => ({ ...bucket })),
-				...(entry.clamp ? { clamp: { ...entry.clamp } } : {}),
-			});
+			this.groups.set(
+				group,
+				copyGroup(
+					entry,
+					entry.buckets.map((bucket) => ({ ...bucket })),
+				),
+			);
 		}
 	}
 
@@ -385,7 +498,10 @@ export class VirtualUsageLedger {
 		this.adopt(store.load());
 	}
 
-	/** Record one completed turn's usage under `quotaGroup` and persist boundedly. */
+	/**
+	 * Record one completed turn's usage under `quotaGroup` and persist boundedly. For a group that `learns`, a
+	 * success never creates or lowers a level: each learned unit rises to the usage this request started from.
+	 */
 	record(entry: VirtualUsageRecord): void {
 		const at = entry.at ?? this.now();
 		const bucketTime = Math.floor(at / BUCKET_MS) * BUCKET_MS;
@@ -396,6 +512,18 @@ export class VirtualUsageLedger {
 		const usd = typeof entry.usd === "number" && Number.isFinite(entry.usd) && entry.usd > 0 ? entry.usd : 0;
 		this.sync(true);
 		const group = this.ensureGroup(entry.quotaGroup);
+		if (entry.learns) {
+			for (const level of group.levels ?? []) {
+				const before = sum(group.buckets, rollingStart(at, level.periodMs), at);
+				if (level.requests > 0) level.requests = Math.max(level.requests, before.requests);
+				if (level.tokens > 0) level.tokens = Math.max(level.tokens, before.tokens);
+			}
+			// A repeat of the same response reports no request: its tokens belong to the request before it.
+			group.last =
+				requests > 0 || !group.last
+					? { requests, tokens }
+					: { requests: group.last.requests, tokens: group.last.tokens + tokens };
+		}
 		const existing = group.buckets.find((b) => b.t === bucketTime && b.m === entry.modelId);
 		if (existing) {
 			existing.r += requests;
@@ -425,6 +553,45 @@ export class VirtualUsageLedger {
 		this.persist();
 	}
 
+	/**
+	 * Learn `quotaGroup`'s limit for a period of `periodMs` from a quota refusal observed at `at`, taken to arrive at
+	 * request start. The measure is what the group sent since the period began (`resetAt - periodMs` when the refusal
+	 * states a reset inside the period, else `at - periodMs`), less its last answered request: the provider admitted
+	 * that one below the limit. It becomes the level when none is stored, or when it is at or below the stored
+	 * level in every learned unit (a lowered limit, or usage from other clients); a higher measure changes nothing
+	 * but `at`. A measure of nothing, or a period the ledger does not retain, learns nothing.
+	 */
+	learn(quotaGroup: string, at: number, periodMs: number, resetAt?: number): void {
+		if (!(periodMs > 0) || periodMs > MAX_RETENTION_MS) return;
+		this.sync(true);
+		const group = this.groups.get(quotaGroup);
+		if (!group) return;
+		const began = resetAt !== undefined && resetAt > at && resetAt - periodMs <= at ? resetAt - periodMs : undefined;
+		const start = began === undefined ? rollingStart(at, periodMs) : Math.floor(began / BUCKET_MS) * BUCKET_MS;
+		const sent = sum(group.buckets, start, at);
+		const requests = Math.max(0, sent.requests - (group.last?.requests ?? 0));
+		const tokens = Math.max(0, sent.tokens - (group.last?.tokens ?? 0));
+		if (requests + tokens === 0) return;
+		const levels = group.levels ?? [];
+		const held = levels.find((level) => level.periodMs === periodMs);
+		if (!held) {
+			group.levels = [...levels, { periodMs, requests, tokens, at }].sort((a, b) => a.periodMs - b.periodMs);
+		} else {
+			const within = (measured: number, level: number): boolean => level === 0 || measured <= level;
+			if (within(requests, held.requests) && within(tokens, held.tokens)) Object.assign(held, { requests, tokens });
+			held.at = Math.max(held.at, at);
+		}
+		this.persist();
+	}
+
+	/** What `quotaGroup` sent in the last 30 days: the status line of a group whose limit was never observed. */
+	sent(quotaGroup: string, at = this.now()): SentUsage {
+		this.sync();
+		const buckets = this.groups.get(quotaGroup)?.buckets ?? [];
+		const { requests, tokens } = sum(buckets, rollingStart(at, UNOBSERVED_SPAN_MS), at);
+		return { requests, tokens, span: spanLabel(UNOBSERVED_SPAN_MS) };
+	}
+
 	/** Active 429 allowance clamp for `quotaGroup` at `now`, pruning if expired. */
 	activeClamp(quotaGroup: string, at = this.now()): AllowanceClamp | undefined {
 		this.sync();
@@ -436,7 +603,7 @@ export class VirtualUsageLedger {
 		if (!group?.clamp) return undefined;
 		if (group.clamp.resetAt <= at) {
 			delete group.clamp;
-			if (group.buckets.length === 0) this.groups.delete(quotaGroup);
+			if (idle(group)) this.groups.delete(quotaGroup);
 			this.persist();
 			return undefined;
 		}
@@ -454,7 +621,7 @@ export class VirtualUsageLedger {
 		return result;
 	}
 
-	/** Clear the clamp for one `quotaGroup`, or every clamp on `/router reset`. */
+	/** Clear the clamp for one `quotaGroup`, or every clamp on `/router reset`. Learned levels stay. */
 	clearClamp(quotaGroup?: string): void {
 		this.sync(true);
 		let changed = false;
@@ -462,14 +629,14 @@ export class VirtualUsageLedger {
 			const group = this.groups.get(quotaGroup);
 			if (group?.clamp) {
 				delete group.clamp;
-				if (group.buckets.length === 0) this.groups.delete(quotaGroup);
+				if (idle(group)) this.groups.delete(quotaGroup);
 				changed = true;
 			}
 		} else {
 			for (const [key, group] of this.groups) {
 				if (group.clamp) {
 					delete group.clamp;
-					if (group.buckets.length === 0) this.groups.delete(key);
+					if (idle(group)) this.groups.delete(key);
 					changed = true;
 				}
 			}
@@ -477,15 +644,21 @@ export class VirtualUsageLedger {
 		if (changed) this.persist();
 	}
 
-	/** Synthesize a `UsageSnapshot` from declared windows plus any active clamp; neither means no snapshot. */
+	/**
+	 * Synthesize a `UsageSnapshot` from declared windows, or with none declared from the group's learned levels, plus
+	 * any active clamp; none of them means no snapshot. Each learned level is one rolling provider window that
+	 * blocks at 100%, as full as its fuller learned unit.
+	 */
 	snapshotFor(input: VirtualSnapshotInput): UsageSnapshot<UsageSpanSource> | undefined {
 		const at = input.now ?? this.now();
 		const specs: readonly WindowConfig[] = input.declaredWindows ?? [];
 		this.sync();
 		const clamp = this.liveClamp(input.quotaGroup, at);
-		if (specs.length === 0 && !clamp) return undefined;
-
 		const group = this.groups.get(input.quotaGroup);
+		// Declared windows are the user's statement of the limit: they replace anything learned.
+		const levels = input.declaredWindows === undefined ? (group?.levels ?? []) : [];
+		if (specs.length === 0 && !clamp && levels.length === 0) return undefined;
+
 		const buckets = group?.buckets ?? [];
 		const windows: UsageWindow<UsageSpanSource>[] = [];
 		const meters: UsageMeter[] = [];
@@ -571,6 +744,26 @@ export class VirtualUsageLedger {
 			}
 		}
 
+		for (const level of levels) {
+			const used = sum(buckets, rollingStart(at, level.periodMs), at);
+			const fuller = (["requests", "tokens"] as const)
+				.filter((unit) => level[unit] > 0)
+				.map((unit) => ({ unit, used: used[unit], limit: level[unit] }))
+				.reduce((a, b) => (b.used / b.limit > a.used / a.limit ? b : a));
+			windows.push({
+				name: spanLabel(level.periodMs),
+				kind: "rolling",
+				durationMs: level.periodMs,
+				scope: "provider",
+				usedPercent: Math.min(100, (fuller.used / fuller.limit) * 100),
+				...(used.oldest !== undefined ? { resetAt: used.oldest + level.periodMs } : {}),
+				spanSource: "inferred",
+				basis: "inferred",
+				learnedAt: level.at,
+				quantity: { ...fuller, remaining: Math.max(0, fuller.limit - fuller.used) },
+			});
+		}
+
 		if (clamp && !windows.some((w) => w.scope === "provider" && w.usedPercent >= 100)) {
 			windows.push({
 				name: "allowance",
@@ -598,11 +791,10 @@ export class VirtualUsageLedger {
 			return { start, durationMs, resetAt: end };
 		}
 		const durationMs = spec.durationMinutes * 60_000;
-		const cutoff = now - durationMs;
-		return { start: Math.floor(cutoff / BUCKET_MS) * BUCKET_MS + 1, durationMs };
+		return { start: rollingStart(now, durationMs), durationMs };
 	}
 
-	private ensureGroup(quotaGroup: string): { buckets: UsageBucket[]; clamp?: AllowanceClamp } {
+	private ensureGroup(quotaGroup: string): GroupUsage {
 		let group = this.groups.get(quotaGroup);
 		if (!group) {
 			group = { buckets: [] };
@@ -616,16 +808,14 @@ export class VirtualUsageLedger {
 		for (const [key, group] of this.groups) {
 			group.buckets = group.buckets.filter((b) => b.t >= cutoff);
 			if (group.clamp && group.clamp.resetAt <= now) delete group.clamp;
-			if (group.buckets.length === 0 && !group.clamp) this.groups.delete(key);
+			if (idle(group)) this.groups.delete(key);
 		}
 	}
 
 	private persist(): void {
 		if (!this.store) return;
 		const groups: VirtualUsagePersisted["groups"] = Object.create(null);
-		for (const [key, entry] of this.groups) {
-			groups[key] = entry.clamp ? { buckets: entry.buckets, clamp: entry.clamp } : { buckets: entry.buckets };
-		}
+		for (const [key, entry] of this.groups) groups[key] = copyGroup(entry);
 		this.store.save({ version: 1, groups });
 	}
 }

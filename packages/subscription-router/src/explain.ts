@@ -1,12 +1,14 @@
 /**
  * Human-readable forms of a routing decision for `/router status` and `/router explain`. Every renderer reads a
  * `Decision` or its `router:decision` record and computes nothing: each number printed is a field of that record,
- * rounded. Never injected into the prompt.
+ * rounded. `formatUnobserved` and `formatLearned` do the same for the ledger's view of a provider that states no
+ * limit. Never injected into the prompt.
  */
 import { refKey } from "./model-ref.ts";
 import type { DecisionCause, ScoreReading, SpreadScore } from "./policy.ts";
 import { type Decision, isoSeconds, type RouteDecision } from "./router.ts";
 import type { QuotaScore } from "./selection.ts";
+import type { SentUsage } from "./virtual-usage.ts";
 
 const KEPT = {
 	continuation: "continuations stay",
@@ -75,6 +77,28 @@ export function formatProfile(decision: Decision): string[] {
 		),
 		...decision.blocked.map((block) => `  ${refKey(block.entry)}: ${block.reason}`),
 	];
+}
+
+/** A count as status prints it: whole below a thousand, then `300k`, then `1.2M`. */
+function compact(count: number): string {
+	if (count < 1_000) return String(Math.round(count));
+	return count < 999_500 ? `${Math.round(count / 1_000)}k` : `${(count / 1_000_000).toFixed(1)}M`;
+}
+
+/**
+ * The `/router status` text of a provider that states no limit and has never refused: what it was sent, and no
+ * limit, percentage or window.
+ */
+export function formatUnobserved(sent: SentUsage): string {
+	const requests = `${sent.requests} request${sent.requests === 1 ? "" : "s"}`;
+	return `limit not observed; ${requests}, ${compact(sent.tokens)} tokens in ${sent.span}`;
+}
+
+const LEARNED_ON = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+/** The `/router status` text of one learned window: its share used, its period and the UTC day it was learned. */
+export function formatLearned(window: { name: string; usedPercent: number; learnedAt: number }): string {
+	return `~${Math.round(window.usedPercent)}% of ${window.name} (learned ${LEARNED_ON.format(window.learnedAt)})`;
 }
 
 /** Where a session's next request would route, and why, for `/router status`. Absent `chosen` means exhausted. */

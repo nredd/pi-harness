@@ -30,7 +30,7 @@ import {
 } from "./config.ts";
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
-import { forecastOf, formatCause, formatDecision, formatProfile } from "./explain.ts";
+import { forecastOf, formatCause, formatDecision, formatLearned, formatProfile, formatUnobserved } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
@@ -324,6 +324,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const groupHasCollector = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
 			resolveCollectorProvider(provider, declarations, subOAuth) !== undefined;
 
+		/**
+		 * A subscription whose limit can only be learned from its refusals: ledgered (`auto`), measured by no
+		 * collector, and with no declared windows, which would be the user's own statement of the limit.
+		 */
+		const learnsLimit = (provider: string, subOAuth: ReadonlySet<string>): boolean =>
+			autoEnabled &&
+			subOAuth.has(provider) &&
+			declarations[provider]?.windows === undefined &&
+			!groupHasCollector(provider, subOAuth);
+
 		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
 			const subOAuth = subscriptionOAuthProviders(registry?.modelRegistry);
 			const declaredWindows = declarations[provider]?.windows;
@@ -552,26 +562,26 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const env = routeEnv(ctx, declarations);
 			const resolved = env.resolve({ provider: message.provider, id: message.model });
 			const subOAuth = resolved && env.isSubscriptionOAuth?.(resolved) === true;
-			const group = resolveQuotaGroup(
-				message.provider,
-				declarations,
-				subOAuth ? new Set([message.provider]) : undefined,
-			);
+			const oauth = new Set(subOAuth ? [message.provider] : []);
+			const group = resolveQuotaGroup(message.provider, declarations, subOAuth ? oauth : undefined);
 			const hasDeclaredWindows = declarations[message.provider]?.windows !== undefined;
+			const learns = learnsLimit(message.provider, oauth);
 			if (failed) {
-				if (!groupHasCollector(message.provider, subOAuth ? new Set([message.provider]) : new Set())) {
+				if (!groupHasCollector(message.provider, oauth)) {
 					const observedAt = now();
 					const exhaustion = parseAllowanceExhaustion(message.errorMessage, observedAt);
 					if (exhaustion && (subOAuth || hasDeclaredWindows)) {
 						cooldowns.record(group, observedAt, exhaustion.resetAt);
 						virtualUsage.clamp(group, observedAt, exhaustion.resetAt);
+						// A wording that names no period length teaches nothing: the clamp alone stands.
+						if (learns && exhaustion.periodMs !== undefined)
+							virtualUsage.learn(group, observedAt, exhaustion.periodMs, exhaustion.resetAt);
 					}
 				}
 				return undefined;
 			}
 			const isVirtualTracked =
-				hasDeclaredWindows ||
-				(autoEnabled && subOAuth && !groupHasCollector(message.provider, new Set([message.provider])));
+				hasDeclaredWindows || (autoEnabled && subOAuth && !groupHasCollector(message.provider, oauth));
 			if (!aborted && (subOAuth || hasDeclaredWindows)) {
 				cooldowns.clear(group);
 				virtualUsage.clearClamp(group);
@@ -579,7 +589,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (isVirtualTracked) {
 				const at =
 					typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : now();
-				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd });
+				virtualUsage.record({ quotaGroup: group, modelId: message.model, at, requests, tokens, usd, learns });
 			}
 			return undefined;
 		};
@@ -744,6 +754,19 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 							});
 				const env = routeEnv(ctx, declarations);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
+				// A subscription that states no limit: what the ledger learned from its refusals, or only what it was sent.
+				const subOAuth = subscriptionOAuthProviders(ctx.modelRegistry);
+				const learning = new Map<string, string>();
+				for (const provider of [...allSessionProviders(ctx, profiles)].sort()) {
+					const group = resolveQuotaGroup(provider, declarations, subOAuth);
+					if (learning.has(group) || tracker.isDenied(provider) || !learnsLimit(provider, subOAuth)) continue;
+					const learned = (virtualSnapshotFor(provider)?.windows ?? []).flatMap((window) =>
+						window.learnedAt === undefined ? [] : [formatLearned({ ...window, learnedAt: window.learnedAt })],
+					);
+					const text = learned.length > 0 ? learned.join("; ") : formatUnobserved(virtualUsage.sent(group, now()));
+					learning.set(group, `${provider}: ${text}`);
+				}
+				lines.push(...learning.values());
 				const deniedProviders = [...allSessionProviders(ctx, profiles)]
 					.sort()
 					.filter((provider) => tracker.isDenied(provider));
