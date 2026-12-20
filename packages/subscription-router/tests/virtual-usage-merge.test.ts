@@ -351,6 +351,83 @@ describe("a learned level on one store", () => {
 		expect(windowOf(one)).toEqual(windowOf(two));
 	});
 
+	it("forgets what the other writer learned, and keeps the usage it wrote since", () => {
+		const { store, one, two } = pair(new SharedStore());
+		const shared = store as SharedStore;
+		send(one, 3);
+		one.learn(GROUP, START, PERIOD);
+		// `two` has read nothing since the level was stored, and `one` sends once more before the reset.
+		send(one, 1);
+		two.forget();
+		expect(shared.state?.groups[GROUP]).toEqual({ buckets: [{ t: START, m: MODEL, r: 4, k: 400, u: 0 }] });
+		expect(windowOf(one)).toBeUndefined();
+		expect(windowOf(two)).toBeUndefined();
+		// It reloads first even when the change signal did not move: a level it never read is forgotten too, and
+		// usage it never read is kept.
+		shared.state = {
+			version: 1,
+			groups: {
+				[GROUP]: {
+					buckets: [{ t: START, m: MODEL, r: 9, k: 900, u: 0 }],
+					levels: [{ periodMs: PERIOD, requests: 8, tokens: 800, at: START }],
+				},
+			},
+		};
+		two.forget();
+		expect(shared.state?.groups[GROUP]).toEqual({ buckets: [{ t: START, m: MODEL, r: 9, k: 900, u: 0 }] });
+	});
+
+	it("loses a reset that loses a race: the other writer's change writes the levels back", () => {
+		const { store, one, two } = pair(new SharedStore());
+		const shared = store as SharedStore;
+		send(one, 3);
+		one.learn(GROUP, START, PERIOD);
+		// A success in `two` read the level, the reset in `one` lands, then the success is written over it.
+		shared.beforeSave = () => one.forget();
+		send(two, 1);
+		expect(levels(shared)).toEqual([{ periodMs: PERIOD, requests: 3, tokens: 300, at: START }]);
+		// Lost once, not for good: the next reset forgets it.
+		two.forget();
+		expect(levels(shared)).toBeUndefined();
+		expect(shared.state?.groups[GROUP]).not.toHaveProperty("last");
+		expect(shared.requests()).toBe(4);
+	});
+
+	it("costs one refusal between two writers whose clocks disagree, not one each", () => {
+		const WEEK = 7 * 24 * HOUR;
+		const SKEW = 10 * MINUTE;
+		const store = new SharedStore();
+		const clock = new FakeClock(START);
+		const one = new VirtualUsageLedger(store, clock.now);
+		const ahead = new VirtualUsageLedger(store, () => clock.now() + SKEW);
+		send(one, 3);
+		one.learn(GROUP, START, PERIOD);
+		const blocks = (ledger: VirtualUsageLedger) => windowOf(ledger)?.blocks !== false;
+		// Five minutes short of seven days by the true clock, five past by the fast one.
+		clock.advance(WEEK - SKEW / 2);
+		send(one, 2);
+		expect([blocks(one), blocks(ahead)]).toEqual([true, false]);
+		expect(windowOf(ahead)).toMatchObject({ usedPercent: 100, quantity: { used: 2, limit: 2 } });
+		// The fast writer re-checks: its request is answered, the next refused, and it dates the level by its clock.
+		const refusedAt = clock.now() + SKEW;
+		ahead.record({ quotaGroup: GROUP, modelId: MODEL, at: refusedAt, requests: 1, tokens: 100, learns: true });
+		ahead.learn(GROUP, refusedAt, PERIOD);
+		expect(levels(store)).toEqual([{ periodMs: PERIOD, requests: 2, tokens: 200, at: refusedAt }]);
+		// That refusal serves both. The other writer reads a level dated ahead of its own clock as blocking, also
+		// once its own clock passes the seven days of the first refusal: it never pays a refusal of its own.
+		expect([blocks(one), blocks(ahead)]).toEqual([true, true]);
+		clock.advance(SKEW);
+		expect(clock.now() - START).toBeGreaterThan(WEEK);
+		expect([blocks(one), blocks(ahead)]).toEqual([true, true]);
+		// Each then stops blocking seven days after the refusal by its own clock: the fast one first.
+		clock.advance(WEEK - SKEW);
+		expect([blocks(one), blocks(ahead)]).toEqual([true, true]);
+		clock.advance(1);
+		expect([blocks(one), blocks(ahead)]).toEqual([true, false]);
+		clock.advance(SKEW);
+		expect([blocks(one), blocks(ahead)]).toEqual([false, false]);
+	});
+
 	it("loses only the earlier of two changes made in one instant", () => {
 		const { store, one, two } = pair(new SharedStore());
 		const shared = store as SharedStore;

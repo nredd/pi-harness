@@ -23,6 +23,8 @@ const HOUR_MS = 60 * BUCKET_MS;
 const DAY_MS = 24 * HOUR_MS;
 /** The span a group with no learned limit reports its counts over: the longest period a refusal names in words. */
 const UNOBSERVED_SPAN_MS = 30 * DAY_MS;
+/** A learned level blocks for the longer of this and its own period after the refusal that last confirmed it. */
+const BLOCK_FLOOR_MS = 7 * DAY_MS;
 export const VIRTUAL_SNAPSHOT_TTL_MS = 60_000;
 
 const WEEKDAY_INDEX: Readonly<Record<DayOfWeek, number>> = {
@@ -75,7 +77,10 @@ export interface LearnedLevel {
 	requests: number;
 	/** Billable tokens. */
 	tokens: number;
-	/** Epoch ms of the latest refusal that set or confirmed the level. */
+	/**
+	 * Epoch ms of the latest refusal that set or confirmed the level. The level blocks while
+	 * `now - at <= max(7 d, periodMs)`; after that it is re-checked: it ranks and no longer blocks.
+	 */
 	at: number;
 }
 
@@ -559,7 +564,8 @@ export class VirtualUsageLedger {
 	 * states a reset inside the period, else `at - periodMs`), less its last answered request: the provider admitted
 	 * that one below the limit. It becomes the level when none is stored, or when it is at or below the stored
 	 * level in every learned unit (a lowered limit, or usage from other clients); a higher measure changes nothing
-	 * but `at`. A measure of nothing, or a period the ledger does not retain, learns nothing.
+	 * but `at`. A measure of nothing creates no level and changes none, but it is a refusal all the same: it dates a
+	 * stored level like any other. A period the ledger does not retain learns nothing.
 	 */
 	learn(quotaGroup: string, at: number, periodMs: number, resetAt?: number): void {
 		if (!(periodMs > 0) || periodMs > MAX_RETENTION_MS) return;
@@ -571,14 +577,16 @@ export class VirtualUsageLedger {
 		const sent = sum(group.buckets, start, at);
 		const requests = Math.max(0, sent.requests - (group.last?.requests ?? 0));
 		const tokens = Math.max(0, sent.tokens - (group.last?.tokens ?? 0));
-		if (requests + tokens === 0) return;
 		const levels = group.levels ?? [];
 		const held = levels.find((level) => level.periodMs === periodMs);
+		const measured = requests + tokens > 0;
 		if (!held) {
+			if (!measured) return;
 			group.levels = [...levels, { periodMs, requests, tokens, at }].sort((a, b) => a.periodMs - b.periodMs);
 		} else {
-			const within = (measured: number, level: number): boolean => level === 0 || measured <= level;
-			if (within(requests, held.requests) && within(tokens, held.tokens)) Object.assign(held, { requests, tokens });
+			const within = (measure: number, level: number): boolean => level === 0 || measure <= level;
+			if (measured && within(requests, held.requests) && within(tokens, held.tokens))
+				Object.assign(held, { requests, tokens });
 			held.at = Math.max(held.at, at);
 		}
 		this.persist();
@@ -621,7 +629,7 @@ export class VirtualUsageLedger {
 		return result;
 	}
 
-	/** Clear the clamp for one `quotaGroup`, or every clamp on `/router reset`. Learned levels stay. */
+	/** Clear the clamp for one `quotaGroup`, or every clamp on `/router reset`. Learned levels stay: see `forget`. */
 	clearClamp(quotaGroup?: string): void {
 		this.sync(true);
 		let changed = false;
@@ -645,9 +653,29 @@ export class VirtualUsageLedger {
 	}
 
 	/**
+	 * Forget every learned level and last request size on `/router reset`: each group is unobserved again. Usage
+	 * and clamps stay. Applied to the stored state as of this call, like any change: a write that races it from
+	 * another process can bring the levels back.
+	 */
+	forget(): void {
+		this.sync(true);
+		let changed = false;
+		for (const [key, group] of this.groups) {
+			if (!group.levels && !group.last) continue;
+			delete group.levels;
+			delete group.last;
+			if (idle(group)) this.groups.delete(key);
+			changed = true;
+		}
+		if (changed) this.persist();
+	}
+
+	/**
 	 * Synthesize a `UsageSnapshot` from declared windows, or with none declared from the group's learned levels, plus
-	 * any active clamp; none of them means no snapshot. Each learned level is one rolling provider window that
-	 * blocks at 100%, as full as its fuller learned unit.
+	 * any active clamp; none of them means no snapshot. Each learned level is one rolling provider window, as full
+	 * as its fuller learned unit. It blocks at 100% while `at - level.at <= max(7 d, periodMs)`; past that it says
+	 * `blocks: false` and only ranks, until a refusal confirms the level again. A level dated ahead of this clock
+	 * (another process's) blocks.
 	 */
 	snapshotFor(input: VirtualSnapshotInput): UsageSnapshot<UsageSpanSource> | undefined {
 		const at = input.now ?? this.now();
@@ -760,11 +788,13 @@ export class VirtualUsageLedger {
 				spanSource: "inferred",
 				basis: "inferred",
 				learnedAt: level.at,
+				...(at - level.at > Math.max(BLOCK_FLOOR_MS, level.periodMs) ? { blocks: false } : {}),
 				quantity: { ...fuller, remaining: Math.max(0, fuller.limit - fuller.used) },
 			});
 		}
 
-		if (clamp && !windows.some((w) => w.scope === "provider" && w.usedPercent >= 100)) {
+		// A full window that no longer blocks does not stand in for the clamp.
+		if (clamp && !windows.some((w) => w.scope === "provider" && w.usedPercent >= 100 && w.blocks !== false)) {
 			windows.push({
 				name: "allowance",
 				scope: "provider",

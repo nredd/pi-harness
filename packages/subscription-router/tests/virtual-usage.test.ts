@@ -480,6 +480,7 @@ describe("learned limits", () => {
 			},
 			now: () => now,
 			group: (): GroupUsage | undefined => saved?.groups[GROUP],
+			saved: (): VirtualUsagePersisted | undefined => saved,
 			writes: () => writes,
 			windows: () => ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })?.windows ?? [],
 		};
@@ -686,6 +687,164 @@ describe("learned limits", () => {
 		expect(h.windows()).toHaveLength(1);
 		expect(h.ledger.sent(GROUP)).toEqual({ requests: 0, tokens: 0, span: "30d" });
 		expect(h.ledger.sent("provider-z")).toEqual({ requests: 0, tokens: 0, span: "30d" });
+	});
+
+	const WEEK = 7 * DAY;
+	/** A stored level of two requests per `periodMs`, confirmed at `T0`, with three requests sent at `sentAt`. */
+	const confirmed = (periodMs: number, sentAt = T0): VirtualUsagePersisted => ({
+		version: 1,
+		groups: {
+			[GROUP]: {
+				buckets: [{ t: sentAt, m: "model-x", r: 3, k: 300, u: 0 }],
+				levels: [{ periodMs, requests: 2, tokens: 200, at: T0 }],
+				last: { requests: 1, tokens: 100 },
+			},
+		},
+	});
+
+	it.each([
+		// [period, time since the refusal that last confirmed the level, whether it still blocks]
+		["5h", PERIOD, 0, true],
+		["5h", PERIOD, PERIOD + 1, true],
+		["5h", PERIOD, WEEK, true],
+		["5h", PERIOD, WEEK + 1, false],
+		["24h", DAY, WEEK, true],
+		["24h", DAY, WEEK + 1, false],
+		["7d", WEEK, WEEK, true],
+		["7d", WEEK, WEEK + 1, false],
+		// A period longer than seven days blocks for its own length.
+		["30d", 30 * DAY, WEEK + 1, true],
+		["30d", 30 * DAY, 30 * DAY, true],
+		["30d", 30 * DAY, 30 * DAY + 1, false],
+		["35d", 35 * DAY, 35 * DAY, true],
+		["35d", 35 * DAY, 35 * DAY + 1, false],
+		// Confirmed by a process whose clock runs ahead: it blocks, however far ahead.
+		["24h", DAY, -1, true],
+		["24h", DAY, -30 * DAY, true],
+	])("blocks on a %s level for the longer of seven days and its period: %#", (name, periodMs, since, blocks) => {
+		// The usage is still inside the period, so the window is full either way.
+		const h = learner(confirmed(periodMs, T0 + since));
+		h.advance(since);
+		const [window] = h.windows();
+		expect(window).toMatchObject({ name, usedPercent: 100, learnedAt: T0, basis: "inferred", kind: "rolling" });
+		// Blocking is the absent flag; a level that is due says `blocks: false` and nothing else changes.
+		expect(window?.blocks).toBe(blocks ? undefined : false);
+		expect(Object.hasOwn(window ?? {}, "blocks")).toBe(!blocks);
+	});
+
+	it("says a due level does not block whether its window is full or empty, and stores nothing by saying so", () => {
+		const h = learner(confirmed(PERIOD));
+		h.advance(WEEK + 1);
+		// The three requests aged out days ago.
+		expect(h.windows()).toEqual([
+			{
+				name: "5h",
+				kind: "rolling",
+				durationMs: PERIOD,
+				scope: "provider",
+				usedPercent: 0,
+				spanSource: "inferred",
+				basis: "inferred",
+				learnedAt: T0,
+				blocks: false,
+				quantity: { unit: "requests", used: 0, limit: 2, remaining: 2 },
+			},
+		]);
+		expect(h.writes()).toBe(0);
+	});
+
+	it("starts blocking again from a refusal, and never from a success that raises the level", () => {
+		const h = learner(confirmed(PERIOD));
+		h.advance(WEEK + 1);
+		// Not blocked, so requests go out: the third starts from two sent, the fourth from three, above the level.
+		h.send(4);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 3, tokens: 300, at: T0 }]);
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 100, blocks: false, quantity: { used: 4, limit: 3 } });
+		// The provider refuses the fifth: four sent less the last is the level again, and the refusal dates it.
+		const refusedAt = h.now();
+		h.ledger.learn(GROUP, refusedAt, PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 3, tokens: 300, at: refusedAt }]);
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 100, learnedAt: refusedAt });
+		expect(h.windows()[0]).not.toHaveProperty("blocks");
+		// It blocks for seven days from that refusal, to the millisecond.
+		h.advance(WEEK);
+		expect(h.windows()[0]).not.toHaveProperty("blocks");
+		h.advance(1);
+		expect(h.windows()[0]).toMatchObject({ blocks: false, learnedAt: refusedAt });
+	});
+
+	it("dates a stored level from a refusal that measures nothing, and leaves the level as it is", () => {
+		// The limit dropped to one request: the re-check's only request is refused, with nothing sent before it.
+		const h = learner(confirmed(PERIOD));
+		h.advance(WEEK + 1);
+		h.send(1);
+		expect(h.windows()[0]).toMatchObject({ usedPercent: 50, blocks: false });
+		h.ledger.learn(GROUP, h.now(), PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 2, tokens: 200, at: h.now() }]);
+		expect(h.windows()[0]).not.toHaveProperty("blocks");
+		// Only the level of the period the refusal names, and never one that is not stored.
+		h.ledger.learn(GROUP, h.now() + MINUTE, DAY);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 2, tokens: 200, at: h.now() }]);
+	});
+
+	it("keeps a clamp blocking beside a full window that no longer blocks", () => {
+		const h = learner(confirmed(PERIOD, T0 + WEEK));
+		h.advance(WEEK + 1);
+		// A refusal whose wording names no period clamps and confirms nothing: the window stays due.
+		h.ledger.clamp(GROUP, h.now(), h.now() + HOUR);
+		expect(h.windows().map(({ name, usedPercent, blocks }) => [name, usedPercent, blocks])).toEqual([
+			["5h", 100, false],
+			["allowance", 100, undefined],
+		]);
+		// While the level blocks the full learned window is the clamped one, as before.
+		const blocking = learner(confirmed(PERIOD));
+		blocking.ledger.clamp(GROUP, T0, T0 + HOUR);
+		expect(blocking.windows().map(({ name }) => name)).toEqual(["5h"]);
+	});
+
+	it("forgets every level and last request size, and keeps usage and clamps", () => {
+		const level = { periodMs: PERIOD, requests: 2, tokens: 200, at: T0 };
+		const bucket = { t: T0, m: "model-x", r: 3, k: 300, u: 0 };
+		const clamp = { resetAt: T0 + HOUR, hasReset: true };
+		const h = learner({
+			version: 1,
+			groups: {
+				[GROUP]: {
+					buckets: [bucket],
+					levels: [level, { ...level, periodMs: DAY }],
+					last: { requests: 1, tokens: 100 },
+				},
+				// Only a level, its usage long pruned: nothing is left of the group.
+				"provider-b": { buckets: [], levels: [level], last: { requests: 1, tokens: 100 } },
+				"provider-c": { buckets: [], clamp, levels: [level] },
+				// A request size and no level: a group that never refused.
+				"provider-d": { buckets: [bucket], last: { requests: 1, tokens: 100 } },
+				"provider-e": { buckets: [bucket], clamp },
+			},
+		});
+		h.ledger.forget();
+		expect(h.saved()).toEqual({
+			version: 1,
+			groups: {
+				[GROUP]: { buckets: [bucket] },
+				"provider-c": { buckets: [], clamp },
+				"provider-d": { buckets: [bucket] },
+				"provider-e": { buckets: [bucket], clamp },
+			},
+		});
+		expect(h.writes()).toBe(1);
+		// Unobserved again: no window, and the counts status prints are still there.
+		expect(h.ledger.snapshotFor({ provider: GROUP, quotaGroup: GROUP })).toBeUndefined();
+		expect(h.ledger.sent(GROUP)).toEqual({ requests: 3, tokens: 300, span: "30d" });
+		expect(h.ledger.snapshotFor({ provider: "provider-c", quotaGroup: "provider-c" })?.windows).toMatchObject([
+			{ name: "allowance", usedPercent: 100 },
+		]);
+		// Nothing left to forget writes nothing.
+		h.ledger.forget();
+		expect(h.writes()).toBe(1);
+		// The next refusal learns from scratch: no last request to leave out, so all three count.
+		h.ledger.learn(GROUP, T0, PERIOD);
+		expect(h.group()?.levels).toEqual([{ periodMs: PERIOD, requests: 3, tokens: 300, at: T0 }]);
 	});
 
 	it("lets declared windows replace anything learned", () => {

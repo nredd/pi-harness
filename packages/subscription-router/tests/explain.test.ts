@@ -257,7 +257,7 @@ describe("renderers", () => {
 		expect(formatScore(unknown, spread, "base")).toBe("fallback: usage missing");
 	});
 
-	it("formatUnobserved prints what was sent and no limit; formatLearned the share, the period and the day", () => {
+	it("formatUnobserved prints what was sent and no limit; formatLearned the share or the level being re-checked", () => {
 		const sent = (requests: number, tokens: number) => formatUnobserved({ requests, tokens, span: "30d" });
 		expect(sent(84, 1_234_567)).toBe("limit not observed; 84 requests, 1.2M tokens in 30d");
 		expect(sent(40, 300_499)).toBe("limit not observed; 40 requests, 300k tokens in 30d");
@@ -269,9 +269,23 @@ describe("renderers", () => {
 		expect(sent(84, 1_234_567).match(/[\d.]+/g)).toEqual(["84", "1.2", "30"]);
 
 		const learnedAt = Date.parse("2030-12-12T23:59:59Z");
-		expect(formatLearned({ name: "30d", usedPercent: 61.6, learnedAt })).toBe("~62% of 30d (learned 12 Dec)");
-		expect(formatLearned({ name: "24h", usedPercent: 60, learnedAt: Date.parse("2030-03-03T00:00:00Z") })).toBe(
-			"~60% of 24h (learned 3 Mar)",
+		const quantity = { unit: "requests", limit: 2_000 } as const;
+		const month = { name: "30d", usedPercent: 61.6, learnedAt, quantity };
+		expect(formatLearned(month)).toBe("~62% of 30d (learned 12 Dec)");
+		expect(formatLearned({ ...month, blocks: true })).toBe("~62% of 30d (learned 12 Dec)");
+		expect(
+			formatLearned({ name: "24h", usedPercent: 60, learnedAt: Date.parse("2030-03-03T00:00:00Z"), quantity }),
+		).toBe("~60% of 24h (learned 3 Mar)");
+		// A level that is due is a lower bound: the level, its unit and its period, no share and no date.
+		expect(formatLearned({ ...month, blocks: false })).toBe("at least 2,000 requests/30d, re-checking");
+		expect(formatLearned({ ...month, blocks: false, usedPercent: 100 })).toBe(
+			"at least 2,000 requests/30d, re-checking",
+		);
+		expect(
+			formatLearned({ ...month, name: "5h", blocks: false, quantity: { unit: "tokens", limit: 1_234_567.4 } }),
+		).toBe("at least 1,234,567 tokens/5h, re-checking");
+		expect(formatLearned({ ...month, name: "24h", blocks: false, quantity: { unit: "requests", limit: 49 } })).toBe(
+			"at least 49 requests/24h, re-checking",
 		);
 	});
 

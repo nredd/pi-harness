@@ -371,3 +371,268 @@ describe("an unmeasured subscription behind a hidden limit", () => {
 		expect(await statusOf(h, HIDDEN.provider)).toBeUndefined();
 	});
 });
+
+/**
+ * The re-check (#1878): a learned level blocks for the longer of seven days and its period after the refusal that
+ * last confirmed it, then only ranks until the provider refuses again. One refused turn per span is the price.
+ */
+describe("a learned limit that is due for a re-check", () => {
+	const WEEK = 7 * DAY;
+	const START = Date.parse("2030-01-01T00:00:00Z");
+	/** Whole days and the time of day since the start, e.g. `7d 08:40`. */
+	const since = (at: number): string =>
+		`${Math.floor((at - START) / DAY)}d ${new Date(at - START).toISOString().slice(11, 16)}`;
+
+	/**
+	 * One fresh prompt every `cadence` until the clock reaches `until`: when the hidden limit refused, and what the
+	 * subscription answered in each day.
+	 */
+	async function runUntil(
+		h: Harness,
+		until: number,
+		tokens = 1_000,
+		cadence = CADENCE,
+	): Promise<{ refusedAt: number[]; answered: number[] }> {
+		const refusedAt: number[] = [];
+		const answered: number[] = [];
+		while (h.clock.now() < until) {
+			const day = Math.floor((h.clock.now() - START) / DAY);
+			answered[day] ??= 0;
+			const { provider, refused: wasRefused } = await h.turn(tokens);
+			if (wasRefused) refusedAt.push(h.clock.now());
+			else if (provider === HIDDEN.provider) (answered[day] as number)++;
+			h.clock.advance(cadence);
+		}
+		return { refusedAt, answered };
+	}
+
+	const levelOf = (h: Harness) => h.saved()?.groups[HIDDEN.provider]?.levels?.[0];
+	const head = async (h: Harness): Promise<string[]> => (await h.status()).slice(0, 4);
+	async function footerOf(h: Harness): Promise<string> {
+		const state = parseUsageReply({ success: true, data: await h.usageReply() }, h.clock.now());
+		if (!state) throw new Error("the footer did not read the usage reply");
+		return formatQuotaRow(state, "full", (_color, text) => text, { now: h.clock.now(), timeZone: "UTC" });
+	}
+	/** The learned window in the usage reply the footer polls. */
+	async function replyWindow(h: Harness): Promise<Record<string, unknown> | undefined> {
+		const reply = (await h.usageReply()) as { views: { snapshot: { windows: Record<string, unknown>[] } }[] };
+		return reply.views[0]?.snapshot.windows[0];
+	}
+
+	/** Fifty a day behind the limit: fifty answered from midnight, the fifty-first refused at 08:20, level 49. */
+	async function learned(strategy?: Parameters<typeof hiddenLimitRouter>[1]): Promise<Harness> {
+		const h = await hiddenLimitRouter({ unit: "requests", window: "rolling", limit: 50, periodMs: DAY }, strategy);
+		const { refusedAt } = await runUntil(h, START + DAY);
+		expect(refusedAt.map(since)).toEqual(["0d 08:20"]);
+		expect(levelOf(h)).toEqual({ periodMs: DAY, requests: 49, tokens: 49_000, at: START + 500 * MINUTE });
+		return h;
+	}
+	const LEARNED_AT = START + 500 * MINUTE;
+
+	it("blocks through the seventh day to the millisecond, then says it is re-checking and is tried", async () => {
+		const h = await learned();
+		// Seven days after the refusal, exactly: still inside the span.
+		expect((await runUntil(h, LEARNED_AT + WEEK)).refusedAt).toEqual([]);
+		expect(await head(h)).toEqual([
+			"provider-a: ~100% of 24h (learned 1 Jan)",
+			"router/hidden (balanced) -> provider-b/model-x",
+			"  provider-b/model-x: fallback: usage missing",
+			"  provider-a/model-x: 24h exhausted",
+		]);
+		expect(await footerOf(h)).toBe("Quota left: provider-a day 0% (resets Jan 9 00:10; span inferred)");
+		expect(await replyWindow(h)).not.toHaveProperty("blocks");
+		expect((await h.turn(1_000)).provider).toBe(PAID.provider);
+
+		// One millisecond past it the same full window no longer blocks. It ranks at score 0, which still beats
+		// a member with no usage reading at all, so the next prompt is the re-check.
+		h.clock.advance(1);
+		expect(await head(h)).toEqual([
+			"provider-a: at least 49 requests/24h, re-checking",
+			"router/hidden (balanced) -> provider-a/model-x",
+			"  provider-a/model-x: ~score 0.000, limiting 24h (estimated)",
+			"  provider-b/model-x: fallback: usage missing",
+		]);
+		const explained = await h.explain();
+		expect(explained.chosen).toBe("provider-a/model-x");
+		expect(explained.members[0]).toMatchObject({
+			model: "provider-a/model-x",
+			eligible: true,
+			windows: [{ name: "24h", usedPercent: 100, remaining: 0, active: true }],
+			legacyScore: { kind: "measured", score: 0, window: "24h", basis: "inferred" },
+		});
+		expect(await replyWindow(h)).toMatchObject({
+			name: "24h",
+			usedPercent: 100,
+			blocks: false,
+			learnedAt: LEARNED_AT,
+			quantity: { unit: "requests", used: 49, limit: 49, remaining: 0 },
+		});
+		// The footer reads the same reply and shows what the level leaves: nothing, with no word on blocking.
+		expect(await footerOf(h)).toBe("Quota left: provider-a day 0% (resets Jan 9 00:10; span inferred)");
+		expect(await h.turn(1_000)).toEqual({ provider: HIDDEN.provider, refused: false });
+	});
+
+	it.each([
+		["balanced"],
+		["ordered"],
+		[{ version: 1, kind: "remaining-balanced" }],
+		[{ version: 1, kind: "diversity-balanced" }],
+	] as const)(
+		"is refused exactly once after day seven when the limit is unchanged, then not for seven days: %j",
+		async (strategy) => {
+			const h = await learned(strategy);
+			const { refusedAt, answered } = await runUntil(h, START + 16 * DAY);
+			// The fiftieth request of the day goes out at 08:30 and is answered; the next is the one refusal.
+			expect(refusedAt.map(since)).toEqual(["7d 08:40", "14d 09:00"]);
+			expect((refusedAt[1] as number) - (refusedAt[0] as number)).toBeGreaterThan(WEEK);
+			// The refusal confirms the same level and dates it: blocking starts again.
+			expect(levelOf(h)).toEqual({ periodMs: DAY, requests: 49, tokens: 49_000, at: refusedAt[1] });
+			// Forty-nine a day while it blocks, and the one request more that each re-check sends.
+			expect(answered.slice(1)).toEqual([49, 49, 49, 49, 49, 49, 50, 49, 49, 49, 49, 49, 49, 50, 49]);
+		},
+	);
+
+	it("follows a raised limit: usage above the old level is answered and raises it", async () => {
+		const h = await learned();
+		await runUntil(h, START + 2 * DAY);
+		h.hidden.setLimit(80);
+		// Nothing tells the router. It keeps to 49 a day, with no refusal, until the span ends.
+		const before = await runUntil(h, LEARNED_AT + WEEK + 1);
+		expect(before.refusedAt).toEqual([]);
+		expect(before.answered.slice(2, 7)).toEqual([49, 49, 49, 49, 49]);
+		expect(levelOf(h)).toEqual({ periodMs: DAY, requests: 49, tokens: 49_000, at: LEARNED_AT });
+
+		// Nine prompts into the re-check: each started above the level and raised it to where it started.
+		const during = await runUntil(h, START + 7 * DAY + 10 * HOUR);
+		expect(during).toEqual({ refusedAt: [], answered: [...Array(7), 9] });
+		expect(await head(h)).toEqual([
+			"provider-a: at least 57 requests/24h, re-checking",
+			"router/hidden (balanced) -> provider-a/model-x",
+			"  provider-a/model-x: ~score 0.000, limiting 24h (estimated)",
+			"  provider-b/model-x: fallback: usage missing",
+		]);
+		expect(levelOf(h)).toEqual({ periodMs: DAY, requests: 57, tokens: 57_000, at: LEARNED_AT });
+
+		// Eighty answered in that day, the eighty-first refused: the level ends one below the new limit.
+		const after = await runUntil(h, START + 15 * DAY);
+		expect(after.refusedAt.map(since)).toEqual(["7d 13:40", "14d 14:00"]);
+		expect((before.answered[7] as number) + 9 + (after.answered[7] as number)).toBe(80);
+		expect(levelOf(h)).toEqual({ periodMs: DAY, requests: 79, tokens: 79_000, at: after.refusedAt[1] });
+		// And it blocks at the new level from then on: 79 in every rolling day.
+		expect(after.answered.slice(9, 14)).toEqual([79, 79, 79, 79, 79]);
+		expect((await head(h))[0]).toBe("provider-a: ~100% of 24h (learned 15 Jan)");
+	});
+
+	it.each([
+		{ unit: "requests", window: "rolling", limit: 20 },
+		{ unit: "requests", window: "fixed", limit: 20 },
+		{ unit: "tokens", window: "rolling", limit: 20_000 },
+		{ unit: "tokens", window: "fixed", limit: 20_000 },
+	] as const)("is refused at most once in seven days over thirty days: $unit, $window", async (limit) => {
+		const h = await hiddenLimitRouter({ ...limit, periodMs: DAY });
+		const { refusedAt } = await runUntil(h, START + 30 * DAY, 1_100, 30 * MINUTE);
+		const gaps = refusedAt.slice(1).map((at, index) => at - (refusedAt[index] as number));
+		for (const gap of gaps) expect(gap).toBeGreaterThan(WEEK);
+		// It does re-check: once in every span of seven days and the day it takes to fill the window again.
+		expect(refusedAt).toHaveLength(5);
+		for (const gap of gaps) expect(gap).toBeLessThanOrEqual(WEEK + DAY);
+	});
+
+	it("re-checks a thirty-day period after thirty days, not seven", async () => {
+		const MONTH = 30 * DAY;
+		const h = await hiddenLimitRouter({ unit: "requests", window: "rolling", limit: 20, periodMs: MONTH });
+		// Four prompts a day: twenty answered in five days, the next refused.
+		const first = await runUntil(h, START + 13 * DAY, 1_000, 6 * HOUR);
+		expect(first.refusedAt.map(since)).toEqual(["5d 00:00"]);
+		// Day thirteen is past seven days, and the level still blocks.
+		expect((await h.status()).slice(0, 6)).toEqual([
+			"provider-a: ~100% of 30d (learned 6 Jan)",
+			"active cooldowns:",
+			"  provider-a: until 2030-01-31T00:00:00Z",
+			"router/hidden (balanced) -> provider-b/model-x",
+			"  provider-b/model-x: fallback: usage missing",
+			"  provider-a/model-x: allowance exhausted",
+		]);
+		// Through day thirty-five it blocks; the usage ages out from day thirty and is spent again unrefused.
+		const second = await runUntil(h, START + 5 * DAY + MONTH + 1, 1_000, 6 * HOUR);
+		expect(second.refusedAt).toEqual([]);
+		expect((await head(h))[0]).toBe("provider-a: at least 19 requests/30d, re-checking");
+		const third = await runUntil(h, START + 70 * DAY, 1_000, 6 * HOUR);
+		// One refusal confirms it, and the next re-check is thirty days after that one.
+		expect(third.refusedAt.map(since)).toEqual(["35d 12:00", "66d 00:00"]);
+	});
+
+	it("forgets the limit on /router reset: unknown again, no percentage, and nothing learned is stored", async () => {
+		const h = await hiddenLimitRouter({ unit: "requests", window: "fixed", limit: 3, periodMs: PERIOD });
+		for (let turn = 0; turn < 4; turn++) await h.turn(100);
+		expect(h.saved()?.groups[HIDDEN.provider]).toMatchObject({
+			clamp: { hasReset: true },
+			levels: [{ periodMs: PERIOD, requests: 2, tokens: 200 }],
+			last: { requests: 1, tokens: 100 },
+		});
+		expect(await h.reset()).toBe(
+			"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
+		);
+		// The usage is all that is left: no level, no last request, no clamp.
+		expect(h.saved()?.groups[HIDDEN.provider]).toEqual({ buckets: [{ t: START, m: "model-x", r: 3, k: 300, u: 0 }] });
+		expect(await head(h)).toEqual([
+			"provider-a: limit not observed; 3 requests, 300 tokens in 30d",
+			"router/hidden (balanced) -> provider-a/model-x",
+			"  provider-a/model-x: fallback: usage missing",
+			"  provider-b/model-x: fallback: usage missing",
+		]);
+		expect((await h.status()).join("\n")).not.toMatch(/%|learned|re-checking|cooldown/);
+		expect((await h.explain()).members[0]).toMatchObject({
+			model: "provider-a/model-x",
+			eligible: true,
+			snapshot: { status: "missing" },
+			windows: [],
+			legacyScore: { kind: "fallback", reason: "usage missing" },
+		});
+		expect(await h.usageReply()).toEqual({ version: 2, snapshots: [], views: [] });
+		expect(await footerOf(h)).toBe("");
+		// The provider's own state is unchanged: the next prompt is refused and the limit is learned again, this
+		// time from all three requests, since no last request is known to leave out.
+		expect(await h.turn(100)).toEqual({ provider: HIDDEN.provider, refused: true });
+		expect(h.saved()?.groups[HIDDEN.provider]?.levels).toEqual([
+			{ periodMs: PERIOD, requests: 3, tokens: 300, at: START },
+		]);
+	});
+
+	it("shows no level stored before the provider got a collector, and still shows its clamp", async () => {
+		const level = { periodMs: PERIOD, requests: 2, tokens: 200, at: START };
+		const stored = (clamp?: { resetAt: number; hasReset: boolean }) => ({
+			version: 1 as const,
+			groups: {
+				[HIDDEN.provider]: {
+					buckets: [{ t: START, m: "model-x", r: 3, k: 300, u: 0 }],
+					...(clamp ? { clamp } : {}),
+					levels: [level],
+				},
+			},
+		});
+		const limit = { unit: "requests", window: "fixed", limit: 3, periodMs: PERIOD } as const;
+		const collected = { [HIDDEN.provider]: { collector: { id: "anthropic" } } };
+		// With no collector the stored level is the provider's full window.
+		const learning = await hiddenLimitRouter(limit, "balanced", undefined, stored());
+		expect((await learning.explain()).members[0]).toMatchObject({ eligible: false, windows: [{ name: "5h" }] });
+		// With one, and before its first reading, the level is not the limit: no window, and the provider is tried.
+		const h = await hiddenLimitRouter(limit, "balanced", collected, stored());
+		expect((await h.explain()).members[0]).toMatchObject({
+			eligible: true,
+			snapshot: { status: "missing" },
+			windows: [],
+		});
+		expect((await h.status()).join("\n")).not.toMatch(/learned|re-checking|limit not observed/);
+		const clamped = await hiddenLimitRouter(
+			limit,
+			"balanced",
+			collected,
+			stored({ resetAt: START + HOUR, hasReset: true }),
+		);
+		expect((await clamped.explain()).members[0]).toMatchObject({
+			eligible: false,
+			windows: [{ name: "allowance", usedPercent: 100 }],
+		});
+	});
+});

@@ -131,18 +131,20 @@ export interface HiddenTurn {
  * The real extension on a recording Pi, one fake clock and one `HiddenLimit` behind `HIDDEN`. `turn` is a new
  * session's first prompt: the registered `router/<profile>` route picks, the pick is served, and the exact outcome
  * goes to the extension's `message_end` handler, where the ledger and the allowance cooldown hear it. `providers`
- * are the config's provider declarations; none by default, so the subscription can only learn its limit.
+ * are the config's provider declarations; none by default, so the subscription can only learn its limit. `stored`
+ * is the ledger state an earlier process left behind.
  */
 export async function hiddenLimitRouter(
 	limit: Omit<HiddenLimitOptions, "now">,
 	strategy: Profile["strategy"] | Profile["policy"] = "balanced",
 	providers?: Record<string, ProviderConfig>,
+	stored?: VirtualUsagePersisted,
 ) {
 	const clock = new Clock();
 	const hidden = new HiddenLimit({ ...limit, now: clock.now });
 	let saved: VirtualUsagePersisted | undefined;
 	const store = {
-		load: () => undefined,
+		load: () => structuredClone(stored),
 		save: (state: VirtualUsagePersisted) => {
 			saved = structuredClone(state);
 		},
@@ -227,6 +229,8 @@ export async function hiddenLimitRouter(
 		/** The `/router explain` JSON of the profile's fresh-dispatch forecast. */
 		explain: async (): Promise<{ chosen: string | null; members: Record<string, unknown>[] }> =>
 			JSON.parse(await command(`explain ${PROFILE} --json`)),
+		/** `/router reset`: its notice. */
+		reset: (): Promise<string> => command("reset"),
 		/** The `router:rpc:usage` reply the preset footer polls. */
 		usageReply: (): Promise<unknown> =>
 			new Promise((resolve) => {

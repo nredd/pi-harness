@@ -8,6 +8,7 @@ import { refKey } from "./model-ref.ts";
 import type { DecisionCause, ScoreReading, SpreadScore } from "./policy.ts";
 import { type Decision, isoSeconds, type RouteDecision } from "./router.ts";
 import type { QuotaScore } from "./selection.ts";
+import type { Quantity, UsageSpanSource, UsageWindow } from "./usage.ts";
 import type { SentUsage } from "./virtual-usage.ts";
 
 const KEPT = {
@@ -96,8 +97,21 @@ export function formatUnobserved(sent: SentUsage): string {
 
 const LEARNED_ON = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
-/** The `/router status` text of one learned window: its share used, its period and the UTC day it was learned. */
-export function formatLearned(window: { name: string; usedPercent: number; learnedAt: number }): string {
+const LEVEL = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+
+/** A window the ledger learned: `learnedAt` comes with the level as `quantity.limit`, counted in `quantity.unit`. */
+export type LearnedWindow = Pick<UsageWindow<UsageSpanSource>, "name" | "usedPercent" | "blocks"> & {
+	learnedAt: number;
+	quantity: Pick<Quantity, "unit"> & { limit: number };
+};
+
+/**
+ * The `/router status` text of one learned window. While its limit blocks: its share used, its period and the UTC
+ * day a refusal last confirmed it. Once it only ranks (`blocks: false`): the level as a lower bound, and no share.
+ */
+export function formatLearned(window: LearnedWindow): string {
+	if (window.blocks === false)
+		return `at least ${LEVEL.format(window.quantity.limit)} ${window.quantity.unit}/${window.name}, re-checking`;
 	return `~${Math.round(window.usedPercent)}% of ${window.name} (learned ${LEARNED_ON.format(window.learnedAt)})`;
 }
 
