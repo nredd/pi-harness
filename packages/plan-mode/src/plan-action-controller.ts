@@ -13,6 +13,13 @@ import type { ImplementationRuntimeSelection, PlanModeState } from "./state.ts";
 
 type InteractiveUi = typeof import("./interactive-ui.ts");
 
+/**
+ * Status line above the selector an RPC host gets from `/plan` on a ready plan. One short line:
+ * the allowed-tool list would wrap to a block above the actions, and that host can open
+ * `/plan settings`, which lists it.
+ */
+export const READY_SELECTOR_STATUS = "Plan ready. /plan settings lists the allowed tools.";
+
 interface PlanActionControllerOptions {
 	loadInteractiveUi(): Promise<InteractiveUi>;
 	getState(): PlanModeState;
@@ -135,9 +142,9 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 				return;
 			}
 			// A ready plan reopens what its proposal opened: the chooser, or the selector of the same
-			// actions on a host that cannot draw it (RPC), there under the status line.
+			// actions on a host that cannot draw it (RPC), there under its status line.
 			if (options.getState().latestPlan !== undefined) {
-				await showReady(ctx, () => true, options.statusText());
+				await showReady(ctx, () => true, READY_SELECTOR_STATUS);
 				return;
 			}
 			const lifecycle = options.captureLifecycle();

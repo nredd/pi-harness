@@ -125,7 +125,7 @@ test("restoration skips non-completion messages before recovering the last compl
 	assert.equal(state.latestPlan, "# Recovered");
 });
 
-test("active plan status reports the frozen tool summary until a plan is ready", () => {
+test("active plan status reports the frozen tool summary", () => {
 	const active = {
 		enabled: true as const,
 		awaitingAction: false,
@@ -136,12 +136,11 @@ test("active plan status reports the frozen tool summary until a plan is ready",
 		planModeStatusText(active, () => "read only"),
 		"Plan mode is active. read only Explore, ask, and finish with plan_mode_complete when decision-ready.",
 	);
-	// A ready plan gets one line that fits 54 columns and points at the surface listing the tools.
-	const ready = planModeStatusText({ ...active, awaitingAction: true, latestPlan: "# Ready" }, () =>
-		assert.fail("a ready plan must not list the policy"),
+	// A ready plan keeps the policy in the text: a host without UI has no screen that lists it.
+	assert.equal(
+		planModeStatusText({ ...active, awaitingAction: true, latestPlan: "# Ready" }, () => "read only"),
+		"Plan mode is active and a proposed plan is ready. read only",
 	);
-	assert.equal(ready, "Plan ready. /plan settings lists the allowed tools.");
-	assert.ok(ready.length <= 54);
 	assert.equal(
 		planModeStatusText({ enabled: false, awaitingAction: false, declinedPlans: 0 }, () => "unused"),
 		"Plan mode is off.",

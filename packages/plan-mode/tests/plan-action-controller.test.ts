@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { createPlanActionController } from "../src/plan-action-controller.ts";
+import { createPlanActionController, READY_SELECTOR_STATUS } from "../src/plan-action-controller.ts";
+import { planModeStatusText } from "../src/presentation.ts";
 import { createPlanContext } from "./fixtures/support.ts";
 
 test("stale Plan actions do not load interactive UI", async () => {
@@ -335,8 +336,8 @@ test("/plan opens the ready entry for a ready plan on every host and the plannin
 	const planning = { enabled: true as const, awaitingAction: false, declinedPlans: 0, workflowToolPolicy: policy };
 	const ready = { ...planning, awaitingAction: true, latestPlan: "# Plan" };
 	for (const [mode, state, expected] of [
-		["tui", ready, "ready status"],
-		["rpc", ready, "ready status"],
+		["tui", ready, `ready ${READY_SELECTOR_STATUS}`],
+		["rpc", ready, `ready ${READY_SELECTOR_STATUS}`],
 		["tui", planning, "planning status"],
 		["rpc", planning, "planning status"],
 	] as const) {
@@ -366,4 +367,33 @@ test("/plan opens the ready entry for a ready plan on every host and the plannin
 
 		assert.deepEqual(opened, [expected], `${mode} ${expected}`);
 	}
+});
+
+test("a host without UI is told the ready plan's tool policy and no command it cannot run", async () => {
+	const ready = {
+		enabled: true as const,
+		awaitingAction: true,
+		declinedPlans: 0,
+		latestPlan: "# Plan",
+		workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
+	};
+	const controller = createPlanActionController(
+		controllerOptions({
+			getState: () => ready,
+			loadInteractiveUi: async () => assert.fail("no UI to load without a host UI"),
+			statusText: () => planModeStatusText(ready, () => "Plan policy allows: read, grep."),
+		}),
+	);
+	const headless = createPlanContext({ hasUI: false, mode: "print" });
+
+	await controller.showCurrent(headless.ctx);
+
+	assert.deepEqual(headless.notifications, [
+		{
+			message: "Plan mode is active and a proposed plan is ready. Plan policy allows: read, grep.",
+			level: "info",
+		},
+	]);
+	// `/plan settings`, `/plan tools` and the bare menu all need a UI.
+	assert.doesNotMatch(headless.notifications[0]?.message ?? "", /\/plan/u);
 });

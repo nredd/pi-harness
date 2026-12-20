@@ -223,6 +223,27 @@ test("an RPC host keeps the ready selector under one short status line", async (
 	assert.equal(latestState(mock.entries)?.savedPlan?.plan, PLAN);
 });
 
+test("print and JSON reject bare /plan on a ready plan and keep it ready", async () => {
+	for (const mode of ["print", "json"] as const) {
+		const mock = createPlanPi({ activeTools: ["read", "edit"] });
+		planMode(mock.pi, { readSettings: async () => ({ kind: "missing" as const }) });
+		const context = createPlanContext({ mode, hasUI: false });
+		await mock.commands.get("plan")?.handler("start", context.ctx);
+		await completePlan(mock, context.ctx);
+		await mock.handlers.get("agent_settled")?.[0]?.({}, context.ctx);
+		const before = context.notifications.length;
+
+		await assert.rejects(
+			mock.commands.get("plan")?.handler("", context.ctx) as Promise<unknown>,
+			/^Error: The interactive \/plan menu is unavailable in print and JSON modes\. Use \/plan start or \/plan <prompt>\.$/u,
+		);
+
+		// The route is refused before the status line: nothing here names `/plan settings`.
+		assert.equal(context.notifications.length, before);
+		assert.equal(context.statuses.get("plan-mode"), "plan ready");
+	}
+});
+
 test("saved Plan management can show, implement, clear, or cancel", async () => {
 	for (const scenario of [
 		{ mode: "rpc", selection: "Show saved plan", expected: "saved" },

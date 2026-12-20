@@ -230,11 +230,14 @@ function messageText(content: PlanMessage["content"]): string {
 				.join("\n");
 }
 
+/**
+ * Where the workflow stands, for any host: it names the allowed tools itself and no command,
+ * since a host without UI can open none of the `/plan` screens.
+ */
 export function planModeStatusText(state: PlanModeState, toolSummary: () => string) {
 	if (state.enabled) {
 		if (state.latestPlan) {
-			// One line at 54 columns: the tool list would wrap to a block above the ready actions.
-			return "Plan ready. /plan settings lists the allowed tools.";
+			return `Plan mode is active and a proposed plan is ready. ${toolSummary()}`;
 		}
 		return `Plan mode is active. ${toolSummary()} Explore, ask, and finish with plan_mode_complete when decision-ready.`;
 	}
