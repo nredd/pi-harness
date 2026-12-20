@@ -123,7 +123,7 @@ test("the ready chooser accents the selection and reserves the error color for D
 			);
 			assert.deepEqual(harness.render(20).slice(-2), ["<error>*› Discard plan and*</>", "<error>*  exit*</>"]);
 			assert.deepEqual(harness.render(8).slice(-2), ["<error>*  and*</>", "<error>*  exit*</>"]);
-			harness.setTerminalRows(9);
+			harness.setTerminalRows(10);
 			assert.match(harness.render()[0] ?? "", /^\*Plan ready\*<dim> 8\/8<\/> +<dim>/u);
 			harness.handleInput("tui.select.cancel");
 		},
@@ -140,13 +140,13 @@ test("the ready chooser keeps the selected row visible in a short terminal", asy
 			// Thirteen rows fit, so nothing is given up.
 			assert.equal(harness.render().length, 13);
 			// One row short: the group spacing goes first and every action still shows.
-			harness.setTerminalRows(16);
+			harness.setTerminalRows(17);
 			assert.deepEqual(harness.render(), [
 				`Plan ready${" ".repeat(130 - HINT.length)}${HINT}`,
 				...DESCRIBED.filter((line) => line !== ""),
 			]);
 			// Narrow and short: the hint row goes before any action scrolls away.
-			harness.setTerminalRows(13);
+			harness.setTerminalRows(14);
 			assert.deepEqual(harness.render(30), ["Plan ready 1/8", ...NUMBERED.filter(Boolean)]);
 			// Too narrow for the position as well: the title alone, then as many rows as fit.
 			assert.deepEqual(harness.render(8).map(stripVTControlCharacters), [
@@ -161,7 +161,7 @@ test("the ready chooser keeps the selected row visible in a short terminal", asy
 				"  here",
 			]);
 			// Five usable rows: a heading with the position, then a window that follows the cursor.
-			harness.setTerminalRows(9);
+			harness.setTerminalRows(10);
 			const window = (lines: string[]) => lines.slice(1).map((line) => line.slice(0, 4));
 			assert.match(harness.render()[0] ?? "", /^Plan ready 1\/8 +↑↓ move/u);
 			assert.deepEqual(window(harness.render()), ["› 1 ", "  2 ", "  3 ", "  4 "]);
@@ -208,19 +208,19 @@ test("the ready chooser keeps the selected row visible in a short terminal", asy
 			assert.deepEqual(window(harness.render()), ["  2 ", "› 3 ", "  4 ", "  5 "]);
 			assert.equal(harness.handleMouse({ type: "click", button: "left", x: 0, y: 0 }), undefined);
 			// One usable row leaves only the selection, and a taller terminal shows everything again.
-			harness.setTerminalRows(5);
+			harness.setTerminalRows(6);
 			assert.deepEqual(harness.render(30), ["› 3  Start fresh and implement"]);
 			assert.deepEqual(harness.render(20), ["› Start fresh and"]);
 			harness.setTerminalRows(1);
 			assert.deepEqual(harness.render(30), ["› 3  Start fresh and implement"]);
 			harness.setTerminalRows(Number.NaN);
 			assert.equal(harness.render().length, 13);
-			harness.setTerminalRows(9);
+			harness.setTerminalRows(10);
 			harness.render();
 			harness.handleMouse({ type: "click", button: "left", x: 139, y: 4 });
 		},
 		140,
-		17,
+		18,
 	);
 	assert.equal(await result, "export");
 });

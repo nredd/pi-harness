@@ -207,9 +207,9 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 		]);
 		// The chooser is the one readiness cue while it is open.
 		expect(host.viewport().join("\n")).not.toContain(REMINDER);
-		// Ten rows leave six under one transcript row and above the footer: the list scrolls beneath its
-		// heading, and the host clips nothing off the bottom.
-		host.resize(80, 10);
+		// Eleven rows leave six inside the chooser's allowance: the list scrolls beneath its heading, and
+		// the host clips nothing off the bottom.
+		host.resize(80, 11);
 		await host.settle();
 		const below = (rows: string[]) => rows.map((row) => row.slice(0, 30).trimEnd());
 		expect(below(chooser(7))).toEqual([
@@ -255,6 +255,71 @@ test("The ready chooser lists its actions down the screen and takes the reminder
 		// Dismissed, the chooser hands the cue back to the reminder.
 		expect(host.viewport().join("\n")).toContain(REMINDER);
 		expect(host.viewport().join("\n")).not.toContain("Discard plan and exit");
+	} finally {
+		await host.dispose();
+		fixture.cleanup();
+	}
+});
+
+test("The ready chooser keeps its heading and selection above a footer taller than stock's", async () => {
+	const fixture = new SessionFixture();
+	const opened = deferred<void>();
+	// Two rows, a quota row and a status row: one more than stock draws.
+	const FOOTER = ["project", "usage", "quota", "statuses"];
+	const observe: ExtensionFactory = (pi) => {
+		pi.on("session_start", (_event, ctx) => {
+			ctx.ui.setFooter(() => ({ render: () => FOOTER, invalidate() {} }));
+			const custom = ctx.ui.custom.bind(ctx.ui);
+			ctx.ui.custom = (factory, options) =>
+				custom((...args) => {
+					const component = factory(...args);
+					opened.resolve();
+					return component;
+				}, options);
+		});
+	};
+	const host = await createInteractiveHarness({
+		cwd: fixture.root,
+		columns: 80,
+		rows: 10,
+		allowedToolNames: ["plan_mode_question", "plan_mode_complete"],
+		settings: { retry: { enabled: false } },
+		extensionFactories: [planFactory, observe],
+	});
+	/** Every painted row under the one transcript row, cut to the chooser's label column. */
+	const dock = () =>
+		host
+			.viewport()
+			.slice(1)
+			.map((row) => row.slice(0, 30).trimEnd());
+	try {
+		await host.harness.session.prompt("/plan start");
+		host.harness.setResponses([complete("Tiny plan")]);
+		const run = host.harness.session.prompt("go");
+		await opened.promise;
+		await host.settle();
+		expect(dock()).toEqual([
+			"Plan ready 1/8        ↑↓ move",
+			"› 1  Show latest proposed plan",
+			"  2  Implement here",
+			"  3  Start fresh and implement",
+			"  4  Export plan…",
+			...FOOTER,
+		]);
+		// The last row is the one the host would clip first.
+		host.input("8");
+		await host.settle();
+		expect(dock()).toEqual([
+			"Plan ready 8/8        ↑↓ move",
+			"  5  Edit plan…",
+			"  6  Save for later",
+			"  7  Stay in Plan mode",
+			"› 8  Discard plan and exit",
+			...FOOTER,
+		]);
+		host.input("\x1b");
+		await run;
+		expect(state(host.harness).latestPlan).toContain("# Tiny plan");
 	} finally {
 		await host.dispose();
 		fixture.cleanup();
