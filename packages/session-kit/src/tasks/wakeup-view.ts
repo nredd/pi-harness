@@ -84,7 +84,8 @@ function extractFallbackText(content: WakeupMessage["content"]): string {
 /** Narrowest sender prefix worth showing beside the total. */
 const SENDER_MIN_WIDTH = 6;
 
-interface WakeupHeading {
+/** The collapsed heading in the forms a row of any width can show. */
+export interface WakeupHeading {
 	/** Icon and total. */
 	title: string;
 	/** The title and the separator that precedes the sources. */
@@ -97,7 +98,8 @@ interface WakeupHeading {
 	more: string;
 }
 
-function wakeupHeading(
+/** Build the collapsed heading: `full` is the 1-line summary, the rest serves a narrow row. */
+export function wakeupHeading(
 	notices: readonly Pick<WakeupNotice, "senderId" | "kind">[],
 	priority: "high" | "normal",
 	theme: Theme,
@@ -130,15 +132,6 @@ function wakeupHeading(
 		sender: first.sender,
 		more: sources.size > 1 ? ` +${sources.size - 1}` : "",
 	};
-}
-
-/** Format the 1-line collapsed wakeup summary header. */
-export function formatWakeupSummary(
-	notices: readonly Pick<WakeupNotice, "senderId" | "kind">[],
-	priority: "high" | "normal",
-	theme: Theme,
-): string {
-	return wakeupHeading(notices, priority, theme).full;
 }
 
 class WakeupView implements Component {
