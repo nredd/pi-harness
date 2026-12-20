@@ -768,7 +768,16 @@ window, `stale` age) with snapshot age, and ineligible entries with reasons. `/r
 status` prints the last five of this process. The entries are the durable record for
 proving why a pick happened.
 
-[`Router.pick`](src/router.ts) first filters unresolved models, missing credentials,
+[`Router.decide`](src/router.ts) computes each routing decision once, as one `Decision`:
+the chosen model, every candidate and blocked entry, the v1 evaluation, a `cause`
+(`ranked-first`, `kept` by `continuation`, `direct`, `session` or `margin`, `switched`,
+`exhausted`) and the chosen model's score. `route`, the session forecast, `/router status`,
+`/router explain`, admission and the tier preview all read that record, so for one cached
+observation and one request they cannot disagree. `toLegacyDecision` and `toEvaluationV1`
+turn it into the `router:decision` entry and the `/router explain` JSON, bytes unchanged.
+Legacy `/router explain` still re-reads blocked members' cached usage for display.
+
+[`Router.pick`](src/router.ts), the scoring stage of `decide`, first filters unresolved models, missing credentials,
 tracker blocks and cached exhausted applicable windows. Scores never deny admission.
 [`UsageService.decisionFor`](src/usage.ts) retains stale exhausted windows with a
 known future reset; stale data does NOT universally fail open. Unknown/past reset stale

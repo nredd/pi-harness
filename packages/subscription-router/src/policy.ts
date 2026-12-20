@@ -69,6 +69,17 @@ export interface CompiledPolicy {
 export type Metric =
 	| { kind: "measured"; value: number; limiters: string[]; basis?: "observed" | "inferred" }
 	| { kind: "unknown"; reason: string };
+/**
+ * Why a decision chose its model. `kept` by `margin` carries the incumbent's and the best challenger's scores and,
+ * when both are measured, the `threshold` the challenger had to exceed. JSON-safe.
+ */
+export type DecisionCause =
+	| { kind: "ranked-first" }
+	| { kind: "kept"; by: "continuation" | "direct" | "session" }
+	| { kind: "kept"; by: "margin"; incumbent: QuotaScore; best: QuotaScore; threshold?: number }
+	| { kind: "switched" }
+	| { kind: "exhausted" };
+type MarginBasis = Omit<Extract<DecisionCause, { by: "margin" }>, "kind" | "by">;
 
 /** Strict object validation is confined to new syntax; legacy outer keys remain permissive. */
 function object(raw: unknown, path: string, keys: readonly string[]): Record<string, unknown> {
@@ -337,8 +348,19 @@ function keepIncumbent(best: Metric, current: Metric, margin: number): boolean {
 	return best.value - threshold <= error;
 }
 
-/** Evaluate captured safety verdicts, sticky boundary, lex order and prompt hysteresis in that order. */
-export function evaluatePolicy(
+/** The scores a switch margin compared, with the threshold when both are measured. */
+function marginBasis(best: QuotaScore, incumbent: QuotaScore, switchMargin: number): MarginBasis {
+	const measured = best.kind === "measured" && incumbent.kind === "measured";
+	return { incumbent, best, ...(measured ? { threshold: (1 + switchMargin) * incumbent.score } : {}) };
+}
+
+/**
+ * Evaluate captured safety verdicts, sticky boundary, lex order and prompt hysteresis in that order. Returns the
+ * serialized v1 `evaluation` plus what a `Decision` adds beside it: the `cause` and the chosen member's `score`
+ * under the comparison that selected it (diagnostic only where chain order alone ranks). `cause` never says
+ * `switched`: the caller knows the request's real previous model (`Router.decide`).
+ */
+export function evaluateDecision(
 	policy: CompiledPolicy,
 	members: readonly PolicyMember[],
 	now: number,
@@ -387,15 +409,16 @@ export function evaluatePolicy(
 	const incumbent = eligible.find((row) => row.model === context.previous);
 	let selected: (typeof rows)[number] | undefined = eligible[0];
 	let override = "none";
+	let margin: MarginBasis | undefined;
+	let ranking: Metric | undefined;
 	if (policy.legacy) {
-		selected =
-			eligible[
-				selectCandidate(
-					eligible.map((row) => row.legacyScore),
-					policy.legacy,
-					context.reason === "user" && incumbent ? eligible.indexOf(incumbent) : undefined,
-				)
-			];
+		const scores = eligible.map((row) => row.legacyScore);
+		const held = context.reason === "user" && incumbent ? eligible.indexOf(incumbent) : undefined;
+		const index = selectCandidate(scores, policy.legacy, held);
+		selected = eligible[index];
+		const best = selectCandidate(scores, policy.legacy);
+		if (index === held && best !== held)
+			margin = marginBasis(scores[best] as QuotaScore, scores[held] as QuotaScore, policy.switchMargin);
 	} else if (policy.by[0]?.metric === "remaining" || isDiversity) {
 		selected = [...eligible].sort(
 			(a, b) => compareMetric(a.metric as Metric, b.metric as Metric) || a.index - b.index,
@@ -426,18 +449,23 @@ export function evaluatePolicy(
 			)[0] as (typeof eligible)[number];
 			const bestMetric = unpenalizedByModel.get(bestUnpenalized.model)?.metric as Metric;
 			if (policy.switchMargin > 0 && keepIncumbent(bestMetric, incInfo.metric, policy.switchMargin)) {
+				if (bestUnpenalized !== incumbent)
+					margin = marginBasis(metricScore(bestMetric), metricScore(incInfo.metric), policy.switchMargin);
 				selected = incumbent;
 				override = "hysteresis";
 			} else {
 				if (bestUnpenalized !== selected) override = "warm";
 				selected = bestUnpenalized;
 			}
+			ranking = unpenalizedByModel.get(selected.model)?.metric;
 		} else if (
 			incumbent.metric &&
 			selected?.metric &&
 			policy.switchMargin > 0 &&
 			keepIncumbent(selected.metric, incumbent.metric, policy.switchMargin)
 		) {
+			if (selected !== incumbent)
+				margin = marginBasis(metricScore(selected.metric), metricScore(incumbent.metric), policy.switchMargin);
 			selected = incumbent;
 			override = "hysteresis";
 		}
@@ -449,6 +477,8 @@ export function evaluatePolicy(
 		context.reason === "user" &&
 		keepIncumbent(selected.metric, incumbent.metric, policy.switchMargin)
 	) {
+		if (selected !== incumbent)
+			margin = marginBasis(metricScore(selected.metric), metricScore(incumbent.metric), policy.switchMargin);
 		selected = incumbent;
 		override = "hysteresis";
 	}
@@ -457,7 +487,7 @@ export function evaluatePolicy(
 			result.outcome === "reject" && result.recheckAt !== undefined ? [result.recheckAt] : [],
 		),
 	);
-	return {
+	const evaluation = {
 		version: 1 as const,
 		policy,
 		at: now,
@@ -472,6 +502,25 @@ export function evaluatePolicy(
 		emptyReason: selected ? null : "no eligible members",
 		recheckAt: rechecks.length ? Math.min(...rechecks) : null,
 	};
+	if (!selected) return { evaluation, cause: { kind: "exhausted" } as DecisionCause };
+	const cause: DecisionCause =
+		override === "sticky"
+			? { kind: "kept", by: context.reason === "user" ? "session" : (context.reason as "continuation" | "direct") }
+			: margin
+				? { kind: "kept", by: "margin", ...margin }
+				: { kind: "ranked-first" };
+	const metric = ranking ?? selected.metric;
+	return { evaluation, cause, score: metric ? metricScore(metric) : selected.legacyScore };
+}
+
+/** The serialized v1 evaluation alone: what `router:decision` entries and `/router explain` carry. */
+export function evaluatePolicy(
+	policy: CompiledPolicy,
+	members: readonly PolicyMember[],
+	now: number,
+	context: PolicyContext,
+) {
+	return evaluateDecision(policy, members, now, context).evaluation;
 }
 export type PolicyEvaluation = ReturnType<typeof evaluatePolicy>;
 
