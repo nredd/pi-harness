@@ -6,7 +6,6 @@ import type { AgentRecord, WidgetMode } from "../../src/types.ts";
 import {
 	type AgentActivity,
 	AgentWidget,
-	fgPreservingNestedStyles,
 	fgRuns,
 	formatCost,
 	formatDuration,
@@ -93,7 +92,6 @@ describe("fgRuns", () => {
 		);
 		expect(fgRuns(theme, "dim", ["x", "y"], " · ")).toBe("<dim>x · y</dim>");
 		expect(fgRuns(theme, "dim", [])).toBe("");
-		expect(fgPreservingNestedStyles(theme, "accent", "plain")).toBe("<accent>plain</accent>");
 	});
 });
 

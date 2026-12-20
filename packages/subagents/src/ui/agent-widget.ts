@@ -151,11 +151,6 @@ export function fgRuns(theme: Theme, color: string, runs: readonly StyledRun[], 
 	return plain ? line + theme.fg(color, plain) : line;
 }
 
-/** One span in `color`, for plain text. Text holding pre-styled runs goes through {@link fgRuns}. */
-export function fgPreservingNestedStyles(theme: Theme, color: string, text: string): string {
-	return theme.fg(color, text);
-}
-
 /**
  * Format a token count as a bare magnitude: "950", "18.4k", "1.2M". The unit is
  * picked against the ROUNDED thousands, so 999,999 reads "1.0M", never "1000.0k".

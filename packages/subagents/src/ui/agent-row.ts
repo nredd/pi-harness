@@ -26,7 +26,6 @@ import {
 	type AgentDetails,
 	appendAgentStats,
 	describeActivity,
-	fgPreservingNestedStyles,
 	formatCost,
 	formatTokens,
 	SPINNER,
@@ -207,8 +206,8 @@ export function agentRowSummary(
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
 	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
-	const head = fgPreservingNestedStyles(theme, tone === "failed" ? "error" : "dim", text);
-	const stats = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p));
+	const head = theme.fg(tone === "failed" ? "error" : "dim", text);
+	const stats = parts.map((p) => theme.fg("dim", p));
 	return withLeadingFlag(
 		icon ? `${glyph} ` : "",
 		flag,
