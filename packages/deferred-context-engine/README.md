@@ -177,7 +177,7 @@ are covered in `tests/config.test.ts`.
 }
 ```
 
-`alwaysActive` **pins**. `neverDefer` **guards demote**. `blockedTools` / `blockedPrefixes` **hard-deny**. Blocked wins over pin/guard. A pin does not force a tool that its own extension is withholding: on each synchronize the engine emits `deferred-tools:withheld` on the event bus with a `names` set, an extension that activates its tool itself adds the name while it keeps the tool off, and the engine leaves that pin alone, so the tool list does not flip between requests. `goal_update` is such a tool: session-kit offers it only while a goal runs. Lists merge with defaults unless the matching `replace*` flag is true. After edits: `/deferred reload`.
+`alwaysActive` **pins**. `neverDefer` **guards demote**. `blockedTools` / `blockedPrefixes` **hard-deny**. Blocked wins over pin/guard. A pin does not force a tool that its own extension is withholding: on each synchronize the engine emits `pi-harness:deferred-tools:v1:withheld` on the event bus with `{ version: 1, names }`, an extension that activates its tool itself adds the name to the `names` set while it keeps the tool off, and the engine leaves that pin alone, so the tool list does not flip between requests. `goal_update` is such a tool: session-kit offers it only while a goal runs. A withheld pin does nothing, so the engine says so: a `CAUTION: alwaysActive pins withheld tools=[...]` warning at each session start and after `/deferred reload`, and `withheldPins=...` in `/deferred status`. Remove the pin; `neverDefer` alone keeps the tool from being deferred. Lists merge with defaults unless the matching `replace*` flag is true. After edits: `/deferred reload`.
 
 | Setting | Default | Notes |
 |---------|---------|--------|

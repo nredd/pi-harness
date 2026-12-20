@@ -97,9 +97,9 @@ per-line and drain deadlines use the same `clock`. Controlled stdout callbacks r
 after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
 `SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
-(without forcing it active). The goal extension alone activates `goal_update`: it answers the engine's
-`deferred-tools:withheld` question while no goal runs, so an `alwaysActive` pin on it changes nothing and the
-doctor warns about the pin. `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
+(without forcing it active). The goal extension alone activates `goal_update`: from registration it answers the
+engine's `pi-harness:deferred-tools:v1:withheld` question while no goal runs, in either load order, so an
+`alwaysActive` pin on it changes nothing and the engine warns about the pin at session start and in `/deferred status`. `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
 
 ## Tasks and wakeup outbox

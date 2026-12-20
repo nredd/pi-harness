@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { WakeupNotice } from "../../src/contracts.ts";
 import { register as registerTasks } from "../../src/tasks/index.ts";
 import { WAKEUP_MESSAGE_TYPE } from "../../src/tasks/wakeup-outbox.ts";
-import { formatWakeupSummary, renderWakeupMessage, sanitizeWakeupLine } from "../../src/tasks/wakeup-view.ts";
+import { renderWakeupMessage, sanitizeWakeupLine, wakeupHeading } from "../../src/tasks/wakeup-view.ts";
 
 type WakeupMessage = Parameters<MessageRenderer>[0];
 
@@ -45,6 +45,9 @@ function makeMessage(overrides: Partial<WakeupMessage> = {}): WakeupMessage {
 }
 
 const BASE_OPTIONS = { expanded: false, outputPad: 1, keyText, keyHint };
+
+/** The 1-line collapsed summary, as a row wide enough for every source shows it. */
+const summary = (...args: Parameters<typeof wakeupHeading>): string => wakeupHeading(...args).full;
 
 describe("wakeup-view", () => {
 	it("registers the session-kit:wakeup message renderer on tasks module registration", () => {
@@ -86,12 +89,12 @@ describe("wakeup-view", () => {
 		]);
 
 		// Normal priority uses accent icon; blank sender/kind fall back cleanly.
-		expect(formatWakeupSummary([{ senderId: "   ", kind: "" as WakeupNotice["kind"] }], "normal", theme)).toBe(
+		expect(summary([{ senderId: "   ", kind: "" as WakeupNotice["kind"] }], "normal", theme)).toBe(
 			"[accent]⚡[/accent] [b]Wakeup[/b] [dim]·[/dim] unknown",
 		);
-		expect(formatWakeupSummary([], "normal", theme)).toBe("[accent]⚡[/accent] [b]Wakeup[/b]");
+		expect(summary([], "normal", theme)).toBe("[accent]⚡[/accent] [b]Wakeup[/b]");
 		expect(
-			formatWakeupSummary(
+			summary(
 				[
 					{ senderId: "a", kind: "command" },
 					{ senderId: "  ", kind: "" as WakeupNotice["kind"] },
@@ -129,7 +132,7 @@ describe("wakeup-view", () => {
 		const a = makeNotice({ senderId: "item" });
 		const b = makeNotice({ senderId: "item", kind: "schedule" });
 		const c = makeNotice({ senderId: "next" });
-		expect(formatWakeupSummary([a, b, c, a], "normal", fakeTheme())).toBe(
+		expect(summary([a, b, c, a], "normal", fakeTheme())).toBe(
 			"[accent]⚡[/accent] [b]4 wakeups[/b] [dim]·[/dim] item [dim](command)[/dim] [dim]×2[/dim][dim], [/dim]item [dim](schedule)[/dim][dim], [/dim]next [dim](command)[/dim]",
 		);
 	});
@@ -141,8 +144,8 @@ describe("wakeup-view", () => {
 		const blank = makeNotice({ senderId: " " });
 		const unknown = makeNotice({ senderId: "unknown" });
 		const theme = plainTheme();
-		expect(formatWakeupSummary([styled, plain, styled, plain], "normal", theme)).toBe("⚡ 4 wakeups · next (command)");
-		expect(formatWakeupSummary([other, styled, other, plain, blank, unknown], "normal", theme)).toBe(
+		expect(summary([styled, plain, styled, plain], "normal", theme)).toBe("⚡ 4 wakeups · next (command)");
+		expect(summary([other, styled, other, plain, blank, unknown], "normal", theme)).toBe(
 			"⚡ 6 wakeups · other (command) ×2, next (command) ×2, unknown (command) ×2",
 		);
 	});

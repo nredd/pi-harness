@@ -1,7 +1,8 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: test doubles stand in for pi's large runtime types
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHILD_ENTRY } from "../../src/child.ts";
-import { register, turnTokens, WAKE_MS, WITHHELD_TOOLS_CHANNEL } from "../../src/goal/index.ts";
+import { WITHHELD_TOOLS_CHANNEL } from "../../src/contracts.ts";
+import { register, turnTokens, WAKE_MS } from "../../src/goal/index.ts";
 import { GOAL_ENTRY, GOAL_NUDGE_TYPE, GOAL_TOOL } from "../../src/goal/state.ts";
 import { coordination, isPlanModeActive } from "../../src/shared.ts";
 import { CONFIG, createGoalHost, type Fake, setPlanMode } from "../fixtures/goal-host.ts";
@@ -45,7 +46,7 @@ describe("deferred-tools pin", () => {
 	/** What the deferred-context engine learns when it asks which tools are withheld. */
 	const withheld = (fake: Fake): string[] => {
 		const names = new Set<string>();
-		fake.events.emit(WITHHELD_TOOLS_CHANNEL, { names });
+		fake.events.emit(WITHHELD_TOOLS_CHANNEL, { version: 1, names });
 		return [...names];
 	};
 
@@ -79,20 +80,39 @@ describe("deferred-tools pin", () => {
 		expect(withheld(fake)).toEqual([GOAL_TOOL]);
 		expect(fake.events.listenerCount()).toBe(listeners);
 	});
-	it("answers nothing after shutdown or in a child session, where the tool is hidden", async () => {
-		const fake = await boot();
+	it("answers from registration, before the session starts, and again after a restart", async () => {
+		const fake = createGoalHost();
+		register(fake.pi, CONFIG);
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+		const listeners = fake.events.listenerCount();
+		await fake.emit("session_start", { reason: "startup" });
+		expect(fake.events.listenerCount()).toBeGreaterThan(listeners);
+
 		await fake.emit("session_shutdown", { reason: "quit" });
 		expect(withheld(fake)).toEqual([]);
-
+		expect(fake.events.listenerCount()).toBe(0);
+		await fake.emit("session_start", { reason: "startup" });
+		expect(withheld(fake)).toEqual([GOAL_TOOL]);
+	});
+	it("answers nothing in a child session, where the tool is hidden, before or after it starts", async () => {
 		const child = createGoalHost({ sessionName: "general-purpose#1a2b3c4d" });
 		register(child.pi, CONFIG);
+		expect(withheld(child)).toEqual([]);
 		await child.emit("session_start", { reason: "startup" });
 		expect(withheld(child)).toEqual([]);
+		expect(child.events.listenerCount()).toBe(0);
 	});
 	it("ignores a question it cannot answer", async () => {
 		const fake = await boot();
-		for (const payload of [undefined, {}, { names: [] }]) fake.events.emit(WITHHELD_TOOLS_CHANNEL, payload);
+		for (const payload of [undefined, {}, { version: 1 }, { version: 1, names: [] }]) {
+			fake.events.emit(WITHHELD_TOOLS_CHANNEL, payload);
+		}
 		expect(fake.recording.bus.errors).toEqual([]);
+		for (const version of [undefined, 0, 2, "1"]) {
+			const names = new Set<string>();
+			fake.events.emit(WITHHELD_TOOLS_CHANNEL, { version, names });
+			expect([...names]).toEqual([]);
+		}
 	});
 });
 
