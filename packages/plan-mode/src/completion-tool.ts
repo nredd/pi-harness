@@ -1,9 +1,9 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown } from "@earendil-works/pi-tui";
-import { isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
+import { isExportCall } from "@nredd/pi-compact-tools/row";
 import {
+	EMPTY_COMPONENT,
 	isQuietPlanRow,
-	type PlanRowTone,
 	planRowHeader,
 	planRowState,
 	planToolRow,
@@ -116,22 +116,9 @@ interface PlanCompletionRowState {
 }
 
 const COMPLETION_ROW_STATE = Symbol("plan-mode-completion-row");
-const EMPTY_COMPONENT: Component = { render: () => [], invalidate() {} };
 
 function completionRowState(context?: ToolRenderContext): PlanCompletionRowState | undefined {
 	return planRowState<PlanCompletionRowState>(COMPLETION_ROW_STATE, context);
-}
-
-function formatCompletionHeader(
-	label: string,
-	detail: string,
-	expanded: boolean,
-	theme?: Theme,
-	quiet?: PlanRowTone,
-): string {
-	if (!theme || !quiet) return planRowHeader(label, detail, expanded, theme);
-	// A quiet row leads with a status bullet and is muted like collapsed tool activity; the plan title is its one accent.
-	return `${rowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
 }
 
 export function planModeCompletionMarkdown(result: PlanModeCompletionRenderResult) {
@@ -173,7 +160,7 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 	const expanded = Boolean(context?.expanded);
 	const quiet = isQuietPlanRow(expanded, Boolean(state?.exportSnapshot), context);
 	const header = singleLineComponent(() => {
-		if (expanded && state?.showingPlan) return formatCompletionHeader("plan proposed", "", true, theme);
+		if (expanded && state?.showingPlan) return planRowHeader("plan proposed", "", true, theme);
 		const resultPlan = planFromCompletionDetails(state?.result?.details);
 		if (context?.isError && !resultPlan) {
 			const errorText = state?.result ? planModeCompletionMarkdown(state.result) : "";
@@ -182,11 +169,11 @@ export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, conte
 					.split("\n")
 					.find((text) => text.trim())
 					?.trim() ?? "error";
-			return formatCompletionHeader("plan error", errorLine, expanded, theme);
+			return planRowHeader("plan error", errorLine, expanded, theme);
 		}
 		const rawPlan = isRecord(args) && typeof args.plan === "string" ? args.plan : resultPlan;
 		const tone = context?.isPartial ? "live" : "done";
-		return formatCompletionHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet ? tone : undefined);
+		return planRowHeader("plan proposed", planTitle(rawPlan), expanded, theme, quiet ? tone : undefined);
 	});
 	return planToolRow(header, { quiet, exportSnapshot: Boolean(state?.exportSnapshot) }, theme, context);
 }
