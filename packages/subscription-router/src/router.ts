@@ -26,6 +26,7 @@ import {
 	type DecisionCause,
 	evaluateObservation,
 	evaluatePolicy,
+	heatHalfLife,
 	metricScore,
 	type PolicyContext,
 	type PolicyEvaluation,
@@ -470,11 +471,9 @@ export class Router {
 			else blocked.push({ entry, reason: rejected.reason, resetAt: rejected.recheckAt, quota: true });
 		}
 		const compiled = compilePolicy(profile);
+		const halfLifeMs = heatHalfLife(compiled);
 		const diversity =
-			context.diversity ??
-			(compiled.by[0]?.metric === "diversity-headroom"
-				? this.diversity?.snapshot(now, compiled.halfLifeMs)
-				: undefined);
+			context.diversity ?? (halfLifeMs === undefined ? undefined : this.diversity?.snapshot(now, halfLifeMs));
 		const { evaluation, cause, score } = evaluateObservation(compiled, observation, {
 			...context,
 			...(diversity ? { diversity } : {}),
@@ -675,7 +674,7 @@ export class Router {
 		if (!evaluation) return this.toRoute(chosen.entry, chosen.model, request.thinkingLevel);
 		if (this.diversity && reason !== "continuation") {
 			const group = env.quotaGroup?.(chosen.model) ?? chosen.entry.provider;
-			const halfLifeMs = compilePolicy(profile).halfLifeMs;
+			const halfLifeMs = heatHalfLife(compilePolicy(profile));
 			if (!previous || !sameModel(chosen.entry, previous.model)) {
 				this.diversity.record(group, evaluation.at, halfLifeMs);
 			} else {

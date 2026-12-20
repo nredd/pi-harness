@@ -26,7 +26,7 @@ it("explain empty sets and registry failures without refreshing, tracing or leak
 		],
 		policy: { version: 1, kind: "lexicographic", by: [{ metric: "chain-index", direction: "asc" }] },
 	};
-	expect(compilePolicy(profile).stickiness).toBe("none");
+	expect(compilePolicy(profile).affinity.keep).toEqual([]);
 	const decisions: RouteDecision[] = [];
 	const router = new Router(usage, new ProviderDenialLatch(), clock.now, (decision) => decisions.push(decision));
 	const env = {

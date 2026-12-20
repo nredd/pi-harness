@@ -5,23 +5,21 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import { type Profile, resolveQuotaGroup } from "../src/config.ts";
-import {
-	DEFAULT_HALF_LIFE_MS,
-	DiversityQueue,
-	dampedHeadroom,
-	diversityScore,
-	WARM_SESSION_MS,
-} from "../src/diversity.ts";
+import { DEFAULTS } from "../src/defaults.ts";
+import { DiversityQueue, type DiversityState } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
+import { toKnowledge } from "../src/observation.ts";
 import { compilePolicy, evaluatePolicy, type PolicyMember, remainingMetric } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
+import { type Score, score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const { halfLifeMs: DEFAULT_HALF_LIFE_MS, warmSessionMs: WARM_SESSION_MS } = DEFAULTS;
 
 const modelOf = (provider: string, id: string): Model<Api> => ({ provider, id, api: "test" }) as unknown as Model<Api>;
 
@@ -37,17 +35,30 @@ function snap(provider: string, usedPercent: number, overrides: Partial<UsageSna
 }
 
 describe("diversity math and DiversityQueue", () => {
-	it("computes dampedHeadroom, idle growth in [1, 2], zero-quota preservation, and exponential heat decay", () => {
-		expect(dampedHeadroom(0, 0.5)).toBe(0);
-		expect(dampedHeadroom(-0.1, 0.5)).toBe(0);
-		expect(dampedHeadroom(0.5, 1)).toBeCloseTo(0.5);
-		expect(dampedHeadroom(0.5, 0.01)).toBeCloseTo(5); // clamped at 0.05 and capped at 5
-		expect(dampedHeadroom(1, 0.01)).toBeCloseTo(5);
+	it("computes capped pace, idle growth in [1, 2], zero-quota preservation, and exponential heat decay", () => {
+		const spread = { kind: "pace", cap: DEFAULTS.headroomCap, spread: { halfLifeMs: DEFAULT_HALF_LIFE_MS } } as const;
+		// One window with `remaining` left and `timeLeft` of its duration to go.
+		const scored = (remaining: number, timeLeft: number, heat?: DiversityState) => {
+			const window = { usedPercent: (1 - remaining) * 100, resetAt: T0 + timeLeft * HOUR, durationMs: HOUR };
+			const knowledge = toKnowledge(
+				snap("a", 0, { windows: [{ name: "5h", scope: "provider", ...window }] }),
+				"x",
+				T0,
+				true,
+			);
+			return score(spread, knowledge, T0, heat) as Extract<Score, { kind: "measured" }>;
+		};
+		expect(scored(0, 0.5).base).toBe(0);
+		expect(scored(-0.1, 0.5).base).toBe(0);
+		expect(scored(0.5, 1).base).toBeCloseTo(0.5);
+		expect(scored(0.5, 0.01).base).toBeCloseTo(5); // clamped at 0.05 and capped at 5
+		expect(scored(1, 0.01).base).toBeCloseTo(5);
 
-		expect(diversityScore(0, undefined, T0)).toBe(0);
-		expect(diversityScore(1, undefined, T0)).toBeCloseTo(2); // never routed -> A = 2, h = 0
-		expect(diversityScore(1, { heat: 1, lastRoutedAt: T0 }, T0)).toBeCloseTo(0.5); // A = 1, h = 1 -> 1 / 2
-		expect(diversityScore(1, { heat: 0, lastRoutedAt: T0 - DEFAULT_HALF_LIFE_MS }, T0)).toBeCloseTo(1.5);
+		expect(scored(0, 1).value).toBe(0);
+		expect(scored(0, 1, { heat: -1 }).value).toBe(0); // zero headroom never divides by a degenerate load
+		expect(scored(1, 1).value).toBeCloseTo(2); // never routed -> A = 2, h = 0
+		expect(scored(1, 1, { heat: 1, lastRoutedAt: T0 }).value).toBeCloseTo(0.5); // A = 1, h = 1 -> 1 / 2
+		expect(scored(1, 1, { heat: 0, lastRoutedAt: T0 - DEFAULT_HALF_LIFE_MS }).value).toBeCloseTo(1.5);
 
 		let now = T0;
 		const queue = new DiversityQueue(() => now);
@@ -259,7 +270,7 @@ describe("diversity-balanced policy and KV-cache stickiness", () => {
 			policy: { version: 1, kind: "diversity-balanced" },
 			chain: [{ provider: "a", id: "sonnet" }],
 		});
-		expect(defaultDiv.stickiness).toBe("continuation");
+		expect(defaultDiv.affinity.keep).toEqual(["continuation"]);
 		expect(
 			remainingMetric(
 				{
