@@ -37,6 +37,8 @@ export interface CompactRuntime extends TranscriptVisibility {
 	leafId: string | null | undefined;
 	/** Pi's notice settings as the last seed read them. */
 	noticeFlags: string | undefined;
+	/** Whether Pi drew thinking rows when the runs were last planned. */
+	thinkingShown: boolean;
 	lastWorkingHeadline: string | undefined;
 }
 
@@ -59,6 +61,7 @@ export function createRuntime(config?: CompactConfig): CompactRuntime {
 		aboveSummary: undefined,
 		leafId: undefined,
 		noticeFlags: undefined,
+		thinkingShown: false,
 		lastWorkingHeadline: undefined,
 	};
 }

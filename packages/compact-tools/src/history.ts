@@ -8,6 +8,8 @@ export interface TranscriptVisibility {
 	showCacheWarming?: () => boolean;
 	showCacheMisses?: () => boolean;
 	showReasoningDrops?: () => boolean;
+	/** Whether Pi draws a row for the thinking of an assistant message: the text, or a label in its place. */
+	showThinking?: () => boolean;
 	entryRenderers?: ReadonlyMap<string, (data: unknown) => boolean>;
 }
 
@@ -103,7 +105,7 @@ export function runSpan(members: readonly Pick<HistoricalMemberSeed, "startedAt"
  * A visual boundary for grouping. This mirrors the live event rules and also
  * covers the summary/custom message roles that Pi renders while rebuilding chat.
  */
-export function messageBreaksGroup(message: unknown): boolean {
+export function messageBreaksGroup(message: unknown, visibility: TranscriptVisibility = {}): boolean {
 	const record = recordOf(message);
 	if (!record) return false;
 	const role = record.role;
@@ -117,9 +119,12 @@ export function messageBreaksGroup(message: unknown): boolean {
 	const content = record.content;
 	if (typeof content === "string") return content.trim().length > 0;
 	if (!Array.isArray(content)) return false;
+	// Pi draws thinking in the assistant row as it draws text, above the calls of the same message.
+	const thinking = visibility.showThinking?.() === true;
 	const prose = content.some((part) => {
 		const block = recordOf(part);
-		return block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0;
+		const text = block?.type === "text" ? block.text : thinking && block?.type === "thinking" ? block.thinking : "";
+		return typeof text === "string" && text.trim().length > 0;
 	});
 	// A failed turn with calls shows the failure on their rows. Without calls Pi adds an error line.
 	return prose || (turnFailed(message) && !content.some(isToolCall));
@@ -191,7 +196,7 @@ export function planHistoricalGroups(
 		const record = recordOf(message);
 		if (!record) continue;
 
-		if (messageBreaksGroup(message)) current = undefined;
+		if (messageBreaksGroup(message, visibility)) current = undefined;
 		if (messageStartsTurn(message)) turn++;
 
 		if (record.role === "assistant") {
