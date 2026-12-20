@@ -982,6 +982,35 @@ under both Vitest and Bun; it asserts physical dispatch and keeps the selected m
 virtual. Existing selection/router/usage suites cover confirmation, exact boundaries,
 eligibility and the remaining reset parsing cases.
 
+`tests/decision-properties.test.ts` states the routing rule's invariants over fixed-seed cases
+(`tests/fixtures/seeded.ts`; 2,000 general ones and 2,000 warm `diversity-balanced` prompts, the same
+on Node and Bun), each observed by the production `Router.observe`. `evaluateObservation` is
+deterministic and mutates nothing on a frozen observation, never chooses a blocked member, chooses
+the first-ranked member unless its cause is `kept`, states a margin inequality that holds, and
+breaks ties by chain index. `Router.decide` never chooses a blocked member, the legacy shortcut
+included. `score` never rises when a window's used share rises and does not change when a
+fixed-reset window's time left and duration scale together. A property that does not hold yet is
+written with `it.fails` and named after the issue that fixes it; that issue turns it into `it`.
+
+`tests/fixtures/policy-simulator.ts` is a pure loop over `evaluateObservation` in a synthetic world:
+subscriptions with a true capacity that resets whole, readings as old as a telemetry lag, a debit per
+dispatch, outside debits and a pay-per-token key that never refuses. `simulate(spec, world)` reports,
+per chain member, the turns it answered, the turns it refused (limit hits) and the mean share of its
+allowance unused at a reset, plus the pay-per-token share of answered cost and the warm sessions
+moved. A refused turn blocks nothing by itself, as for a collected provider: only the next reading
+does. `tests/policy-simulator.test.ts` pins one world's report for `ordered`, `balanced`,
+`remaining-balanced` and `diversity-balanced`. Those rows are measurements, not thresholds: a change
+that moves one replaces the row and says why.
+
+`tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
+`tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it
+carries (`fromCompiledV1`) and the frame's observation, and must serialize to its own bytes; a
+legacy entry carries no policy, so its strategy names the spec and its choice and candidate scores
+must match. The entries are recorded bytes: a change that moves one replaces it and records the
+approved cut [above](#legacy-routing-receipts). Two limits: the frames carry no dispatch heat, and a
+persisted policy never recorded its headroom cap or warm span, so `fromCompiledV1` fills both from
+today's `DEFAULTS`.
+
 Legacy `balanced` keeps its fixed 20% margin. Versioned policies support the explicit
 `switchMargin` described [here](#routing-policies-v1); cross-process anti-herding remains unimplemented.
 Neither changing the margin nor random tie-breaking alone establishes a global capacity guarantee
