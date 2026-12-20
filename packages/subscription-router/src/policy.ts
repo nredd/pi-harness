@@ -8,8 +8,18 @@ import {
 	WARM_SESSION_MS,
 } from "./diversity.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { type QuotaScore, quotaKindRank, STALE_GRACE_MS, scoreQuota, selectCandidate } from "./selection.ts";
-import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import {
+	type Knowledge,
+	type MemberObservation,
+	type Observation,
+	type SafetyFilter,
+	STALE_GRACE_MS,
+	toKnowledge,
+} from "./observation.ts";
+import { basisOf, type QuotaScore, quotaKindRank, scoreKnowledge, selectCandidate } from "./selection.ts";
+import type { UsageSnapshot } from "./usage.ts";
+
+export type { FilterResult, SafetyFilter } from "./observation.ts";
 
 export type WindowSelector = "binding" | { name: string };
 export type OrderKey =
@@ -27,15 +37,7 @@ export type PolicyV1 =
 	  }
 	| { version: 1; kind: "lexicographic"; by: OrderKey[]; switchMargin?: number; stickiness?: "none" | "continuation" };
 
-/** Unknown is explicit, never coerced to eligibility by truthiness. */
-export type FilterResult =
-	| { outcome: "pass" }
-	| { outcome: "reject"; reason: string; recheckAt?: number }
-	| { outcome: "unknown"; reason: string; rule: "pass" | "reject" };
-export interface SafetyFilter {
-	name: "registered-authenticated" | "provider-denied" | "confirmed-quota" | "cached-exhaustion";
-	result: FilterResult;
-}
+/** A chain member as a caller outside the router states it: a raw snapshot and a freshness verdict. */
 export interface PolicyMember {
 	ref: ModelRef;
 	index: number;
@@ -206,48 +208,21 @@ export function compilePolicy(profile: Profile): CompiledPolicy {
 	return result;
 }
 
-/** Every applicable window, including inactive and invalid evidence, with no sensitive snapshot fields. */
-function windows(member: PolicyMember, now: number) {
-	return (member.snapshot?.windows ?? [])
-		.filter(
-			(window) =>
-				window.scope !== "model" || window.families?.some((family) => modelMatchesFamily(member.ref.id, family)),
-		)
-		.map((window) => ({
-			name: window.name,
-			scope: window.scope,
-			usedPercent: Number.isFinite(window.usedPercent) && window.usedPercent >= 0 ? window.usedPercent : null,
-			remaining:
-				Number.isFinite(window.usedPercent) && window.usedPercent >= 0
-					? 1 - Math.min(window.usedPercent, 100) / 100
-					: null,
-			resetAt: window.resetAt !== undefined && Number.isFinite(window.resetAt) ? window.resetAt : null,
-			durationMs: window.durationMs !== undefined && Number.isFinite(window.durationMs) ? window.durationMs : null,
-			active: !(window.resetAt !== undefined && Number.isFinite(window.resetAt) && window.resetAt <= now),
-		}));
-}
-
-/** Raw remaining, deliberately independent of reset duration or time left until expiry. */
-export function remainingMetric(member: PolicyMember, selector: WindowSelector, now: number): Metric {
-	const snapshot = member.snapshot;
-	if (!snapshot) return { kind: "unknown", reason: "usage missing" };
-	if (snapshot.status !== "available" && snapshot.status !== "stale")
-		return { kind: "unknown", reason: `usage ${snapshot.status}` };
-	const expired = !member.fresh;
-	if (expired && Math.max(0, now - snapshot.retrievedAt) > STALE_GRACE_MS)
-		return { kind: "unknown", reason: "usage stale" };
-	const selected = windows(member, now).filter(
-		(window) => window.active && window.remaining !== null && (selector === "binding" || window.name === selector.name),
+/** Raw remaining over observed windows, deliberately independent of reset duration or time left until expiry. */
+function remainingOf(knowledge: Knowledge, selector: WindowSelector): Metric {
+	if (knowledge.unknown !== undefined) return { kind: "unknown", reason: knowledge.unknown };
+	const selected = knowledge.windows.flatMap((window) =>
+		window.active && window.used !== null && (selector === "binding" || window.name === selector.name)
+			? [{ window, remaining: 1 - Math.min(window.used, 100) / 100 }]
+			: [],
 	);
 	if (!selected.length) {
-		if (!expired && snapshot.credits?.unlimited) {
-			return { kind: "measured", value: 1, limiters: ["unlimited"] };
-		}
+		if (knowledge.unlimited) return { kind: "measured", value: 1, limiters: ["unlimited"] };
 		return { kind: "unknown", reason: "no applicable active windows" };
 	}
-	const value = Math.min(...selected.map((window) => window.remaining as number));
-	const limiting = selected.filter((window) => window.remaining === value);
-	const bases = limiting.map((w) => snapshot.windows.find((rw) => rw.name === w.name)?.basis);
+	const value = Math.min(...selected.map(({ remaining }) => remaining));
+	const limiting = selected.filter(({ remaining }) => remaining === value).map(({ window }) => window);
+	const bases = limiting.map((window) => basisOf(window.measurement));
 	const basis = bases.includes("inferred") ? "inferred" : bases.includes("observed") ? "observed" : undefined;
 	return {
 		kind: "measured",
@@ -257,55 +232,42 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 	};
 }
 
+/** `remainingOf` one hand-stated member. */
+export function remainingMetric(member: PolicyMember, selector: WindowSelector, now: number): Metric {
+	return remainingOf(toKnowledge(member.snapshot, member.ref.id, now, member.fresh), selector);
+}
+
 /** Damped reset-aware headroom and diversity-weighted metric for `diversity-balanced`. */
 function diversityMetrics(
-	member: PolicyMember,
+	member: MemberObservation,
 	now: number,
 	diversity: ReadonlyMap<string, DiversityState> | undefined,
 	halfLifeMs: number,
 ): { metric: Metric; unpenalized: Metric; lastRoutedAt?: number } {
 	const group = member.quotaGroup ?? member.ref.provider;
 	const state = diversity?.get(group);
-	const snapshot = member.snapshot;
-	if (!snapshot) {
-		const unknown: Metric = { kind: "unknown", reason: "usage missing" };
-		return { metric: unknown, unpenalized: unknown, lastRoutedAt: state?.lastRoutedAt };
-	}
-	if (snapshot.status !== "available" && snapshot.status !== "stale") {
-		const unknown: Metric = { kind: "unknown", reason: `usage ${snapshot.status}` };
-		return { metric: unknown, unpenalized: unknown, lastRoutedAt: state?.lastRoutedAt };
-	}
-	const expired = !member.fresh;
-	if (expired && Math.max(0, now - snapshot.retrievedAt) > STALE_GRACE_MS) {
-		const unknown: Metric = { kind: "unknown", reason: "usage stale" };
+	const { knowledge } = member;
+	if (knowledge.unknown !== undefined) {
+		const unknown: Metric = { kind: "unknown", reason: knowledge.unknown };
 		return { metric: unknown, unpenalized: unknown, lastRoutedAt: state?.lastRoutedAt };
 	}
 	let bestHeadroom: number | undefined;
 	let limiter: string | undefined;
 	let basis: "observed" | "inferred" | undefined;
-	for (const w of snapshot.windows) {
-		if (w.scope === "model" && !w.families?.some((family) => modelMatchesFamily(member.ref.id, family))) continue;
-		if (w.resetAt !== undefined && Number.isFinite(w.resetAt) && w.resetAt <= now) continue;
-		if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0) continue;
-		const remaining = 1 - Math.min(w.usedPercent, 100) / 100;
-		const duration = w.durationMs;
+	for (const w of knowledge.windows) {
+		if (!w.active || w.used === null) continue;
+		const remaining = 1 - Math.min(w.used, 100) / 100;
 		const timeLeft =
-			w.resetAt !== undefined &&
-			Number.isFinite(w.resetAt) &&
-			duration !== undefined &&
-			Number.isFinite(duration) &&
-			duration > 0
-				? (w.resetAt - now) / duration
-				: 1;
+			w.resetAt !== null && w.durationMs !== null && w.durationMs > 0 ? (w.resetAt - now) / w.durationMs : 1;
 		const headroom = dampedHeadroom(remaining, timeLeft);
 		if (bestHeadroom === undefined || headroom < bestHeadroom) {
 			bestHeadroom = headroom;
 			limiter = w.name;
-			basis = w.basis === "observed" || w.basis === "inferred" ? w.basis : undefined;
+			basis = basisOf(w.measurement);
 		}
 	}
 	if (bestHeadroom === undefined) {
-		if (!expired && snapshot.credits?.unlimited) {
+		if (knowledge.unlimited) {
 			bestHeadroom = 1;
 			limiter = "unlimited";
 		} else {
@@ -355,26 +317,22 @@ function marginBasis(best: QuotaScore, incumbent: QuotaScore, switchMargin: numb
 }
 
 /**
- * Evaluate captured safety verdicts, sticky boundary, lex order and prompt hysteresis in that order. Returns the
- * serialized v1 `evaluation` plus what a `Decision` adds beside it: the `cause` and the chosen member's `score`
- * under the comparison that selected it (diagnostic only where chain order alone ranks). `cause` never says
- * `switched`: the caller knows the request's real previous model (`Router.decide`).
+ * Evaluate one observation: captured safety verdicts, sticky boundary, lex order and prompt hysteresis in that
+ * order. Returns the serialized v1 `evaluation` plus what a `Decision` adds beside it: the `cause` and the chosen
+ * member's `score` under the comparison that selected it (diagnostic only where chain order alone ranks). `cause`
+ * never says `switched`: the caller knows the request's real previous model (`Router.decide`).
  */
-export function evaluateDecision(
-	policy: CompiledPolicy,
-	members: readonly PolicyMember[],
-	now: number,
-	context: PolicyContext,
-) {
+export function evaluateObservation(policy: CompiledPolicy, observation: Observation, context: PolicyContext) {
+	const { at: now, members } = observation;
 	const isDiversity = policy.by[0]?.metric === "diversity-headroom";
 	const halfLifeMs = policy.halfLifeMs ?? DEFAULT_HALF_LIFE_MS;
 	const unpenalizedByModel = new Map<string, { metric: Metric; lastRoutedAt?: number }>();
 	const rows = members.map((member) => {
-		const snapshot = member.snapshot;
-		const legacyScore = scoreQuota(member.ref, snapshot, now, member.fresh);
+		const { reading, windows } = member.knowledge;
+		const legacyScore = scoreKnowledge(member.knowledge, now);
 		let metric: Metric | undefined;
 		if (policy.by[0]?.metric === "remaining") {
-			metric = remainingMetric(member, policy.by[0].window, now);
+			metric = remainingOf(member.knowledge, policy.by[0].window);
 		} else if (isDiversity) {
 			const div = diversityMetrics(member, now, context.diversity, halfLifeMs);
 			metric = div.metric;
@@ -388,14 +346,23 @@ export function evaluateDecision(
 				({ result }) => result.outcome === "pass" || (result.outcome === "unknown" && result.rule === "pass"),
 			),
 			snapshot: {
-				status: snapshot?.status ?? "missing",
-				ageMs: snapshot ? Math.max(0, now - snapshot.retrievedAt) : null,
-				expiresAt: snapshot?.expiresAt ?? null,
+				status: reading?.status ?? "missing",
+				ageMs: reading ? Math.max(0, now - reading.retrievedAt) : null,
+				expiresAt: reading?.expiresAt ?? null,
 				ttlMs: 300_000,
 				graceMs: STALE_GRACE_MS,
-				futureRetrieval: snapshot ? snapshot.retrievedAt > now : false,
+				futureRetrieval: reading ? reading.retrievedAt > now : false,
 			},
-			windows: windows(member, now),
+			// Inactive and invalid evidence is listed too.
+			windows: windows.map((window) => ({
+				name: window.name,
+				scope: window.scope,
+				usedPercent: window.used,
+				remaining: window.used === null ? null : 1 - Math.min(window.used, 100) / 100,
+				resetAt: window.resetAt,
+				durationMs: window.durationMs,
+				active: window.active,
+			})),
 			legacyScore,
 			tuple: metric
 				? [metric, member.index]
@@ -511,6 +478,20 @@ export function evaluateDecision(
 				: { kind: "ranked-first" };
 	const metric = ranking ?? selected.metric;
 	return { evaluation, cause, score: metric ? metricScore(metric) : selected.legacyScore };
+}
+
+/** `evaluateObservation` of hand-stated members, each projected by `toKnowledge` at `now`. */
+export function evaluateDecision(
+	policy: CompiledPolicy,
+	members: readonly PolicyMember[],
+	now: number,
+	context: PolicyContext,
+) {
+	const observed = members.map(({ snapshot, fresh, ...member }) => ({
+		...member,
+		knowledge: toKnowledge(snapshot, member.ref.id, now, fresh),
+	}));
+	return evaluateObservation(policy, { at: now, members: observed }, context);
 }
 
 /** The serialized v1 evaluation alone: what `router:decision` entries and `/router explain` carry. */

@@ -15,15 +15,20 @@ import { type AllowanceCooldown, PROVIDER_DENIED, type ProviderDenialLatch } fro
 import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseAdmitRef, refKey, sameModel } from "./model-ref.ts";
 import {
+	type FilterResult,
+	type MemberObservation,
+	type Observation,
+	type SafetyFilter,
+	toKnowledge,
+} from "./observation.ts";
+import {
 	compilePolicy,
 	type DecisionCause,
-	evaluateDecision,
+	evaluateObservation,
 	evaluatePolicy,
 	metricScore,
 	type PolicyContext,
 	type PolicyEvaluation,
-	type PolicyMember,
-	type SafetyFilter,
 } from "./policy.ts";
 import { formatScore, type QuotaScore } from "./selection.ts";
 import { isFreshReading, type UsageDecision, type UsageSnapshot } from "./usage.ts";
@@ -273,6 +278,12 @@ export function canWait(exhaustion: Exhaustion | undefined, resetAt: number | un
 	return exhaustion?.maxWaitMs === undefined || resetAt - now <= exhaustion.maxWaitMs;
 }
 
+/** The first rejecting verdict among `filters`, if any. */
+function rejection(filters: readonly SafetyFilter[]): Extract<FilterResult, { outcome: "reject" }> | undefined {
+	for (const { result } of filters) if (result.outcome === "reject") return result;
+	return undefined;
+}
+
 /** Stateless over requests; all quota state lives in the shared tracker and usage cache. */
 export class Router {
 	constructor(
@@ -292,19 +303,22 @@ export class Router {
 		return first;
 	}
 
-	/** Why `model` is blocked, or undefined when it is eligible. */
-	blockedBy(model: ModelRef, env?: RouteEnv): { reason: string; resetAt?: number } | undefined {
+	/**
+	 * Why `model` is blocked, or undefined when it is eligible: the quota verdicts `observe` captures for a chain
+	 * member, for one physical model. `at` is the caller's clock read when it already has one.
+	 */
+	blockedBy(model: ModelRef, env?: RouteEnv, at = this.now()): { reason: string; resetAt?: number } | undefined {
 		if (this.tracker.isDenied(model.provider)) return { reason: PROVIDER_DENIED };
 		let cooldown: { resetAt?: number } | undefined;
 		if (this.cooldowns) {
 			const resolved = env?.resolve(model);
 			if (resolved && env?.isSubscriptionOAuth?.(resolved) === true) {
 				const group = env.quotaGroup?.(resolved) ?? model.provider;
-				cooldown = this.cooldowns.blocking(group, this.now());
+				cooldown = this.cooldowns.blocking(group, at);
 			}
 		}
-		const rejection = this.quotaFilters(model, cooldown).find(({ result }) => result.outcome === "reject")?.result;
-		return rejection?.outcome === "reject" ? { reason: rejection.reason, resetAt: rejection.recheckAt } : undefined;
+		const rejected = rejection(this.quotaFilters(model, cooldown));
+		return rejected && { reason: rejected.reason, resetAt: rejected.recheckAt };
 	}
 
 	/** Shared capture for admission, legacy affinity and policy selection, in historical dependency order. */
@@ -355,14 +369,16 @@ export class Router {
 		if (provider === ROUTER_PROVIDER) {
 			const profile = profiles.get(id);
 			if (!profile) return { ok: true };
-			const decision = this.decide(profile, env);
+			const at = this.now();
+			const decision = this.decide(profile, env, FRESH_DISPATCH, at);
 			if (decision.chosen) return { ok: true, resolvedModel: refKey(decision.chosen.entry) };
 			if (!decision.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
-			return { ok: false, resetAt: decision.resetAt, wait: canWait(profile.exhaustion, decision.resetAt, this.now()) };
+			return { ok: false, resetAt: decision.resetAt, wait: canWait(profile.exhaustion, decision.resetAt, at) };
 		}
-		const blocked = this.blockedBy({ provider, id }, env);
+		const at = this.now();
+		const blocked = this.blockedBy({ provider, id }, env, at);
 		if (!blocked) return { ok: true, resolvedModel: ref };
-		return { ok: false, resetAt: blocked.resetAt, wait: canWait(undefined, blocked.resetAt, this.now()) };
+		return { ok: false, resetAt: blocked.resetAt, wait: canWait(undefined, blocked.resetAt, at) };
 	}
 
 	/**
@@ -370,68 +386,88 @@ export class Router {
 	 * `decide`: this stays public as the result the legacy oracle compares.
 	 */
 	pick(profile: Profile, env: RouteEnv, incumbent?: ModelRef, context: PolicyContext = { reason: "user" }): PickResult {
-		return this.score(profile, env, incumbent, context).picked;
+		return this.score(profile, this.observe(profile, env), incumbent, context).picked;
 	}
 
-	/** One capture of every chain entry and one policy evaluation, in the dependency order the differential test pins. */
-	private score(
-		profile: Profile,
-		env: RouteEnv,
-		incumbent: ModelRef | undefined,
-		context: PolicyContext,
-	): { picked: PickResult; cause: DecisionCause; score?: QuotaScore } {
-		const blocked: Ineligible[] = [];
-		const candidates: Candidate[] = [];
-		const members: PolicyMember[] = [];
-		const now = this.now();
-		for (const [index, entry] of profile.chain.entries()) {
+	/**
+	 * The only impure read of a decision: one clock read (`at`, or the caller's), then every chain entry's denial,
+	 * registry, cooldown and cached-usage state in the dependency order the differential test pins. Everything a
+	 * decision derives afterwards, it derives from this record.
+	 */
+	observe(profile: Profile, env: RouteEnv, at = this.now()): Observation {
+		const captured = profile.chain.map((entry, index) => {
 			const filters: SafetyFilter[] = [];
-			const member: PolicyMember = { ref: entry, index, filters, fresh: false };
-			members.push(member);
+			const member: Omit<MemberObservation, "knowledge"> & { snapshot?: UsageSnapshot } = {
+				ref: entry,
+				index,
+				filters,
+			};
 			if (this.tracker.isDenied(entry.provider)) {
 				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: PROVIDER_BLOCKED } });
-				blocked.push({ entry, reason: PROVIDER_BLOCKED, quota: false, terminal: true });
-				continue;
+				return member;
 			}
 			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
 			const model = env.resolve(entry);
-			filters.push({
-				name: "registered-authenticated",
-				result: model
-					? { outcome: "pass" }
-					: { outcome: "reject", reason: "not available (unknown model or no credentials)" },
-			});
 			if (!model) {
-				blocked.push({ entry, reason: "not available (unknown model or no credentials)", quota: false });
+				filters.push({
+					name: "registered-authenticated",
+					result: { outcome: "reject", reason: "not available (unknown model or no credentials)" },
+				});
 				for (const name of ["confirmed-quota", "cached-exhaustion"] as const)
 					filters.push({
 						name,
 						result: { outcome: "unknown", reason: "not evaluated after registry rejection", rule: "reject" },
 					});
-				continue;
+				return member;
 			}
-			// Preserve historical resolve -> tracker -> usage -> peek ordering and each dependency's clock.
+			member.model = model;
+			filters.push({ name: "registered-authenticated", result: { outcome: "pass" } });
+			// Preserve historical resolve -> tracker -> usage -> peek ordering.
 			const group = env.quotaGroup?.(model) ?? model.provider;
 			if (env.quotaGroup) member.quotaGroup = group;
 			const subOAuth = env.isSubscriptionOAuth?.(model) === true;
-			const cooldown = subOAuth ? this.cooldowns?.blocking(group, this.now()) : undefined;
+			const cooldown = subOAuth ? this.cooldowns?.blocking(group, at) : undefined;
 			filters.push(...this.quotaFilters(model, cooldown));
-			const rejection = filters.find(({ result }) => result.outcome === "reject")?.result;
-			if (rejection?.outcome === "reject")
-				blocked.push({ entry, reason: rejection.reason, resetAt: rejection.recheckAt, quota: true });
-			else {
-				const snapshot = profile.policy ? member.snapshot : this.usage.peek?.(model.provider);
-				member.snapshot = snapshot;
+			// A legacy profile reads usage only for a member it can still choose.
+			if (!profile.policy && !rejection(filters)) member.snapshot = this.usage.peek?.(model.provider);
+			return member;
+		});
+		// Freshness is observed once per member, after every dependency has been read.
+		return {
+			at,
+			members: captured.map(({ snapshot, ...member }) => ({
+				...member,
+				knowledge: toKnowledge(snapshot, member.ref.id, at, snapshot ? isFreshReading(snapshot, at) : false),
+			})),
+		};
+	}
+
+	/** One policy evaluation of one observation, in the result shapes `pick` and `decide` return. */
+	private score(
+		profile: Profile,
+		observation: Observation,
+		incumbent: ModelRef | undefined,
+		context: PolicyContext,
+	): { picked: PickResult; cause: DecisionCause; score?: QuotaScore } {
+		const { at: now, members } = observation;
+		const blocked: Ineligible[] = [];
+		const candidates: Candidate[] = [];
+		for (const member of members) {
+			const entry = profile.chain[member.index] as ChainEntry;
+			const rejected = rejection(member.filters);
+			const { reading } = member.knowledge;
+			if (!rejected)
 				candidates.push({
 					entry,
-					model,
+					// Only a resolved model passes every filter.
+					model: member.model as Model<Api>,
 					score: { kind: "fallback", reason: "not scored" },
-					...(snapshot ? { ageMs: Math.max(0, now - snapshot.retrievedAt) } : {}),
+					...(reading ? { ageMs: Math.max(0, now - reading.retrievedAt) } : {}),
 				});
-			}
-		}
-		for (const member of members) {
-			member.fresh = member.snapshot ? isFreshReading(member.snapshot, now) : false;
+			else if (member.filters[0]?.name === "provider-denied")
+				blocked.push({ entry, reason: rejected.reason, quota: false, terminal: true });
+			else if (!member.model) blocked.push({ entry, reason: rejected.reason, quota: false });
+			else blocked.push({ entry, reason: rejected.reason, resetAt: rejected.recheckAt, quota: true });
 		}
 		const compiled = compilePolicy(profile);
 		const diversity =
@@ -439,7 +475,7 @@ export class Router {
 			(compiled.by[0]?.metric === "diversity-headroom"
 				? this.diversity?.snapshot(now, compiled.halfLifeMs)
 				: undefined);
-		const { evaluation, cause, score } = evaluateDecision(compiled, members, now, {
+		const { evaluation, cause, score } = evaluateObservation(compiled, observation, {
 			...context,
 			...(diversity ? { diversity } : {}),
 			previous: incumbent ? refKey(incumbent) : context.previous,
@@ -467,9 +503,10 @@ export class Router {
 	/**
 	 * The one routing decision for `request` (default: a fresh dispatch) on cached data. Never records, never writes
 	 * heat and never throws for exhaustion: consumers act on the record. Legacy continuations and balanced direct
-	 * calls keep an eligible `previous` without scoring, so the pinned dependency call order holds.
+	 * calls keep an eligible `previous` without scoring, so the pinned dependency call order holds. Reads the clock
+	 * once (`at`, or the caller's read) for the shortcut and the observation alike.
 	 */
-	decide(profile: Profile, env: RouteEnv, request: DecisionRequest = FRESH_DISPATCH): Decision {
+	decide(profile: Profile, env: RouteEnv, request: DecisionRequest = FRESH_DISPATCH, at = this.now()): Decision {
 		const { reason, previous } = request;
 		const base = {
 			profile: profile.id,
@@ -483,7 +520,7 @@ export class Router {
 			previous
 		) {
 			const entry = profile.chain.find((item) => sameModel(item, previous));
-			if (entry && !this.blockedBy(previous, env)) {
+			if (entry && !this.blockedBy(previous, env, at)) {
 				const model = env.resolve(entry);
 				if (model)
 					return {
@@ -497,7 +534,7 @@ export class Router {
 		}
 		const { picked, cause, score } = this.score(
 			profile,
-			env,
+			this.observe(profile, env, at),
 			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
 			profile.policy ? { reason, previous: previous ? refKey(previous) : undefined } : { reason: "user" },
 		);

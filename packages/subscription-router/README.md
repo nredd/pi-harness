@@ -506,8 +506,9 @@ they cannot be revived by a clock rollback. A single verdict (`isFreshReading`; 
 exit: cache reuse, a read that completes (one that resolves after its budget is returned `stale`, never
 `available`), the deadline fallback, the commit of a no-reset block (its freshness deadline is separate from the
 new block's backoff), and scoring. The verdict travels with the snapshot, so another loaded copy of the module
-agrees across a wall-only step; only timestamp-only snapshots fall back to `wallFresh`. Scorers
-(`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take the caller's captured observation (`fresh`) and
+agrees across a wall-only step; only timestamp-only snapshots fall back to `wallFresh`. `Router.observe`
+takes the verdict once per member and `toKnowledge` folds it into the member's knowledge; scorers
+(`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take that captured verdict (`fresh`) and
 never read a clock for it. Failed refreshes still make cached usage stale.
 
 A read with a `notBefore` boundary needs live data read after the failure: a cached or in-flight read from before the
@@ -746,7 +747,7 @@ just-expired provider below any fresh measured one, i.e. it always favoured whic
 chain entry happened to have fresh data (usually `chain[0]`).
 
 Now a stale or TTL-expired snapshot whose `retrievedAt` is at most `STALE_GRACE_MS`
-(15 minutes, `selection.ts`) old scores as measured, normally, with `stale: <age>`
+(15 minutes, `observation.ts`) old scores as measured, normally, with `stale: <age>`
 attached to the score. Reduced trust is structural, not numeric: it is flagged in
 `/router status` and the decision log, it is never unlimited (unlimited requires fresh
 data), and failed reads (`error`/`unavailable`) are still fallback. No discount is
@@ -776,6 +777,19 @@ the chosen model, every candidate and blocked entry, the v1 evaluation, a `cause
 observation and one request they cannot disagree. `toLegacyDecision` and `toEvaluationV1`
 turn it into the `router:decision` entry and the `/router explain` JSON, bytes unchanged.
 Legacy `/router explain` still re-reads blocked members' cached usage for display.
+
+A decision is computed from one [`Observation`](src/observation.ts). `Router.observe` is its only
+impure read: one clock read, then each chain entry's denial, registry, cooldown and cached-usage
+state, in the dependency order the differential test pins. `toKnowledge` projects each cached
+`UsageSnapshot` onto the member's model: the applicable windows (`used`, `resetAt`, `durationMs`,
+a `measurement` of `reported`, `declared` or `estimated`, and `blocks`) and whether the reading can
+rank at all. It holds the only implementation of window applicability, of the `usedPercent >= 100`
+rule and of the stale-grace gate; `scoreQuota`, `remainingMetric`, the `diversity-balanced` metric
+and `UsageService.decisionFor` all read it. `Router.decide`, `Router.blockedBy` and admission pass
+their one clock read along. Two reads stay outside it: a legacy `router:decision` record is stamped
+when it is recorded, and `UsageService` reads its own transport clock in `peek` and `decisionFor`,
+where the monotonic freshness and reset deadlines are latched. `UsageSnapshot` remains the collector
+and `view.json` contract.
 
 [`Router.pick`](src/router.ts), the scoring stage of `decide`, first filters unresolved models, missing credentials,
 tracker blocks and cached exhausted applicable windows. Scores never deny admission.
