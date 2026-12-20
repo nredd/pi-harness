@@ -72,7 +72,7 @@ describe("agentRowSummary", () => {
 			writtenChars: 0,
 		};
 		const line = agentRowSummary(makeDetails(), live(record, activityWith(call)), theme, NOW);
-		expect(line).toMatch(/ thinking · 12s · 3\.2k token$/);
+		expect(line).toMatch(/ thinking · 12s · 3\.2k tokens$/);
 	});
 
 	it.each([
@@ -90,7 +90,7 @@ describe("agentRowSummary", () => {
 			for (const width of [undefined, 140, 80]) {
 				const line = agentRowSummary(details, live(makeRecord(), activity), theme, NOW, width);
 				const hint = status === "running" ? " · (ctrl+b to run in background)" : "";
-				expect(line.slice(2)).toBe(`${text} · 12s · 3.2k token${hint}`);
+				expect(line.slice(2)).toBe(`${text} · 12s · 3.2k tokens${hint}`);
 			}
 		}
 	});
@@ -101,7 +101,7 @@ describe("agentRowSummary", () => {
 		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toContain("thinking…");
 		record.status = "completed";
 		record.completedAt = NOW - 2_000;
-		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k token");
+		expect(agentRowSummary(makeDetails(), view, theme, NOW)).toBe("✓ done · 10s · 3.2k tokens");
 	});
 
 	it("does not claim a launch is still running without a live record", () => {
@@ -131,7 +131,7 @@ describe("agentRowSummary", () => {
 
 	it("trusts a terminal result over a stale record", () => {
 		const record = makeRecord({ status: "running" });
-		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k token" });
+		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k tokens" });
 		expect(agentRowSummary(details, live(record), theme, NOW)).toMatch(/^◐ wrapped up \(turn limit\)/);
 	});
 
@@ -244,7 +244,7 @@ describe("AgentResultView", () => {
 	});
 
 	const record = makeRecord({ status: "completed", completedAt: NOW - 1, outputFile: "/tmp/t/a1.output" });
-	const details = makeDetails({ status: "completed", durationMs: 12_000, tokens: "3.2k token" });
+	const details = makeDetails({ status: "completed", durationMs: 12_000, tokens: "3.2k tokens" });
 
 	it("collapses to the summary alone", () => {
 		const lines = new AgentResultView(details, "the full report", false, live(record), theme).render(120);
@@ -495,11 +495,11 @@ describe("quiet Agent rows", () => {
 	});
 
 	it("draws running, settled, failed and resumed rows muted with one accent at 140, 80 and 54 columns", () => {
-		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "13.8k token" });
+		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "13.8k tokens" });
 		const failed = makeDetails({ status: "error", error: "timeout", durationMs: 4_000, tokens: "" });
 		// The bullet carries the state, so the row has no `Interacted with` and no status icon.
 		const head = `<accent>Explore</>${muted(" @reader")}  ${muted("Count test files")}${muted(" · ")}`;
-		const stats = "<dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k token</>";
+		const stats = "<dim>done</> <dim>·</> <dim>3s</> <dim>·</> <dim>13.8k tokens</>";
 		for (const width of [140, 80]) {
 			expect(show(quietRow(settled, undefined).render(width)[0])).toBe(`   <success>●</> ${head}${stats}`);
 			expect(show(quietRow(failed, undefined).render(width)[0])).toBe(
@@ -517,7 +517,7 @@ describe("quiet Agent rows", () => {
 		);
 		// Crowded, the description gives way before the state and its statistics.
 		expect(show(quietRow(settled, undefined).render(54)[0])).toBe(
-			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Coun…${muted(" · ")}${stats}`,
+			`   <success>●</> <accent>Explore</>${muted(" @reader")}  <muted>Cou…${muted(" · ")}${stats}`,
 		);
 		const running = quietRow(makeDetails({ status: "running" }), makeRecord());
 		const resumed = quietRow(settled, undefined, " agent-1");
@@ -528,15 +528,15 @@ describe("quiet Agent rows", () => {
 				return plain(line);
 			});
 		expect(rows(running)).toEqual([
-			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k token",
-			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k token",
-			"   ○ Explore @reader · thinking… · 12s · 3.2k token",
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k tokens",
+			"   ○ Explore @reader  Count test files · thinking… · 12s · 3.2k tokens",
+			"   ○ Explore @reader · thinking… · 12s · 3.2k tokens",
 		]);
 		expect(show(running.render(140)[0])).toContain(`${muted(" · ")}<dim>thinking…</>`);
 		expect(rows(resumed)).toEqual([
-			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
-			"   ● Explore agent-1  Count test files · done · 3s · 13.8k token",
-			"   ● Explore agent-1  Coun… · done · 3s · 13.8k token",
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k tokens",
+			"   ● Explore agent-1  Count test files · done · 3s · 13.8k tokens",
+			"   ● Explore agent-1  Cou… · done · 3s · 13.8k tokens",
 		]);
 	});
 
@@ -558,7 +558,7 @@ describe("quiet Agent rows", () => {
 			status: "error",
 			error: "timeout ".repeat(40),
 			durationMs: 4_000,
-			tokens: "9k token",
+			tokens: "9k tokens",
 		});
 		const settled = makeDetails({ status: "completed", durationMs: 3_000, tokens: "" });
 		const describe = real.fg("muted", "Count the test files of every package in the repository");

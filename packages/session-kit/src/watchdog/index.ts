@@ -62,6 +62,15 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let wasParked = false;
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
+	/** Why `resume` cannot arm `current` now and what to do instead, or `undefined` when it can. */
+	const resumeRefusal = (ctx: ExtensionContext, current: WatchdogState): string | undefined => {
+		// Terminal either way; only a `complete` receipt stops an assignment without the command.
+		if (current.status === "stopped")
+			return `the assignment ${current.receipt?.result === "complete" ? "is complete" : "was stopped"}. Start a new /orchestrator to re-arm it`;
+		if (planModeActive(ctx)) return "Plan mode is active. Leave Plan mode, then resume";
+		if (coordination(pi).quotaParked.size > 0) return "quota is parked. It wakes without a resume when the park lifts";
+		return undefined;
+	};
 	// The tool schema can be deferred, so the wake text carries both exact argument shapes.
 	const prompt = (): string =>
 		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with exactly {"action":"status"}, then send the "reconcile" object it returns with "result" added: {"action":"reconcile","assignment":"<returned string>","epoch":<returned integer, not a string>,"result":${RECONCILIATIONS.map((r) => `"${r}"`).join("|")}}. Send no other fields. Status only reads the previous receipt; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
@@ -387,7 +396,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				return ctx.ui.notify("orchestrator watchdog stopped", "info");
 			}
 			if (args.trim() === "resume") {
-				if (!eligible(ctx) || state.status === "stopped") return ctx.ui.notify("cannot resume watchdog", "error");
+				const refusal = resumeRefusal(ctx, state);
+				if (refusal) return ctx.ui.notify(`cannot resume watchdog: ${refusal}`, "error");
 				state = unblock(resume(state));
 				reschedule();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");

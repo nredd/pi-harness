@@ -203,7 +203,7 @@ describe("custom agent color runtime surfaces", () => {
 							description: "Review this change",
 							subagentType: TYPE,
 							toolUses: 1,
-							tokens: "1.0k token",
+							tokens: "1.0k tokens",
 							durationMs: 1000,
 							status: "completed",
 						},

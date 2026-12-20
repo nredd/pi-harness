@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.ts";
+import { bootPi, ctx, hermeticDir } from "./fixtures/boot-extension.ts";
 
 function agentTool() {
 	return registeredTool("Agent");
@@ -74,5 +75,58 @@ describe("Agent tool invocation error rendering", () => {
 
 		expect(output).toContain("Unstructured Agent result.");
 		expect(output).not.toContain("Aborted (max turns exceeded)");
+	});
+});
+
+describe("Agent row bullet for a rejected dispatch", () => {
+	const inked = {
+		fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as any;
+
+	/** The collapsed row stock Pi draws: the call line, sharing its state with the result. */
+	function row(tool: any, args: Record<string, unknown>, result?: any): string {
+		const state = {};
+		if (result) tool.renderResult(result, { expanded: false, isPartial: false }, inked, { isError: false, state });
+		return tool.renderCall(args, inked, { isPartial: !result, isError: false, state }).render(120)[0];
+	}
+
+	it("draws the failure bullet, where a refusal looked like a run that was still going", async () => {
+		const hermetic = hermeticDir();
+		try {
+			const { pi, tools, lifecycle } = bootPi();
+			subagentsExtension(pi);
+			const c = ctx({ sessionManager: { getSessionId: vi.fn(() => "rejected-row"), getBranch: vi.fn(() => []) } });
+			await lifecycle.get("session_start")?.({}, c);
+			const tool = tools.get("Agent");
+			const args = { prompt: "sweep", description: "nightly sweep", subagent_type: "general-purpose" };
+			const call = (extra: Record<string, unknown>) =>
+				tool.execute("tc", { ...args, schedule: "0 3 * * * *", ...extra }, undefined, undefined, c);
+
+			// Refused before anything was registered or spawned.
+			const refused = await call({ inherit_context: true });
+			expect(refused.content[0].text).toContain("Cannot combine `schedule` with `inherit_context`");
+			expect(row(tool, args, refused)).toContain("<error>●</error> ");
+			expect(row(tool, args, refused)).not.toContain("○");
+
+			// A call still running, and a schedule that was accepted, keep the pending bullet.
+			expect(row(tool, args)).toContain("<muted>○</muted> ");
+			const accepted = await call({});
+			expect(accepted.content[0].text).toContain("Scheduled");
+			expect(row(tool, args, accepted)).toContain("<muted>○</muted> ");
+			await lifecycle.get("session_shutdown")?.();
+		} finally {
+			hermetic.restore();
+		}
+	});
+
+	it("still shows the refusal text under the row", () => {
+		const output = render(agentTool(), {
+			content: [{ type: "text", text: "Cannot combine `schedule` with `required_tools`." }],
+			isError: false,
+			details: { rejected: true },
+		});
+		expect(output).toContain("Cannot combine `schedule` with `required_tools`.");
 	});
 });

@@ -72,7 +72,7 @@ describe("cost display", () => {
 			expect(text).toContain("~$0.0123");
 			// Comma-joined with the rest, not glued to the token count with the "·"
 			// that the widget uses — the separator belongs to the surface.
-			expect(text).toMatch(/1\.2k token, ~\$0\.0123/);
+			expect(text).toMatch(/1\.2k tokens, ~\$0\.0123/);
 		});
 
 		it("says nothing when the setting is off", async () => {
@@ -87,7 +87,7 @@ describe("cost display", () => {
 			runSpending(0);
 
 			const text = textOf(await spawn(tools));
-			expect(text).toContain("1.2k token"); // tokens are still exact
+			expect(text).toContain("1.2k tokens"); // tokens are still exact
 			expect(text).not.toContain("$");
 		});
 	});
@@ -220,7 +220,7 @@ describe("cost display", () => {
 			const { pi } = boot({ showCost: true });
 			const out = render(pi, { ...agent("first", 1000, 0.01), others: [agent("second", 3000, 0.02)] });
 
-			expect(out).toContain("4.0k token · ~$0.03 in total");
+			expect(out).toContain("4.0k tokens · ~$0.03 in total");
 		});
 
 		it("does not total a single agent — the line above already says it", () => {

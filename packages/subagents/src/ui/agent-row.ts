@@ -102,6 +102,17 @@ export function formatInteractionIdentity(resolvedHandle: string | undefined, ra
 	return ` ${resolvedHandle || candidate.startsWith("@") ? "@" : ""}${clean}`;
 }
 
+/**
+ * The details of a dispatch refused before anything spawned or was scheduled. There is no
+ * run to describe, so they say only that it was rejected; the reason is the result text.
+ */
+export const REJECTED_DISPATCH = { rejected: true } as const;
+
+/** Whether tool-result details, live or read back from a saved session, are {@link REJECTED_DISPATCH}. */
+export function isRejectedDispatch(details: unknown): boolean {
+	return (details as Partial<typeof REJECTED_DISPATCH> | undefined)?.rejected === true;
+}
+
 /** Whether the row still has something live to show. */
 export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
@@ -169,16 +180,22 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 /**
  * The status bullet that leads a quiet `Agent` row, in the shapes and colors of collapsed
  * tool activity: `○` muted while the run is live or its result has not arrived, `●` in the
- * success color once it finished, in the error color when it failed, and dim when it was
- * stopped or its outcome is unknown.
+ * success color once it finished, in the error color when it failed or the dispatch was
+ * `rejected`, and dim when it was stopped or its outcome is unknown.
  */
-export function agentRowBullet(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): string {
+export function agentRowBullet(
+	details: AgentDetails | undefined,
+	live: AgentRowLive,
+	theme: Theme,
+	rejected = false,
+): string {
+	if (rejected) return rowBullet(theme, "failed");
 	if (!details) return rowBullet(theme, "live");
 	return rowBullet(theme, statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0).tone);
 }
 
 /**
- * `✓ done · 12s · 33.8k token`: the first line of the result, and half of the
+ * `✓ done · 12s · 33.8k tokens`: the first line of the result, and half of the
  * folded row. The one duration is always the agent's total elapsed time; a
  * running row names its activity without a time of its own (`thinking · 38s`).
  * A row led by {@link agentRowBullet} passes `icon: false`, so the state shows once.

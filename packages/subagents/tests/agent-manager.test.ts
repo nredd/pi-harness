@@ -3375,25 +3375,25 @@ describe("AgentManager.ownedPending", () => {
 				}),
 		);
 		manager = new AgentManager(undefined, 1);
-		expect(manager.ownedPending()).toEqual({ notifying: 0, silent: 0 });
+		expect(manager.ownedPending()).toEqual({ notifying: 0, silent: 0, ids: [] });
 
 		const spawn = (extra: Record<string, unknown>) =>
 			manager.spawn(mockPi, mockCtx, "general-purpose", "p", { description: "p", isBackground: true, ...extra });
 		const holder = spawn({});
-		expect(manager.ownedPending()).toEqual({ notifying: 1, silent: 0 });
-		spawn({}); // queued behind the one-slot pool
+		expect(manager.ownedPending()).toEqual({ notifying: 1, silent: 0, ids: [holder] });
+		const queued = spawn({}); // queued behind the one-slot pool
 		expect(manager.getRecord(holder)?.status).toBe("running");
-		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 0 });
+		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 0, ids: [holder, queued] });
 
 		spawn({ parentAgentId: holder, depth: 2 });
 		spawn({ workflowId: "wf_run1" });
-		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 0 });
+		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 0, ids: [holder, queued] });
 
 		// A foreground start, or an RPC spawn that omits `isBackground`: its
 		// settle marks the result consumed, so no completion notice is armed.
 		const detached = spawn({ isBackground: false });
 		expect(manager.getRecord(detached)?.status).toBe("running");
-		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 1 });
+		expect(manager.ownedPending()).toEqual({ notifying: 2, silent: 1, ids: [holder, queued, detached] });
 
 		manager.dispose();
 		finish();
@@ -3402,7 +3402,7 @@ describe("AgentManager.ownedPending", () => {
 		manager = new AgentManager();
 		const done = spawn({});
 		await manager.getRecord(done)!.promise;
-		expect(manager.ownedPending()).toEqual({ notifying: 0, silent: 0 });
+		expect(manager.ownedPending()).toEqual({ notifying: 0, silent: 0, ids: [] });
 	});
 });
 

@@ -26,7 +26,16 @@ const render = (d: NotificationDetails, expanded: boolean, showCost = true, widt
 describe("collapsed notice", () => {
 	it("is one line: ✓ desc · tools · tokens · cost · duration", () => {
 		const lines = render(details(), false);
-		expect(lines).toEqual(["✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s"]);
+		expect(lines).toEqual(["✓ audit the RPC path · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s"]);
+	});
+
+	it("counts tokens in the plural, as FleetView does", () => {
+		expect(render(details({ totalTokens: 228, toolUses: 0 }), false, false)).toEqual([
+			"✓ audit the RPC path · 228 tokens · 41.2s",
+		]);
+		expect(render(details({ totalTokens: 1, toolUses: 0 }), false, false)).toEqual([
+			"✓ audit the RPC path · 1 token · 41.2s",
+		]);
 	});
 
 	it("uses ✗ for failure and abort", () => {
@@ -70,7 +79,7 @@ describe("collapsed notice", () => {
 
 	it("drops optional stats whole and keeps the resume action ahead of long titles", () => {
 		const d = details();
-		const fields = ["✓ audit the RPC path", "12 tools", "33.8k token", "~$0.0042", "41.2s"];
+		const fields = ["✓ audit the RPC path", "12 tools", "33.8k tokens", "~$0.0042", "41.2s"];
 		for (let width = 20; width <= 75; width++) {
 			const line = stripTerminalSequences(render(d, false, true, width)[0]!);
 			const largest = fields
@@ -100,13 +109,13 @@ describe("resumable failure (#456)", () => {
 
 	it("leads the collapsed line with the agent to resume, ahead of stats truncation can cut", () => {
 		const [line] = render(details({ status: "error", resumeHint }), false);
-		expect(line).toBe("✗ audit the RPC path · resume a1 to continue · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
+		expect(line).toBe("✗ audit the RPC path · resume a1 to continue · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s");
 	});
 
 	it("spells the hint out under the error when expanded", () => {
 		const lines = render(details({ status: "error", error: "API key auth failed", resumeHint }), true);
 		expect(lines.slice(1, 4)).toEqual([
-			"  error · ↻5 · 12 tools · 33.8k token · ~$0.0042 · 41.2s",
+			"  error · ↻5 · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
 			"  API key auth failed",
 			`  ${resumeHint}`,
 		]);
@@ -177,7 +186,7 @@ describe("grouped notice", () => {
 			...details({ description: "a", totalCost: undefined }),
 			others: [details({ id: "b", description: "b" })],
 		};
-		expect(render(unpriced, true).at(-1)).toBe("67.6k token · ~$0.0042 in total");
+		expect(render(unpriced, true).at(-1)).toBe("67.6k tokens · ~$0.0042 in total");
 	});
 });
 
@@ -185,7 +194,7 @@ describe("expanded notice", () => {
 	it("shows stats once under the description, then the preview without a transcript", () => {
 		const lines = render(details(), true);
 		expect(lines[0]).toBe("✓ audit the RPC path");
-		expect(lines[1]).toBe("  ↻5 · 12 tools · 33.8k token · ~$0.0042 · 41.2s");
+		expect(lines[1]).toBe("  ↻5 · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s");
 		expect(lines.slice(2)).toEqual(["  line one", "  line two"]);
 	});
 

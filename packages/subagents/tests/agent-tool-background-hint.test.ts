@@ -211,7 +211,7 @@ describe("Agent interaction rendering", () => {
 						description: "Exported",
 						subagentType: "general-purpose",
 						toolUses: 2,
-						tokens: "1.0k token",
+						tokens: "1.0k tokens",
 						durationMs: 3000,
 						status: "completed",
 						agentId: "ag-1",

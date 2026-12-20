@@ -255,9 +255,12 @@ describe("watchdog runtime", () => {
 		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "after match", "done"]);
 
-		// Completed assignment cannot be resumed.
+		// Completed assignment cannot be resumed, and the notice says why and what to do instead.
 		await session.session.prompt("/orchestrator-watchdog resume");
-		expect(notify).toHaveBeenCalledWith("cannot resume watchdog", "error");
+		expect(notify).toHaveBeenLastCalledWith(
+			"cannot resume watchdog: the assignment is complete. Start a new /orchestrator to re-arm it",
+			"error",
+		);
 
 		// session_tree disarms an active assignment cleanly.
 		session.setResponses([...reconcileTurn("owner_wait"), fauxAssistantMessage("re-armed")]);
@@ -316,6 +319,12 @@ describe("watchdog runtime", () => {
 
 		await session.session.prompt("/orchestrator-watchdog stop");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog stopped", "info");
+		// A stop is terminal, and is named apart from a completed assignment.
+		await session.session.prompt("/orchestrator-watchdog resume");
+		expect(notify).toHaveBeenLastCalledWith(
+			"cannot resume watchdog: the assignment was stopped. Start a new /orchestrator to re-arm it",
+			"error",
+		);
 	});
 
 	it("keeps the assignment active across human input and quota parking", async () => {
@@ -348,7 +357,10 @@ describe("watchdog runtime", () => {
 		await session.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 2", "info");
 		await session.session.prompt("/orchestrator-watchdog resume");
-		expect(notify).toHaveBeenLastCalledWith("cannot resume watchdog", "error");
+		expect(notify).toHaveBeenLastCalledWith(
+			"cannot resume watchdog: quota is parked. It wakes without a resume when the park lifts",
+			"error",
+		);
 
 		// Unparking restores the wake without an explicit resume.
 		events.emit("subagents:scheduled", { type: "removed", jobId: "q1" });
@@ -368,7 +380,10 @@ describe("watchdog runtime", () => {
 
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
 		await session.session.prompt("/orchestrator-watchdog resume");
-		expect(notify).toHaveBeenLastCalledWith("cannot resume watchdog", "error");
+		expect(notify).toHaveBeenLastCalledWith(
+			"cannot resume watchdog: Plan mode is active. Leave Plan mode, then resume",
+			"error",
+		);
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
 
 		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });

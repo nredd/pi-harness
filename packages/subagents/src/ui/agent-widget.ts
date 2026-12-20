@@ -176,9 +176,12 @@ export function formatCompactTokens(count: number): string {
 	return `${count}`;
 }
 
-/** Format a token count compactly: "33.8k token", "1.2M token". */
+/**
+ * Format a token count with its unit: "1 tokens", "228 tokens", "33.8k tokens", "1.2M tokens".
+ * The one place the unit is spelled, so a notice, a row and FleetView count the same way.
+ */
 export function formatTokens(count: number): string {
-	return `${formatCompactTokens(count)} token`;
+	return `${formatCompactTokens(count)} token${count === 1 ? "" : "s"}`;
 }
 
 /**
@@ -211,10 +214,10 @@ export function formatCost(cost: number): string {
  * Thresholds for percent: <70% dim, 70–85% warning, ≥85% error.
  * Compaction count rendered as `⇊N` in dim.
  *
- *   "12.3k token"               — no annotations
- *   "12.3k token (45%)"         — percent only
- *   "12.3k token (⇊2)"          — compactions only (e.g. right after compact)
- *   "12.3k token (45% · ⇊2)"    — both
+ *   "12.3k tokens"               — no annotations
+ *   "12.3k tokens (45%)"         — percent only
+ *   "12.3k tokens (⇊2)"          — compactions only (e.g. right after compact)
+ *   "12.3k tokens (45% · ⇊2)"    — both
  */
 export function formatSessionTokens(tokens: number, percent: number | null, theme: Theme, compactions = 0): string {
 	const tokenStr = formatTokens(tokens);

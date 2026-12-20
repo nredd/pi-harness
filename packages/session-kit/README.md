@@ -159,6 +159,9 @@ or human input.
 watchdog reads no structured queue state. A live continuation from another handler (e.g. a todo reminder) at the same yield supersedes
 the nudge, which then waits for the next real yield. `/orchestrator-watchdog stop` is terminal for the
 assignment: there is no reversible pause, so start a new `/orchestrator` to re-arm.
+`/orchestrator-watchdog resume` says why when it cannot resume, and what to do: a complete or stopped
+assignment needs a new `/orchestrator`, Plan mode has to be left first, and a quota park wakes the
+watchdog without a resume when it lifts.
 
 With `pi-deferred-context-engine`, add `orchestrator_checkpoint` to both `alwaysActive` and
 `neverDefer` in `deferred-tools.json` to make it available on the first request without promotion or a

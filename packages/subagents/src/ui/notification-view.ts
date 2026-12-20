@@ -5,7 +5,7 @@
  * it to the renderer's first line, and toggles it on click. So the first line is
  * the whole collapsed notice and no marker is drawn here:
  *
- *   ✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s
+ *   ✓ audit the RPC path · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s
  *   3 agents finished · ✓ a, ✓ b, ✗ c
  *
  * A stopped agent is marked `■` and one that wrapped up at its turn limit `◐`, as their rows are;

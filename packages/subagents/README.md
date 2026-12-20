@@ -213,11 +213,11 @@ The extension renders a persistent widget above the editor showing active agents
 
 ```
 ● Agents
-├─ ⠹ Agent  Refactor auth module · ↻5≤30 · 5 tool uses · 33.8k token (62%) · 12.3s
+├─ ⠹ Agent  Refactor auth module · ↻5≤30 · 5 tool uses · 33.8k tokens (62%) · 12.3s
 │    ⎿  editing 2 files…
-├─ ⠹ Explore  Find auth files · ↻3 · 3 tool uses · 12.4k token (8%) · 4.1s
+├─ ⠹ Explore  Find auth files · ↻3 · 3 tool uses · 12.4k tokens (8%) · 4.1s
 │    ⎿  searching…
-├─ ⠹ Agent  Long-running task · ↻42 · 38 tool uses · 91.0k token (84% · ⇊2) · 2m17s
+├─ ⠹ Agent  Long-running task · ↻42 · 38 tool uses · 91.0k tokens (84% · ⇊2) · 2m17s
 │    ⎿  reading…
 └─ 2 queued
 ```
@@ -235,7 +235,7 @@ Stock Pi renders the call and result separately. The `Agent` renderer shares sta
   ● Plan @planner  design the cache · done · 41s
 ```
 
-Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` when it ended in `error` or was aborted at its turn limit, and a dim `●` when it was stopped or a replayed launch has no known outcome. It carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. An agent that ended in `error` or was aborted shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card, both as `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
+Collapsed, a running or settled row is a quiet line like collapsed tool activity: no background, the same two-column indent (given back below 32 columns) and status bullet, muted words and dim details. The bullet is `○` while the agent runs or is queued, a green `●` once it is done, a red `●` when it ended in `error`, was aborted at its turn limit or was a dispatch refused before anything started (an unknown type, a `schedule` that cannot be registered), and a dim `●` when it was stopped or a replayed launch has no known outcome. It carries the state, so a quiet row has no `Interacted with` and no `✓`/`✗` icon. The agent name is the one accent: a configured agent color is drawn as colored text there, and stays a badge on tinted rows, in FleetView and in the widget. An agent that ended in `error` or was aborted shows that status text in the error color too. A failed or blocked call keeps the error block at the padding column, and an expanded row keeps its shaded card, both as `▸`/`▾ Interacted with … · ✓ done`; export snapshots are unchanged.
 
 The status, elapsed time and tokens are read from the agent record on every render (and the host is asked to repaint once a second while it runs), so the row keeps moving after a background launch instead of freezing on `Running in background`. Expanded, the row shows the prompt, the model and thinking tags (`↳ opus 4.6 · thinking: high`), the transcript link, then the result.
 
@@ -317,7 +317,7 @@ While a model call is in flight, the widget, the fleet row and the conversation 
 | `writing · 3.2k tok` | it is writing text or tool-call arguments; the figure is an estimate (characters / 4) until the provider reports usage |
 | `stalled? · 2m41s` | no stream event of any kind for 2 minutes (the time is the silence, not the call) |
 
-The widget's activity line and the conversation viewer show that per-call time beside the activity word. The collapsed and expanded `Agent` row and the FleetView row already carry the agent's total elapsed time, so there the activity is a bare word and the row has one duration: `thinking · 38s · 51.9k token`, `stalled? · 5m12s · 51.9k token`.
+The widget's activity line and the conversation viewer show that per-call time beside the activity word. The collapsed and expanded `Agent` row and the FleetView row already carry the agent's total elapsed time, so there the activity is a bare word and the row has one duration: `thinking · 38s · 51.9k tokens`, `stalled? · 5m12s · 51.9k tokens`.
 
 Tools running take precedence (`reading…`, `running command…`). Activity is tracked for spawns made through the `Agent` tool, RPC and mentions, and for foreground and background resumes. Each resume gets fresh text/model-call tracking and turn counts; physical-model labels follow the assistant messages.
 
@@ -403,13 +403,13 @@ Individual agent calls and control tools (`get_subagent_result`, `steer_subagent
 
 | State | Header + summary |
 |-------|------------------|
-| **Running** | `▸ Interacted with Plan @plan  desc · ⠹ searching… · 5s · 12.4k token` |
-| **Completed** | `▸ Interacted with Plan @plan  desc · ✓ done · 12s · 33.8k token` |
-| **Wrapped up** | `▸ Interacted with Plan @plan  desc · ◐ wrapped up (turn limit) · 45s · 89.1k token` |
-| **Stopped** | `▸ Interacted with Plan @plan  desc · ■ stopped · 8s · 12.4k token` |
-| **Error** | `▸ Interacted with Plan @plan  desc · ✗ error: timeout · 4s · 12.4k token` |
-| **Aborted** | `▸ Interacted with Plan @plan  desc · ✗ aborted (max turns exceeded) · 1m02s · 102.3k token` |
-| **Interaction** | `▸ Interacted with @plan · Type: Plan \| Status: completed \| Tool uses: 3 \| 12.4k token \| Duration: 12.3s` / `▸ Interacted with @plan · error: …` |
+| **Running** | `▸ Interacted with Plan @plan  desc · ⠹ searching… · 5s · 12.4k tokens` |
+| **Completed** | `▸ Interacted with Plan @plan  desc · ✓ done · 12s · 33.8k tokens` |
+| **Wrapped up** | `▸ Interacted with Plan @plan  desc · ◐ wrapped up (turn limit) · 45s · 89.1k tokens` |
+| **Stopped** | `▸ Interacted with Plan @plan  desc · ■ stopped · 8s · 12.4k tokens` |
+| **Error** | `▸ Interacted with Plan @plan  desc · ✗ error: timeout · 4s · 12.4k tokens` |
+| **Aborted** | `▸ Interacted with Plan @plan  desc · ✗ aborted (max turns exceeded) · 1m02s · 102.3k tokens` |
+| **Interaction** | `▸ Interacted with @plan · Type: Plan \| Status: completed \| Tool uses: 3 \| 12.4k tokens \| Duration: 12.3s` / `▸ Interacted with @plan · error: …` |
 
 Completed results can be expanded (ctrl+o in pi) to show the full agent output inline.
 Single collapsed notices use the matching run's shorter `@name` when available. Statistics
@@ -420,13 +420,13 @@ For a new `Agent` call, transcript directory and initial entry creation must suc
 By default, foreground and background agents each stream their full conversation to a per-subagent transcript — a JSON-lines file at `$XDG_STATE_HOME/pi-subagents/<cwd>/<session>/tasks/<agent-id>.output` (default `~/.local/state/pi-subagents`, on macOS too; owner-only `0700`). Set `PI_SUBAGENTS_TRANSCRIPT_DIR` to an absolute path to use that directory as the root instead (it wins over `XDG_STATE_HOME`). It is kept off the OS temp dir because tmpfs and `systemd-tmpfiles` wipe that on Linux; the root falls back to `<os-tmpdir>/pi-subagents-<uid>` when the chosen dir cannot be created or written, and a transcript whose first write hits `ENOSPC`/`EROFS` is retried there instead of failing the `Agent` call. That fallback (`pi-subagents-<uid>`, else `pi-subagents-<uid>-<hash>`, one stable dir per user) is used only if it is a real directory you own; only if both names are refused does a fresh private `mkdtemp` dir take over. Shortly after each session start (off the startup path), session dirs (transcripts plus saved workflow scripts and journals) with no activity for 30 days are deleted: at most 1000 session dirs are examined per start, resuming from a cursor so successive starts sweep the whole root. A transcript relocated to the temp root by a full disk is left to the OS temp cleaner. Pruning only ever deletes pi-shaped session dirs (a `tasks/` holding only `*.output`, `*.workflow.js` and `*.workflow.jsonl` files) and only in a root carrying the `.pi-subagents-root` marker pi writes into a root it creates. A pre-existing `PI_SUBAGENTS_TRANSCRIPT_DIR` is used as is (not chmod'ed, not pruned) until you create that marker file in it to opt in. The live session, its fork source, and any session its records or eviction notes still point at are kept (those dirs are touched at session start). Background-agent spool files under `detached/` stay in the temp root. Set `output_transcript: false` on a custom agent to write no transcript path or file for it, or set `outputTranscript: false` in `subagents.json` to make transcripts opt-in for the whole project (frontmatter overrides the project default). This governs **only** the transcript: it is independent of `persist_session` (the pi session on disk), and it does not affect `isolation: worktree` (which commits the agent's work to a git branch) or `memory:` (durable files) — set those accordingly if the goal is to keep a run off disk entirely. Background agent completion notifications collapse to one line, with pi 1.0 drawing the `▸`/`▾` marker and toggling on click (the renderers draw none of their own):
 
 ```
-✓ Find auth files · 3 tools · 12.4k token · ~$0.0042 · 4.1s          collapsed
+✓ Find auth files · 3 tools · 12.4k tokens · ~$0.0042 · 4.1s         collapsed
 3 agents finished · ✓ a, ✓ b, ✗ c                                   collapsed, grouped
 ```
 
 The leading mark is `✓` for a finished agent, `✗` for one that ended in `error` or was aborted at its turn limit, a dim `■` for one that was stopped and a warning-coloured `◐` for one that wrapped up at its turn limit, the marks its row, FleetView and the widget use: a stop is not a failure, and a wrap-up at the limit is not a clean finish. A stopped agent is still published on `subagents:failed`, and the notice text names who stopped it.
 
-Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual. When a child settles with non-plan task todos left `deferred` on its session branch (`rpiv-todo-state`), the completion notification flags `<summary>` with `[deferred-by-child]` and includes a `<deferred-by-child>` block (outside `<result>` so result truncation never clips it) listing each deferred todo and reason, and the visual notice renders `[deferred-by-child]` and those items when expanded. Settled inline/polled reads (`Agent`, `get_subagent_result`) carry the same `[deferred-by-child]` block. Plan items (`source: "plan"`) and todos resolved before the child settles are not flagged.
+Expanded, a notice adds `↻3 · 3 tools · 12.4k tokens · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual. When a child settles with non-plan task todos left `deferred` on its session branch (`rpiv-todo-state`), the completion notification flags `<summary>` with `[deferred-by-child]` and includes a `<deferred-by-child>` block (outside `<result>` so result truncation never clips it) listing each deferred todo and reason, and the visual notice renders `[deferred-by-child]` and those items when expanded. Settled inline/polled reads (`Agent`, `get_subagent_result`) carry the same `[deferred-by-child]` block. Plan items (`source: "plan"`) and todos resolved before the child settles are not flagged.
 
 A failed agent whose session survived is resumable: a provider or credential error (e.g. a transient `!command` API key failure) ends its turn but keeps the whole transcript. Its collapsed notice reads `✗ desc · resume <id> to continue · ...`, and both the expanded notice and the `<task-notification>` `<summary>` say `transcript intact; resume agent <id> to continue`. A run that failed before it had a session carries no such hint.
 
@@ -935,6 +935,8 @@ The completion notice, the `Agent` row, FleetView and the widget all draw these 
 
 There are two independent pools.
 
+When the parent's run ends while agents it launched are still running or queued, one notice says how many and whether their completion will wake the parent (`Run ended with 2 agents running or queued, armed: …`). It is said once for the same agents: later run ends stay quiet until an agent joins that the last notice did not count.
+
 **Background** (`maxConcurrent`, default 10). Excess agents are automatically queued and start as running agents complete. The widget shows queued agents as a collapsed count. Since agents run in the background by default, nearly every spawn takes a slot; the limit was raised from 4 so that ordinary parallel fan-outs don't queue.
 
 **Foreground** (`maxConcurrentForeground`, default `0` = unlimited). Off by default, so nothing changes unless you set it. pi dispatches a message's tool calls through `Promise.all`, so several `Agent` calls with `run_in_background: false` in one message have always started at once — this bounds that. Useful mainly with local models, where parallel agents thrash the prompt cache ([#253](https://github.com/tintinweb/pi-subagents/issues/253)). A queued foreground agent appears in `/agents → Running agents` as `queued` and can be stopped there; its `Agent` call says so while it waits and then returns its result normally.
@@ -1218,11 +1220,11 @@ Three things worth knowing about the numbers. Every token component is reported,
 **Show cost** (`showCost`, default `false`): whether the subagent surfaces print an estimated cost beside their token counts — the widget (running *and* finished lines), [FleetView](#fleetview), the conversation viewer, foreground results, `get_subagent_result`, and completion notifications:
 
 ```text
-├─ ⠹ Explore  inspect code · ↻3 · 8.2k token · ~$0.0042 · 4.1s
+├─ ⠹ Explore  inspect code · ↻3 · 8.2k tokens · ~$0.0042 · 4.1s
 ✓ Explore  inspect code · ↻8 · 5 tool uses · ~$0.0181 · 12.3s
 ```
 
-When several background agents finish together, their notification is topped with the batch total (`3 agents · 45.1k token · ~$0.042`) so the figures don't have to be added up by hand.
+When several background agents finish together, their notification is topped with the batch total (`3 agents · 45.1k tokens · ~$0.042`) so the figures don't have to be added up by hand.
 
 The `~` marks it as pi's estimate rather than a billed figure. **A cost is shown only when there is one to show:** a model pi has no pricing data for reports zero, and `$0.00` beside its tokens would say the run was measured and found free rather than never measured — so nothing is printed at all, on every surface. For the same reason a real cost too small to render reads `<$0.0001`. Figures keep cents at minimum and four decimals at most (`~$0.0042`, `~$0.05`, `~$1.24`) — rounding everything to cents would print the same number for runs that differed fourfold.
 
@@ -1231,7 +1233,7 @@ Independent of `reportUsage`: this one is what you read, that one is what your s
 **Show model** (`showModel`, default `false`): whether the widget's running rows and the [FleetView](#fleetview) rows name the model driving each agent and the thinking level it is running at. Toggling it refreshes both. The widget row, then the FleetView row. Both write the level `think:high` so it cannot read as a duplicate of the live `thinking` activity:
 
 ```text
-├─ ⠹ Explore  inspect code · sonnet 4.6 · think:high · ↻3 · 8.2k token · 4.1s
+├─ ⠹ Explore  inspect code · sonnet 4.6 · think:high · ↻3 · 8.2k tokens · 4.1s
   ○ Explore  inspect code        ▶ running · sonnet 4.6 · think:high · thinking · 41s · ↓ 8.2k tokens
 ```
 

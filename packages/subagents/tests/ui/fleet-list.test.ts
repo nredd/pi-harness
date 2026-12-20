@@ -5,7 +5,7 @@ import type { AgentManager } from "../../src/agent-manager.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import type { Clock } from "../../src/clock.ts";
 import type { AgentConfig, AgentRecord, ViewerMarkdownMode } from "../../src/types.ts";
-import { type AgentActivity, getDisplayName } from "../../src/ui/agent-widget.ts";
+import { type AgentActivity, formatTokens, getDisplayName } from "../../src/ui/agent-widget.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
 import {
 	FleetList,
@@ -275,6 +275,11 @@ describe("formatFleetTokens", () => {
 		expect(formatFleetTokens(13_100)).toBe("↓ 13.1k tokens");
 		expect(formatFleetTokens(950)).toBe("↓ 950 tokens");
 		expect(formatFleetTokens(1_200_000)).toBe("↓ 1.2M tokens");
+	});
+
+	it("shares the notice's unit, singular included", () => {
+		expect(formatFleetTokens(1)).toBe("↓ 1 token");
+		expect(formatFleetTokens(228)).toBe(`↓ ${formatTokens(228)}`);
 	});
 
 	it("picks the unit after rounding, so the k/M boundary never reads 1000.0k", () => {

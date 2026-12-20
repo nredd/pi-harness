@@ -247,8 +247,10 @@ import {
 	agentRowSummary,
 	formatInteractionIdentity,
 	isQuietAgentRow,
+	isRejectedDispatch,
 	keepRowTicking,
 	keepTicking,
+	REJECTED_DISPATCH,
 } from "./ui/agent-row.ts";
 import {
 	type AgentActivity,
@@ -341,6 +343,11 @@ function sanitizeOutcomeUsage(raw: AssistantMessageInfo["usage"]): AssistantMess
 /** Tool execute return value for a text response. */
 function textResult(msg: string, details?: AgentDetails) {
 	return { content: [{ type: "text" as const, text: msg }], details: details as any };
+}
+
+/** A dispatch refused before anything spawned or was scheduled; its row draws the failure bullet. */
+function rejectedResult(msg: string) {
+	return { content: [{ type: "text" as const, text: msg }], details: REJECTED_DISPATCH as any };
 }
 
 function errorResult(msg: string) {
@@ -468,8 +475,8 @@ function buildDetails(
 /** Build notification details for the custom message renderer. */
 
 /**
- * The settle report for owned agents still pending, or `undefined` when none
- * are. Every package's settle notice shares one shape,
+ * The settle report for owned agents still pending; the caller has at least
+ * one. Every package's settle notice shares one shape,
  * `Run ended with N <work>, armed: <what wakes the parent>`, and names only
  * its own work, so one package saying nothing of its own is armed cannot read
  * as "nothing at all is armed" beside another's armed monitor.
@@ -481,9 +488,8 @@ function buildDetails(
  * agents and RPC spawns without `isBackground` are marked consumed at settle
  * and notify nobody, so they are named as not armed.
  */
-function formatOwnedPendingNotice({ notifying, silent }: OwnedPending): string | undefined {
+function formatOwnedPendingNotice({ notifying, silent }: Pick<OwnedPending, "notifying" | "silent">): string {
 	const total = notifying + silent;
-	if (total === 0) return undefined;
 	const plural = (n: number) => (n === 1 ? "" : "s");
 	const armed =
 		notifying > 0
@@ -636,6 +642,8 @@ const AGENT_ROW_STATUSES = new Set(["running", "background", "completed", "steer
 /** Shared render state passed between `Agent.renderCall` and `Agent.renderResult`. */
 interface AgentRowState {
 	agentRowDetails?: AgentDetails;
+	/** The result was a dispatch refused before anything ran. */
+	rejected?: boolean;
 	summaryPainted?: boolean;
 	exportSnapshot?: boolean;
 }
@@ -2503,6 +2511,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		outbox.onTurnEnd(event.message.role === "assistant" ? event.message.stopReason : undefined);
 	});
 	pi.on("agent_end", () => outbox.onAgentEnd());
+	/** The pending agents the last settle notice reported; empty once none of them is pending. */
+	let reportedPending = new Set<string>();
 	pi.on("agent_settled", () => {
 		outbox.onAgentEnd();
 		// The run is over but owned agents are not: say so, and say what will
@@ -2511,8 +2521,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// `session_shutdown`, and pi settles a run only inside a live session, so
 		// it is defined here.
 		const pending = manager.ownedPending();
-		const message = formatOwnedPendingNotice(pending);
-		if (message) currentCtx?.ui.notify(message, pending.notifying > 0 ? "info" : "warning");
+		// Said once per set of agents: every later run that ends with only agents already
+		// reported would repeat it word for word. An agent that was not pending then is news.
+		const news = pending.ids.some((id) => !reportedPending.has(id));
+		reportedPending = new Set(pending.ids);
+		if (news) currentCtx?.ui.notify(formatOwnedPendingNotice(pending), pending.notifying > 0 ? "info" : "warning");
 	});
 
 	/** Build the full type list text dynamically from available agents only. */
@@ -2901,7 +2914,11 @@ Terse command-style prompts produce shallow, generic work.
 					const handle = record?.alias ?? record?.handle ?? state?.agentRowDetails?.agentHandle ?? requestedName;
 					const identity = formatInteractionIdentity(handle, requestedResume);
 					return {
-						marker: quiet ? agentRowBullet(state?.agentRowDetails, agentRowLive, theme) : context.expanded ? "▾" : "▸",
+						marker: quiet
+							? agentRowBullet(state?.agentRowDetails, agentRowLive, theme, state?.rejected)
+							: context.expanded
+								? "▾"
+								: "▸",
 						target: name + (quiet && identity ? muted(identity) : identity),
 						description: desc ? muted(desc) : "",
 						quiet: quiet ? muted : undefined,
@@ -2932,6 +2949,7 @@ Terse command-style prompts produce shallow, generic work.
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
 				state.agentRowDetails = renderContext.isError ? undefined : details;
+				state.rejected = !renderContext.isError && isRejectedDispatch(details);
 				state.summaryPainted = false;
 			}
 			const wrapResult = (inner: Text | AgentResultView) =>
@@ -2989,7 +3007,7 @@ Terse command-style prompts produce shallow, generic work.
 			// but the parameter is required by the schema — so gating it here would
 			// make a live agent unresumable the moment its type is deleted, disabled,
 			// or gains a case-clashing sibling. Only a real spawn is gated.
-			if (!dispatch.ok && !params.resume) return textResult(dispatch.message);
+			if (!dispatch.ok && !params.resume) return rejectedResult(dispatch.message);
 			const subagentType = dispatch.ok ? dispatch.type : rawType;
 			// What the caller actually asked for, named once: `fellBackFrom` is "" for
 			// a blank request, so reading it inline invites the `??`-vs-`||` slip that
@@ -3172,33 +3190,33 @@ Terse command-style prompts produce shallow, generic work.
 			// ---- Schedule: register a job, don't spawn now ----
 			if (params.schedule) {
 				if (!isSchedulingEnabled()) {
-					return textResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
+					return rejectedResult("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
 				}
 				if (params.resume) {
-					return textResult("Cannot combine `schedule` with `resume` — schedules create fresh agents.");
+					return rejectedResult("Cannot combine `schedule` with `resume` — schedules create fresh agents.");
 				}
 				if (params.inherit_context) {
-					return textResult(
+					return rejectedResult(
 						"Cannot combine `schedule` with `inherit_context` — there is no parent conversation at fire time.",
 					);
 				}
 				if (params.run_in_background === false) {
-					return textResult(
+					return rejectedResult(
 						"Cannot combine `schedule` with `run_in_background: false` — scheduled jobs always run in background.",
 					);
 				}
 				if (cwd !== undefined) {
-					return textResult("Cannot combine `schedule` with `cwd` — scheduled jobs run in the session cwd.");
+					return rejectedResult("Cannot combine `schedule` with `cwd` — scheduled jobs run in the session cwd.");
 				}
 				if (requiredTools !== undefined) {
-					return textResult("Cannot combine `schedule` with `required_tools`.");
+					return rejectedResult("Cannot combine `schedule` with `required_tools`.");
 				}
 				if (!scheduler.isActive()) {
-					return textResult(
+					return rejectedResult(
 						"Scheduler is not active in this session yet. Try again after the session has fully started.",
 					);
 				}
-				if (planningNow(pi.events)) return textResult(PLAN_SCHEDULE_REFUSAL);
+				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
 					const job = scheduler.addJob({
 						name: params.description as string,
@@ -3222,7 +3240,7 @@ Terse command-style prompts produce shallow, generic work.
 							`Manage via /agents → Scheduled jobs.`,
 					);
 				} catch (err) {
-					return textResult(errorMessage(err));
+					return rejectedResult(errorMessage(err));
 				}
 			}
 

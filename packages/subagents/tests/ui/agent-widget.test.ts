@@ -37,23 +37,23 @@ describe("formatSessionTokens", () => {
 	const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
 
 	it("applies threshold colors (<70 dim, 70–85 warning, ≥85 error)", () => {
-		expect(formatSessionTokens(1234, null, theme)).toBe("<dim>1.2k token</dim>");
-		expect(formatSessionTokens(1234, 50, theme)).toBe("<dim>1.2k token (50%)</dim>");
-		expect(formatSessionTokens(1234, 70, theme)).toBe("<dim>1.2k token (</dim><warning>70%</warning><dim>)</dim>");
-		expect(formatSessionTokens(1234, 84, theme)).toBe("<dim>1.2k token (</dim><warning>84%</warning><dim>)</dim>");
-		expect(formatSessionTokens(1234, 85, theme)).toBe("<dim>1.2k token (</dim><error>85%</error><dim>)</dim>");
-		expect(formatSessionTokens(1234, 99, theme)).toBe("<dim>1.2k token (</dim><error>99%</error><dim>)</dim>");
+		expect(formatSessionTokens(1234, null, theme)).toBe("<dim>1.2k tokens</dim>");
+		expect(formatSessionTokens(1234, 50, theme)).toBe("<dim>1.2k tokens (50%)</dim>");
+		expect(formatSessionTokens(1234, 70, theme)).toBe("<dim>1.2k tokens (</dim><warning>70%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 84, theme)).toBe("<dim>1.2k tokens (</dim><warning>84%</warning><dim>)</dim>");
+		expect(formatSessionTokens(1234, 85, theme)).toBe("<dim>1.2k tokens (</dim><error>85%</error><dim>)</dim>");
+		expect(formatSessionTokens(1234, 99, theme)).toBe("<dim>1.2k tokens (</dim><error>99%</error><dim>)</dim>");
 	});
 
 	it("annotates compaction count alongside percent", () => {
 		// compactions only (e.g. immediately post-compaction, percent null)
-		expect(formatSessionTokens(1234, null, theme, 1)).toBe("<dim>1.2k token (⇊1)</dim>");
-		expect(formatSessionTokens(1234, null, theme, 3)).toBe("<dim>1.2k token (⇊3)</dim>");
+		expect(formatSessionTokens(1234, null, theme, 1)).toBe("<dim>1.2k tokens (⇊1)</dim>");
+		expect(formatSessionTokens(1234, null, theme, 3)).toBe("<dim>1.2k tokens (⇊3)</dim>");
 		// percent + compactions, joined with ` · `
-		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("<dim>1.2k token (45% · ⇊2)</dim>");
-		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("<dim>1.2k token (</dim><error>88%</error><dim> · ⇊4)</dim>");
+		expect(formatSessionTokens(1234, 45, theme, 2)).toBe("<dim>1.2k tokens (45% · ⇊2)</dim>");
+		expect(formatSessionTokens(1234, 88, theme, 4)).toBe("<dim>1.2k tokens (</dim><error>88%</error><dim> · ⇊4)</dim>");
 		// compactions=0 omitted
-		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("<dim>1.2k token (45%)</dim>");
+		expect(formatSessionTokens(1234, 45, theme, 0)).toBe("<dim>1.2k tokens (45%)</dim>");
 	});
 });
 
@@ -76,7 +76,7 @@ describe("fgRuns", () => {
 		const theme = stockTheme(faint);
 		const stats = fgRuns(theme, "dim", ["3 tools", { styled: formatSessionTokens(1234, 70, theme, 2) }, "4s"], " · ");
 		const cells = await paintedCells(stats);
-		expect(cells.map((cell) => cell.char).join("")).toBe("3 tools · 1.2k token (70% · ⇊2) · 4s");
+		expect(cells.map((cell) => cell.char).join("")).toBe("3 tools · 1.2k tokens (70% · ⇊2) · 4s");
 		const percent = cells.findIndex((cell) => cell.char === "7");
 		for (const [column, cell] of cells.entries()) {
 			const own = column >= percent && column < percent + 3;
@@ -364,16 +364,24 @@ describe("AgentWidget", () => {
 // That happens exactly when the concurrency limit is saturated, i.e. when the
 // queue is the thing the user most needs to see.
 describe("formatTokens", () => {
+	it("names the unit in the plural, and in the singular for exactly one", () => {
+		expect(formatTokens(0)).toBe("0 tokens");
+		expect(formatTokens(1)).toBe("1 token");
+		expect(formatTokens(2)).toBe("2 tokens");
+		expect(formatTokens(228)).toBe("228 tokens");
+		expect(formatTokens(33_800)).toBe("33.8k tokens");
+	});
+
 	it("switches to millions once the thousands round to 1000", () => {
-		expect(formatTokens(999_949)).toBe("999.9k token");
-		expect(formatTokens(999_950)).toBe("1.0M token");
-		expect(formatTokens(999_999)).toBe("1.0M token");
-		expect(formatTokens(1_234_567)).toBe("1.2M token");
+		expect(formatTokens(999_949)).toBe("999.9k tokens");
+		expect(formatTokens(999_950)).toBe("1.0M tokens");
+		expect(formatTokens(999_999)).toBe("1.0M tokens");
+		expect(formatTokens(1_234_567)).toBe("1.2M tokens");
 	});
 
 	it("keeps whole counts below a thousand and switches to k at 1000", () => {
-		expect(formatTokens(999)).toBe("999 token");
-		expect(formatTokens(1_000)).toBe("1.0k token");
+		expect(formatTokens(999)).toBe("999 tokens");
+		expect(formatTokens(1_000)).toBe("1.0k tokens");
 	});
 });
 
@@ -479,19 +487,19 @@ describe("AgentWidget cost display", () => {
 
 	it("shows the cost beside the token count when enabled", () => {
 		const line = render(true, 0.0042);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).toContain("~$0.0042");
 	});
 
 	it("shows no cost when disabled", () => {
 		const line = render(false, 0.0042);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).not.toContain("$");
 	});
 
 	it("shows no cost for an unpriced model, even when enabled", () => {
 		const line = render(true, 0);
-		expect(line).toContain("1.2k token");
+		expect(line).toContain("1.2k tokens");
 		expect(line).not.toContain("$");
 	});
 
@@ -563,7 +571,7 @@ describe("AgentWidget cost display", () => {
 			.render()
 			.join("\n");
 
-		expect(out).toContain("1.2k token");
+		expect(out).toContain("1.2k tokens");
 		expect(out).toContain("~$0.0042");
 	});
 

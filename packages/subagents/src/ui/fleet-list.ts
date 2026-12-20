@@ -47,8 +47,8 @@ import {
 	buildInvocationTags,
 	compactThinkingTag,
 	fgRuns,
-	formatCompactTokens,
 	formatCost,
+	formatTokens,
 	type StyledRun,
 	type Theme,
 	TURN_LIMIT_MARK,
@@ -196,9 +196,9 @@ export function formatFleetElapsed(ms: number): string {
 	return `${Math.max(0, Math.round(ms / 1000))}s`;
 }
 
-/** `↓ 13.1k tokens` — down-arrow prefix, compact magnitude, plural "tokens". */
+/** `↓ 13.1k tokens`: a down-arrow ahead of the shared token count. */
 export function formatFleetTokens(count: number): string {
-	return `↓ ${formatCompactTokens(count)} tokens`;
+	return `↓ ${formatTokens(count)}`;
 }
 
 /**
