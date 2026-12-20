@@ -8,7 +8,12 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import type { Harness, HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { fauxModelsJson } from "../../../subagents/tests/fixtures/faux-models-json.ts";
-import { assertHostIdentity, isolateStackHome, startStack } from "../../../subagents/tests/host/support.ts";
+import {
+	assertHostIdentity,
+	isolateStackHome,
+	type StackOptions,
+	startStack,
+} from "../../../subagents/tests/host/support.ts";
 import type { Profile } from "../../../subscription-router/src/config.ts";
 import { ProviderDenialLatch } from "../../../subscription-router/src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../../subscription-router/src/index.ts";
@@ -18,6 +23,7 @@ import {
 	type UsageSnapshot,
 	type UsageTransport,
 } from "../../../subscription-router/src/usage.ts";
+import type { Feature } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { configFor } from "../fixtures/session.ts";
 import { freezeNativeTimers } from "./native-timers.ts";
@@ -178,10 +184,10 @@ export class GoalStack {
 		return createSubagentsExtension({ clock: this.clock });
 	}
 
-	/** Real kit with no disk configuration or process-oriented modules enabled. */
-	kit(): ExtensionFactory {
+	/** Real kit with no disk configuration or process-oriented modules enabled; goal and loop by default. */
+	kit(...features: Feature[]): ExtensionFactory {
 		return createSessionKit({
-			config: configFor("goal", "loop"),
+			config: configFor(...(features.length ? features : (["goal", "loop"] as const))),
 			agentDir: join(this.home.root, "agent"),
 			monitorRoot: join(this.home.root, "monitors"),
 			clock: this.clock,
@@ -201,7 +207,8 @@ export class GoalStack {
 	/** Bind print by default so slash commands never add incidental kickoff prompts. */
 	async start(
 		factories: ExtensionFactory[],
-		options: Pick<HarnessOptions, "settings" | "sessionManager" | "useModelRuntimeStream"> = {},
+		options: Pick<HarnessOptions, "settings" | "sessionManager" | "useModelRuntimeStream"> &
+			Pick<StackOptions, "mode" | "resourceLoader"> = {},
 	): Promise<Harness> {
 		const cwd = join(this.home.root, `work-${++this.serial}`);
 		mkdirSync(cwd, { recursive: true });

@@ -371,6 +371,12 @@ describe("stops", () => {
 		await fake.emit("agent_settled");
 		expect(lastGoal(fake)).toMatchObject({ status: "paused", reason: "run aborted" });
 	});
+	it("pauses on Escape, which pi reports only once settled", async () => {
+		const fake = await boot();
+		await goalCmd(fake, "ship it");
+		await fake.emit("agent_settled", { aborted: true });
+		expect(lastGoal(fake)).toMatchObject({ status: "paused", reason: "run aborted" });
+	});
 	it("pauses on a provider error", async () => {
 		const fake = await boot();
 		await goalCmd(fake, "ship it");

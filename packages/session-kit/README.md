@@ -163,6 +163,10 @@ outside an assignment, where calls return an error; it is not a scoped activatio
 
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
+Escape is such an abort: Pi skips `agent_before_settle` for it and reports it only as `aborted` on
+`agent_settled`, which is where the watchdog, `/goal` and `/loop` read it. A suspended watchdog starts no
+turn of its own. A completion notice that `pi-subagents` held through the abort still starts its turn, as that
+package documents; the suspended watchdog adds no nudge to it.
 One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
 provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a stall
 still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
@@ -190,7 +194,8 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
 - `/loop <interval> <prompt> [--max N]`: repeat a prompt in the current conversation, unlike
   `Agent({schedule: ...})`, which launches fresh children. Minimum interval 30s; maximum 50 runs.
   `list` and `stop [id|all]` manage loops. Busy ticks are skipped, never queued. Plan mode and an
-  active goal suspend ticks; settled errors pause loops. Loops are not persisted across restarts.
+  active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
+  persisted across restarts.
 
 ## Monitor
 
