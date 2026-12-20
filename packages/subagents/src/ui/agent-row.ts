@@ -15,6 +15,7 @@ import {
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
@@ -50,22 +51,6 @@ export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean
 }
 
 /**
- * Painter for the tint of an `Agent` row that keeps its block (failed, blocked or expanded).
- * Truncation writes a full ANSI reset on both sides of its ellipsis, so the tint is restored
- * after each one and reaches the right edge.
- */
-export function agentRowPaint(
-	theme: { bg(token: AgentRowBgToken, text: string): string; getBgAnsi(token: AgentRowBgToken): string },
-	token: AgentRowBgToken,
-): (line: string) => string {
-	return (line) =>
-		theme.bg(
-			token,
-			line.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-		);
-}
-
-/**
  * Horizontal-only self-rendered shell for `Agent` tool rows (`paddingY: 0`):
  * applies `outputPad` horizontal padding and paints the full-width row background
  * tint without adding blank top/bottom padding lines. Clamps rendered lines to
@@ -85,30 +70,6 @@ export class AgentRowShell extends Box {
 	override render(width: number): readonly string[] {
 		const lines = super.render(width);
 		return width < this.padX * 2 + 1 ? lines.map((line) => truncateToWidth(line, width, "")) : lines;
-	}
-}
-
-/** Narrower rows give the indent back to the text, as collapsed tool activity does. */
-const QUIET_INDENT_MIN_WIDTH = 32;
-
-/**
- * The indent of a quiet `Agent` row: two columns inside the shell padding, so its
- * disclosure arrow sits in the same column as collapsed tool activity.
- */
-export class QuietAgentRow implements Component {
-	private readonly inner: Component;
-
-	constructor(inner: Component) {
-		this.inner = inner;
-	}
-
-	render(width: number): string[] {
-		const indent = width >= QUIET_INDENT_MIN_WIDTH ? "  " : "";
-		return this.inner.render(width - indent.length).map((line) => indent + line);
-	}
-
-	invalidate(): void {
-		this.inner.invalidate();
 	}
 }
 
@@ -149,8 +110,9 @@ export function isRowLive(details: AgentDetails, live: AgentRowLive): boolean {
 }
 
 /**
- * The icon, wording and text color for a run's state, reading the record when the details are
- * not final. A failed run's wording takes the error color with its icon, so it stands out on a quiet row.
+ * The tone, icon and wording for a run's state, reading the record when the details are not final.
+ * The tone picks the bullet of a quiet row and the color of the wording: a failed run's wording
+ * takes the error color, so it stands out on a quiet row.
  */
 function statusOf(
 	details: AgentDetails,
@@ -158,29 +120,29 @@ function statusOf(
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
-): { icon: string; text: string; tone?: "error" } {
+): { tone: RowTone; icon: string; text: string } {
 	// A terminal result is the tool's own verdict (it also knows the worktree note
 	// and the final error). Only a non-final one is replaced by the live record.
 	const status = TERMINAL.has(details.status) ? details.status : (record?.status ?? details.status);
 	switch (status) {
 		case "background":
-			return { icon: theme.fg("dim", "↗"), text: "launched in background" };
+			return { tone: "idle", icon: theme.fg("dim", "↗"), text: "launched in background" };
 		case "completed":
-			return { icon: theme.fg("success", "✓"), text: "done" };
+			return { tone: "done", icon: theme.fg("success", "✓"), text: "done" };
 		case "steered":
-			return { icon: theme.fg("warning", "✓"), text: "wrapped up (turn limit)" };
+			return { tone: "done", icon: theme.fg("warning", "✓"), text: "wrapped up (turn limit)" };
 		case "stopped":
-			return { icon: theme.fg("dim", "■"), text: "stopped" };
+			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
 		case "aborted":
-			return { icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)", tone: "error" };
+			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
 		case "error":
 			return {
+				tone: "failed",
 				icon: theme.fg("error", "✗"),
 				text: `error: ${record?.error ?? details.error ?? "unknown"}`,
-				tone: "error",
 			};
 		case "queued":
-			return { icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
+			return { tone: "live", icon: theme.fg("muted", "◦"), text: details.activity ?? "queued" };
 		default: {
 			const frame = SPINNER[Math.floor(now / 80) % SPINNER.length]!;
 			// Untimed: the summary's one duration is the agent's total elapsed time.
@@ -189,7 +151,7 @@ function statusOf(
 				: details.status === "background"
 					? "running in background"
 					: (details.activity ?? "thinking…");
-			return { icon: theme.fg("accent", frame), text };
+			return { tone: "live", icon: theme.fg("accent", frame), text };
 		}
 	}
 }
@@ -211,13 +173,8 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
  * stopped or its outcome is unknown.
  */
 export function agentRowBullet(details: AgentDetails | undefined, live: AgentRowLive, theme: Theme): string {
-	if (!details) return theme.fg("muted", "○");
-	const { verdict } = verdictOf(details, live);
-	const status = TERMINAL.has(details.status) ? details.status : (verdict?.status ?? details.status);
-	if (status === "completed" || status === "steered") return theme.fg("success", "●");
-	if (status === "error" || status === "aborted") return theme.fg("error", "●");
-	if (status === "stopped" || status === "background") return theme.fg("dim", "●");
-	return theme.fg("muted", "○");
+	if (!details) return rowBullet(theme, "live");
+	return rowBullet(theme, statusOf(details, verdictOf(details, live).verdict, undefined, theme, 0).tone);
 }
 
 /**
@@ -250,12 +207,13 @@ export function agentRowSummary(
 	if (!finished && details.backgroundHint && elapsed >= 2000) parts.push("(ctrl+b to run in background)");
 	// Leading, ahead of the status text, which may carry a 300-char error.
 	const flag = fallbackFlag(theme, record?.modelFallback || record?.modelTier ? record : details);
-	const head = fgPreservingNestedStyles(theme, tone ?? "dim", text);
+	const head = fgPreservingNestedStyles(theme, tone === "failed" ? "error" : "dim", text);
 	const stats = parts.map((p) => fgPreservingNestedStyles(theme, "dim", p));
 	return withLeadingFlag(
 		icon ? `${glyph} ` : "",
 		flag,
-		(space) => appendAgentStats(head, stats, theme, space),
+		// Cut here, so the stats follow on the row background instead of after a full reset.
+		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		width ?? Number.POSITIVE_INFINITY,
 	);
 }
@@ -364,11 +322,11 @@ export class AgentResultView implements Component {
 
 		const record = this.details.agentId ? this.live.getRecord(this.details.agentId) : undefined;
 		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(truncateToWidth(tags, width));
+		if (tags) lines.push(clipRow(tags, width, "..."));
 		const note = modelSelectionNote(record) || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? this.details.outputFile;
-		if (transcript) lines.push(truncateToWidth(transcriptLink(transcript, this.theme), width));
+		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
 		if (this.details.status === "completed" || this.details.status === "steered") {
 			const body = this.resultText.split("\n");
@@ -387,11 +345,21 @@ export class AgentResultView implements Component {
 	}
 }
 
+/** Columns the title always leaves for the state after it, so a short verdict such as `✓ done` stays whole. */
+const MIN_STATE_WIDTH = 6;
+
 /**
  * A quiet row sets `quiet` to its muted painter: the marker is then its status bullet, the
  * agent follows it directly without `Interacted with`, and the separator is muted.
  */
-type AgentHeading = { marker: string; target: string; description: string; quiet?: (text: string) => string };
+type AgentHeading = {
+	marker: string;
+	target: string;
+	description: string;
+	quiet?: (text: string) => string;
+	/** The row background to return to when the target is cut inside a badge, which has its own. */
+	background?: string;
+};
 
 /**
  * The call half: renders a static or lazy header (`Interacted with …`, or a bullet and the agent on a quiet row), optional
@@ -420,7 +388,7 @@ export class AgentCallView implements Component {
 	private heading(width: number): string {
 		const header = typeof this.header === "string" ? this.header : this.header();
 		const summary = this.summary?.();
-		if (typeof header === "string") return truncateToWidth(`${header}${summary ? ` · ${summary}` : ""}`, width);
+		if (typeof header === "string") return clipRow(`${header}${summary ? ` · ${summary}` : ""}`, width, "...");
 
 		const short = `${header.marker} ${header.target}`;
 		const full = header.quiet ? short : `${header.marker} Interacted with ${header.target}`;
@@ -430,16 +398,16 @@ export class AgentCallView implements Component {
 			const detail = header.description ? "  " + header.description : "";
 			if (visibleWidth(full + detail + " · " + summary) > width) title = short;
 			// A short verdict fits even if the target needs to be abbreviated.
-			const stateWidth = Math.min(visibleWidth("✓ done"), visibleWidth(summary));
-			title = truncateToWidth(title, Math.max(0, width - 3 - stateWidth), "…");
+			const stateWidth = Math.min(MIN_STATE_WIDTH, visibleWidth(summary));
+			title = clipRow(title, width - 3 - stateWidth, `${header.background ?? ""}…`);
 			const separator = title ? (header.quiet?.(" · ") ?? " · ") : "";
 			const space = width - visibleWidth(title + separator);
 			const fitted = visibleWidth(summary) <= space ? summary : this.summary?.(space);
 			if (fitted) suffix = separator + fitted;
 		}
 		const room = width - visibleWidth(title + suffix) - 2;
-		const description = header.description && room > 1 ? `  ${truncateToWidth(header.description, room, "…")}` : "";
-		return truncateToWidth(title + description + suffix, width);
+		const description = header.description && room > 1 ? `  ${clipRow(header.description, room)}` : "";
+		return clipRow(title + description + suffix, width, "...");
 	}
 
 	render(width: number): string[] {

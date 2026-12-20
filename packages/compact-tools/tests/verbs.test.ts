@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { test } from "vitest";
-import { activityBullet, activityInk, activityLine } from "../src/render/line.ts";
+import { activityInk, activityLine } from "../src/render/line.ts";
 import { renderActivityTitle, type Summary } from "../src/render/summarize.ts";
 import { activityVerb, countedPhrase } from "../src/render/verbs.ts";
 import { mockTheme } from "./test-helpers.ts";
@@ -70,10 +70,7 @@ test("a counted phrase reads without a target in singular, plural and repeat for
 	assert.equal(countedPhrase(activityVerb("sample_tool"), 4), "Used sample_tool 4 times");
 });
 
-test("the bullet carries the only colour and the ink follows the background", () => {
-	assert.equal(activityBullet(tokenTheme, "done"), "<success>●</>");
-	assert.equal(activityBullet(tokenTheme, "live"), "<muted>○</>");
-	assert.equal(activityBullet(tokenTheme, "idle"), "<dim>●</>");
+test("the ink follows the background and narrow rows give the indent back", () => {
 	const page = activityInk(tokenTheme, true);
 	assert.equal(page.verb("Read"), "<muted>*Read*</>");
 	assert.equal(page.detail(" 3 files"), "<dim> 3 files</>");

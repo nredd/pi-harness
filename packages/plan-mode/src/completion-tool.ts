@@ -1,6 +1,7 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, Markdown, truncateToWidth } from "@earendil-works/pi-tui";
-import { isQuietPlanRow, type PlanRowTone, planRowBullet, planToolRow, type ToolRenderContext } from "./tool-row.ts";
+import { type Component, Markdown } from "@earendil-works/pi-tui";
+import { clipRow, isExportCall, rowBullet } from "@nredd/pi-compact-tools/row";
+import { isQuietPlanRow, type PlanRowTone, planToolRow, type ToolRenderContext } from "./tool-row.ts";
 
 export const PLAN_MODE_COMPLETE_TOOL_NAME = "plan_mode_complete";
 /** Tool name for AGY-style Plan-Execute handoff from planning to execution. */
@@ -120,13 +121,9 @@ function completionRowState(context?: ToolRenderContext): PlanCompletionRowState
 	return state;
 }
 
-function isExportSnapshot(context?: ToolRenderContext): boolean {
-	return Boolean(context?.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent);
-}
-
 function singleLineComponent(line: () => string): Component {
 	return {
-		render: (width: number) => [truncateToWidth(line(), Math.max(1, width))],
+		render: (width: number) => [clipRow(line(), Math.max(1, width), "...")],
 		invalidate() {},
 	};
 }
@@ -142,7 +139,7 @@ function formatCompletionHeader(
 	if (!theme) return `${glyph} ${label}${detail ? ` \u00b7 ${detail}` : ""}`;
 	// A quiet row leads with a status bullet and is muted like collapsed tool activity; the plan title is its one accent.
 	if (quiet) {
-		return `${planRowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
+		return `${rowBullet(theme, quiet)} ${theme.fg("muted", `${label} \u00b7 `)}${theme.fg("accent", detail)}`;
 	}
 	const arrow = expanded ? theme.fg("accent", glyph) : theme.fg("dim", glyph);
 	const title = theme.fg("toolTitle", theme.bold(label));
@@ -181,7 +178,7 @@ export function planTitle(plan: unknown): string {
  */
 export function renderPlanModeCompletionCall(args: unknown, theme?: Theme, context?: ToolRenderContext): Component {
 	const state = completionRowState(context);
-	const exportSnapshot = isExportSnapshot(context);
+	const exportSnapshot = isExportCall(context);
 	if (state) {
 		state.hasCall = true;
 		if (exportSnapshot) state.exportSnapshot = true;

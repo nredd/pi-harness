@@ -1,11 +1,9 @@
 import type { Theme, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Box, type Component } from "@earendil-works/pi-tui";
+import { indentedRow, type RowTone } from "@nredd/pi-compact-tools/row";
 
 /** Render context Pi hands to a tool's `renderCall` and `renderResult`. */
 export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
-
-/** Narrower rows give the indent back to the text, as collapsed tool activity does. */
-const QUIET_INDENT_MIN_WIDTH = 32;
 
 /**
  * Whether a Plan tool row is a quiet line on the transcript background, like collapsed
@@ -16,40 +14,7 @@ export function isQuietPlanRow(expanded: boolean, exportSnapshot: boolean, conte
 }
 
 /** How a quiet Plan row stands: waiting, settled, or settled with nothing to show for it. */
-export type PlanRowTone = "live" | "done" | "idle";
-
-/**
- * The status bullet that leads a quiet Plan row, in the shapes and colors of collapsed tool
- * activity: `○` muted while waiting, `●` in the success color once settled, dim when cancelled.
- */
-export function planRowBullet(theme: Theme, tone: PlanRowTone): string {
-	if (tone === "live") return theme.fg("muted", "\u25cb");
-	return theme.fg(tone === "done" ? "success" : "dim", "\u25cf");
-}
-
-/**
- * Painter for the tint of a row that keeps its block. Truncation resets every style on
- * both sides of its ellipsis, so the tint is restored after each reset.
- */
-function rowPaint(theme: Theme, context: ToolRenderContext): (text: string) => string {
-	const token = context.isPartial ? "toolPendingBg" : context.isError ? "toolErrorBg" : "toolSuccessBg";
-	return (text: string) =>
-		theme.bg(
-			token,
-			text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-		);
-}
-
-/** Two columns inside the row padding, so the arrow sits where collapsed tool activity puts it. */
-function quietIndent(child: Component): Component {
-	return {
-		render: (width: number) => {
-			const indent = width >= QUIET_INDENT_MIN_WIDTH ? "  " : "";
-			return child.render(width - indent.length).map((line) => indent + line);
-		},
-		invalidate: () => child.invalidate(),
-	};
-}
+export type PlanRowTone = Exclude<RowTone, "failed">;
 
 /**
  * Horizontal-only shell for a Plan tool row (`Box(outputPad, 0)`). A quiet row is indented
@@ -63,7 +28,8 @@ export function planToolRow(
 ): Component {
 	const quiet = theme !== undefined && options.quiet;
 	const tinted = theme && context && !options.exportSnapshot && !quiet;
-	const box = new Box(context?.outputPad ?? 0, 0, tinted ? rowPaint(theme, context) : undefined);
-	box.addChild(quiet ? quietIndent(child) : child);
+	const token = context?.isPartial ? "toolPendingBg" : context?.isError ? "toolErrorBg" : "toolSuccessBg";
+	const box = new Box(context?.outputPad ?? 0, 0, tinted ? (text) => theme.bg(token, text) : undefined);
+	box.addChild(quiet ? indentedRow(child) : child);
 	return box;
 }

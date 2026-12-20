@@ -20,6 +20,7 @@ import {
 	trackRenderedRow,
 } from "../grouping.ts";
 import { resolvePolicy } from "../policy.ts";
+import { isExportCall } from "../row.ts";
 import { currentRuntime, withRuntime } from "../runtime.ts";
 import { isSettled, type RowState, rowState } from "../state.ts";
 import { recordOf, textOf } from "../util.ts";
@@ -28,7 +29,7 @@ import { FoldRow } from "./fold.ts";
 import { Frame } from "./frame.ts";
 import { GroupCard } from "./group.ts";
 import { EmptyFallback } from "./guard.ts";
-import { type ActivityTone, activityLine, CompactLines, paintBackground } from "./line.ts";
+import { type ActivityTone, activityLine, CompactLines } from "./line.ts";
 import { NoInverse } from "./no-inverse.ts";
 import { resultTextLines } from "./result-text.ts";
 import { buildSummary, renderActivityTitle, renderPreviewLines, renderTitleLine } from "./summarize.ts";
@@ -185,9 +186,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 		renderCall(args, theme, context) {
 			return withRuntime(runtime, () => {
 				const state = rowState(context);
-				if (context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) {
-					state.exportSnapshot = true;
-				}
+				if (isExportCall(context)) state.exportSnapshot = true;
 				if (state.exportSnapshot) {
 					// /export renders renderCall(..., isPartial=true) into .tool-header before
 					// renderResult(). Paint a settled title-only header (no toolPendingBg, no
@@ -242,7 +241,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					return foldable(new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate()));
 				}
 
-				const paint = (text: string) => paintBackground(theme, backgroundToken(context, state), text);
+				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
 				const currentPolicy = policy();
 				const summarize = (width: number) =>
 					buildSummary({
@@ -346,7 +345,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 					}
 					return new Frame(
 						editEmphasis(toolName, inner),
-						(text) => paintBackground(theme, backgroundToken(context, state), text),
+						(text) => theme.bg(backgroundToken(context, state), text),
 						false,
 						() => true,
 						context.outputPad,
@@ -354,7 +353,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				}
 
 				const currentPolicy = policy();
-				const paint = (text: string) => paintBackground(theme, backgroundToken(context, state), text);
+				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
 				// An export snapshot keeps its block: the page has no transcript rhythm to match.
 				const quiet = () => (state.exportSnapshot ? undefined : quietTone(context, state, currentPolicy));
 				// Interactive TUI repaints renderCall with the result and returns [] here;

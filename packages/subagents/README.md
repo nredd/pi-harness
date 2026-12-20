@@ -1544,7 +1544,7 @@ This is useful for creating agents that inherit extension tools but should not h
 
 ## Architecture
 
-Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it.
+Pi loads the generated `dist/index.ts` bundle. Edit `src/` and run `npm run build` in this package. The package check and npm prepack rebuild it. The bundle includes the quiet row look from `@nredd/pi-compact-tools/row`, an exact workspace development dependency, so the archive loads without that workspace. Rebuild after changing `packages/compact-tools/src/row.ts`.
 
 ```
 examples/

@@ -1,3 +1,5 @@
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
 import subagentsExtension from "../src/index.ts";
@@ -116,22 +118,36 @@ describe("custom agent color runtime surfaces", () => {
 			const failed = render({ isPartial: false, isError: true, outputPad: 1 });
 			expect(failed.startsWith("<toolErrorBg> ▸ Interacted with ")).toBe(true);
 			expect(failed.split("<toolErrorBg>")).toHaveLength(3);
-			// A clipped description resets every style around its ellipsis; the tint resumes after each reset.
+			// A clipped row keeps its block: every column is on a background through the ellipsis to the
+			// right edge, as a terminal paints it. The badge keeps its own color before it.
+			const tint = "\u001b[48;5;17m";
+			const tinted = {
+				...theme,
+				bg: (_color: string, text: string) => `${tint}${text}\u001b[49m`,
+				getBgAnsi: () => tint,
+			};
 			const clip = (context: { isPartial: boolean; isError: boolean; expanded?: boolean }) =>
 				tool
-					.renderCall({ subagent_type: TYPE, description: "Review the entire project ".repeat(6) }, theme, {
+					.renderCall({ subagent_type: TYPE, description: "Review the entire project ".repeat(6) }, tinted, {
 						...context,
 						outputPad: 1,
 					})
 					.render(80)[0] ?? "";
-			expect(clip({ isPartial: true, isError: false, expanded: true })).toMatch(
-				/\u001b\[0m<toolPendingBg>…\u001b\[0m<toolPendingBg> \u001b\[49m$/,
-			);
-			expect(clip({ isPartial: false, isError: true })).toMatch(
-				/\u001b\[0m<toolErrorBg>…\u001b\[0m<toolErrorBg> \u001b\[49m$/,
-			);
-			// The quiet row clips inside its width with nothing to restore.
-			expect(clip({ isPartial: true, isError: false })).toMatch(/^ {3}<muted>○<\/muted> .*\u001b\[0m…\u001b\[0m $/);
+			const shaded = async (row: string, width: number) => {
+				expect(stripTerminalSequences(row)).toMatch(/… $/);
+				const [cells = []] = await paintRows([row], width);
+				expect(cells.map((cell) => cell.background !== undefined)).toEqual(cells.map(() => true));
+				// From the ellipsis on, the row is on its own tint again.
+				const cut = cells.findIndex((cell) => cell.text === "…");
+				expect(cells.slice(cut).map((cell) => cell.background)).toEqual(cells.slice(cut).map(() => 17));
+			};
+			await shaded(clip({ isPartial: true, isError: false, expanded: true }), 80);
+			await shaded(clip({ isPartial: false, isError: true }), 80);
+			// The quiet row clips inside its width and has no background at all.
+			const quietClip = clip({ isPartial: true, isError: false });
+			expect(stripTerminalSequences(quietClip)).toMatch(/^ {3}<muted>○<\/muted> .*… $/);
+			const [quietCells = []] = await paintRows([quietClip], 80);
+			expect(quietCells.every((cell) => cell.background === undefined)).toBe(true);
 			const [clippedResult = ""] = tool
 				.renderResult(
 					{
@@ -139,11 +155,11 @@ describe("custom agent color runtime surfaces", () => {
 						details: { displayName: DISPLAY_NAME, subagentType: TYPE, status: "completed" },
 					},
 					{ expanded: true, isPartial: false },
-					theme,
+					tinted,
 					{ isError: false, outputPad: 1 },
 				)
 				.render(24);
-			expect(clippedResult).toMatch(/\u001b\[0m<toolSuccessBg>…\u001b\[0m<toolSuccessBg> \u001b\[49m$/);
+			await shaded(clippedResult, 24);
 			// /export HTML snapshots invoke renderCall with executionStarted=true, argsComplete=true,
 			// isPartial=true, lastComponent=undefined, outputPad=1. Settled exported headers and results
 			// must return unwrapped views (no ANSI row backgrounds, no leading outputPad space, no width padding) (#1782, #1809).

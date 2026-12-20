@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
-import { initTheme, type Theme, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme, type Theme, type ToolDefinition, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { paintRows } from "@nredd/pi-test-lib/terminal";
 import { test } from "vitest";
 import {
 	normalizePlanModeCompletion,
@@ -50,28 +51,54 @@ function makeContext(overrides: Partial<ToolRenderContext> = {}): ToolRenderCont
 	};
 }
 
-test("a clipped title on an expanded plan or question row keeps the tint through the ellipsis and right pad", () => {
-	const tint = "\u001b[48;5;22m";
-	const theme = {
-		...makeTheme(),
-		fg: (_token: string, text: string) => `\u001b[38;5;7m${text}\u001b[39m`,
-		bg: (_token: string, text: string) => `${tint}${text}\u001b[49m`,
-		getBgAnsi: () => tint,
-	} as unknown as Theme;
+/** The theme stock Pi hands a tool renderer. */
+function stockTheme(): Theme {
+	initTheme("dark", false);
+	let theme: Theme | undefined;
+	const renderCall = (_args: unknown, given: Theme) => {
+		theme = given;
+		return new Text("", 0, 0);
+	};
+	const ui = { requestRender() {} } as unknown as TUI;
+	new ToolExecutionComponent("probe", "probe", {}, {}, { renderCall } as never, ui, "/tmp").render(20);
+	assert.ok(theme);
+	return theme;
+}
+
+test("a plan or question row that keeps its block is shaded through a clipped ellipsis and the right edge", async () => {
+	const theme = stockTheme();
 	const title = "Choose the next feature ".repeat(5);
-	// Only a row that keeps its block is painted: expanded here, failed below.
-	const context = makeContext({ outputPad: 1, expanded: true });
-	for (const row of [
-		renderPlanModeCompletionCall({ plan: title }, theme, context),
-		renderPlanModeQuestionCall({ questions: [{ header: title }] }, theme, context),
-	]) {
-		const [line = ""] = row.render(44);
-		assert.match(stripVTControlCharacters(line), /^ \u25be plan .*\.\.\. $/u);
-		assert.equal(visibleWidth(line), 44);
-		// Every reset is followed by the tint, so no visible cell is left unpainted.
-		assert.equal(line.split("\u001b[0m").length, 3);
-		assert.equal(line.replaceAll(`\u001b[0m${tint}`, "").includes("\u001b[0m"), false);
-		assert.ok(line.startsWith(tint) && line.endsWith(` \u001b[49m`));
+	// Only a row that keeps its block is painted: expanded, failed, or a collapsed result drawn without its call.
+	const expanded = () => makeContext({ outputPad: 1, expanded: true });
+	const failed = () => makeContext({ outputPad: 1, isError: true });
+	const result = { content: [{ type: "text" as const, text: title }], details: undefined };
+	const rows = [
+		renderPlanModeCompletionCall({ plan: title }, theme, expanded()),
+		renderPlanModeQuestionCall({ questions: [{ header: title }] }, theme, expanded()),
+		renderPlanModeCompletionCall({ plan: title }, theme, failed()),
+		renderPlanModeQuestionCall({ questions: [{ header: title }] }, theme, failed()),
+		renderPlanModeCompletion(result, { expanded: false }, theme, failed()),
+		renderPlanModeCompletion(result, { expanded: true }, theme, expanded()),
+	];
+	for (const [index, row] of rows.entries()) {
+		const lines = row.render(44);
+		assert.ok(lines.length > 0, `row ${index}`);
+		// A failed plan call names its error, which is short. Every other one-line row here is clipped.
+		if (index !== 2 && index < 5)
+			assert.match(stripVTControlCharacters(lines[0] ?? ""), /^ .*\.\.\. $/u, `row ${index}`);
+		assert.deepEqual(
+			lines.map(visibleWidth),
+			lines.map(() => 44),
+			`row ${index}`,
+		);
+		for (const cells of await paintRows(lines, 44)) {
+			assert.notEqual(cells[0]?.background, undefined, `row ${index}`);
+			assert.deepEqual(
+				cells.map((cell) => cell.background),
+				cells.map(() => cells[0]?.background),
+				`row ${index}`,
+			);
+		}
 	}
 });
 
@@ -144,7 +171,8 @@ test("collapsed plan and question rows are quiet lines with the indent of tool a
 	// A clipped title stays inside the row, and nothing is painted behind it.
 	const long = renderPlanModeCompletionCall({ plan: "word ".repeat(30) }, theme, makeContext({ outputPad: 1 }));
 	const clipped = show(long.render(54)[0], 54);
-	assert.ok(clipped.startsWith(`   ${settled}<muted>plan proposed`) && clipped.endsWith("...\u001b[0m"), clipped);
+	assert.ok(clipped.startsWith(`   ${settled}<muted>plan proposed`), clipped);
+	assert.ok(stripVTControlCharacters(clipped).endsWith("..."), clipped);
 	assert.equal(clipped.includes("Bg]"), false);
 
 	// Failed rows keep the error block and expanded rows their card, without the quiet tone.

@@ -33,6 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
+import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -243,13 +244,11 @@ import {
 	AgentRowShell,
 	agentRowBgToken,
 	agentRowBullet,
-	agentRowPaint,
 	agentRowSummary,
 	formatInteractionIdentity,
 	isQuietAgentRow,
 	keepRowTicking,
 	keepTicking,
-	QuietAgentRow,
 } from "./ui/agent-row.ts";
 import {
 	type AgentActivity,
@@ -2864,22 +2863,19 @@ Terse command-style prompts produce shallow, generic work.
 			// padding and block background without leading/trailing space padding or
 			// toolPendingBg (#1782).
 			const state = context.state as AgentRowState | undefined;
-			const isExportSnapshot = Boolean(
-				(context.executionStarted && context.argsComplete && context.isPartial && !context.lastComponent) ||
-					state?.exportSnapshot,
-			);
-			if (state && isExportSnapshot) state.exportSnapshot = true;
+			const exportSnapshot = isExportCall(context) || Boolean(state?.exportSnapshot);
+			if (state && exportSnapshot) state.exportSnapshot = true;
 			const bgToken = agentRowBgToken(context);
 			const subagentType = typeof args.subagent_type === "string" ? args.subagent_type : undefined;
-			const quiet = !isExportSnapshot && isQuietAgentRow(context);
-			const tinted = !isExportSnapshot && !quiet;
-			const rowBackground = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
+			const quiet = !exportSnapshot && isQuietAgentRow(context);
+			const tinted = !exportSnapshot && !quiet;
+			const rowTint = hasAgentBadge(subagentType) && tinted ? theme.getBgAnsi(bgToken) : "";
 			const muted = (text: string) => theme.fg("muted", text);
 			const desc = typeof args.description === "string" ? args.description : "";
 			const name = renderAgentName(subagentType, theme, {
 				fallbackColor: quiet ? "accent" : "toolTitle",
 				plain: quiet,
-				restoreBackground: rowBackground || undefined,
+				restoreBackground: rowTint || undefined,
 				bold: true,
 			});
 			const requestedName = typeof args.name === "string" ? args.name : undefined;
@@ -2899,6 +2895,7 @@ Terse command-style prompts produce shallow, generic work.
 						target: name + (quiet && identity ? muted(identity) : identity),
 						description: desc ? muted(desc) : "",
 						quiet: quiet ? muted : undefined,
+						background: rowTint || undefined,
 					};
 				},
 				prompt,
@@ -2915,9 +2912,9 @@ Terse command-style prompts produce shallow, generic work.
 						}
 					: undefined,
 			);
-			if (isExportSnapshot) return callView;
-			if (quiet) return new AgentRowShell(new QuietAgentRow(callView), context.outputPad ?? 0);
-			return new AgentRowShell(callView, context.outputPad ?? 0, agentRowPaint(theme, bgToken));
+			if (exportSnapshot) return callView;
+			if (quiet) return new AgentRowShell(indentedRow(callView), context.outputPad ?? 0);
+			return new AgentRowShell(callView, context.outputPad ?? 0, (line) => theme.bg(bgToken, line));
 		},
 
 		renderResult(result, { expanded, isPartial }, theme, renderContext) {
@@ -2931,11 +2928,9 @@ Terse command-style prompts produce shallow, generic work.
 				state?.exportSnapshot
 					? inner
 					: isQuietAgentRow({ expanded, isError: renderContext.isError })
-						? new AgentRowShell(new QuietAgentRow(inner), renderContext.outputPad ?? 0)
-						: new AgentRowShell(
-								inner,
-								renderContext.outputPad ?? 0,
-								agentRowPaint(theme, agentRowBgToken({ isPartial, isError: renderContext.isError })),
+						? new AgentRowShell(indentedRow(inner), renderContext.outputPad ?? 0)
+						: new AgentRowShell(inner, renderContext.outputPad ?? 0, (line) =>
+								theme.bg(agentRowBgToken({ isPartial, isError: renderContext.isError }), line),
 							);
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			// Pi reports pre-execution failures (extension block, abort, argument

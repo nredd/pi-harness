@@ -1,18 +1,9 @@
-import type { Theme, ThemeBg } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
-
-/** Narrower rows give the indent back to the text. */
-const ACTIVITY_INDENT_MIN_WIDTH = 32;
+import { clipRow, type RowTone, rowIndent } from "../row.ts";
 
 /** How a quiet row stands: settled, still working, or restored without a result. A failure is never quiet. */
-export type ActivityTone = "done" | "live" | "idle";
-
-/** The status bullet that leads an activity row. It is the only coloured cell of a quiet one. */
-export function activityBullet(theme: Theme, tone: ActivityTone): string {
-	if (tone === "live") return theme.fg("muted", "○");
-	return theme.fg(tone === "done" ? "success" : "dim", "●");
-}
+export type ActivityTone = Exclude<RowTone, "failed">;
 
 /** Painters for the verbs and the details of an activity sentence. */
 export interface ActivityInk {
@@ -36,7 +27,7 @@ export function activityInk(theme: Theme, onPage: boolean): ActivityInk {
  * status bullet stays in one column. `title` fits and paints itself for the width it is given.
  */
 export function activityLine(width: number, title: (available: number) => string): string {
-	const indent = width >= ACTIVITY_INDENT_MIN_WIDTH ? "  " : "";
+	const indent = rowIndent(width);
 	return indent + title(width - indent.length);
 }
 
@@ -44,17 +35,6 @@ export function activityLine(width: number, title: (available: number) => string
 export type LineBuilder = (width: number) => string[];
 /** Callback that paints a single line with row background styling. */
 export type Painter = (text: string) => string;
-
-/**
- * Paint `text` with the row background. Truncation writes a full ANSI reset on both sides
- * of its ellipsis, so the tint is restored after each one and reaches the right edge.
- */
-export function paintBackground(theme: Theme, token: ThemeBg, text: string): string {
-	return theme.bg(
-		token,
-		text.replaceAll("\u001b[0m", (reset) => reset + theme.getBgAnsi(token)),
-	);
-}
 
 /**
  * One or more already-themed lines, painted with the row background and indented by outputPad.
@@ -77,8 +57,8 @@ export class CompactLines implements Component {
 		const prefix = " ".repeat(Math.max(0, this.pad));
 		const lines: string[] = [];
 		for (const line of this.build(innerWidth)) {
-			const content = `${prefix}${truncateToWidth(line, innerWidth, "…", true)}`;
-			lines.push(this.paint(truncateToWidth(content, width, "…", true)));
+			const content = `${prefix}${clipRow(line, innerWidth, "…", true)}`;
+			lines.push(this.paint(clipRow(content, width, "…", true)));
 		}
 		return lines;
 	}

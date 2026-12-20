@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getConfig } from "../config.ts";
 import type { ToolPolicy } from "../policy.ts";
+import { clipRow, rowBullet } from "../row.ts";
 import type { RowState } from "../state.ts";
 import {
 	displayPath,
@@ -19,7 +20,7 @@ import {
 	truncateMiddle,
 } from "../util.ts";
 import type { ToolRenderContext } from "./context.ts";
-import { type ActivityTone, activityBullet, activityInk } from "./line.ts";
+import { type ActivityTone, activityInk } from "./line.ts";
 import { type ActivityVerb, activityVerb } from "./verbs.ts";
 
 /** Visual styling category for a collapsed preview row. */
@@ -1061,7 +1062,7 @@ function fitTarget(toolName: string, target: string, width: number): string {
 	if (!target) return "";
 	const shell = toolName === "bash" || toolName === "powershell";
 	const search = (toolName === "grep" || toolName === "find") && target.includes(" in ");
-	return shell || search ? truncateMiddle(target, width) : truncateToWidth(target, width, "…", false);
+	return shell || search ? truncateMiddle(target, width) : clipRow(target, width);
 }
 
 /** Painters for the parts of a title after its name. */
@@ -1079,14 +1080,14 @@ function renderTitle(summary: Summary, width: number, name: string, statsText: s
 				? summary.stats
 				: stepStats(summary.checklist, available);
 		const label = stats ? `${name} ${ink.detail(`· ${stats}`)}` : name;
-		return truncateToWidth(label, width, "…", false);
+		return clipRow(label, width);
 	}
 	const headWidth = statsText ? Math.max(1, width - visibleWidth(statsText)) : width;
 	const targetWidth = summary.target ? Math.max(1, headWidth - visibleWidth(name) - 1) : 0;
 	const target = fitTarget(summary.toolName, summary.target, targetWidth);
 	const head = name + (target ? ` ${ink.target(target)}` : "");
-	const clipped = truncateToWidth(head, headWidth, "…", false);
-	return statsText ? truncateToWidth(`${clipped}${statsText}`, width, "…", false) : clipped;
+	const clipped = clipRow(head, headWidth);
+	return statsText ? clipRow(`${clipped}${statsText}`, width) : clipped;
 }
 
 function toolInk(theme: Theme): TitleInk {
@@ -1127,10 +1128,10 @@ export function renderActivityTitle(theme: Theme, summary: Summary, width: numbe
 	const verb = activityVerb(summary.toolName);
 	const ink = activityInk(theme, true);
 	const live = tone === "live";
-	const bullet = activityBullet(theme, tone);
+	const bullet = rowBullet(theme, tone);
 	// Pi draws the row while the arguments still stream, before there is a target to name.
 	if (summary.status === "pending") {
-		return truncateToWidth(`${bullet} ${ink.verb(`${verb.live}…`)}`, width, "…", false);
+		return clipRow(`${bullet} ${ink.verb(`${verb.live}…`)}`, width);
 	}
 	const stats = live ? liveStats(summary.stats, verb) : summary.stats;
 	const statsText = stats && width >= 50 ? ink.detail(` · ${stats}`) : "";
@@ -1177,7 +1178,7 @@ function renderPreviewText(theme: Theme, summary: Summary, text: string, width: 
 	} else if (summary.previewKind === "muted") {
 		painted = theme.fg("muted", safe);
 	}
-	return truncateToWidth(painted, width, "…", false);
+	return clipRow(painted, width);
 }
 
 /** Render the optional preview lines beneath a collapsed tool title. */

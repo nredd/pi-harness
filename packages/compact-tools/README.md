@@ -62,6 +62,14 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 - `tests/host/transcript.test.ts` drives stock `InteractiveMode` in a headless terminal and asserts on the painted rows: one row for a run across turns, no row for a hidden call or hidden thinking, a split at each thing Pi draws between two calls, and the same rows after `/reload` and a resume. A Pi release that draws something new between tool rows, or stops drawing a listed element, fails there
 - `tests/stock-results.test.ts` runs stock `read`, `grep`, `find` and `ls` on real files and checks the row stats, so it needs `rg` and `fd` on `PATH`
 
+## Shared Row Look
+
+`src/row.ts` is this package's one export, `@nredd/pi-compact-tools/row`: the status bullet (`○` while working, `●` once settled, in the success, error or dim color), the two-column indent that rows narrower than 32 columns give back, and `clipRow`, which fits a styled row to its width. `subagents` and `plan-mode` draw their own tool rows with it, so a quiet row looks the same whoever owns it. They bundle the file into their generated runtime; it imports stock Pi only and no other module of this package.
+
+A failed row, an expanded row or card, a `preview` or `diff` row and an export snapshot keep a background. Each is painted by a plain theme background around text cut with `clipRow`. Stock truncation ends every style at its ellipsis, the background included. `clipRow` measures and cuts with stock Pi's public width utilities and ends only the text styles there, so the block reaches the right edge and no code reads the escape sequences stock Pi writes. A line that another extension's renderer draws inside an expanded row is shown as written: if that renderer ends every style itself, the shade stops there, as it does in stock Pi.
+
+`isExportCall` tells a call that stock Pi renders for `/export` from a live row, by the render context the exporter passes. Every package asks it instead of keeping its own copy of the flags. `tests/export.test.ts` runs a turn in a real session and exports it with stock Pi's exporter, so a change in what the exporter passes fails that test.
+
 ## Configuration Path
 
 Config resolution checks paths in order:

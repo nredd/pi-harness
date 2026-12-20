@@ -1,7 +1,33 @@
 import { expect, test } from "vitest";
-import { STATUS, WIDTHS } from "../src/terminal.ts";
+import { paintRows, STATUS, WIDTHS } from "../src/terminal.ts";
 
 test("exposes the status marker and ascending widths", () => {
 	expect(STATUS).toBe("STATUS-LINE-OK");
 	expect([...WIDTHS].sort((a, b) => a - b)).toEqual(WIDTHS);
+});
+
+test("painted rows report each cell as the terminal shows it, whatever spelling ends a style", async () => {
+	const tint = "\u001b[48;2;10;20;30m";
+	const [full, cut, bare, compound, later] = await paintRows(
+		[
+			`${tint}a\u001b[1;31mb\u001b[22;39m \u001b[49m`,
+			`${tint}a\u001b[0mb `,
+			`${tint}a\u001b[mb`,
+			`${tint}a\u001b[1;49mb`,
+			"x",
+		],
+		3,
+	);
+	const rgb = (10 << 16) | (20 << 8) | 30;
+	expect(full).toEqual([
+		{ text: "a", background: rgb, foreground: undefined, bold: false },
+		{ text: "b", background: rgb, foreground: 1, bold: true },
+		{ text: " ", background: rgb, foreground: undefined, bold: false },
+	]);
+	// A full reset, its bare spelling and a compound code each end the background.
+	for (const row of [cut, bare, compound]) {
+		expect(row?.map((cell) => cell.background)).toEqual([rgb, undefined, undefined]);
+	}
+	expect(later?.map((cell) => cell.text)).toEqual(["x", "", ""]);
+	expect(await paintRows([], 2)).toEqual([]);
 });

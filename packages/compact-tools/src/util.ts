@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { clipRow } from "./row.ts";
 
 /** Default maximum number of characters retained when building tool output previews. */
 export const PREVIEW_MAX_CHARS = 64 * 1024;
@@ -153,7 +154,7 @@ export function firstStringArg(args: unknown): string | undefined {
 
 /** Truncate plain text to `width` terminal columns with an ellipsis. */
 export function truncatePlain(text: string, width: number): string {
-	return truncateToWidth(text, Math.max(0, width), "…", false);
+	return clipRow(text, width);
 }
 
 /**
@@ -168,7 +169,7 @@ export function truncateMiddle(text: string, width: number): string {
 	if (visibleWidth(text) <= max) return text;
 	const ellipsis = "…";
 	const ellipsisWidth = visibleWidth(ellipsis);
-	if (max <= ellipsisWidth) return truncateToWidth(ellipsis, max, "", false);
+	if (max <= ellipsisWidth) return ellipsis;
 
 	const graphemes = splitGraphemes(text);
 	const available = max - ellipsisWidth;
@@ -179,7 +180,7 @@ export function truncateMiddle(text: string, width: number): string {
 	const tail = takeEnd(graphemes, head.count, tailBudget);
 	const result = `${head.text}${ellipsis}${tail.text}`;
 	if (visibleWidth(result) <= max && head.count + tail.count < graphemes.length) return result;
-	return truncateToWidth(text, max, ellipsis, false);
+	return clipRow(text, max, ellipsis);
 }
 
 function splitGraphemes(text: string): string[] {

@@ -266,7 +266,11 @@ test("two builds of the same tree are byte-identical", async () => {
 const minimalBanner = "// minimal runtime builder fixture";
 
 /** A builder with only the required options, so every optional policy takes its default. */
-async function loadMinimalBuilder(entries?: Record<string, string>, root = packageRoot): Promise<RuntimeBuilder> {
+async function loadMinimalBuilder(
+	entries?: Record<string, string>,
+	root = packageRoot,
+	inline?: Record<string, string>,
+): Promise<RuntimeBuilder> {
 	const { createRuntimeBuilder } = (await import(
 		pathToFileURL(join(packageRoot, "..", "test-lib", "src", "runtime-builder.mjs")).href
 	)) as {
@@ -275,10 +279,46 @@ async function loadMinimalBuilder(entries?: Record<string, string>, root = packa
 			temporaryPrefix: string;
 			banner: string;
 			entries?: Record<string, string>;
+			inline?: Record<string, string>;
 		}): RuntimeBuilder;
 	};
-	return createRuntimeBuilder({ packageRoot: root, temporaryPrefix: ".pi-plan-mode", banner: minimalBanner, entries });
+	return createRuntimeBuilder({
+		packageRoot: root,
+		temporaryPrefix: ".pi-plan-mode",
+		banner: minimalBanner,
+		entries,
+		inline,
+	});
 }
+
+test("an inlined workspace module is bundled and no other outside file may be", async () => {
+	const workspace = makeTestTempDir("pi-plan-mode-build-test-", onTestFinished);
+	const root = join(workspace, "consumer");
+	await mkdir(join(root, "src"), { recursive: true });
+	await mkdir(join(workspace, "owner", "src"), { recursive: true });
+	await writeFile(join(workspace, "owner", "src", "row.ts"), 'export const row = "shared row";\n');
+	await writeFile(join(workspace, "owner", "src", "other.ts"), 'export const other = "not shared";\n');
+	await writeFile(
+		join(root, "src", "index.ts"),
+		'import { row } from "@fixture/owner/row";\nimport { peer } from "@fixture/peer";\nexport const use = [row, peer];\n',
+	);
+	const inline = { "@fixture/owner/row": "../owner/src/row.ts" };
+	const builder = await loadMinimalBuilder(undefined, root, inline);
+	await builder.buildRuntime();
+	const built = await readFile(join(root, "dist", "index.ts"), "utf8");
+	assert.match(built, /"shared row"/u);
+	assert.doesNotMatch(built, /@fixture\/owner/u);
+	// Every other package stays external.
+	assert.match(built, /from "@fixture\/peer"/u);
+
+	// A relative import that reaches outside the package is never bundled silently.
+	await writeFile(join(root, "src", "index.ts"), 'export { other } from "../../owner/src/other.ts";\n');
+	await assert.rejects(builder.buildRuntime(), /Bundled input outside the package: \/\.\.\/owner\/src\/other\.ts/u);
+	// Without the option the specifier is an ordinary external package.
+	await writeFile(join(root, "src", "index.ts"), 'export { row } from "@fixture/owner/row";\n');
+	await (await loadMinimalBuilder(undefined, root)).buildRuntime();
+	assert.match(await readFile(join(root, "dist", "index.ts"), "utf8"), /from "@fixture\/owner\/row"/u);
+});
 
 test("default output stays inside an isolated builder fixture", async () => {
 	// This fixture supplies its own package root and has no workspace imports to resolve.
