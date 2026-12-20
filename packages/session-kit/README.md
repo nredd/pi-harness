@@ -141,9 +141,13 @@ string `epoch` is rejected. Wait receipts stay quiet; complete disarms. Worker c
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
 receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
 clears the nudge debt (an `actionable` answer is nudged again at its next yield). `status` only echoes
-the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. If an active
-assignment's receipt is stale, re-read `status` and reconcile the current assignment and epoch in the same
-turn; a suspended assignment instead requires explicit resume. Only
+the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. A `reconcile` whose
+epoch went stale because a material event landed after `status` was read is not an error: it records
+nothing and returns a normal result with `stale: true`, a `note`, the current `epoch` and the same
+ready-to-send `reconcile` object and `results` that `status` returns, so the root retries in the same turn;
+left unretried, the missing receipt is simply nudged again. A `reconcile` for another assignment is rejected
+(re-read `status`), a suspended assignment requires explicit resume, and a call without an active
+assignment is rejected. Only
 `actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
 and the third yield warns that the actionable retry limit was reached. Reconciling several dispatches in one
 turn does not count, and a material
@@ -163,15 +167,29 @@ outside an assignment, where calls return an error; it is not a scoped activatio
 
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
+Escape is such an abort: Pi skips `agent_before_settle` for it and reports it only as `aborted` on
+`agent_settled`, which is where the watchdog, `/goal` and `/loop` read it. A suspended watchdog starts no
+turn of its own. A completion notice that `pi-subagents` held through the abort still starts its turn, as that
+package documents; the suspended watchdog adds no nudge to it.
 One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
 provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a stall
 still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
 never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
 the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
 until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
-evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
+evaluated at its own yield. One completion, or one wave whose completions `pi-subagents` joins into one
+notice, wakes the root once: while a finished background agent's completion notice is still undelivered, no
+nudge is sent, neither by a wake nor at the yield of an unrelated turn. The notice starts the turn that
+reads the results, and the nudge follows at that turn's own yield. A wake waits one 30-second re-check per
+completion for the notice; if it has still not been delivered (the result was read some other way), the wake
+proceeds without it. A delivered notice or a `get_subagent_result` call ends the wait. Only agents whose
+start this session saw are waited for. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
 it unblocks. State is in-process only and is discarded on session switch, reload or
-shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
+shutdown. A `/reload` that discards an assignment (other than a stopped one) while agents this session
+started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
+running: N. Start a new /orchestrator to re-arm it`; the agents keep running and their completion notices
+still wake the parent, but nothing asks it to reconcile until a new `/orchestrator`. Agents that already
+survived an earlier reload are not counted, and no other teardown prints it. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
 the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 
 ## Goal and loop
@@ -190,7 +208,8 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
 - `/loop <interval> <prompt> [--max N]`: repeat a prompt in the current conversation, unlike
   `Agent({schedule: ...})`, which launches fresh children. Minimum interval 30s; maximum 50 runs.
   `list` and `stop [id|all]` manage loops. Busy ticks are skipped, never queued. Plan mode and an
-  active goal suspend ticks; settled errors pause loops. Loops are not persisted across restarts.
+  active goal suspend ticks; settled errors pause loops, an abort (Escape) does not. Loops are not
+  persisted across restarts.
 
 ## Monitor
 

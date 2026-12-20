@@ -170,6 +170,8 @@ export interface StackOptions {
 	withConfiguredAuth?: boolean;
 	sessionManager?: HarnessOptions["sessionManager"];
 	modelsJson?: HarnessOptions["modelsJson"];
+	/** Replaces the harness loader: its own extension factories load and `factories` is ignored. */
+	resourceLoader?: HarnessOptions["resourceLoader"];
 	mode?: "print" | "json" | "rpc" | "tui";
 	ui?: ExtensionUIContext;
 }

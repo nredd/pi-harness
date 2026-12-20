@@ -422,6 +422,8 @@ By default, foreground and background agents each stream their full conversation
 3 agents finished · ✓ a, ✓ b, ✗ c                                   collapsed, grouped
 ```
 
+The leading mark is `✓` for a finished agent, `✗` for one that ended in `error` or was aborted at its turn limit, and a dim `■` for one that was stopped, the mark its row and FleetView use: a stop is not a failure. A stopped agent is still published on `subagents:failed`, and the notice text names who stopped it.
+
 Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual. When a child settles with non-plan task todos left `deferred` on its session branch (`rpiv-todo-state`), the completion notification flags `<summary>` with `[deferred-by-child]` and includes a `<deferred-by-child>` block (outside `<result>` so result truncation never clips it) listing each deferred todo and reason, and the visual notice renders `[deferred-by-child]` and those items when expanded. Settled inline/polled reads (`Agent`, `get_subagent_result`) carry the same `[deferred-by-child]` block. Plan items (`source: "plan"`) and todos resolved before the child settles are not flagged.
 
 A failed agent whose session survived is resumable: a provider or credential error (e.g. a transient `!command` API key failure) ends its turn but keeps the whole transcript. Its collapsed notice reads `✗ desc · resume <id> to continue · ...`, and both the expanded notice and the `<task-notification>` `<summary>` say `transcript intact; resume agent <id> to continue`. A run that failed before it had a session carries no such hint.
@@ -966,7 +968,7 @@ When background agents complete, they notify the main agent. As in Claude Code, 
 | `smart` (default) | Single background spawns report immediately at the parent's next boundary; turns that spawn 2 or more background agents (including nested `Agent` calls via `codemode`) auto-group into one consolidated wakeup. Use `async` to always deliver completions individually. |
 | `group` | The background agents spawned in one parent turn report together, in one notification once all of them have finished. Fewer parent turns, at the cost of an early result waiting for the slowest sibling. |
 
-**Timeout behavior (`group`):** a 30-second timeout starts after the first agent of a group completes. If not all agents finish in time, a partial notification is sent with completed results and remaining agents continue with a shorter 15-second re-batch window for stragglers.
+**Timeout behavior (`group`):** a 30-second timeout starts after the first agent of a group completes, on the extension's clock (the one a host injects with `createSubagentsExtension({ clock })`, shared with the completion outbox). If not all agents finish in time, a partial notification is sent with completed results and remaining agents continue with a shorter 15-second re-batch window for stragglers.
 
 **Configuration:**
 - Configure join mode in `/agents` → Settings → Join mode

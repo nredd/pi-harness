@@ -173,6 +173,9 @@ export type StopOutcome = "aborted" | "error";
  * `agent_before_settle` is too early: pi may still auto-retry, or another handler (the
  * subscription router's quota recovery) may continue the run. So the outcome is only recorded
  * there, forgotten when a new turn starts, and reported from `agent_settled`.
+ *
+ * A user abort (Escape) skips `agent_before_settle` altogether: pi reports it only as
+ * `aborted` on `agent_settled`, which therefore decides it.
  */
 export function watchStops(pi: ExtensionAPI, onStop: (outcome: StopOutcome, ctx: ExtensionContext) => void): void {
 	let pending: StopOutcome | undefined;
@@ -182,8 +185,8 @@ export function watchStops(pi: ExtensionAPI, onStop: (outcome: StopOutcome, ctx:
 	pi.on("turn_start", () => {
 		pending = undefined;
 	});
-	pi.on("agent_settled", (_event, ctx) => {
-		const outcome = pending;
+	pi.on("agent_settled", (event, ctx) => {
+		const outcome = event.aborted ? "aborted" : pending;
 		pending = undefined;
 		if (outcome) onStop(outcome, ctx);
 	});

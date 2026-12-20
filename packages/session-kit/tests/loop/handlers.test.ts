@@ -181,6 +181,10 @@ describe("suspension", () => {
 		await fake.emit("agent_settled");
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(fake.sent).toHaveLength(1);
+		// Escape as pi reports it: no settle boundary, only `aborted` once settled.
+		await fake.emit("agent_settled", { aborted: true });
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(fake.sent).toHaveLength(2);
 	});
 });
 
