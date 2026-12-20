@@ -48,7 +48,8 @@ Configured via `thinking: { mode: "compact" | "native", liveStatus: boolean }` (
 
 Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `powershell` -- preferring `toolSummary` over raw `command` and showing `ctrl+b bg` while running when `canBackground` is set) and harness tools:
 
-- **Read ranges**: a whole-file `read` shows its line count, a partial one its range and the file size when known (`7-12/100`), and a single line its position once (`L7/100`, or `L7` without a total)
+- **Read ranges**: a whole-file `read` shows its line count, a partial one its range (`41-80`), and a single line its position once (`L7`). The file size follows when Pi cut the output short and declares it (`1-2000/2500`). A read that `limit` stopped shows no size, because Pi states the remaining lines only in a sentence for the model
+- **Counts from declared data**: ranges and counts for `read`, `grep`, `find` and `ls` come from the call arguments and the `details` Pi declares (`truncation` and the limit fields), never from the wording of the notices Pi appends to tool output. An empty `grep`, `find` or `ls` result is still recognised by the sentence Pi returns for it
 - **Codemode & subagent helpers**: `codemode` (leading `//` comment, distinct `tools.<name>(` calls, or first code line; `N calls` / `N failed` stats; strips boilerplate `Script (completed|failed)` / `Wall time` / `Output:` envelope from previews), `get_subagent_result`, `steer_subagent`, `stop_subagent` (`@handle` or `agent_id` target; `waiting…`/`checking…`/status or `steered`/`stopped`)
 - **Planning & orchestration**: `update_steps` (`N/M done` with failed and skipped counts before the active or next pending title, using full outcome labels when settled), `manage_task`, `schedule`, `monitor_start`, `monitor_read`, `monitor_stop`, `goal_update`, `orchestrator_checkpoint`
 - **Git & GitHub**: `git_status`, `git_diff`, `git_log`, `git_show`, `git_commit`, `git_worktree_*`, `gh_*`
@@ -59,6 +60,7 @@ Built-in one-line English summarizers cover stock tools (`read`, `write`, `edit`
 ## Checks Against Stock Pi
 
 - `tests/host/transcript.test.ts` drives stock `InteractiveMode` in a headless terminal and asserts on the painted rows: one row for a run across turns, no row for a hidden call or hidden thinking, a split at each thing Pi draws between two calls, and the same rows after `/reload` and a resume. A Pi release that draws something new between tool rows, or stops drawing a listed element, fails there
+- `tests/stock-results.test.ts` runs stock `read`, `grep`, `find` and `ls` on real files and checks the row stats, so it needs `rg` and `fd` on `PATH`
 
 ## Configuration Path
 
