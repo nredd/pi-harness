@@ -329,17 +329,24 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		]),
 		async execute(_id, params) {
 			if (!state || state.status === "stopped") throw new Error("No active orchestrator assignment");
+			// Why nothing was recorded, when only the epoch moved since `status` was read.
+			let stale: string | undefined;
 			if (params.action === "reconcile") {
 				const next = reconcile(state, params);
-				if (next === state) {
+				if (next !== state) {
+					state = next;
+					reschedule();
+				} else if (state.status === "suspended") {
+					throw new Error("Suspended assignment; request explicit resume");
+				} else if (params.assignment !== state.assignment) {
 					throw new Error(
-						state.status === "suspended"
-							? "Suspended assignment; request explicit resume"
-							: "Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
+						"Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
 					);
+				} else {
+					// A material event between `status` and `reconcile` is routine, not a failed call: the
+					// root retries with the arguments returned here, and an unrecorded receipt is nudged again.
+					stale = `Stale checkpoint: epoch ${params.epoch} is no longer current, so nothing was recorded. Send the returned reconcile object with result added.`;
 				}
-				state = next;
-				reschedule();
 			}
 			return {
 				content: [
@@ -350,15 +357,21 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 							epoch: state.epoch,
 							status: state.status,
 							receipt: state.receipt,
+							...(stale && { stale: true, note: stale }),
 							// Ready-to-send follow-up arguments: the caller only adds one `result` from `results`.
-							...(params.action === "status" && {
+							...((stale || params.action === "status") && {
 								reconcile: { action: "reconcile", assignment: state.assignment, epoch: state.epoch },
 								results: RECONCILIATIONS,
 							}),
 						}),
 					},
 				],
-				details: { assignment: state.assignment, epoch: state.epoch, status: state.status },
+				details: {
+					assignment: state.assignment,
+					epoch: state.epoch,
+					status: state.status,
+					...(stale && { stale: true }),
+				},
 			};
 		},
 	});

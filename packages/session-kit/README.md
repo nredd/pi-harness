@@ -141,9 +141,13 @@ string `epoch` is rejected. Wait receipts stay quiet; complete disarms. Worker c
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
 receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
 clears the nudge debt (an `actionable` answer is nudged again at its next yield). `status` only echoes
-the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. If an active
-assignment's receipt is stale, re-read `status` and reconcile the current assignment and epoch in the same
-turn; a suspended assignment instead requires explicit resume. Only
+the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. A `reconcile` whose
+epoch went stale because a material event landed after `status` was read is not an error: it records
+nothing and returns a normal result with `stale: true`, a `note`, the current `epoch` and the same
+ready-to-send `reconcile` object and `results` that `status` returns, so the root retries in the same turn;
+left unretried, the missing receipt is simply nudged again. A `reconcile` for another assignment is rejected
+(re-read `status`), a suspended assignment requires explicit resume, and a call without an active
+assignment is rejected. Only
 `actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
 and the third yield warns that the actionable retry limit was reached. Reconciling several dispatches in one
 turn does not count, and a material

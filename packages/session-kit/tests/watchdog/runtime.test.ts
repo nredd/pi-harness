@@ -724,55 +724,91 @@ describe("watchdog runtime", () => {
 		expect(spoken(session)).toEqual(["waiting", "no notice came", "prompt again"]);
 	});
 
-	it("recovers in the same turn when an event makes a checkpoint stale", async () => {
+	type CheckpointMessages = { messages: readonly { role: string; toolName?: string }[] };
+	/** The JSON of the latest checkpoint tool result the model was shown. */
+	const lastCheckpoint = (ctx: CheckpointMessages) => {
+		const result = ctx.messages
+			.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+			.at(-1);
+		return JSON.parse(getMessageText(result as never)) as {
+			assignment: string;
+			epoch: number;
+			status: string;
+			stale?: boolean;
+			note?: string;
+			receipt?: unknown;
+			reconcile?: { action: "reconcile"; assignment: string; epoch: number };
+			results?: string[];
+		};
+	};
+	/** Read `status`, let a worker finish, then reconcile the epoch that just went stale. */
+	const staleReconcile = [
+		fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
+		(ctx: CheckpointMessages) => {
+			const { assignment, epoch } = lastCheckpoint(ctx);
+			events.emit("subagents:completed", { id: "racing-worker", wakesParent: true, settleSeq: 1 });
+			return fauxAssistantMessage(
+				[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result: "owner_wait" })],
+				{ stopReason: "toolUse" },
+			);
+		},
+	];
+
+	it("answers a stale epoch with a normal result that carries the retry, and records the retry", async () => {
 		const session = await start();
-		let staleError = "";
+		let stale: ReturnType<typeof lastCheckpoint> | undefined;
 		session.setResponses([
-			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
-			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
-				const status = ctx.messages
-					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
-					.at(-1);
-				const { assignment, epoch } = JSON.parse(getMessageText(status as never)) as {
-					assignment: string;
-					epoch: number;
-				};
-				events.emit("subagents:completed", { id: "racing-worker", wakesParent: true, settleSeq: 1 });
+			...staleReconcile,
+			(ctx: CheckpointMessages) => {
+				stale = lastCheckpoint(ctx);
+				if (!stale.reconcile) throw new Error("expected ready-to-send reconcile arguments");
 				return fauxAssistantMessage(
-					[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result: "owner_wait" })],
-					{ stopReason: "toolUse" },
-				);
-			},
-			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
-				const result = ctx.messages
-					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
-					.at(-1);
-				staleError = getMessageText(result as never);
-				return fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], {
-					stopReason: "toolUse",
-				});
-			},
-			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
-				const status = ctx.messages
-					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
-					.at(-1);
-				const { assignment, epoch } = JSON.parse(getMessageText(status as never)) as {
-					assignment: string;
-					epoch: number;
-				};
-				expect(epoch).toBe(1);
-				return fauxAssistantMessage(
-					[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result: "owner_wait" })],
+					[fauxToolCall("orchestrator_checkpoint", { ...stale.reconcile, result: "owner_wait" })],
 					{ stopReason: "toolUse" },
 				);
 			},
 			fauxAssistantMessage("recovered"),
 		]);
 		await session.session.prompt("/orchestrator queue");
-		expect(staleError).toContain("re-read status and reconcile the current assignment and epoch in the same turn");
-		expect(staleError).not.toContain("resume");
+		expect(stale).toEqual({
+			assignment: expect.any(String),
+			epoch: 1,
+			status: "active",
+			stale: true,
+			note: "Stale checkpoint: epoch 0 is no longer current, so nothing was recorded. Send the returned reconcile object with result added.",
+			reconcile: { action: "reconcile", assignment: stale?.assignment, epoch: 1 },
+			results: ["actionable", "owner_wait", "external_wait", "complete"],
+		});
 		expect(spoken(session)).toEqual(["recovered"]);
-		expect(session.eventsOfType("tool_execution_end").at(-1)?.isError).toBe(false);
+		// A stale epoch is not a failed call: no row of the turn is an error.
+		const ends = session.eventsOfType("tool_execution_end");
+		expect(ends.map((event) => event.isError)).toEqual([false, false, false]);
+		expect(ends[1]?.result.details).toEqual({ assignment: stale?.assignment, epoch: 1, status: "active", stale: true });
+		// The retry was recorded: the wait receipt keeps later wakes quiet.
+		await advanceBy(3_600_000);
+		expect(spoken(session)).toEqual(["recovered"]);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("nudges again when a stale checkpoint is left unrecorded", async () => {
+		const session = await start();
+		session.setResponses([
+			...staleReconcile,
+			fauxAssistantMessage("moved on without retrying"),
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("reconciled after the nudge"),
+			fauxAssistantMessage("unexpected extra turn"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["moved on without retrying", "reconciled after the nudge"]);
+		const nudges = session.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom_message" && entry.customType === "session-kit:orchestrator-watchdog");
+		expect(nudges).toHaveLength(1);
+		expect(session.eventsOfType("tool_execution_end").every((event) => !event.isError)).toBe(true);
+		await advanceBy(3_600_000);
+		expect(notify).not.toHaveBeenCalled();
+		expect(session.getPendingResponseCount()).toBe(1);
 	});
 
 	it("requires explicit resume for a suspended assignment", async () => {
