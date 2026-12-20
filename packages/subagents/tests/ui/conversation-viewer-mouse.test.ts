@@ -483,20 +483,49 @@ describe("fullscreen conversation observer", () => {
 		expect(done).toHaveBeenCalledOnce();
 	});
 
-	it("keeps the unsent marker, then a whole discard action, as the observer narrows", () => {
-		const { render, click, terminal, viewer, record } = setup();
-		const footer = () => stripTerminalSequences(render().at(-1)!).trim();
+	it.each([
+		// The discard hint shortens to `Esc` before the draft loses its mark.
+		[30, "✎ unsent", "Esc discard"],
+		[22, "✎ unsent", "Esc discard"],
+		[21, "✎ unsent", "Esc"],
+		[16, "✎ unsent", "Esc"],
+		[14, "✎ unsent", "Esc"],
+		// Then the mark shortens to its word, and only then goes.
+		[13, "unsent", "Esc"],
+		[12, "unsent", "Esc"],
+		[11, undefined, "Esc"],
+		[8, undefined, "Esc"],
+	])("marks a draft unsent beside a whole, clickable way out at %i columns", (columns, mark, exit) => {
+		const { render, click, terminal, viewer, record, steer } = setup();
 		click("Enter steer");
-		viewer.handleInput("draft");
+		viewer.handleInput("zz");
 		record.status = "completed";
-		terminal.columns = 29;
-		expect(footer()).toMatch(/^✎ unsent +Esc discard$/);
-		terminal.columns = 16;
-		expect(footer()).toBe("Esc discard");
-		terminal.columns = 8;
-		expect(footer()).toBe("Esc");
-		click("Esc");
-		expect(render().join("\n")).not.toContain("draft");
+		terminal.columns = columns;
+		const footer = stripTerminalSequences(render().at(-1)!);
+		expect(visibleWidth(footer)).toBeLessThanOrEqual(columns);
+		expect(footer.trim().split(/ +(?=Esc)/)).toEqual(mark ? [mark, exit] : [exit]);
+		expect(render().join("\n")).toContain("zz");
+		// Enter is no longer offered and sends nothing; the hint under the pointer discards.
+		viewer.handleInput("\r");
+		expect(steer).not.toHaveBeenCalled();
+		expect(render().join("\n")).toContain("zz");
+		click(exit);
+		expect(render().join("\n")).not.toContain("zz");
+	});
+
+	it("marks a rejected draft unsent at every width that holds the mark and a way out", () => {
+		const { render, click, terminal, viewer, steer } = setup();
+		steer.mockReturnValue(false);
+		click("Enter steer");
+		viewer.handleInput("keep this");
+		click("Enter send");
+		for (let columns = 5; columns <= 120; columns++) {
+			terminal.columns = columns;
+			const footer = stripTerminalSequences(render().at(-1)!).trim();
+			expect(footer, String(columns)).toMatch(columns >= 12 ? /^(✎ )?unsent +Esc( discard)?$/ : /^Esc$/);
+			expect(footer.includes("✎"), String(columns)).toBe(columns >= 14);
+			expect(footer.includes("discard"), String(columns)).toBe(columns >= 22);
+		}
 	});
 
 	it("never shows a partial viewer action, even below the width of a full exit hint", () => {

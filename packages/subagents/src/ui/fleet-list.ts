@@ -365,32 +365,48 @@ function fittingHint(hints: readonly string[], width: number): string | undefine
 	return hints.find((text) => visibleWidth(text) <= width);
 }
 
-/** Keep live counts and the expand shortcut whole. Only the step title can be clipped. */
-function deckSummary(steps: readonly StepItem[], counts: string[], available: number): string {
-	const progress = steps.length ? `[${stepProgress(steps)}]` : "";
-	const skipped = steps.filter((step) => step.status === "skipped").length;
-	const parts = skipped ? [`${skipped} skipped`, ...counts] : counts;
+/**
+ * The checklist badge with the whole counts that fit beside it, and how many of `parts` those are.
+ * Counts and the expand shortcut stay whole. Only the step title can be clipped.
+ */
+function deckLayout(badge: string, title: string | undefined, parts: readonly string[], available: number) {
 	const tail = [...parts, `${FLEET_COLLAPSE_KEY} to expand`].join(" · ");
-	const minimum = progress ? visibleWidth(`${progress} steps · `) : 0;
+	const minimum = badge ? visibleWidth(`${badge}${title ? " steps" : ""} · `) : 0;
 	let suffix = "";
+	let kept = 0;
 	for (const part of parts) {
 		const next = suffix ? `${suffix} · ${part}` : part;
 		if (visibleWidth(next) + minimum > available) break;
 		suffix = next;
+		kept++;
 	}
 	if (visibleWidth(tail) + minimum <= available) suffix = tail;
 	const space = suffix ? available - visibleWidth(suffix) - 3 : available;
-	if (!progress || space < visibleWidth(progress)) return suffix;
-	if (skipped && !suffix) {
-		// Too narrow for the label: the count outranks the title.
-		const compact = `${progress} ⊘${skipped}`;
-		return visibleWidth(compact) <= available ? compact : progress;
-	}
-	const room = space - visibleWidth(progress) - 1;
-	const title = steps.find((step) => step.status === "in_progress")?.title || "steps";
+	if (!badge || space < visibleWidth(badge)) return { text: suffix, kept };
+	const room = space - visibleWidth(badge) - 1;
 	// Clipped as plain text: the summary is painted once, as a whole, by its caller.
-	const badge = room >= 2 ? `${progress} ${stripTerminalSequences(truncateToWidth(title, room, "…"))}` : progress;
-	return suffix ? `${badge} · ${suffix}` : badge;
+	const titled = title && room >= 2 ? `${badge} ${stripTerminalSequences(truncateToWidth(title, room, "…"))}` : badge;
+	return { text: suffix ? `${titled} · ${suffix}` : titled, kept };
+}
+
+/**
+ * The collapsed checklist with its counts. Skipped steps spell `N skipped` only while every
+ * count fits beside it; otherwise they fold into the badge (`[2/4] ⊘1`), which leaves the
+ * columns to the active title and the other counts.
+ */
+function deckSummary(steps: readonly StepItem[], counts: string[], available: number): string {
+	const progress = steps.length ? `[${stepProgress(steps)}]` : "";
+	const active = steps.find((step) => step.status === "in_progress")?.title;
+	const skipped = steps.filter((step) => step.status === "skipped").length;
+	const labelled = deckLayout(
+		progress,
+		active || "steps",
+		skipped ? [`${skipped} skipped`, ...counts] : counts,
+		available,
+	);
+	const compact = `${progress} ⊘${skipped}`;
+	if (!skipped || labelled.kept > counts.length || visibleWidth(compact) > available) return labelled.text;
+	return deckLayout(compact, active, counts, available).text;
 }
 
 /** Keep failures visible even when another step supplies the active title. */

@@ -337,6 +337,76 @@ describe("settled checklist", () => {
 });
 
 describe("renderFleetSummary unified deck", () => {
+	describe("skipped steps beside other counts", () => {
+		const settled: StepItem[] = [
+			{ title: "Build", status: "done" },
+			{ title: "Test", status: "done" },
+			{ title: "Lint", status: "failed" },
+			{ title: "Deploy", status: "skipped" },
+		];
+		const summary = (steps: StepItem[], tasks: ExternalTaskSnapshot[], width: number) =>
+			stripTerminalSequences(renderFleetSummary([], [], 0, false, width, theme, 0, { steps, externalTasks: tasks }));
+		const command = makeTask("c1", { kind: "command" });
+		const monitor = makeTask("m1", { kind: "monitor" });
+
+		it.each([
+			[18, "[1 failed] [2/4]"],
+			[19, "[1 failed] [2/4] ⊘1"],
+			[26, "[1 failed] [2/4] ⊘1"],
+			// The command count returns as soon as it fits beside the compact badge.
+			[27, "[1 failed] [2/4] ⊘1 · 1 cmd"],
+			[30, "[1 failed] [2/4] ⊘1 · 1 cmd"],
+			[41, "[1 failed] [2/4] ⊘1 · 1 cmd"],
+			// `1 skipped` is spelled out once every count fits beside it.
+			[42, "[1 failed] [2/4] steps · 1 skipped · 1 cmd"],
+			[66, "[1 failed] [2/4] steps · 1 skipped · 1 cmd"],
+			[67, `[1 failed] [2/4] steps · 1 skipped · 1 cmd · ${FLEET_COLLAPSE_KEY} to expand`],
+		])("keeps every count that fits on a settled checklist at %i columns", (width, line) => {
+			expect(summary(settled, [command], width)).toBe(line);
+		});
+
+		it.each([
+			[10, "[2/4] ⊘1"],
+			[11, "[2/4] ⊘1 L…"],
+			[21, "[2/4] ⊘1 Lint the tr…"],
+			[22, "[2/4] ⊘1 Lint… · 1 cmd"],
+			[30, "[2/4] ⊘1 Lint the tree · 1 cmd"],
+			[34, "[2/4] ⊘1 Lint… · 1 cmd · 1 monitor"],
+			[42, "[2/4] ⊘1 Lint the tree · 1 cmd · 1 monitor"],
+			[43, "[2/4] Lint… · 1 skipped · 1 cmd · 1 monitor"],
+			[51, "[2/4] Lint the tree · 1 skipped · 1 cmd · 1 monitor"],
+		])("keeps the active title beside the compact badge at %i columns", (width, line) => {
+			const active = settled.map((step) =>
+				step.status === "failed" ? { title: "Lint the tree", status: "in_progress" as const } : step,
+			);
+			expect(summary(active, [command, monitor], width)).toBe(line);
+		});
+
+		it("never drops a count that the compact badge leaves room for", () => {
+			for (let width = 8; width <= 120; width++) {
+				const line = summary(settled, [command, monitor], width);
+				expect(visibleWidth(line), line).toBeLessThanOrEqual(width);
+				for (const [count, compact] of [
+					["1 cmd", "[1 failed] [2/4] ⊘1 · 1 cmd"],
+					["1 monitor", "[1 failed] [2/4] ⊘1 · 1 cmd · 1 monitor"],
+				] as const) {
+					expect(line.includes(count), `${width}: ${line}`).toBe(width >= compact.length);
+				}
+				// The skipped steps are always counted while the badge itself fits.
+				if (width >= "[1 failed] [2/4] ⊘1".length) expect(line, String(width)).toMatch(/⊘1|1 skipped/);
+			}
+		});
+
+		it("leaves a checklist with no skipped step as it was", () => {
+			const steps = settled.slice(0, 3);
+			expect(summary(steps, [command], 29)).toBe("[1 failed] [2/3] steps");
+			expect(summary(steps, [command], 30)).toBe("[1 failed] [2/3] steps · 1 cmd");
+			expect(summary(steps, [command], 17)).toBe("[1 failed] [2/3]");
+			expect(summary([{ title: "Later", status: "skipped" }], [], 7).trim()).toBe("[0/1]");
+			expect(summary([{ title: "Later", status: "skipped" }], [], 4).trim()).toBe("");
+		});
+	});
+
 	it("combines active step badge and compact live counts (singular and plural)", () => {
 		const steps: StepItem[] = [
 			{ title: "Setup", status: "done" },

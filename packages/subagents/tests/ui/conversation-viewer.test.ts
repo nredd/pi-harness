@@ -1,3 +1,4 @@
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../src/types.ts";
 import type { ViewerBackgroundAction } from "../../src/ui/conversation-viewer.ts";
@@ -165,6 +166,58 @@ describe("ConversationViewer invocation line", () => {
 
 	it("renders no row at all for a record with no invocation", () => {
 		expect(invocationLine(undefined)).toBe("");
+	});
+});
+
+describe("ConversationViewer live activity", () => {
+	const plain = { fg: (_c: string, t: string) => t, bold: (t: string) => t } as any;
+	function indicator(columns: number, quiet: number): string {
+		const clock = new FakeClock();
+		const activity = {
+			activeTools: new Map(),
+			toolUses: 0,
+			responseText: "",
+			turnCount: 1,
+			modelCall: {
+				startedAt: clock.now() - 200_000,
+				lastEventAt: clock.now() - quiet,
+				kind: "thinking",
+				writtenChars: 0,
+			},
+		};
+		const viewer = new ConversationViewer(
+			mockTui(30, columns),
+			mockSession([{ role: "user", content: "go" }]),
+			mockRecord({ status: "running", startedAt: clock.now() - 300_000 }),
+			activity as any,
+			plain,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			false,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			clock,
+		);
+		const row = viewer.render(columns).find((line) => line.includes("▍")) ?? "";
+		return row.slice(row.indexOf("▍")).replace(/\s*│\s*$/, "");
+	}
+
+	// The header already shows the agent's elapsed time, so the call's own time says what it is.
+	it.each([
+		["thinking", 1_000, "thinking · call 3m20s", "thinking"],
+		["stalled", 161_000, "stalled? · silent 2m41s", "stalled?"],
+	])("labels the per-call time of a %s call, whole or not at all", (_name, quiet, timed, bare) => {
+		expect(indicator(120, quiet)).toBe(`▍ ${timed}`);
+		// The floating viewer frames its content in four columns.
+		const fits = timed.length + 2 + 4;
+		expect(indicator(fits, quiet)).toBe(`▍ ${timed}`);
+		for (let columns = bare.length + 2 + 4; columns < fits; columns++) {
+			expect(indicator(columns, quiet), String(columns)).toBe(`▍ ${bare}`);
+		}
 	});
 });
 
