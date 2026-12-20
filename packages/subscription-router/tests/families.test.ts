@@ -64,7 +64,8 @@ it("derives eight version-independent subscription tiers in provider order", () 
 		profiles.every(
 			(p) =>
 				p.policy?.kind === "diversity-balanced" &&
-				p.policy.switchMargin === 0.2 &&
+				// No margin of their own: the tiers take the default of `diversity-balanced`.
+				!("switchMargin" in p.policy) &&
 				p.policy.stickiness === "continuation",
 		),
 	).toBe(true);

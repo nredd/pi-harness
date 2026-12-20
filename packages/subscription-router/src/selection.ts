@@ -162,7 +162,7 @@ export function scoreQuota(
 }
 
 /**
- * Legacy index selection over serialized scores: the first-ranked index, or `incumbent` while it holds the default
+ * Legacy index selection over serialized scores: the first-ranked index, or `incumbent` while it holds the legacy
  * margin. Routing ranks in `evaluateObservation`; this stays because the frozen differential property compares it
  * with the oracle, which proves the one comparator against the legacy one.
  */
@@ -191,7 +191,7 @@ export function selectCandidate(
 	for (const [index, candidate] of parsed.entries())
 		if (compareScores(candidate, parsed[best] as Score) < 0) best = index;
 	const current = incumbent === undefined ? undefined : parsed[incumbent];
-	return current && keepsIncumbent(current, parsed[best] as Score, DEFAULTS.switchMargin)
+	return current && keepsIncumbent(current, parsed[best] as Score, DEFAULTS.legacyMargin)
 		? (incumbent as number)
 		: best;
 }

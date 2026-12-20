@@ -5,8 +5,9 @@
  * sees only its usage cache. One call is one run: no clock, no I/O, the same report for the same arguments.
  *
  * The loop stands in for what surrounds the rule in production, and only that: `Router.observe` (here a fresh
- * reading blocks at 100% until its reset), the dispatch heat `Router.commit` writes and the time of the session's
- * last response. A refused turn blocks nothing by itself, as for a collected provider: only the next reading does.
+ * reading blocks at 100% until its reset), the dispatch heat `Router.commit` writes and the session's response
+ * clocks: when its last answer ended and when each turn refused since did. A refused turn blocks nothing by
+ * itself, as for a collected provider: only the next reading does.
  */
 import { DEFAULTS } from "../../src/defaults.ts";
 import { DiversityQueue } from "../../src/diversity.ts";
@@ -100,6 +101,8 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 	const sessions = Array.from({ length: world.sessions }, () => ({
 		previous: undefined as number | undefined,
 		answeredAt: 0,
+		// Turns refused since the last answer, as `lastAnswer` reads them from a session's messages.
+		failedAt: [] as number[],
 	}));
 	let paid = 0;
 	let spent = 0;
@@ -191,7 +194,9 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 			{ at, members },
 			{
 				reason: "user",
-				...(previous ? { previous: refKey(previous.ref), answeredAt: session.answeredAt } : {}),
+				...(previous
+					? { previous: refKey(previous.ref), answeredAt: session.answeredAt, failedAt: session.failedAt }
+					: {}),
 				diversity: heat.snapshot(at, halfLifeMs),
 			},
 		);
@@ -206,6 +211,7 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		const allowance = world.members[index]?.allowance;
 		if (allowance && state.used >= allowance.capacity) {
 			state.limitHits++;
+			session.failedAt.push(at);
 			continue;
 		}
 		spend(index, cost);
@@ -222,6 +228,7 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		}
 		session.previous = index;
 		session.answeredAt = at;
+		session.failedAt = [];
 	}
 	return {
 		members: world.members.map((member, index) => {

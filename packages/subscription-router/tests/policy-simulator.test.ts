@@ -58,11 +58,14 @@ const POLICIES = {
 	"diversity-balanced": specOf({ version: 1, kind: "diversity-balanced" }),
 };
 
-/** The same rules at other substitution factors (`1 + switchMargin`), for judging the default on numbers. */
+/**
+ * The same rules at other substitution factors (`1 + switchMargin`): `diversity-balanced` defaults to 2 and
+ * `remaining-balanced` to 1, so each is also measured at the factor the other rows use.
+ */
 const FACTORS = {
 	"remaining-balanced x1.2": specOf({ version: 1, kind: "remaining-balanced", switchMargin: 0.2 }),
 	"remaining-balanced x2": specOf({ version: 1, kind: "remaining-balanced", switchMargin: 1 }),
-	"diversity-balanced x2": specOf({ version: 1, kind: "diversity-balanced", switchMargin: 1 }),
+	"diversity-balanced x1.2": specOf({ version: 1, kind: "diversity-balanced", switchMargin: 0.2 }),
 };
 
 /** Turns the report accounts for: answered, refused or stalled. */
@@ -149,8 +152,8 @@ describe("baseline", () => {
 		["balanced", [1370, 1062, 435], [9, 4, 0], [0.1393, 0, 0], 0.1535, 136, 4],
 		// Blind to when an allowance expires: a quarter of the five-hour one lapses, and warm sessions move most.
 		["remaining-balanced", [1204, 1187, 480], [6, 3, 0], [0.2513, 0, 0], 0.1689, 315, 6],
-		// #1879: 145 warm switches before the one margin, 8 of them forced.
-		["diversity-balanced", [1358, 1053, 460], [8, 1, 0], [0.1557, 0, 0], 0.1626, 139, 6],
+		// #1879: 145 warm switches before the one margin, 8 of them forced; 139 at factor 1.2, and 59 at the default 2.
+		["diversity-balanced", [1278, 1069, 520], [13, 0, 0], [0.1993, 0, 0], 0.1821, 59, 7],
 	])("%s", (...row) => expectRow(WORLD, row));
 
 	// Every session here prompts every three minutes, so each is warm and its moves are the margin's: the
@@ -158,7 +161,7 @@ describe("baseline", () => {
 	it.each<Row>([
 		["remaining-balanced x1.2", [1184, 1193, 495], [6, 2, 0], [0.264, 0, 0], 0.1734, 82, 7],
 		["remaining-balanced x2", [1149, 1231, 490], [6, 4, 0], [0.2927, 0, 0], 0.172, 51, 6],
-		["diversity-balanced x2", [1278, 1069, 520], [13, 0, 0], [0.1993, 0, 0], 0.1821, 59, 7],
+		["diversity-balanced x1.2", [1358, 1053, 460], [8, 1, 0], [0.1557, 0, 0], 0.1626, 139, 6],
 	])("%s", (...row) => expectRow(WORLD, row));
 });
 
@@ -168,11 +171,12 @@ describe("baseline with a rolling five-hour allowance beside the fixed weekly on
 		["ordered", [1521, 951, 299], [107, 2, 0], [0.0363, 0, 0], 0.1058, 64, 26],
 		["balanced", [959, 1243, 591], [87, 0, 0], [0.389, 0, 0], 0.208, 154, 28],
 		["remaining-balanced", [1130, 1218, 249], [281, 2, 0], [0.2787, 0, 0], 0.0934, 715, 68],
-		// #1879: 154 warm switches before the one margin, 28 of them forced, with 87 refused turns.
-		["diversity-balanced", [944, 1258, 582], [96, 0, 0], [0.3857, 0, 0], 0.205, 150, 27],
+		// #1879: 154 warm switches before the one margin, 28 of them forced, with 87 refused turns (51 at factor 2).
+		// A refused turn carries the session's warmth on, so the one margin refuses no more turns than that.
+		["diversity-balanced", [900, 1297, 632], [51, 0, 0], [0.4233, 0, 0], 0.2226, 68, 20],
 		["remaining-balanced x1.2", [1066, 1236, 446], [132, 0, 0], [0.3103, 0, 0], 0.1568, 244, 33],
 		["remaining-balanced x2", [1036, 1293, 403], [148, 0, 0], [0.322, 0, 0], 0.1439, 121, 12],
-		["diversity-balanced x2", [900, 1297, 618], [65, 0, 0], [0.4227, 0, 0], 0.2181, 59, 16],
+		["diversity-balanced x1.2", [948, 1254, 591], [87, 0, 0], [0.3877, 0, 0], 0.208, 152, 28],
 	])("%s", (...row) => expectRow(ROLLING, row));
 
 	it("gives a rolling allowance its units back one period after each was spent", () => {
@@ -223,17 +227,17 @@ describe("a fan-out of fresh sessions at one instant", () => {
 	const answered = (spec: PolicySpec) => simulate(spec, fanOut).members.map((member) => member.dispatches);
 
 	it("shares the band in proportion to headroom, and sends nothing outside it", () => {
-		const [a, b, c, d] = answered(POLICIES["diversity-balanced"]) as [number, number, number, number];
-		// 1.0 and 0.9 are within the factor of each other; 0.5 is not, whatever heat the band carries.
+		// At the default factor 2 the band is 1.0, 0.9 and 0.5; the unmeasured key is never in it.
+		const wide = answered(POLICIES["diversity-balanced"]) as [number, number, number, number];
+		expect(wide[3]).toBe(0);
+		for (const [index, headroom] of [1.0, 0.9, 0.5].entries())
+			expect(Math.abs((wide[index] as number) - (120 * headroom) / 2.4)).toBeLessThanOrEqual(1);
+		// At 1.2 only 1.0 and 0.9 are within the factor of each other; 0.5 gets nothing, whatever heat the band carries.
+		const [a, b, c, d] = answered(FACTORS["diversity-balanced x1.2"]) as [number, number, number, number];
 		expect([c, d]).toEqual([0, 0]);
 		expect(a + b).toBe(120);
 		expect(Math.abs(a - (120 * 1.0) / 1.9)).toBeLessThanOrEqual(1);
 		expect(Math.abs(b - (120 * 0.9) / 1.9)).toBeLessThanOrEqual(1);
-		// A wider factor takes the third member into the band, in proportion again.
-		const wide = answered(FACTORS["diversity-balanced x2"]) as [number, number, number, number];
-		expect(wide[3]).toBe(0);
-		for (const [index, headroom] of [1.0, 0.9, 0.5].entries())
-			expect(Math.abs((wide[index] as number) - (120 * headroom) / 2.4)).toBeLessThanOrEqual(1);
 	});
 
 	it("herds on the best member under a metric without spread", () => {

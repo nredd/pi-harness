@@ -166,6 +166,42 @@ describe("/router status for a continuing session", () => {
 		expect(await h.dispatch("user", OLD)).toBe("anthropic/claude-sonnet-5-5");
 	});
 
+	it("forecasts and routes a session refused since its last answer as warm, and a silent one as cold", async () => {
+		const MINUTE = 60_000;
+		/** A session answered as the clock starts, then refused at each of `refusedAfter`, now six minutes on. */
+		const refused = async (...refusedAfter: number[]) => {
+			const h = await continuingSession((session) => {
+				answeredBy(session, OLD);
+				for (const after of refusedAfter) {
+					prompt(session, "again");
+					session.appendMessage({
+						...fauxAssistantMessage([], { stopReason: "error", errorMessage: "429 quota exceeded" }),
+						provider: OLD.provider,
+						model: OLD.id,
+						timestamp: new Clock().now() + after,
+					});
+				}
+			});
+			h.signedIn.add(NEW.provider);
+			h.clock.advance(6 * MINUTE);
+			return { next: h.session(await h.status())[1], routed: await h.dispatch("user", OLD) };
+		};
+		// Six minutes after its answer the session is cold; a refusal three minutes in carried its warmth on.
+		expect(await refused()).toEqual({
+			next: "  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			routed: "anthropic/claude-sonnet-5-5",
+		});
+		expect(await refused(3 * MINUTE)).toEqual({
+			next: expect.stringContaining("  next prompt -> openai-codex/gpt-6-terra (kept: within the switch margin"),
+			routed: "openai-codex/gpt-6-terra",
+		});
+		// A refusal a whole span after the answer found the session cold, and leaves it cold.
+		expect(await refused(DEFAULTS.warmSessionMs)).toEqual({
+			next: "  next prompt -> anthropic/claude-sonnet-5-5 (switched: ranked first)",
+			routed: "anthropic/claude-sonnet-5-5",
+		});
+	});
+
 	it("moves the next prompt, not a running continuation, once the new model clears the switch margin", async () => {
 		const h = await continuingSession();
 		h.signedIn.add(NEW.provider);

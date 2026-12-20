@@ -22,7 +22,7 @@ import {
 	type PolicySpec,
 	type PolicyV1,
 } from "../src/policy.ts";
-import { answeredAt, type RouteEnv, Router } from "../src/router.ts";
+import { lastAnswer, type RouteEnv, Router } from "../src/router.ts";
 import type { Score } from "../src/selection.ts";
 import type { UsageSnapshot } from "../src/usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -53,10 +53,10 @@ function specOf(policy: "ordered" | "balanced" | PolicyV1): PolicySpec {
 }
 
 const DIVERSITY = specOf({ version: 1, kind: "diversity-balanced" });
-/** Every rule with a positive margin: the legacy one, two v1 metrics and a wider factor. */
+/** Every rule with a positive margin: the legacy one, two v1 metrics and a narrower factor. */
 const MARGINS: readonly PolicySpec[] = [
 	DIVERSITY,
-	specOf({ version: 1, kind: "diversity-balanced", switchMargin: 1 }),
+	specOf({ version: 1, kind: "diversity-balanced", switchMargin: 0.2 }),
 	specOf({ version: 1, kind: "remaining-balanced", switchMargin: 0.2 }),
 	specOf("balanced"),
 ];
@@ -123,6 +123,35 @@ describe("settle", () => {
 		// Without a warm span every user turn is warm.
 		const { warmMs: _, ...spanless } = affinity;
 		expect(by(AT - HOUR, spanless)).toBe("kept-in-band");
+	});
+
+	it("keeps the warmth a session had through a refused attempt, which neither refreshes nor expires it", () => {
+		const open = [scored("near", 0.9), scored("best", 1)];
+		const [near] = open;
+		/** The last answer ended `answered` ago, and each of `failed` attempts since ended that long ago. */
+		const by = (answered: number, ...failed: number[]) =>
+			settle(affinity, open, near, {
+				reason: "user",
+				at: AT,
+				answeredAt: AT - answered,
+				failedAt: failed.map((ago) => AT - ago),
+			})?.by;
+		// Answered six minutes ago, refused three minutes ago: warm at the refusal, and prompting again within the
+		// span of it. The last answer alone is a whole span old.
+		expect(by(6 * MINUTE)).toBe("placed");
+		expect(by(6 * MINUTE, 3 * MINUTE)).toBe("kept-in-band");
+		// Each refused attempt carries it on, to the last millisecond of every gap.
+		expect(by(9 * MINUTE, 6 * MINUTE, 3 * MINUTE)).toBe("kept-in-band");
+		expect(by(3 * WARM - 3, 2 * WARM - 2, WARM - 1)).toBe("kept-in-band");
+		// No refresh: a session already cold when it was refused stays cold, however recent the refusal.
+		expect(by(10 * MINUTE, 2 * MINUTE)).toBe("placed");
+		expect(by(WARM + MINUTE, MINUTE)).toBe("placed");
+		expect(by(12 * MINUTE, 9 * MINUTE, 2 * MINUTE, MINUTE)).toBe("placed");
+		// No hold either: a whole span of silence after the refusal is cold.
+		expect(by(8 * MINUTE, 6 * MINUTE)).toBe("placed");
+		expect(by(WARM + 1, WARM)).toBe("placed");
+		// An answer of unknown time is warm whatever followed it.
+		expect(settle(affinity, open, near, { reason: "user", at: AT, failedAt: [AT - HOUR] })?.by).toBe("kept-in-band");
 	});
 
 	it("lets heat reorder only inside the band", () => {
@@ -195,29 +224,39 @@ describe("settle", () => {
 	});
 });
 
-describe("answeredAt", () => {
+describe("lastAnswer", () => {
 	const response = (extra: Partial<Extract<Message, { role: "assistant" }>>): Message => ({
 		...fauxAssistantMessage("answer"),
 		timestamp: AT,
 		...extra,
 	});
 
-	it("is when the latest successful response ended", () => {
-		expect(answeredAt([])).toBeUndefined();
-		expect(answeredAt([{ role: "user", content: "prompt", timestamp: AT }])).toBeUndefined();
-		expect(answeredAt([response({})])).toBe(AT);
-		expect(answeredAt([response({ durationMs: 30_000 })])).toBe(AT + 30_000);
-		// Failed and aborted responses, and whatever follows the answer, are not it.
-		expect(
-			answeredAt([
-				response({ timestamp: AT - HOUR }),
-				response({ durationMs: 1_000 }),
-				response({ timestamp: AT + MINUTE, stopReason: "error" }),
-				response({ timestamp: AT + 2 * MINUTE, stopReason: "aborted" }),
-				{ role: "user", content: "next prompt", timestamp: AT + 3 * MINUTE },
-			]),
-		).toBe(AT + 1_000);
-		expect(answeredAt([response({ stopReason: "error" })])).toBeUndefined();
+	const prompt = (timestamp: number): Message => ({ role: "user", content: "prompt", timestamp });
+
+	it("is the latest successful response, when it ended and when each failed one since did", () => {
+		expect(lastAnswer([])).toBeUndefined();
+		expect(lastAnswer([prompt(AT)])).toBeUndefined();
+		expect(lastAnswer([response({})])).toMatchObject({ answeredAt: AT, failedAt: [] });
+		expect(lastAnswer([response({ durationMs: 30_000 })])).toMatchObject({ answeredAt: AT + 30_000, failedAt: [] });
+		// Failed and aborted responses after the answer are not it: each is a clock of its own, oldest first, and
+		// one before the answer is none.
+		const answer = response({ durationMs: 1_000 });
+		const found = lastAnswer([
+			response({ timestamp: AT - HOUR }),
+			response({ timestamp: AT - MINUTE, stopReason: "error" }),
+			answer,
+			response({ timestamp: AT + MINUTE, durationMs: 2_000, stopReason: "error" }),
+			prompt(AT + 2 * MINUTE),
+			response({ timestamp: AT + 2 * MINUTE, stopReason: "aborted" }),
+			prompt(AT + 3 * MINUTE),
+		]);
+		expect(found).toEqual({
+			message: answer,
+			answeredAt: AT + 1_000,
+			failedAt: [AT + MINUTE + 2_000, AT + 2 * MINUTE],
+		});
+		expect(found?.message).toBe(answer);
+		expect(lastAnswer([response({ stopReason: "error" })])).toBeUndefined();
 	});
 });
 
@@ -249,21 +288,25 @@ function routing(policy: PolicyV1, readings: Record<string, UsageSnapshot>) {
 	);
 	const profile: Profile = { id: "affinity", name: "Affinity", chain: [A, B], policy };
 	const env: RouteEnv = { resolve: modelOf, quotaGroup: (model) => model.provider };
-	/** Route one request; a previous model's last response ended `agoMs` ago. */
+	/**
+	 * Route one request; a previous model's last response ended `agoMs` ago, and each of `refusedAgo` is an attempt
+	 * since that it refused, that long ago.
+	 */
 	const route = async (
 		reason: Exclude<ModelRouteRequest["reason"], "retry">,
 		previous?: { provider: string; id: string },
 		agoMs = 0,
+		refusedAgo: readonly number[] = [],
 	): Promise<string> => {
+		const answer = (ago: number, extra: Partial<Extract<Message, { role: "assistant" }>> = {}): Message => ({
+			...fauxAssistantMessage("answer"),
+			provider: (previous as { provider: string }).provider,
+			model: (previous as { id: string }).id,
+			timestamp: clock.now - ago,
+			...extra,
+		});
 		const messages: Message[] = previous
-			? [
-					{
-						...fauxAssistantMessage("answer"),
-						provider: previous.provider,
-						model: previous.id,
-						timestamp: clock.now - agoMs,
-					},
-				]
+			? [answer(agoMs), ...refusedAgo.map((ago) => answer(ago, { stopReason: "error", errorMessage: "429" }))]
 			: [];
 		const routed = await router.route(
 			profile,
@@ -282,7 +325,8 @@ function routing(policy: PolicyV1, readings: Record<string, UsageSnapshot>) {
 }
 
 describe("the situations #1879 reports", () => {
-	const policy: PolicyV1 = { version: 1, kind: "diversity-balanced" };
+	// The issue's figures are at the factor it was reported at, 1.2; the default is tested below.
+	const policy: PolicyV1 = { version: 1, kind: "diversity-balanced", switchMargin: 0.2 };
 
 	it("does not undo a placement at the session's next prompt", async () => {
 		// Headroom 1.5 against 0.9: the second fresh session used to go to `provider-b` for spread and be pulled back
@@ -315,6 +359,27 @@ describe("the situations #1879 reports", () => {
 		// Only a response a whole warm span old is cold; that prompt is placed, and `provider-a` still carries heat.
 		expect(await h.route("user", A, WARM - 1)).toBe(KEY.a);
 		expect(await h.route("user", A, WARM)).toBe(KEY.b);
+	});
+
+	it("holds a warm session through a refused turn, and still leaves a member that is blocked", async () => {
+		// `provider-b` is inside the band of `provider-a`. The session on it was answered six minutes ago and refused
+		// three minutes ago: its last answer is a whole warm span old, and it used to be placed like a new session.
+		// Each prompt is a router of its own, so no placement's heat reaches the next.
+		const land = (answeredAgo: number, refusedAgo: number[], used = 10): Promise<string> =>
+			routing(policy, { [A.provider]: reading(A.provider, 0), [B.provider]: reading(B.provider, used) }).route(
+				"user",
+				B,
+				answeredAgo,
+				refusedAgo,
+			);
+		expect(await land(6 * MINUTE, [])).toBe(KEY.a);
+		expect(await land(6 * MINUTE, [3 * MINUTE])).toBe(KEY.b);
+		expect(await land(9 * MINUTE, [6 * MINUTE, 3 * MINUTE])).toBe(KEY.b);
+		// The refusal carries warmth on and starts none: a session cold when it was refused is placed.
+		expect(await land(10 * MINUTE, [2 * MINUTE])).toBe(KEY.a);
+		expect(await land(8 * MINUTE, [6 * MINUTE])).toBe(KEY.a);
+		// Warmth is no eligibility: once a reading shows the refusing member full, the session leaves it.
+		expect(await land(6 * MINUTE, [3 * MINUTE], 100)).toBe(KEY.a);
 	});
 
 	it("does not let recency outvote quota", async () => {
@@ -383,6 +448,43 @@ function heatOf(random: Seeded, count: number): Map<string, DiversityState> {
 function chosen(spec: PolicySpec, members: MemberObservation[], context: PolicyContext) {
 	return evaluateObservation(spec, { at: AT, members }, context);
 }
+
+describe("the default margin", () => {
+	/** Where a warm session on `provider-b` with 40% left goes when `provider-a` has `left` percent. */
+	const next = (policy: "balanced" | PolicyV1, left: number): string | null =>
+		chosen(specOf(policy), [member(0, 100 - left), member(1, 60)], { reason: "user", previous: KEY.b, answeredAt: AT })
+			.evaluation.chosen;
+
+	it("moves a warm `diversity-balanced` session only for more than twice its rate plus the floor", () => {
+		const policy: PolicyV1 = { version: 1, kind: "diversity-balanced" };
+		expect(DIVERSITY.affinity).toMatchObject({ margin: 1, floor: 0.01 });
+		// 2 x 0.40 + 0.01 = 0.81: half as much again, twice as much and the threshold itself all hold.
+		for (const left of [41, 49, 60, 80, 81]) expect(next(policy, left), `${left}% left`).toBe(KEY.b);
+		expect(next(policy, 82)).toBe(KEY.a);
+		expect(next(policy, 100)).toBe(KEY.a);
+	});
+
+	it("leaves a profile's own margin, legacy `balanced` and the zero-margin policies where they were", () => {
+		// An explicit margin wins, a zero one included: 1.2 x 0.40 + 0.01 = 0.49.
+		const explicit: PolicyV1 = { version: 1, kind: "diversity-balanced", switchMargin: 0.2 };
+		expect(next(explicit, 49)).toBe(KEY.b);
+		expect(next(explicit, 50)).toBe(KEY.a);
+		expect(next({ version: 1, kind: "diversity-balanced", switchMargin: 0 }, 41)).toBe(KEY.a);
+		// Legacy `balanced` keeps 0.2 and no floor: 1.2 x 0.40 = 0.48.
+		expect(specOf("balanced").affinity).toEqual({ keep: ["continuation", "direct"], margin: DEFAULTS.legacyMargin });
+		expect(DEFAULTS.legacyMargin).toBe(0.2);
+		expect(next("balanced", 48)).toBe(KEY.b);
+		expect(next("balanced", 49)).toBe(KEY.a);
+		// `remaining-balanced` and `lexicographic` still default to no margin: any better member takes the session.
+		expect(next({ version: 1, kind: "remaining-balanced" }, 41)).toBe(KEY.a);
+		expect(
+			next(
+				{ version: 1, kind: "lexicographic", by: [{ metric: "remaining", window: "binding", direction: "desc" }] },
+				41,
+			),
+		).toBe(KEY.a);
+	});
+});
 
 describe("holds", () => {
 	/** Two or three members with anything from nothing to almost everything used. */
@@ -652,7 +754,7 @@ describe("dispatch heat", () => {
 		};
 		// Status prints the profile forecast and this session's: a warm session held inside the band.
 		expect(await command("status")).toContain(
-			"  next prompt -> provider-b/model-x (kept: within the switch margin (0.900 against 1.000, moves above 1.090))",
+			"  next prompt -> provider-b/model-x (kept: within the switch margin (0.900 against 1.000, moves above 1.810))",
 		);
 		expect(await command("explain default")).toContain("router/default -> provider-a/model-x (ranked first)");
 		expect(await command("explain default --json")).toContain('"chosen": "provider-a/model-x"');

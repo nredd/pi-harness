@@ -2,10 +2,14 @@
 export const DEFAULTS = {
 	/**
 	 * The substitution factor less one: members the best beats by no more than this fraction form the band a
-	 * placement chooses from, and a warm session leaves its previous model only for a score outside it.
+	 * placement chooses from, and a warm session leaves its previous model only for a score outside it. The default
+	 * of `diversity-balanced`, decided in #1881: a warm session moves only for more than twice its score plus
+	 * the floor. Every other v1 policy defaults to no margin.
 	 */
-	switchMargin: 0.2,
-	/** Added to the margin's threshold so the band does not close near zero: one point of a window. */
+	switchMargin: 1,
+	/** The fixed margin of legacy `balanced`, which has no floor. Its bytes never move. */
+	legacyMargin: 0.2,
+	/** Added to a v1 margin's threshold so the band does not close near zero: one point of a window. Decided. */
 	marginFloor: 0.01,
 	/** Least share of a window's duration a `pace` score divides by, so an imminent reset cannot dominate. */
 	timeLeftFloor: 0.05,

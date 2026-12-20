@@ -41,10 +41,18 @@ import {
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
-import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
+import { parseAdmitRef, refKey } from "./model-ref.ts";
 import { markLocalReading } from "./observation.ts";
 import { compilePolicy } from "./policy.ts";
-import { type Admission, isoSeconds, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import {
+	type Admission,
+	isoSeconds,
+	lastAnswer,
+	type PreviousResponse,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+} from "./router.ts";
 import {
 	collectorIdFor,
 	type RegistryContext,
@@ -245,23 +253,15 @@ function usageGuidance(selectedTools: readonly string[]): string[] {
  * Physical model of the latest successful response in the session's projected context: what the host passes a
  * route as `previous`. The host reads the compaction-aware projection, not the raw branch, so a response a
  * compaction summarized away is no incumbent. Failed and aborted responses are skipped, and a model that is no
- * longer registered is no incumbent. `answeredAt` is when that response ended, as `answeredAt` (`router.ts`)
- * reads it for a route.
+ * longer registered is no incumbent. Its clocks are the ones a route reads (`lastAnswer`, `router.ts`).
  */
-function lastAnswered(ctx: ExtensionContext): (ModelRef & { answeredAt: number }) | undefined {
-	const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
-	for (let index = messages.length - 1; index >= 0; index--) {
-		const message = messages[index] as (typeof messages)[number];
-		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		return ctx.modelRegistry.find(message.provider, message.model)
-			? {
-					provider: message.provider,
-					id: message.model,
-					answeredAt: message.timestamp + (message.durationMs ?? 0),
-				}
-			: undefined;
-	}
-	return undefined;
+function lastAnswered(ctx: ExtensionContext): PreviousResponse | undefined {
+	const answer = lastAnswer(buildSessionContext(ctx.sessionManager.getBranch()).messages);
+	if (!answer) return undefined;
+	const { message, answeredAt, failedAt } = answer;
+	return ctx.modelRegistry.find(message.provider, message.model)
+		? { provider: message.provider, id: message.model, answeredAt, failedAt }
+		: undefined;
 }
 
 /** `router:rpc:admit` reply: the admission plus the relative wait the RPC derives from `resetAt`. */

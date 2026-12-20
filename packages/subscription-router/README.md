@@ -340,6 +340,50 @@ what changed, when it can differ and what it leaves alone.
     base
   - The `diversity-balanced` simulator row: 145 warm switches to 139, 11 limit hits to 9, pay-per-token
     share 16.1% to 16.3%
+  - Owner decision, same step: the default margin of `diversity-balanced` is 1, a substitution factor
+    of 2, where it was 0.2. `DEFAULTS.switchMargin` is 1 and the legacy 0.2 moved to
+    `DEFAULTS.legacyMargin`; the automatic tiers no longer state `switchMargin: 0.2` and take the
+    default. It can differ only for a `diversity-balanced` profile with no `switchMargin` of its own,
+    the automatic tiers included: a warm session now leaves when the best scores more than
+    `2 * incumbent + 0.01` (it was `1.2 * incumbent + 0.01`), and a fresh or cold request may be
+    spread to any member the best does not beat by more than that. Such a profile's v1 evaluation
+    serializes `"switchMargin":1` where it was `0.2`, and its `threshold` and printed `moves above`
+    figures follow. An explicit `switchMargin`, legacy `balanced` (0.2, no floor), `ordered` and the
+    zero default of `remaining-balanced` and `lexicographic` are unchanged, as are the oracle, the
+    differential comparison, both compatibility snapshots and every entry of
+    `tests/fixtures/policy-replay.json`
+  - Owner decision, same step: a refused turn carries a session's warmth on. A `diversity-balanced`
+    user turn was warm within 5 minutes of the end of the last successful response; it is now warm
+    while no 5 minutes passed without a response from that answer, through each failed or aborted
+    response since, to the request. It can differ only when the session's latest response failed or
+    was aborted: such a prompt is held inside the band where it was placed like a new session's. No
+    other policy has a warm span. `PolicyContext`, `DecisionRequest.previous` and `settle` gain an
+    optional `failedAt`; `answeredAt` (`router.ts`) is replaced by `lastAnswer`. No serialized record
+    gains a key
+  - Pinned expectations that changed with those two decisions:
+    - `tests/policy-spec.test.ts`: `DEFAULTS` is `switchMargin: 1, legacyMargin: 0.2` (was
+      `switchMargin: 0.2`); the two default `diversity-balanced` rows compile to `margin: 1` and
+      serialize `"switchMargin":1` (were 0.2), and the hand-stated expansion equal to the default
+      carries `switchMargin: 1`
+    - `tests/families.test.ts`: every automatic tier has no `switchMargin` (was 0.2)
+    - `tests/affinity.test.ts` and `tests/explain.test.ts`: the session forecast reads
+      `moves above 1.810` (was 1.090) and `moves above 1.110` (was 0.670); the switch after it needs
+      25% left against 60% (was 40%). The issue's four situations state `switchMargin: 0.2`
+    - `tests/fairness.test.ts`: the weekly-drain rows observe 42% then 42% against 10%, 10% and 40%
+      (were 70% against 10%, 10% and 100%), far enough apart to move a session at factor 2. The
+      dispatch order they assert is unchanged
+    - `tests/google-ai-ultra.test.ts`: the measured provider reads 60% used (was 20%), so it stays
+      outside the band of the untouched one and heat cannot place the second prompt on it
+    - `tests/policy-simulator.test.ts`, fixed allowance: the `diversity-balanced` row is now the
+      factor-2 row (59 warm switches, 7 forced, 13 limit hits, 18.2% pay-per-token; byte-equal to the
+      old `diversity-balanced x2` row) and the old default row is pinned as `diversity-balanced x1.2`
+      (139, 6, 9, 16.3%), byte-equal to before
+    - `tests/policy-simulator.test.ts`, rolling allowance: `diversity-balanced` at 1.2 goes from
+      answered 944/1258/582, 96 limit hits, 38.6% unused, 20.5% pay-per-token, 150 warm switches
+      (27 forced) to 948/1254/591, 87, 38.8%, 20.8%, 152 (28); at 2, now the default, from
+      900/1297/618, 65, 42.3%, 21.8%, 59 (16) to 900/1297/632, 51, 42.3%, 22.3%, 68 (20)
+    - The fan-out world: the default band now takes the member at 0.5 in proportion; at 1.2 it
+      still gets nothing
 
 - #1880: none. `strict-priority` and `remaining-balanced` are documented as aliases of `lexicographic`,
   which they already compiled equal to. Each decision still records the `kind` its profile was
@@ -411,7 +455,7 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
 | `review-coherence` | Opus | Sol | Neon, xhigh | |
 
-All eight use `policy: { version: 1, kind: "diversity-balanced", switchMargin: 0.2, stickiness: "continuation" }` and `exhaustionPolicy: "wait"`. See the [routing policy](#routing-policy)
+All eight use `policy: { version: 1, kind: "diversity-balanced", stickiness: "continuation" }` and `exhaustionPolicy: "wait"`, so they take the [default margin](#defaults-open-to-change). See the [routing policy](#routing-policy)
 for selection and `/router explain cheap` for a fresh forecast.
 
 Provider order breaks fresh ties. The default order is `google-ai-ultra`, `anthropic`,
@@ -789,7 +833,7 @@ what to rank by, and when a session stays. This table is that mapping.
 | `strict-priority` | `chain` | nothing | 0 | not used |
 | `remaining-balanced` | `remaining` of the binding window | by `stickiness`, default `continuation` | `switchMargin`, default 0 | every `user` turn |
 | `lexicographic` | `remaining` of `window` when `by` leads with it, else `chain` | by `stickiness`, default `continuation` with `remaining` and `none` without | `switchMargin`, default 0, only with `remaining` | every `user` turn |
-| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 0.2 | 5 min after the session's last response |
+| `diversity-balanced` | `pace` capped at 5, spread by dispatch heat | by `stickiness`, default `continuation` | `switchMargin`, default 1 | 5 min without a response |
 
 A positive v1 `switchMargin` also adds a floor of 0.01 to its threshold. The metrics are defined
 under [scores](#scores); keeping, the margin and the warm span under
@@ -974,11 +1018,26 @@ inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff
 - `floor` keeps the band from closing near zero. With the v1 floor of 0.01 (one point of a window),
   2.0% left holds against 2.5%, and two members both under 1% never trade a session. Legacy
   `balanced` has no floor: there an empty incumbent yields to any positive score.
-- Warm means less than the warm span since the session's last successful response ended, read from
-  the request's messages; an unknown time counts as warm. Only `diversity-balanced` has a warm span.
-  Every other policy has no spread, so a placement is the best member anyway and each `user` turn is
-  treated as warm: the margin alone decides. `stickiness: "none"` under `diversity-balanced` still
-  has the warm span, so it holds a warm session inside the band and drops only the continuation rule.
+- Warm means the session has not gone a whole warm span without a response (`isWarm`): from the end
+  of its last successful response, through the end of each failed or aborted response since, to the
+  request, no gap reaches the span. The clocks are read from the request's messages (`lastAnswer`);
+  an unknown answer time counts as warm.
+  - A refused turn neither refreshes nor expires warmth: it carries on the warmth the session had
+    and starts none. Answered 6 min ago and refused 3 min ago is warm. Answered 10 min ago and
+    refused 2 min ago was cold when it was refused and stays cold. Answered 8 min ago, refused 6 min
+    ago and silent since is cold.
+  - The anchor is the session's last response of any outcome, chained back to its last answer. The
+    last answer alone reads a refusal as idleness: the session that was just refused on a lagging
+    reading is then placed like a new one on the same reading. The last response alone would let a
+    refusal start warmth for a session that had none.
+  - This holds a session for stability, not for a cache known to be live: the previous model's
+    prompt cache was last written by the last answer and may have lapsed during the refused turns.
+  - Warmth is not eligibility. A member that a reading, an allowance clamp or a denial blocks is
+    left whatever the warmth, and a `retry` is never scored (below).
+- Only `diversity-balanced` has a warm span. Every other policy has no spread, so a placement is the
+  best member anyway and each `user` turn is treated as warm: the margin alone decides.
+  `stickiness: "none"` under `diversity-balanced` still has the warm span, so it holds a warm
+  session inside the band and drops only the continuation rule.
 - Under a `chain` rank the first eligible entry is the best and no band forms.
 
 Dispatch heat is a decaying count of placements per quota group, in memory and per process:
@@ -1010,10 +1069,11 @@ leaving the model that last answered discards its prompt cache. The profile line
   every policy except `strict-priority` or `stickiness: "none"`). It leaves only when that model is
   blocked, denied or gone from the chain.
 - The next prompt reranks, but keeps the model that last answered unless another outranks it by the switch
-  margin (20% for the automatic tiers and legacy `balanced`; `stickiness: "session"` keeps it regardless).
-  Under `diversity-balanced` that holds while the session is warm: within 5 minutes of the end of its last
-  response, whatever any other session did. Past that its prompt cache is taken to be gone, and the prompt
-  is placed like a new session's.
+  margin (more than twice its score for the automatic tiers, 20% for legacy `balanced`;
+  `stickiness: "session"` keeps it regardless). Under `diversity-balanced` that holds while the session is
+  warm: it has not gone 5 minutes without a response since its last answer, whatever any other session did.
+  A refused or failed turn is a response here, so it does not make the session cold. Past that its prompt
+  cache is taken to be gone, and the prompt is placed like a new session's.
 - A new session, and a subagent started from a continuing session, have no previous response and take the
   current ranking. A resumed session carries its last successful response, so it follows the two rules above.
 - `/login`, `/reload` and `/router reset` change who is eligible and clear local denials, cooldowns and
@@ -1025,7 +1085,7 @@ adds what that session will do, from the same cached selection the route uses:
 
 ```text
 this session (router/default, last answered by provider-a/model-x; lines above forecast a new session):
-  next prompt -> provider-a/model-x (kept: within the switch margin (0.800 against 0.900, moves above 0.970))
+  next prompt -> provider-a/model-x (kept: within the switch margin (0.800 against 0.900, moves above 1.610))
   next tool continuation -> provider-a/model-x (kept: continuations stay on the model that last answered)
 ```
 
@@ -1033,40 +1093,48 @@ To move a session now, select the physical model, or start a new session.
 
 ### Defaults open to change
 
-Every tunable number of the rule is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). Four of them
-are current defaults the owner has not finally chosen. They are documented as what the code does
-today, not as decisions, and any of them may change.
+Every tunable number of the rule is in `DEFAULTS` ([`defaults.ts`](src/defaults.ts)). The margin
+and its floor are decided (#1881). The warm span and the half-life are current defaults the owner
+has not finally chosen: they are documented as what the code does today, not as decisions, and
+either may change.
 
-| `DEFAULTS` key | Current default | What it sets | Per profile |
-| --- | --- | --- | --- |
-| `switchMargin` | 0.2 (substitution factor 1.2) | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` and the fixed margin of legacy `balanced`; `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
-| `warmSessionMs` | 5 min | How long after a session's last response its prompt cache is taken to be warm, for every provider. Read by `diversity-balanced` only | none |
-| `halfLifeMs` | 5 min | Half-life of dispatch heat | `policy.halfLifeMinutes` |
-| `marginFloor` | 0.01 | Added to the threshold of a positive v1 margin: one point of a window | none |
+| `DEFAULTS` key | Value | Status | What it sets | Per profile |
+| --- | --- | --- | --- | --- |
+| `switchMargin` | 1 (substitution factor 2) | Decided | How much better the best must be before a warm session moves, and how far behind the best a new session may be placed. The default of `diversity-balanced` only: a warm session moves when the best scores more than twice its own plus the floor. `remaining-balanced` and `lexicographic` default to 0 instead | `policy.switchMargin` |
+| `marginFloor` | 0.01 | Decided | Added to the threshold of a positive v1 margin: one point of a window | none |
+| `warmSessionMs` | 5 min | Current default | How long a session may go without a response before its prompt cache is taken to be gone, for every provider. Read by `diversity-balanced` only | none |
+| `halfLifeMs` | 5 min | Current default | Half-life of dispatch heat | `policy.halfLifeMinutes` |
+
+`legacyMargin` (0.2, no floor) is the fixed margin of legacy `balanced`. It is not a default and no
+profile can set it: the legacy choices and bytes stay where they are.
 
 What the simulator measures for the margin, from the rows pinned in `tests/policy-simulator.test.ts`
-(the worlds are described under [evidence](#evidence)): margin 0.2 against 1.0, that is substitution
-factor 1.2 against 2. `remaining-balanced` is also shown at its own default, margin 0.
+(the worlds are described under [evidence](#evidence)): substitution factor 2 against 1.2, that is
+margin 1.0 against 0.2. `diversity-balanced` defaults to 2 and `remaining-balanced` to 1 (margin 0).
 
 | World | Policy | Factor | Warm sessions moved (forced) | Limit hits | Pay-per-token share | `provider-a` unused at reset |
 | --- | --- | --- | --- | --- | --- | --- |
-| Fixed five-hour allowance | `diversity-balanced` | 1.2 | 139 (6) | 9 | 16.3% | 15.6% |
-| | | 2 | 59 (7) | 13 | 18.2% | 19.9% |
-| | `remaining-balanced` | 1 | 315 (6) | 9 | 16.9% | 25.1% |
+| Fixed five-hour allowance | `diversity-balanced` | 2 (default) | 59 (7) | 13 | 18.2% | 19.9% |
+| | | 1.2 | 139 (6) | 9 | 16.3% | 15.6% |
+| | `remaining-balanced` | 1 (default) | 315 (6) | 9 | 16.9% | 25.1% |
 | | | 1.2 | 82 (7) | 8 | 17.3% | 26.4% |
 | | | 2 | 51 (6) | 10 | 17.2% | 29.3% |
-| Rolling five-hour allowance | `diversity-balanced` | 1.2 | 150 (27) | 96 | 20.5% | 38.6% |
-| | | 2 | 59 (16) | 65 | 21.8% | 42.3% |
-| | `remaining-balanced` | 1 | 715 (68) | 283 | 9.3% | 27.9% |
+| Rolling five-hour allowance | `diversity-balanced` | 2 (default) | 68 (20) | 51 | 22.3% | 42.3% |
+| | | 1.2 | 152 (28) | 87 | 20.8% | 38.8% |
+| | `remaining-balanced` | 1 (default) | 715 (68) | 283 | 9.3% | 27.9% |
 | | | 1.2 | 244 (33) | 132 | 15.7% | 31.0% |
 | | | 2 | 121 (12) | 148 | 14.4% | 32.2% |
 
-Every session in those worlds prompts every three minutes, so each is always warm and only three
-placements are new: the rows measure the margin, not the warm span, the half-life or the fan-out the
-heat exists for. A wider margin moves fewer warm sessions (139 to 59 under `diversity-balanced`) and
-in exchange leaves more of the five-hour allowance unused and sends more to the pay-per-token key;
-its effect on limit hits has no one direction (9 to 13 with the fixed allowance, 96 to 65 with the
-rolling one). The numbers describe one synthetic world each and choose nothing.
+Every session in those worlds prompts every three minutes, so each is always warm, a refused turn
+included, and only three placements are new: the rows measure the margin, not the warm span, the
+half-life or the fan-out the heat exists for. Under `diversity-balanced` the factor of 2 moves fewer
+warm sessions than 1.2 (139 to 59, and 152 to 68 with the rolling allowance). In exchange it leaves
+more of the five-hour allowance unused (15.6% to 19.9%, and 38.8% to 42.3%) and sends more to the
+pay-per-token key (16.3% to 18.2%, and 20.8% to 22.3%). Its effect on limit hits has no one
+direction: 9 to 13 with the fixed allowance, 87 to 51 with the rolling one. "Warm sessions moved"
+counts moves within the warm span of the last answer, the cache a move discards, so a session moved
+after a refused turn counts only while that answer is under 5 minutes old. Each row describes one
+synthetic world.
 
 The other entries of `DEFAULTS` are not under review: the time-left floor (0.05), the headroom cap
 (5), the heat weight (1) and the stale grace (15 min). The seven days a learned limit blocks for is
@@ -1445,6 +1513,14 @@ agree on which members the best does not displace; no fresh dispatch lands outsi
 the heat; a turn within the warm span of the last response is warm whatever the heat; two members
 under the floor never trade a warm session; and across 100 runs of 50 prompts with new readings and
 heat each time, a session never moves between two providers whose scores stay inside the band. The
+issue's situations run at the factor it was reported at, 1.2. The default has its own rows: a warm
+`diversity-balanced` session with 40% left holds against 81% and moves for 82%, an explicit
+`switchMargin` wins (a zero one included), legacy `balanced` still moves at 1.2 times with no floor,
+and `remaining-balanced` and `lexicographic` still default to no margin. The refused-turn rows drive
+`settle`, the production router and the extension (`tests/session-forecast.test.ts`, where the
+forecast and the route agree): warmth is carried through one refusal and through two, to the last
+millisecond of each gap; a session cold when it was refused stays cold; a whole span of silence
+after a refusal is cold; and a member a reading shows full is left whatever the warmth. The
 heat tests spy on the queue: `decide`, `pick`, `explain`, admission, the session forecast,
 `/router status`, `/router explain` and the tier preview write none, and a route or a portable
 admission writes exactly one placement.
@@ -1459,7 +1535,8 @@ because their model was blocked. A refused turn blocks nothing by itself, as for
 only the next reading does. `tests/policy-simulator.test.ts` pins the report of two worlds (one with a
 fixed five-hour allowance, one with it rolling, each beside a fixed weekly one and a pay-per-token key)
 for `ordered`, `balanced`, `remaining-balanced` and `diversity-balanced`, and for the v1 policies at
-substitution factors 1.2 and 2. Those rows are measurements, not thresholds: a change that moves one
+substitution factors 1.2 and 2. Each session carries the clocks a real one would: when its last
+answer ended and when each turn refused since did. Those rows are measurements, not thresholds: a change that moves one
 replaces the row and says why. A fan-out world places 120 fresh sessions at one instant: inside the
 band their shares are within one dispatch of proportional to headroom, and a member outside it gets
 none.
@@ -1468,11 +1545,15 @@ How those rows move with the margin is tabulated under
 [defaults open to change](#defaults-open-to-change). At factor 1.2 nearly every warm switch answers a
 real swing of more than 20% in `pace`, so the factor is what moves the count.
 
-Known regression, measured and not fixed: under `diversity-balanced` in the world with the rolling
-five-hour allowance, limit hits rose from 87 to 96 at factor 1.2 when the one margin landed (#1879).
-A refused turn is not a successful response, so it leaves the session's last answer older than the
-warm span; the next prompt is then placed like a new session's, where it used to be held. A fix is
-under consideration; it is not part of #1880, and the pinned row records 96.
+Fixed regression (#1879): under `diversity-balanced` in the world with the rolling five-hour
+allowance, limit hits rose from 87 to 96 at factor 1.2 (51 to 65 at factor 2) when the one margin
+landed. Warmth was measured from the last successful response alone, so a refused turn left the
+session's last answer older than the warm span and its next prompt was placed like a new session's,
+on the reading that had just sent it to a spent allowance. A refused turn now carries the session's
+warmth on ([keep, move or place](#keep-move-or-place)). Limit hits in that world are back at the
+figures from before the one margin: 87 at factor 1.2 and 51 at the default 2. The rows of the world
+with the fixed allowance did not move, and neither did any `ordered`, `balanced` or
+`remaining-balanced` row.
 
 `tests/fixtures/hidden-limit.ts` holds a provider limit the router is never told. `HiddenLimit` is
 pure: a `unit` (requests or tokens), a `limit`, a `rolling` or `fixed` window, a `periodMs` and an
