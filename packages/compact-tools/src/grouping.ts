@@ -3,30 +3,17 @@ import { planImageDetach } from "./detach.ts";
 import {
 	callsReadyAt,
 	entryBreaksGroup,
-	entryStartsTurn,
 	isToolCall,
 	messageBreaksGroup,
-	messageStartsTurn,
 	noticeMayFollow,
 	planHistoricalGroups,
 	resultAt,
 } from "./history.ts";
-import { foldLimit, isGroupKind } from "./policy.ts";
+import { isGroupKind } from "./policy.ts";
 import type { ToolRenderContext } from "./render/context.ts";
 import { type AssistantStream, type CompactRuntime, currentRuntime, withRuntime } from "./runtime.ts";
 import { isSettled, type RowState } from "./state.ts";
 import { recordOf } from "./util.ts";
-
-/**
- * The activity rows drawn between two things the user or the host put on screen.
- * A long turn keeps its first rows and its latest one and folds the rest.
- */
-export interface ActivityTurn {
-	/** Every run that draws a row, in display order. */
-	rows: ToolGroup[];
-	/** The user opened the fold, so every row draws itself again. */
-	open: boolean;
-}
 
 /**
  * A consecutive run of exploration tools. Only the first member (the head) paints;
@@ -37,9 +24,6 @@ export interface ToolGroup {
 	id: number;
 	members: GroupMember[];
 	closed: boolean;
-	turn: ActivityTurn;
-	/** Set while the turn folds this row: hidden, or drawing the summary of the hidden rows. */
-	fold?: "hidden" | "summary";
 }
 
 /** Live state for a single tool call tracked by the grouping registry. */
@@ -141,37 +125,6 @@ function makeMember(id: string, toolName: string, args: unknown, startedAt = Dat
 	};
 }
 
-/** The turn a new row joins. One opens with the first row after a boundary. */
-function currentTurn(): ActivityTurn {
-	const runtime = currentRuntime();
-	runtime.turn ??= { rows: [], open: false };
-	return runtime.turn;
-}
-
-/**
- * Decide which rows of a turn fold. Past the limit the turn keeps its first rows and
- * its latest one, the row above the latest draws the summary, and the rest hide.
- * The summary sits next to the newest row, so a growing turn only repaints its tail.
- */
-export function layoutTurn(turn: ActivityTurn): void {
-	// A run that lost every call to a failure or an image draws no row.
-	turn.rows = turn.rows.filter((group) => group.members.length > 0);
-	const limit = foldLimit();
-	const last = turn.rows.length - 1;
-	const folding = !turn.open && turn.rows.length > limit;
-	for (const [index, group] of turn.rows.entries()) {
-		const middle = folding && index >= limit - 2 && index < last;
-		group.fold = middle ? (index === last - 1 ? "summary" : "hidden") : undefined;
-	}
-}
-
-/** Put a run that has its calls into its turn: after the run it split from, else at the end. */
-function addRow(group: ToolGroup, after?: ToolGroup): void {
-	const { rows } = group.turn;
-	rows.splice(after ? rows.indexOf(after) + 1 : rows.length, 0, group);
-	layoutTurn(group.turn);
-}
-
 /** Options controlling how {@link seedHistoricalGroups} reconciles existing members. */
 export interface HistoricalSeedOptions {
 	/**
@@ -191,10 +144,10 @@ export interface HistoricalSeedOptions {
 
 /**
  * Seed the registry from the compacted history Pi is about to render. Every
- * activity row is materialized with its turn, so a long turn folds as it did live.
+ * activity row is materialized, a call on its own as a closed run of one, as it is live.
  * The trailing run stays open, so the next call joins it as it would on replay.
- * Every other call is recorded in `historicalIds`, so beginTool() renders it
- * standalone instead of folding it into a new run.
+ * Every call is recorded in `historicalIds`, so beginTool() keeps it in its
+ * seeded run instead of adding it to a new one.
  */
 export function seedHistoricalGroups(entries: readonly SessionEntry[], options: HistoricalSeedOptions = {}): void {
 	const runtime = currentRuntime();
@@ -216,17 +169,12 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 		resetGrouping();
 	}
 
-	const turns = new Map<number, ActivityTurn>();
 	for (const seed of plan.groups) {
-		const turn = turns.get(seed.turn) ?? { rows: [], open: false };
-		turns.set(seed.turn, turn);
 		const group: ToolGroup = {
 			id: runtime.nextGroupId++,
 			members: [],
 			closed: !seed.open,
-			turn,
 		};
-		turn.rows.push(group);
 		if (seed.open) runtime.currentGroup = group;
 
 		for (const seedMember of seed.members) {
@@ -245,9 +193,6 @@ export function seedHistoricalGroups(entries: readonly SessionEntry[], options: 
 			runtime.members.set(member.id, member);
 		}
 	}
-	for (const turn of turns.values()) layoutTurn(turn);
-	// The next live row joins the turn the transcript ends in.
-	runtime.turn = turns.get(plan.turn);
 
 	runtime.historicalIds.clear();
 	for (const id of plan.toolCallIds) runtime.historicalIds.add(id);
@@ -361,16 +306,14 @@ export function beginTool(toolCallId: string, toolName: string, args: unknown): 
 		return undefined;
 	}
 
-	const member = makeMember(toolCallId, toolName, args);
 	if (!runtime.currentGroup || runtime.currentGroup.closed) {
-		runtime.currentGroup = { id: runtime.nextGroupId++, members: [member], closed: false, turn: currentTurn() };
-		addRow(runtime.currentGroup);
-	} else {
-		runtime.currentGroup.members.push(member);
+		runtime.currentGroup = { id: runtime.nextGroupId++, members: [], closed: false };
 	}
 
 	const group = runtime.currentGroup;
+	const member = makeMember(toolCallId, toolName, args);
 	member.group = group;
+	group.members.push(member);
 	runtime.members.set(toolCallId, member);
 	requestHeadRender(group);
 	return member;
@@ -500,15 +443,12 @@ export function detachFrom(member: GroupMember): void {
 	let next: ToolGroup | undefined;
 	if (detach.rest.length > 0) {
 		const rest = [...detach.rest];
-		next = { id: runtime.nextGroupId++, members: rest, closed: !wasCurrent, turn: group.turn };
+		next = { id: runtime.nextGroupId++, members: rest, closed: !wasCurrent };
 		for (const candidate of rest) {
 			candidate.group = next;
 			candidate.detached = false;
 			scheduleInvalidate(candidate);
 		}
-		addRow(next, group);
-	} else {
-		layoutTurn(group.turn);
 	}
 
 	requestGroupRender(group);
@@ -570,12 +510,8 @@ function applyAppendedEntries(entries: readonly SessionEntry[]): void {
 				// Only persistence puts subsequent entries below the assistant.
 				if (stream) stream.phase = "ended";
 				// Pi saves some rows, such as a user shell run, without a message event.
-			} else if (messageBreaksGroup(entry.message)) {
-				closeGroup();
-				runtime.turn = undefined;
-			}
+			} else if (messageBreaksGroup(entry.message)) closeGroup();
 		} else if (entryBreaksGroup(entry, runtime)) {
-			if (entryStartsTurn(entry)) runtime.turn = undefined;
 			if (entry.type === "custom" && stream && stream.phase !== "ended") breakBeforeTurn(stream);
 			else closeGroup();
 		}
@@ -719,7 +655,6 @@ export function resetGrouping(options: ResetGroupingOptions = {}): void {
 	runtime.scheduledMembers.clear();
 	runtime.headScheduled.clear();
 	runtime.currentGroup = undefined;
-	runtime.turn = undefined;
 	runtime.nextGroupId = 1;
 	runtime.stream = undefined;
 	if (stale.length === 0) return;
@@ -764,10 +699,8 @@ function breakBeforeTurn(stream: AssistantStream): void {
 		id: runtime.nextGroupId++,
 		members: group.members.splice(group.members.indexOf(first)),
 		closed: group.closed,
-		turn: group.turn,
 	};
 	for (const member of below.members) member.group = below;
-	addRow(below, group);
 	if (runtime.currentGroup === group) runtime.currentGroup = below;
 	group.closed = true;
 	scheduleInvalidate(group.members[0]);
@@ -819,7 +752,6 @@ export function registerGroupingEvents(pi: GroupingHost): void {
 		syncTranscriptBoundaries();
 		const brokeGroup = messageBreaksGroup(event.message, currentRuntime());
 		if (brokeGroup) closeGroup();
-		if (messageStartsTurn(event.message)) currentRuntime().turn = undefined;
 		// Serial execution interleaves tool results with starts for the same batch.
 		if (recordOf(event.message)?.role === "assistant") {
 			const runtime = currentRuntime();

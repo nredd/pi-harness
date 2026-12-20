@@ -298,7 +298,6 @@ test("historical compaction is a boundary", () => {
 		[false, ["a"]],
 		[true, ["b"]],
 	]);
-	assert.deepEqual([plan.groups.map((group) => group.turn), plan.turn], [[0, 1], 1]);
 	assert.equal(plan.toolCallIds.size, 2);
 });
 
@@ -375,14 +374,12 @@ test("a single success after a failed read joins later turns on replay", () => {
 	assert.deepEqual(planHistoricalGroups(batch).groups, [
 		{
 			open: false,
-			turn: 0,
 			members: [
 				{ id: "a", toolName: "read", args: { path: "a.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 1000 },
 			],
 		},
 		{
 			open: true,
-			turn: 0,
 			members: [
 				{ id: "c", toolName: "read", args: { path: "c.ts" }, startedAt: BASE_TIME, finishedAt: BASE_TIME + 3000 },
 			],

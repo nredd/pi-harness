@@ -1128,7 +1128,7 @@ test("a failed call detaches from its group and an expanded card keeps its space
 	assert.ok(okMember && errMember);
 	okMember.detached = false;
 	errMember.detached = false;
-	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true, turn: { rows: [], open: false } };
+	const syntheticGroup = { id: 77, members: [okMember, errMember], closed: true };
 	const expandedCard = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {});
 	const bottom = expandedCard.render(78).at(-1);
 	assert.ok(bottom && !bottom.includes("\x1b["), `bottom spacer must be transparent: ${JSON.stringify(bottom)}`);
@@ -2320,7 +2320,7 @@ test("group card handles blank body lines, expanded diff bodies, mouse events, a
 	assert.ok(headMember && secondMember);
 	headMember.detached = false;
 	secondMember.detached = false;
-	const syntheticGroup = { id: 88, members: [headMember, secondMember], closed: true, turn: { rows: [], open: false } };
+	const syntheticGroup = { id: 88, members: [headMember, secondMember], closed: true };
 	const expandedLines = new GroupCard(syntheticGroup, cardTheme, true, 0, () => {}).render(78);
 	assert.ok(expandedLines.some((line) => stripTerminalSequences(line).trim() === ""));
 
@@ -2361,7 +2361,7 @@ test("group card handles blank body lines, expanded diff bodies, mouse events, a
 	assert.equal(rawDef, editNoBase);
 
 	// GroupCard.render() needs theme from initTheme; pass the same minimal theme shape used in summarize tests.
-	const singleGroup = { id: 99, members: [], closed: true, turn: { rows: [], open: false } };
+	const singleGroup = { id: 99, members: [], closed: true };
 	const card = new GroupCard(singleGroup, cardTheme, true, 0, () => {});
 	assert.deepEqual(card.render(78), []);
 	assert.equal(card.handleMouse({ type: "move", button: "left", x: 0, y: 0 } as unknown as TuiMouseEvent), undefined);

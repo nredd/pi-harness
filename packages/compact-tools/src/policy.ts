@@ -97,12 +97,3 @@ export function groupKindOrder(): readonly string[] {
 	const kinds = getConfig().grouping.kinds;
 	return kinds.length > 0 ? kinds : DEFAULT_GROUP_KINDS;
 }
-
-/**
- * How many activity rows one turn shows before it folds the middle. The count
- * includes the summary row, so `medium` keeps the first three rows and the latest
- * and `low` keeps the first and the latest. `high` draws native rows, which never fold.
- */
-export function foldLimit(): number {
-	return getConfig().verbosity === "low" ? 3 : 5;
-}

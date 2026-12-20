@@ -282,14 +282,6 @@ for (const timing of [
 				assert.match(plain(head.render(100)).join(""), /Read 2 files/);
 				assert.match(plain(pending.render(100)).join(""), /Read 2 files/);
 				assert.deepEqual(next.render(100), []);
-				// The run split below the card is a row of the turn, right after the one it left.
-				assert.deepEqual(
-					memberOf("c")?.group?.turn.rows.map((group) => group.members.map((member) => member.id)),
-					[
-						["a", "b"],
-						["c", "d"],
-					],
-				);
 			}
 		} finally {
 			harness.emit("session_shutdown", {});
@@ -1221,6 +1213,49 @@ for (const scenario of ["failure", "image"] as const) {
 		assert.equal(fourth.render(100).length, 0);
 	});
 }
+
+test("every activity row of a long narrated turn draws under its note, live and after replay", async () => {
+	for (const verbosity of ["medium", "low"] as const) {
+		const config = createDefaultConfig();
+		config.verbosity = verbosity;
+		setConfig(config);
+		// Pi resolves a tool's renderers under the setting in force.
+		const definition = harness.resolver("read", () => asRenderers(createReadToolDefinition(cwd)));
+		// The rows of the last pass are gone, so they must not repaint into this one.
+		resetGrouping({ repaint: false });
+		const steps = [["n1", "n2"], ["n3"], ["n4"], ["n5"], ["n6"], ["n7", "n8"], ["n9"]];
+		const draw = (rows: readonly ToolExecutionComponent[]) =>
+			// A closed run times itself by the clock here, so its duration is not compared.
+			rows.map((component) => (plain(component.render(100))[1] ?? "").replace(/ · \d+ms$/, ""));
+		const live = steps.flatMap((ids) => {
+			harness.emit("message_start", { message: { role: "assistant", content: [{ type: "text", text: "Next." }] } });
+			return ids.map((id) => row("read", id, { path: `${id}.ts` }, definition));
+		});
+		await tick();
+		const expected = [
+			"● Read 2 files (n1.ts, +1)",
+			"",
+			"● Read n3.ts · 2 lines",
+			"● Read n4.ts · 2 lines",
+			"● Read n5.ts · 2 lines",
+			"● Read n6.ts · 2 lines",
+			"● Read 2 files (n7.ts, +1)",
+			"",
+			"● Read n9.ts · 2 lines",
+		];
+		assert.deepEqual(draw(live), expected, verbosity);
+
+		resetGrouping({ repaint: false });
+		seedHistoricalGroups(steps.flatMap((ids) => [assistantText("Next."), assistantCall(...ids)]));
+		const restored = steps.flat().map((id) => {
+			const component = new ToolExecutionComponent("read", id, { path: `${id}.ts` }, {}, definition, ui, cwd);
+			component.updateResult({ ...readResult(`${id}.ts`), isError: false }, false);
+			return component;
+		});
+		await tick();
+		assert.deepEqual(draw(restored), expected, verbosity);
+	}
+});
 
 test("a single-kind bar counts its calls once on every increment and after replay", async () => {
 	resetGrouping();
