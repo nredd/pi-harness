@@ -1,7 +1,10 @@
 /** Pure reset-aware ranking. Eligibility and quota confirmation remain the router's job. */
 import type { Strategy } from "./config.ts";
 import type { ModelRef } from "./model-ref.ts";
-import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { type Knowledge, type Measurement, toKnowledge } from "./observation.ts";
+import type { UsageSnapshot } from "./usage.ts";
+
+export { STALE_GRACE_MS } from "./observation.ts";
 
 /** A score is diagnostic only: it never blocks quota or refreshes usage. */
 export type QuotaScore =
@@ -17,58 +20,30 @@ export type QuotaScore =
 
 type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
 
-/**
- * How long past `retrievedAt` a snapshot that has outlived its cache TTL still
- * counts as measured data (15 min, three TTLs). Usage only drifts slowly, and
- * routing never reads the network, so a just-expired read is a far better
- * signal than "unknown". Without this a new child whose first route races the
- * background refresh always saw its peers as fallback and picked chain[0].
- * Reduced trust means: marked `stale` in the score and decision log. It is not
- * discounted numerically, which would re-bias the ranking.
- */
-export const STALE_GRACE_MS = 15 * 60_000;
-
 /** Precedence rank shared by legacy balanced selection and v1 policies: measured > fallback/unknown. */
 export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
 	return kind === "measured" ? 1 : 0;
 }
 
-/**
- * Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`.
- * `fresh` is the caller's freshness observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only
- * snapshots), captured once at its boundary; scoring never consults a clock for it.
- */
-export function scoreQuota(
-	model: ModelRef,
-	snapshot: UsageSnapshot | undefined,
-	now: number,
-	fresh: boolean,
-): QuotaScore {
-	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
-	if (snapshot.status !== "available" && snapshot.status !== "stale") {
-		return { kind: "fallback", reason: `usage ${snapshot.status}` };
-	}
-	const age = Math.max(0, now - snapshot.retrievedAt);
-	const expired = !fresh;
-	if (expired && age > STALE_GRACE_MS) return { kind: "fallback", reason: "usage stale" };
+/** The `basis` a legacy score or metric serializes for a window's measurement; a reported figure carries none. */
+export function basisOf(measurement: Measurement): "observed" | "inferred" | undefined {
+	return measurement === "declared" ? "observed" : measurement === "estimated" ? "inferred" : undefined;
+}
+
+/** Rank observed windows by the tightest remaining quota per time left at `at`, the instant they were observed. */
+export function scoreKnowledge(knowledge: Knowledge, at: number): QuotaScore {
+	if (knowledge.unknown !== undefined) return { kind: "fallback", reason: knowledge.unknown };
 	let limiting: MeasuredScore | undefined;
-	for (const window of snapshot.windows) {
-		if (window.scope === "model" && !window.families?.some((family) => modelMatchesFamily(model.id, family))) continue;
-		if (window.resetAt !== undefined && Number.isFinite(window.resetAt) && window.resetAt <= now) continue;
-		if (!Number.isFinite(window.usedPercent) || window.usedPercent < 0) continue;
-		const duration = window.durationMs;
+	for (const window of knowledge.windows) {
+		if (!window.active || window.used === null) continue;
 		const timeLeft =
-			window.resetAt !== undefined &&
-			Number.isFinite(window.resetAt) &&
-			duration !== undefined &&
-			Number.isFinite(duration) &&
-			duration > 0
-				? Math.max(0.05, Math.min(1, (window.resetAt - now) / duration))
+			window.resetAt !== null && window.durationMs !== null && window.durationMs > 0
+				? Math.max(0.05, Math.min(1, (window.resetAt - at) / window.durationMs))
 				: 1;
-		const score = (1 - Math.min(window.usedPercent, 100) / 100) / timeLeft;
+		const score = (1 - Math.min(window.used, 100) / 100) / timeLeft;
 		// Subtracting utilization from one has absolute error even when remaining quota is tiny.
 		if (!limiting || score < limiting.score) {
-			const basis = window.basis === "observed" || window.basis === "inferred" ? window.basis : undefined;
+			const basis = basisOf(window.measurement);
 			limiting = {
 				kind: "measured",
 				score,
@@ -79,12 +54,24 @@ export function scoreQuota(
 		}
 	}
 	if (!limiting) {
-		if (!expired && snapshot.credits?.unlimited) {
-			return { kind: "measured", score: 1, window: "unlimited" };
-		}
+		if (knowledge.unlimited) return { kind: "measured", score: 1, window: "unlimited" };
 		return { kind: "fallback", reason: "no applicable active windows" };
 	}
-	return expired ? { ...limiting, stale: age } : limiting;
+	return knowledge.staleMs === undefined ? limiting : { ...limiting, stale: knowledge.staleMs };
+}
+
+/**
+ * `scoreKnowledge` of one snapshot; fresh, or stale within `STALE_GRACE_MS`. `fresh` is the caller's freshness
+ * observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only snapshots), captured once at its
+ * boundary; scoring never consults a clock for it.
+ */
+export function scoreQuota(
+	model: ModelRef,
+	snapshot: UsageSnapshot | undefined,
+	now: number,
+	fresh: boolean,
+): QuotaScore {
+	return scoreKnowledge(toKnowledge(snapshot, model.id, now, fresh), now);
 }
 
 /** Strict ordering: measured, fallback; equal values retain chain order. */

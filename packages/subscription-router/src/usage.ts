@@ -27,8 +27,10 @@ import {
 
 import { type DayOfWeek, findCollectorPeer, type ProviderConfig } from "./config.ts";
 import { PROVIDER_BLOCKED } from "./failure.ts";
+import { observeWindows } from "./observation.ts";
 
 export { parseAnthropic, parseCodex } from "./builtin-collectors.ts";
+export { modelMatchesFamily } from "./observation.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
 import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
@@ -173,16 +175,6 @@ export interface UsageDecision {
 	/** Scope of the exhausted window: which models the block also covers. */
 	scope?: "provider" | "model";
 	families?: string[];
-}
-
-/**
- * True when `family` appears in `modelId` as a whole token: bounded on each side
- * by the string edge or one of `-./:`, case-insensitive. `opus` matches
- * `claude-opus-4-1` and `us.anthropic.claude-opus-4-1-v1:0`, not `claude-magnopus`.
- */
-export function modelMatchesFamily(modelId: string, family: string): boolean {
-	const escaped = family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`(?:^|[-./:])${escaped}(?:$|[-./:])`, "i").test(modelId);
 }
 
 function errorSnapshot(provider: string, status: "error" | "unavailable", now: number, message: string): UsageSnapshot {
@@ -526,12 +518,9 @@ export class UsageService {
 			const deadline = this.resets.get(window);
 			return { window, resetAt: deadline?.(now) ?? window.resetAt };
 		});
-		for (const { window, resetAt } of projected) {
-			if (
-				!(window.usedPercent >= 100) ||
-				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
-			)
-				continue;
+		for (const { index, blocks } of observeWindows(snapshot, model.id, now)) {
+			if (!blocks) continue;
+			const { window, resetAt } = projected[index] as (typeof projected)[number];
 			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
