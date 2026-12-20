@@ -1,5 +1,4 @@
 import type { SessionEntry, Theme, ThemeBg, ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { planImageDetach } from "./detach.ts";
 import {
 	callsReadyAt,
 	entryBreaksGroup,
@@ -432,17 +431,17 @@ export function detachFrom(member: GroupMember): void {
 	const group = member.group;
 	if (!group) return;
 	const runtime = currentRuntime();
-	const detach = planImageDetach(group.members, group.members.indexOf(member));
-	if (!detach) return;
+	const index = group.members.indexOf(member);
+	if (index < 0) return;
 
 	const wasCurrent = runtime.currentGroup === group;
-	removeMember(detach.image);
-	group.members = [...detach.prefix];
+	const rest = group.members.slice(index + 1);
+	removeMember(member);
+	group.members = group.members.slice(0, index);
 	group.closed = true;
 
 	let next: ToolGroup | undefined;
-	if (detach.rest.length > 0) {
-		const rest = [...detach.rest];
+	if (rest.length > 0) {
 		next = { id: runtime.nextGroupId++, members: rest, closed: !wasCurrent };
 		for (const candidate of rest) {
 			candidate.group = next;

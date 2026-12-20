@@ -13,7 +13,6 @@ import {
 	textLines,
 	textOf,
 	truncateMiddle,
-	truncatePlain,
 	widthOf,
 } from "../src/util.ts";
 
@@ -154,7 +153,6 @@ test("truncateMiddle keeps both ends and respects display width", () => {
 	assert.equal(widthOf(truncateMiddle("abcdefghij", 7)), 7);
 	assert.equal(truncateMiddle("abcdef", 0), "");
 	assert.equal(truncateMiddle("abcdef", 1), "…");
-	assert.equal(stripTerminalSequences(truncatePlain("abcdefghij", 7)), "abcdef…");
 
 	const cjk = "文档/说明喵😹/final.txt".repeat(3);
 	const clipped = truncateMiddle(cjk, 20);

@@ -1,5 +1,4 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildDetachPlan } from "./detach.ts";
 import { isGroupKind } from "./policy.ts";
 import { recordOf } from "./util.ts";
 
@@ -225,15 +224,16 @@ export function planHistoricalGroups(
 		// Pi appends images outside the renderer and errors must never hide inside
 		// a collapsed activity card. Keep the calls before it in their run, detach the
 		// image/errored member itself, and let later members start a fresh run.
-		const detach = buildDetachPlan(group.members, group.members.indexOf(member), member);
+		const index = group.members.indexOf(member);
+		const rest = group.members.slice(index + 1);
 		byToolCallId.delete(toolCallId);
-		group.members = [...detach.prefix];
+		group.members = group.members.slice(0, index);
 
 		let later: HistoricalGroupSeed | undefined;
-		if (detach.rest.length > 0) {
-			later = { members: [...detach.rest] };
+		if (rest.length > 0) {
+			later = { members: rest };
 			planned.push(later);
-			for (const candidate of detach.rest) byToolCallId.set(candidate.id, { group: later, member: candidate });
+			for (const candidate of rest) byToolCallId.set(candidate.id, { group: later, member: candidate });
 		}
 
 		if (current === group) current = later;

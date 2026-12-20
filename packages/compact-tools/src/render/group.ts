@@ -353,7 +353,8 @@ function groupTitle(
 		return part;
 	};
 	const phrases = groupPhrases(members);
-	// The leading phrase always shows: a sentence needs its first verb.
+	// The leading phrase always shows: a sentence needs its first verb. A run always has
+	// one, so an `if` on it would add a branch that no run can take.
 	for (const phrase of phrases.slice(0, 1)) {
 		remaining -= visibleWidth(phrase.text);
 		phrase.shown = true;
@@ -365,10 +366,10 @@ function groupTitle(
 	const elapsed = duration ? fit(ink.detail(duration)) : undefined;
 	// Every family is named before any of them lists what it acted on. The sentence
 	// ends at the first family that does not fit, so it never skips to a lesser one.
-	let room = true;
+	let sentenceOpen = true;
 	for (const phrase of phrases.slice(1)) {
-		room = room && fit(phrase.text) !== undefined;
-		phrase.shown = room;
+		sentenceOpen = sentenceOpen && fit(phrase.text) !== undefined;
+		phrase.shown = sentenceOpen;
 	}
 	const shown = phrases.filter((phrase) => phrase.shown);
 	// A name that fits whole comes before a clipped one, so a long path cannot starve a short command.

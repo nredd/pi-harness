@@ -53,8 +53,13 @@ test("orphaned members and missing repaint callbacks are harmless", async () => 
 	const second = beginTool("orphan-b", "read", {});
 	assert.ok(first?.group && second);
 	trackRenderedRow("missing", undefined);
-	first.group.members = [second];
+	const group = first.group;
+	group.members = [second];
 	detachFrom(first);
+	// A member its run no longer lists is left alone, and so is the run.
+	assert.deepEqual(group.members, [second]);
+	assert.equal(first.group, group);
+	assert.equal(first.detached, false);
 	first.group = undefined;
 	detachFrom(first);
 	await tick();
