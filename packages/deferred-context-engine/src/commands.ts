@@ -5,6 +5,7 @@ import {
 	loadConfig,
 	removeBlockedTools,
 	userConfigPath,
+	withheldPinCautionWarnings,
 } from "./config.ts";
 import {
 	effectivePolicy,
@@ -88,6 +89,7 @@ export function createDeferredCommand(
 		notices(ctx, blockedToolsCautionWarnings(config));
 		const state = await controller.setConfig(config, { resetPromotions: true, clearSessionUnblocks: true });
 
+		notices(ctx, withheldPinCautionWarnings(controller.withheldPins()));
 		notifyTransition(ctx, stateText("reloaded", state), state);
 	}
 
@@ -201,6 +203,7 @@ export function createDeferredCommand(
 		return (
 			(state.blockedNames?.length ? ` | blockedNames=${state.blockedNames.join(",")} (see /deferred blocked)` : "") +
 			(state.sessionUnblocked?.length ? ` | sessionUnblocked=${state.sessionUnblocked.join(",")}` : "") +
+			(state.withheldPins ? ` | withheldPins=${state.withheldPins.join(",")}` : "") +
 			(state.missingPins ? ` | MISSING PINS: ${state.missingPins.join(", ")}` : "")
 		);
 	}
@@ -230,7 +233,7 @@ export function createDeferredCommand(
 				config.promotionLifetime +
 				statusExtras(state),
 			state,
-			state.missingPins || hasBlockedConfig(config) ? "warning" : "info",
+			state.missingPins || state.withheldPins || hasBlockedConfig(config) ? "warning" : "info",
 		);
 	}
 

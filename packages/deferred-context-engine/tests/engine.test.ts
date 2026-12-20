@@ -827,6 +827,10 @@ test("a pin its own extension withholds is not forced active and the tool list s
 
 	const first = controller.synchronize({ resetPromotions: true });
 	assert.deepEqual(first.active, ["search_tools", "plain_pin"], "an ordinary inactive pin is still forced");
+	assert.deepEqual(controller.withheldPins(), ["owned_tool"]);
+	for (const name of ["search_tools", "not_pinned"]) held.add(name);
+	assert.deepEqual(controller.withheldPins(), ["owned_tool", "search_tools"], "sorted, pins only");
+	for (const name of ["search_tools", "not_pinned"]) held.delete(name);
 	assert.ok(!first.deferred.includes("owned_tool"), "a withheld pin is not deferred either");
 	const writes = pi.calls.length;
 	for (let turn = 0; turn < 3; turn++) assert.deepEqual(controller.synchronize().active, first.active);

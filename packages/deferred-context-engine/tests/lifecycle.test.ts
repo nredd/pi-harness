@@ -523,4 +523,49 @@ describe("pins an extension manages itself", () => {
 		unpinned.h.active = unpinned.h.active.filter((name) => name !== "goal_tool");
 		expect(await turn(unpinned.h)).toEqual(idle);
 	});
+
+	const CAUTION =
+		"CAUTION: alwaysActive pins withheld tools=[goal_tool] -- each is activated only by its own extension, " +
+		"so the pin does nothing while it is withheld. Remove the pin; neverDefer alone keeps a tool from being deferred";
+	const cautions = (h: FakeHost) => h.notices.filter((notice) => notice.text.includes("alwaysActive pins withheld"));
+
+	it("warns about a withheld pin once per session start, on reload and in status", async () => {
+		const { h, state } = await owned(PINNED);
+		expect(cautions(h)).toEqual([{ text: CAUTION, level: "warning" }]);
+		await turn(h);
+		await turn(h);
+		expect(cautions(h)).toHaveLength(1);
+
+		await h.command("status");
+		expect(lastNotice(h)).toMatchObject({ level: "warning" });
+		expect(lastNotice(h)?.text).toContain(" | withheldPins=goal_tool");
+		await h.command("reload");
+		expect(cautions(h)).toHaveLength(2);
+		await h.emit("session_start");
+		expect(cautions(h)).toHaveLength(3);
+
+		// A goal runs: the pin and its owner agree, so status has nothing to report.
+		state.withheld = false;
+		await h.command("status");
+		expect(lastNotice(h)).toMatchObject({ level: "info" });
+		expect(lastNotice(h)?.text).not.toContain("withheldPins");
+	});
+
+	it("stays quiet when the pin is not withheld, not configured or deferral is off", async () => {
+		const free = await owned(PINNED);
+		free.h.notices.length = 0;
+		free.state.withheld = false;
+		await free.h.emit("session_start");
+		await free.h.command("reload");
+		expect(cautions(free.h)).toEqual([]);
+
+		const unpinned = await owned({ neverDefer: ["goal_tool"] });
+		await unpinned.h.command("status");
+		expect(unpinned.h.notices.map((notice) => notice.text).join("\n")).not.toMatch(/withheld/i);
+
+		const off = await owned({ ...PINNED, enabled: false });
+		await off.h.command("status");
+		expect(off.h.notices.map((notice) => notice.text).join("\n")).not.toMatch(/withheld/i);
+		expect(off.state.asked).toEqual([]);
+	});
 });

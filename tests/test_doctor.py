@@ -374,16 +374,6 @@ def test_memory_accepts_session_and_persist_promotions(home: Path, lifetime: str
     assert checks(home)["memory-pins"] == "pass"
 
 
-def test_memory_warns_about_a_pin_its_extension_manages(home: Path) -> None:
-    file = home / "deferred-tools.json"
-    config = json.loads(file.read_text())
-    write(file, config | {"neverDefer": [*config["neverDefer"], "goal_update"]})
-    assert checks(home)["memory-pins"] == "pass"
-    write(file, config | {"alwaysActive": [*config["alwaysActive"], "goal_update"]})
-    row = next(check for check in doctor.run_doctor(home) if check.name == "memory-pins")
-    assert (row.status, row.reason) == ("warn", "alwaysActive pins extension-managed goal_update")
-
-
 def test_deferred_path_precedence(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = home / "config"
     monkeypatch.setenv("OMP_CONFIG_DIR", str(root))

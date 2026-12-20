@@ -29,6 +29,8 @@ export interface StatusResult {
 	hidden?: number;
 	sessionUnblocked?: string[];
 	missingPins?: string[];
+	/** Configured pins whose own extension is keeping them inactive right now. */
+	withheldPins?: string[];
 	setActiveError?: string;
 }
 
@@ -478,8 +480,17 @@ export function createDeferredController(
 		return count;
 	}
 
+	/** Configured pins whose own extension is withholding them right now (sorted). */
+	function withheldPins(): string[] {
+		if (!config.enabled) return [];
+		const held = withheld();
+
+		return [...pinNames()].filter((name) => held.has(name)).sort();
+	}
+
 	function status() {
 		const missingPins = missingPinNames();
+		const withheldNow = withheldPins();
 		const blocked = [...blockedNameSet()].sort();
 		const hidden = allTools().filter((tool) => tool.exposure === "hidden");
 
@@ -499,6 +510,8 @@ export function createDeferredController(
 		if (sessionUnblocked.size > 0) out.sessionUnblocked = [...sessionUnblocked].sort();
 
 		if (missingPins.length > 0) out.missingPins = missingPins;
+
+		if (withheldNow.length > 0) out.withheldPins = withheldNow;
 
 		if (transitions.error) out.setActiveError = transitions.error;
 
@@ -600,5 +613,6 @@ export function createDeferredController(
 		setConfig: (next: Config, options?: SyncOptions) => transitions.serialize(() => setConfig(next, options)),
 		status,
 		synchronize: (options?: SyncOptions) => transitions.serialize(() => synchronize(options)),
+		withheldPins,
 	};
 }

@@ -37,8 +37,6 @@ AUTO_TIERS = (
     "review-coherence",
 )
 MEMORY = {"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"}
-# Tools whose own extension activates them: an `alwaysActive` pin on one is ignored while withheld.
-SELF_MANAGED = {"goal_update"}
 COMPACT_LANGUAGES = frozenset({"en", "zh-CN"})
 COMPACT_VERBOSITIES = frozenset({"low", "medium", "high"})
 COMPACT_MODES = frozenset({"compact", "preview", "diff", "native", "line", "count", "stat", "generic"})
@@ -338,9 +336,9 @@ def tiers(agent: Path, enabled: set[str], overlay: dict) -> tuple[int, bool]:
     return verified, static
 
 
-def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) -> tuple[int, bool | str]:
+def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) -> int:
     if not {"memory", "deferred-context-engine"} <= enabled:
-        return 0, False
+        return 0
     override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
     root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
@@ -367,8 +365,7 @@ def memory(agent: Path, enabled: set[str], env: Mapping[str, str] = os.environ) 
         ),
         "blocked memory prefix",
     )
-    managed = sorted(SELF_MANAGED.intersection(config["alwaysActive"]))
-    return len(MEMORY), f"alwaysActive pins extension-managed {', '.join(managed)}" if managed else False
+    return len(MEMORY)
 
 
 def _run_wsl_verifier(args: Sequence[str]) -> dict[str, Any]:

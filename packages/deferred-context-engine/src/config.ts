@@ -323,6 +323,16 @@ export function emptyPinReplaceWarnings(config: Partial<Config>): string[] {
 	return warnings;
 }
 
+/** CAUTION copy for `alwaysActive` pins whose own extension is withholding them (`names`, sorted). */
+export function withheldPinCautionWarnings(names: readonly string[]): string[] {
+	if (names.length === 0) return [];
+
+	return [
+		`CAUTION: alwaysActive pins withheld tools=[${names.join(", ")}] -- each is activated only by its own extension, ` +
+			"so the pin does nothing while it is withheld. Remove the pin; neverDefer alone keeps a tool from being deferred",
+	];
+}
+
 /**
  * CAUTION copy when block lists are non-empty. Promote/search cannot recover blocked tools.
  * @returns {string[]}

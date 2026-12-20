@@ -2,7 +2,13 @@
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDeferredCommand } from "./commands.ts";
-import { blockedToolsCautionWarnings, classifyAlwaysActive, loadConfig, persistAlwaysActive } from "./config.ts";
+import {
+	blockedToolsCautionWarnings,
+	classifyAlwaysActive,
+	loadConfig,
+	persistAlwaysActive,
+	withheldPinCautionWarnings,
+} from "./config.ts";
 import {
 	isNativePromptOptions,
 	normalizeSystemPromptText,
@@ -121,11 +127,14 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 
 		await Promise.resolve(controller.synchronize({ resetPromotions: true }));
 
-		// Surface block CAUTION once per session so operators notice deny-lists.
+		// Surface CAUTIONs once per session so operators notice deny-lists and pins that do nothing.
 		if (isFunction(ctx?.ui?.notify)) {
-			for (const warning of blockedToolsCautionWarnings(config)) {
-				ctx.ui.notify(warning, "warning");
-			}
+			const cautions = [
+				...blockedToolsCautionWarnings(config),
+				...withheldPinCautionWarnings(controller.withheldPins()),
+			];
+
+			for (const warning of cautions) ctx.ui.notify(warning, "warning");
 		}
 	});
 	on("before_agent_start", async (event, ctx) => {
