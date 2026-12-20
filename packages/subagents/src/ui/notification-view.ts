@@ -8,7 +8,8 @@
  *   ✓ audit the RPC path · 12 tools · 33.8k token · ~$0.0042 · 41.2s
  *   3 agents finished · ✓ a, ✓ b, ✗ c
  *
- * A stopped agent is marked `■`, as its row is; `✗` is kept for `error` and `aborted`.
+ * A stopped agent is marked `■` and one that wrapped up at its turn limit `◐`, as their rows are;
+ * `✗` is kept for `error` and `aborted`.
  *
  * Expanded adds the stats, the result preview and the transcript as a link.
  */
@@ -17,7 +18,15 @@ import { pathToFileURL } from "node:url";
 import { type Component, hyperlink, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
 import type { NotificationDetails } from "../types.ts";
-import { appendAgentStats, formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
+import {
+	appendAgentStats,
+	formatCost,
+	formatMs,
+	formatTokens,
+	formatTurns,
+	type Theme,
+	turnLimitMark,
+} from "./agent-widget.ts";
 import { fallbackFlag, groupFallbackFlags } from "./fallback-flag.ts";
 
 /** Lines of the result preview shown when expanded. */
@@ -25,9 +34,13 @@ const EXPANDED_PREVIEW_LINES = 30;
 
 const FAILED = new Set(["error", "aborted"]);
 
-/** The mark that leads a notice: a stop is not a failure, so it takes the dim `■` of a stopped agent row. */
+/**
+ * The mark that leads a notice, the one its row and FleetView draw: a stop is not a failure, so it
+ * takes the dim `■`, and a wrap-up at the turn limit is not a clean finish, so it takes the warning `◐`.
+ */
 function icon(d: NotificationDetails, theme: Theme): string {
 	if (d.status === "stopped") return theme.fg("dim", "■");
+	if (d.status === "steered") return turnLimitMark(theme);
 	return FAILED.has(d.status) ? theme.fg("error", "✗") : theme.fg("success", "✓");
 }
 

@@ -51,6 +51,7 @@ import {
 	formatCost,
 	type StyledRun,
 	type Theme,
+	TURN_LIMIT_MARK,
 } from "./agent-widget.ts";
 import {
 	ConversationViewer,
@@ -242,7 +243,7 @@ function agentState(status: AgentRecord["status"]): FleetState {
 		case "completed":
 			return { glyph: "✓", label: "done", color: "success", bucket: "done" };
 		case "steered":
-			return { glyph: "✓", label: "limit", color: "warning", bucket: "done" };
+			return { ...TURN_LIMIT_MARK, label: "limit", bucket: "done" };
 		case "stopped":
 			return { glyph: "■", label: "stopped", color: "dim", bucket: "stopped" };
 		case "aborted":

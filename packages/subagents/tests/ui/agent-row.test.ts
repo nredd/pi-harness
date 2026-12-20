@@ -132,7 +132,7 @@ describe("agentRowSummary", () => {
 	it("trusts a terminal result over a stale record", () => {
 		const record = makeRecord({ status: "running" });
 		const details = makeDetails({ status: "steered", durationMs: 9_000, tokens: "5.0k token" });
-		expect(agentRowSummary(details, live(record), theme, NOW)).toMatch(/^✓ wrapped up \(turn limit\)/);
+		expect(agentRowSummary(details, live(record), theme, NOW)).toMatch(/^◐ wrapped up \(turn limit\)/);
 	});
 
 	it.each([

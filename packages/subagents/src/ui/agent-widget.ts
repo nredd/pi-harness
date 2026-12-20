@@ -34,6 +34,19 @@ export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 /** Statuses that indicate an error/non-success outcome (used for linger behavior and icon rendering). */
 export const ERROR_STATUSES = new Set(["error", "aborted", "steered", "stopped"]);
 
+/**
+ * The one mark of an agent that wrapped up at its turn limit (`steered`), in the warning color.
+ * The completion notice, the `Agent` row, FleetView and the widget all draw this, so the state
+ * reads the same in plain text: never the `✓` of a finished agent, the `✗` of a failed one or
+ * the `■` of a stopped one.
+ */
+export const TURN_LIMIT_MARK = { glyph: "◐", color: "warning" } as const;
+
+/** {@link TURN_LIMIT_MARK}, themed. */
+export function turnLimitMark(theme: Theme): string {
+	return theme.fg(TURN_LIMIT_MARK.color, TURN_LIMIT_MARK.glyph);
+}
+
 /** Tool name → human-readable action for activity descriptions. */
 const TOOL_DISPLAY: Record<string, string> = {
 	read: "reading",
@@ -495,7 +508,7 @@ export class AgentWidget {
 			icon = theme.fg("success", "✓");
 			statusText = "";
 		} else if (a.status === "steered") {
-			icon = theme.fg("warning", "✓");
+			icon = turnLimitMark(theme);
 			statusText = theme.fg("warning", " (turn limit)");
 		} else if (a.status === "stopped") {
 			icon = theme.fg("dim", "■");

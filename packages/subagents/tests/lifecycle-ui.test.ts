@@ -137,7 +137,7 @@ describe("static fleet display contracts", () => {
 
 describe("widget lifecycle", () => {
 	it.each([
-		["steered", undefined, "✓", "(turn limit)"],
+		["steered", undefined, "◐", "(turn limit)"],
 		["stopped", undefined, "■", "stopped"],
 		["error", "diagnostic", "✗", "error: diagnostic"],
 		["error", undefined, "✗", "error"],

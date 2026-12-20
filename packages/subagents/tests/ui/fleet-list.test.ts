@@ -1683,6 +1683,24 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(text).toContain("■ stopped");
 	});
 
+	it("marks a turn-limited agent with the warning ◐, apart from done, failed and stopped", () => {
+		const steered = makeRecord({
+			id: "t",
+			status: "steered",
+			startedAt: NOW - 5_000,
+			completedAt: NOW - 1_000,
+			description: "Wrapped up at the limit",
+		});
+		const lines = renderAt([...mixed().slice(4, 7), steered], 120, 40);
+		expect(lines.find((l) => l.includes("Wrapped up"))).toContain("◐ limit");
+		const marks = lines.flatMap((l) => l.match(/[✓✗■◐] (?:done|failed|stopped|limit)/) ?? []);
+		expect(marks).toEqual(["✓ done", "✗ failed", "■ stopped", "◐ limit"]);
+		// Narrow enough for the compact tail, where the word is gone and only the mark is left.
+		const narrow = renderAt([steered], 30, 24).find((l) => l.includes("tokens"));
+		expect(narrow).toContain("◐");
+		expect(narrow).not.toContain("✓");
+	});
+
 	it("aligns every column across rows with and without activity, at 120x40", () => {
 		const lines = renderAt(mixed().slice(0, 3), 120, 40);
 		const rows = lines.filter((l) => /▶ running/.test(l));

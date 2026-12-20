@@ -33,7 +33,16 @@ describe("collapsed notice", () => {
 		for (const status of ["error", "aborted"]) {
 			expect(render(details({ status }), false)[0]).toMatch(/^✗ /);
 		}
-		expect(render(details({ status: "steered" }), false)[0]).toMatch(/^✓ /);
+	});
+
+	it("marks a turn-limited agent with the warning ◐ of its row, never a tick", () => {
+		const colored = { fg: (color: string, text: string) => `${color}:${text}`, bold: (text: string) => text };
+		const steered = details({ status: "steered" });
+		expect(render(steered, false)[0]).toMatch(/^◐ /);
+		expect(render(steered, true)[0]).toMatch(/^◐ /);
+		expect(renderNotification(steered, false, colored, false).render(120)[0]).toMatch(/^warning:◐ /);
+		const group = details({ description: "a", others: [details({ status: "steered", description: "b" })] });
+		expect(render(group, false)[0]).toBe("2 agents finished · ✓ a, ◐ b");
 	});
 
 	it("marks a stopped agent with the dim ■ of its row, never the failure mark", () => {

@@ -30,6 +30,7 @@ import {
 	formatTokens,
 	SPINNER,
 	type Theme,
+	turnLimitMark,
 } from "./agent-widget.ts";
 import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
 
@@ -129,7 +130,7 @@ function statusOf(
 		case "completed":
 			return { tone: "done", icon: theme.fg("success", "✓"), text: "done" };
 		case "steered":
-			return { tone: "done", icon: theme.fg("warning", "✓"), text: "wrapped up (turn limit)" };
+			return { tone: "done", icon: turnLimitMark(theme), text: "wrapped up (turn limit)" };
 		case "stopped":
 			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
 		case "aborted":
