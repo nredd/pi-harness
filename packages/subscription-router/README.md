@@ -336,11 +336,32 @@ Merge declarations from [here](examples/providers.json) into an existing config,
 
 - `label` takes both `full` and `compact` display names and feeds `router:rpc:usage` `version: 2` views.
 - `quotaGroup` groups providers that share one allowance. By default, `openai-codex` and subscription-OAuth `openai` map to `"chatgpt"` (sharing `openai-codex`'s `wham/usage` snapshot), while `OPENAI_API_KEY` stays in `"openai"`.
-- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). User-declared windows (`basis: "observed"`) hard-block at 100%; when `auto: true`, collectorless subscription OAuth providers (`google-ai-ultra`, `xai`, `github-copilot`, and collectorless `openai` OAuth) receive conservative token/request defaults (`basis: "inferred"`, soft-capped at 99% unless clamped to 100% by a confirmed allowance `429`).
+- `windows` declare `requests`, `tokens` or `usd` limits tracked locally in `VirtualUsageLedger` (`<agentDir>/router-state/v1/virtual-usage.json`, 256 KiB cap, mode `0o600`). A rolling window needs mutually exclusive positive `durationMinutes` or `durationHours`; a calendar window needs `resetRule` with `at` (24-hour `HH:MM`), `timeZone` (a named zone, not a bare abbreviation except `UTC` or `GMT`), `every: "day" | "week"`, and optional `dayOfWeek` (`"monday".."sunday"`, rejected when `every === "day"`, defaulting to `"monday"`). Declared windows (`basis: "observed"`) hard-block at 100%.
 - `collector.id` names a registered collector, not a URL or a module path. Use lowercase
   kebab-case starting with a letter, at most 64 characters. Omit it to select
   by provider ID. `collector.options` is an opaque object for that collector. No Google OAuth
-  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` with local virtual quota tracking.
+  client is shipped; `google-ai-ultra` uses Pi's native `/login google-ai-ultra` and has no usage reading unless windows are declared.
+
+A subscription that no collector measures (`google-ai-ultra`, `xai`, `github-copilot`, `openai` OAuth
+without a collector) has no usage reading. The router assumes no limit for it:
+
+- `/router status` shows `fallback: usage missing`, and the provider has no row in `router:rpc:usage` views.
+- It ranks after every measured provider, including a nearly exhausted one, and ties with pay-per-token
+  keys; chain order decides among them.
+- With `auto: true` its requests are still ledgered, and a terminal allowance `429` still blocks it
+  (`allowance exhausted`) until the reset.
+
+To rank it by usage, declare its limits:
+
+```json
+{
+  "providers": {
+    "google-ai-ultra": {
+      "windows": [{ "name": "5h", "kind": "rolling", "durationHours": 5, "unit": "tokens", "scope": "provider", "limits": 2000000 }]
+    }
+  }
+}
+```
 
 #### What the ledger counts
 
