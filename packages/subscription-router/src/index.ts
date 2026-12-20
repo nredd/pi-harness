@@ -30,7 +30,15 @@ import {
 } from "./config.ts";
 import { DiversityQueue } from "./diversity.ts";
 import { AllowanceCooldown, PROVIDER_DENIED, ProviderDenialLatch } from "./exhaustion.ts";
-import { forecastOf, formatCause, formatDecision, formatLearned, formatProfile, formatUnobserved } from "./explain.ts";
+import {
+	forecastOf,
+	formatCause,
+	formatDecision,
+	formatLearned,
+	formatProfile,
+	formatUnobserved,
+	type LearnedWindow,
+} from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { type ModelRef, parseAdmitRef, refKey } from "./model-ref.ts";
@@ -342,7 +350,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const snapshot = virtualUsage.snapshotFor({
 				provider,
 				quotaGroup: group,
-				declaredWindows,
+				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
+				// with no window declared the ledger then reports the clamp alone.
+				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
 				now: now(),
 			});
 			return snapshot && markLocalReading(snapshot);
@@ -677,7 +687,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials and cooldowns",
+				"Subscription router: status, explain <profile> [--json], refresh, or reset LOCAL provider denials, cooldowns and learned limits",
 			getArgumentCompletions: (argumentPrefix) => {
 				const firstSpace = argumentPrefix.indexOf(" ");
 				if (firstSpace === -1) {
@@ -730,9 +740,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					tracker.clear();
 					cooldowns.clear();
 					virtualUsage.clearClamp();
+					virtualUsage.forget();
 					diversity.clear();
 					ctx.ui.notify(
-						"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+						"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
 						"info",
 					);
 					return;
@@ -761,7 +772,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const group = resolveQuotaGroup(provider, declarations, subOAuth);
 					if (learning.has(group) || tracker.isDenied(provider) || !learnsLimit(provider, subOAuth)) continue;
 					const learned = (virtualSnapshotFor(provider)?.windows ?? []).flatMap((window) =>
-						window.learnedAt === undefined ? [] : [formatLearned({ ...window, learnedAt: window.learnedAt })],
+						window.learnedAt === undefined ? [] : [formatLearned(window as LearnedWindow)],
 					);
 					const text = learned.length > 0 ? learned.join("; ") : formatUnobserved(virtualUsage.sent(group, now()));
 					learning.set(group, `${provider}: ${text}`);

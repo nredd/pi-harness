@@ -78,7 +78,8 @@ export interface UsageWindow<SpanSource extends UsageSpanSource = CollectedSpanS
 	usedPercent: number;
 	/**
 	 * Whether the window makes its models ineligible at 100%. Absent means it does. `false` is a window that is
-	 * full as a fact and still ranks on its percentage: a limit that was observed, not confirmed.
+	 * full as a fact and still ranks on its percentage: a limit that was observed, not confirmed. The ledger says
+	 * it of a learned limit no refusal has confirmed for the longer of seven days and the window.
 	 */
 	blocks?: boolean;
 	/** Epoch milliseconds, when known. */
@@ -562,7 +563,8 @@ export class UsageService {
 	/**
 	 * System-prompt rendering with coarse 25% buckets and UTC minute resets only for
 	 * exhausted windows, so the text (and the prompt-cache prefix) stays stable
-	 * across ordinary turns. Stale snapshots keep their last-known windows.
+	 * across ordinary turns. Stale snapshots keep their last-known windows. A full
+	 * window that says `blocks: false` is not exhausted: it reads `full, re-checking`.
 	 */
 	formatForPrompt(snapshot: UsageSnapshot | undefined): string {
 		if (!snapshot) return "usage unavailable";
@@ -572,9 +574,11 @@ export class UsageService {
 				const used = window.usedPercent;
 				const bucket =
 					used >= 100
-						? window.resetAt
-							? `exhausted until ${isoMinute(window.resetAt)}`
-							: "exhausted, reset unknown"
+						? window.blocks === false
+							? "full, re-checking"
+							: window.resetAt
+								? `exhausted until ${isoMinute(window.resetAt)}`
+								: "exhausted, reset unknown"
 						: used < 25
 							? "<25%"
 							: used < 50

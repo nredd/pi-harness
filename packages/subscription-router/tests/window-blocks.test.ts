@@ -58,6 +58,19 @@ describe("a window's blocks flag", () => {
 		expect(toKnowledge(snapshot, A.id, at, true).windows).toMatchObject([{ used, blocks }]);
 	});
 
+	it("does not call a full window that says blocks: false exhausted in the system prompt", () => {
+		const { at, usage, window, read } = fixture();
+		const prompt = (...windows: UsageWindow[]) => usage.formatForPrompt(read(A.provider, ...windows));
+		expect(prompt(window({ blocks: false }))).toBe("weekly full, re-checking");
+		// No reset is printed for it, so the text does not move as its usage ages out.
+		expect(prompt(window({ blocks: false, resetAt: undefined }))).toBe("weekly full, re-checking");
+		expect(prompt(window({ blocks: false, usedPercent: 99 }))).toBe("weekly 75-100%");
+		expect(prompt(window({ blocks: false, usedPercent: 10 }), window({ name: "monthly", blocks: true }))).toBe(
+			`weekly <25%; monthly exhausted until ${new Date(at + HOUR).toISOString().slice(0, 16)}Z`,
+		);
+		expect(prompt(window({}))).toMatch(/^weekly exhausted until /);
+	});
+
 	it("never blocks a dispatch on a full window that says blocks: false, and still blocks on the next one", () => {
 		const { usage, window, read } = fixture();
 		expect(usage.decisionFor(A, read(A.provider, window({ blocks: false })))).toEqual({ block: false });

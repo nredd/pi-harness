@@ -573,7 +573,7 @@ describe("router integration with google-ai-ultra", () => {
 		await commands.get("router")?.handler("reset", commandCtx);
 		expect(cooldowns.blocking("google-ai-ultra", now)).toBeUndefined();
 		expect(notifications).toEqual([
-			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
+			"subscription-router: cleared LOCAL provider denials, cooldowns and learned limits; provider state unchanged",
 		]);
 
 		// Portable `router:rpc:admit` here has no declared windows for google-ai-ultra, so it has no usage reading
