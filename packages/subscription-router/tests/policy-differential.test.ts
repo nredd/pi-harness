@@ -13,8 +13,9 @@ import { formatCause, formatDecision } from "../src/explain.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import type { DecisionCause } from "../src/policy.ts";
 import { type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
-import { type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import type { QuotaScore } from "../src/selection.ts";
 import { type UsageDecision, UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
+import { scoreQuota, selectCandidate } from "./fixtures/hand-stated.ts";
 import { ExhaustionTracker as LegacyTracker } from "./fixtures/legacy-oracle/exhaustion.ts";
 import {
 	type RouteDecision as LegacyDecision,

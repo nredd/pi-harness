@@ -144,6 +144,11 @@ export interface UsageSnapshot<SpanSource extends UsageSpanSource = CollectedSpa
 	credits?: { available: boolean; unlimited: boolean; balance?: string };
 	retrievedAt: number;
 	expiresAt: number;
+	/**
+	 * How long the source of this reading serves it before reading again, stated by whoever produced the snapshot.
+	 * Absent means the collector cache's `CACHE_TTL_MS`. Diagnostic only: freshness is `isFreshReading`'s call.
+	 */
+	ttlMs?: number;
 	message?: string;
 }
 
@@ -498,14 +503,17 @@ export class UsageService {
 		for (const listener of this.listeners) listener();
 	}
 
-	/** Cached snapshot without any network read; expired data is reported `stale`. */
-	peek(provider: string): UsageSnapshot | undefined {
+	/**
+	 * Cached snapshot without any network read; expired data is reported `stale`. `now` is the instant to judge it
+	 * at: a routing decision passes the one it captured, any other caller reads the clock here.
+	 */
+	peek(provider: string, now?: number): UsageSnapshot | undefined {
 		const target = this.collectorPeer(provider);
-		if (target !== provider) return this.peek(target);
+		if (target !== provider) return this.peek(target, now);
 		this.currentCollector(provider);
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
-		const now = this.transport.now();
+		now ??= this.transport.now();
 		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
 			? cached
 			: this.withStale(cached, provider, now, "Cached usage data is stale.");
@@ -517,13 +525,19 @@ export class UsageService {
 	 * known reset is still ahead (staleness cannot refill a window early). A window
 	 * that says `blocks: false` never blocks, however full. Stale
 	 * data with an unknown or past reset, missing data, and failed reads fail open.
-	 * Credits are display-only and never bypass a quota window.
+	 * Credits are display-only and never bypass a quota window. `now` is the instant every reset and the reading's
+	 * freshness are judged at, for the cached snapshot too when none is passed: a routing decision passes the one
+	 * instant it captured, so the windows it ranks are the windows judged here.
 	 */
-	decisionFor(model: ModelRef, snapshot = this.peek(model.provider)): UsageDecision {
+	decisionFor(model: ModelRef, snapshot?: UsageSnapshot, now?: number): UsageDecision {
+		if (!snapshot) {
+			now ??= this.transport.now();
+			snapshot = this.peek(model.provider, now);
+		}
 		if (!snapshot || (snapshot.status !== "available" && snapshot.status !== "stale")) return { block: false };
 		const registration = this.evidence.get(snapshot);
 		if (registration?.signal.aborted) return { block: false };
-		const now = this.transport.now();
+		now ??= this.transport.now();
 		const freshUntil = snapshot[READING_FRESHNESS]?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {

@@ -4,7 +4,8 @@ import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { parseConfig, parseConfigDocument } from "../src/config.ts";
-import { compilePolicy, evaluatePolicy } from "../src/policy.ts";
+import { compilePolicy } from "../src/policy.ts";
+import { evaluatePolicy } from "./fixtures/hand-stated.ts";
 import { POLICY_CASES } from "./fixtures/policy-cases.ts";
 
 const schema = JSON.parse(

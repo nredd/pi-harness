@@ -7,18 +7,21 @@
 import { readFileSync } from "node:fs";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { ChainEntry } from "../src/config.ts";
+import type { ChainEntry, Profile } from "../src/config.ts";
+import { DiversityQueue } from "../src/diversity.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { refKey } from "../src/model-ref.ts";
 import {
 	compilePolicy,
 	type DecisionCause,
 	evaluateObservation,
-	fromCompiledV1,
 	type PolicyEvaluation,
 	type PublishedScore,
 } from "../src/policy.ts";
-import { type RouteDecision, toLegacyDecision } from "../src/router.ts";
+import { type RouteDecision, type RouteEnv, Router, toLegacyDecision } from "../src/router.ts";
 import { FairnessSimulation, type ReplayFrame } from "./fixtures/fairness-simulator.ts";
+import { fromCompiledV1 } from "./fixtures/hand-stated.ts";
+import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const frames = JSON.parse(
 	readFileSync(new URL("./fixtures/policy-replay.json", import.meta.url), "utf8"),
@@ -163,5 +166,56 @@ describe("persisted decisions", () => {
 			() => frame.at,
 		);
 		expect(JSON.stringify(recomputed)).toBe(JSON.stringify(decision));
+	});
+});
+
+describe("the router's own record", () => {
+	const chain = [0, 1].map((index) => ({ provider: `quota-${index}`, id: "sonnet-test" }));
+	const env: RouteEnv = { resolve: (entry) => ({ ...entry, api: "test" }) as unknown as Model<Api> };
+
+	/** `Router.decide` over cached readings (`used` percent each) and `heat` already on `quota-0`, as `route` records it. */
+	function record(policy: NonNullable<Profile["policy"]>, used: [number, number], heat = 0) {
+		const clock = new Clock();
+		const usage = new CachedUsage(clock);
+		usage.set("quota-0", used[0]);
+		usage.set("quota-1", used[1]);
+		const queue = new DiversityQueue(clock.now);
+		for (let unit = 0; unit < heat; unit++) queue.record("quota-0", clock.now());
+		const profile: Profile = { id: "recorded", name: "Recorded", chain, policy };
+		const router = new Router(usage, new ProviderDenialLatch(), clock.now, undefined, undefined, queue);
+		const decision = router.decide(profile, env);
+		const entry = toLegacyDecision(decision as Parameters<typeof toLegacyDecision>[0], clock.now);
+		// What replay recomputes from the entry and the same observation alone, never through `Router.decide`.
+		const again = evaluateObservation(
+			fromCompiledV1((entry.evaluation as PolicyEvaluation).policy),
+			router.observe(profile, env, entry.at),
+			{
+				reason: "user",
+				...(heat ? { diversity: queue.snapshot(entry.at) } : {}),
+			},
+		);
+		return { entry, again };
+	}
+
+	it("lists a blocked member as the replayed rows do", () => {
+		const { entry, again } = record({ version: 1, kind: "remaining-balanced" }, [100, 20]);
+		expect(entry).toMatchObject({
+			chosen: "quota-1/sonnet-test",
+			blocked: [{ model: "quota-0/sonnet-test", reason: "weekly exhausted" }],
+			candidates: [{ model: "quota-1/sonnet-test" }],
+			evaluation: { members: [{ eligible: false }, { eligible: true }] },
+		});
+		expect(JSON.stringify(again.evaluation)).toBe(JSON.stringify(entry.evaluation));
+	});
+
+	it("records a spread placement with its heat-weighted scores as the replayed one", () => {
+		const { entry, again } = record({ version: 1, kind: "diversity-balanced" }, [20, 30], 3);
+		expect(entry.cause).toMatchObject({ kind: "spread", best: { score: 0.8 }, chosen: { score: 0.7 } });
+		expect(entry).toMatchObject({
+			chosen: "quota-1/sonnet-test",
+			candidates: [{ spread: { factor: 0.25 } }, { spread: { factor: 1 } }],
+		});
+		expect(JSON.stringify(again.evaluation)).toBe(JSON.stringify(entry.evaluation));
+		expect(again.cause).toEqual(entry.cause);
 	});
 });

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { formatScore } from "../src/explain.ts";
 import type { ModelRef } from "../src/model-ref.ts";
-import { scoreQuota as observedScore, type QuotaScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
+import { type QuotaScore, STALE_GRACE_MS } from "../src/selection.ts";
 import { parseAnthropic, parseCodex, type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
+import { scoreQuota as observedScore, selectCandidate } from "./fixtures/hand-stated.ts";
 
 const NOW = 1_700_000_000_000;
 /** Standalone timestamp-only snapshots are observed through the named wall adapter. */

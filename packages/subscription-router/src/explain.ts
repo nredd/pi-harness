@@ -106,6 +106,16 @@ export type LearnedWindow = Pick<UsageWindow<UsageSpanSource>, "name" | "usedPer
 };
 
 /**
+ * Whether `window` is one the ledger learned and can be printed as such: it says when a refusal set its level and
+ * what that level is. A window with a `learnedAt` and no `quantity.limit` is not: nothing would print for its level.
+ */
+export function isLearnedWindow<W extends Pick<UsageWindow<UsageSpanSource>, "learnedAt" | "quantity">>(
+	window: W,
+): window is W & LearnedWindow {
+	return window.learnedAt !== undefined && window.quantity?.limit !== undefined;
+}
+
+/**
  * The `/router status` text of one learned window. While its limit blocks: its share used, its period and the UTC
  * day a refusal last confirmed it. Once it only ranks (`blocks: false`): the level as a lower bound, and no share.
  */

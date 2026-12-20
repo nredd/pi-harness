@@ -14,7 +14,6 @@ import { DEFAULTS } from "../src/defaults.ts";
 import { DiversityQueue } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
-import { evaluateDecision, evaluatePolicy } from "../src/policy.ts";
 import {
 	type Decision,
 	type RouteDecision,
@@ -24,6 +23,7 @@ import {
 	toEvaluationV1,
 	toLegacyDecision,
 } from "../src/router.ts";
+import { evaluateDecision, evaluatePolicy, fromCompiledV1 } from "./fixtures/hand-stated.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const A = { provider: "provider-a", id: "model-x" };
@@ -406,7 +406,7 @@ describe("decision adapters", () => {
 	});
 
 	it("evaluatePolicy is the evaluation of evaluateDecision", () => {
-		const policy = { version: 1 as const, by: [], stickiness: "none" as const, switchMargin: 0 };
+		const policy = fromCompiledV1({ version: 1, by: [], stickiness: "none", switchMargin: 0 });
 		const context = { reason: "user" as const };
 		expect(evaluateDecision(policy, [], 0, context)).toEqual({
 			evaluation: evaluatePolicy(policy, [], 0, context),

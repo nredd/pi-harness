@@ -14,11 +14,18 @@ import { parseAllowanceExhaustion } from "../src/failure.ts";
 import { automaticProfiles, resolveFamilies } from "../src/families.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { refKey } from "../src/model-ref.ts";
-import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainingMetric } from "../src/policy.ts";
+import { compilePolicy, metricScore } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import type { QuotaScore } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import {
+	evaluatePolicy,
+	type PolicyMember,
+	remainingMetric,
+	scoreQuota,
+	selectCandidate,
+} from "./fixtures/hand-stated.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;

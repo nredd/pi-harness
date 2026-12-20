@@ -1,14 +1,18 @@
 /** One `Observation` per decision: one window and stale-grace rule, one impure read, one clock read (#1871). */
 import { readFileSync } from "node:fs";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { ExtensionCommandContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
-import type { Profile } from "../src/config.ts";
+import type { Profile, WindowConfig } from "../src/config.ts";
 import { AllowanceCooldown, ProviderDenialLatch } from "../src/exhaustion.ts";
+import { createSubscriptionRouter } from "../src/index.ts";
 import { type Knowledge, STALE_GRACE_MS, toKnowledge, type WindowObservation } from "../src/observation.ts";
-import { compilePolicy, evaluateObservation, remainingMetric } from "../src/policy.ts";
+import { compilePolicy, evaluateObservation } from "../src/policy.ts";
 import { type RouteDecision, type RouteEnv, Router, type UsageDecider } from "../src/router.ts";
-import { scoreQuota } from "../src/selection.ts";
-import type { UsageSnapshot, UsageWindow } from "../src/usage.ts";
+import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
+import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { remainingMetric, scoreQuota } from "./fixtures/hand-stated.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
 const AT = 1_800_000_000_000;
@@ -59,6 +63,12 @@ describe("toKnowledge", () => {
 	it.each<[string, UsageSnapshot | undefined, boolean, Knowledge]>([
 		["nothing cached", undefined, true, { unknown: "usage missing", unlimited: false, windows: [] }],
 		["a fresh reading", snapshot(), true, { reading: reading(), unlimited: false, windows: [observed()] }],
+		[
+			"a reading whose producer stated its TTL",
+			snapshot({ ttlMs: 60_000 }),
+			true,
+			{ reading: reading({ ttlMs: 60_000 }), unlimited: false, windows: [observed()] },
+		],
 		[
 			"a failed read still lists its windows",
 			snapshot({ status: "error" }),
@@ -262,7 +272,7 @@ describe("Router.observe", () => {
 		const { router, tracker, usage } = fixture();
 		tracker.deny(B.provider);
 		const peek = vi.spyOn(usage, "peek");
-		const { members } = router.observe(chain, { resolve: modelOf });
+		const { at, members } = router.observe(chain, { resolve: modelOf });
 		expect(members.map((member) => member.knowledge.unknown)).toEqual(["usage missing", "usage missing", undefined]);
 		expect(members.map((member) => member.filters[0]?.name)).toEqual([
 			"registered-authenticated",
@@ -271,8 +281,13 @@ describe("Router.observe", () => {
 		]);
 		expect(members.map((member) => member.model)).toEqual([modelOf(A), undefined, modelOf(C)]);
 		expect(members.map((member) => "quotaGroup" in member)).toEqual([false, false, false]);
-		// `decisionFor` reads the cache itself for each undenied member; only the eligible one is read to rank.
-		expect(peek.mock.calls).toEqual([[A.provider], [C.provider], [C.provider]]);
+		// `decisionFor` reads the cache itself for each undenied member; only the eligible one is read to rank. Every
+		// read is told the observation's instant.
+		expect(peek.mock.calls).toEqual([
+			[A.provider, at],
+			[C.provider, at],
+			[C.provider, at],
+		]);
 	});
 
 	it("takes the freshness verdict of each cached reading", () => {
@@ -396,4 +411,224 @@ describe("one clock read per decision", () => {
 		expect(h.reads()).toBe(3);
 		expect(h.recorded[1]?.at).toBe(AT + 2);
 	});
+});
+
+describe("one clock read per decision, through the extension", () => {
+	const RESET = Date.parse("2030-01-02T00:00:00Z");
+	const HOUR = 3_600_000;
+	/** Collected by the built-in collector: a real `UsageService` cache entry. */
+	const COLLECTED = { provider: "anthropic", id: "model-x" };
+	/** Counted by the local ledger against a declared calendar window that resets at `RESET`. */
+	const LEDGERED = { provider: "provider-c", id: "model-z" };
+	const DAILY: WindowConfig[] = [
+		{
+			name: "daily",
+			kind: "calendar",
+			resetRule: { at: "00:00", timeZone: "UTC", every: "day" },
+			unit: "requests",
+			scope: "provider",
+			limits: 1,
+		},
+	];
+	type Route = (request: ModelRouteRequest, ctx: unknown) => Promise<ModelRoute>;
+
+	/**
+	 * The real extension over the real usage cache and ledger, all on one clock. Once `straddle` is called the clock
+	 * returns the last millisecond before `RESET` on its next read and a later millisecond on every read after, so
+	 * a decision that reads it twice sees its full window both exhausted and reset.
+	 */
+	async function extension(first: { provider: string; id: string }, profile: Pick<Profile, "strategy" | "policy">) {
+		let reads: number | undefined;
+		let total = 0;
+		const now = (): number => {
+			total++;
+			return reads === undefined ? RESET - HOUR : RESET - 1 + reads++;
+		};
+		const usage = new UsageService({
+			now,
+			monotonicNow: () => 0,
+			fetch: async () =>
+				new Response(JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(RESET).toISOString() } })),
+			getAccessToken: async () => "synthetic",
+		});
+		const virtualUsage = new VirtualUsageLedger(undefined, now);
+		virtualUsage.record({ quotaGroup: LEDGERED.provider, modelId: LEDGERED.id, at: RESET - HOUR, requests: 1 });
+		const registerVirtualModel = vi.fn();
+		const { pi, commands, handlers } = createRecordingPi({ overrides: { registerVirtualModel } });
+		await createSubscriptionRouter({
+			config: {
+				ok: true,
+				profiles: [{ id: "default", name: "default", chain: [first, B], ...profile }],
+				providers: { [LEDGERED.provider]: { windows: DAILY } },
+			},
+			usage,
+			virtualUsage,
+			now,
+		})(pi);
+		const notify = vi.fn();
+		const entries: RouteDecision[] = [];
+		const members = [first, B];
+		const ctx = {
+			scopedModels: [],
+			ui: { notify },
+			sessionManager: {},
+			session: { sessionManager: {} },
+			appendEntry: (_type: string, data: RouteDecision) => entries.push(data),
+			modelRegistry: {
+				getAvailable: () => members.map(modelOf),
+				find: (provider: string, id: string) =>
+					members.some((entry) => entry.provider === provider && entry.id === id)
+						? modelOf({ provider, id })
+						: undefined,
+				hasConfiguredAuth: () => true,
+			},
+		} as unknown as ExtensionCommandContext;
+		await handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
+		expect((await usage.get(ctx, COLLECTED.provider)).windows).toMatchObject([{ usedPercent: 100, resetAt: RESET }]);
+		const route = registerVirtualModel.mock.calls[0]?.[0].route as Route;
+		return {
+			entries,
+			/** Reads of the clock since `straddle`. */
+			reads: () => reads,
+			total: () => total,
+			straddle: () => {
+				reads = 0;
+			},
+			settle: () => {
+				reads = undefined;
+			},
+			route: async (): Promise<string> => {
+				const routed = await route(
+					{
+						model: modelOf({ provider: "router", id: "default" }),
+						thinkingLevel: "medium",
+						reason: "user",
+						messages: [],
+					},
+					ctx,
+				);
+				return `${routed.model.provider}/${routed.model.id}`;
+			},
+			command: async (action: string): Promise<string> => {
+				await commands.get("router")?.handler(action, ctx);
+				return String(notify.mock.calls.at(-1)?.[0]);
+			},
+			admit: (): Promise<{ data: unknown }> =>
+				new Promise((resolve) => {
+					pi.events.on("router:rpc:admit:reply:clock", (reply) => resolve(reply as { data: unknown }));
+					pi.events.emit("router:rpc:admit", { requestId: "clock", model: "router/default" });
+				}),
+		};
+	}
+
+	it("reads no clock in the usage cache once told the instant, for a quota-group peer too", async () => {
+		const now = vi.fn(() => AT);
+		const usage = new UsageService({
+			now,
+			monotonicNow: () => 0,
+			fetch: async () =>
+				new Response(
+					JSON.stringify({ rate_limit: { primary_window: { used_percent: 100, reset_at: AT / 1000 + 60 } } }),
+				),
+			getAccessToken: async () => "synthetic",
+		});
+		usage.setSubscriptionOAuthProviders(new Set(["openai"]));
+		const read = await usage.get({} as ExtensionCommandContext, "openai-codex");
+		expect(read.windows).toMatchObject([{ usedPercent: 100, resetAt: AT + 60_000 }]);
+		now.mockClear();
+		// `openai` on subscription OAuth shares the collected reading of `openai-codex`.
+		const peers = ["openai-codex", "openai"].map((provider) => ({ provider, id: "model-x" }));
+		for (const model of peers) {
+			expect(usage.peek(model.provider, AT + 1)).toBe(read);
+			expect(usage.decisionFor(model, undefined, AT + 1)).toMatchObject({ block: true });
+		}
+		expect(now).not.toHaveBeenCalled();
+		// Any other caller is not a decision and reads the clock here: once for a reading and its verdict.
+		expect(usage.decisionFor(peers[1] as (typeof peers)[number])).toMatchObject({ block: true });
+		expect(now).toHaveBeenCalledTimes(1);
+		// Told the reset's own instant, the same reading no longer blocks: nothing waits for the clock to get there.
+		for (const model of peers) expect(usage.decisionFor(model, undefined, AT + 60_000)).toEqual({ block: false });
+		expect(now).toHaveBeenCalledTimes(1);
+	});
+
+	const sources = [
+		["a collected reading", COLLECTED, "five_hour"],
+		["a ledger reading", LEDGERED, "daily"],
+	] as const;
+
+	it.each(sources)(
+		"judges and ranks a full window at the one instant the decision read, with %s",
+		async (_label, first, name) => {
+			const h = await extension(first, { policy: { version: 1, kind: "strict-priority" } });
+			// Well before the reset the window is full and blocks, whatever the clock does.
+			expect(JSON.parse(await h.command("explain default --json"))).toMatchObject({ chosen: "provider-b/model-y" });
+			h.straddle();
+			// The decision reads the clock at the last millisecond before the reset: there the window still blocks.
+			// Read again a millisecond later it has reset, so a second read admitted the member the first one ranked full.
+			expect(await h.route()).toBe("provider-b/model-y");
+			expect(h.reads()).toBe(1);
+			expect(h.entries.at(-1)).toMatchObject({
+				at: RESET - 1,
+				chosen: "provider-b/model-y",
+				blocked: [{ model: `${first.provider}/${first.id}`, reason: `${name} exhausted` }],
+				evaluation: {
+					at: RESET - 1,
+					members: [
+						{
+							eligible: false,
+							filters: [
+								{ name: "registered-authenticated", result: { outcome: "pass" } },
+								{ name: "confirmed-quota", result: { outcome: "pass" } },
+								{
+									name: "cached-exhaustion",
+									result: { outcome: "reject", reason: `${name} exhausted`, recheckAt: RESET },
+								},
+							],
+							windows: [{ name, usedPercent: 100, resetAt: RESET, active: true }],
+						},
+						{ eligible: true },
+					],
+				},
+			});
+			// One millisecond on, every reader agrees the window is over.
+			expect(await h.route()).toBe(`${first.provider}/${first.id}`);
+		},
+	);
+
+	it.each(sources)(
+		"keeps a legacy route, status, explain and admission on one instant, with %s",
+		async (_label, first, name) => {
+			const h = await extension(first, { strategy: "ordered" });
+			const blocked = `${first.provider}/${first.id}: ${name} exhausted`;
+			h.straddle();
+			expect(await h.route()).toBe("provider-b/model-y");
+			// The pinned legacy record is stamped when it is recorded: one read for the decision, one for the stamp.
+			expect(h.reads()).toBe(2);
+			expect(h.entries.at(-1)).toMatchObject({
+				at: RESET,
+				chosen: "provider-b/model-y",
+				blocked: [{ model: `${first.provider}/${first.id}`, reason: `${name} exhausted` }],
+			});
+
+			h.straddle();
+			const explained = JSON.parse(await h.command("explain default --json")) as {
+				at: number;
+				chosen: string;
+				members: { eligible: boolean; windows: { active: boolean; usedPercent: number }[] }[];
+			};
+			expect(explained).toMatchObject({ at: RESET - 1, chosen: "provider-b/model-y" });
+			expect(explained.members[0]).toMatchObject({ eligible: false, windows: [{ usedPercent: 100, active: true }] });
+
+			h.straddle();
+			expect((await h.admit()).data).toEqual({ ok: true, resolvedModel: "provider-b/model-y" });
+
+			// Status reads the clock for its own lines first; its profile decision still sees one instant.
+			h.settle();
+			const before = h.total();
+			expect(await h.command("status")).toContain(
+				`router/default (ordered) -> provider-b/model-y\n  provider-b/model-y: fallback: usage missing\n  ${blocked}`,
+			);
+			expect(h.total()).toBeGreaterThan(before);
+		},
+	);
 });

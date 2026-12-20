@@ -37,12 +37,11 @@ import {
 	formatLearned,
 	formatProfile,
 	formatUnobserved,
-	type LearnedWindow,
+	isLearnedWindow,
 } from "./explain.ts";
 import { isProviderDenied, parseAllowanceExhaustion } from "./failure.ts";
 import { automaticProfiles, resolveFamilies, subscriptionOAuthProviders } from "./families.ts";
 import { parseAdmitRef, refKey } from "./model-ref.ts";
-import { markLocalReading } from "./observation.ts";
 import { compilePolicy } from "./policy.ts";
 import {
 	type Admission,
@@ -63,7 +62,7 @@ import {
 } from "./usage.ts";
 import type { ProviderDisplay } from "./view.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
-import { billableTokens, FileVirtualUsageStore, VirtualUsageLedger } from "./virtual-usage.ts";
+import { billableTokens, FileVirtualUsageStore, VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "./virtual-usage.ts";
 
 export {
 	type Collector,
@@ -353,7 +352,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			declarations[provider]?.windows === undefined &&
 			!groupHasCollector(provider, subOAuth);
 
-		const virtualSnapshotFor = (provider: string): UsageSnapshot<UsageSpanSource> | undefined => {
+		/** The ledger's reading of `provider` at `at`: a routing decision's instant, else a clock read. */
+		const virtualSnapshotFor = (provider: string, at = now()): UsageSnapshot<UsageSpanSource> | undefined => {
 			const subOAuth = subscriptionOAuthProviders(registry?.modelRegistry);
 			const declaredWindows = declarations[provider]?.windows;
 			if (declaredWindows === undefined && !subOAuth.has(provider)) return undefined;
@@ -364,9 +364,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				// A level stored before the provider got a collector, or before `auto` went off, is not its limit now:
 				// with no window declared the ledger then reports the clamp alone.
 				declaredWindows: declaredWindows ?? (learnsLimit(provider, subOAuth) ? undefined : []),
-				now: now(),
+				now: at,
 			});
-			return snapshot && markLocalReading(snapshot);
+			// The ledger's reading lives for the ledger's TTL: stated on the snapshot, so a copy of it still says so.
+			return snapshot && { ...snapshot, ttlMs: VIRTUAL_SNAPSHOT_TTL_MS };
 		};
 
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -386,11 +387,12 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					expiresAt: at,
 				});
 			},
-			peek: (provider) => {
+			peek: (provider, at) => {
 				if (tracker.isDenied(provider)) return undefined;
-				return cache.peek(provider) ?? (virtualSnapshotFor(provider) as UsageSnapshot | undefined);
+				return cache.peek(provider, at) ?? (virtualSnapshotFor(provider, at) as UsageSnapshot | undefined);
 			},
-			decisionFor: (model, snapshot) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider)),
+			// The reading and its verdict are judged at one instant: the decision's `at`.
+			decisionFor: (model, snapshot, at) => cache.decisionFor(model, snapshot ?? usage.peek(model.provider, at), at),
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
@@ -782,9 +784,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				for (const provider of [...allSessionProviders(ctx, profiles)].sort()) {
 					const group = resolveQuotaGroup(provider, declarations, subOAuth);
 					if (learning.has(group) || tracker.isDenied(provider) || !learnsLimit(provider, subOAuth)) continue;
-					const learned = (virtualSnapshotFor(provider)?.windows ?? []).flatMap((window) =>
-						window.learnedAt === undefined ? [] : [formatLearned(window as LearnedWindow)],
-					);
+					const learned = (virtualSnapshotFor(provider)?.windows ?? [])
+						.filter(isLearnedWindow)
+						.map((window) => formatLearned(window));
 					const text = learned.length > 0 ? learned.join("; ") : formatUnobserved(virtualUsage.sent(group, now()));
 					learning.set(group, `${provider}: ${text}`);
 				}

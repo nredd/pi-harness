@@ -11,6 +11,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import type { Profile, WindowConfig } from "../src/config.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import {
 	forecastOf,
 	formatCause,
@@ -19,12 +20,14 @@ import {
 	formatProfile,
 	formatScore,
 	formatUnobserved,
+	isLearnedWindow,
 } from "../src/explain.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
+import { toKnowledge } from "../src/observation.ts";
 import type { PolicyV1 } from "../src/policy.ts";
-import type { Explanation, RouteDecision } from "../src/router.ts";
+import { type Explanation, type RouteDecision, Router } from "../src/router.ts";
 import type { QuotaScore } from "../src/selection.ts";
-import { CACHE_TTL_MS } from "../src/usage.ts";
+import { CACHE_TTL_MS, type UsageSnapshot } from "../src/usage.ts";
 import { VIRTUAL_SNAPSHOT_TTL_MS, VirtualUsageLedger } from "../src/virtual-usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
@@ -85,7 +88,16 @@ async function extension(profile: Omit<Profile, "id" | "name">) {
 	const route = registerVirtualModel.mock.calls[0]?.[0].route as Route;
 	return {
 		usage,
+		clock,
 		entries,
+		/** The snapshots `router:rpc:usage` replies with: the readings the router itself peeks. */
+		snapshots: (): Promise<UsageSnapshot[]> =>
+			new Promise((resolve) => {
+				pi.events.on("router:rpc:usage:reply:explain", (reply) =>
+					resolve((reply as { data: { snapshots: UsageSnapshot[] } }).data.snapshots),
+				);
+				pi.events.emit("router:rpc:usage", { requestId: "explain" });
+			}),
 		/** Route one request and record its answer the way the host does. */
 		turn: async (reason: "user" | "continuation", previous?: { provider: string; id: string }): Promise<string> => {
 			const routed = await route(
@@ -222,6 +234,20 @@ describe("/router explain", () => {
 			"Cached fresh-dispatch forecast router/default -> provider-c/model-z (ranked first)",
 		);
 
+		// The TTL is a field of the snapshot its producer filled in, so a copy of the snapshot still carries it.
+		const local = (await h.snapshots()).find((snapshot) => snapshot.provider === LOCAL.provider) as UsageSnapshot;
+		const at = h.clock.now();
+		for (const copy of [structuredClone(local), { ...local }, JSON.parse(JSON.stringify(local)) as UsageSnapshot]) {
+			expect(copy).toEqual(local);
+			expect(toKnowledge(copy, LOCAL.id, at, true).reading?.ttlMs).toBe(VIRTUAL_SNAPSHOT_TTL_MS);
+			const copied = new Router({ decisionFor: () => ({ block: false }), peek: () => copy }, new ProviderDenialLatch());
+			const [row] = copied.explain(
+				{ id: "copy", name: "copy", chain: [LOCAL], policy: { version: 1, kind: "remaining-balanced" } },
+				{ resolve: modelOf },
+			).members;
+			expect(row?.snapshot.ttlMs).toBe(VIRTUAL_SNAPSHOT_TTL_MS);
+		}
+
 		// A legacy profile re-reads blocked members for display and still reports the decision's cause.
 		const legacy = await extension({ chain: [A, B], strategy: "balanced" });
 		legacy.usage.set(A.provider, 100);
@@ -283,6 +309,70 @@ describe("renderers", () => {
 		expect(formatLearned({ ...month, name: "24h", blocks: false, quantity: { unit: "requests", limit: 49 } })).toBe(
 			"at least 49 requests/24h, re-checking",
 		);
+	});
+
+	it("isLearnedWindow admits only a window that says when its level was learned and what it is", () => {
+		const learnedAt = Date.parse("2030-12-12T23:59:59Z");
+		const window = { name: "24h", scope: "provider", usedPercent: 60 } as const;
+		expect(isLearnedWindow({ ...window, learnedAt, quantity: { unit: "requests", limit: 49 } })).toBe(true);
+		expect(isLearnedWindow({ ...window, learnedAt, quantity: { unit: "requests", limit: 0 } })).toBe(true);
+		expect(isLearnedWindow({ ...window, quantity: { unit: "requests", limit: 49 } })).toBe(false);
+		expect(isLearnedWindow({ ...window, learnedAt, quantity: { unit: "requests" } })).toBe(false);
+		expect(isLearnedWindow({ ...window, learnedAt })).toBe(false);
+	});
+
+	it("status never prints a learned window that states no level", async () => {
+		const learnedAt = Date.parse("2030-12-12T23:59:59Z");
+		const clock = new Clock();
+		/** A ledger whose learned window lost its level: nothing the status line could print for it. */
+		class Levelless extends VirtualUsageLedger {
+			quantity: { unit: "requests"; limit?: number } = { unit: "requests" };
+			override snapshotFor(): UsageSnapshot<"reported" | "assumed" | "inferred"> {
+				const at = clock.now();
+				return {
+					provider: A.provider,
+					status: "available",
+					retrievedAt: at,
+					expiresAt: at + VIRTUAL_SNAPSHOT_TTL_MS,
+					windows: [
+						{ name: "24h", scope: "provider", usedPercent: 60, blocks: false, learnedAt, quantity: this.quantity },
+					],
+				};
+			}
+		}
+		const ledger = new Levelless(undefined, clock.now);
+		const { pi, commands, handlers } = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
+		await createSubscriptionRouter({
+			config: { ok: true, auto: true, profiles: [{ id: "default", name: "default", chain: [A] }] },
+			// No collector reads `provider-a`: its limit can only be learned.
+			usage: new CachedUsage(clock),
+			virtualUsage: ledger,
+			now: clock.now,
+		})(pi);
+		const notify = vi.fn();
+		const ctx = {
+			scopedModels: [],
+			ui: { notify },
+			sessionManager: SessionManager.inMemory(),
+			modelRegistry: {
+				getAvailable: () => [modelOf(A)],
+				find: () => modelOf(A),
+				hasConfiguredAuth: () => true,
+				isUsingOAuth: () => true,
+				getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+			},
+		} as unknown as ExtensionCommandContext;
+		await handlers.get("session_start")?.[0]?.({ type: "session_start" }, ctx);
+		const status = async (): Promise<string | undefined> => {
+			await commands.get("router")?.handler("status", ctx);
+			return String(notify.mock.calls.at(-1)?.[0])
+				.split("\n")
+				.find((line) => line.startsWith(`${A.provider}: `));
+		};
+		// Before the guard this read `at least NaN requests/24h, re-checking`.
+		expect(await status()).toBe("provider-a: limit not observed; 0 requests, 0 tokens in 30d");
+		ledger.quantity = { unit: "requests", limit: 49 };
+		expect(await status()).toBe("provider-a: at least 49 requests/24h, re-checking");
 	});
 
 	it("formatCause says what decided, from the cause alone", () => {

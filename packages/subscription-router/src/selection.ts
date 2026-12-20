@@ -1,10 +1,7 @@
 /** Pure ranking: the one score, the one comparator and the legacy score shape. Eligibility stays the router's job. */
-import type { Strategy } from "./config.ts";
 import { DEFAULTS } from "./defaults.ts";
 import type { DiversityState } from "./diversity.ts";
-import type { ModelRef } from "./model-ref.ts";
-import { type Knowledge, type Measurement, toKnowledge } from "./observation.ts";
-import type { UsageSnapshot } from "./usage.ts";
+import type { Knowledge, Measurement } from "./observation.ts";
 
 export { STALE_GRACE_MS } from "./observation.ts";
 
@@ -144,54 +141,4 @@ export function toQuotaScore(scored: Score, staleMs?: number): QuotaScore {
 		...(basis ? { basis } : {}),
 		...(staleMs === undefined ? {} : { stale: staleMs }),
 	};
-}
-
-/**
- * The legacy score of one snapshot; fresh, or stale within `DEFAULTS.staleGraceMs`. `fresh` is the caller's
- * freshness observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only snapshots), captured once at
- * its boundary; scoring never consults a clock for it. Kept for tests and callers that hold a raw snapshot.
- */
-export function scoreQuota(
-	model: ModelRef,
-	snapshot: UsageSnapshot | undefined,
-	now: number,
-	fresh: boolean,
-): QuotaScore {
-	const knowledge = toKnowledge(snapshot, model.id, now, fresh);
-	return toQuotaScore(score(PACE, knowledge, now), knowledge.staleMs);
-}
-
-/**
- * Legacy index selection over serialized scores: the first-ranked index, or `incumbent` while it holds the legacy
- * margin. Routing ranks in `evaluateObservation`; this stays because the frozen differential property compares it
- * with the oracle, which proves the one comparator against the legacy one.
- */
-export function selectCandidate(
-	scores: readonly QuotaScore[],
-	strategy: Strategy = "ordered",
-	incumbent?: number,
-): number {
-	if (!scores.length) return -1;
-	if (strategy === "ordered") return 0;
-	const parsed = scores.map(
-		(quota): Score =>
-			quota.kind === "fallback"
-				? { kind: "unknown", reason: quota.reason }
-				: {
-						kind: "measured",
-						value: quota.score,
-						base: quota.score,
-						limiter: [quota.window],
-						measurement: "reported",
-						spread: 1,
-						roundoff: quota.roundoff ?? 0,
-					},
-	);
-	let best = 0;
-	for (const [index, candidate] of parsed.entries())
-		if (compareScores(candidate, parsed[best] as Score) < 0) best = index;
-	const current = incumbent === undefined ? undefined : parsed[incumbent];
-	return current && keepsIncumbent(current, parsed[best] as Score, DEFAULTS.legacyMargin)
-		? (incumbent as number)
-		: best;
 }

@@ -223,6 +223,22 @@ what changed, when it can differ and what it leaves alone.
   with different `basis`. The metric's value and limiters are unchanged, so no choice
   changes. Legacy `ordered` and `balanced` never read this metric. No pinned receipt, snapshot or
   oracle comparison changed.
+- #1870: `/router explain` serializes the one `Decision` of a fresh dispatch instead of deciding and then
+  re-reading and re-evaluating every member of a legacy profile. Its bytes are the same: a blocked
+  member's rows are read in the observation (`Router.observe` with `every`), where they were read just
+  after, and an ineligible member is never scored, kept or chosen, so no choice, `cause` or
+  published score can differ. They can differ only if the clock moves between those two reads, which
+  is the defect. Legacy `router:decision` records, the compatibility snapshots and the oracle
+  comparison did not move.
+- #1871: every usage read a decision makes is judged at the instant the decision read once: eligibility
+  (`UsageService.decisionFor`), the cached reading (`peek`) and the ledger's reading. A decision whose
+  reads straddle a window's reset used to admit a member by one instant and rank its full window by
+  the other; it can differ only when the clock crosses a reset or a freshness deadline during one
+  decision. A recorded legacy route still reads the clock twice, because its pinned record is stamped
+  when it is recorded.
+- #1872: `UsageSnapshot` gains an optional `ttlMs`, which the local ledger sets to 60000 on its readings,
+  so `router:rpc:usage` replies for a ledger reading carry it; `/router explain` `snapshot.ttlMs` is
+  unchanged and now survives a copy of the snapshot. No choice, record or printed line changes.
 - #1874: status, the forecast and the decision log print the cause and the score that decided. No
   choice, route, admission, error or dependency read changes: the differential suite still compares
   every route outcome with the oracle, and the simulator and hidden-limit baselines are untouched.
@@ -661,8 +677,8 @@ freshness at every exit: cache reuse, a read that completes (one that resolves a
 returned `stale`, never `available`), the deadline fallback and scoring. The verdict travels with the
 snapshot, so another loaded copy of the module agrees across a wall-only step; only timestamp-only
 snapshots fall back to `wallFresh`. `Router.observe` takes the verdict once per member and
-`toKnowledge` folds it into the member's knowledge; scorers (`scoreQuota`, `evaluatePolicy`,
-`remainingMetric`) take that captured verdict (`fresh`) and never read a clock for it. A failed
+`toKnowledge` folds it into the member's knowledge; the score reads that captured verdict and never
+reads a clock for it. A failed
 refresh makes cached usage stale and backs off further reads of that provider for 1, 2, 5, then 15
 minutes (a server `Retry-After` can lengthen a step, to at most an hour) until a read succeeds.
 
@@ -1038,7 +1054,14 @@ inBand(m)  <=>  base_best <= (1 + margin) * base_m + floor      (beyond roundoff
   Without spread that is the best. With spread, heat reorders only inside the band, so a member
   outside it is never chosen for a new session whatever the heat.
 - A new session's placement and a warm session's retention therefore agree: a session placed on a
-  member is kept there at its next warm prompt while no reading changes.
+  member is kept there at its next warm prompt while no reading changed and no pacing window
+  crossed the threshold. A `pace` score moves with the clock on a fixed-reset window: its time left
+  shrinks while its used share stays, so the best member's pace rises with no new reading. Heat
+  places a member with pace 0.50 beside a best of 1.00 (inside 2 x 0.50 + 0.01); when the best's
+  time left falls from 0.06 to 0.05 its pace is 1.20, past the threshold, and the session moves at
+  its next warm prompt. A `kind: "rolling"` window and a window far from its reset (its time left
+  is 1 or barely moves) do not have this. The guarantee is therefore: with the readings unchanged
+  and no fixed window's pace crossing the threshold in between, or with rolling windows only.
 - A zero margin keeps nothing by margin; its band is the members tied with the best.
 - An unknown member is never in a measured best's band, so a measured member displaces an unknown
   incumbent. When the best is itself unknown nothing ranks: a warm incumbent stays under a positive
@@ -1446,8 +1469,9 @@ Where a decision shows:
   age, TTL and grace, applicable active and inactive windows, limiters, tuples, the override, the
   chain tie-break and the chosen member or the empty reason and recheck hint. `ttlMs` is the TTL of
   the reading's source: the collector cache's five minutes, or the local ledger's one minute. It
-  omits credentials, URLs, headers, balances and raw errors. A legacy profile's blocked members are
-  re-read from cache for display only.
+  omits credentials, URLs, headers, balances and raw errors. It is the one `Decision` of a fresh
+  dispatch, serialized: a legacy profile's blocked members are observed with the rest (their
+  windows show), which cannot move a choice since no ineligible member is scored, kept or chosen.
 - `/router` completes its subcommands (`status`, `explain`, `refresh`, `reset`), profile names after
   `explain ` and `--json` after `explain <profile> `. `router:rpc:admit` accepts `@<profile>` beside
   `router/<profile>` and `provider/id`.
@@ -1466,14 +1490,18 @@ Where a decision shows:
 
 - **One observation.** A decision is computed from one [`Observation`](src/observation.ts).
   `Router.observe` is its only impure read: one clock read, then each chain entry's denial, registry,
-  cooldown and cached-usage state, in the dependency order the differential test pins. `toKnowledge`
+  cooldown and cached-usage state, in the dependency order the differential test pins, every usage
+  read judged at that one instant (`UsageService.peek` and `decisionFor` take it, so eligibility,
+  the windows ranked and their freshness cannot straddle a reset). `toKnowledge`
   projects each cached `UsageSnapshot` onto the member's model: the applicable windows (`used`,
   `resetAt`, `durationMs`, `rolling`, a `measurement` of `reported`, `declared` or `estimated`, and
   `blocks`) and whether the reading can rank at all. It holds the only implementation of window
   applicability, of the `usedPercent >= 100` rule and of the stale-grace gate; the one `score` and
   `UsageService.decisionFor` read it. Two reads stay outside the observation: a legacy
-  `router:decision` record is stamped when it is recorded, and `UsageService` reads its own transport
-  clock in `peek` and `decisionFor`, where the monotonic freshness and reset deadlines are latched.
+  `router:decision` record is stamped when it is recorded (the pinned record format has `at` stamped
+  at record time, so a recorded legacy route reads the clock twice), and `UsageService` keeps its own
+  transport clock for the monotonic freshness and reset deadlines it latches, and for any caller that
+  is not a decision. A decision hands it its instant instead.
   `UsageSnapshot` remains the collector and `view.json` contract.
 - **One spec.** `compilePolicy` returns the `PolicySpec` of the [table](#policies): a `rank` metric
   and an `affinity` of `keep`, `margin`, `floor` and `warmMs`. A profile's `policy` overrides only
@@ -1486,14 +1514,17 @@ Where a decision shows:
 - **Adapters that keep persisted and printed bytes.** `toLegacyDecision` and `toEvaluationV1` turn a
   `Decision` into the `router:decision` entry and the `/router explain` JSON. `toCompiledV1`
   serializes a spec as the policy expansion v1 evaluations have always carried, and `fromCompiledV1`
-  reads one back (the replay check under [evidence](#evidence) says what it has to fill in). A spec
+  reads one back for the replay check under [evidence](#evidence), from `tests/fixtures/` only. A spec
   compiled from a `strategy` is marked `legacy`,
   which only serialization reads. `roundoff` keeps what each margin allowed before the comparators
   merged: the uncapped `pace` scales it by time left and gives an unlimited reading none, every other
   metric uses the flat bound.
-- **Wrappers.** `scoreQuota`, `remainingMetric`, `selectCandidate`, `evaluateDecision`,
-  `evaluatePolicy` and `Router.pick` remain as thin wrappers over the one score, comparator and
-  evaluator, for tests, the legacy oracle comparison and callers holding a raw snapshot.
+- **One consumer path.** `/router explain`, the decision log, `pick` and status read the `Decision`
+  one `decide` returned; none evaluates again. A reading carries the TTL its producer states
+  (`UsageSnapshot.ttlMs`, 60 s for the local ledger), so a copy of a snapshot keeps it. The
+  hand-stated helpers that score a raw snapshot (`scoreQuota`, `remainingMetric`, `selectCandidate`,
+  `evaluateDecision`, `evaluatePolicy`) live in `tests/fixtures/hand-stated.ts`, for the legacy oracle
+  comparison and tests.
 
 Adding a provider needs only a normalized collector and a chain entry, not another algorithm.
 
@@ -1670,11 +1701,14 @@ The four situations the issue reports run on the production router: a second fre
 longer spread to a member outside the band and pulled back a minute later, a session straight out of
 a tool loop is warm however long ago its user turn was, one recent dispatch no longer outvotes twice
 the quota, and 2.0% left holds against 2.5%. Seeded properties (2,000 cases each): a session placed
-fresh is kept at its next warm prompt when no reading changed; fresh placement and warm retention
+fresh is kept at its next warm prompt when no reading changed and no fixed window's pace crossed the
+threshold (a test lets the clock run and shows the session move when it does, and stay on a rolling
+window); fresh placement and warm retention
 agree on which members the best does not displace; no fresh dispatch lands outside the band whatever
 the heat; a turn within the warm span of the last response is warm whatever the heat; two members
 under the floor never trade a warm session; and across 100 runs of 50 prompts with new readings and
-heat each time, a session never moves between two providers whose scores stay inside the band. The
+heat each time, a session is on its starting provider after every prompt, not just the last, when
+its scores stay inside the band. The
 issue's situations run at the factor it was reported at, 1.2. The default has its own rows: a warm
 `diversity-balanced` session with 40% left holds against 81% and moves for 82%, an explicit
 `switchMargin` wins (a zero one included), legacy `balanced` still moves at 1.2 times with no floor,
@@ -1794,13 +1828,16 @@ loses a race and is lost, and two clocks ten minutes apart that pay one refusal 
 
 `tests/policy-replay.test.ts` recomputes every `router:decision` entry stored beside its frame in
 `tests/fixtures/policy-replay.json`. A v1 entry is evaluated again from the policy expansion it
-carries (`fromCompiledV1`) and the frame's observation, and must serialize to its own bytes; a
+carries (`fromCompiledV1`, a fixture) and the frame's observation, and must serialize to its own
+bytes; a
 legacy entry carries no policy, so its strategy names the spec and its choice, candidate scores and
 cause must match, and one kept without scoring must be exactly the kept record. The entries are
 recorded bytes: a change that moves one replaces it and records the
-approved cut [above](#legacy-routing-receipts). Two limits: the frames carry no dispatch heat, and a
-persisted policy never recorded its headroom cap, margin floor or warm span, so `fromCompiledV1`
-fills them from today's `DEFAULTS`.
+approved cut [above](#legacy-routing-receipts). Router-to-record is checked beside it: a blocked-member
+frame and a spread frame go through `Router.decide` and `toLegacyDecision`, and the entry must match
+the replay of its own evaluation. Two limits: the frames carry no dispatch heat, and a persisted
+policy never recorded its headroom cap, margin floor or warm span, so the fixture `fromCompiledV1`
+fills them from today's `DEFAULTS` (production never reads a record back).
 
 ### Not built
 

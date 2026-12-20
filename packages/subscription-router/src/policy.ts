@@ -3,8 +3,8 @@ import { type AffinitySpec, settle } from "./affinity.ts";
 import type { Profile, Strategy } from "./config.ts";
 import { DEFAULTS } from "./defaults.ts";
 import type { DiversityState } from "./diversity.ts";
-import { type ModelRef, refKey } from "./model-ref.ts";
-import { type Observation, type SafetyFilter, toKnowledge } from "./observation.ts";
+import { refKey } from "./model-ref.ts";
+import type { Observation } from "./observation.ts";
 import {
 	basisOf,
 	PACE,
@@ -15,8 +15,7 @@ import {
 	toQuotaScore,
 	type WindowSelector,
 } from "./selection.ts";
-import { CACHE_TTL_MS, type UsageSnapshot } from "./usage.ts";
-import { VIRTUAL_SNAPSHOT_TTL_MS } from "./virtual-usage.ts";
+import { CACHE_TTL_MS } from "./usage.ts";
 
 export type { AffinitySpec } from "./affinity.ts";
 export type { FilterResult, SafetyFilter } from "./observation.ts";
@@ -38,17 +37,6 @@ export type PolicyV1 =
 	| { version: 1; kind: "lexicographic"; by: OrderKey[]; switchMargin?: number; stickiness?: "none" | "continuation" };
 type LexicographicPolicy = Extract<PolicyV1, { kind: "lexicographic" }>;
 
-/** A chain member as a caller outside the router states it: a raw snapshot and a freshness verdict. */
-export interface PolicyMember {
-	ref: ModelRef;
-	index: number;
-	filters: SafetyFilter[];
-	snapshot?: UsageSnapshot;
-	/** Freshness of `snapshot`, observed once by the caller (`isFreshReading`); no member is judged by wall expiry here. */
-	fresh: boolean;
-	/** Canonical quota group for diversity weighting; defaults to `ref.provider`. */
-	quotaGroup?: string;
-}
 export interface PolicyContext {
 	reason: "user" | "direct" | "continuation" | "retry";
 	previous?: string;
@@ -301,43 +289,11 @@ export function toCompiledV1(spec: PolicySpec): CompiledPolicy {
 	};
 }
 
-/**
- * The `PolicySpec` a serialized policy expansion stands for, with today's defaults for what it never recorded (the
- * headroom cap, the margin floor and the warm span): what re-evaluates a persisted evaluation, or a hand-stated one.
- */
-export function fromCompiledV1(policy: CompiledPolicy): PolicySpec {
-	const { legacy, stickiness, halfLifeMs = DEFAULTS.halfLifeMs } = policy;
-	const lead = policy.by[0];
-	const spread = lead?.metric === "diversity-headroom";
-	const rank: RankMetric = spread
-		? { kind: "pace", cap: DEFAULTS.headroomCap, spread: { halfLifeMs } }
-		: lead?.metric === "legacy-reset-headroom"
-			? PACE
-			: lead && isRemaining(lead)
-				? { kind: "remaining", window: lead.window }
-				: CHAIN;
-	return {
-		...(legacy ? { legacy } : {}),
-		rank,
-		affinity: {
-			keep: KEEP[stickiness],
-			...(legacy ? { margin: policy.switchMargin } : marginOf(policy.switchMargin)),
-			...(spread ? { warmMs: DEFAULTS.warmSessionMs } : {}),
-		},
-	};
-}
-
 /** The serialized v1 metric of a score, read by `value` or by the unspread `base`. */
 function toMetric(scored: Score, by: "value" | "base" = "value"): Metric {
 	if (scored.kind === "unknown") return scored;
 	const basis = basisOf(scored.measurement);
 	return { kind: "measured", value: scored[by], limiters: scored.limiter, ...(basis ? { basis } : {}) };
-}
-
-/** The serialized `remaining` metric of one hand-stated member. Kept for tests and callers holding a raw snapshot. */
-export function remainingMetric(member: PolicyMember, selector: WindowSelector, now: number): Metric {
-	const knowledge = toKnowledge(member.snapshot, member.ref.id, now, member.fresh);
-	return toMetric(score({ kind: "remaining", window: selector }, knowledge, now));
 }
 
 /**
@@ -375,7 +331,7 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 				status: reading?.status ?? "missing",
 				ageMs: reading ? Math.max(0, now - reading.retrievedAt) : null,
 				expiresAt: reading?.expiresAt ?? null,
-				ttlMs: reading?.local ? VIRTUAL_SNAPSHOT_TTL_MS : CACHE_TTL_MS,
+				ttlMs: reading?.ttlMs ?? CACHE_TTL_MS,
 				graceMs: DEFAULTS.staleGraceMs,
 				futureRetrieval: reading ? reading.retrievedAt > now : false,
 			},
@@ -468,34 +424,8 @@ export function evaluateObservation(spec: PolicySpec, observation: Observation, 
 	return { evaluation, cause, ...(selected ? { score: quota(selected) } : {}), scores };
 }
 
-/**
- * `evaluateObservation` of hand-stated members, each projected by `toKnowledge` at `now`, under a `PolicySpec` or
- * the serialized expansion of one.
- */
-export function evaluateDecision(
-	policy: PolicySpec | CompiledPolicy,
-	members: readonly PolicyMember[],
-	now: number,
-	context: PolicyContext,
-) {
-	const spec = "rank" in policy ? policy : fromCompiledV1(policy);
-	const observed = members.map(({ snapshot, fresh, ...member }) => ({
-		...member,
-		knowledge: toKnowledge(snapshot, member.ref.id, now, fresh),
-	}));
-	return evaluateObservation(spec, { at: now, members: observed }, context);
-}
-
-/** The serialized v1 evaluation alone: what `router:decision` entries and `/router explain` carry. */
-export function evaluatePolicy(
-	policy: PolicySpec | CompiledPolicy,
-	members: readonly PolicyMember[],
-	now: number,
-	context: PolicyContext,
-) {
-	return evaluateDecision(policy, members, now, context).evaluation;
-}
-export type PolicyEvaluation = ReturnType<typeof evaluatePolicy>;
+/** The serialized v1 evaluation: what `router:decision` entries and `/router explain` carry. */
+export type PolicyEvaluation = ReturnType<typeof evaluateObservation>["evaluation"];
 
 /** Reuse the legacy display score shape without changing legacy serialized decisions. */
 export function metricScore(metric: Metric): QuotaScore {

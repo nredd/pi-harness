@@ -23,8 +23,8 @@ import {
 	type PolicyV1,
 } from "../src/policy.ts";
 import { lastAnswer, type RouteEnv, Router } from "../src/router.ts";
-import type { Score } from "../src/selection.ts";
-import type { UsageSnapshot } from "../src/usage.ts";
+import { type Score, score } from "../src/selection.ts";
+import { UsageService, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 import { Seeded } from "./fixtures/seeded.ts";
 
@@ -260,26 +260,51 @@ describe("lastAnswer", () => {
 	});
 });
 
-/** A reading with one five-hour window: `used` percent of it spent and `left` of its duration to go. */
-function reading(provider: string, used: number, left = 1, at = AT): UsageSnapshot {
+/**
+ * A reading with one five-hour window: `used` percent of it spent and `left` of its duration to go. A fixed reset
+ * unless `kind` says rolling, where `resetAt` is only when its oldest usage ages out.
+ */
+function reading(provider: string, used: number, left = 1, at = AT, kind?: UsageWindow["kind"]): UsageSnapshot {
 	return {
 		provider,
 		status: "available",
 		retrievedAt: at,
 		expiresAt: at + 5 * MINUTE,
 		windows: [
-			{ name: "5h", scope: "provider", usedPercent: used, resetAt: at + left * 5 * HOUR, durationMs: 5 * HOUR },
+			{
+				name: "5h",
+				scope: "provider",
+				usedPercent: used,
+				resetAt: at + left * 5 * HOUR,
+				durationMs: 5 * HOUR,
+				...(kind ? { kind } : {}),
+			},
 		],
 	};
 }
 
-/** The production router over mutable readings and a real heat queue, on one settable clock. */
+/**
+ * The production router over mutable readings and a real heat queue, on one settable clock. Eligibility is the
+ * production verdict on those readings (`UsageService.decisionFor`), so a full window blocks its member.
+ */
 function routing(policy: PolicyV1, readings: Record<string, UsageSnapshot>) {
 	const clock = { now: AT };
 	const heat = new DiversityQueue(() => clock.now);
 	const record = vi.spyOn(heat, "record");
+	const service = new UsageService({
+		now: () => clock.now,
+		fetch: async () => {
+			throw new Error("affinity tests must not fetch");
+		},
+		getAccessToken: async () => {
+			throw new Error("affinity tests must not authenticate");
+		},
+	});
 	const router = new Router(
-		{ decisionFor: () => ({ block: false }), peek: (provider) => readings[provider] },
+		{
+			decisionFor: (model, _snapshot, at) => service.decisionFor(model, readings[model.provider], at),
+			peek: (provider) => readings[provider],
+		},
 		new ProviderDenialLatch(),
 		() => clock.now,
 		undefined,
@@ -380,6 +405,29 @@ describe("the situations #1879 reports", () => {
 		expect(await land(8 * MINUTE, [6 * MINUTE])).toBe(KEY.a);
 		// Warmth is no eligibility: once a reading shows the refusing member full, the session leaves it.
 		expect(await land(6 * MINUTE, [3 * MINUTE], 100)).toBe(KEY.a);
+		// Both arms of leaving: a full member is rejected on its cached reading, while one that merely scores lower
+		// is not, and only the first is a matter of eligibility.
+		const decideFor = (used: number) => {
+			const h = routing(policy, { [A.provider]: reading(A.provider, 0), [B.provider]: reading(B.provider, used) });
+			return h.router.decide(h.profile, h.env, {
+				reason: "user",
+				previous: { ...B, answeredAt: AT - 6 * MINUTE, failedAt: [AT - 3 * MINUTE] },
+			});
+		};
+		const full = decideFor(100);
+		expect(full.evaluation?.members[1]).toMatchObject({
+			eligible: false,
+			filters: [
+				{ name: "registered-authenticated", result: { outcome: "pass" } },
+				{ name: "confirmed-quota", result: { outcome: "pass" } },
+				{ name: "cached-exhaustion", result: { outcome: "reject", reason: "5h exhausted", recheckAt: AT + 5 * HOUR } },
+			],
+		});
+		expect(full).toMatchObject({ chosen: { entry: A } });
+		expect(full.cause.kind).not.toBe("kept");
+		const lower = decideFor(10);
+		expect(lower.evaluation?.members[1]).toMatchObject({ eligible: true });
+		expect(lower).toMatchObject({ chosen: { entry: B }, cause: { kind: "kept" } });
 	});
 
 	it("does not let recency outvote quota", async () => {
@@ -520,6 +568,37 @@ describe("holds", () => {
 		for (const [path, count] of Object.entries(seen)) expect(count, path).toBeGreaterThan(50);
 	});
 
+	it("holds a placed session while time passes only on a rolling window, or until a fixed window's pace crosses the threshold", async () => {
+		// Heat spreads a fresh session to `provider-b` (pace 0.50) beside `provider-a` (pace 1.00), inside the band:
+		// 1.00 <= 2 x 0.50 + 0.01. Readings are the same objects throughout, so nothing was re-read.
+		const policy: PolicyV1 = { version: 1, kind: "diversity-balanced" };
+		const over = async (kind?: UsageWindow["kind"]) => {
+			const h = routing(policy, {
+				// 6% left with 6% of its five hours to go: 18 minutes.
+				[A.provider]: reading(A.provider, 94, 0.06, AT, kind),
+				[B.provider]: reading(B.provider, 50, 1, AT, kind),
+			});
+			for (let index = 0; index < 3; index++) h.heat.record(A.provider, AT);
+			expect(await h.route("user")).toBe(KEY.b);
+			// Three minutes on: the same readings, the same heat order, a warm session.
+			h.clock.now += 3 * MINUTE;
+			return { h, next: await h.route("user", B, MINUTE) };
+		};
+		// A fixed window's time left fell from 0.06 to 0.05, so pace rose from 1.00 to 1.20 with no new reading: past
+		// 2 x 0.505 + 0.01, so the session moves. The guarantee is "no reading changed AND no pacing window crossed".
+		const fixed = await over();
+		expect(fixed.next).toBe(KEY.a);
+		expect(
+			score(
+				{ kind: "pace" },
+				toKnowledge(fixed.h.readings[A.provider], A.id, fixed.h.clock.now, true),
+				fixed.h.clock.now,
+			),
+		).toMatchObject({ base: expect.closeTo(1.2, 9) });
+		// A rolling window has no share of time left to pace against: nothing moves with the clock.
+		expect((await over("rolling")).next).toBe(KEY.b);
+	});
+
 	it("agrees for fresh placement and warm retention on which members the best does not displace", () => {
 		const random = new Seeded(SEED);
 		const seen = { inside: 0, outside: 0 };
@@ -624,8 +703,9 @@ describe("holds", () => {
 					diversity: heatOf(random, 2),
 				});
 				previous = result.evaluation.chosen as string;
+				// Every step, so a switch away that a later one undoes still fails.
+				expect(previous, `seed=0x${SEED.toString(16)} run=${run} step=${step}`).toBe(start);
 			}
-			expect(previous, `seed=0x${SEED.toString(16)} run=${run}`).toBe(start);
 		}
 	});
 });

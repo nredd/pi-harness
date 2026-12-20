@@ -27,7 +27,6 @@ import {
 	compilePolicy,
 	type DecisionCause,
 	evaluateObservation,
-	evaluatePolicy,
 	heatHalfLife,
 	type PolicyContext,
 	type PolicyEvaluation,
@@ -68,12 +67,16 @@ export interface RouteEnv {
 	quotaGroup?(model: Model<Api>): string;
 }
 
-/** The slice of `UsageService` routing depends on. */
+/**
+ * The slice of `UsageService` routing depends on. A decision passes `at`, the one instant it captured, to every
+ * read, so the reader judges resets and freshness there instead of reading a clock of its own.
+ */
 export interface UsageDecider {
 	stopReads?(provider: string): void;
-	decisionFor(model: ModelRef): UsageDecision;
+	/** `snapshot` is always absent here: the reader judges its own cached reading for `model`. */
+	decisionFor(model: ModelRef, snapshot?: undefined, at?: number): UsageDecision;
 	/** Cached only. Unknown collectors remain usable fallback candidates. */
-	peek?(provider: string): UsageSnapshot | undefined;
+	peek?(provider: string, at?: number): UsageSnapshot | undefined;
 }
 
 /** Why a chain entry is not eligible right now. */
@@ -351,13 +354,16 @@ export class Router {
 				cooldown = this.cooldowns.blocking(group, at);
 			}
 		}
-		const rejected = rejection(this.quotaFilters(model, cooldown));
+		const rejected = rejection(this.quotaFilters(model, at, cooldown));
 		return rejected && { reason: rejected.reason, resetAt: rejected.recheckAt };
 	}
 
-	/** Shared capture for admission, legacy affinity and policy selection, in historical dependency order. */
-	private quotaFilters(model: ModelRef, cooldown?: { resetAt?: number }): SafetyFilter[] {
-		const decision = this.usage.decisionFor(model);
+	/**
+	 * Shared capture for admission, legacy affinity and policy selection, in historical dependency order. `at` is the
+	 * decision's instant: the usage verdict is judged there, not at a later clock read.
+	 */
+	private quotaFilters(model: ModelRef, at: number, cooldown?: { resetAt?: number }): SafetyFilter[] {
+		const decision = this.usage.decisionFor(model, undefined, at);
 		return [
 			{
 				name: "confirmed-quota",
@@ -425,10 +431,12 @@ export class Router {
 
 	/**
 	 * The only impure read of a decision: one clock read (`at`, or the caller's), then every chain entry's denial,
-	 * registry, cooldown and cached-usage state in the dependency order the differential test pins. Everything a
-	 * decision derives afterwards, it derives from this record.
+	 * registry, cooldown and cached-usage state in the dependency order the differential test pins, each judged at
+	 * `at`. Everything a decision derives afterwards, it derives from this record. A legacy profile reads the usage
+	 * of a member only once it can still choose it; `every` reads it for each undenied member, as a v1 policy does,
+	 * so `/router explain` can show the members it cannot choose. Their verdicts are captured either way.
 	 */
-	observe(profile: Profile, env: RouteEnv, at = this.now()): Observation {
+	observe(profile: Profile, env: RouteEnv, at = this.now(), every = false): Observation {
 		const captured = profile.chain.map((entry, index) => {
 			const filters: SafetyFilter[] = [];
 			const member: Omit<MemberObservation, "knowledge"> & { snapshot?: UsageSnapshot } = {
@@ -440,7 +448,8 @@ export class Router {
 				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: PROVIDER_BLOCKED } });
 				return member;
 			}
-			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
+			const all = profile.policy !== undefined || every;
+			if (all) member.snapshot = this.usage.peek?.(entry.provider, at);
 			const model = env.resolve(entry);
 			if (!model) {
 				filters.push({
@@ -461,9 +470,9 @@ export class Router {
 			if (env.quotaGroup) member.quotaGroup = group;
 			const subOAuth = env.isSubscriptionOAuth?.(model) === true;
 			const cooldown = subOAuth ? this.cooldowns?.blocking(group, at) : undefined;
-			filters.push(...this.quotaFilters(model, cooldown));
+			filters.push(...this.quotaFilters(model, at, cooldown));
 			// A legacy profile reads usage only for a member it can still choose.
-			if (!profile.policy && !rejection(filters)) member.snapshot = this.usage.peek?.(model.provider);
+			if (!all && !rejection(filters)) member.snapshot = this.usage.peek?.(model.provider, at);
 			return member;
 		});
 		// Freshness is observed once per member, after every dependency has been read.
@@ -536,9 +545,16 @@ export class Router {
 	 * heat (only `commit` does) and never throws for exhaustion: consumers act on the record. Legacy continuations
 	 * and balanced direct calls keep an eligible `previous` without scoring, so the pinned dependency call order
 	 * holds: that shortcut is the one keep outside `settle`. Reads the clock once (`at`, or the caller's read) for the
-	 * shortcut and the observation alike.
+	 * shortcut and the observation alike. `every` is `observe`'s: it fills in the rows of members that are not
+	 * eligible and changes nothing else, since no ineligible member is scored against, kept or chosen.
 	 */
-	decide(profile: Profile, env: RouteEnv, request: DecisionRequest = FRESH_DISPATCH, at = this.now()): Decision {
+	decide(
+		profile: Profile,
+		env: RouteEnv,
+		request: DecisionRequest = FRESH_DISPATCH,
+		at = this.now(),
+		every = false,
+	): Decision {
 		const { reason, previous } = request;
 		const base = {
 			profile: profile.id,
@@ -566,7 +582,7 @@ export class Router {
 		}
 		const { picked, cause, score } = this.score(
 			profile,
-			this.observe(profile, env, at),
+			this.observe(profile, env, at, every),
 			reason === "user" && profile.strategy === "balanced" ? previous : undefined,
 			// A legacy evaluation is told the request's reason, and its previous model only through the incumbent.
 			profile.policy
@@ -607,29 +623,15 @@ export class Router {
 		};
 	}
 
-	/** Cached-only fresh-dispatch forecast. Never records a decision or mutates affinity. */
+	/**
+	 * Cached-only fresh-dispatch forecast: the serialized `decide`, evaluated once. Never records a decision or
+	 * mutates affinity. It observes every undenied member's usage, so a legacy profile's blocked members show their
+	 * windows: the one read no other consumer makes, and one that cannot move the choice.
+	 */
 	explain(profile: Profile, env: RouteEnv): Explanation {
 		// A fresh dispatch has no previous model, so it is always scored.
-		const decision = this.decide(profile, env) as Decision & Pick<ScoredDecision, "evaluation">;
-		if (profile.policy) return toEvaluationV1(decision);
-		// The pinned legacy path does not peek blocked members, so their rows are re-read for display only: they
-		// are ineligible, and the decision stands.
-		const { at } = decision.evaluation;
-		const members = decision.evaluation.members.map((row) => {
-			const ref = profile.chain[row.index] as ChainEntry;
-			const snapshot = this.tracker.isDenied(ref.provider) ? undefined : this.usage.peek?.(ref.provider);
-			return {
-				ref,
-				index: row.index,
-				filters: row.filters,
-				snapshot,
-				fresh: snapshot ? isFreshReading(snapshot, at) : false,
-			};
-		});
-		return toEvaluationV1({
-			evaluation: evaluatePolicy(compilePolicy(profile), members, at, { reason: "direct" }),
-			cause: decision.cause,
-		});
+		const decision = this.decide(profile, env, FRESH_DISPATCH, this.now(), true);
+		return toEvaluationV1(decision as Decision & Pick<ScoredDecision, "evaluation">);
 	}
 
 	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */

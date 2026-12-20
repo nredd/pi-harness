@@ -10,11 +10,12 @@ import { DiversityQueue, type DiversityState } from "../src/diversity.ts";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { toKnowledge } from "../src/observation.ts";
-import { compilePolicy, evaluatePolicy, type PolicyMember, remainingMetric } from "../src/policy.ts";
+import { compilePolicy } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { type Score, score } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { VirtualUsageLedger } from "../src/virtual-usage.ts";
+import { evaluatePolicy, type PolicyMember, remainingMetric } from "./fixtures/hand-stated.ts";
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;

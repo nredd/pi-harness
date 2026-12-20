@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import type { ModelRef } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { scoreQuota as observedScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
+import { STALE_GRACE_MS } from "../src/selection.ts";
 import {
 	isFreshReading,
 	modelMatchesFamily,
@@ -10,6 +10,7 @@ import {
 	type UsageSnapshot,
 	type UsageTransport,
 } from "../src/usage.ts";
+import { scoreQuota as observedScore, selectCandidate } from "./fixtures/hand-stated.ts";
 
 const T0 = 1_700_000_000_000;
 const MINUTE = 60_000;
@@ -171,9 +172,9 @@ describe("UsageService", () => {
 		const snapshot = await service.get(ctx, "anthropic");
 		snapshot.credits = { available: true, unlimited: true };
 		vi.resetModules();
-		const [usageB, selectionB, policyB, _exhaustionB] = await Promise.all([
+		const [usageB, handStatedB, policyB, _exhaustionB] = await Promise.all([
 			import("../src/usage.ts"),
-			import("../src/selection.ts"),
+			import("./fixtures/hand-stated.ts"),
 			import("../src/policy.ts"),
 			import("../src/exhaustion.ts"),
 		]);
@@ -187,7 +188,7 @@ describe("UsageService", () => {
 			policy: { version: 1, kind: "remaining-balanced" },
 		} as never;
 		snapshot.windows = [];
-		const row = policyB.evaluatePolicy(
+		const row = handStatedB.evaluatePolicy(
 			policyB.compilePolicy(profile),
 			[{ ref: SONNET, index: 0, filters: [], snapshot, fresh }],
 			clock.now,
@@ -195,7 +196,7 @@ describe("UsageService", () => {
 		).members[0];
 		expect(row?.legacyScore).toEqual({ kind: "measured", score: 1, window: "unlimited" });
 		expect(row?.metric).toEqual({ kind: "measured", value: 1, limiters: ["unlimited"] });
-		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({
+		expect(handStatedB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({
 			kind: "measured",
 			score: 1,
 			window: "unlimited",

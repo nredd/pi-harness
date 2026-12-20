@@ -1,18 +1,10 @@
 /** Deterministic exhaustive properties over small domains and focused numeric/trust boundaries. */
 import { describe, expect, it } from "vitest";
 import { type Profile, parseConfig } from "../src/config.ts";
-import {
-	compilePolicy,
-	evaluatePolicy,
-	metricScore,
-	remainingMetric as observedMetric,
-	type PolicyContext,
-	type PolicyMember,
-	type PolicyV1,
-	parsePolicy,
-} from "../src/policy.ts";
+import { compilePolicy, metricScore, type PolicyContext, type PolicyV1, parsePolicy } from "../src/policy.ts";
 import { STALE_GRACE_MS } from "../src/selection.ts";
 import { type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
+import { evaluatePolicy, remainingMetric as observedMetric, type PolicyMember } from "./fixtures/hand-stated.ts";
 import { POLICY_CASES } from "./fixtures/policy-cases.ts";
 
 const NOW = 1_800_000_000_000;

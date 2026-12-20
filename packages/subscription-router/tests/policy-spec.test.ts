@@ -6,11 +6,8 @@ import { type Knowledge, STALE_GRACE_MS, toKnowledge } from "../src/observation.
 import {
 	canonicalPolicy,
 	compilePolicy,
-	evaluateDecision,
 	evaluateObservation,
-	fromCompiledV1,
 	heatHalfLife,
-	type PolicyMember,
 	type PolicySpec,
 	type PolicyV1,
 	toCompiledV1,
@@ -22,10 +19,10 @@ import {
 	type RankMetric,
 	type Score,
 	score,
-	selectCandidate,
 	toQuotaScore,
 } from "../src/selection.ts";
 import type { UsageSnapshot, UsageWindow } from "../src/usage.ts";
+import { evaluateDecision, fromCompiledV1, type PolicyMember, selectCandidate } from "./fixtures/hand-stated.ts";
 
 const AT = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -679,7 +676,7 @@ describe("evaluateObservation over a PolicySpec", () => {
 		] as const) {
 			const spec = compilePolicy(profile(config));
 			const context = { reason: "user", previous: A } as const;
-			expect(evaluateDecision(toCompiledV1(spec), members, AT, context)).toStrictEqual(
+			expect(evaluateDecision(fromCompiledV1(toCompiledV1(spec)), members, AT, context)).toStrictEqual(
 				evaluateDecision(spec, members, AT, context),
 			);
 		}
