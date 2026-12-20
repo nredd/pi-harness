@@ -175,7 +175,11 @@ the root blocked re-checks every 30 seconds for up to an hour (a timer, never an
 until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
 evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
 it unblocks. State is in-process only and is discarded on session switch, reload or
-shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
+shutdown. A `/reload` that discards an assignment (other than a stopped one) while agents this session
+started are still running prints one warning, `orchestrator watchdog disarmed by reload; agents still
+running: N. Start a new /orchestrator to re-arm it`; the agents keep running and their completion notices
+still wake the parent, but nothing asks it to reconcile until a new `/orchestrator`. Agents that already
+survived an earlier reload are not counted, and no other teardown prints it. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
 the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 
 ## Goal and loop

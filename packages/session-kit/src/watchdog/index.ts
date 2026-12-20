@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
+import { SubagentTracker } from "../goal/subagents.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import {
 	decide,
@@ -38,6 +39,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let timer: TimerHandle | undefined;
 	let context: ExtensionContext | undefined;
 	let detach: (() => void)[] = [];
+	/** Agents this session saw start, for the reload notice; it outlives an assignment. */
+	const agents = new SubagentTracker();
 	let pendingInvocation: string | undefined;
 	let inputSeq = 0;
 	/** Whether the pending timer was created at the slow blocked cadence. */
@@ -166,9 +169,20 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		shared.getWatchdog = getWatchdog;
 		if (!isChildSession(pi)) attach();
 	});
-	pi.on("session_start", rearm);
+	pi.on("session_start", (event, ctx) => {
+		if (!isChildSession(pi)) agents.attach(pi.events);
+		rearm(event, ctx);
+	});
 	pi.on("session_tree", rearm);
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (event, ctx) => {
+		// A reload keeps the agents and drops the assignment: say so, once, or the wave looks still driven.
+		const running = agents.runningCount();
+		if (event.reason === "reload" && state && state.status !== "stopped" && running > 0)
+			ctx.ui.notify(
+				`orchestrator watchdog disarmed by reload; agents still running: ${running}. Start a new /orchestrator to re-arm it`,
+				"warning",
+			);
+		agents.dispose();
 		context = undefined;
 		shared.getWatchdog = undefined;
 		disarm();

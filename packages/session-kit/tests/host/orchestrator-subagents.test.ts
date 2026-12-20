@@ -200,6 +200,53 @@ describe("orchestrator watchdog with real subagents", () => {
 		expect(row).not.toContain("✗");
 	});
 
+	describe("a reload", () => {
+		const DISARMED = /^orchestrator watchdog disarmed by reload/;
+
+		it("says once that it disarmed the watchdog under running agents, and how to re-arm", async () => {
+			const h = await start(["one", "two"]);
+			h.setResponses([spawn("one", "two"), ...reconcileTurn("external_wait"), fauxAssistantMessage("dispatched")]);
+			await h.session.prompt("/orchestrator run the wave");
+			await Promise.all([entered.get("one")?.promise, entered.get("two")?.promise]);
+			await h.session.reload();
+			expect(stack.notifications.filter((text) => DISARMED.test(text))).toEqual([
+				"orchestrator watchdog disarmed by reload; agents still running: 2. Start a new /orchestrator to re-arm it",
+			]);
+			expect(await status(h)).toBe("no orchestrator assignment");
+		});
+
+		it("is silent when no agent is running", async () => {
+			const h = await start();
+			h.setResponses([...reconcileTurn("owner_wait"), fauxAssistantMessage("armed")]);
+			await h.session.prompt("/orchestrator run the wave");
+			await h.session.reload();
+			expect(stack.notifications.filter((text) => DISARMED.test(text))).toEqual([]);
+			expect(await status(h)).toBe("no orchestrator assignment");
+		});
+
+		it("is the only teardown that speaks: quitting under running agents is silent", async () => {
+			const h = await start(["one"]);
+			h.setResponses([spawn("one"), fauxAssistantMessage("dispatched")]);
+			await h.session.prompt("/orchestrator run the wave");
+			await entered.get("one")?.promise;
+			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			expect(stack.notifications.filter((text) => DISARMED.test(text))).toEqual([]);
+		});
+
+		it.each([
+			["was never started", "spawn one agent", []],
+			["was already stopped", "/orchestrator run the wave", ["/orchestrator-watchdog stop"]],
+		])("is silent when the assignment %s", async (_name, prompt, commands) => {
+			const h = await start(["one"]);
+			h.setResponses([spawn("one"), fauxAssistantMessage("dispatched")]);
+			await h.session.prompt(prompt);
+			await entered.get("one")?.promise;
+			for (const command of commands) await h.session.prompt(command);
+			await h.session.reload();
+			expect(stack.notifications.filter((text) => DISARMED.test(text))).toEqual([]);
+		});
+	});
+
 	describe("a user abort", () => {
 		it("suspends the watchdog: no provider call starts until the user sends input", async () => {
 			const h = await start(["one"]);
