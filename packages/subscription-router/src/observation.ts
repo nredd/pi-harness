@@ -73,7 +73,10 @@ export interface WindowObservation {
 	measurement: Measurement;
 	/** False once a known reset has passed: the reading describes a window that is over. */
 	active: boolean;
-	/** The window's usage is at or past its limit. Whether that still blocks a dispatch is `decisionFor`'s call. */
+	/**
+	 * The window's usage is at or past its limit and the window is one that blocks (`UsageWindow.blocks` is not
+	 * `false`). Whether that still blocks a dispatch is `decisionFor`'s call. `used` says how full it is either way.
+	 */
 	blocks: boolean;
 }
 
@@ -116,7 +119,8 @@ function finite(value: number | undefined): number | null {
 
 /**
  * The windows of `snapshot` that apply to `modelId`: every provider window, and a model window whose families
- * match. The one implementation of window applicability and of the `usedPercent >= 100` blocking rule.
+ * match. The one implementation of window applicability and of the blocking rule: `usedPercent >= 100` on a
+ * window that does not say `blocks: false`.
  */
 export function observeWindows(snapshot: UsageSnapshot, modelId: string, at: number): WindowObservation[] {
 	return snapshot.windows.flatMap((window, index) => {
@@ -133,7 +137,7 @@ export function observeWindows(snapshot: UsageSnapshot, modelId: string, at: num
 				...(window.kind === "rolling" ? { rolling: true as const } : {}),
 				measurement: window.basis === "observed" ? "declared" : window.basis === "inferred" ? "estimated" : "reported",
 				active: resetAt === null || resetAt > at,
-				blocks: window.usedPercent >= 100,
+				blocks: window.usedPercent >= 100 && window.blocks !== false,
 			},
 		];
 	});

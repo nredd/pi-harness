@@ -310,6 +310,44 @@ describe("VirtualUsageLedger", () => {
 		).toBe(100);
 	});
 
+	it("loads a version 1 state file written before #1876 unchanged and writes the same shape back", () => {
+		const dir = makeTempDir();
+		const v1Dir = join(dir, "router-state", "v1");
+		const file = join(v1Dir, "virtual-usage.json");
+		mkdirSync(v1Dir, { recursive: true });
+		// The bytes an earlier release wrote: two groups, one with a clamp, and nothing else.
+		const old =
+			`{"version":1,"groups":{"provider-a":{"buckets":[{"t":${T0 - HOUR},"m":"model-x","r":3,"k":1200,"u":0.25},` +
+			`{"t":${T0},"m":"model-y","r":1,"k":40,"u":0}],"clamp":{"resetAt":${T0 + HOUR},"hasReset":true}},` +
+			`"provider-b":{"buckets":[{"t":${T0},"m":"model-x","r":2,"k":0,"u":0}]}}}`;
+		writeFileSync(file, old);
+		const store = new FileVirtualUsageStore(dir);
+		expect(JSON.stringify(store.load())).toBe(old);
+
+		const ledger = new VirtualUsageLedger(store, () => T0);
+		expect(ledger.activeClamp("provider-a")).toEqual({ resetAt: T0 + HOUR, hasReset: true });
+		const window: WindowConfig = {
+			name: "5h",
+			kind: "rolling",
+			durationMinutes: 300,
+			unit: "requests",
+			scope: "provider",
+			limits: 8,
+		};
+		ledger.clearClamp("provider-a");
+		expect(
+			ledger.snapshotFor({ provider: "provider-a", quotaGroup: "provider-a", declaredWindows: [window] })?.windows[0],
+		).toMatchObject({ usedPercent: 50, quantity: { unit: "requests", used: 4, limit: 8, remaining: 4 } });
+
+		// A write keeps the format: an earlier release reads the new file as it read its own.
+		ledger.record({ quotaGroup: "provider-b", modelId: "model-x", requests: 1, tokens: 5 });
+		expect(readFileSync(file, "utf-8")).toBe(
+			`{"version":1,"groups":{"provider-a":{"buckets":[{"t":${T0 - HOUR},"m":"model-x","r":3,"k":1200,"u":0.25},` +
+				`{"t":${T0},"m":"model-y","r":1,"k":40,"u":0}]},` +
+				`"provider-b":{"buckets":[{"t":${T0},"m":"model-x","r":3,"k":5,"u":0}]}}}`,
+		);
+	});
+
 	it("persists atomically with 0o700/0o600 permissions, recovers from corrupt/symlink files, and enforces 256 KiB cap", () => {
 		const dir = makeTempDir();
 		const store = new FileVirtualUsageStore(dir);
