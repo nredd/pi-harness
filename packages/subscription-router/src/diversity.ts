@@ -34,8 +34,7 @@ export function dampedHeadroom(remaining: number, timeLeft: number): number {
 /**
  * Diversity-weighted score `D_i(t) = S_i(t) * A_g(t) / (1 + eta * h_g(t))`.
  *
- * `A_g(t) in [1, 2]` grows with idle time since `lastRoutedAt` (2 when never routed), or stays `1` when
- * `idleBonus` is off (estimated headroom earns none).
+ * `A_g(t) in [1, 2]` grows with idle time since `lastRoutedAt` (2 when never routed).
  * Zero headroom always yields `0`.
  */
 export function diversityScore(
@@ -44,14 +43,10 @@ export function diversityScore(
 	now: number,
 	halfLifeMs = DEFAULT_HALF_LIFE_MS,
 	eta = DEFAULT_HEAT_WEIGHT,
-	idleBonus = true,
 ): number {
 	if (headroom <= 0) return 0;
-	const idleFactor = !idleBonus
-		? 1
-		: state?.lastRoutedAt === undefined
-			? 2
-			: 2 - 2 ** (-Math.max(0, now - state.lastRoutedAt) / halfLifeMs);
+	const idleFactor =
+		state?.lastRoutedAt === undefined ? 2 : 2 - 2 ** (-Math.max(0, now - state.lastRoutedAt) / halfLifeMs);
 	const heat = state?.heat ?? 0;
 	return (headroom * idleFactor) / (1 + eta * heat);
 }

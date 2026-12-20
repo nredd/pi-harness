@@ -15,7 +15,7 @@ import { createSubscriptionRouter } from "../src/index.ts";
 import { refKey } from "../src/model-ref.ts";
 import { compilePolicy, evaluatePolicy, metricScore, type PolicyMember, remainingMetric } from "../src/policy.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { ESTIMATE_CONFIDENCE, formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
+import { formatScore, type QuotaScore, scoreQuota, selectCandidate } from "../src/selection.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
 import { DEFAULT_VIRTUAL_WINDOWS, VirtualUsageLedger } from "../src/virtual-usage.ts";
 
@@ -93,7 +93,7 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		expect(byId.review).toEqual(["google-ai-ultra/gemini-4-neon", "anthropic/claude-sonnet-5-5"]);
 	});
 
-	it("ranks collector and discounted estimated subscriptions on one scale above paid API fallback", () => {
+	it("ranks collector and virtually-tracked subscriptions on one measured scale above paid API fallback", () => {
 		const ledger = new VirtualUsageLedger(undefined, () => T0);
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
@@ -102,23 +102,19 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			now: T0,
 		});
 		const ultraScore = scoreQuota(ULTRA_NEON, ultraSnap as UsageSnapshot, T0, true);
-		// A full estimated window counts a tenth of its headroom (`ESTIMATE_CONFIDENCE`), pinned here as literals.
-		expect(ultraScore).toMatchObject({ kind: "measured", score: 0.1, basis: "inferred" });
+		expect(ultraScore).toMatchObject({ kind: "measured", score: 1, basis: "inferred" });
 		expect(scoreQuota(GOOGLE_API, undefined, T0, false)).toEqual(fallback);
-		expect(formatScore(ultraScore)).toBe("~score 0.100, limiting 5h (estimated, x0.1)");
+		expect(formatScore(ultraScore)).toContain("~score 1.000");
+		expect(formatScore(ultraScore)).toContain("(estimated)");
 
 		// Collector-backed measured peer with higher headroom beats virtual subscription; no monopoly.
 		expect(selectCandidate([measured(0.5, "inferred"), measured(0.95), fallback], "balanced")).toBe(1);
-		// One scale: an already discounted estimate that still scores higher beats a busier collector peer (#1862).
-		expect(selectCandidate([measured(0.05), measured(0.1, "inferred"), fallback], "balanced")).toBe(1);
-		expect(selectCandidate([measured(0.3), measured(0.1, "inferred"), fallback], "balanced")).toBe(0);
-		expect(selectCandidate([fallback, measured(0.1, "inferred")], "balanced")).toBe(1);
-		// Incumbent hysteresis treats both alike: a measured peer needs more than 20% over an estimated incumbent.
-		expect(selectCandidate([measured(0.1, "inferred"), measured(0.11)], "balanced", 0)).toBe(0);
-		expect(selectCandidate([measured(0.1, "inferred"), measured(0.13)], "balanced", 0)).toBe(1);
+		// Virtual subscription with higher headroom beats busier collector peer, and both beat paid API fallback.
+		expect(selectCandidate([measured(0.3), measured(0.9, "inferred"), fallback], "balanced")).toBe(1);
+		expect(selectCandidate([fallback, measured(0.5, "inferred")], "balanced")).toBe(1);
 	});
 
-	it("discounts an estimate on the measured scale in policy v1 without an unmeasured monopoly", () => {
+	it("applies the same unified measured scale in policy v1 without unmeasured monopoly", () => {
 		const ledger = new VirtualUsageLedger(undefined, () => T0);
 		const ultraSnap = ledger.snapshotFor({
 			provider: "google-ai-ultra",
@@ -154,13 +150,13 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 		};
 		expect(remainingMetric(ultraMember, "binding", T0)).toEqual({
 			kind: "measured",
-			value: ESTIMATE_CONFIDENCE,
+			value: 1,
 			limiters: ["5h", "30d"],
 			basis: "inferred",
 		});
 		expect(metricScore(remainingMetric(ultraMember, "binding", T0))).toEqual({
 			kind: "measured",
-			score: ESTIMATE_CONFIDENCE,
+			score: 1,
 			window: "5h,30d",
 			basis: "inferred",
 		});
@@ -177,21 +173,13 @@ describe("google-ai-ultra automatic tiers and selection preference", () => {
 			{ ...ultraMember, index: 1 },
 			{ ...apiMember, index: 2 },
 		];
-		// Measured sonnet (0.9) outranks the discounted fresh estimate; the incumbent is the best member.
+		// Incumbent sonnet (0.9) is within 20% of ultra (1.0), so hysteresis keeps sonnet!
 		const evaluated = evaluatePolicy(compilePolicy(profile), ordered, T0, {
 			reason: "user",
 			previous: refKey(SONNET),
 		});
 		expect(evaluated.chosen).toBe(refKey(SONNET));
 		expect(evaluated.override).toBe("hysteresis");
-		expect(evaluatePolicy(compilePolicy(profile), ordered, T0, { reason: "user" })).toMatchObject({
-			chosen: refKey(SONNET),
-			override: "none",
-		});
-		// An estimated incumbent yields to the measured member (0.9), which clears the 20% margin.
-		expect(
-			evaluatePolicy(compilePolicy(profile), ordered, T0, { reason: "user", previous: refKey(ULTRA_NEON) }),
-		).toMatchObject({ chosen: refKey(SONNET), override: "none" });
 	});
 });
 
@@ -362,12 +350,7 @@ describe("router integration with google-ai-ultra", () => {
 			messages: [],
 		};
 
-		// Unused estimated google-ai-ultra (0.1 after the discount) does not outrank 50%-used measured anthropic (0.5).
-		expect((await router.route(profile, request, env)).model.provider).toBe("anthropic");
-		expect(router.explain(profile, env).chosen).toBe(refKey(SONNET));
-		// It does win once the measured reading is gone: an estimate outranks unknown usage.
-		const anthropicReading = snapshots.get("anthropic") as UsageSnapshot;
-		snapshots.delete("anthropic");
+		// Unused google-ai-ultra (1.0) outscores 50%-used anthropic (0.5), even though anthropic is earlier in chain.
 		expect((await router.route(profile, request, env)).model.provider).toBe("google-ai-ultra");
 		expect(router.explain(profile, env).chosen).toBe(refKey(ULTRA_NEON));
 		expect(router.admit("router/default", new Map([[profile.id, profile]]), env)).toEqual({
@@ -396,22 +379,13 @@ describe("router integration with google-ai-ultra", () => {
 		});
 
 		// Without anthropic available, paid API key still outranks nothing else; when anthropic is available, it beats paid API key.
-		snapshots.set("anthropic", anthropicReading);
 		const apiVsMeasured: Profile = { id: "m", name: "m", strategy: "balanced", chain: [GOOGLE_API, SONNET] };
 		expect((await router.route(apiVsMeasured, request, env)).model.provider).toBe("anthropic");
 
-		// After the cooldown expires, google-ai-ultra is primary again only while anthropic has no reading.
+		// After cooldown expires, google-ai-ultra becomes primary again.
 		now += 2 * HOUR;
 		monotonic += 2 * HOUR;
-		snapshots.delete("anthropic");
 		expect((await router.route(profile, request, env)).model.provider).toBe("google-ai-ultra");
-		snapshots.set("anthropic", {
-			...anthropicReading,
-			retrievedAt: now,
-			expiresAt: now + 300_000,
-			windows: [{ name: "seven_day", scope: "provider", usedPercent: 50, resetAt: now + HOUR, durationMs: HOUR }],
-		});
-		expect((await router.route(profile, request, env)).model.provider).toBe("anthropic");
 	});
 
 	it("anchors a 429 using one wall-clock sample even if the clock rolls back", async () => {
@@ -460,14 +434,11 @@ describe("router integration with google-ai-ultra", () => {
 		const tracker = new ProviderDenialLatch();
 		const ultra = registerFauxProvider({ provider: "google-ai-ultra", models: [{ id: "gemini-4-neon" }] });
 		const anthropic = registerFauxProvider({ provider: "anthropic", models: [{ id: "claude-sonnet-5-5" }] });
-		let anthropicReadable = false;
 		const usage = new UsageService({
 			now: () => now,
 			getAccessToken: async () => "synthetic",
 			fetch: async () =>
-				anthropicReadable
-					? Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + 7 * DAY).toISOString() } })
-					: new Response("unavailable", { status: 503 }),
+				Response.json({ seven_day: { utilization: 20, resets_at: new Date(now + 7 * DAY).toISOString() } }),
 		});
 		const tiers = vi.fn();
 		const harness = await createHarness({
@@ -517,7 +488,7 @@ describe("router integration with google-ai-ultra", () => {
 		if (!routerDefault) throw new Error("Missing router/default");
 		await harness.session.setModel(routerDefault);
 
-		// Warm tiers & initial turn: estimated google-ai-ultra is preferred while anthropic has no reading.
+		// Warm tiers & initial turn: google-ai-ultra is preferred over measured anthropic.
 		ultra.setResponses([
 			fauxAssistantMessage("ok from ultra"),
 			fauxAssistantMessage([], { stopReason: "error", errorMessage: ULTRA_MONTHLY_LIMIT }),
@@ -581,10 +552,7 @@ describe("router integration with google-ai-ultra", () => {
 			"subscription-router: cleared LOCAL provider denials and cooldowns; provider state unchanged",
 		]);
 
-		// Portable `router:rpc:admit` keeps measured anthropic ahead of the estimate, even carrying dispatch heat.
-		anthropicReadable = true;
-		usage.invalidate("anthropic");
-		expect((await usage.get({} as never, "anthropic", { force: true })).status).toBe("available");
+		// Portable `router:rpc:admit` spreads across healthy providers via diversity heat and fails over during cooldown.
 		const admitPortable = (requestId: string) =>
 			new Promise<unknown>((resolve) => {
 				emitter.once(`router:rpc:admit:reply:${requestId}`, resolve);
@@ -609,8 +577,9 @@ describe("router integration with google-ai-ultra", () => {
 		await handlers.get("session_start")?.[0]?.({ type: "session_start" }, subCtx);
 		expect(await admitPortable("portable-before")).toEqual({
 			success: true,
-			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },
+			data: { ok: true, resolvedModel: "google-ai-ultra/gemini-4-neon" },
 		});
+		// Second portable admission fans out to anthropic because google-ai-ultra carries dispatch heat.
 		expect(await admitPortable("portable-second")).toEqual({
 			success: true,
 			data: { ok: true, resolvedModel: "anthropic/claude-sonnet-5-5" },

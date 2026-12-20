@@ -34,28 +34,6 @@ export function quotaKindRank(kind: QuotaScore["kind"] | "unknown"): number {
 }
 
 /**
- * Confidence in a window whose limit the router assumed (`basis: "inferred"`), as a share of its remaining
- * quota (#1862). An assumption, not a measurement: an estimate ranks on the same scale as reported usage but
- * counts a tenth of its headroom, with no reset-pace or idle bonus, so a fresh estimate scores at most this
- * and wins only over providers whose own score is below it.
- */
-export const ESTIMATE_CONFIDENCE = 0.1;
-
-/**
- * Remaining quota (`0..1`) and share of the window left (`0.05..1`) as every ranking policy weighs them: an
- * estimated window is discounted by `ESTIMATE_CONFIDENCE` and its assumed reset earns no pace bonus.
- */
-export function rankedHeadroom(
-	window: { basis?: string },
-	remaining: number,
-	timeLeft: number,
-): { remaining: number; timeLeft: number } {
-	return window.basis === "inferred"
-		? { remaining: remaining * ESTIMATE_CONFIDENCE, timeLeft: 1 }
-		: { remaining, timeLeft };
-}
-
-/**
  * Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`.
  * `fresh` is the caller's freshness observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only
  * snapshots), captured once at its boundary; scoring never consults a clock for it.
@@ -79,18 +57,15 @@ export function scoreQuota(
 		if (window.resetAt !== undefined && Number.isFinite(window.resetAt) && window.resetAt <= now) continue;
 		if (!Number.isFinite(window.usedPercent) || window.usedPercent < 0) continue;
 		const duration = window.durationMs;
-		const { remaining, timeLeft } = rankedHeadroom(
-			window,
-			1 - Math.min(window.usedPercent, 100) / 100,
+		const timeLeft =
 			window.resetAt !== undefined &&
-				Number.isFinite(window.resetAt) &&
-				duration !== undefined &&
-				Number.isFinite(duration) &&
-				duration > 0
+			Number.isFinite(window.resetAt) &&
+			duration !== undefined &&
+			Number.isFinite(duration) &&
+			duration > 0
 				? Math.max(0.05, Math.min(1, (window.resetAt - now) / duration))
-				: 1,
-		);
-		const score = remaining / timeLeft;
+				: 1;
+		const score = (1 - Math.min(window.usedPercent, 100) / 100) / timeLeft;
 		// Subtracting utilization from one has absolute error even when remaining quota is tiny.
 		if (!limiting || score < limiting.score) {
 			const basis = window.basis === "observed" || window.basis === "inferred" ? window.basis : undefined;
@@ -158,8 +133,7 @@ export function selectCandidate(
 export function formatScore(score: QuotaScore): string {
 	if (score.kind === "fallback") return `fallback: ${score.reason}`;
 	const prefix = score.basis === "inferred" ? "~" : "";
-	const basis =
-		score.basis === "inferred" ? ` (estimated, x${ESTIMATE_CONFIDENCE})` : score.basis === "observed" ? " (local)" : "";
+	const basis = score.basis === "inferred" ? " (estimated)" : score.basis === "observed" ? " (local)" : "";
 	const stale = score.stale === undefined ? "" : `, stale ${Math.floor(score.stale / 60_000)}m`;
 	return `${prefix}score ${score.score.toFixed(3)}, limiting ${score.window}${basis}${stale}`;
 }

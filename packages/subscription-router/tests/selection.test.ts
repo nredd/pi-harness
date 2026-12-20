@@ -119,7 +119,7 @@ describe("scoreQuota", () => {
 		});
 		expect(formatScore(measured(0.5))).toBe("score 0.500, limiting test");
 		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "inferred" })).toBe(
-			"~score 0.500, limiting 5h (estimated, x0.1)",
+			"~score 0.500, limiting 5h (estimated)",
 		);
 		expect(formatScore({ kind: "measured", score: 0.5, window: "5h", basis: "observed" })).toBe(
 			"score 0.500, limiting 5h (local)",

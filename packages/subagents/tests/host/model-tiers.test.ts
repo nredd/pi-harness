@@ -793,8 +793,7 @@ describe("model-tier/router stack", { timeout: 20_000 }, () => {
 			{ provider: "anthropic", id: "claude-haiku-99" },
 		]);
 		stack.usage.snapshots.delete("google-ai-ultra");
-		// Almost no measured headroom, so the estimated provider (a tenth of its assumed headroom) is admitted first.
-		stack.usage.set("anthropic", 99);
+		stack.usage.set("anthropic", 10);
 		const admissions: string[] = [];
 		const h = await stack.start(
 			[
