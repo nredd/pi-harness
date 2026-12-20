@@ -52,13 +52,7 @@ test("action controller forwards saved, ready, and current menu callbacks with t
 	};
 	const controller = createPlanActionController({
 		loadInteractiveUi: async () => ui as InteractiveUi,
-		getState: () => ({
-			enabled: true,
-			awaitingAction: true,
-			declinedPlans: 0,
-			...(latestPlan === undefined ? {} : { latestPlan }),
-			workflowToolPolicy: { kind: "automatic" as const, allowedNames: [], resolved: true },
-		}),
+		armPresentation: () => ({ ready: latestPlan !== undefined, isCurrent: () => true, release: () => undefined }),
 		captureLifecycle: () => ({ signal: owner.signal, isCurrent: () => current }),
 		statusText: () => "ready",
 		getThinkingLevel: () => "medium",
