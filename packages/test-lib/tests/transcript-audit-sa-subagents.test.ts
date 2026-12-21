@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getCurrentTools } from "@earendil-works/pi-ai/compat";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
@@ -351,4 +351,92 @@ test("real subagents: failed foreground child is an error tool row, a record ent
 	host?.resize(70, 30);
 	await host?.settle();
 	expect(host?.viewport().join("\n")).toContain("SYNTHETIC-CHILD-FAILURE");
+});
+
+test("real subagents: parent settles with an owned child still running -> transient toast (not a session entry), then control tools", async () => {
+	stack = await GoalStack.create();
+	seen.length = 0;
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("child");
+	const release = deferred<void>();
+	child.setResponses([
+		async () => {
+			await release.promise;
+			return fauxAssistantMessage("LATE-CHILD-RESULT");
+		},
+	]);
+	const finished = deferred<void>();
+	const observe: ExtensionFactory = (pi) => {
+		pi.events.on("subagents:completed", () => finished.resolve());
+	};
+	const { h, manager } = await open([
+		await stack.subagents(),
+		stack.router([{ provider: "kid", id: "child" }]),
+		observe,
+	]);
+	h.setResponses([
+		tool("Agent", {
+			subagent_type: "general-purpose",
+			description: "slow-child",
+			prompt: "p",
+			model: "kid/child",
+			run_in_background: true,
+		}),
+		fauxAssistantMessage("PARENT-ENDED-TURN"),
+	]);
+	await host?.submit("go");
+	await host?.settle();
+	const afterSettle = host?.viewport().join("\n") ?? "";
+	// (a/b) a notice row (ui.notify) tells the user an owned agent is pending
+	expect(afterSettle).toContain("Run ended with 1 agent running or queued");
+	// (c) it is not a session entry
+	const rows = entries(manager.getSessionFile() as string);
+	expect(json(rows)).not.toContain("Run ended with");
+	// (d) nor does it reach the next request
+	h.setResponses([spy(fauxAssistantMessage("NEXT"))]);
+	await host?.submit("next");
+	expect(json(seen[0]?.messages)).not.toContain("Run ended with");
+	// the persisted system message mirrors the stock session system prompt, including the Agent tool and rules
+	expect(json(rows.filter((r) => (r.message as { role?: string } | undefined)?.role === "system"))).toContain("Agent");
+	// let the child finish inside the live session so teardown does not emit on a stale ctx
+	h.setResponses([fauxAssistantMessage("NOTICE-TURN")]);
+	release.resolve();
+	await finished.promise;
+	await host?.settle();
+});
+
+test("real subagents: malformed settings warn through console.warn straight to process.stderr while the TUI is live, never to a row, entry or request", async () => {
+	stack = await GoalStack.create();
+	seen.length = 0;
+	stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	// The host rebinds the agent dir while booting; plant the corrupt file from a factory that runs first.
+	const plant: ExtensionFactory = () => {
+		const agentDir = process.env.PI_CODING_AGENT_DIR as string;
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "subagents.json"), "{ not json");
+	};
+	let stderr = "";
+	vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+		stderr += String(chunk);
+		return true;
+	}) as typeof process.stderr.write);
+	vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+		stderr += `${args.join(" ")}\n`;
+	});
+	try {
+		const { h, manager } = await open([
+			plant,
+			await stack.subagents(),
+			stack.router([{ provider: "kid", id: "child" }]),
+		]);
+		h.setResponses([spy(fauxAssistantMessage("OK"))]);
+		await host?.submit("go");
+		expect(stderr).toContain("[pi-subagents] Ignoring malformed settings");
+		// (a) not a transcript row, (c) not an entry, (d) not in the request
+		expect(host?.viewport().join("\n")).not.toContain("Ignoring malformed settings");
+		expect(json(entries(manager.getSessionFile() as string))).not.toContain("Ignoring malformed settings");
+		expect(json(seen[0]?.messages)).not.toContain("Ignoring malformed settings");
+	} finally {
+		vi.restoreAllMocks();
+	}
 });
