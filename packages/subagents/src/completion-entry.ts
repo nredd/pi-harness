@@ -19,6 +19,11 @@ export interface CompletionEntryData {
 	completionId: string;
 	/** Identity of the finished agent. */
 	agentId: string;
+	/**
+	 * `Agent` tool call that launched this run (a resume that is not tool-driven has none). TUI-only: rows and
+	 * completions are keyed by it because a resume reuses `agentId`. Absent from the legacy `NotificationDetails`.
+	 */
+	toolCallId?: string;
 	/** One line: `description: status`. */
 	summary: string;
 	/** Notification payload for this completion. */
@@ -34,13 +39,16 @@ export function completionEntries(
 	completionId: string,
 	details: NotificationDetails,
 	stoppedByForId?: (agentId: string) => AgentRecord["stoppedBy"] | undefined,
+	toolCallIdForId?: (agentId: string) => string | undefined,
 ): CompletionEntryData[] {
 	const { others, ...head } = details;
 	return [head, ...(others ?? [])].map((d, order) => {
 		const stoppedBy = stoppedByForId?.(d.id);
+		const toolCallId = toolCallIdForId?.(d.id);
 		return {
 			completionId,
 			agentId: d.id,
+			...(toolCallId ? { toolCallId } : {}),
 			summary: `${d.description}: ${d.status}`,
 			details: d,
 			...(stoppedBy ? { stoppedBy } : {}),
@@ -122,6 +130,7 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 	return (
 		typeof d.completionId === "string" &&
 		typeof d.agentId === "string" &&
+		isOptionalString(d.toolCallId) &&
 		typeof d.summary === "string" &&
 		(d.stoppedBy === undefined || d.stoppedBy === "parent") &&
 		isFiniteNumber(d.order) &&
@@ -136,35 +145,34 @@ function completionFingerprint(d: NotificationDetails): string {
 /**
  * Tracks visible `Agent` tool rows and completion entries forwarded into them.
  *
+ * Rows and completions are keyed by the launching tool call, never the agent id: a resume keeps the id,
+ * so an id key would let a second run overwrite the first row's completion or fan out to every row.
+ *
  * When a `subagents:completion` entry renders (live or during transcript replay):
- * - If a visible `Agent` row exists for `data.agentId`, store the completion
- *   details and invalidate the row(s) so they repaint in place; the entry
+ * - If the retained `Agent` row of `data.toolCallId` exists, store the completion
+ *   details and invalidate that row so it repaints in place; the entry
  *   renderer returns `undefined` so stock Pi adds no entry row and no Spacer.
- * - Otherwise, the entry renderer falls back to a standalone notification block.
+ * - Otherwise (no tool call, or no eligible row), the entry renderer falls back to a standalone notification block.
  */
 export class CompletionPresentationRouter {
-	private readonly rows = new Map<string, Map<string, () => void>>();
+	private readonly rows = new Map<string, { invalidate: () => void }>();
 	private readonly completions = new Map<string, CompletionEntryData>();
 	private readonly presented = new Set<string>();
-	private readonly isRowRetained?: (agentId: string, rowKey: string) => boolean;
+	private readonly isRowRetained?: (rowKey: string) => boolean;
 
-	constructor(isRowRetained?: (agentId: string, rowKey: string) => boolean) {
+	constructor(isRowRetained?: (rowKey: string) => boolean) {
 		this.isRowRetained = isRowRetained;
 	}
 
-	private retainedRows(agentId: string): Map<string, () => void> | undefined {
-		const targets = this.rows.get(agentId);
-		if (!targets || targets.size === 0) return undefined;
-		if (this.isRowRetained) {
-			for (const rowKey of [...targets.keys()]) {
-				if (!this.isRowRetained(agentId, rowKey)) targets.delete(rowKey);
-			}
-			if (targets.size === 0) {
-				this.rows.delete(agentId);
-				return undefined;
-			}
+	private retainedRow(toolCallId: string | undefined): { invalidate: () => void } | undefined {
+		if (!toolCallId) return undefined;
+		const row = this.rows.get(toolCallId);
+		if (!row) return undefined;
+		if (this.isRowRetained && !this.isRowRetained(toolCallId)) {
+			this.rows.delete(toolCallId);
+			return undefined;
 		}
-		return targets;
+		return row;
 	}
 
 	/** Record that `details` has a usable `subagents:completion` presentation entry. */
@@ -186,46 +194,39 @@ export class CompletionPresentationRouter {
 		return rest.length > 0 ? { ...first!, others: rest } : first!;
 	}
 
-	/** Record a visible `Agent` row's invalidate callback for `agentId`, keyed by stable `rowKey` (`toolCallId`). */
-	registerRow(agentId: string, rowKey: string, invalidate: () => void): void {
-		let targets = this.rows.get(agentId);
-		if (!targets) {
-			targets = new Map();
-			this.rows.set(agentId, targets);
-		}
-		targets.set(rowKey, invalidate);
+	/** Record a visible background `Agent` row's invalidate callback, keyed by its `toolCallId` (`rowKey`). */
+	registerRow(rowKey: string, invalidate: () => void): void {
+		this.rows.set(rowKey, { invalidate });
 	}
 
-	/** Whether at least one visible `Agent` row is registered for `agentId`. */
-	hasRow(agentId: string): boolean {
-		return this.retainedRows(agentId) !== undefined;
+	/** Whether a retained `Agent` row is registered for `toolCallId`. */
+	hasRow(toolCallId: string | undefined): boolean {
+		return this.retainedRow(toolCallId) !== undefined;
 	}
 
 	/**
-	 * Forward `data` into the matching visible `Agent` row(s).
-	 * Returns `true` when absorbed by a row (entry renderer returns `undefined`),
-	 * or `false` when no visible row exists (entry renderer paints standalone).
+	 * Forward `data` into the retained `Agent` row of `data.toolCallId`.
+	 * Returns `true` when absorbed by that row (entry renderer returns `undefined`),
+	 * or `false` when no eligible row exists (entry renderer paints standalone).
 	 */
 	route(data: CompletionEntryData): boolean {
-		const targets = this.retainedRows(data.agentId);
-		if (!targets) return false;
-		this.completions.set(data.agentId, data);
-		// Snapshot before invalidating: stock ToolExecutionComponent.invalidate()
-		// synchronously calls renderResult(), which re-registers a fresh callback.
-		for (const invalidate of [...targets.values()]) invalidate();
+		const row = this.retainedRow(data.toolCallId);
+		if (!row) return false;
+		this.completions.set(data.toolCallId!, data);
+		row.invalidate();
 		return true;
 	}
 
-	/** Latest completion details forwarded into the `Agent` row for `agentId`. */
-	getCompletion(agentId: string): NotificationViewDetails | undefined {
-		const entry = this.completions.get(agentId);
+	/** Completion details forwarded into the `Agent` row launched by `toolCallId`. */
+	getCompletion(toolCallId: string | undefined): NotificationViewDetails | undefined {
+		const entry = toolCallId ? this.completions.get(toolCallId) : undefined;
 		if (!entry) return undefined;
 		return entry.stoppedBy ? { ...entry.details, stoppedBy: entry.stoppedBy } : entry.details;
 	}
 
 	/** Whether a persisted entry would paint a standalone row (breaks a tool group). */
 	isStandaloneEntry(data: unknown): boolean {
-		return isCompletionEntryData(data) && !this.hasRow(data.agentId);
+		return isCompletionEntryData(data) && !this.hasRow(data.toolCallId);
 	}
 
 	/** Drop tracked rows and completions on session switch, compaction, or shutdown. */

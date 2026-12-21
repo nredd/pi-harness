@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as AgentRunnerModule from "../src/agent-runner.ts";
-import { runAgent } from "../src/agent-runner.ts";
+import { resumeAgent, runAgent } from "../src/agent-runner.ts";
 import {
 	COMPLETION_ENTRY_TYPE,
 	type CompletionEntryData,
@@ -30,6 +30,8 @@ async function boot(
 		mode?: "tui" | "rpc" | "print" | "json";
 		isGroupingEnabled?: () => boolean;
 		onAppendEntry?: (type: string, data: unknown, callIndex: number) => void;
+		/** Render a retained background row per launch before it finishes (default true). */
+		rows?: boolean;
 	},
 ) {
 	vi.useFakeTimers();
@@ -95,6 +97,17 @@ async function boot(
 	if (spawned.some((r: { isError?: boolean }) => r?.isError)) {
 		throw new Error(`spawn error: ${JSON.stringify(spawned)}`);
 	}
+	if (options?.rows !== false) {
+		const theme = { fg: (_c: string, text: string) => text, bold: (text: string) => text };
+		spawned.forEach((result: { details?: { agentId?: string } }, i: number) => {
+			(tool as { renderResult: (...a: unknown[]) => unknown }).renderResult(
+				{ content: [{ type: "text", text: "" }], details: { agentId: result.details?.agentId, status: "background" } },
+				{ expanded: false, isPartial: false },
+				theme,
+				{ invalidate: vi.fn(), state: {}, toolCallId: `c${i}` },
+			);
+		});
+	}
 	settle();
 	await vi.advanceTimersByTimeAsync(200);
 	return { ...booted, visibleCheck, notify };
@@ -123,7 +136,10 @@ describe("completion presentation entry", () => {
 		expect(data.map((d) => d.summary).sort()).toEqual(["child 0: completed", "child 1: completed"]);
 		for (const d of data) expect(isCompletionEntryData(d)).toBe(true);
 		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
-		expect(renderer({ data: data[0] }, { expanded: false }, {})).toBeDefined();
+		// Each completion carries its launching tool call and is absorbed by that retained row.
+		expect(data.map((d) => d.toolCallId).sort()).toEqual(["c0", "c1"]);
+		expect(renderer({ data: data[0] }, { expanded: false }, {})).toBeUndefined();
+		expect(renderer({ data: { ...data[0], toolCallId: undefined } }, { expanded: false }, {})).toBeDefined();
 		expect(renderer({ data: null }, { expanded: false }, {})).toBeUndefined();
 		await handlers.get("session_shutdown")?.();
 	});
@@ -162,6 +178,8 @@ describe("completion presentation entry", () => {
 		const entryCalls = pi.appendEntry.mock.calls.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE);
 		const first = entryCalls[0]![1] as CompletionEntryData;
 		const second = entryCalls[1]![1] as CompletionEntryData;
+		// Drop the rows the launches registered: this test registers its own.
+		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
 		const agentTool = tools.get("Agent") as {
 			renderResult: (result: unknown, opts: unknown, theme: unknown, ctx: unknown) => unknown;
 		};
@@ -174,13 +192,13 @@ describe("completion presentation entry", () => {
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: probeInvalidate, probe: true, state: {} },
+			{ invalidate: probeInvalidate, probe: true, state: {}, toolCallId: "c0" },
 		);
 		agentTool.renderResult(
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: probeInvalidate, state: { exportSnapshot: true } },
+			{ invalidate: probeInvalidate, state: { exportSnapshot: true }, toolCallId: "c0" },
 		);
 		expect(visibleCheck!(first)).toBe(true);
 
@@ -190,7 +208,7 @@ describe("completion presentation entry", () => {
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: rowInvalidate, state: {} },
+			{ invalidate: rowInvalidate, state: {}, toolCallId: "c0" },
 		);
 		expect(visibleCheck!(first)).toBe(false);
 		expect(visibleCheck!(second)).toBe(true);
@@ -214,7 +232,7 @@ describe("completion presentation entry", () => {
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: rowInvalidate, state: {} },
+			{ invalidate: rowInvalidate, state: {}, toolCallId: "c0" },
 		);
 		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_before_switch")?.({}, {});
@@ -223,13 +241,14 @@ describe("completion presentation entry", () => {
 		expect(visibleCheck!(first)).toBe(true);
 	});
 
-	it("CompletionPresentationRouter tracks multiple rows per agentId and clears cleanly", () => {
+	it("CompletionPresentationRouter keys rows and completions by tool call, not agent id", () => {
 		const router = new CompletionPresentationRouter();
 		const inv1 = vi.fn();
 		const inv2 = vi.fn();
-		const entry: CompletionEntryData = {
-			completionId: "c1",
+		const mk = (toolCallId: string | undefined, preview: string): CompletionEntryData => ({
+			completionId: `c-${preview}`,
 			agentId: "a1",
+			...(toolCallId ? { toolCallId } : {}),
 			summary: "work: completed",
 			details: {
 				id: "a1",
@@ -239,33 +258,50 @@ describe("completion presentation entry", () => {
 				turnCount: 1,
 				totalTokens: 0,
 				durationMs: 0,
-				resultPreview: "",
+				resultPreview: preview,
 			},
 			order: 0,
-		};
-		expect(router.hasRow("a1")).toBe(false);
-		expect(router.route(entry)).toBe(false);
-		expect(router.getCompletion("a1")).toBeUndefined();
-		expect(router.isStandaloneEntry(entry)).toBe(true);
+		});
+		const first = mk("call-1", "first");
+		const second = mk("call-2", "second");
+		expect(router.hasRow("call-1")).toBe(false);
+		expect(router.hasRow(undefined)).toBe(false);
+		expect(router.route(first)).toBe(false);
+		expect(router.getCompletion("call-1")).toBeUndefined();
+		expect(router.getCompletion(undefined)).toBeUndefined();
+		expect(router.isStandaloneEntry(first)).toBe(true);
 		expect(router.isStandaloneEntry(null)).toBe(false);
 
-		router.registerRow("a1", "call-1", inv1);
-		router.registerRow("a1", "call-2", inv2);
+		router.registerRow("call-1", inv1);
 		// Re-registering the same rowKey during invalidate() must replace, not loop.
-		router.registerRow("a1", "call-1", () => {
+		router.registerRow("call-1", () => {
 			inv1();
-			router.registerRow("a1", "call-1", vi.fn());
+			router.registerRow("call-1", vi.fn());
 		});
-		expect(router.hasRow("a1")).toBe(true);
-		expect(router.isStandaloneEntry(entry)).toBe(false);
-		expect(router.route(entry)).toBe(true);
+		router.registerRow("call-2", inv2);
+		expect(router.isStandaloneEntry(first)).toBe(false);
+		// An entry without a launching tool call never finds a row, even though the agent id matches.
+		expect(router.route(mk(undefined, "handle"))).toBe(false);
+		expect(router.isStandaloneEntry(mk(undefined, "handle"))).toBe(true);
+		expect(router.route(first)).toBe(true);
 		expect(inv1).toHaveBeenCalledTimes(1);
-		expect(inv2).toHaveBeenCalledTimes(1);
-		expect(router.getCompletion("a1")).toEqual(entry.details);
+		expect(inv2).not.toHaveBeenCalled();
+		expect(router.route(second)).toBe(true);
+		expect(router.getCompletion("call-1")?.resultPreview).toBe("first");
+		expect(router.getCompletion("call-2")?.resultPreview).toBe("second");
 
 		router.clear();
-		expect(router.hasRow("a1")).toBe(false);
-		expect(router.getCompletion("a1")).toBeUndefined();
+		expect(router.hasRow("call-1")).toBe(false);
+		expect(router.getCompletion("call-1")).toBeUndefined();
+	});
+
+	it("drops a row the retention check no longer keeps", () => {
+		const retained = new Set(["call-1"]);
+		const router = new CompletionPresentationRouter((key) => retained.has(key));
+		router.registerRow("call-1", vi.fn());
+		expect(router.hasRow("call-1")).toBe(true);
+		retained.clear();
+		expect(router.hasRow("call-1")).toBe(false);
 	});
 
 	it("isolates throwing appendEntry per entry, emits a diagnostic, and falls back to display:true without dropping delivery", async () => {
@@ -319,7 +355,7 @@ describe("completion presentation entry", () => {
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: liveInvalidate, state: {} },
+			{ invalidate: liveInvalidate, state: {}, toolCallId: "c0" },
 		);
 		expect(visibleCheck!(first)).toBe(false);
 
@@ -342,7 +378,7 @@ describe("completion presentation entry", () => {
 			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
 			{ expanded: false, isPartial: false },
 			theme,
-			{ invalidate: afterNavInvalidate, state: {} },
+			{ invalidate: afterNavInvalidate, state: {}, toolCallId: "c0" },
 		);
 		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_shutdown")?.({ reason: "switch" });
@@ -493,7 +529,7 @@ describe("completion presentation entry", () => {
 		expect(msgRenderer({ details: persisted[0]!.details }, { expanded: false }, theme)).toBeUndefined();
 
 		// Replay: session_switch clears live state; persisted entry renders first, then message renders only the failed item.
-		await handlers.get("session_switch")?.({ reason: "new" });
+		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
 		const replayEntry = entryRenderer?.({ data: persisted[0] }, { expanded: false }, theme);
 		expect(replayEntry?.render(120).join("\n")).toContain(succeededDesc);
 		const replayFallback = msgRenderer({ details: sent.details, content: sent.content }, { expanded: false }, theme);
@@ -562,9 +598,11 @@ describe("completion presentation entry", () => {
 			{ invalidate: droppedInvalidate, toolCallId: "call-dropped", state: {} },
 		);
 
+		const droppedData = { ...completion, toolCallId: "call-dropped" };
+		const keptData = { ...completion, toolCallId: "call-kept" };
 		// Because call-dropped is before firstKeptEntryId ("e3"), visibility predicate reports standalone AND renderer draws standalone.
-		expect(visibleCheck?.(completion)).toBe(true);
-		const standalone = renderer({ data: completion }, { expanded: false }, theme);
+		expect(visibleCheck?.(droppedData)).toBe(true);
+		const standalone = renderer({ data: droppedData }, { expanded: false }, theme);
 		expect(standalone).toBeDefined();
 		expect(droppedInvalidate).not.toHaveBeenCalled();
 
@@ -579,8 +617,8 @@ describe("completion presentation entry", () => {
 			theme,
 			{ invalidate: keptInvalidate, toolCallId: "call-kept", state: {} },
 		);
-		expect(visibleCheck?.(completion)).toBe(false);
-		expect(renderer({ data: completion }, { expanded: false }, theme)).toBeUndefined();
+		expect(visibleCheck?.(keptData)).toBe(false);
+		expect(renderer({ data: keptData }, { expanded: false }, theme)).toBeUndefined();
 		expect(keptInvalidate).toHaveBeenCalledTimes(1);
 
 		// Also retained via toolResult match (both toolCallId and details.agentId), non-message entries skipped, non-matching assistant blocks skipped, null firstKeptEntryId, and no-compaction branch.
@@ -591,21 +629,44 @@ describe("completion presentation entry", () => {
 			{
 				id: "e5",
 				type: "message",
+				message: { role: "toolResult", toolCallId: "call-kept" },
+			},
+		];
+		expect(visibleCheck?.(keptData)).toBe(false);
+
+		// Another run of the same agent (same id, other tool call) never keeps this row alive.
+		branch = [
+			{ id: "c1", type: "compaction", firstKeptEntryId: null },
+			{
+				id: "e6",
+				type: "message",
 				message: { role: "toolResult", toolCallId: "other-call", details: { agentId: completion.agentId } },
 			},
 		];
-		expect(visibleCheck?.(completion)).toBe(false);
+		expect(visibleCheck?.(keptData)).toBe(true);
 
+		// The stale row was dropped above; a re-registered row on a branch without compaction is retained.
 		branch = [{ id: "e1", type: "message", message: { role: "user", content: "no compaction yet" } }];
-		expect(visibleCheck?.(completion)).toBe(false);
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: keptInvalidate, toolCallId: "call-kept", state: {} },
+		);
+		expect(visibleCheck?.(keptData)).toBe(false);
 
 		// Also cover completionEntries with stoppedByForId returning "parent" and router.getCompletion returning stoppedBy.
-		const withStop = completionEntries("c-parent", completion.details, () => "parent");
+		const withStop = completionEntries(
+			"c-parent",
+			completion.details,
+			() => "parent",
+			() => "row-1",
+		);
 		expect(withStop[0]?.stoppedBy).toBe("parent");
 		const stopRouter = new CompletionPresentationRouter();
-		stopRouter.registerRow(completion.agentId, "row-1", vi.fn());
+		stopRouter.registerRow("row-1", vi.fn());
 		expect(stopRouter.route(withStop[0]!)).toBe(true);
-		expect(stopRouter.getCompletion(completion.agentId)?.stoppedBy).toBe("parent");
+		expect(stopRouter.getCompletion("row-1")?.stoppedBy).toBe("parent");
 
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
@@ -764,5 +825,133 @@ describe("completion presentation entry", () => {
 			expect(component?.render(80).join("\n")).toContain("fallback text");
 		}
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	describe("resumed runs of one agent id", () => {
+		const theme = {
+			fg: (_c: string, text: string) => text,
+			bg: (_c: string, text: string) => text,
+			bold: (text: string) => text,
+		};
+
+		async function bootResumable() {
+			vi.useFakeTimers();
+			vi.mocked(runAgent).mockImplementation(
+				async () =>
+					({
+						responseText: "FIRST-RUN-OUTPUT",
+						session: { dispose: vi.fn(), messages: [] },
+						aborted: false,
+						steered: false,
+					}) as never,
+			);
+			vi.mocked(resumeAgent).mockImplementation(
+				async () => ({ text: "SECOND-RUN-OUTPUT", aborted: false, steered: false }) as never,
+			);
+			const booted = bootPi();
+			const baseCtx = makeCtx();
+			subagentsExtension(booted.pi);
+			const sessionCtx = {
+				...baseCtx,
+				hasUI: true,
+				mode: "tui",
+				signal: undefined,
+				isIdle: () => true,
+				ui: {
+					...baseCtx.ui,
+					notify: vi.fn(),
+					onTerminalInput: vi.fn(() => () => {}),
+					addAutocompleteProvider: vi.fn(),
+				},
+			} as never;
+			await booted.handlers.get("session_start")?.({}, sessionCtx);
+			booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({ version: 1, register: vi.fn() });
+			const tool = booted.tools.get("Agent")! as unknown as {
+				execute: (...a: unknown[]) => Promise<{ details?: { agentId?: string } }>;
+				renderResult: (...a: unknown[]) => { render(w: number): string[] };
+			};
+			const entries = () =>
+				booted.pi.appendEntry.mock.calls
+					.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE)
+					.map(([, d]: unknown[]) => d as CompletionEntryData);
+			const row = (agentId: string, toolCallId: string, expanded = true) => {
+				const invalidate = vi.fn();
+				const view = tool.renderResult(
+					{ content: [{ type: "text", text: "" }], details: { agentId, status: "background" } },
+					{ expanded, isPartial: false },
+					theme,
+					{ invalidate, state: {}, toolCallId },
+				);
+				return { invalidate, text: () => view.render(120).join("\n") };
+			};
+			const launch = async (toolCallId: string, extra: Record<string, unknown>) => {
+				const result = await tool.execute(
+					toolCallId,
+					{ prompt: "x", description: "child", subagent_type: "general-purpose", run_in_background: true, ...extra },
+					undefined,
+					undefined,
+					sessionCtx,
+				);
+				// The row renders when the launch result lands, before the run finishes.
+				const agentId = result.details!.agentId!;
+				const rendered = row(agentId, toolCallId);
+				await vi.advanceTimersByTimeAsync(200);
+				return { agentId, row: rendered };
+			};
+			return { ...booted, tool, entries, row, launch, sessionCtx };
+		}
+
+		it("keeps resumed runs on their own rows, live and on replay", async () => {
+			const { entryRenderers, launch, row, entries, handlers } = await bootResumable();
+			const { agentId, row: firstRow } = await launch("call-1", {});
+			const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+
+			const { row: secondRow } = await launch("call-2", { resume: agentId });
+			const [one, two] = [entries()[0]!, entries()[1]!];
+			expect(entries()).toHaveLength(2);
+			expect(one.agentId).toBe(two.agentId);
+			expect([one.toolCallId, two.toolCallId]).toEqual(["call-1", "call-2"]);
+
+			// Live: each completion only repaints its own row.
+			firstRow.invalidate.mockClear();
+			secondRow.invalidate.mockClear();
+			expect(renderer({ data: one }, { expanded: false }, theme)).toBeUndefined();
+			expect(renderer({ data: two }, { expanded: false }, theme)).toBeUndefined();
+			expect(firstRow.invalidate).toHaveBeenCalledTimes(1);
+			expect(secondRow.invalidate).toHaveBeenCalledTimes(1);
+			expect(row(agentId, "call-1").text()).toContain("FIRST-RUN-OUTPUT");
+			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-OUTPUT");
+			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-OUTPUT");
+
+			// Replay: a fresh session replays both rows and entries; each row still shows its own run.
+			await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+			row(agentId, "call-1");
+			row(agentId, "call-2");
+			renderer({ data: two }, { expanded: false }, theme);
+			renderer({ data: one }, { expanded: false }, theme);
+			expect(row(agentId, "call-1").text()).toContain("FIRST-RUN-OUTPUT");
+			expect(row(agentId, "call-2").text()).toContain("SECOND-RUN-OUTPUT");
+			expect(row(agentId, "call-2").text()).not.toContain("FIRST-RUN-OUTPUT");
+		});
+
+		it("paints an @handle resume standalone and keeps its model message visible", async () => {
+			const { entryRenderers, launch, row, entries, pi, handlers, sessionCtx } = await bootResumable();
+			const { agentId, row: firstRow } = await launch("call-1", {});
+			firstRow.invalidate.mockClear();
+			pi.sendMessage.mockClear();
+
+			// No tool call: resumed by `@handle`, so no row exists for the run.
+			const input = handlers.get("input")!;
+			await input({ type: "input", text: "@general-purpose again please", source: "interactive" }, sessionCtx);
+			await vi.advanceTimersByTimeAsync(200);
+			// No retained row exists for this run, so no TUI-only entry is written and nothing is absorbed.
+			expect(entries()).toHaveLength(1);
+			expect(entryRenderers.get(COMPLETION_ENTRY_TYPE)).toBeDefined();
+			// The first row, sharing the agent id, is neither repainted nor given the second run.
+			expect(firstRow.invalidate).not.toHaveBeenCalled();
+			expect(row(agentId, "call-1").text()).not.toContain("SECOND-RUN-OUTPUT");
+			expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+			expect(pi.sendMessage.mock.calls[0]![0]).toMatchObject({ customType: "subagent-notification", display: true });
+		});
 	});
 });

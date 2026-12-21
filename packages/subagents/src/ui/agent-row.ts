@@ -96,8 +96,8 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
-	/** Persisted completion details forwarded into this `Agent` row from a `subagents:completion` entry. */
-	getCompletion?(id: string): NotificationViewDetails | undefined;
+	/** Completion details forwarded into THIS row (its own tool call) from a `subagents:completion` entry. */
+	getCompletion?(): NotificationViewDetails | undefined;
 	/** What a run that left the registry ended as, with the route it ended on. */
 	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
@@ -201,8 +201,7 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	// A background tool result records a launch, never a live heartbeat. Match
 	// the original id only, even if another run has since taken its handle.
-	const completion =
-		details.status === "background" && details.agentId ? live.getCompletion?.(details.agentId) : undefined;
+	const completion = details.status === "background" && details.agentId ? live.getCompletion?.() : undefined;
 	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
 	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
