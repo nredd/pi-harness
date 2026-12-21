@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { toolCall } from "../src/faux.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
@@ -22,7 +22,8 @@ test("upgrade-notice paints transient update notification on session_start witho
 	writeFileSync(join(sandbox.dir, "web-search.json"), JSON.stringify({ workflow: "none" }), "utf8");
 
 	vi.resetModules();
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-upgrade-notice-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({
@@ -73,7 +74,8 @@ test("malformed web-search.json logs console.error diagnostic to stderr without 
 	onTestFinished(() => spy.mockRestore());
 
 	vi.resetModules();
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-console-error-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({
@@ -145,7 +147,8 @@ test("extract.ts console.error suppression restores original console.error and c
 	);
 
 	vi.resetModules();
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-extract-curator-page-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({
