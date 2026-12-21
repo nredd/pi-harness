@@ -504,7 +504,13 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			});
 		}
 
+		let stopReporting: (() => void) | undefined;
 		pi.on("session_start", (_event, ctx) => {
+			stopReporting?.();
+			stopReporting = tracker.reportTo((message) => {
+				if (ctx.hasUI) ctx.ui.notify(message, "error");
+				else process.stderr.write(`${message}\n`);
+			});
 			registry = { modelRegistry: ctx.modelRegistry };
 			refreshTiers(registry, true);
 			// A new or resumed session has no durable decision yet; its first pick must persist.
@@ -669,6 +675,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("session_shutdown", async () => {
+			stopReporting?.();
+			stopReporting = undefined;
 			await state.view?.flush();
 		});
 

@@ -274,8 +274,13 @@ describe("session_start", () => {
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			await pi.handlers.get("session_start")[0]({ reason: "startup" }, ctx);
-			if (hasUI) assert.match(ctx.notes[0].message, /blocked_apps warning: .*preserves whitespace/);
-			else assert.match(stderr.mock.calls[0][0], /blocked_apps warning: .*preserves whitespace/);
+			if (hasUI) {
+				assert.match(ctx.notes[0].message, /blocked_apps warning: .*preserves whitespace/);
+				assert.equal(stderr.mock.calls.length, 0);
+			} else {
+				assert.equal(stderr.mock.calls.length, 1);
+				assert.match(stderr.mock.calls[0][0], /^pi-computer-use: blocked_apps warning: .*preserves whitespace.*\n$/);
+			}
 		} finally {
 			stderr.mockRestore();
 		}
