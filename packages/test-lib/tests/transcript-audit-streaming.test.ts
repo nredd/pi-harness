@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
+import { deferred } from "../src/deferred.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -19,8 +20,8 @@ test("stock TUI delivers a queued synthetic custom message on the next streaming
 			},
 		],
 	});
-	const started = Promise.withResolvers<void>();
-	const release = Promise.withResolvers<void>();
+	const started = deferred();
+	const release = deferred();
 	let first = "";
 	let second = "";
 	host.harness.setResponses([

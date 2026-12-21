@@ -16,7 +16,7 @@ test("stock TUI separates synthetic notifications, visible and hidden custom mes
 			(pi) => {
 				pi.registerCommand("audit-fixture", {
 					description: "Emit synthetic audit messages",
-					handler: (_args, ctx) => {
+					handler: async (_args, ctx) => {
 						ctx.ui.notify("synthetic-notification", "info");
 						pi.sendMessage(
 							{ customType: "audit-visible", content: "synthetic-visible", display: true },
