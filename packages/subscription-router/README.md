@@ -8,10 +8,10 @@ The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscrip
 See the [monorepo development commands](../../README.md).
 
 `/router status` is a user-requested display, distinct from the cached subscription usage section
-added to the system prompt. Stock Pi persists that section in session JSONL and includes it in
-JSON-mode system events; the owner accepts this exposure. Denial-store failures remain fail-closed:
-when a session surface is available, diagnostics use TUI/RPC notifications or stderr in headless
-modes. Diagnostics raised before a surface exists are buffered until one becomes available.
+added to the system prompt, which is persisted in session JSONL and included in JSON-mode system
+events. Denial-store failures remain fail-closed: when a session surface is available, diagnostics
+use TUI/RPC notifications or stderr in headless modes. Diagnostics raised before a surface exists
+are buffered until one becomes available.
 
 ## Development
 
