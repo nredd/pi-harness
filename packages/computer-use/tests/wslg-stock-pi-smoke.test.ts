@@ -5,18 +5,28 @@ import { afterEach, test } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslgStockPiSmoke } from "../scripts/wslg-stock-pi-smoke.mjs";
 
-const platform = Object.getOwnPropertyDescriptor(process, "platform");
+const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 afterEach(() => Object.defineProperty(process, "platform", platform));
+
+interface RecordedCall {
+	command: string;
+	args: string[];
+	options: { label: string; env: NodeJS.ProcessEnv; cwd?: string };
+}
 
 /** Build injectable effects for `runWslgStockPiSmoke`. */
 function fakes({
 	failing,
 	env = { PI_CU_WSLG_LIVE: "1", DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
 	error,
+}: {
+	failing?: string;
+	env?: NodeJS.ProcessEnv;
+	error?: Error;
 } = {}) {
-	const calls = [];
-	const logs = [];
-	const removed = [];
+	const calls: RecordedCall[] = [];
+	const logs: string[] = [];
+	const removed: string[] = [];
 	return {
 		calls,
 		logs,
@@ -24,16 +34,27 @@ function fakes({
 		deps: {
 			platform: "linux",
 			env,
-			access: async (file) => {
+			access: async (file: string) => {
 				if (file === failing) throw new Error("missing");
 			},
-			makePrefix: () => ({ dir: "/tmp/pi-cu-wslg-smoke-test", remove: () => removed.push("removed") }),
-			readFile: async (file) => JSON.stringify(file.includes("pi-computer-use") ? manifest : { version: PI_VERSION }),
-			log: (message) => logs.push(message),
-			run: async (command, args, options) => {
+			makePrefix: () => ({
+				dir: "/tmp/pi-cu-wslg-smoke-test",
+				remove: () => {
+					removed.push("removed");
+				},
+			}),
+			readFile: async (file: string) =>
+				JSON.stringify(file.includes("pi-computer-use") ? manifest : { version: PI_VERSION }),
+			log: (message: string) => {
+				logs.push(message);
+			},
+			run: async (command: string, args: string[], options: RecordedCall["options"]) => {
 				calls.push({ command, args, options });
 				if (options.label === failing) throw error ?? new Error(`${options.label} failed`);
-				return { stdout: options.label === "pack computer-use" ? "pi-cu-1.0.0.tgz\n" : "wslg session output" };
+				return {
+					stderr: "",
+					stdout: options.label === "pack computer-use" ? "pi-cu-1.0.0.tgz\n" : "wslg session output",
+				};
 			},
 		},
 	};
@@ -63,7 +84,7 @@ test("runs WSLg smoke steps inside the user's live session and removes the prefi
 });
 
 test("returns NOT RUN when approval, display, D-Bus, or WSLg X11 probe is missing", async () => {
-	for (const [env, expected] of [
+	for (const [env, expected] of <[NodeJS.ProcessEnv, RegExp][]>[
 		[{ DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }, /PI_CU_WSLG_LIVE=1 is required/],
 		[{ PI_CU_WSLG_LIVE: "1", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }, /DISPLAY=':0' is required/],
 		[{ PI_CU_WSLG_LIVE: "1", DISPLAY: ":99", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" }, /got ':99'/],

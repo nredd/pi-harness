@@ -5,14 +5,28 @@ import { afterEach, test } from "vitest";
 import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runWslWindowsStockPiSmoke } from "../scripts/wsl-windows-stock-pi-smoke.mjs";
 
-const platform = Object.getOwnPropertyDescriptor(process, "platform");
+const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 afterEach(() => Object.defineProperty(process, "platform", platform));
 
+interface RecordedCall {
+	command: string;
+	args: string[];
+	options: { label: string; env: NodeJS.ProcessEnv; cwd?: string };
+}
+
 /** Build injectable effects for `runWslWindowsStockPiSmoke`. */
-function fakes({ failing, env = { PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: "Ubuntu" }, error } = {}) {
-	const calls = [];
-	const logs = [];
-	const removed = [];
+function fakes({
+	failing,
+	env = { PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: "Ubuntu" },
+	error,
+}: {
+	failing?: string;
+	env?: NodeJS.ProcessEnv;
+	error?: Error;
+} = {}) {
+	const calls: RecordedCall[] = [];
+	const logs: string[] = [];
+	const removed: string[] = [];
 	return {
 		calls,
 		logs,
@@ -20,16 +34,27 @@ function fakes({ failing, env = { PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: 
 		deps: {
 			platform: "linux",
 			env,
-			access: async (file) => {
+			access: async (file: string) => {
 				if (file === failing) throw new Error("missing");
 			},
-			makePrefix: () => ({ dir: "/tmp/pi-cu-wsl-win-smoke-test", remove: () => removed.push("removed") }),
-			readFile: async (file) => JSON.stringify(file.includes("pi-computer-use") ? manifest : { version: PI_VERSION }),
-			log: (message) => logs.push(message),
-			run: async (command, args, options) => {
+			makePrefix: () => ({
+				dir: "/tmp/pi-cu-wsl-win-smoke-test",
+				remove: () => {
+					removed.push("removed");
+				},
+			}),
+			readFile: async (file: string) =>
+				JSON.stringify(file.includes("pi-computer-use") ? manifest : { version: PI_VERSION }),
+			log: (message: string) => {
+				logs.push(message);
+			},
+			run: async (command: string, args: string[], options: RecordedCall["options"]) => {
 				calls.push({ command, args, options });
 				if (options.label === failing) throw error ?? new Error(`${options.label} failed`);
-				return { stdout: options.label === "pack computer-use" ? "pi-cu-1.0.0.tgz\n" : "wsl windows output" };
+				return {
+					stderr: "",
+					stdout: options.label === "pack computer-use" ? "pi-cu-1.0.0.tgz\n" : "wsl windows output",
+				};
 			},
 		},
 	};
@@ -57,7 +82,7 @@ test("runs WSL Windows smoke steps and removes the temporary prefix", async () =
 });
 
 test("returns NOT RUN when approval, CI, WSL env, or Cargo probe fails", async () => {
-	for (const [env, expected] of [
+	for (const [env, expected] of <[NodeJS.ProcessEnv, RegExp][]>[
 		[{ WSL_DISTRO_NAME: "Ubuntu" }, /PI_CU_WSL_WINDOWS_LIVE=1 is required/],
 		[{ PI_CU_WSL_WINDOWS_LIVE: "1", WSL_DISTRO_NAME: "Ubuntu", CI: "1" }, /CI cannot run/],
 		[{ PI_CU_WSL_WINDOWS_LIVE: "1" }, /WSL_DISTRO_NAME or WSL_INTEROP is required/],
