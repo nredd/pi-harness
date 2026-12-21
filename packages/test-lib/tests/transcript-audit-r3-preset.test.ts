@@ -84,10 +84,32 @@ test("preset usage events stay outside transcript, session and requests", async 
 		await host.submit("synthetic-usage-question");
 		const rows = host.viewport().join("\n");
 		expect(rows).toContain("synthetic-usage-answer");
-		expect(outgoing).not.toContain("router:usage");
+		bus.anthropic = undefined;
+		bus.codex = undefined;
+		clock.advance(60_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(2);
+		bus.mode = "error";
+		clock.advance(60_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(3);
+		bus.mode = "hang";
+		clock.advance(60_000);
+		clock.advance(12_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(4);
+		host.harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-after-timeout");
+			},
+		]);
+		await host.submit("synthetic-after-timeout-question");
+		expect(host.viewport().join("\n")).not.toContain("router:rpc:usage");
+		expect(outgoing).not.toContain("router:rpc:usage");
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("Missing session file");
-		expect(readFileSync(file, "utf8")).not.toContain("router:usage");
+		expect(readFileSync(file, "utf8")).not.toContain("router:rpc:usage");
 	} finally {
 		await host.dispose();
 	}
