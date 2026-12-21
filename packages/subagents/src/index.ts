@@ -1041,6 +1041,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	 * orphaned) instance; their results are spooled for that session to pick up.
 	 */
 	let detachedSessionFile: string | undefined;
+	/** Set once this activation's `session_shutdown` finished disposing: late completions must not touch its stale `pi`. */
+	let tornDown = false;
 
 	/**
 	 * Every lifecycle event's identity fields, then `fallbackFields`. `handle` (`explore-2`)
@@ -1287,6 +1289,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// and dialog. Keep them out of top-level lifecycle, transcript,
 			// notification, and UI channels.
 			if (!isTopLevelAgent(record)) return;
+
+			// Aborted by this activation's own teardown: its `pi` is stale once the
+			// host disposes, and nobody is left to announce to. The child's transcript
+			// keeps the result.
+			if (tornDown) return;
 
 			// Orphaned by a session switch: this closure's `pi` is stale, so hand the
 			// result to the session it belongs to instead of announcing it here.
@@ -2140,6 +2147,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// pi awaits this handler, and the process exits right after — unawaited, those
 		// handlers would never run. Internally bounded, so a hung one can't strand quit.
 		await manager.dispose(pi);
+		tornDown = true;
 		// This manager's agents and child sessions have shut down. Other detached
 		// activations may still emit usage; this is not a process-global barrier.
 		// A ledger's `session_shutdown` may have run before this handler aborted the agents

@@ -908,6 +908,25 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "switch" });
 		expect(b.pi.sendMessage).not.toHaveBeenCalled();
 	});
+
+	it("ignores late background completion after quit teardown so stale pi is never touched", async () => {
+		vi.useFakeTimers();
+		const runs = controllableRuns();
+		const b = await boot();
+		await spawn(b, b.parentCtx, "late-after-quit");
+
+		await b.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" });
+		b.pi.events.emit.mockClear();
+		b.pi.appendEntry.mockClear();
+		b.pi.sendMessage.mockClear();
+
+		runs.settle("late-after-quit");
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(b.pi.events.emit).not.toHaveBeenCalled();
+		expect(b.pi.appendEntry).not.toHaveBeenCalled();
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+	});
 });
 
 describe("router:outcome forwarding", () => {
