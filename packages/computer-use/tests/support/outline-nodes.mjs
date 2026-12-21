@@ -1,7 +1,17 @@
 // Hand-built outline nodes for pure-module tests (no helper process).
 
-/** A minimal `OutlineNode`; children get their `parent` link. */
+/** @typedef {import("../../src/outline.ts").OutlineNode} OutlineNode */
+/** @typedef {import("../../src/outline.ts").Outline} Outline */
+
+/**
+ * A minimal `OutlineNode`; children get their `parent` link.
+ * @param {string} ref Node ref.
+ * @param {Partial<OutlineNode>} [over] Field overrides.
+ * @returns {OutlineNode} The node.
+ * @throws {never} Fixed construction cannot fail.
+ */
 export const outlineNode = (ref, over = {}) => {
+	/** @type {OutlineNode} */
 	const out = {
 		ref,
 		role: "AXGroup",
@@ -30,12 +40,18 @@ export const outlineNode = (ref, over = {}) => {
 	return out;
 };
 
-/** An `Outline` whose `nodes` are the breadth-first walk of `root` plus any `extra` detached nodes. */
+/**
+ * An `Outline` whose `nodes` are the breadth-first walk of `root` plus any `extra` detached nodes.
+ * @param {OutlineNode} root Root node.
+ * @param {{ lookId?: string; extra?: OutlineNode[] }} [options] Look id and detached nodes.
+ * @returns {Outline} The outline.
+ * @throws {never} Fixed construction cannot fail.
+ */
 export const outlineOf = (root, { lookId = "look1", extra = [] } = {}) => {
+	/** @type {OutlineNode[]} */
 	const nodes = [];
 	const queue = [root];
-	while (queue.length > 0) {
-		const next = queue.shift();
+	for (let next = queue.shift(); next; next = queue.shift()) {
 		nodes.push(next);
 		queue.push(...next.children);
 	}
@@ -44,7 +60,7 @@ export const outlineOf = (root, { lookId = "look1", extra = [] } = {}) => {
 		lookId,
 		root,
 		nodes,
-		refToWireRef: new Map(nodes.filter((n) => n.wireRef).map((n) => [n.ref, n.wireRef])),
-		wireRefToRef: new Map(nodes.filter((n) => n.wireRef).map((n) => [n.wireRef, n.ref])),
+		refToWireRef: new Map(nodes.flatMap((n) => (n.wireRef ? [[n.ref, n.wireRef]] : []))),
+		wireRefToRef: new Map(nodes.flatMap((n) => (n.wireRef ? [[n.wireRef, n.ref]] : []))),
 	};
 };
