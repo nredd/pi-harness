@@ -40,6 +40,13 @@ test("router admission denial suppresses title call without adding conversation"
 		expect(admissions).toBe(1);
 		expect(host.harness.session.sessionName).toBeUndefined();
 		expect(host.viewport().join("\n")).toContain("synthetic-answer");
+		host.harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-followup-answer");
+			},
+		]);
+		await host.submit("synthetic-followup");
 		expect(outgoing).not.toContain("router:rpc:admit");
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("session file missing");

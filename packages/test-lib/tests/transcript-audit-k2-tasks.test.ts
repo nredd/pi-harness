@@ -25,7 +25,7 @@ test("tasks wakeup is rendered, persisted and delivered to the model", async ({ 
 			(pi) =>
 				pi.registerCommand("synthetic-wake", {
 					description: "fixture",
-					handler: (_args, ctx) => {
+					handler: async (_args, ctx) => {
 						pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
 							notice: {
 								version: 1,
