@@ -50,3 +50,61 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
 		d.details !== null
 	);
 }
+
+/**
+ * Tracks visible `Agent` tool rows and completion entries forwarded into them.
+ *
+ * When a `subagents:completion` entry renders (live or during transcript replay):
+ * - If a visible `Agent` row exists for `data.agentId`, store the completion
+ *   details and invalidate the row(s) so they repaint in place; the entry
+ *   renderer returns `undefined` so stock Pi adds no entry row and no Spacer.
+ * - Otherwise, the entry renderer falls back to a standalone notification block.
+ */
+export class CompletionPresentationRouter {
+	private readonly rows = new Map<string, Set<() => void>>();
+	private readonly completions = new Map<string, CompletionEntryData>();
+
+	/** Record a visible `Agent` row's invalidate callback for `agentId`. */
+	registerRow(agentId: string, invalidate: () => void): void {
+		let targets = this.rows.get(agentId);
+		if (!targets) {
+			targets = new Set();
+			this.rows.set(agentId, targets);
+		}
+		targets.add(invalidate);
+	}
+
+	/** Whether at least one visible `Agent` row is registered for `agentId`. */
+	hasRow(agentId: string): boolean {
+		return (this.rows.get(agentId)?.size ?? 0) > 0;
+	}
+
+	/**
+	 * Forward `data` into the matching visible `Agent` row(s).
+	 * Returns `true` when absorbed by a row (entry renderer returns `undefined`),
+	 * or `false` when no visible row exists (entry renderer paints standalone).
+	 */
+	route(data: CompletionEntryData): boolean {
+		const targets = this.rows.get(data.agentId);
+		if (!targets || targets.size === 0) return false;
+		this.completions.set(data.agentId, data);
+		for (const invalidate of targets) invalidate();
+		return true;
+	}
+
+	/** Latest completion details forwarded into the `Agent` row for `agentId`. */
+	getCompletion(agentId: string): NotificationDetails | undefined {
+		return this.completions.get(agentId)?.details;
+	}
+
+	/** Whether a persisted entry would paint a standalone row (breaks a tool group). */
+	isStandaloneEntry(data: unknown): boolean {
+		return isCompletionEntryData(data) && !this.hasRow(data.agentId);
+	}
+
+	/** Drop tracked rows and completions on session switch, compaction, or shutdown. */
+	clear(): void {
+		this.rows.clear();
+		this.completions.clear();
+	}
+}

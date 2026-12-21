@@ -94,6 +94,7 @@ import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import {
 	COMPLETION_ENTRY_TYPE,
 	type CompletionEntryData,
+	CompletionPresentationRouter,
 	completionEntries,
 	isCompletionEntryData,
 } from "./completion-entry.ts";
@@ -721,19 +722,20 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	/** Set once compact-tools asked which entries draw rows; completions then present through entries. */
 	let groupingAvailable = false;
 	let completionSeq = 0;
+	const completionRouter = new CompletionPresentationRouter();
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
+		if (completionRouter.route(entry.data)) return undefined;
 		return renderNotification(entry.data.details, renderOptions.expanded, theme, showCost);
 	});
 	// Asked by compact-tools at session start.
 	const unwatchEntryRenderers = pi.events.on(ENTRY_RENDERERS_QUERY_EVENT, (query) => {
 		if (!isEntryRenderersQuery(query)) return;
 		query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
-		// Until a completion is forwarded to a tool row it paints a standalone row.
-		query.register(COMPLETION_ENTRY_TYPE, isCompletionEntryData);
+		query.register(COMPLETION_ENTRY_TYPE, (data) => completionRouter.isStandaloneEntry(data));
 		groupingAvailable = true;
 	});
 
@@ -2039,6 +2041,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	pi.on("session_before_switch", () => {
 		// Keep unread records until shutdown can transfer their held notices.
 		manager.clearCompleted(true);
+		completionRouter.clear();
 		scheduler.stop();
 	});
 
@@ -2060,6 +2063,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached = undefined;
 		unwatchTiers();
 		unwatchEntryRenderers();
+		completionRouter.clear();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
 		rpcHandle?.unsubSpawn();
@@ -2333,6 +2337,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		fleet.update();
 	});
 	pi.on("session_compact", (_event, ctx) => {
+		completionRouter.clear();
 		syncExternalDeck(ctx);
 		fleet.update();
 	});
@@ -2344,6 +2349,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const survivor = (id: string) => runningDetached().find((detached) => detached.record.id === id);
 	const agentRowLive: AgentRowLive = {
 		getRecord: (id) => manager.getRecord(id) ?? survivor(id)?.record,
+		getCompletion: (id) => completionRouter.getCompletion(id),
 		getSaved: (id) => manager.getEvictedNote(id),
 		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,
@@ -3006,6 +3012,10 @@ Terse command-style prompts produce shallow, generic work.
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 			if (!details) return wrapResult(new Text(text, 0, 0));
 
+			const isProbe = (renderContext as { probe?: boolean }).probe === true;
+			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
+				completionRouter.registerRow(details.agentId, renderContext.invalidate);
+			}
 			keepRowTicking(renderContext, details, agentRowLive, clock);
 			return wrapResult(
 				new AgentResultView(
