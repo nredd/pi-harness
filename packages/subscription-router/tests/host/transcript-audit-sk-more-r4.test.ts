@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
@@ -12,63 +11,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { registerCollector } from "../../src/collectors.ts";
 import type { ConfigResult, Profile } from "../../src/config.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
-import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
 import { bindViewStore } from "../../src/view-store.ts";
-
-class Clock extends FakeClock {
-	constructor() {
-		super(Date.parse("2030-01-01T00:00:00Z"));
-	}
-}
-
-class CachedUsage extends UsageService {
-	readonly snapshots = new Map<string, UsageSnapshot>();
-	constructor(readonly clock: Clock) {
-		super({
-			now: clock.now,
-			fetch: async () => {
-				throw new Error("r4 more audit must not fetch usage");
-			},
-			getAccessToken: async () => {
-				throw new Error("r4 more audit must not read credentials");
-			},
-		});
-	}
-	set(provider: string, usedPercent: number): void {
-		this.snapshots.set(provider, {
-			provider,
-			status: "available",
-			windows: [
-				{
-					name: "weekly",
-					usedPercent,
-					scope: "provider",
-					resetAt: this.clock.now() + 3_600_000,
-					durationMs: 3_600_000,
-				},
-			],
-			retrievedAt: this.clock.now(),
-			expiresAt: this.clock.now() + 60_000,
-		});
-	}
-	override peek(provider: string): UsageSnapshot | undefined {
-		return this.snapshots.get(provider);
-	}
-	override cachedSnapshots(): UsageSnapshot[] {
-		return [...this.snapshots.values()];
-	}
-	override async get(_ctx: unknown, provider: string, _options: UsageGetOptions = {}): Promise<UsageSnapshot> {
-		return (
-			this.peek(provider) ?? {
-				provider,
-				status: "unavailable",
-				windows: [],
-				retrievedAt: this.clock.now(),
-				expiresAt: this.clock.now(),
-			}
-		);
-	}
-}
+import { CachedUsage, Clock } from "../fixtures/router.ts";
 
 const PROFILE: Profile = { id: "spike", name: "Spike", chain: [{ provider: "spike-a", id: "sonnet-a" }] };
 
