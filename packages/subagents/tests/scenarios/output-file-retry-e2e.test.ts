@@ -94,8 +94,8 @@ it("keeps the successful retry after core omits the failed turn", async ({ onTes
 
 it("resumes after a retry without skipping or duplicating recorded turns", async ({ onTestFinished }) => {
 	const { history, output } = await runScenario(makeTestTempDir("retry-resume-output-", onTestFinished), true, true);
-	const native = history.filter(
-		(entry) => entry.type === "message" && ["user", "assistant", "toolResult"].includes(entry.message.role),
+	const native = history.flatMap((entry) =>
+		entry.type === "message" && ["user", "assistant", "toolResult"].includes(entry.message.role) ? [entry.message] : [],
 	);
 	expect(output.map((entry: any) => entry.type)).toEqual([
 		"user",
@@ -106,7 +106,7 @@ it("resumes after a retry without skipping or duplicating recorded turns", async
 		"user",
 		"assistant",
 	]);
-	expect(output.slice(1).map((entry: any) => entry.message)).toEqual(native.slice(1).map((entry) => entry.message));
+	expect(output.slice(1).map((entry: any) => entry.message)).toEqual(native.slice(1));
 	expect(output.at(-1).message.content[0].text).toBe("resumed report");
 }, 30_000);
 
