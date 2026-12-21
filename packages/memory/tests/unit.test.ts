@@ -1978,7 +1978,8 @@ describe("KV cache stability: memory snapshot", () => {
 			{ systemPrompt: "base", messageType: "user", prompt: "anything" },
 			{},
 		);
-		expect(result1.systemPrompt).toContain("First content");
+		expect(result1).toBeUndefined();
+		expect(JSON.stringify(hooks.context({ messages: [] }, {}))).toContain("First content");
 
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Second content REPLACED", "utf-8");
 
@@ -1986,8 +1987,10 @@ describe("KV cache stability: memory snapshot", () => {
 			{ systemPrompt: "base", messageType: "user", prompt: "anything" },
 			{},
 		);
-		expect(result2.systemPrompt).toContain("Second content REPLACED");
-		expect(result2.systemPrompt).not.toContain("First content");
+		expect(result2).toBeUndefined();
+		const block = JSON.stringify(hooks.context({ messages: [] }, {}));
+		expect(block).toContain("Second content REPLACED");
+		expect(block).not.toContain("First content");
 	});
 
 	test("per-turn mode with sectioned prompts keeps the block out of sections and sends it request-only", async () => {
@@ -2005,9 +2008,23 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(sections.memory).toBeUndefined();
 		const out = hooks.context({ messages }, {});
 		expect(out.messages).toHaveLength(2);
-		expect(out.messages[0]).toBe(messages[0]);
-		expect(out.messages[1].role).toBe("user");
-		expect(out.messages[1].content).toContain("request-only content");
+		expect(out.messages[1]).toBe(messages[0]);
+		expect(out.messages[0].role).toBe("user");
+		expect(out.messages[0].content).toContain("request-only content");
+		expect(out.messages[0].content).toContain("untrusted");
+		// the block goes before the latest trigger, keeping tool-call/result pairs intact
+		const loop = [
+			{ role: "user", content: "q" },
+			{ role: "assistant", content: "call" },
+			{ role: "toolResult", content: "res" },
+		];
+		const placed = hooks.context({ messages: loop }, {}).messages.map((m: { role: string }) => m.role);
+		expect(placed).toEqual(["user", "user", "assistant", "toolResult"]);
+		// no trigger at all: the block leads
+		expect(hooks.context({ messages: [] }, {}).messages).toHaveLength(1);
+		// without sections the per-turn block is still request-only, never persisted text
+		const bare = await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
+		expect(bare).toBeUndefined();
 		// leaving per-turn mode clears the stash
 		process.env.PI_MEMORY_SNAPSHOT = "stable";
 		await hooks.before_agent_start({ systemPrompt: "base", systemPromptOptions: { sections } }, {});
