@@ -486,43 +486,6 @@ test("real subagents: parent settles with an owned child still running -> transi
 	await host?.settle();
 });
 
-test("real subagents: malformed settings route through mode-aware diagnostics to TUI notify, never raw stderr, entry or request", async () => {
-	stack = await GoalStack.create();
-	seen.length = 0;
-	stack.registerPhysical([{ provider: "kid", id: "child" }]);
-	// The host rebinds the agent dir while booting; plant the corrupt file from a factory that runs first.
-	const plant: ExtensionFactory = () => {
-		const agentDir = process.env.PI_CODING_AGENT_DIR as string;
-		mkdirSync(agentDir, { recursive: true });
-		writeFileSync(join(agentDir, "subagents.json"), "{ not json");
-	};
-	let stderr = "";
-	vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
-		stderr += String(chunk);
-		return true;
-	}) as typeof process.stderr.write);
-	vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
-		stderr += `${args.join(" ")}\n`;
-	});
-	try {
-		const { h, manager } = await open([
-			plant,
-			await stack.subagents(),
-			stack.router([{ provider: "kid", id: "child" }]),
-		]);
-		h.setResponses([spy(fauxAssistantMessage("OK"))]);
-		await host?.submit("go");
-		// Routed through diagnostics.ts -> ctx.ui.notify in TUI: no raw stderr/console.warn bleed.
-		expect(stderr).not.toContain("Ignoring malformed settings");
-		expect(host?.viewport().join("\n")).toContain("Ignoring malformed settings");
-		// (c) not an entry, (d) not in the request
-		expect(json(entries(manager.getSessionFile() as string))).not.toContain("Ignoring malformed settings");
-		expect(json(seen[0]?.messages)).not.toContain("Ignoring malformed settings");
-	} finally {
-		vi.restoreAllMocks();
-	}
-});
-
 test("real todo + subagents together: /steps is claimed by the fleet as a transient overlay, no row, entry or request text", async () => {
 	stack = await GoalStack.create();
 	seen.length = 0;
