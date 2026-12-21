@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { once } from "node:events";
+import { readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { build } from "esbuild";
 import { expect, test } from "vitest";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
@@ -26,7 +28,28 @@ const harness = await createHarness({ cwd: root, sessionManager, extensionFactor
 harness.setResponses([(context) => { writeFileSync(${JSON.stringify(outgoing)}, JSON.stringify(context)); return fauxAssistantMessage("synthetic-answer"); }]);
 await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreportedDiagnostics: () => [], dispose: async () => harness.cleanup() });
 `;
-	const child = spawn("bun", ["--eval", program], { stdio: ["pipe", "pipe", "pipe"] });
+	const probe = join(root, "rpc-probe.mjs");
+	symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
+	await build({
+		stdin: { contents: program, resolveDir: repoRoot, loader: "ts" },
+		outfile: probe,
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		packages: "external",
+		plugins: [
+			{
+				name: "workspace-src",
+				setup(b) {
+					b.onResolve({ filter: /^@nredd\/pi-resource-sampler$/ }, () => ({
+						path: resolve(repoRoot, "packages/resource-sampler/src/index.ts"),
+					}));
+				},
+			},
+		],
+		logLevel: "silent",
+	});
+	const child = spawn(process.execPath, [probe], { cwd: repoRoot, stdio: ["pipe", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
 	child.stdout.setEncoding("utf8");
@@ -67,6 +90,10 @@ await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreport
 		expect(readFileSync(join(root, "sessions", file), "utf8")).not.toContain("no goal to resume");
 	} finally {
 		child.stdin.end();
-		child.kill();
+		if (child.exitCode === null && child.signalCode === null) {
+			const closed = once(child, "close");
+			child.kill();
+			await closed;
+		}
 	}
 });
