@@ -1,5 +1,5 @@
 /**
- * Client half of `pi-harness:inspector:v1:open` (#1926-#1928). Each emitting package keeps its own copy
+ * Client half of `pi-harness:inspector:v1:open` (#1926-#1928). Copied verbatim into each emitting package
  * (packages stay independent, same convention as the other `pi-harness:*:v1` events). The listener lives in
  * `@nredd/pi-session-kit` (`src/inspector/`). No listener claims the event => the caller keeps its existing
  * fallback (usually `ctx.ui.notify`), so a package without session-kit behaves exactly as today.
@@ -28,7 +28,6 @@ export interface InspectorReport {
 
 export interface InspectorOpenPayload extends InspectorReport {
 	version: 1;
-	sessionId?: string;
 	/** Called synchronously by the claiming inspector, exactly once. */
 	claim(handle: InspectorHandle): void;
 }
@@ -42,12 +41,11 @@ export function openInspector(
 	ctx: ExtensionContext,
 	report: InspectorReport,
 ): InspectorHandle | undefined {
-	if (!ctx.hasUI) return undefined;
+	if (!ctx.hasUI || (ctx as { mode?: string }).mode === "rpc") return undefined;
 	let handle: InspectorHandle | undefined;
 	const payload: InspectorOpenPayload = {
 		...report,
 		version: 1,
-		sessionId: ctx.sessionManager?.getSessionId?.(),
 		claim: (h) => {
 			handle ??= h;
 		},

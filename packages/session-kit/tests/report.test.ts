@@ -31,7 +31,7 @@ describe("report-style commands", () => {
 		}
 	});
 
-	async function run(claim: boolean, commands: string[]) {
+	async function run(claim: boolean, commands: string[], mode: "tui" | "rpc" = "tui") {
 		const root = makeTestTempDir("report-cmd-", onTestFinished);
 		const agentDir = join(root, "agent");
 		const notices: string[] = [];
@@ -72,7 +72,7 @@ describe("report-style commands", () => {
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 		});
 		await harness.session.bindExtensions({
-			mode: "rpc",
+			mode,
 			uiContext: createTestUiContext({ notify: (text) => notices.push(text) }),
 		});
 		// Seed an active watchdog assignment and a scheduled task so /orchestrator-watchdog, /tasks, and /tasks <id> emit reports.
@@ -113,6 +113,12 @@ describe("report-style commands", () => {
 
 	it("falls back to notify when nothing claims the report", async () => {
 		const { notices, opened } = await run(false, commands);
+		expect(opened).toEqual([]);
+		expect(notices.length).toBe(commands.length);
+	});
+
+	it("keeps RPC reports on notify without emitting to the inspector", async () => {
+		const { notices, opened } = await run(true, commands, "rpc");
 		expect(opened).toEqual([]);
 		expect(notices.length).toBe(commands.length);
 	});
