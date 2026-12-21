@@ -14,7 +14,6 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { freezeNativeTimers } from "@nredd/pi-test-lib/native-timers";
-import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { defaultConfig, FEATURES, type Feature, type KitConfig } from "../../packages/session-kit/src/config.ts";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
@@ -36,9 +35,6 @@ export function onlyFeatures(...enabled: Feature[]): KitConfig {
 	for (const feature of FEATURES) config.features[feature] = set.has(feature);
 	return config;
 }
-
-export const runPrintCapture = (harness: Harness, mode: "text" | "json", initialMessage: string) =>
-	runStockPrint(harness, { mode, initialMessage });
 
 class StackUsage extends UsageService {
 	readonly snapshots = new Map<string, UsageSnapshot>();

@@ -8,10 +8,10 @@ import { bundleWorkspaceProbe, runInPty } from "@nredd/pi-test-lib/pty-probe";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../packages/session-kit/src/index.ts";
-import { onlyFeatures, runPrintCapture } from "./support.ts";
+import { createSessionKit } from "../../../src/index.ts";
+import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
 
-const repoRoot = resolve(import.meta.dirname, "../..");
+const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
 	onTestFinished,

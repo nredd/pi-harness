@@ -4,7 +4,7 @@ import { bundleWorkspaceProbe, runInPty } from "@nredd/pi-test-lib/pty-probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 
-const repoRoot = resolve(import.meta.dirname, "../..");
+const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 test("malformed config reaches a real terminal stderr outside the virtual TUI", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-stderr-", onTestFinished);

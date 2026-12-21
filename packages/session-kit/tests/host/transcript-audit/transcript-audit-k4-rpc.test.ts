@@ -6,7 +6,7 @@ import { bundleWorkspaceProbe } from "@nredd/pi-test-lib/pty-probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 
-const repoRoot = resolve(import.meta.dirname, "../..");
+const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 test("RPC delivers a goal error as a UI event but not in the next model request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-rpc-", onTestFinished);

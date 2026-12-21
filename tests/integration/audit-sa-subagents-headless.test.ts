@@ -1,4 +1,4 @@
-/** #1933 slice SA: real subagents extension in stock print/JSON modes. */
+/** #1933 slice SA: real subagents + subscription-router extensions in stock print/JSON modes. */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -6,9 +6,9 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { afterEach, expect, test } from "vitest";
-import { GoalStack, tool } from "../goal-support.ts";
+import { IntegrationStack, tool } from "./support.ts";
 
-let stack: GoalStack;
+let stack: IntegrationStack;
 afterEach(async () => {
 	await stack?.cleanup();
 });
@@ -22,7 +22,7 @@ async function run(
 	followUp?: string,
 ) {
 	let nextRequest = "";
-	stack = await GoalStack.create();
+	stack = await IntegrationStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	child?.setResponses(childResponses as never);
 	const root = join(stack.home.root, "repo");
@@ -57,7 +57,6 @@ async function run(
 				await sleep(20);
 			}
 		}
-		vi.restoreAllMocks();
 		if (followUp) {
 			harness.setResponses([
 				(context: unknown) => {

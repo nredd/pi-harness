@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { runStockPrint } from "../src/stock-rpc.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 for (const mode of ["text", "json"] as const) {
 	test(`stock ${mode} mode emits synthetic messages and requests separately`, async ({ onTestFinished }) => {
