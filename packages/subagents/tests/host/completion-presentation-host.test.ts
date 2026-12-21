@@ -16,9 +16,9 @@ import {
 import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import compactToolsExtension from "../../compact-tools/src/index.ts";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { COMPLETION_ENTRY_TYPE } from "../src/completion-entry.ts";
+import compactToolsExtension from "../../../compact-tools/src/index.ts";
+import { deferred, GoalStack, tool } from "../../../session-kit/tests/host/goal-support.ts";
+import { COMPLETION_ENTRY_TYPE } from "../../src/completion-entry.ts";
 
 let stack: GoalStack | undefined;
 let host: InteractiveHarness | undefined;
@@ -200,9 +200,7 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 		);
 
 		const entries = sessionManager.getBranch();
-		const completionEntries = entries.filter(
-			(e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE,
-		);
+		const completionEntries = entries.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE);
 		expect(completionEntries).toHaveLength(0);
 
 		const notifications = entries.filter(
@@ -228,19 +226,14 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 				(f.message as { customType?: string }).customType === "subagent-notification",
 		);
 		expect(notificationFrames).toHaveLength(1);
-		expect(
-			((notificationFrames[0] as { message?: { display?: boolean } }).message ?? {}).display,
-		).toBe(true);
+		expect((notificationFrames[0] as { message?: { display?: boolean } }).message?.display).toBe(true);
 	});
 
 	test("stock TUI with /compact-tools group off keeps display:true and restores Option B on group on", async () => {
 		stack = await GoalStack.create();
 		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 		if (!child) throw new Error("child");
-		child.setResponses([
-			fauxAssistantMessage("TUI-CHILD-ONE"),
-			fauxAssistantMessage("TUI-CHILD-TWO"),
-		]);
+		child.setResponses([fauxAssistantMessage("TUI-CHILD-ONE"), fauxAssistantMessage("TUI-CHILD-TWO")]);
 
 		let completedCount = 0;
 		const firstDone = deferred<void>();
@@ -294,18 +287,18 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 		await firstDone.promise;
 		await vi.waitFor(
 			() => {
-				const msgs = sessionManager.getBranch().filter(
-					(e) => e.type === "custom_message" && e.customType === "subagent-notification",
-				);
+				const msgs = sessionManager
+					.getBranch()
+					.filter((e) => e.type === "custom_message" && e.customType === "subagent-notification");
 				expect(msgs).toHaveLength(1);
 			},
 			{ timeout: 10000 },
 		);
 
 		const entriesAfterFirst = sessionManager.getBranch();
-		expect(
-			entriesAfterFirst.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE),
-		).toHaveLength(0);
+		expect(entriesAfterFirst.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE)).toHaveLength(
+			0,
+		);
 		const firstNotif = entriesAfterFirst.find(
 			(e) => e.type === "custom_message" && e.customType === "subagent-notification",
 		) as { display?: boolean } | undefined;
@@ -333,9 +326,9 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 		await secondDone.promise;
 		await vi.waitFor(
 			() => {
-				const msgs = sessionManager.getBranch().filter(
-					(e) => e.type === "custom_message" && e.customType === "subagent-notification",
-				);
+				const msgs = sessionManager
+					.getBranch()
+					.filter((e) => e.type === "custom_message" && e.customType === "subagent-notification");
 				expect(msgs).toHaveLength(2);
 			},
 			{ timeout: 10000 },

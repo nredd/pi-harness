@@ -52,7 +52,7 @@ async function boot(
 		});
 	}
 	const baseCtx = makeCtx();
-	subagentsExtension(booted.pi, { homeDir: baseCtx.cwd });
+	subagentsExtension(booted.pi);
 	const notify = vi.fn();
 	const sessionCtx = {
 		...baseCtx,
