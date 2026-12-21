@@ -299,3 +299,90 @@ test("denial store failure: console.warn is the only output, once, and nothing r
 		await t.host.dispose();
 	}
 });
+
+async function routed(t: Awaited<ReturnType<typeof interactive>>) {
+	const { session } = t.host.harness;
+	const model = t.faux.getModel();
+	session.modelRuntime.registerProvider(model.provider, {
+		baseUrl: model.baseUrl,
+		api: t.faux.api,
+		models: t.faux.models,
+		apiKey: "faux",
+	});
+	const router = session.modelRuntime.getModel("router", "spike");
+	if (!router) throw new Error("router/spike not registered");
+	await session.setModel(router);
+}
+
+const decisionEntries = (raw: string) =>
+	raw
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line))
+		.filter((entry) => entry.type === "custom" && entry.customType === "router:decision");
+
+test("router:decision appendEntry: session-only custom entry, no row, no request, deduped on repeat", async ({
+	onTestFinished,
+}) => {
+	const t = await interactive(onTestFinished);
+	try {
+		await routed(t);
+		t.host.harness.setResponses([t.answer(`${OLD}answer`), t.answer(`${OLD}answer-2`)]);
+		await t.host.submit(`${OLD}question`);
+		await t.host.submit(`${OLD}question-2`);
+		expect(t.screen()).toContain(`${OLD}answer-2`);
+		for (const marker of ["router:decision", "candidates", "ordered"]) expect(t.screen()).not.toContain(marker);
+		const entries = decisionEntries(t.file());
+		expect(entries).toHaveLength(1);
+		expect(entries[0].data.chosen).toBe("spike-a/sonnet-a");
+		for (const request of t.requests) {
+			expect(request.all).not.toContain("router:decision");
+			expect(request.all).not.toContain('"candidates"');
+		}
+		t.host.resize(80, 20);
+		await t.host.settle();
+		await t.host.harness.session.reload();
+		await t.host.settle();
+		expect(t.screen()).not.toContain("router:decision");
+		await t.host.submit("/router status");
+		expect(t.screen()).toContain("spike-a/sonnet-a");
+	} finally {
+		await t.host.dispose();
+	}
+});
+
+test("all providers denied: refusal is a stock assistant error row and entry, not a router row", async ({
+	onTestFinished,
+}) => {
+	const tracker = new ProviderDenialLatch(join(makeTestTempDir("transcript-r4-deny-", onTestFinished), "d"));
+	tracker.deny("spike-a");
+	const t = await interactive(onTestFinished, undefined, { tracker });
+	try {
+		await routed(t);
+		t.host.harness.setResponses([t.answer(`${OLD}never`)]);
+		await t.host.submit(`${OLD}question`);
+		expect(t.requests).toHaveLength(0);
+		const screen = t.screen();
+		expect(screen).toMatch(/Error|error|denied|No available/);
+		const assistant = t
+			.file()
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line))
+			.filter((e) => e.message?.role === "assistant");
+		expect(assistant).toHaveLength(1);
+		expect(assistant[0].message.stopReason).toBe("error");
+		expect(assistant[0].message.errorMessage).toContain("every model is unavailable");
+		expect(screen).toContain("every model is unavailable");
+		// Next request: the stock context still carries the errored turn (wire conversion, not this extension, drops it)
+		// and a second system message holding the refreshed usage section.
+		await t.host.submit("/router reset");
+		t.host.harness.setResponses([t.answer(`${OLD}after`)]);
+		await t.host.submit(`${OLD}retry`);
+		expect(t.requests).toHaveLength(1);
+		expect(t.requests[0]?.all).toContain("every model is unavailable");
+		expect(t.requests[0]?.all.split("Treat usage as decision support").length).toBe(3);
+	} finally {
+		await t.host.dispose();
+	}
+});
