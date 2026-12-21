@@ -15,7 +15,9 @@ import {
 	noteResult,
 	registerGroupingEvents,
 	regroupFromTranscript,
+	requestMemberHeadRender,
 	resetGrouping,
+	setMemberSuspended,
 	seedHistoricalGroups,
 	trackRenderedRow,
 } from "../src/grouping.ts";
@@ -87,6 +89,34 @@ test("event handlers ignore nested calls and reset on transcript failures", asyn
 	});
 	assert.equal(memberOf("a"), undefined);
 	handlers.get("session_shutdown")?.({});
+});
+
+test("a hidden member repaints its active head across suspension and rejoin", async () => {
+	resetGrouping();
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	const head = beginTool("c", "read", {});
+	const last = beginTool("d", "read", {});
+	let firstPaints = 0;
+	let headPaints = 0;
+	attachMember(first, undefined, state(), context({ invalidate: () => firstPaints++ }));
+	attachMember(head, undefined, state(), context({ invalidate: () => headPaints++ }));
+	await tick();
+	setMemberSuspended(suspended, true);
+	await tick();
+	firstPaints = 0;
+	headPaints = 0;
+	requestMemberHeadRender(last);
+	await tick();
+	assert.equal(firstPaints, 0);
+	assert.equal(headPaints, 1);
+	setMemberSuspended(suspended, false);
+	await tick();
+	firstPaints = 0;
+	requestMemberHeadRender(last);
+	await tick();
+	assert.equal(firstPaints, 1);
+	resetGrouping({ repaint: false });
 });
 
 test("two consecutive compact calls form a group", () => {

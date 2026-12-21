@@ -390,6 +390,12 @@ export function activeRun(member: GroupMember | undefined): GroupMember[] {
 	return members.slice(start, end);
 }
 
+/** Repaint the active painting head when a hidden member changes. */
+export function requestMemberHeadRender(member: GroupMember | undefined): void {
+	const run = activeRun(member);
+	if (run.length >= 2 && run[0] !== member) scheduleInvalidate(run[0]);
+}
+
 /** Temporarily suspend or resume a member without permanently splitting its group. */
 export function setMemberSuspended(member: GroupMember | undefined, suspended: boolean): void {
 	if (!member || member.detached || Boolean(member.suspended) === suspended) return;
