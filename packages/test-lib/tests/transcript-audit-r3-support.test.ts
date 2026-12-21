@@ -172,15 +172,11 @@ test("run-vitest prints timing to stdout and throws on invalid engine", async ({
 	expect(invalid.status).not.toBe(0);
 	expect(invalid.stderr).toContain("Expected engine: node or bun");
 
-	const ok = await runTree(
-		"node",
-		[runner, "node", "--coverage.enabled=false", "tests/transcript-audit-r1-deferred.test.ts"],
-		{
-			cwd: join(REPO_ROOT, "packages/test-lib"),
-			env: { ...process.env, GITHUB_STEP_SUMMARY: summaryFile },
-			timeoutMs: 30_000,
-		},
-	);
+	const ok = await runTree("node", [runner, "node", "--coverage.enabled=false", "tests/deferred.test.ts"], {
+		cwd: join(REPO_ROOT, "packages/test-lib"),
+		env: { ...process.env, GITHUB_STEP_SUMMARY: summaryFile },
+		timeoutMs: 30_000,
+	});
 	expect(ok.status).toBe(0);
 	expect(ok.stdout).toContain("node Vitest timing:");
 	expect(readFileSync(summaryFile, "utf8")).toContain("node Vitest timing:");
