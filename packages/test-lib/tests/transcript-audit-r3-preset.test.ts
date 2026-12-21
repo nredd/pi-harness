@@ -49,6 +49,16 @@ test("preset repeated TUI turns persist markers without presenting or sending th
 		expect(host.viewport().join("\n")).not.toContain(marker);
 		await host.harness.session.reload();
 		expect(JSON.stringify(manager.getBranch())).toContain(marker);
+		host.harness.setResponses([
+			(context) => {
+				outgoing.push(JSON.stringify(context));
+				return fauxAssistantMessage("synthetic-after-reload");
+			},
+		]);
+		await host.submit("synthetic-question-after-reload");
+		expect(host.viewport().join("\n")).toContain("synthetic-after-reload");
+		expect(outgoing).toHaveLength(3);
+		expect(outgoing[2]).not.toContain(marker);
 	} finally {
 		await host.dispose();
 	}
