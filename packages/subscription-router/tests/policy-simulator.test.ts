@@ -233,17 +233,6 @@ describe("the warm counters", () => {
 		});
 	});
 
-	it("count that move as cold on the last answer alone", () => {
-		expect(counters(simulate(POLICIES.ordered, { ...world, answerOnlyWarmth: true }))).toEqual({
-			// The prompts at 12 and 15 minutes are six and nine minutes after the answer at 6.
-			warmPrompts: 3,
-			warmMoves: 0,
-			forcedMoves: 0,
-			postRefusalMoves: 0,
-			limitHits: [2, 0],
-		});
-	});
-
 	it("count a session that went a whole span without a response as cold, refused or not", () => {
 		// The same prompts six minutes apart: answered at 0, 6 and 12, refused at 18 and 24 on a reading thirty
 		// minutes old at worst, and moved at 30.

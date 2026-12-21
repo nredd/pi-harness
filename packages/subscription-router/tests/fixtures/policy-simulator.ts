@@ -81,12 +81,6 @@ export interface World {
 	 * phase, so the members refresh on their own schedules. Absent, all refresh on the same turn.
 	 */
 	refreshJitterMs?: number;
-	/**
-	 * Leave the refused turns out of a session's clocks, as a host that reports only its last answer would: warmth
-	 * is then measured from that answer alone, the rule before a refused turn carried warmth on (#1879). The
-	 * policy and the warm counters read the same clocks either way.
-	 */
-	answerOnlyWarmth?: true;
 }
 
 /** What one chain member did over a run. */
@@ -274,8 +268,7 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 		if (pauses) session.silentUntil = at + (world.idle?.ms ?? 0);
 		const previous = session.previous === undefined ? undefined : members[session.previous];
 		// The clocks `Router.decide` hands `settle`, read the way `settle` reads them.
-		const failedAt = world.answerOnlyWarmth ? [] : session.failedAt;
-		const clocks = { reason: "user", at, answeredAt: session.answeredAt, failedAt } as const;
+		const clocks = { reason: "user", at, answeredAt: session.answeredAt, failedAt: session.failedAt } as const;
 		const warm = previous !== undefined && isWarm(clocks, DEFAULTS.warmSessionMs);
 		if (warm) warmPrompts++;
 		const { evaluation } = evaluateObservation(
@@ -283,7 +276,9 @@ export function simulate(spec: PolicySpec, world: World): SimulationReport {
 			{ at, members },
 			{
 				reason: "user",
-				...(previous ? { previous: refKey(previous.ref), answeredAt: session.answeredAt, failedAt } : {}),
+				...(previous
+					? { previous: refKey(previous.ref), answeredAt: session.answeredAt, failedAt: session.failedAt }
+					: {}),
 				diversity: heat.snapshot(at, halfLifeMs),
 			},
 		);
