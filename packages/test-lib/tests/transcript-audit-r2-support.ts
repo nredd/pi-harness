@@ -35,7 +35,7 @@ export interface R2Probe {
 export async function openProbe(
 	onTestFinished: (fn: () => void | Promise<void>) => void,
 	extensionFactories: ExtensionFactory[],
-	options: { columns?: number; rows?: number; cwd?: string } = {},
+	options: { columns?: number; rows?: number; cwd?: string; toolNames?: string[] } = {},
 ): Promise<R2Probe> {
 	const root = options.cwd ?? makeTestTempDir("transcript-r2-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
@@ -56,6 +56,8 @@ export async function openProbe(
 			cwd: root,
 			sessionManager: manager,
 			extensionFactories,
+			// The stock harness defaults to no active tools; probes that call tools name them here.
+			...(options.toolNames ? { initialActiveToolNames: options.toolNames, allowedToolNames: options.toolNames } : {}),
 			columns: options.columns ?? 140,
 			rows: options.rows ?? 60,
 		});
