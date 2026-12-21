@@ -58,6 +58,11 @@ test("real mon overlay keeps synthetic samples out of session and next request",
 		expect(host.viewport().join("\n")).toContain("syntheticmon");
 		host.input("q");
 		await command;
+		const repeated = host.harness.session.prompt("/mon");
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("syntheticmon");
+		host.input("q");
+		await repeated;
 		let outgoing = "";
 		host.harness.setResponses([
 			(context) => {
