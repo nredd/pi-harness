@@ -273,7 +273,7 @@ Enabled quota-parked schedules awaiting dispatch count as parked even with no ag
 
 **Stop all:** `ctrl+shift+k` while the prompt editor has focus (the list collapsed or expanded) shows `Press ctrl+shift+k again within 3s to stop every running agent, workflow, and task.`; a second press inside those three seconds stops every running or queued top-level agent, background survivor, workflow run, and running external task (`pi-harness:tasks:v1`), and says how many. Nothing else is touched: a later press re-arms instead, an auto-repeat never confirms, and a scheduled job that has not fired is not running. Claude Code's chord is `ctrl+x ctrl+k`, but pi binds `ctrl+x` to copy. It is the same stop as `/agents -> Stop all running`, and needs FleetView enabled.
 
-Interactive `/agents roster` and `/agents audit` reports, menu reports and confirmations, model explanations, and tier proposal previews open in the transient inspector when available; otherwise they retain the notification fallback. Headless roster and audit delivery is unchanged.
+Interactive menu reports and confirmations, model explanations, and tier proposal previews open in the transient inspector when available; otherwise they use notifications. See [roster and audit delivery](#roster-and-audit-delivery) for those reports.
 
 **Unified active tasks & steps deck:** FleetView also subscribes to `pi-harness:steps:v1`, `pi-harness:tasks:v1`, and `pi-harness:ui:v1:open` (re-querying steps/tasks on `session_start`, `session_tree`, and `session_compact`) and projects active scheduled subagent jobs alongside agents and workflows. When steps, scheduled jobs, or external tasks are present, the collapsed one-line bar combines the active step badge (`[done/total] <current title>`) with compact live counts (`agents`, `cmd`, `monitor`, `schedule`), auto-hiding when nothing remains and stopping its periodic render timer when only static steps or alerts are shown. Expanding the drawer and pressing `Enter` on the steps row (or emitting `pi-harness:ui:v1:open` with `target: "steps"`) opens a scrollable read-only checklist overlay (`✓`/`●`/`○`/`⊘`/`✗`), and pressing `Enter` on an external task (or emitting `pi-harness:ui:v1:open` with `target: "task"` / `"tasks"`) opens a live-tail output overlay (`k` to stop, `i` to send PTY input when supported, `Esc`/`q` to close) or expands and focuses the Fleet Deck task list when multiple tasks are active. A request with nothing to show (an empty checklist, no task, an unknown `taskId`) opens nothing and leaves `handled` uncalled, so the keyboard stays in the prompt editor and the requester prints its own notice (`/steps`: `No active steps.`, `/tasks`: `No tasks.`). Background subagent completion notices also emit notify-only wakeups over `pi-harness:wakeup:v1:enqueue` so matching `schedule` `timerCondition` waits cancel early while `CompletionOutbox` retains `subagent-notification` delivery.
 
@@ -599,11 +599,11 @@ source metadata needed for admission. Read-only metadata does not override that 
 Hosts without the root-scoped roster API or an active caller/root identity return an explicit
 `Agent roster unavailable` error rather than inspecting a global registry.
 
+#### Roster and audit delivery
+
 The root orchestrator uses `/agents roster` for bounded metadata across its root, without
 adding another model tool schema. `/agents audit` inspects the retained audit suffix as `{events, truncated}`, capped at the same 16 KiB (oldest events dropped, `truncated: true`). Both cause no model turn. The caller's own row is listed right after the root row and counts against the caps. A child resolves its type grants once per run (re-resolved on resume), so agent files edited mid-run apply to the next run.
-Interactive inspection uses notifications; headless inspection appends a visible custom snapshot
-with `triggerTurn: false` (available to a later explicitly requested turn). Existing interactive
-`/agents` menus are unchanged.
+Interactive inspection opens in the transient inspector when available and otherwise uses notifications. Headless inspection appends a visible custom snapshot with `triggerTurn: false` (available to a later explicitly requested turn).
 
 Each successful roster read appends `{version, sequence, kind, caller, run, time, data: {count}}`
 to a manager-owned, root-keyed in-memory log (`kind: "roster.read"`, `version: 1`). Only the
