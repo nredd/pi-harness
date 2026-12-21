@@ -2,10 +2,40 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
+import registerCompactTools from "../../compact-tools/src/index.ts";
 import { createExpandedFooter } from "../../preset/src/index.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+
+test("compact-tools command notification stays out of session and next request", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("transcript-compact-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [registerCompactTools],
+	});
+	let outgoing = "";
+	host.harness.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-compact-answer");
+		},
+	]);
+	try {
+		await host.submit("/compact-tools group off");
+		expect(host.viewport().join("\n")).toContain("Grouping disabled");
+		await host.submit("synthetic-compact-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-compact-answer");
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("session file missing");
+		expect(readFileSync(file, "utf8")).not.toContain("Grouping disabled");
+		expect(outgoing).not.toContain("Grouping disabled");
+	} finally {
+		await host.dispose();
+	}
+});
 
 test("preset footer records request boundaries without adding them to the next request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-rest-", onTestFinished);
