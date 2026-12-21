@@ -58,9 +58,7 @@ test("auto handoff/review custom messages and request_plan_review tool persist a
 		expect(persisted).toContain("plan-mode-auto-review");
 		expect(persisted).toContain("request_plan_review");
 		const branch = manager.getBranch();
-		const handoffEntry = branch.find(
-			(e) => e.type === "custom_message" && e.customType === "plan-mode-auto-handoff",
-		);
+		const handoffEntry = branch.find((e) => e.type === "custom_message" && e.customType === "plan-mode-auto-handoff");
 		const reviewEntry = branch.find((e) => e.type === "custom_message" && e.customType === "plan-mode-auto-review");
 		expect(handoffEntry).toMatchObject({ display: true });
 		expect(reviewEntry).toMatchObject({ display: true });
