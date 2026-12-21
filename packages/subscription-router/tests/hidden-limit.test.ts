@@ -17,6 +17,7 @@ import {
 	type HiddenLimitOptions,
 	hiddenLimitPeer,
 	hiddenLimitRouter,
+	MEASURED,
 	PAID,
 } from "./fixtures/hidden-limit.ts";
 
@@ -847,5 +848,56 @@ describe("a learned limit that is due for a re-check", () => {
 			eligible: false,
 			windows: [{ name: "allowance", usedPercent: 100 }],
 		});
+	});
+});
+
+describe("continuing diversity-balanced sessions behind a hidden limit", () => {
+	const LIMIT = 3;
+	/** A prompt every four minutes and fifty-nine seconds: inside the five-minute warm span of the last response. */
+	const GAP = 5 * MINUTE - 1_000;
+	const strategy = { version: 1, kind: "diversity-balanced" } as const;
+	/** The hidden subscription behind a measured one that is full, and a paid key. Three requests per five hours. */
+	const open = () =>
+		hiddenLimitRouter(
+			{ unit: "requests", window: "rolling", limit: LIMIT, periodMs: PERIOD },
+			strategy,
+			undefined,
+			undefined,
+			true,
+		);
+	/** The provider each of `count` prompts went to, taking `sessions` in turn, and the turns that were refused. */
+	async function drive(h: Harness, count: number, sessions: readonly string[] = ["s"]) {
+		const served: string[] = [];
+		const refusals: number[] = [];
+		for (let index = 0; index < count; index++) {
+			h.usage.set(MEASURED.provider, 100);
+			const turn = await h.turn(1_000, sessions[index % sessions.length]);
+			served.push(turn.provider);
+			if (turn.refused) refusals.push(index);
+			h.clock.advance(GAP);
+		}
+		return { served, refusals };
+	}
+
+	it("stays on the hidden member through its refusal, then leaves once the learned window is full", async () => {
+		const h = await open();
+		const { served, refusals } = await drive(h, 8);
+		// Three answers, then the fourth prompt goes to the same member and is the one refusal: nothing told the
+		// router the limit. The refused response is the session's last, and the next prompt reads the learned level.
+		expect(served.slice(0, 4)).toEqual(Array(4).fill(HIDDEN.provider));
+		expect(refusals).toEqual([3]);
+		expect(served.slice(4)).toEqual(Array(4).fill(PAID.provider));
+	});
+
+	it("is refused once over three periods, and probes the member as each learned window ages out", async () => {
+		const h = await open();
+		// Three periods of prompts, from one session and then two taking turns on the same ledger.
+		const prompts = (3 * PERIOD) / GAP;
+		const { served, refusals } = await drive(h, Math.ceil(prompts), ["s", "t"]);
+		expect(refusals).toHaveLength(1);
+		const toHidden = served.filter((provider) => provider === HIDDEN.provider).length;
+		// The four before the limit was learned, then one prompt each time the learned window has aged out.
+		expect(toHidden).toBe(LIMIT + 1 + 2);
+		expect(served.filter((provider) => provider === MEASURED.provider)).toEqual([]);
 	});
 });
