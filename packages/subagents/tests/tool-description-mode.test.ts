@@ -297,10 +297,17 @@ describe("toolDescriptionMode", () => {
 		}
 	});
 
-	it("custom mode without a file falls back to the full description with a warning", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	it("custom mode without a file falls back to the full description with a warning", async () => {
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const tools = setup({ toolDescriptionMode: "custom" });
+			await handlers.get("session_start")?.({ type: "session_start", reason: "startup" }, {
+				hasUI: false,
+				cwd: tmpDir,
+				ui: { notify: vi.fn() },
+				modelRegistry: { getAll: () => [], getAvailable: () => [] },
+				sessionManager: { getSessionId: () => "test-session", getBranch: () => [] },
+			} as never);
 			const desc: string = tools.get("Agent").description;
 			expect(desc).toContain("## Usage notes");
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("no agent-tool-description.md found"));

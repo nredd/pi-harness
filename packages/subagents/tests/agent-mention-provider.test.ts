@@ -184,7 +184,7 @@ describe("agent suggestions", () => {
 		// getSuggestions runs on every character after `@`; a log per call would
 		// bury the terminal. But swallowing it silently leaves a broken provider
 		// with no trace anywhere, since the popup just looks file-less.
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const current = builtIn();
 			current.getSuggestions.mockRejectedValue(new Error("inner provider exploded"));

@@ -31,6 +31,7 @@ import { getAgentConfig } from "./agent-types.ts";
 import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
+import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
 import type { ModelCallEvent } from "./model-call.ts";
@@ -211,7 +212,7 @@ function retentionMs(name: string, fallbackMs: number): number {
 	if (!raw) return fallbackMs;
 	const minutes = Number(raw);
 	if (!Number.isFinite(minutes) || minutes < 0) {
-		console.warn(`[pi-subagents] ignoring ${name}="${raw}": expected minutes >= 0`);
+		emitDiagnostic(`ignoring ${name}="${raw}": expected minutes >= 0`);
 		return fallbackMs;
 	}
 	return minutes * 60_000;

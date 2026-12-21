@@ -911,7 +911,7 @@ Agent prompt.`,
 		// out of the registry entirely — so it shadowed nothing. Reporting a
 		// substitution of the same-named file from another directory describes a
 		// swap that never happened, and points at an agent that is unchanged.
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeWorkspaceAgent("scoped", "---\ndescription: An unrelated agent\n---\n\nBody.");
 			writeAgent("scoped", "---\nname: my-plugin:reviewer\ndescription: Reviews code\n---\n\nBody.");
@@ -1156,7 +1156,7 @@ Good body.`,
 	});
 
 	it("names the offending file and the reason when skipping it", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeAgent("broken", "---\nname: broken\ndescription: Use this: that\n---\n\nBroken body.");
 
@@ -1174,7 +1174,7 @@ Good body.`,
 	// resolves, to a different prompt, model and tool policy. Nothing downstream
 	// can flag that, because the Agent call succeeds.
 	it("warns when a skipped file was overriding an agent that stays resolvable", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeWorkspaceAgent("dup", "---\ndescription: Earlier definition\n---\n\nEarlier body.");
 			writeAgent("dup", "---\nname: dup\ndescription: Use this: that\n---\n\nBroken body.");
@@ -1192,7 +1192,7 @@ Good body.`,
 	// A disabled agent does not dispatch (resolveEnabledTypeIn), so claiming the
 	// name "still resolves" to it would send the user chasing the wrong file.
 	it("does not claim a fallback when the shadowed definition is disabled", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeWorkspaceAgent("dup", "---\ndescription: Earlier definition\nenabled: false\n---\n\nEarlier body.");
 			writeAgent("dup", "---\nname: dup\ndescription: Use this: that\n---\n\nBroken body.");
@@ -1208,7 +1208,7 @@ Good body.`,
 	});
 
 	it("does not claim a fallback when the skipped file overrode nothing", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeAgent("lonely", "---\nname: lonely\ndescription: Use this: that\n---\n\nBroken body.");
 
@@ -1225,7 +1225,7 @@ Good body.`,
 	it("skips an unparseable file with a warning and keeps the healthy one", () => {
 		writeAgent("broken", "---\nname: broken\ndescription: Use this: that\n---\n\nBroken.");
 		writeAgent("healthy", "---\ndescription: Fine\n---\n\nFine.");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const result = loadCustomAgents(tmpDir);
 			expect(result.has("broken")).toBe(false);
@@ -1238,7 +1238,7 @@ Good body.`,
 	// The rule is "warn when it breaks, stay quiet while it stays broken".
 	// Suppressing an unchanged problem must not suppress it forever.
 	it("warns when a file breaks, not while it stays broken", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			// Two loads while broken: the second must be suppressed as unchanged.
 			writeAgent("flip", "---\nname: flip\ndescription: Use this: that\n---\n\nBroken.");
@@ -1261,7 +1261,7 @@ Good body.`,
 
 	// Agents reload on every Agent call, so repeating would scribble a live TUI.
 	it("warns once per message, not on every reload", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writeAgent("noisy", "---\nname: noisy\ndescription: Use this: that\n---\n\nBroken body.");
 
@@ -1539,7 +1539,7 @@ describe("package-provided agents", () => {
 	});
 
 	it("skips a package agent file larger than the 1 MB ceiling", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const body = "x".repeat(MAX_PACKAGE_RESOURCE_BYTES + 1);
 			writePackageAgent("huge", `---\nname: huge\ndescription: big\n---\n${body}`);
@@ -1583,7 +1583,7 @@ describe("package-provided agents", () => {
 	});
 
 	it("skips an unparseable package file without taking the load down", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			writePackageAgent("broken", "---\nname: [unclosed\n---\nBody.");
 			writePackageAgent("fine", "---\nname: fine\ndescription: ok\n---\nBody.");

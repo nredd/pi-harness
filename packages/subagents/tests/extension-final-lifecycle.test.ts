@@ -569,7 +569,7 @@ describe("index scheduler and file errors", () => {
 	it("warns about an empty custom description and keeps the fallback agent contract", async () => {
 		configure({ toolDescriptionMode: "custom" });
 		writeFileSync(join(env.dir, ".pi", "agent-tool-description.md"), "  \n");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("is empty — ignoring"));
@@ -672,7 +672,7 @@ describe("index scheduler and file errors", () => {
 	it("warns about an unreadable custom tool-description file and preserves the fallback tool contract", async () => {
 		configure({ toolDescriptionMode: "custom" });
 		mkdirSync(join(env.dir, ".pi", "agent-tool-description.md"));
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("failed to read"));
@@ -689,7 +689,7 @@ describe("index workflow entry callbacks", () => {
 		configure({ workflowsEnabled: undefined }); // An unpinned default must yield to the other orchestrator.
 		const path = join(env.dir, "unused-workflow.js");
 		writeFileSync(path, 'export const meta = { name: "unused", description: "Never executed" }; return "never";');
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind({}, { [WORKFLOW_FILE_FLAG]: path }, true);
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining('already provides a "Workflow" tool'));
@@ -776,7 +776,7 @@ describe("index workflow entry callbacks", () => {
 		const dir = sessionTaskDir(env.dir, "index-final-parent");
 		rmSync(dir, { recursive: true });
 		writeFileSync(dir, "private blocker");
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const hold = heldResponse("private unpersisted workflow result");
 		provider.setResponses([hold.response]);
 		try {
@@ -883,10 +883,10 @@ describe("index retained defensive guards", () => {
 		const list = vi.spyOn(ScheduleStore.prototype, "list").mockImplementationOnce(() => {
 			throw error;
 		});
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const bound = await bind();
-			expect(warn).toHaveBeenCalledWith("[pi-subagents] Failed to start scheduler:", error);
+			expect(warn).toHaveBeenCalledWith("[pi-subagents] Failed to start scheduler: store listing unavailable\n");
 			expect(bound.boot.pi.events.emit).toHaveBeenCalledWith("subagents:ready", {});
 			expect(bound.boot.pi.events.emit).not.toHaveBeenCalledWith("subagents:scheduler_ready", expect.anything());
 			provider.setResponses([answer("still usable")]);

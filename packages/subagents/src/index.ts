@@ -106,6 +106,12 @@ import {
 	unregisterRunningDetached,
 	watchDetached,
 } from "./detached-results.ts";
+import {
+	attachDiagnosticContext,
+	beginDiagnosticBuffering,
+	detachDiagnosticContext,
+	emitDiagnostic,
+} from "./diagnostics.ts";
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
@@ -684,6 +690,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// would create another manager and leak handlers. Nested orchestration is
 	// injected as scoped custom tools by the existing manager instead.
 	if (inChildSessionContext()) return;
+
+	const diagnosticOwner = Symbol("subagents-activation");
+	beginDiagnosticBuffering();
 
 	// A factory throw is only a load warning, but it is raised before anything is
 	// registered: an incompatible reload must not load half an extension (or continue
@@ -1594,9 +1603,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			scheduler.start(pi, ctx, manager, store);
 			pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
 		} catch (err) {
-			// Scheduling is non-essential — log and move on so the rest of the
+			// Scheduling is non-essential — report and move on so the rest of the
 			// extension keeps working if e.g. .pi/ is unwritable.
-			console.warn("[pi-subagents] Failed to start scheduler:", err);
+			emitDiagnostic(`Failed to start scheduler: ${errorMessage(err)}`, { ctx });
 		}
 	}
 
@@ -1650,6 +1659,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
 		// Pi resolves project trust before the first session starts, so this is the
@@ -2148,6 +2158,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// handlers would never run. Internally bounded, so a hung one can't strand quit.
 		await manager.dispose(pi);
 		tornDown = true;
+		detachDiagnosticContext(diagnosticOwner);
 		// This manager's agents and child sessions have shut down. Other detached
 		// activations may still emit usage; this is not a process-global barrier.
 		// A ledger's `session_shutdown` may have run before this handler aborted the agents
@@ -2770,7 +2781,7 @@ Terse command-style prompts produce shallow, generic work.
 		// Replacement callback (not a string) — agent descriptions may contain `$&` etc.
 		return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
 			if (vars[name]) return vars[name]();
-			console.warn(`[pi-subagents] agent-tool-description.md: unknown placeholder ${raw} left as-is`);
+			emitDiagnostic(`agent-tool-description.md: unknown placeholder ${raw} left as-is`);
 			return raw;
 		});
 	};
@@ -2785,9 +2796,9 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existsSync(path)) continue;
 				const text = readFileSync(path, "utf-8").trim();
 				if (text) return renderToolDescriptionTemplate(text);
-				console.warn(`[pi-subagents] ${path} is empty — ignoring`);
+				emitDiagnostic(`${path} is empty — ignoring`);
 			} catch (err) {
-				console.warn(`[pi-subagents] failed to read ${path}: ${errorMessage(err)}`);
+				emitDiagnostic(`failed to read ${path}: ${errorMessage(err)}`);
 			}
 		}
 		return undefined;
@@ -2800,9 +2811,7 @@ Terse command-style prompts produce shallow, generic work.
 		if (descriptionMode === "custom") {
 			const custom = loadCustomToolDescription();
 			if (custom) return custom;
-			console.warn(
-				'[pi-subagents] toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"',
-			);
+			emitDiagnostic('toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"');
 		}
 		return fullAgentToolDescription();
 	};
@@ -4185,7 +4194,7 @@ Terse command-style prompts produce shallow, generic work.
 			} catch (err) {
 				savedPath = undefined;
 				journalPath = undefined;
-				console.warn(`[pi-subagents] could not persist workflow script: ${errorMessage(err)}`);
+				emitDiagnostic(`could not persist workflow script: ${errorMessage(err)}`, { ctx });
 			}
 
 			const replay = resumeFrom !== undefined ? readJournal(resumeFrom.journalPath) : undefined;
@@ -4265,8 +4274,7 @@ Terse command-style prompts produce shallow, generic work.
 		collisionsChecked = true;
 
 		const warn = (message: string) => {
-			if (ctx.hasUI) ctx.ui.notify(message, "warning");
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { ctx, dedupe: false });
 		};
 
 		try {
@@ -4319,8 +4327,7 @@ Terse command-style prompts produce shallow, generic work.
 		workflowFlagHandled = true;
 
 		const report = (message: string, level: "info" | "warning") => {
-			if (ctx.hasUI) ctx.ui.notify(message, level);
-			else console.warn(`[pi-subagents] ${message}`);
+			emitDiagnostic(message, { level, ctx, dedupe: false });
 		};
 
 		if (workflowsClosing) {

@@ -8,6 +8,7 @@
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { emitDiagnostic } from "./diagnostics.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 
 const MANIFEST_VERSION = 1;
@@ -61,7 +62,7 @@ export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalMa
 		return parseManifest(readManifestText(path));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		console.warn(`[pi-subagents] Ignoring invalid ${path}: ${reasonOf(error)}`);
+		emitDiagnostic(`Ignoring invalid ${path}: ${reasonOf(error)}`);
 		return undefined;
 	}
 }

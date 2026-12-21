@@ -100,7 +100,7 @@ describe("a workflow whose script cannot be persisted", () => {
 		writeFileSync(blocked, "");
 		vi.stubEnv("TMPDIR", blocked);
 		vi.stubEnv("XDG_STATE_HOME", join(blocked, "state"));
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const result = await b.tools
 				.get("SubagentWorkflow")
@@ -113,6 +113,7 @@ describe("a workflow whose script cannot be persisted", () => {
 			await awaitSettled(b, /Task ID: (\S+)/.exec(text)![1]!);
 			expect(runAgent).toHaveBeenCalledTimes(1);
 		} finally {
+			warn.mockRestore();
 			vi.unstubAllEnvs();
 		}
 	});
