@@ -1,8 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import registerMemory, {
 	_clearUpdateTimer,
 	_resetBaseDir,
@@ -10,6 +11,49 @@ import registerMemory, {
 	_setBaseDir,
 	_setExecFileForTest,
 } from "../../src/index.ts";
+
+test.each([true, false])("reminder registered before memory: %s", async (before) => {
+	const temp = makeOwnedTempDir("memory-reminder-order-");
+	_setBaseDir(temp.dir);
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "per-turn");
+	vi.stubEnv("PI_MEMORY_NO_SEARCH", "1");
+	writeFileSync(join(temp.dir, "MEMORY.md"), "ORDER_MEMORY_MARKER", "utf-8");
+	const reminder = (pi: ExtensionAPI) => {
+		pi.on("context", (event) => ({
+			messages: [
+				...event.messages,
+				{
+					role: "custom",
+					customType: "todo-reminder",
+					content: "ORDER_REMINDER_MARKER",
+					display: false,
+					timestamp: Date.now(),
+				},
+			],
+		}));
+	};
+	const harness = await createHarness({
+		extensionFactories: before ? [reminder, registerMemory] : [registerMemory, reminder],
+	});
+	onTestFinished(async () => {
+		await harness.cleanup();
+		vi.unstubAllEnvs();
+		_clearUpdateTimer();
+		_resetBaseDir();
+		temp.remove();
+	});
+	let request = "";
+	harness.setResponses([
+		(ctx) => {
+			request = JSON.stringify(ctx.messages);
+			return fauxAssistantMessage("done");
+		},
+	]);
+	await harness.session.prompt("ORDER_TRIGGER_MARKER");
+	expect(request.indexOf("ORDER_MEMORY_MARKER")).toBeGreaterThan(-1);
+	expect(request.indexOf("ORDER_TRIGGER_MARKER")).toBeGreaterThan(request.indexOf("ORDER_MEMORY_MARKER"));
+	expect(request.indexOf("ORDER_REMINDER_MARKER")).toBeGreaterThan(request.indexOf("ORDER_TRIGGER_MARKER"));
+});
 
 test("switching sessions does not inject a stale per-turn block into the new session request", async ({
 	onTestFinished,
