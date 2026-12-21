@@ -108,6 +108,8 @@ Without qmd, the core tools still work fully — only `memory_search` and select
 
 ### `/memory` command
 
+Inspection reports use the transient inspector when available and preserve notification fallback in RPC. Sync, promotion and refusal outcomes, usage errors, missing-qmd guidance and shutdown warnings remain visible because they report actions or require attention.
+
 - `/memory` or `/memory status` — sync journals and show writer ID, local op count, peer journal count, skipped lines, and materializer state
 - `/memory entries` — list active `MEMORY.md` entries with their `entryId`s and provenance `source`
 - `/memory sync` — capture manual edits, replay all `journal/*.jsonl` files, and materialize changed markdown files

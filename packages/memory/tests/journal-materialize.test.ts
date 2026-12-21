@@ -47,6 +47,7 @@ let commands: Record<string, Loose>;
 beforeEach(() => {
 	memory = useMemoryDir();
 	const mockPi = createMockPi();
+	mockPi.pi.events = { emit() {} };
 	tools = mockPi.tools;
 	hooks = mockPi.hooks;
 	commands = mockPi.commands;
@@ -652,6 +653,36 @@ describe("memory_consolidate, /memory command, and extended memory_status", () =
 		const resDaily = await runTool(tools, "memory_restore", { recoveryId: dailyRecId });
 		expect(resDaily.text).toContain("Restored 1 entry");
 		expect(readFile("daily/2026-06-05.md")).toContain("Legacy daily note");
+	});
+
+	test("memory inspections preserve return values and fall back in RPC and headless contexts", async () => {
+		const reports: { title: string; body: string }[] = [];
+		const pi = {
+			events: {
+				emit: (_channel: string, payload: { title: string; body: string; claim: (handle: unknown) => void }) => {
+					reports.push(payload);
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				},
+			},
+		};
+		const ui = createCtx({ hasUI: true, mode: "tui" });
+		for (const name of ["status", "entries", "consolidate", "quarantine"]) {
+			const result = await handleMemoryCommand(name, ui, pi as never);
+			expect(reports.at(-1)?.body).toBe(result);
+		}
+		expect(reports.map((report) => report.title)).toEqual([
+			"Memory status",
+			"Memory entries",
+			"Memory consolidation",
+			"Memory quarantine",
+		]);
+		expect(ui.ui.notify).not.toHaveBeenCalled();
+		const rpc = createCtx({ hasUI: true, mode: "rpc" });
+		const result = await handleMemoryCommand("entries", rpc, pi as never);
+		expect(rpc.ui.notify).toHaveBeenCalledWith(result, "info");
+		const headless = createCtx({ hasUI: false });
+		expect(await handleMemoryCommand("entries", headless, pi as never)).toBe(result);
+		expect(headless.ui.notify).not.toHaveBeenCalled();
 	});
 
 	test("/memory command handles status, entries, sync, consolidate, unknown subcommands, and completions", async () => {
