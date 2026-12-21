@@ -3,11 +3,11 @@ import { join } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { getCurrentTools } from "@earendil-works/pi-ai/compat";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import steps from "../../todo/src/index.ts";
-import { fauxAssistantMessage, fauxToolCall } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import steps from "../../src/index.ts";
 
 type Req = { messages: unknown[]; systemPrompt?: string; toolNames: string[] };
 const text = (value: unknown) => JSON.stringify(value);

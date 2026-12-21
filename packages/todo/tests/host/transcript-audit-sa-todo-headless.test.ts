@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import steps from "../../todo/src/index.ts";
-import { createHarness, fauxAssistantMessage, fauxToolCall } from "../src/harness.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import steps from "../../src/index.ts";
 
 const plan = [
 	{ title: "alpha-step", status: "in_progress" },
