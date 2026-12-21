@@ -25,6 +25,7 @@ try {
 		source: program,
 		outFile: join(root, "stderr-probe.mjs"),
 		repoRoot,
+		aliases: { "@nredd/pi-resource-sampler": resolve(repoRoot, "packages/resource-sampler/src/index.ts") },
 	});
 	const terminal = runInPty(process.execPath, [probe], { repoRoot });
 	expect(terminal).toContain("is not valid JSON");

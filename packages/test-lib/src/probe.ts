@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
+import { captureStream } from "./capture.js";
 import { fauxAssistantMessage } from "./harness.js";
 import { createInteractiveHarness, type InteractiveHarness } from "./interactive.js";
 import { makeTestTempDir } from "./temp-dir.js";
@@ -49,15 +50,8 @@ export async function openProbe(
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const stderr: string[] = [];
 	const stdout: string[] = [];
-	const capture = (sink: string[]) =>
-		((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			sink.push(String(chunk));
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stderr.write;
-	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(capture(stderr));
-	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(capture(stdout));
+	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(captureStream((text) => stderr.push(text)));
+	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(captureStream((text) => stdout.push(text)));
 	let host: InteractiveHarness;
 	try {
 		host = await createInteractiveHarness({

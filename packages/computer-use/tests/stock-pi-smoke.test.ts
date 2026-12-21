@@ -199,6 +199,17 @@ test("fails and still removes the prefix when a step, the version or the session
 	assert.equal(mismatch.removed.length, 1);
 });
 
+test("reports a null rejection and removes the prefix", async () => {
+	const { deps, logs, removed } = fakes();
+	const run = async (command: string, args: string[], options: RecordedCall["options"]) => {
+		if (options.label === "install stock Pi") throw null;
+		return deps.run(command, args, options);
+	};
+	assert.equal(await runStockPiSmoke({ ...deps, run }), 1);
+	assert.match(logs[0], /FAILED: null/);
+	assert.equal(removed.length, 1);
+});
+
 test("cleanup failure keeps the prefix and fails even when the session exited with 77", async () => {
 	const error = Object.assign(new Error("session exited with 77"), { cleanupFailure: new Error("group still active") });
 	const { logs, removed, deps } = fakes({ failing: "stock-Pi smoke session", error });

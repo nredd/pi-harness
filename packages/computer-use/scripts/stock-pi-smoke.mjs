@@ -177,13 +177,13 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 		log(`${bannerPrefix} ${pi.version} with ${pkg.name}@${pkg.version}`);
 		log(session.stdout);
 	} catch (caught) {
-		const error = /** @type {Error & { cause?: { stdout?: string; stderr?: string }; cleanupFailure?: unknown }} */ (
-			caught
-		);
+		const error = caught instanceof Error ? caught : new Error(String(caught));
 		// `runCheckCommand` keeps the captured output on the failure's `cause`.
-		const { stdout = "", stderr = "" } = error.cause ?? {};
+		const cause = error.cause;
+		const stdout = cause && typeof cause === "object" && "stdout" in cause ? String(cause.stdout ?? "") : "";
+		const stderr = cause && typeof cause === "object" && "stderr" in cause ? String(cause.stderr ?? "") : "";
 		const text = `${stdout}${stderr}`;
-		keepPrefix = Boolean(error.cleanupFailure);
+		keepPrefix = "cleanupFailure" in error && Boolean(error.cleanupFailure);
 		if (!keepPrefix && /exited with 77/.test(error.message))
 			code = notRun(log, `the session reported it (${text.trim()})`);
 		else {
