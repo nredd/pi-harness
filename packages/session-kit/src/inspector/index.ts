@@ -123,7 +123,8 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 			)
 			.catch(() => undefined)
 			.finally(() => {
-				if (live === current) live = undefined;
+				// open() cannot replace the live overlay before this finalizer clears it.
+				live = undefined;
 				current.done = undefined;
 				current.finish(current.owner);
 			});
