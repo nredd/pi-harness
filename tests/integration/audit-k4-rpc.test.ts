@@ -2,11 +2,11 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { build } from "esbuild";
 import { expect, test } from "vitest";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
-const repoRoot = resolve(import.meta.dirname, "../../..");
+const repoRoot = resolve(import.meta.dirname, "../..");
 
 test("RPC delivers a goal error as a UI event but not in the next model request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-rpc-", onTestFinished);

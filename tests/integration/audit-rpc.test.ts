@@ -1,16 +1,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, test, vi } from "vitest";
-import memory from "../../memory/src/index.ts";
-import planMode from "../../plan-mode/src/plan-mode.ts";
-import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { GoalStack } from "../../session-kit/tests/host/goal-support.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import memory from "../../packages/memory/src/index.ts";
+import planMode from "../../packages/plan-mode/src/plan-mode.ts";
+import { defaultConfig, FEATURES } from "../../packages/session-kit/src/config.ts";
+import { createSessionKit } from "../../packages/session-kit/src/index.ts";
+import { GoalStack } from "../../packages/session-kit/tests/host/goal-support.ts";
 
 afterEach(() => {
 	vi.unstubAllEnvs();

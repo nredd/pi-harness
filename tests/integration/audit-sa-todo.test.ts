@@ -5,13 +5,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import planMode from "../../plan-mode/src/plan-mode.ts";
-import steps, { PLAN_APPROVED_EVENT } from "../../todo/src/index.ts";
-import { createHarness, fauxAssistantMessage, fauxToolCall } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import planMode from "../../packages/plan-mode/src/plan-mode.ts";
+import steps, { PLAN_APPROVED_EVENT } from "../../packages/todo/src/index.ts";
 
 const end = (o: { lines: Record<string, unknown>[] }) => o.lines.some((line) => line.type === "agent_end");
 

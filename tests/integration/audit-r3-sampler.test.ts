@@ -3,15 +3,15 @@ import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { registerResourceTools } from "../../dev-tools/src/resource/index.ts";
-import { Budget, command, darwinHostMemory, darwinProcesses } from "../../resource-sampler/src/collect.ts";
-import { cpuSnapshot, hostCpu } from "../../resource-sampler/src/counters.ts";
-import { createResourceSampler } from "../../resource-sampler/src/index.ts";
-import { createSamplerSource } from "../../session-kit/src/mon/source.ts";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { registerResourceTools } from "../../packages/dev-tools/src/resource/index.ts";
+import { Budget, command, darwinHostMemory, darwinProcesses } from "../../packages/resource-sampler/src/collect.ts";
+import { cpuSnapshot, hostCpu } from "../../packages/resource-sampler/src/counters.ts";
+import { createResourceSampler } from "../../packages/resource-sampler/src/index.ts";
+import { createSamplerSource } from "../../packages/session-kit/src/mon/source.ts";
 
 function spyStreams() {
 	const stdout: string[] = [];

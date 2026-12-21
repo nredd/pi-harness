@@ -11,12 +11,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, test, vi } from "vitest";
-import compactToolsExtension from "../../compact-tools/src/index.ts";
-import planModeExtension from "../../plan-mode/src/index.ts";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
+import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
+import planModeExtension from "../../packages/plan-mode/src/index.ts";
+import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;

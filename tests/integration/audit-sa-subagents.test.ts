@@ -8,10 +8,10 @@ import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timer
 import { setTimeout as sleep } from "node:timers/promises";
 import { getCurrentTools } from "@earendil-works/pi-ai/compat";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, test, vi } from "vitest";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
+import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;
@@ -142,7 +142,7 @@ test("real subagents: background notice arrives after the parent turn returns", 
 	const observe: ExtensionFactory = (pi) => {
 		pi.events.on("subagents:completed", () => completed.resolve());
 	};
-	const { createSubagentsExtension } = await import("../../subagents/src/index.ts");
+	const { createSubagentsExtension } = await import("../../packages/subagents/src/index.ts");
 	const { h, manager } = await open([
 		createSubagentsExtension({
 			clock: {
@@ -527,7 +527,7 @@ test("real todo + subagents together: /steps is claimed by the fleet as a transi
 	stack = await GoalStack.create();
 	seen.length = 0;
 	stack.registerPhysical([{ provider: "kid", id: "child" }]);
-	const todo = (await import("../../todo/src/index.ts")).default;
+	const todo = (await import("../../packages/todo/src/index.ts")).default;
 	const { h, manager } = await open([todo, await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])]);
 	h.setResponses([
 		tool("update_steps", { steps: [{ title: "overlay-step", status: "pending" }] }),

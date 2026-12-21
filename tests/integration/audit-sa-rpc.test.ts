@@ -5,13 +5,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { createSubagentsExtension } from "../../subagents/src/index.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
 
 const endCount = (o: { lines: Record<string, unknown>[] }) =>
 	o.lines.filter((line) => line.type === "agent_end").length;

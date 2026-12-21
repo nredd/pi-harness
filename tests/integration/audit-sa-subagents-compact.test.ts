@@ -20,12 +20,12 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, test, vi } from "vitest";
-import compactToolsExtension from "../../compact-tools/src/index.ts";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { COMPLETION_ENTRY_TYPE, type CompletionEntryData } from "../../subagents/src/completion-entry.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness, type InteractiveHarness } from "../src/interactive.ts";
+import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
+import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { COMPLETION_ENTRY_TYPE, type CompletionEntryData } from "../../packages/subagents/src/completion-entry.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;

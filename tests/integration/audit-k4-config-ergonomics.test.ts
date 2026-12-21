@@ -2,17 +2,20 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
-import { createSessionKit } from "../../session-kit/src/index.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
+import { createSessionKit } from "../../packages/session-kit/src/index.ts";
+import {
+	onlyFeatures,
+	runPrintCapture,
+} from "../../packages/session-kit/tests/host/transcript-audit/transcript-audit-k4-more-support.ts";
 
-const repoRoot = resolve(import.meta.dirname, "../../..");
+const repoRoot = resolve(import.meta.dirname, "../..");
 
 test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
 	onTestFinished,

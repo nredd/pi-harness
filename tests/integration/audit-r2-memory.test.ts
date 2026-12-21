@@ -2,7 +2,11 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { openProbe, splitContext } from "../../packages/computer-use/tests/host/r2-support.ts";
 import registerMemory, {
 	_clearEmbedInFlight,
 	_clearQmdStatusCaches,
@@ -15,13 +19,9 @@ import registerMemory, {
 	_setQmdAvailable,
 	dailyPath,
 	todayStr,
-} from "../../memory/src/index.ts";
-import planMode from "../../plan-mode/src/plan-mode.ts";
-import todo from "../../todo/src/index.ts";
-import { toolCall } from "../src/faux.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { makeOwnedTempDir, makeTestTempDir } from "../src/temp-dir.ts";
-import { openProbe, splitContext } from "./transcript-audit-r2-support.ts";
+} from "../../packages/memory/src/index.ts";
+import planMode from "../../packages/plan-mode/src/plan-mode.ts";
+import todo from "../../packages/todo/src/index.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 

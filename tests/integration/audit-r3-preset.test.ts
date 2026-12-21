@@ -7,18 +7,22 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { STATUS } from "@nredd/pi-test-lib/terminal";
 import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
-import { USAGE_CHANNEL } from "../../preset/src/footer-quota.ts";
-import { createExpandedFooter } from "../../preset/src/index.ts";
-import { createSubscriptionRouter } from "../../subscription-router/src/index.ts";
-import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../subscription-router/src/usage.ts";
-import { FakeClock } from "../src/clock.ts";
-import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage, registerFauxProvider } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { STATUS } from "../src/terminal.ts";
+import { USAGE_CHANNEL } from "../../packages/preset/src/footer-quota.ts";
+import { createExpandedFooter } from "../../packages/preset/src/index.ts";
+import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
+import {
+	type UsageGetOptions,
+	UsageService,
+	type UsageSnapshot,
+} from "../../packages/subscription-router/src/usage.ts";
 
 function usageSnapshot(provider: "anthropic" | "openai-codex", used: readonly [number, number], now: number) {
 	const names = provider === "anthropic" ? ["five_hour", "seven_day"] : ["5h", "7d"];
@@ -282,7 +286,7 @@ test("preset usage events stay outside transcript, session and requests", async 
 
 test("stock RPC mode does not mount the preset footer or persist its marker", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("audit-r3-rpc-", onTestFinished);
-	const repo = join(import.meta.dirname, "../../..");
+	const repo = join(import.meta.dirname, "../..");
 	const probe = join(root, "rpc-probe.mjs");
 	symlinkSync(join(repo, "node_modules"), join(root, "node_modules"), "dir");
 	const requestFile = join(root, "request.json");

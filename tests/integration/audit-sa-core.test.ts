@@ -6,13 +6,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import subagents from "../../subagents/src/index.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { sandboxAgentDir } from "../src/sandbox.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import subagents from "../../packages/subagents/src/index.ts";
 
 test("subagents S21: get_subagent_result, steer_subagent, stop_subagent render tool rows, persist, and enter next request", async () => {
 	const stack = await GoalStack.create();

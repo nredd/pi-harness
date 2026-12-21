@@ -6,12 +6,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import { createSubagentsExtension } from "../../subagents/src/index.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
+import { GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
 
 for (const mode of ["text", "json"] as const) {
 	test(`subagents S3 real-clock ${mode} mode: runPrintMode returns at parent reply before background child completes`, async () => {

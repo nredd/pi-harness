@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { build } from "esbuild";
 import { expect, test } from "vitest";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
-const repoRoot = resolve(import.meta.dirname, "../../..");
+const repoRoot = resolve(import.meta.dirname, "../..");
 
 test("malformed config reaches a real terminal stderr outside the virtual TUI", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-stderr-", onTestFinished);
