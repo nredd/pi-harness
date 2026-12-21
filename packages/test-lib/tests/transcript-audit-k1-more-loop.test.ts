@@ -275,11 +275,11 @@ test("loop catch stops all loops silently when context throws on tick", async ({
 		await host.submit("/loop 30s synthetic-catch-prompt --max 2");
 		host.harness.setResponses([() => fauxAssistantMessage("arm-it")]);
 		await host.submit("arm");
-		// Now tick throws inside sendUserMessage -> caught silently -> stopAll()
+		// Now tick throws inside sendUserMessage -> stopAll() with a visible diagnostic
 		clock.advance(30_000);
 		await host.settle();
 		expect(errSpy.stderr).toBe("");
-		expect(host.viewport().join("\n")).not.toContain("synthetic stale ctx");
+		expect(host.viewport().join("\n")).toContain("loops stopped: synthetic stale ctx");
 		// Confirm loops were stopped by checking /loop list
 		await host.submit("/loop list");
 		expect(host.viewport().join("\n")).toContain("no loops");

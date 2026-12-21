@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { report } from "../src/report.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../src/inspector-client.ts";
+import { report, reportDiagnostic } from "../src/report.ts";
 
 describe("report fallback routing", () => {
 	afterEach(() => vi.restoreAllMocks());
@@ -40,5 +41,59 @@ describe("report fallback routing", () => {
 			["first", "warning"],
 			["second", "info"],
 		]);
+	});
+
+	it.each(["print", "json", "rpc", "tui"])("reportDiagnostic routes %s without ever calling sendMessage", (mode) => {
+		const notify = vi.fn();
+		const sendMessage = vi.fn();
+		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const pi = { events: { emit: vi.fn() }, sendMessage } as unknown as ExtensionAPI;
+		const ctx = { mode, hasUI: mode === "tui" || mode === "rpc", ui: { notify } } as unknown as ExtensionContext;
+		reportDiagnostic(pi, ctx, "Loops", "loops stopped: boom");
+		expect(sendMessage).not.toHaveBeenCalled();
+		expect(stdout).not.toHaveBeenCalled();
+		if (mode === "print" || mode === "json") {
+			expect(stderr).toHaveBeenCalledWith("loops stopped: boom\n");
+			expect(notify).not.toHaveBeenCalled();
+		} else {
+			expect(notify).toHaveBeenCalledWith("loops stopped: boom", "error");
+			expect(stderr).not.toHaveBeenCalled();
+		}
+	});
+
+	it("reportDiagnostic opens inspector when claimed and falls back to stderr when UI throws", () => {
+		const opened: Array<{ title: string; body: string }> = [];
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const claimPi = {
+			events: {
+				emit: (_event: string, raw: unknown) => {
+					const payload = raw as InspectorOpenPayload;
+					opened.push({ title: payload.title, body: payload.body });
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				},
+			},
+			sendMessage: vi.fn(),
+		} as unknown as ExtensionAPI;
+		const okCtx = { mode: "tui", hasUI: true, ui: { notify: vi.fn() } } as unknown as ExtensionContext;
+		const handle = reportDiagnostic(claimPi, okCtx, "Loops", "loops stopped: boom", "error");
+		expect(handle).toBeDefined();
+		expect(opened).toEqual([{ title: "Loops", body: "loops stopped: boom" }]);
+		expect(okCtx.ui.notify).not.toHaveBeenCalled();
+		expect(stderr).not.toHaveBeenCalled();
+
+		const brokenPi = { events: { emit: vi.fn() }, sendMessage: vi.fn() } as unknown as ExtensionAPI;
+		const brokenCtx = {
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify: () => {
+					throw new Error("stale ui");
+				},
+			},
+		} as unknown as ExtensionContext;
+		expect(INSPECTOR_OPEN_EVENT).toBeTruthy();
+		expect(reportDiagnostic(brokenPi, brokenCtx, "Loops", "loops stopped: boom")).toBeUndefined();
+		expect(stderr).toHaveBeenCalledWith("loops stopped: boom\n");
 	});
 });

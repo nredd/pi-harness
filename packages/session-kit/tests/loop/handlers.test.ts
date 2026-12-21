@@ -224,16 +224,28 @@ describe("lifetime and isolation", () => {
 		expect(fake.notices).toHaveLength(0);
 		expect(fake.sent).toHaveLength(0);
 	});
-	it("stops quietly when the context went stale", async () => {
+	it("stops all loops and reports the error message when the context went stale", async () => {
 		const fake = await boot();
-		await loopCmd(fake, "30s ping");
+		await loopCmd(fake, "30s secret-prompt-body");
 		fake.ctx.isIdle = () => {
 			throw new Error("stale");
 		};
 		await vi.advanceTimersByTimeAsync(30_000);
+		expect(fake.notices.at(-1)).toEqual({ message: "loops stopped: stale", type: "error" });
+		expect(fake.notices.at(-1)?.message).not.toContain("secret-prompt-body");
 		fake.ctx.isIdle = () => true;
 		await vi.advanceTimersByTimeAsync(120_000);
 		expect(fake.sent).toHaveLength(0);
+	});
+	it("reports unknown error when tick throws a blank or non-Error value", async () => {
+		const fake = await boot();
+		await loopCmd(fake, "30s secret-prompt-body");
+		fake.ctx.isIdle = () => {
+			throw "   ";
+		};
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(fake.notices.at(-1)).toEqual({ message: "loops stopped: unknown error", type: "error" });
+		expect(fake.notices.at(-1)?.message).not.toContain("secret-prompt-body");
 	});
 	it("writes no session entries: loops are never persisted", async () => {
 		const fake = await boot();
