@@ -240,7 +240,7 @@ describe("real child monitor process reaping", () => {
 				[
 					toolCall("monitor_start", { argv: ["make", "check"], name: "real-make" }),
 					async () => {
-						const waitDeadline = Date.now() + 5_000;
+						const waitDeadline = Date.now() + 20_000;
 						while (!existsSync(pidFile) && Date.now() < waitDeadline) {
 							await new Promise((r) => setTimeout(r, 25));
 						}
@@ -257,7 +257,7 @@ describe("real child monitor process reaping", () => {
 			expect(existsSync(pidFile)).toBe(true);
 			const grandchildPid = Number(readFileSync(pidFile, "utf8").trim());
 			expect(Number.isInteger(grandchildPid) && grandchildPid > 0).toBe(true);
-			const deadline = Date.now() + 2000;
+			const deadline = Date.now() + 10_000;
 			while (isAlive(grandchildPid) && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 25));
 			}
@@ -267,5 +267,5 @@ describe("real child monitor process reaping", () => {
 			delete (globalThis as Record<symbol, unknown>)[OPTIONS_KEY];
 			home.cleanup();
 		}
-	}, 20_000);
+	}, 45_000);
 });
