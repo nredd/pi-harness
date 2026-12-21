@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { toolCall } from "../src/faux.ts";
@@ -194,7 +194,7 @@ test("extract.ts console.error suppression restores original console.error and c
 });
 
 test("mcp-cli standalone subprocess keeps stdout clean for JSON-RPC and exits cleanly on stdin EOF", () => {
-	const mcpCliPath = join(process.cwd(), "packages/web-access/src/mcp-cli.ts");
+	const mcpCliPath = resolve(import.meta.dirname, "../../web-access/src/mcp-cli.ts");
 	const result = spawnSync(process.execPath, [mcpCliPath], {
 		input: "",
 		encoding: "utf8",

@@ -15,7 +15,7 @@ const load = (path: string) => import(/* @vite-ignore */ new URL(path, import.me
 const index = await load("../../computer-use/src/index.ts");
 const permissions = await load("../../computer-use/src/permissions.ts");
 const platform = await load("../../computer-use/src/platform/index.ts");
-const support = await load("../../computer-use/test/support/fake-desktop.mjs");
+const support = await load("../../computer-use/tests/support/fake-desktop.mjs");
 const registerComputerUse = index.default as (pi: never) => void;
 const { shutdownWarner } = index;
 const { ensurePermissions } = permissions;

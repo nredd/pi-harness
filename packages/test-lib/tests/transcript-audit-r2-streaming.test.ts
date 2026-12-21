@@ -22,7 +22,7 @@ vi.setConfig({ testTimeout: 60_000 });
 // biome-ignore lint/suspicious/noExplicitAny: computer-use sources are checked under their own tsconfig
 const load = (path: string) => import(/* @vite-ignore */ new URL(path, import.meta.url).href) as Promise<any>;
 const index = await load("../../computer-use/src/index.ts");
-const support = await load("../../computer-use/test/support/fake-desktop.mjs");
+const support = await load("../../computer-use/tests/support/fake-desktop.mjs");
 
 for (const [label, line, expected] of [
 	["memory", "/memory entries", /MEMORY\.md has no active entries/],
