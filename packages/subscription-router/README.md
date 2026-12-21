@@ -1281,8 +1281,8 @@ moves.
 Where it measures better:
 
 - Warm moves, in every world that has a warm prompt.
-- Limit hits with the rolling allowance in the steady world, with staggered readings and in the
-  repeated fan-out.
+- Limit hits with the rolling allowance in the steady world and with staggered readings, and (with a
+  fixed allowance, by same-seed direction only) in the repeated fan-out.
 
 Not told apart by range: limit hits in the idle and cold worlds, and the pay-per-token share wherever its
 ranges overlap. A refused prompt is dropped, so a rule that refuses fewer prompts answers more of
