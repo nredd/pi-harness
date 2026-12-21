@@ -1,17 +1,11 @@
 /** r2 transcript audit: pi-computer-use in the stock TUI and print hosts, real extension, scripted platform backend, faux model. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type AgentSessionRuntime,
-	type ExtensionContext,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionContext, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 
@@ -463,25 +457,9 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("print-answer");
 			},
 		]);
-		let stdout = "";
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(((
-			chunk: string | Uint8Array,
-			encodingOrCallback?: unknown,
-			callback?: unknown,
-		) => {
-			stdout += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "find windows" })).toBe(0);
+			const { exitCode, stdout } = await runStockPrint(harness, { mode, initialMessage: "find windows" });
+			expect(exitCode).toBe(0);
 			expect(stdout).toContain("print-answer");
 			if (mode === "text") expect(stdout).not.toContain("find_roots");
 			else expect(stdout).toContain("find_roots");
@@ -490,19 +468,9 @@ for (const mode of ["text", "json"] as const) {
 			expect(outgoing).toContain('"role":"toolResult"');
 			expect(readFileSync(manager.getSessionFile() as string, "utf8")).toContain('"toolName":"find_roots"');
 		} finally {
-			spy.mockRestore();
 			harness.cleanup();
 		}
 	});
-}
-
-function captureWrite(append: (text: string) => void) {
-	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		append(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
 }
 
 function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> {
@@ -546,26 +514,12 @@ test("r2 C5: Linux blocked_apps whitespace warning notifies in TUI and writes st
 				return fauxAssistantMessage("ok-print");
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-			captureWrite((t) => {
-				stdout += t;
-			}),
-		);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-			captureWrite((t) => {
-				stderr += t;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode: "text", initialMessage: "hello-print" })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, {
+				mode: "text",
+				initialMessage: "hello-print",
+			});
+			expect(exitCode).toBe(0);
 			expect(stderr).toContain("pi-computer-use: blocked_apps warning:");
 			expect(stderr).toContain("Linux preserves whitespace");
 			expect(stdout).not.toContain("blocked_apps warning");
@@ -573,8 +527,6 @@ test("r2 C5: Linux blocked_apps whitespace warning notifies in TUI and writes st
 			expect(file && existsSync(file) ? readFileSync(file, "utf8") : "").not.toContain("blocked_apps warning");
 			expect(outgoing).not.toContain("blocked_apps warning");
 		} finally {
-			outSpy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	});

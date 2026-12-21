@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { freezeNativeTimers } from "./native-timers.ts";
+import { freezeNativeTimers } from "../src/native-timers.ts";
 
 it("freezes positive deadlines and preserves native zero-delay turns", async () => {
 	const real = { setTimeout, setInterval };

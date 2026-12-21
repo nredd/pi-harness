@@ -1,13 +1,13 @@
 /** #1899: disposing the host with a background child still running must not throw a stale-ctx error from its completion. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getApiProvider, registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCall } from "@nredd/pi-test-lib/faux";
+import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
 import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { fauxModelsJson } from "../fixtures/faux-models-json.ts";
-import { isolateStackHome, loadExtension, packageDir, startStack } from "./support.ts";
+import { isolateStackHome, loadExtension, startStack } from "./support.ts";
 
 function writeJson(path: string, data: unknown): void {
 	mkdirSync(dirname(path), { recursive: true });
@@ -20,14 +20,7 @@ beforeAll(async () => {
 	home = isolateStackHome();
 	const agentDir = join(home.root, "agent");
 	const faux = registerFauxProvider();
-	const transport = getApiProvider(faux.api);
-	if (!transport) throw new Error(`Missing faux transport '${faux.api}'`);
-	const bridgeKey = Symbol.for("pi-subagents:test-faux-bridge");
-	Reflect.set(globalThis, bridgeKey, new Map([[faux.api, transport]]));
-	const bridge = join(packageDir("subagents"), "tests/fixtures/faux-transport-bridge.mjs");
-	const modelsJson = fauxModelsJson([faux]);
-	writeJson(join(agentDir, "models.json"), modelsJson);
-	writeJson(join(agentDir, "settings.json"), { extensions: [bridge] });
+	const { modelsJson, clearBridge } = configureFauxModels([faux], agentDir);
 	writeJson(join(agentDir, "subagents.json"), {
 		rememberAgents: false,
 		outputTranscript: false,
@@ -52,12 +45,12 @@ beforeAll(async () => {
 			try {
 				cleanup();
 			} finally {
-				Reflect.deleteProperty(globalThis, bridgeKey);
+				clearBridge();
 				faux.unregister();
 			}
 		};
 	} catch (error) {
-		Reflect.deleteProperty(globalThis, bridgeKey);
+		clearBridge();
 		faux.unregister();
 		throw error;
 	}

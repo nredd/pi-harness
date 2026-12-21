@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { registerCollector } from "../../src/collectors.ts";
@@ -112,32 +112,15 @@ test.each(["text", "json"] as const)("buffered denial diagnostics use stderr in 
 		extensionFactories: [factory],
 	});
 	harness.setResponses([fauxAssistantMessage("synthetic-denial-answer")]);
-	let stdout = "";
-	const out = vi.spyOn(process.stdout, "write").mockImplementation(((
-		chunk: string | Uint8Array,
-		...rest: unknown[]
-	) => {
-		stdout += String(chunk);
-		for (const arg of rest) if (typeof arg === "function") (arg as () => void)();
-		return true;
-	}) as typeof process.stdout.write);
-	const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
-		expect(await runPrintMode(runtime, { mode, initialMessage: "hello" })).toBe(0);
+		const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "hello" });
+		expect(exitCode).toBe(0);
 		expect(stdout).toContain("synthetic-denial-answer");
-		expect(err.mock.calls.map((call) => String(call[0]))).toEqual([`${store}\n`, `${marker}\n`]);
+		expect(stderr).toBe(`${store}\n${marker}\n`);
 		expect(stdout).not.toContain(store);
 		expect(stdout).not.toContain(marker);
 		expect(JSON.stringify(harness.sessionManager.getEntries())).not.toContain(store);
 	} finally {
-		out.mockRestore();
-		err.mockRestore();
 		harness.cleanup();
 		faux.unregister();
 	}
@@ -433,44 +416,28 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("synthetic-answer");
 			},
 		]);
-		let stdout = "";
-		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			stdout += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
-		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
 			// `/router status` is a command: its notify is a no-op in print and JSON mode.
-			expect(await runPrintMode(runtime, { mode, initialMessage: "/router status" })).toBe(0);
-			expect(stdout).not.toContain("router/spike");
-			expect(stdout).not.toContain("synthetic-bad-config");
-			stdout = "";
-			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-question" })).toBe(0);
-			expect(stdout).toContain("synthetic-answer");
-			expect(stdout).not.toContain("synthetic-bad-config");
+			const statusRun = await runStockPrint(harness, { mode, initialMessage: "/router status" });
+			expect(statusRun.exitCode).toBe(0);
+			expect(statusRun.stdout).not.toContain("router/spike");
+			expect(statusRun.stdout).not.toContain("synthetic-bad-config");
+			const questionRun = await runStockPrint(harness, { mode, initialMessage: "synthetic-question" });
+			expect(questionRun.exitCode).toBe(0);
+			expect(questionRun.stdout).toContain("synthetic-answer");
+			expect(questionRun.stdout).not.toContain("synthetic-bad-config");
 			// JSON mode streams stock's system message event, which carries the `subscription_usage` section.
-			expect(stdout.includes("Treat usage as decision support")).toBe(mode === "json");
-			expect(stdout).not.toContain("router:decision");
+			expect(questionRun.stdout.includes("Treat usage as decision support")).toBe(mode === "json");
+			expect(questionRun.stdout).not.toContain("router:decision");
 			expect(outgoing).toContain("Treat usage as decision support");
 			expect(outgoing).not.toContain("synthetic-bad-config");
-			expect(stderr.mock.calls.map((call) => String(call[0])).join("")).not.toContain("subscription-router");
+			expect(statusRun.stderr + questionRun.stderr).not.toContain("subscription-router");
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("session file missing");
 			const persisted = readFileSync(file, "utf8");
 			expect(persisted).not.toContain("synthetic-bad-config");
 			expect(persisted).not.toContain("router/spike");
 		} finally {
-			stderr.mockRestore();
-			spy.mockRestore();
 			harness.cleanup();
 		}
 	});

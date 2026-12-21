@@ -2,10 +2,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type AgentSessionRuntime, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, test, vi } from "vitest";
 import { registerCollector } from "../../src/collectors.ts";
@@ -69,34 +69,15 @@ test("r4 R4-02: auto config with zero matching models across PRT, JSN, and RPC",
 				return fauxAssistantMessage(`r4-02-${mode}`);
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-			captureWrite((t) => {
-				stdout += t;
-			}),
-		);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-			captureWrite((t) => {
-				stderr += t;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "hello" })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "hello" });
+			expect(exitCode).toBe(0);
 			expect(stdout).not.toContain(needle);
 			expect(stderr).toBe("");
 			const file = manager.getSessionFile();
 			expect(file && existsSync(file) ? readFileSync(file, "utf8") : "").not.toContain(needle);
 			expect(outgoing).not.toContain(needle);
 		} finally {
-			outSpy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	}
@@ -150,28 +131,13 @@ test("r4 R4-10: /router refresh, explain, reset, and unknown subcommands in PRT,
 				return fauxAssistantMessage(`r4-10-${mode}`);
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-			captureWrite((t) => {
-				stdout += t;
-			}),
-		);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-			captureWrite((t) => {
-				stderr += t;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: cmds[0], messages: [...cmds.slice(1), "hi"] })).toBe(
-				0,
-			);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, {
+				mode,
+				initialMessage: cmds[0],
+				messages: [...cmds.slice(1), "hi"],
+			});
+			expect(exitCode).toBe(0);
 			expect(stdout).not.toContain("bogus-action");
 			expect(stdout).not.toContain("router/spike");
 			expect(stderr).toBe("");
@@ -180,8 +146,6 @@ test("r4 R4-10: /router refresh, explain, reset, and unknown subcommands in PRT,
 			expect(persisted).not.toContain("bogus-action");
 			expect(outgoing).not.toContain("bogus-action");
 		} finally {
-			outSpy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	}

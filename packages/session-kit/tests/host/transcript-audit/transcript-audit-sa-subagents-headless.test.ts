@@ -2,14 +2,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { afterEach, expect, test, vi } from "vitest";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
+import { afterEach, expect, test } from "vitest";
 import { GoalStack, tool } from "../goal-support.ts";
 
 let stack: GoalStack;
 afterEach(async () => {
-	vi.restoreAllMocks();
 	await stack?.cleanup();
 });
 
@@ -39,25 +39,7 @@ async function run(
 	try {
 		harness.setResponses(responses(harness) as never);
 
-		let stdout = "";
-		let stderr = "";
-		vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
-			stdout += String(chunk);
-			const done = typeof a === "function" ? a : b;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write);
-		vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
-			stderr += String(chunk);
-			return true;
-		}) as typeof process.stderr.write);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
-		const code = await runPrintMode(runtime, { mode, initialMessage: prompt });
+		const { exitCode: code, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: prompt });
 		const stdoutAtReturn = stdout;
 		const file = manager.getSessionFile() as string;
 		// The outbox timer rides the stack's fake clock: wait for the background child to finish

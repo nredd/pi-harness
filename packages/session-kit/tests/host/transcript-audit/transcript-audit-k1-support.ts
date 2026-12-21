@@ -1,13 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type AgentSessionRuntime,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
-import { runStockRpc, type StockRpcCommand, type StockRpcOutput } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc, type StockRpcCommand, type StockRpcOutput } from "@nredd/pi-test-lib/stock-rpc";
 import { vi } from "vitest";
 import { defaultConfig, FEATURES, type Feature } from "../../../src/config.ts";
 import { createSessionKit, type SessionKitOptions } from "../../../src/index.ts";
@@ -131,25 +126,25 @@ export async function runHeadless(mode: "text" | "json", options: HeadlessOption
 		]);
 	}
 	if (options.setup) await options.setup(harness);
-	const spy = spyStreams();
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
 		const [first = "", ...rest] = options.commands;
-		const code = await runPrintMode(runtime, { mode, initialMessage: first, messages: rest });
+		const {
+			exitCode: code,
+			stdout,
+			stderr,
+		} = await runStockPrint(harness, {
+			mode,
+			initialMessage: first,
+			messages: rest,
+		});
 		return {
-			stdout: spy.stdout,
-			stderr: spy.stderr,
+			stdout,
+			stderr,
 			persisted: manager.getSessionFile() ? readSession(manager) : "",
 			requests,
 			code,
 		};
 	} finally {
-		spy.restore();
 		harness.cleanup();
 	}
 }

@@ -3,13 +3,13 @@
  * S16 runWorkflowFlag / resolveWorkflowCollisions (TUI notify + headless stderr),
  * and S24 scheduler end-to-end fire.
  */
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runInPty } from "@nredd/pi-test-lib/pty-probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
@@ -39,27 +39,7 @@ try {
   await host.dispose();
 }
 `;
-	const ptyRunner = `
-import os, pty, sys
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp("bun", ["bun", "--eval", sys.argv[1]])
-try:
-    while True:
-        data = os.read(fd, 65536)
-        if not data:
-            break
-        sys.stdout.buffer.write(data)
-except OSError:
-    pass
-_, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status))
-`;
-	const terminal = execFileSync("python3", ["-c", ptyRunner, program], {
-		cwd: root,
-		encoding: "utf8",
-		timeout: 20_000,
-	});
+	const terminal = runInPty("bun", ["--eval", program], { repoRoot, cwd: root });
 	// Diagnostics now route through the mode-aware helper: the warning is rendered in the TUI
 	// (notify) and no longer bleeds raw onto the real terminal outside the viewport.
 	expect(terminal).not.toContain("[pi-subagents]");

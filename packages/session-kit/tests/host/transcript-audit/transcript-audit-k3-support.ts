@@ -1,11 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
-import { vi } from "vitest";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
 import { assistantLine, at, sessionFile } from "../../fixtures/stats/fixtures.ts";
@@ -72,36 +71,6 @@ export interface Observed {
 	lines: Record<string, unknown>[];
 }
 
-function capture(append: (text: string) => void) {
-	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		append(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
-}
-
-function spies() {
-	const seen = { stdout: "", stderr: "" };
-	const out = vi.spyOn(process.stdout, "write").mockImplementation(
-		capture((text) => {
-			seen.stdout += text;
-		}),
-	);
-	const err = vi.spyOn(process.stderr, "write").mockImplementation(
-		capture((text) => {
-			seen.stderr += text;
-		}),
-	);
-	return {
-		seen,
-		restore() {
-			out.mockRestore();
-			err.mockRestore();
-		},
-	};
-}
-
 function read(manager: SessionManager): string {
 	const file = manager.getSessionFile();
 	if (!file) throw new Error("session file missing");
@@ -130,20 +99,20 @@ export async function runHeadless(mode: "text" | "json", { root, features, comma
 			return fauxAssistantMessage("synthetic-answer");
 		},
 	]);
-	const spy = spies();
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
 		const [first = "", ...rest] = commands;
-		const code = await runPrintMode(runtime, { mode, initialMessage: first, messages: [...rest, QUESTION] });
+		const {
+			exitCode: code,
+			stdout,
+			stderr,
+		} = await runStockPrint(harness, {
+			mode,
+			initialMessage: first,
+			messages: [...rest, QUESTION],
+		});
 		if (code !== 0) throw new Error(`print mode exited ${code}`);
-		return { ...spy.seen, persisted: read(manager), outgoing, lines: [] };
+		return { stdout, stderr, persisted: read(manager), outgoing, lines: [] };
 	} finally {
-		spy.restore();
 		harness.cleanup();
 	}
 }

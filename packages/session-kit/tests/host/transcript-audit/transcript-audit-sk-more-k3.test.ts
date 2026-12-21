@@ -1,25 +1,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { type Clock, realClock } from "../../../src/clock.ts";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
 import { kit, QUESTION, repo, seedUsage, tui } from "./transcript-audit-k3-support.ts";
-
-function capture(append: (text: string) => void) {
-	return ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-		append(String(chunk));
-		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-		if (typeof done === "function") done();
-		return true;
-	}) as typeof process.stdout.write;
-}
 
 function throwingClock(message: string): Clock {
 	return {
@@ -87,31 +78,23 @@ test("k3 P10 cross-mode resume: JSON-mode /diff and /stats custom messages rende
 		extensionFactories: [kit(root, "diff", "stats")],
 	});
 	harness.setResponses([() => fauxAssistantMessage("flush-session")]);
-	const stderrChunks: string[] = [];
-	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(capture(() => {}));
-	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(capture((text) => stderrChunks.push(text)));
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	let sessionFile: string;
+	let stderrText = "";
 	try {
-		const code = await runPrintMode(runtime, {
+		const { exitCode: code, stderr } = await runStockPrint(harness, {
 			mode: "json",
 			initialMessage: "/diff",
 			messages: ["/stats", "flush-turn"],
 		});
+		stderrText = stderr;
 		expect(code).toBe(0);
 		const file = manager.getSessionFile();
 		if (!file) throw new Error("session file missing");
 		sessionFile = file;
 	} finally {
-		outSpy.mockRestore();
-		errSpy.mockRestore();
 		harness.cleanup();
 	}
+	const stderrChunks = stderrText ? [stderrText] : [];
 
 	const persisted = readFileSync(sessionFile, "utf8");
 	expect(persisted).toContain("session-kit:diff");
@@ -197,26 +180,13 @@ test("k3 P14: /stats loader throw across TUI, print, JSON, and RPC", async ({ on
 				return fauxAssistantMessage("ok");
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(
-			capture((text) => {
-				stdout += text;
-			}),
-		);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(
-			capture((text) => {
-				stderr += text;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "/stats", messages: [QUESTION] })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, {
+				mode,
+				initialMessage: "/stats",
+				messages: [QUESTION],
+			});
+			expect(exitCode).toBe(0);
 			const file = manager.getSessionFile();
 			const persisted = file ? readFileSync(file, "utf8") : "";
 			if (mode === "text") {
@@ -233,8 +203,6 @@ test("k3 P14: /stats loader throw across TUI, print, JSON, and RPC", async ({ on
 				expect(outgoing).toContain(marker);
 			}
 		} finally {
-			outSpy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	}

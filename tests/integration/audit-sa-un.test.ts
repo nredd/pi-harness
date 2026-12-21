@@ -5,9 +5,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
@@ -37,14 +38,6 @@ for (const mode of ["text", "json"] as const) {
 			// Real system clock (no FakeClock passed to subagents).
 			extensionFactories: [createSubagentsExtension({}), stack.router([{ provider: "kid", id: "child" }])],
 		});
-		let stdout = "";
-		const origWrite = process.stdout.write.bind(process.stdout);
-		process.stdout.write = ((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
-			stdout += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-			const done = typeof a === "function" ? a : b;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
 		try {
 			harness.setResponses([
 				tool("Agent", {
@@ -57,15 +50,8 @@ for (const mode of ["text", "json"] as const) {
 				fauxAssistantMessage("PARENT_SETTLED_BEFORE_CHILD"),
 				fauxAssistantMessage("LATE_NOTICE_TURN"),
 			]);
-			const runtime = {
-				session: harness.session,
-				setRebindSession() {},
-				takeUnreportedDiagnostics: () => [],
-				dispose: async () => {},
-			} as unknown as AgentSessionRuntime;
 
-			await runPrintMode(runtime, { mode, initialMessage: "launch bg child" });
-			const stdoutAtReturn = stdout;
+			const { stdout: stdoutAtReturn } = await runStockPrint(harness, { mode, initialMessage: "launch bg child" });
 			const file = manager.getSessionFile() as string;
 			const persistedAtReturn = existsSync(file) ? readFileSync(file, "utf8") : "";
 
@@ -76,12 +62,25 @@ for (const mode of ["text", "json"] as const) {
 			expect(persistedAtReturn).not.toContain('"customType":"subagent-notification"');
 
 			// Wait for the real-clock child to complete (subagents:record status:completed) plus >2x NOTIFICATION_HOLD_MS (200ms).
-			for (let i = 0; i < 30; i += 1) {
-				const cur = existsSync(file) ? readFileSync(file, "utf8") : "";
-				if (cur.includes("REAL_CLOCK_BG_CHILD_DONE")) break;
-				await sleep(50);
+			let lateStdout = "";
+			const origWrite = process.stdout.write.bind(process.stdout);
+			process.stdout.write = ((chunk: string | Uint8Array, a?: unknown, b?: unknown) => {
+				lateStdout += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+				const done = typeof a === "function" ? a : b;
+				if (typeof done === "function") done();
+				return true;
+			}) as typeof process.stdout.write;
+			try {
+				for (let i = 0; i < 30; i += 1) {
+					const cur = existsSync(file) ? readFileSync(file, "utf8") : "";
+					if (cur.includes("REAL_CLOCK_BG_CHILD_DONE")) break;
+					await sleep(50);
+				}
+				await sleep(500);
+			} finally {
+				process.stdout.write = origWrite;
 			}
-			await sleep(500);
+			const stdout = stdoutAtReturn + lateStdout;
 			const persistedAfterWait = existsSync(file) ? readFileSync(file, "utf8") : "";
 			// Real-clock finding: subagents:record (completed) is persisted, but no subagent-notification
 			// or follow-up turn fires after runPrintMode has already returned, and stdout stays clean.

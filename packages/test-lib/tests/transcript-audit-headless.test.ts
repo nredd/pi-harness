@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
-import { expect, test, vi } from "vitest";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { expect, test } from "vitest";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
+import { runStockPrint } from "../src/stock-rpc.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
 for (const mode of ["text", "json"] as const) {
@@ -35,22 +36,9 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("synthetic-answer");
 			},
 		]);
-		let stdout = "";
-		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			stdout += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write;
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-question" })).toBe(0);
+			const { exitCode, stdout } = await runStockPrint(harness, { mode, initialMessage: "synthetic-question" });
+			expect(exitCode).toBe(0);
 			expect(stdout).toContain("synthetic-answer");
 			if (mode === "json") {
 				expect(stdout).toContain("synthetic-visible");
@@ -70,7 +58,6 @@ for (const mode of ["text", "json"] as const) {
 			expect(persisted).toContain("synthetic-hidden");
 			expect(persisted).not.toContain("synthetic-notification");
 		} finally {
-			spy.mockRestore();
 			harness.cleanup();
 		}
 	});
