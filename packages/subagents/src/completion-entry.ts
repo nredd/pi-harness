@@ -61,17 +61,17 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
  * - Otherwise, the entry renderer falls back to a standalone notification block.
  */
 export class CompletionPresentationRouter {
-	private readonly rows = new Map<string, Set<() => void>>();
+	private readonly rows = new Map<string, Map<string, () => void>>();
 	private readonly completions = new Map<string, CompletionEntryData>();
 
-	/** Record a visible `Agent` row's invalidate callback for `agentId`. */
-	registerRow(agentId: string, invalidate: () => void): void {
+	/** Record a visible `Agent` row's invalidate callback for `agentId`, keyed by stable `rowKey` (`toolCallId`). */
+	registerRow(agentId: string, rowKey: string, invalidate: () => void): void {
 		let targets = this.rows.get(agentId);
 		if (!targets) {
-			targets = new Set();
+			targets = new Map();
 			this.rows.set(agentId, targets);
 		}
-		targets.add(invalidate);
+		targets.set(rowKey, invalidate);
 	}
 
 	/** Whether at least one visible `Agent` row is registered for `agentId`. */
@@ -88,7 +88,9 @@ export class CompletionPresentationRouter {
 		const targets = this.rows.get(data.agentId);
 		if (!targets || targets.size === 0) return false;
 		this.completions.set(data.agentId, data);
-		for (const invalidate of targets) invalidate();
+		// Snapshot before invalidating: stock ToolExecutionComponent.invalidate()
+		// synchronously calls renderResult(), which re-registers a fresh callback.
+		for (const invalidate of [...targets.values()]) invalidate();
 		return true;
 	}
 

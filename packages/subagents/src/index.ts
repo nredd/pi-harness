@@ -3014,7 +3014,11 @@ Terse command-style prompts produce shallow, generic work.
 
 			const isProbe = (renderContext as { probe?: boolean }).probe === true;
 			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
-				completionRouter.registerRow(details.agentId, renderContext.invalidate);
+				completionRouter.registerRow(
+					details.agentId,
+					renderContext.toolCallId ?? details.agentId,
+					renderContext.invalidate,
+				);
 			}
 			keepRowTicking(renderContext, details, agentRowLive, clock);
 			return wrapResult(

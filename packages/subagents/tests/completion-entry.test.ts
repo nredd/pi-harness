@@ -209,8 +209,13 @@ describe("completion presentation entry", () => {
 		expect(router.isStandaloneEntry(entry)).toBe(true);
 		expect(router.isStandaloneEntry(null)).toBe(false);
 
-		router.registerRow("a1", inv1);
-		router.registerRow("a1", inv2);
+		router.registerRow("a1", "call-1", inv1);
+		router.registerRow("a1", "call-2", inv2);
+		// Re-registering the same rowKey during invalidate() must replace, not loop.
+		router.registerRow("a1", "call-1", () => {
+			inv1();
+			router.registerRow("a1", "call-1", vi.fn());
+		});
 		expect(router.hasRow("a1")).toBe(true);
 		expect(router.isStandaloneEntry(entry)).toBe(false);
 		expect(router.route(entry)).toBe(true);
