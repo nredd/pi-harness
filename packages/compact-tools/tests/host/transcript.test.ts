@@ -820,7 +820,7 @@ function quietAgentFactory(
 		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
 			if (!isBlockRowsQuery(query)) return;
 			query.register("Agent", (ctx) => {
-				if (ctx.isError) return false;
+				if (ctx.isError || ctx.expanded) return false;
 				const details = ctx.result?.details as { status?: string } | undefined;
 				return details?.status !== "error";
 			});
@@ -913,26 +913,137 @@ it("detaches a failed Agent with a blank before it and matches reload", async ()
 	await expectSameAfterReload(host);
 });
 
-it("expanded view (ctrl+o) has no blank between block members and one blank after the block, matching reload", async () => {
+it("expanded Agent row (ctrl+o) is NOT a block member and renders standalone, matching reload and re-joining on collapse", async () => {
 	const stage = await open({ factories: [quietAgentFactory()] });
 	const { host } = stage;
 	host.harness.setResponses([read("a.txt"), calls(call("Agent", { task: "scan" })), read("b.txt"), turn("DONE")]);
 	await host.submit("go");
+	expect(transcript(host).slice(-6)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  scan",
+		"   ● Read b.txt",
+		"",
+		" DONE",
+	]);
+
+	// Expand with ctrl+o: Agent is no longer quiet, so it leaves the block and renders standalone.
 	host.input("\x0f");
 	await host.settle();
 	const rows = transcript(host);
-	const doneIndex = rows.indexOf(" DONE");
-	expect(doneIndex).toBeGreaterThan(2);
-	// Exactly one blank before DONE, and no blank between the Agent row and the Read b.txt row.
-	expect(rows[doneIndex - 1]).toBe("");
-	expect(rows[doneIndex - 2]).not.toBe("");
 	const agentIndex = rows.findIndex((row) => row.includes("▾ Explore  scan"));
 	expect(agentIndex).toBeGreaterThan(0);
+	expect(rows[agentIndex - 1]).toBe("");
 	expect(rows[agentIndex + 1]).toContain("done scan");
-	expect(rows[agentIndex + 2]).not.toBe("");
-	// Live includes Pi's transient "Tool output: expanded" status line below DONE; reload preserves the block above it.
+	expect(rows[agentIndex + 2]).toBe("");
+	// Live includes Pi's transient "Tool output: expanded" status line below DONE; reload preserves the layout above it.
 	const liveWithoutToast = painted(host).slice(0, -2);
 	expect(await reload(host)).toEqual(liveWithoutToast);
+
+	// Collapse back with ctrl+o: Agent is quiet again and re-joins the block.
+	host.input("\x0f");
+	await host.settle();
+	const collapsedRows = transcript(host);
+	const readAIndex = collapsedRows.indexOf("   ● Read a.txt");
+	expect(readAIndex).toBeGreaterThan(0);
+	expect(collapsedRows.slice(readAIndex - 1, readAIndex + 4)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● Explore  scan",
+		"   ● Read b.txt",
+		"",
+	]);
+});
+
+it("pending plan_mode_question awaiting an answer is NOT a block member; once answered it joins the block and matches reload", async () => {
+	let answerQuestion!: () => void;
+	const pending = new Promise<void>((resolve) => {
+		answerQuestion = resolve;
+	});
+	let questionStarted!: () => void;
+	const started = new Promise<void>((resolve) => {
+		questionStarted = resolve;
+	});
+
+	const planQuestionFactory = (pi: ExtensionAPI) => {
+		pi.events.on(BLOCK_ROWS_QUERY_EVENT, (query) => {
+			if (!isBlockRowsQuery(query)) return;
+			query.register("plan_mode_question", (ctx) => {
+				if (ctx.isError || ctx.expanded) return false;
+				return ctx.isPartial !== true && ctx.result !== undefined;
+			});
+		});
+		pi.registerTool({
+			name: "plan_mode_question",
+			label: "Plan Question",
+			description: "Ask a plan question",
+			parameters: Type.Object({ header: Type.String() }),
+			renderShell: "self",
+			async execute(_id, params) {
+				const { header } = params as { header: string };
+				questionStarted();
+				await pending;
+				return {
+					content: [{ type: "text" as const, text: `${header} -> Small` }],
+					details: { answered: true, summary: `${header} → Small` },
+				};
+			},
+			renderCall(args, _theme, ctx) {
+				const header = String((args as { header?: unknown }).header ?? "");
+				const s = ctx.state as { summary?: string };
+				return {
+					render: () => [`   ${ctx.isPartial ? "○" : "●"} plan question · ${s.summary ?? header}`],
+					invalidate() {},
+				};
+			},
+			renderResult(result, _opts, _theme, ctx) {
+				const s = ctx.state as { summary?: string };
+				const details = result.details as { summary?: string } | undefined;
+				if (details?.summary) s.summary = details.summary;
+				return {
+					render: () => [],
+					invalidate() {},
+				};
+			},
+		});
+	};
+
+	const stage = await open({ factories: [planQuestionFactory] });
+	const { host } = stage;
+	host.harness.setResponses([
+		read("a.txt"),
+		calls(call("plan_mode_question", { header: "Scope" })),
+		read("b.txt"),
+		turn("DONE"),
+	]);
+
+	const submitting = host.harness.session.prompt("go");
+	try {
+		await started;
+		await host.settle();
+
+		// While awaiting the user's answer, plan_mode_question is NOT a block member: blank line separates it from Read a.txt.
+		const pendingRows = host.viewport().map((row) => row.trimEnd());
+		const pendingReadA = pendingRows.findIndex((row) => row.includes("Read a.txt"));
+		expect(pendingReadA).toBeGreaterThan(0);
+		expect(pendingRows[pendingReadA + 1]).toBe("");
+		expect(pendingRows[pendingReadA + 2]).toContain("plan question · Scope");
+	} finally {
+		answerQuestion();
+		await submitting;
+	}
+	await host.settle();
+	const finalRows = transcript(host);
+	const readAIndex = finalRows.indexOf("   ● Read a.txt");
+	expect(readAIndex).toBeGreaterThan(0);
+	expect(finalRows.slice(readAIndex - 1, readAIndex + 4)).toEqual([
+		"",
+		"   ● Read a.txt",
+		"   ● plan question · Scope → Small",
+		"   ● Read b.txt",
+		"",
+	]);
+	await expectSameAfterReload(host);
 });
 
 it("ticking Agent inside a block repaints the head and keeps rows in place", async () => {

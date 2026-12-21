@@ -40,6 +40,8 @@ export interface GroupMember {
 	invalidate?: () => void;
 	group?: ToolGroup;
 	detached: boolean;
+	/** Temporarily excluded from its group (e.g. expanded view or pending interactive prompt). */
+	suspended?: boolean;
 	hasImage: boolean;
 	/** Read from the saved transcript, so it can never be running. */
 	restored?: boolean;
@@ -376,24 +378,40 @@ export function attachMember(
 	member.invalidate = context.invalidate;
 }
 
+/** Return the contiguous run of non-detached, non-suspended members containing `member`. */
+export function activeRun(member: GroupMember | undefined): GroupMember[] {
+	if (!member || member.detached || member.suspended || !member.group) return [];
+	const members = member.group.members;
+	const index = members.indexOf(member);
+	let start = index;
+	while (start > 0 && !members[start - 1]?.detached && !members[start - 1]?.suspended) start--;
+	let end = index + 1;
+	while (end < members.length && !members[end]?.detached && !members[end]?.suspended) end++;
+	return members.slice(start, end);
+}
+
+/** Temporarily suspend or resume a member without permanently splitting its group. */
+export function setMemberSuspended(member: GroupMember | undefined, suspended: boolean): void {
+	if (!member || member.detached || Boolean(member.suspended) === suspended) return;
+	member.suspended = suspended;
+	requestGroupRender(member.group);
+}
+
 /** Return the active multi-member group for `member`, or `undefined` when standalone. */
 export function activeGroup(member: GroupMember | undefined): ToolGroup | undefined {
-	if (!member || member.detached) return undefined;
-	const group = member.group;
-	if (!group || group.members.length < 2) return undefined;
-	return group;
+	return activeRun(member).length >= 2 ? member?.group : undefined;
 }
 
 /** Return whether `member` is the painting head of its active group. */
 export function isGroupHead(member: GroupMember | undefined): boolean {
-	const group = activeGroup(member);
-	return Boolean(group && group.members[0] === member);
+	const run = activeRun(member);
+	return run.length >= 2 && run[0] === member;
 }
 
 /** Return whether `member` is hidden behind another member's active group card. */
 export function isHiddenMember(member: GroupMember | undefined): boolean {
-	const group = activeGroup(member);
-	return Boolean(group && group.members[0] !== member);
+	const run = activeRun(member);
+	return run.length >= 2 && run[0] !== member;
 }
 
 /** Record an incoming tool result, detaching image-bearing or errored members and repainting the group head. */
@@ -407,6 +425,11 @@ export function noteResult(member: GroupMember | undefined, hasImage: boolean, i
 	// A streaming result is not the end of the call, and a restored row is painted long after it.
 	// The result message sets the exact time.
 	if (!member.restored && isSettled(member.state)) member.finishedAt ??= Date.now();
+	const run = activeRun(member);
+	if (run.length >= 2 && run[0] !== member) {
+		scheduleInvalidate(run[0]);
+		return;
+	}
 	requestHeadRender(member.group);
 }
 

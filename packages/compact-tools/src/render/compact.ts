@@ -12,12 +12,12 @@ import {
 	activeGroup,
 	attachMember,
 	beginTool,
-	detachFrom,
 	isGroupHead,
 	isHistoricalCall,
 	memberOf,
 	noteResult,
 	requestHeadRender,
+	setMemberSuspended,
 	syncTranscriptBoundaries,
 	trackRenderedRow,
 } from "../grouping.ts";
@@ -222,7 +222,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 				const group = activeGroup(member);
 				if (group) {
 					if (!isGroupHead(member)) return ZERO;
-					return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
+					return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate(), member);
 				}
 
 				const paint = (text: string) => theme.bg(backgroundToken(context, state), text);
@@ -411,13 +411,13 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 				const exportSnapshot = isExportCall(context);
 				if (exportSnapshot) state.exportSnapshot = true;
 				const member = exportSnapshot ? undefined : bindRowMember(toolName, args, state, context, base);
-				if (member && !checkBlockRowJoinable(toolName, args, state, context)) {
-					detachFrom(member);
+				if (member) {
+					setMemberSuspended(member, !checkBlockRowJoinable(toolName, args, state, context));
 				}
 				const group = activeGroup(member);
 				if (group) {
 					if (isGroupHead(member)) {
-						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate());
+						return new GroupCard(group, theme, context.expanded, context.outputPad, () => context.invalidate(), member);
 					}
 					requestHeadRender(group);
 					return ZERO;
@@ -447,9 +447,12 @@ function createBlockRowRenderers(toolName: string, base: ToolRenderers): ToolRen
 
 				const hasImage = result.content.some((part) => part.type === "image");
 				const joinable = checkBlockRowJoinable(toolName, context.args ?? member?.args, state, context);
-				const blocked = hasImage || context.isError || !joinable;
-				if (changed || blocked) {
-					noteResult(member, hasImage, context.isError || !joinable);
+				const permanentBlock = hasImage || context.isError || (!joinable && !partial && !context.expanded);
+				if (member && !permanentBlock) {
+					setMemberSuspended(member, !joinable);
+				}
+				if (changed || permanentBlock) {
+					noteResult(member, hasImage, permanentBlock);
 				}
 
 				const group = activeGroup(member);

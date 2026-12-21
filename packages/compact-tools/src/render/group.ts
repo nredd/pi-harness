@@ -4,6 +4,7 @@ import { stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil
 import { getConfig } from "../config.ts";
 import {
 	activeGroup,
+	activeRun,
 	type GroupMember,
 	isHistoricalCall,
 	type MemberViewCache,
@@ -628,14 +629,23 @@ export class GroupCard implements Component {
 	private readonly expanded: boolean;
 	private readonly pad: number;
 	private readonly onInvalidate?: () => void;
+	private readonly head?: GroupMember;
 	private readonly runtime: CompactRuntime;
 
-	constructor(group: ToolGroup, theme: Theme, expanded: boolean, pad = 0, onInvalidate?: () => void) {
+	constructor(
+		group: ToolGroup,
+		theme: Theme,
+		expanded: boolean,
+		pad = 0,
+		onInvalidate?: () => void,
+		head?: GroupMember,
+	) {
 		this.group = group;
 		this.theme = theme;
 		this.expanded = expanded;
 		this.pad = pad;
 		this.onInvalidate = onInvalidate;
+		this.head = head;
 		this.runtime = currentRuntime();
 	}
 
@@ -643,7 +653,7 @@ export class GroupCard implements Component {
 		return withRuntime(this.runtime, () => {
 			// Pi can insert an entry above a paused stream with no message event.
 			syncStreamingGroup(this.group);
-			const members = groupMembers(this.group);
+			const members = this.head ? activeRun(this.head) : groupMembers(this.group);
 			this.rowTargets.clear();
 			if (members.length < 2) return [];
 			const innerWidth = Math.max(1, width - this.pad * 2);
