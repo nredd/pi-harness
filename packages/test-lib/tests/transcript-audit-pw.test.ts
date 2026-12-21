@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
+import { deferred } from "../src/deferred.ts";
 import { toolCall } from "../src/faux.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
@@ -79,6 +80,38 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		expect(host.viewport().join("\n")).toContain("Not found");
 		expect(readFileSync(file, "utf8")).toContain("synthetic-missing-response");
 		expect(retrievalRequest).toContain("synthetic-missing-response");
+		const started = deferred<void>();
+		const release = deferred<void>();
+		let streamingRequest = "";
+		host.harness.setResponses([
+			(context) => {
+				streamingRequest = JSON.stringify(context);
+				started.resolve();
+				return release.promise.then(() => fauxAssistantMessage("synthetic streaming answer"));
+			},
+		]);
+		const streaming = host.submit("synthetic streaming question");
+		try {
+			await started.promise;
+			await host.harness.session.prompt("/curator on");
+		} finally {
+			release.resolve();
+		}
+		await streaming;
+		expect(streamingRequest).not.toContain("Curator enabled");
+		expect(readFileSync(file, "utf8")).toContain("Curator enabled");
+		expect(host.viewport().join("\n")).toContain("Curator enabled");
+		let afterStreaming = "";
+		host.harness.setResponses([
+			(context) => {
+				afterStreaming = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic post-stream answer");
+			},
+		]);
+		await host.submit("synthetic post-stream question");
+		expect(afterStreaming).toContain("Curator enabled");
+		await host.harness.session.reload();
+		expect(JSON.stringify(manager.getBranch())).toContain("Curator enabled");
 	} finally {
 		await host.dispose();
 	}
