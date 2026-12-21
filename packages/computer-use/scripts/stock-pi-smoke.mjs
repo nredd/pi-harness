@@ -136,7 +136,7 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 				["pack", "--silent", "--ignore-scripts", "--pack-destination", prefix],
 				{ cwd: PACKAGE_DIR },
 			);
-			tarball = path.join(prefix, packed.stdout.trim().split("\n").pop() ?? "");
+			tarball = path.join(prefix, /** @type {string} */ (packed.stdout.trim().split("\n").pop()));
 		}
 		await step("install the packed package", "npm", ["install", "--prefix", prefix, "--ignore-scripts", tarball]);
 		const installed = path.join(prefix, "node_modules", "@nredd", "pi-computer-use");

@@ -24,12 +24,32 @@ export const SDK_IMPORTS = Object.freeze([
 ]);
 const IMPORTS = SDK_IMPORTS.map((name) => `import ${name}\n`).join("");
 
-/** Hash exact identity bytes without depending on a global compiler cache key. */
+/** @typedef {Parameters<typeof runCheckCommand>[2]} CheckOptions */
+/**
+ * @typedef {object} PreparedSwift
+ * @property {string} compiler Resolved `swiftc`.
+ * @property {string} moduleCache Run-owned module cache.
+ * @property {readonly string[]} args Shared compiler arguments.
+ * @property {Readonly<Record<string, unknown> & { sdk: string }>} identity Compiler and SDK identity.
+ * @property {string} key Identity digest.
+ * @property {string} receipt Path of the readiness receipt.
+ */
+
+/**
+ * Hash exact identity bytes without depending on a global compiler cache key.
+ * @param {string | Uint8Array} value Bytes to hash.
+ * @returns {string} Hex digest.
+ */
 function digest(value) {
 	return createHash("sha256").update(value).digest("hex");
 }
 
-/** Bind the resolved compiler file and SDK settings, not just their path strings. */
+/**
+ * Bind the resolved compiler file and SDK settings, not just their path strings.
+ * @param {string} compiler Resolved compiler path.
+ * @param {string} sdk SDK path.
+ * @returns {Promise<{ compilerFile: string[]; sdkSettings: string }>} The identity inputs.
+ */
 async function inputsIdentity(compiler, sdk) {
 	const stat = await fs.stat(compiler, { bigint: true });
 	return {
@@ -38,16 +58,27 @@ async function inputsIdentity(compiler, sdk) {
 	};
 }
 
-/** Preserve bounded compiler diagnostics when the shared subprocess runner wraps a failure. */
+/**
+ * Preserve bounded compiler diagnostics when the shared subprocess runner wraps a failure.
+ * @param {string} compiler Executable.
+ * @param {string[]} args Arguments.
+ * @param {CheckOptions} options Runner options.
+ * @returns {Promise<{ stdout: string; stderr: string }>} Captured output.
+ */
 async function compilerCommand(compiler, args, options) {
 	try {
 		return await runCheckCommand(compiler, args, options);
-	} catch (error) {
+	} catch (caught) {
+		const error = /** @type {Error & { cause?: { stdout?: string; stderr?: string } }} */ (caught);
 		throw new Error(`${error.message}\n${error.cause?.stdout ?? ""}${error.cause?.stderr ?? ""}`, { cause: error });
 	}
 }
 
-/** Bypass Vitest's captured console so successful cold preparation is visible in gate logs too. */
+/**
+ * Bypass Vitest's captured console so successful cold preparation is visible in gate logs too.
+ * @param {string} message Progress line.
+ * @returns {void}
+ */
 function reportPreparation(message) {
 	process.stderr.write(`${message}\n`);
 }
@@ -57,6 +88,13 @@ function reportPreparation(message) {
  * The caller owns/removes scratch (including on failure). No shared paths, locks or cross-run reuse.
  * The identity probes have individual 10s bounds; compilation has its own 240s bound and bounded
  * process-group cleanup from runCheckCommand. The enclosing hook reserves 300s for both.
+ * @param {object} options Preparation options.
+ * @param {string} options.scratch Run-owned scratch directory.
+ * @param {string} options.target Swift target triple.
+ * @param {string} [options.xcrun] `xcrun` path.
+ * @param {number} [options.prepareTimeoutMs] Compile deadline.
+ * @param {(message: string) => void} [options.report] Progress sink.
+ * @returns {Promise<Readonly<PreparedSwift>>} The prepared cache.
  */
 export async function prepareSwiftSdk({
 	scratch,
@@ -66,7 +104,7 @@ export async function prepareSwiftSdk({
 	report = reportPreparation,
 }) {
 	const started = performance.now();
-	const probe = async (args) =>
+	const probe = async (/** @type {string[]} */ args) =>
 		(
 			await compilerCommand(xcrun, args, {
 				label: "Swift SDK identity",
@@ -129,7 +167,13 @@ export async function prepareSwiftSdk({
 	}
 }
 
-/** Validate preparation identity before compiling fresh source with the same target/SDK/cache. */
+/**
+ * Validate preparation identity before compiling fresh source with the same target/SDK/cache.
+ * @param {PreparedSwift} prepared The prepared cache.
+ * @param {string[]} args Extra compiler arguments.
+ * @param {CheckOptions} options Runner options.
+ * @returns {Promise<{ stdout: string; stderr: string }>} Captured output.
+ */
 export async function runPreparedSwift(prepared, args, options) {
 	const receipt = JSON.parse(await fs.readFile(prepared.receipt, "utf8"));
 	const current = {

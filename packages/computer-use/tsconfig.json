@@ -9,6 +9,7 @@
     "noUncheckedIndexedAccess": false,
     "erasableSyntaxOnly": false
   },
-  // Expand incrementally until every test and its fixtures pass checkJs (#1374).
-  "include": ["src", "*.ts", "scripts/make-signing-cert.mjs", "tests/**/*.ts", "tests/fixtures/*.mjs"]
+  // Every `tests/` file, its fixtures and support modules pass checkJs. The legacy `test/*.test.mjs` suites
+  // stay untyped until #871 converts them; they import the typed modules under `tests/`.
+  "include": ["src", "*.ts", "scripts/make-signing-cert.mjs", "tests/**/*.ts", "tests/**/*.mjs"]
 }
