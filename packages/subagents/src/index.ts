@@ -731,8 +731,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// activation rather than lazily.
 	/** Set once compact-tools asked which entries draw rows; completions then present through entries. */
 	let groupingAvailable = false;
+	let isTuiMode = false;
+	let checkGroupingEnabled: (() => boolean) | undefined;
 	let completionSeq = 0;
 	const completionRouter = new CompletionPresentationRouter();
+	const canUseCompletionPresentation = (): boolean =>
+		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
 		renderWorkflowEntryCard(entry.data, theme, renderOptions.expanded),
 	);
@@ -746,6 +750,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (!isEntryRenderersQuery(query)) return;
 		query.register(WORKFLOW_ENTRY_TYPE, hasWorkflowCard);
 		query.register(COMPLETION_ENTRY_TYPE, (data) => completionRouter.isStandaloneEntry(data));
+		checkGroupingEnabled = query.isGroupingEnabled;
 		groupingAvailable = true;
 	});
 
@@ -866,17 +871,27 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				currentCtx?.sessionManager?.getSessionId?.() ?? "",
 				clock.now(),
 			);
-			if (groupingAvailable) {
+			let presentationFailed = false;
+			const usePresentationEntries = canUseCompletionPresentation();
+			if (usePresentationEntries) {
 				const completionId = `${clock.now()}-${++completionSeq}`;
 				for (const data of completionEntries(completionId, message.details)) {
-					pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+					try {
+						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+					} catch (err) {
+						presentationFailed = true;
+						emitDiagnostic(
+							`Failed to persist completion presentation entry for ${data.agentId}: ${errorMessage(err)}`,
+							{ level: "warning", ctx: currentCtx, dedupe: false },
+						);
+					}
 				}
 			}
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
-					display: !groupingAvailable,
+					display: !usePresentationEntries || presentationFailed,
 					details: message.details,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
@@ -1685,6 +1700,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		isTuiMode = ctx.mode === "tui";
 		attachDiagnosticContext(diagnosticOwner, ctx);
 		warnedScopeMessages.clear();
 		restoreFleetDisclosure(ctx);
@@ -2058,8 +2074,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	pi.on("session_before_switch", () => {
 		// Keep unread records until shutdown can transfer their held notices.
+		// Do not clear completionRouter here: a vetoed switch keeps the live transcript.
 		manager.clearCompleted(true);
-		completionRouter.clear();
 		scheduler.stop();
 	});
 
@@ -2081,6 +2097,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		unwatchDetached = undefined;
 		unwatchTiers();
 		unwatchEntryRenderers();
+		isTuiMode = false;
+		groupingAvailable = false;
+		checkGroupingEnabled = undefined;
 		completionRouter.clear();
 		unwatchAnnounce?.();
 		unwatchAnnounce = undefined;
@@ -2352,6 +2371,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		);
 	}
 	pi.on("session_tree", (_event, ctx) => {
+		// Committed branch navigation runs before Pi clears and replays the target branch.
+		completionRouter.clear();
 		restoreFleetDisclosure(ctx);
 		syncExternalDeck(ctx);
 		fleet.update();

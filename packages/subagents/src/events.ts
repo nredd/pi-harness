@@ -29,13 +29,19 @@ export const ENTRY_RENDERERS_QUERY_EVENT = "pi-harness:entry-renderers:v1:query"
 export interface EntryRenderersQuery {
 	version: 1;
 	register: (customType: string, visible: (data: unknown) => boolean) => void;
+	/** Optional live predicate reporting whether compact-tools grouping is currently enabled. */
+	isGroupingEnabled?: () => boolean;
 }
 
 /** Narrow an untrusted bus payload to the entry-renderers query. */
 export function isEntryRenderersQuery(value: unknown): value is EntryRenderersQuery {
 	if (typeof value !== "object" || value === null) return false;
 	const query = value as Partial<Record<keyof EntryRenderersQuery, unknown>>;
-	return query.version === 1 && typeof query.register === "function";
+	return (
+		query.version === 1 &&
+		typeof query.register === "function" &&
+		(query.isGroupingEnabled === undefined || typeof query.isGroupingEnabled === "function")
+	);
 }
 
 /** Channel emitted to request opening a Fleet Deck overlay or focusing the task drawer. */

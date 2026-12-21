@@ -11,29 +11,27 @@ import {
 import { ENTRY_RENDERERS_QUERY_EVENT } from "../src/events.ts";
 import subagentsExtension from "../src/index.ts";
 import type { NotificationDetails } from "../src/types.ts";
-import { bootPi } from "./fixtures/boot-extension.ts";
+import { bootPi, ctx as makeCtx } from "./fixtures/boot-extension.ts";
 
 vi.mock("../src/agent-runner.ts", async () => {
 	const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.ts");
 	return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-const ctx = {
-	hasUI: false,
-	ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn() },
-	cwd: "/tmp",
-	model: undefined,
-	modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-	sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
-	getSystemPrompt: vi.fn(() => "p"),
-} as never;
-
 const run = () =>
 	({ responseText: "done", session: { dispose: vi.fn() }, aborted: false, steered: false }) as unknown as Awaited<
 		ReturnType<typeof runAgent>
 	>;
 
-async function boot(grouping: boolean, count: number) {
+async function boot(
+	grouping: boolean,
+	count: number,
+	options?: {
+		mode?: "tui" | "rpc" | "print" | "json";
+		isGroupingEnabled?: () => boolean;
+		onAppendEntry?: (type: string, data: unknown, callIndex: number) => void;
+	},
+) {
 	vi.useFakeTimers();
 	let settle!: () => void;
 	const settled = new Promise<void>((r) => {
@@ -44,30 +42,62 @@ async function boot(grouping: boolean, count: number) {
 		return run();
 	});
 	const booted = bootPi();
+	if (options?.onAppendEntry) {
+		let completionCalls = 0;
+		const impl = options.onAppendEntry;
+		booted.pi.appendEntry.mockImplementation((type: string, data: unknown) => {
+			if (type === COMPLETION_ENTRY_TYPE) {
+				impl(type, data, completionCalls++);
+			}
+		});
+	}
+	const baseCtx = makeCtx();
 	subagentsExtension(booted.pi);
+	const notify = vi.fn();
+	const sessionCtx = {
+		...baseCtx,
+		hasUI: true,
+		mode: options?.mode ?? "tui",
+		signal: undefined,
+		isIdle: () => true,
+		ui: {
+			...baseCtx.ui,
+			notify,
+			onTerminalInput: vi.fn(() => () => {}),
+			addAutocompleteProvider: vi.fn(),
+		},
+	} as never;
+	await booted.handlers.get("session_start")?.({}, sessionCtx);
 	let visibleCheck: ((data: unknown) => boolean) | undefined;
 	if (grouping) {
 		const register = vi.fn();
-		booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({ version: 1, register });
+		booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({
+			version: 1,
+			register,
+			...(options?.isGroupingEnabled ? { isGroupingEnabled: options.isGroupingEnabled } : {}),
+		});
 		expect(register).toHaveBeenCalledWith(COMPLETION_ENTRY_TYPE, expect.any(Function));
 		visibleCheck = register.mock.calls.find(([t]) => t === COMPLETION_ENTRY_TYPE)![1];
 		expect(visibleCheck!({})).toBe(false);
 	}
 	const tool = booted.tools.get("Agent")!;
-	await Promise.all(
+	const spawned = await Promise.all(
 		Array.from({ length: count }, (_, i) =>
 			tool.execute(
 				`c${i}`,
 				{ prompt: "x", description: `child ${i}`, subagent_type: "general-purpose", run_in_background: true },
 				undefined,
 				undefined,
-				ctx,
+				sessionCtx,
 			),
 		),
 	);
+	if (spawned.some((r: { isError?: boolean }) => r?.isError)) {
+		throw new Error(`spawn error: ${JSON.stringify(spawned)}`);
+	}
 	settle();
 	await vi.advanceTimersByTimeAsync(200);
-	return { ...booted, visibleCheck };
+	return { ...booted, visibleCheck, notify };
 }
 
 describe("completion presentation entry", () => {
@@ -188,8 +218,9 @@ describe("completion presentation entry", () => {
 		);
 		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_before_switch")?.({}, {});
-		expect(visibleCheck!(first)).toBe(true);
+		expect(visibleCheck!(first)).toBe(false);
 		await handlers.get("session_shutdown")?.({}, {});
+		expect(visibleCheck!(first)).toBe(true);
 	});
 
 	it("CompletionPresentationRouter tracks multiple rows per agentId and clears cleanly", () => {
@@ -200,7 +231,16 @@ describe("completion presentation entry", () => {
 			completionId: "c1",
 			agentId: "a1",
 			summary: "work: completed",
-			details: { id: "a1", description: "work", status: "completed" } as unknown as NotificationDetails,
+			details: {
+				id: "a1",
+				description: "work",
+				status: "completed",
+				toolUses: 0,
+				turnCount: 1,
+				totalTokens: 0,
+				durationMs: 0,
+				resultPreview: "",
+			},
 			order: 0,
 		};
 		expect(router.hasRow("a1")).toBe(false);
@@ -226,5 +266,175 @@ describe("completion presentation entry", () => {
 		router.clear();
 		expect(router.hasRow("a1")).toBe(false);
 		expect(router.getCompletion("a1")).toBeUndefined();
+	});
+
+	it("isolates throwing appendEntry per entry, emits a diagnostic, and falls back to display:true without dropping delivery", async () => {
+		const { pi, handlers, notify } = await boot(true, 2, {
+			onAppendEntry: (_type, _data, idx) => {
+				throw idx === 0 ? new Error("ENOSPC: disk full") : "raw persistence error";
+			},
+		});
+		const completionCalls = pi.appendEntry.mock.calls.filter(([t]: [string]) => t === COMPLETION_ENTRY_TYPE);
+		expect(completionCalls).toHaveLength(2);
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, opts] = pi.sendMessage.mock.calls[0];
+		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
+		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
+		expect(message.content).toContain("2 background tasks finished");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("ENOSPC: disk full"), "warning");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("raw persistence error"), "warning");
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("falls back to display:true and completes remaining entries on partial appendEntry write failure", async () => {
+		const attempted: unknown[] = [];
+		const { pi, handlers, notify } = await boot(true, 2, {
+			onAppendEntry: (_type, data, idx) => {
+				attempted.push(data);
+				if (idx === 0) throw new Error("transient write failure");
+			},
+		});
+		expect(attempted).toHaveLength(2);
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, opts] = pi.sendMessage.mock.calls[0];
+		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
+		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("transient write failure"), "warning");
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("clears tracked rows on committed session_tree navigation, but preserves live rows across a vetoed session_before_switch", async () => {
+		const { pi, handlers, tools, entryRenderers, visibleCheck } = await boot(true, 1);
+		const entryCalls = pi.appendEntry.mock.calls.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE);
+		const first = entryCalls[0]![1] as CompletionEntryData;
+		const agentTool = tools.get("Agent") as {
+			renderResult: (result: unknown, opts: unknown, theme: unknown, ctx: unknown) => unknown;
+		};
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		// Register a live visible Agent row.
+		const liveInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: liveInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+
+		// A vetoed session_before_switch must NOT discard live rows.
+		await handlers.get("session_before_switch")?.({});
+		expect(visibleCheck!(first)).toBe(false);
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeUndefined();
+		expect(liveInvalidate).toHaveBeenCalledTimes(1);
+
+		// Committed branch navigation (session_tree) runs before Pi replays the target branch
+		// and must drop stale row callbacks from the previous branch.
+		await handlers.get("session_tree")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+		expect(visibleCheck!(first)).toBe(true);
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeDefined();
+		expect(liveInvalidate).toHaveBeenCalledTimes(1);
+
+		// Re-register a row, then commit shutdown -> clears router.
+		const afterNavInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: afterNavInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+		await handlers.get("session_shutdown")?.({ reason: "switch" });
+		expect(visibleCheck!(first)).toBe(true);
+	});
+
+	it("rejects malformed details shapes (including details: {}) and ignores them safely during expanded replay", async () => {
+		const validDetails: NotificationDetails = {
+			id: "a1",
+			description: "work",
+			status: "completed",
+			toolUses: 1,
+			turnCount: 1,
+			totalTokens: 100,
+			durationMs: 500,
+			resultPreview: "line 1\nline 2",
+		};
+		const validEntry = (details: unknown = validDetails) => ({
+			completionId: "c1",
+			agentId: "a1",
+			summary: "work: completed",
+			order: 0,
+			details,
+		});
+
+		expect(isCompletionEntryData(null)).toBe(false);
+		expect(isCompletionEntryData(validEntry({}))).toBe(false);
+		expect(isCompletionEntryData({ ...validEntry(), order: Number.NaN })).toBe(false);
+		expect(isCompletionEntryData(validEntry(null))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, resultPreview: undefined }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, toolUses: Number.POSITIVE_INFINITY }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, stoppedBy: "other" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, maxTurns: "3" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, totalCost: Number.NaN }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, outputFile: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, error: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, resumeHint: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelNote: 123 }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "bogus", tier: "fast" } }))).toBe(
+			false,
+		);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "routed", tier: "fast", admitted: 1 } })),
+		).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "static", tier: "fast" } }))).toBe(
+			false,
+		);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: [null] }))).toBe(false);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, deferredTodos: [{ id: 1, subject: "x", reason: 2 }] })),
+		).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, others: "bad" }))).toBe(false);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, others: [{}] }))).toBe(false);
+		expect(
+			isCompletionEntryData(validEntry({ ...validDetails, others: [{ ...validDetails, others: [validDetails] }] })),
+		).toBe(false);
+
+		// Valid optional shapes are accepted.
+		expect(
+			isCompletionEntryData(
+				validEntry({
+					...validDetails,
+					stoppedBy: "parent",
+					maxTurns: 10,
+					totalCost: 0.01,
+					outputFile: "/tmp/out.jsonl",
+					error: "err",
+					resumeHint: "resume",
+					modelNote: "note",
+					modelTier: { kind: "routed", tier: "fast", admitted: "a", answered: "b" },
+					deferredTodos: [{ id: 1, subject: "follow up", reason: "later" }],
+					others: [validDetails],
+				}),
+			),
+		).toBe(true);
+		expect(
+			isCompletionEntryData(
+				validEntry({ ...validDetails, modelTier: { kind: "static", tier: "fast", member: "m", answered: "m" } }),
+			),
+		).toBe(true);
+		expect(isCompletionEntryData(validEntry({ ...validDetails, modelTier: { kind: "unmapped", tier: "fast" } }))).toBe(
+			true,
+		);
+
+		// Entry renderer ignores malformed details: {} on expanded replay without throwing.
+		const { entryRenderers, handlers } = await boot(true, 1);
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+		expect(() => renderer({ data: validEntry({}) }, { expanded: true }, theme)).not.toThrow();
+		expect(renderer({ data: validEntry({}) }, { expanded: true }, theme)).toBeUndefined();
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 });
