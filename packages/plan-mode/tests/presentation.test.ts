@@ -3,7 +3,7 @@ import type { MessageRenderer, Theme } from "@earendil-works/pi-coding-agent";
 import { initTheme, keyHint, keyText } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createTuiHarness } from "@narumitw/pi-tui-kit/testing";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import planMode from "../src/plan-mode.ts";
 import {
 	AUTO_HANDOFF_MESSAGE_TYPE,
@@ -40,6 +40,28 @@ function fgTrackingTheme() {
 	} as unknown as Theme;
 	return { calls, theme };
 }
+
+test("empty plan uses the inspector or its RPC and headless fallback", async () => {
+	const mock = createPlanPi();
+	let body: string | undefined;
+	mock.bus.on("pi-harness:inspector:v1:open", (value) => {
+		const payload = value as { body: string; claim: (handle: unknown) => void };
+		body = payload.body;
+		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	});
+	const lifecycle = { signal: new AbortController().signal, isCurrent: () => true };
+	const tui = createPlanContext({ mode: "tui", hasUI: true });
+	const tuiNotify = vi.spyOn(tui.ctx.ui, "notify");
+	await showStoredPlan(mock.pi, tui.ctx, BASE_STATE, lifecycle);
+	assert.match(body ?? "", /No completed plan/);
+	assert.equal(tuiNotify.mock.calls.length, 0);
+	for (const mode of ["rpc", "print"]) {
+		const context = createPlanContext({ mode, hasUI: mode === "rpc" });
+		const notify = vi.spyOn(context.ctx.ui, "notify");
+		await showStoredPlan(mock.pi, context.ctx, BASE_STATE, lifecycle);
+		assert.deepEqual(notify.mock.calls[0], [body, "info"]);
+	}
+});
 
 test("renders an editor-style divider above bounded Plan mode content", () => {
 	const roles: string[] = [];

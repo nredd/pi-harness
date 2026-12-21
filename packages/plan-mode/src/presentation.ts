@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
 import { planTitle } from "./completion-tool.ts";
+import { openInspector } from "./inspector-client.ts";
 import type { PlanModeState } from "./state.ts";
 
 /** Owner of an open menu or viewer: aborted or no longer current once the session moves on. */
@@ -111,7 +112,8 @@ export async function showStoredPlan(
 	const activePlan = state.activeImplementation?.plan.trim();
 	const plan = readyPlan ?? savedPlan ?? activePlan;
 	if (!plan) {
-		ctx.ui.notify("No completed plan is available. Use /plan finalize when planning is complete.", "info");
+		const body = "No completed plan is available. Use /plan finalize when planning is complete.";
+		if (!openInspector(pi, ctx, { title: "Plan", body })) ctx.ui.notify(body, "info");
 		return;
 	}
 	const title = readyPlan ? "Proposed Plan" : savedPlan ? "Saved Plan" : "Active Implementation Plan";
