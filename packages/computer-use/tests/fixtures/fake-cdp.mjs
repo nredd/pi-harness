@@ -31,6 +31,10 @@ export const CLOSE = Symbol("fake-cdp:close");
 /** Handler return value: reply with a text frame that is not JSON. */
 export const MALFORMED = Symbol("fake-cdp:malformed");
 
+/** @typedef {{ id: number, method: string, params?: Record<string, any>, sessionId?: string }} CdpRequest */
+/** @typedef {{ connection: FakeConnection, request: CdpRequest, sessionId?: string, targetId: string }} HandlerContext */
+/** @typedef {(params: Record<string, any>, ctx: HandlerContext) => unknown} CdpHandler */
+
 /** A protocol `error` reply, `{ id, error: { code, message } }`. */
 class CdpErrorReply {
 	/**
@@ -124,11 +128,20 @@ class FakeConnection {
 		this.socket = socket;
 		this.kind = endpoint.kind;
 		this.targetId = endpoint.targetId;
-		/** Requests received on this connection, oldest first. */
+		/**
+		 * Requests received on this connection, oldest first.
+		 * @type {CdpRequest[]}
+		 */
 		this.requests = [];
-		/** Frames of any opcode received, e.g. to assert pong/close echoes. */
+		/**
+		 * Frames of any opcode received, e.g. to assert pong/close echoes.
+		 * @type {{ fin: boolean, opcode: number, payload: Buffer }[]}
+		 */
 		this.received = [];
-		/** Attached flat-session ids on this connection. */
+		/**
+		 * Attached flat-session ids on this connection.
+		 * @type {Map<string, string>}
+		 */
 		this.sessions = new Map();
 		this.closed = false;
 		socket.on("close", () => {
@@ -206,7 +219,7 @@ class FakeConnection {
 	 * Resolve with the next request for `method` (already received counts).
 	 * @param {string} method CDP method.
 	 * @param {number} [timeoutMs=2000] Failure backstop.
-	 * @returns {Promise<{ id: number, method: string, params: object, sessionId?: string }>} The request.
+	 * @returns {Promise<CdpRequest>} The request.
 	 * @throws {Error} If no such request arrives in time.
 	 */
 	async waitForRequest(method, timeoutMs = 2000) {
@@ -234,10 +247,10 @@ class FakeConnection {
  * @property {number} port Bound loopback port.
  * @property {import('node:net').Socket[]} upgraded WebSocket sockets, oldest first.
  * @property {FakeConnection[]} connections Upgraded connections, oldest first.
- * @property {{ connection: FakeConnection, method: string, params: object, sessionId?: string }[]} commands Every command, oldest first.
+ * @property {{ connection: FakeConnection, method: string, params: Record<string, any>, sessionId?: string }[]} commands Every command, oldest first.
  * @property {number} listRequests Number of `/json/list` fetches.
  * @property {(targets: FakeTarget[]) => void} setTargets Replace the discovery list.
- * @property {(method: string, handler: Function) => void} handle Script one method; `handler(params, ctx)`.
+ * @property {(method: string, handler: CdpHandler) => void} handle Script one method; `handler(params, ctx)`.
  * @property {(method: string, params?: object) => void} broadcast Emit an event on every open connection.
  * @property {(status: number|undefined) => void} rejectUpgrade Answer the next WebSocket upgrades with this HTTP status (`undefined` stops).
  * @property {(hang: boolean) => void} hangUpgrade Never answer upgrades, so the client times out connecting.
@@ -260,23 +273,31 @@ export async function startFakeCdp({
 	targets,
 	echoClose = true,
 } = {}) {
+	/** @type {Set<import("node:net").Socket>} */
 	const sockets = new Set();
+	/** @type {import("node:net").Socket[]} */
 	const upgraded = [];
+	/** @type {FakeConnection[]} */
 	const connections = [];
+	/** @type {FakeCdp["commands"]} */
 	const commands = [];
+	/** @type {Map<string, CdpHandler>} */
 	const handlers = new Map();
 	let targetList = targets ?? [{ id, type: "page", title, url }];
 	let boundPort = port;
+	/** @type {number | undefined} */
 	let upgradeStatus;
 	let upgradeHangs = false;
+	/** @type {string | undefined} */
 	let rawDiscovery;
 	let listRequests = 0;
 	let nextSession = 1;
 
 	// `path` is `page/<id>` or `browser/<id>`.
-	const wsUrl = (path) => `ws://127.0.0.1:${boundPort}/devtools/${path}`;
+	const wsUrl = (/** @type {string} */ path) => `ws://127.0.0.1:${boundPort}/devtools/${path}`;
 	// Discovery entry for one target; `webSocketDebuggerUrl: null` omits the field.
-	const describe = (target) => {
+	const describe = (/** @type {FakeTarget} */ target) => {
+		/** @type {Record<string, unknown>} */
 		const info = {
 			id: target.id,
 			type: target.type ?? "page",
@@ -305,6 +326,7 @@ export async function startFakeCdp({
 	});
 
 	/** Built-in flat-session `Target` domain; user handlers take precedence. */
+	/** @type {Record<string, CdpHandler>} */
 	const builtins = {
 		"Target.getTargets": () => ({
 			targetInfos: targetList.map((target) => ({
@@ -337,7 +359,7 @@ export async function startFakeCdp({
 	/**
 	 * Answer one decoded client request.
 	 * @param {FakeConnection} connection Source connection.
-	 * @param {{ id: number, method: string, params?: object, sessionId?: string }} request Decoded request.
+	 * @param {CdpRequest} request Decoded request.
 	 * @returns {Promise<void>} Settles once the reply (if any) is written.
 	 * @throws {never} Handler failures become protocol errors.
 	 */
@@ -351,6 +373,7 @@ export async function startFakeCdp({
 			return;
 		}
 		const handler = handlers.get(request.method) ?? builtins[request.method];
+		/** @type {unknown} */
 		let outcome = {};
 		try {
 			if (handler)
@@ -381,11 +404,13 @@ export async function startFakeCdp({
 	 */
 	const serveWebsocket = (connection) => {
 		const { socket } = connection;
+		/** @type {Buffer} */
 		let buffer = Buffer.alloc(0);
+		/** @type {Buffer[]} */
 		let fragments = [];
 		socket.on("error", () => {});
 		socket.on("data", (chunk) => {
-			const parsed = parseFrames(Buffer.concat([buffer, chunk]));
+			const parsed = parseFrames(Buffer.concat([buffer, Buffer.from(chunk)]));
 			buffer = parsed.rest;
 			for (const frame of parsed.frames) {
 				connection.received.push(frame);
@@ -411,7 +436,8 @@ export async function startFakeCdp({
 		});
 	};
 
-	server.on("upgrade", (request, socket) => {
+	server.on("upgrade", (request, duplex) => {
+		const socket = /** @type {import("node:net").Socket} */ (duplex);
 		socket.on("error", () => {});
 		sockets.add(socket);
 		socket.on("close", () => sockets.delete(socket));
@@ -439,15 +465,16 @@ export async function startFakeCdp({
 				"",
 			].join("\r\n"),
 		);
-		const connection = new FakeConnection(socket, { kind: match[1], targetId: match[2] });
+		const connection = new FakeConnection(socket, { kind: /** @type {"page" | "browser"} */ (match[1]), targetId: match[2] ?? "" });
 		connections.push(connection);
 		serveWebsocket(connection);
 	});
 	await new Promise((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(port, "127.0.0.1", resolve);
+		server.listen(port, "127.0.0.1", () => resolve(undefined));
 	});
-	boundPort = server.address().port;
+	const address = server.address();
+	boundPort = address !== null && typeof address === "object" ? address.port : 0;
 	assert(boundPort > 0, "fake CDP failed to bind");
 	return {
 		port: boundPort,
