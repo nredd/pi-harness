@@ -24,6 +24,7 @@ import { isChildWakeAllowed, MONITOR_STOP_ALL_EVENT } from "../monitor/index.ts"
 import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
+import { report } from "../report.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
@@ -409,7 +410,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 				const output = controls.readOutput(20);
 				const header = `${snap.id} [${snap.kind}] (${snap.status}) ${snap.title} — ${snap.summary}`;
 				const body = output.lines.length > 0 ? `${header}\n${output.lines.join("\n")}` : `${header}\n(no output)`;
-				ctx.ui.notify(body, "info");
+				report(pi, ctx, `Task ${id}`, body);
 				return;
 			}
 			const tasks = engine.listSnapshots();
@@ -418,7 +419,7 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 				return;
 			}
 			const lines = tasks.map((t) => `${t.id} [${t.kind}] (${t.status}) ${t.title} — ${t.summary}`);
-			ctx.ui.notify(lines.join("\n"), "info");
+			report(pi, ctx, "Tasks", lines.join("\n"));
 		},
 	});
 }

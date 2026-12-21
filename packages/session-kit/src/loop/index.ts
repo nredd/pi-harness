@@ -10,6 +10,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isChildSession } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
+import { report } from "../report.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { CACHE_WARM_MS, decideTick, describeLoop, formatInterval, type LoopEntry, parseLoopArgs } from "./state.ts";
 
@@ -103,7 +104,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
 				if (command.kind === "list") {
 					const lines = [...loops.values()].map(({ entry }) => describeLoop(entry));
-					return ctx.ui.notify(lines.length > 0 ? lines.join("\n") : "no loops", "info");
+					return report(pi, ctx, "Loops", lines.length > 0 ? lines.join("\n") : "no loops");
 				}
 				if (command.kind !== "start") {
 					// Fails typecheck when a new command kind reaches this stop/resume path.

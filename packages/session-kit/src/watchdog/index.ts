@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
+import { report } from "../report.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -398,9 +399,11 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				reschedule();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}
-			ctx.ui.notify(
+			report(
+				pi,
+				ctx,
+				"Orchestrator watchdog",
 				`orchestrator watchdog: ${state.status}, epoch ${state.epoch}${state.stall ? ", stalled" : ""}`,
-				"info",
 			);
 		},
 	});

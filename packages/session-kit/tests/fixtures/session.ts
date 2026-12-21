@@ -1,6 +1,6 @@
 /** Real-session fixtures shared by the Vitest and Bun scenario suites. No fake Pi or live config. */
 import { join } from "node:path";
-import { type ExtensionUIContext, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, type ExtensionUIContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { nextEvent, toolCall } from "@nredd/pi-test-lib/faux";
@@ -43,14 +43,19 @@ export class ScenarioFixture {
 	/** Build and bind a fresh real session, or reopen a caller-supplied manager. */
 	async start(
 		config: KitConfig,
-		options: HarnessOptions & { kit?: SessionKitOptions; ui?: Partial<ExtensionUIContext> } = {},
+		options: HarnessOptions & {
+			kit?: SessionKitOptions;
+			ui?: Partial<ExtensionUIContext>;
+			extra?: ExtensionFactory[];
+		} = {},
 	): Promise<Harness> {
-		const { kit, ui, ...host } = options;
+		const { kit, ui, extra = [], ...host } = options;
 		const harness = await createHarness({
 			cwd: this.root,
 			sessionManager: SessionManager.create(this.root, this.sessions),
 			settings: { retry: { enabled: false } },
 			extensionFactories: [
+				...extra,
 				createSessionKit({ config, agentDir: this.agentDir, monitorRoot: join(this.root, "monitors"), ...kit }),
 			],
 			...host,
