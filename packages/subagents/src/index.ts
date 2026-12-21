@@ -5653,8 +5653,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	 * looking persisted when the next session will not have it.
 	 */
 	function persistSettings(ctx: ExtensionCommandContext | undefined, changeMsg: string): void {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), changeMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			changeMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx?.cwd,
 		);
 		// `ctx` is absent only on the fleet path between sessions, where
 		// `currentCtx` has been cleared and there is no UI to carry the warning to.
@@ -5663,8 +5666,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	function notifyApplied(ctx: ExtensionCommandContext, successMsg: string) {
-		const { message, level } = saveAndEmitChanged(snapshotSettings(), successMsg, (event, payload) =>
-			pi.events.emit(event, payload),
+		const { message, level } = saveAndEmitChanged(
+			snapshotSettings(),
+			successMsg,
+			(event, payload) => pi.events.emit(event, payload),
+			ctx.cwd,
 		);
 		ctx.ui.notify(message, level);
 	}
