@@ -1,15 +1,13 @@
-import { spawn } from "node:child_process";
-import { readFileSync, symlinkSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
+import { runStockPrint, runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { STATUS } from "@nredd/pi-test-lib/terminal";
-import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
 import { USAGE_CHANNEL } from "../../packages/preset/src/footer-quota.ts";
 import { createExpandedFooter } from "../../packages/preset/src/index.ts";
@@ -282,69 +280,39 @@ test("preset usage events stay outside transcript, session and requests", async 
 
 test("stock RPC mode does not mount the preset footer or persist its marker", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("audit-r3-rpc-", onTestFinished);
-	const repo = join(import.meta.dirname, "../..");
-	const probe = join(root, "rpc-probe.mjs");
-	symlinkSync(join(repo, "node_modules"), join(root, "node_modules"), "dir");
-	const requestFile = join(root, "request.json");
-	const sessionPathFile = join(root, "session-path");
-	const code = `
-		import { writeFileSync } from "node:fs";
-		import { join } from "node:path";
-		import { SessionManager, runRpcMode } from "@earendil-works/pi-coding-agent";
-		import { createHarness, fauxAssistantMessage } from ${JSON.stringify(join(repo, "packages/test-lib/src/harness.ts"))};
-		import { createExpandedFooter } from ${JSON.stringify(join(repo, "packages/preset/src/index.ts"))};
-		const root = ${JSON.stringify(root)};
-		const manager = SessionManager.create(root, join(root, "sessions"));
-		const harness = await createHarness({ cwd: root, sessionManager: manager, extensionFactories: [createExpandedFooter()] });
-		harness.setResponses([(context) => { writeFileSync(${JSON.stringify(requestFile)}, JSON.stringify(context)); return fauxAssistantMessage("synthetic-rpc-answer"); }]);
-		writeFileSync(${JSON.stringify(sessionPathFile)}, manager.getSessionFile());
-		await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreportedDiagnostics: () => [], dispose: async () => harness.cleanup() });
-	`;
-	await build({
-		stdin: { contents: code, resolveDir: repo, loader: "ts" },
-		outfile: probe,
-		bundle: true,
-		platform: "node",
-		format: "esm",
-		packages: "external",
-		logLevel: "silent",
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const harness = await createHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
 	});
-	const child = spawn(process.execPath, [probe], {
-		cwd: repo,
-		stdio: ["pipe", "pipe", "pipe"],
-	});
-	onTestFinished(() => {
-		if (child.exitCode === null && child.signalCode === null) child.kill();
-	});
-	let stdout = "";
-	let stderr = "";
-	child.stderr.setEncoding("utf8");
-	child.stderr.on("data", (chunk: string) => {
-		stderr += chunk;
-	});
-	child.stdout.setEncoding("utf8");
-	child.stdout.on("data", (chunk: string) => {
-		stdout += chunk;
-		if (stdout.includes('"type":"agent_end"')) child.stdin.end();
-	});
-	child.stdin.write(`${JSON.stringify({ id: "audit", type: "prompt", message: "synthetic-rpc-question" })}\n`);
-	const status = await new Promise<number | null>((resolve, reject) => {
-		child.once("error", reject);
-		child.once("close", resolve);
-	});
-	expect(stderr).toBe("");
-	expect(status).toBe(0);
-	expect(
-		stdout
-			.trim()
-			.split("\n")
-			.map((line) => JSON.parse(line)),
-	).toEqual(expect.arrayContaining([expect.objectContaining({ type: "response", id: "audit", success: true })]));
-	expect(stdout).toContain("synthetic-rpc-answer");
-	expect(stdout).not.toContain(marker);
-	expect(readFileSync(requestFile, "utf8")).not.toContain(marker);
-	const sessionFile = readFileSync(sessionPathFile, "utf8");
-	expect(readFileSync(sessionFile, "utf8")).not.toContain(marker);
+	let outgoing = "";
+	harness.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-rpc-answer");
+		},
+	]);
+	try {
+		const { stdout, stderr, lines } = await runStockRpc(harness, [
+			{
+				message: "synthetic-rpc-question",
+				settled: (output) => output.lines.some((line) => line.type === "agent_end"),
+			},
+		]);
+		expect(stderr).toBe("");
+		expect(lines).toEqual(
+			expect.arrayContaining([expect.objectContaining({ type: "response", id: "c0", success: true })]),
+		);
+		expect(stdout).toContain("synthetic-rpc-answer");
+		expect(stdout).not.toContain(marker);
+		expect(outgoing).not.toContain(marker);
+		const sessionFile = manager.getSessionFile();
+		if (!sessionFile) throw new Error("Missing session file");
+		expect(readFileSync(sessionFile, "utf8")).not.toContain(marker);
+	} finally {
+		harness.cleanup();
+	}
 }, 20_000);
 
 for (const mode of ["text", "json"] as const) {
