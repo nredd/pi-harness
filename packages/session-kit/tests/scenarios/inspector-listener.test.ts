@@ -316,4 +316,9 @@ it("distinguishes dismissed, closed and replaced close reasons", async () => {
 	third.close();
 	await third.closed;
 	expect(inspectorCloseReason(third)).toBe("closed");
+
+	const fourth = openOne("fourth");
+	overlays.at(-1)?.resolve();
+	await fourth.closed;
+	expect(inspectorCloseReason(fourth)).toBe("closed");
 });
