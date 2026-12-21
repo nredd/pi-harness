@@ -1450,6 +1450,11 @@ Which figure is which under `diversity-balanced`:
 - Inside a v1 `evaluation`, each member's `metric.value` and `tuple` carry the spread `value`, and
   `legacyScore` is the uncapped `pace`. Under every other policy `value` equals `base`.
 
+With the harness inspector available in an interactive session, `/router`, `/router status`,
+`/router refresh`, and `/router explain` open a scrollable report instead of a notification. Press
+`y` to copy the unwrapped report (the exact JSON for `--json`), or `q` or Escape to close it.
+Refresh shows progress in the inspector; without an inspector the existing notification behavior remains.
+
 Where a decision shows:
 
 - `/router status` prints each profile's forecast for a new session (its route, then every chain

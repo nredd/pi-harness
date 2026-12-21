@@ -116,6 +116,78 @@ afterEach(() => {
 	delete host[SHARED_KEY];
 });
 
+describe("router inspector", () => {
+	it("opens exact reports, updates refresh, and ignores superseded completions", async () => {
+		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(false, [profile]);
+		const reports: { title: string; body: string; copyText?: string; claim: (handle: unknown) => void }[] = [];
+		const update = vi.fn();
+		h.events.on("pi-harness:inspector:v1:open", (report) => {
+			reports.push(report);
+			report.claim({ update, close: vi.fn(), closed: Promise.resolve() });
+		});
+		const notify = vi.fn();
+		const ctx = {
+			hasUI: true,
+			sessionManager: SessionManager.inMemory(),
+			scopedModels: [],
+			ui: { notify },
+			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "explain new --json");
+		expect(JSON.parse(reports[0]?.copyText ?? "")).toMatchObject({ chosen: "anthropic/sonnet" });
+		expect(reports[0]?.body).toBe(reports[0]?.copyText);
+		await h.status(ctx, "status");
+		expect(reports[1]?.body).toBe(reports[1]?.copyText);
+		let finish: (snapshot: UsageSnapshot) => void = () => {};
+		vi.spyOn(h.usage, "get").mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const refresh = h.status(ctx, "refresh");
+		expect(reports[2]?.body).toBe("Refreshing usage...");
+		await h.status(ctx, "status");
+		finish({ provider: "anthropic", status: "available", windows: [], retrievedAt: T0, expiresAt: T0 + 60_000 });
+		await refresh;
+		expect(update).not.toHaveBeenCalled();
+		const next = h.status(ctx, "refresh");
+		finish({ provider: "anthropic", status: "available", windows: [], retrievedAt: T0, expiresAt: T0 + 60_000 });
+		await next;
+		expect(update).toHaveBeenCalledWith(
+			expect.objectContaining({
+				body: expect.stringContaining("router/new"),
+				copyText: expect.stringContaining("router/new"),
+			}),
+		);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
+	it("keeps refresh errors in the inspector and preserves unclaimed failures", async () => {
+		const profile: Profile = { id: "new", name: "New", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(false, [profile]);
+		vi.spyOn(h.usage, "get").mockRejectedValue(new Error("offline"));
+		const update = vi.fn();
+		const listener = (report: { claim: (handle: unknown) => void }) =>
+			report.claim({ update, close: vi.fn(), closed: Promise.resolve() });
+		h.events.on("pi-harness:inspector:v1:open", listener);
+		const ctx = {
+			hasUI: true,
+			scopedModels: [],
+			ui: { notify: vi.fn() },
+			modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
+		} as unknown as ExtensionCommandContext;
+		await h.status(ctx, "refresh");
+		expect(update).toHaveBeenCalledWith({
+			body: "subscription-router: refresh failed: offline",
+			copyText: "subscription-router: refresh failed: offline",
+		});
+		h.events.off("pi-harness:inspector:v1:open", listener);
+		await expect(h.status(ctx, "refresh")).rejects.toThrow("offline");
+	});
+});
+
 describe("router usage RPC", () => {
 	it("rejects an all-denied profile before session start", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "openai-codex", id: "test" }] };
