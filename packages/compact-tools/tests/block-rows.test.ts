@@ -283,7 +283,7 @@ test("block-row tool as group head paints its own row followed by compact member
 	);
 	renderResult(
 		readDef,
-		{ content: [{ type: "text", text: "a" }], details: {} },
+		{ content: [{ type: "text", text: "1\n2\n3\n4\n5\n6" }], details: {} },
 		{ expanded: false, isPartial: false },
 		ctx2,
 	);
@@ -309,11 +309,27 @@ test("block-row tool as group head paints its own row followed by compact member
 	assert.match(lines[1] ?? "", /● Read 2 files/);
 
 	// Expanded view with multi-member compact segment includes its group header and no trailing blank.
-	const expandedCard = new GroupCard(mustGroup(memberOf("a1")), theme, true, 1);
-	const expanded = plain(expandedCard.render(80));
+	let headInvalidations = 0;
+	const expandedHead = renderCall(
+		agentDef,
+		{ description: "first" },
+		Object.assign(ctx1, {
+			expanded: true,
+			lastComponent: headWithGroup,
+			invalidate: () => {
+				headInvalidations += 1;
+			},
+		}),
+	);
+	const expanded = plain(expandedHead.render(80));
 	assert.ok(expanded.some((line) => line.includes("▾ Explore  first")));
 	assert.ok(expanded.some((line) => line.includes("Read 2 files")));
 	assert.notEqual(expanded.at(-1)?.trim(), "");
+	// Clicking a compact member row inside a block-row-headed GroupCard triggers the head's onInvalidate.
+	const readRowIndex = expanded.findIndex((line) => line.includes("read a.ts"));
+	assert.ok(readRowIndex > 0);
+	expandedHead.handleMouse?.({ type: "click", button: "left", x: 2, y: readRowIndex } as never);
+	assert.equal(headInvalidations, 1);
 });
 
 test("ticking hidden block-row member repaints the head in place", async () => {
@@ -372,6 +388,33 @@ test("ticking hidden block-row member repaints the head in place", async () => {
 	assert.ok(headInvalidated > prevHeadInvalidated);
 	const after = plain(groupHead.render(80));
 	assert.match(after[1] ?? "", /tick 3s/);
+
+	// Also exercise memberInvalidate when the block-row tool itself is the head.
+	resetGrouping({ repaint: false });
+	let headAgentInvalidate: (() => void) | undefined;
+	const headAgentDef = mustResolve("Agent", () =>
+		makeAgentBase({
+			onInvalidate: (fn) => {
+				headAgentInvalidate = fn;
+			},
+		}),
+	);
+	const hc1 = makeContext("ha1", { args: { description: "head" } });
+	const hc2 = makeContext("hr1", { args: { path: "a.ts" } });
+	const h1Comp = renderCall(headAgentDef, { description: "head" }, hc1);
+	renderCall(readDef, { path: "a.ts" }, hc2);
+	renderResult(
+		headAgentDef,
+		{ content: [{ type: "text", text: "ok" }], details: {} },
+		{ expanded: false, isPartial: false },
+		Object.assign(hc1, { args: undefined }),
+	);
+	assert.ok(headAgentInvalidate);
+	headAgentInvalidate();
+	// Also invoke the memberInvalidate created inside GroupCard.renderBlockMemberLines for a head member.
+	const hGroupComp = renderCall(headAgentDef, { description: "head" }, Object.assign(hc1, { lastComponent: h1Comp }));
+	hGroupComp.render(80);
+	headAgentInvalidate();
 });
 
 test("failed or image-carrying block-row member detaches from the group", () => {
@@ -429,7 +472,7 @@ test("standalone block-row tool, export snapshot, and missing base hooks behave 
 		/solo-out/,
 	);
 
-	// Export snapshot skips grouping.
+	// Export snapshot skips grouping in both renderCall and renderResult.
 	const exportCtx = makeContext("exp", {
 		args: { description: "export" },
 		executionStarted: true,
@@ -440,7 +483,32 @@ test("standalone block-row tool, export snapshot, and missing base hooks behave 
 		plain(renderCall(agentDef, { description: "export" }, exportCtx).render(80))[0] ?? "",
 		/Explore {2}export/,
 	);
+	assert.match(
+		plain(
+			renderResult(
+				agentDef,
+				{ content: [{ type: "text", text: "exp-out" }], details: {} },
+				{ expanded: true, isPartial: false },
+				exportCtx,
+			).render(80),
+		)[0] ?? "",
+		/exp-out/,
+	);
 	assert.equal(memberOf("exp"), undefined);
+
+	// If block-row registration is cleared after wrapping, checkBlockRowJoinable defaults to joinable.
+	resetGrouping({ repaint: false });
+	setBlockRows(new Map());
+	const clearedCtx = makeContext("cleared", { args: { description: "cleared" } });
+	assert.match(
+		plain(renderCall(agentDef, { description: "cleared" }, clearedCtx).render(80))[0] ?? "",
+		/Explore {2}cleared/,
+	);
+	setBlockRows(new Map([["Agent", (c) => !c.isError]]));
+
+	// A block-row tool whose base has neither renderCall nor renderResult falls through to compact renderers.
+	const emptyBaseDef = mustResolve("Agent", () => ({}));
+	assert.ok(emptyBaseDef.renderCall);
 
 	// Non-joinable at renderCall detaches immediately.
 	const errCtx = makeContext("err", { args: { description: "err" }, isError: true });
@@ -562,9 +630,19 @@ test("planHistoricalGroups keeps joinable block rows in the group and detaches f
 		failPlan.groups.map((g) => g.members.map((m) => m.id)),
 		[["c1"], ["c3"]],
 	);
+
+	// Non-array content on a toolResult entry is passed as undefined to joinable.
+	const nonArrayEntries = entries("completed");
+	const agentResult = nonArrayEntries[2] as unknown as { message: { content: unknown } };
+	agentResult.message.content = undefined;
+	const nonArrayPlan = planHistoricalGroups(nonArrayEntries, { blockRows });
+	assert.deepEqual(
+		nonArrayPlan.groups.map((g) => g.members.map((m) => m.id)),
+		[["c1", "c2", "c3"]],
+	);
 });
 
-test("renderBlockMemberLines handles missing context fallback safely", () => {
+test("renderBlockMemberLines handles missing context fallback and result-only base renderers", () => {
 	setBlockRows(new Map([["Agent", () => true]]));
 	const m1 = mustBegin("m1", "read", { path: "a.ts" });
 	const m2 = mustBegin("m2", "Agent", { description: "no-ctx" });
@@ -572,8 +650,16 @@ test("renderBlockMemberLines handles missing context fallback safely", () => {
 	m2.context = undefined;
 	m2.state.hasResult = true;
 	m2.state.result = { content: [{ type: "text", text: "ok" }], details: {} };
+	const m3 = mustBegin("m3", "Agent", { description: "result-only" });
+	m3.base = { renderResult: () => new Text("   ● result-only", 0, 0) };
+	m3.state.hasResult = true;
+	m3.state.result = { content: [{ type: "text", text: "ok" }], details: {} };
+	const m4 = mustBegin("m4", "Agent", { description: "running-no-result" });
+	m4.base = makeAgentBase();
 	const card = new GroupCard(mustGroup(m1), theme, false, 1);
 	const lines = plain(card.render(80));
-	assert.equal(lines.length, 2);
+	assert.equal(lines.length, 4);
 	assert.match(lines[1] ?? "", /Explore {2}no-ctx/);
+	assert.match(lines[2] ?? "", /result-only/);
+	assert.match(lines[3] ?? "", /Explore {2}running-no-result/);
 });

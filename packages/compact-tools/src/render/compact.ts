@@ -377,10 +377,9 @@ function bindRowMember(
 	if (!context.lastComponent) {
 		syncTranscriptBoundaries();
 	}
-	trackRenderedRow(context.toolCallId ?? "", context.invalidate);
-	const member =
-		(context.toolCallId ? memberOf(context.toolCallId) : undefined) ??
-		(context.lastComponent || !context.toolCallId ? undefined : beginTool(context.toolCallId, toolName, args));
+	const id = context.toolCallId as string;
+	trackRenderedRow(id, context.invalidate);
+	const member = memberOf(id) ?? (context.lastComponent ? undefined : beginTool(id, toolName, args));
 	if (member && args !== undefined && member.args !== args) member.args = args;
 	attachMember(member, base, state, context);
 	state.startedAt ??= Date.now();
