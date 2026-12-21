@@ -1,10 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseColor } from "@earendil-works/pi-tui";
+import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realClock } from "../../src/clock.ts";
 import { defaultConfig } from "../../src/config.ts";
+import { register as registerInspector } from "../../src/inspector/index.ts";
 import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../../src/inspector-client.ts";
 import { register } from "../../src/stats/index.ts";
 import { assistantLine, at, sessionFile } from "../fixtures/stats/fixtures.ts";
@@ -481,5 +483,33 @@ describe("/stats command", () => {
 		await run("");
 		expect(custom).toHaveBeenCalledOnce();
 		expect(rendered[0]?.join("\n")).toMatch(/Quota[\s\S]*openai-codex\/codex 7d/);
+	});
+
+	it("replays /stats warnings with warning severity and continues to Stats when inspector mount fails", async () => {
+		seed();
+		writeFileSync(join(dir, "sessions", "--proj--", "broken.jsonl"), '{"type":"message","message":\n');
+		const host = createRecordingPi();
+		registerInspector(host.pi);
+		register(host.pi, defaultConfig(), { agentDir: dir, homeDir: join(dir, "home") });
+		const notify = vi.fn();
+		let customCalls = 0;
+		const custom = vi.fn(async () => {
+			customCalls += 1;
+			if (customCalls === 1) throw new Error("inspector mount failed");
+			return undefined;
+		});
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: dir,
+			modelRegistry: { getAll: vi.fn(() => []) },
+			ui: { notify, setStatus: vi.fn(), custom },
+		} as Any;
+		await host.dispatch("session_start", {}, ctx);
+		const command = host.commands.get("stats");
+		expect(command).toBeDefined();
+		await command?.handler("", ctx);
+		expect(notify.mock.calls).toEqual([["/stats: ! 1 unreadable lines", "warning"]]);
+		expect(customCalls).toBe(2);
 	});
 });

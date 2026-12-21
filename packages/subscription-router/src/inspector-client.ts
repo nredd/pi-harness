@@ -28,7 +28,6 @@ export interface InspectorReport {
 
 export interface InspectorOpenPayload extends InspectorReport {
 	version: 1;
-	sessionId?: string;
 	/** Called synchronously by the claiming inspector, exactly once. */
 	claim(handle: InspectorHandle): void;
 }
@@ -47,7 +46,6 @@ export function openInspector(
 	const payload: InspectorOpenPayload = {
 		...report,
 		version: 1,
-		sessionId: ctx.sessionManager?.getSessionId?.(),
 		claim: (h) => {
 			handle ??= h;
 		},

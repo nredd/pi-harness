@@ -125,7 +125,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				);
 				if (handle) {
 					await handle.closed;
-					if (inspectorCloseReason(handle) !== "dismissed") return;
+					const reason = inspectorCloseReason(handle);
+					if (reason !== "dismissed" && reason !== "failed") return;
 				}
 			}
 			const { calls, sessions, badLines, quota } = loaded;

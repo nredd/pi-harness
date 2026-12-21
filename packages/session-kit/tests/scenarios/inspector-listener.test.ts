@@ -4,6 +4,7 @@ import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { expect, it, vi } from "vitest";
 import { inspectorCloseReason, register } from "../../src/inspector/index.ts";
 import { INSPECTOR_OPEN_EVENT, type InspectorHandle } from "../../src/inspector-client.ts";
+import { report, reportDiagnostic } from "../../src/report.ts";
 
 it("rejects invalid payloads and valid reports when no interactive TUI is bound", async () => {
 	const host = createRecordingPi();
@@ -321,4 +322,129 @@ it("distinguishes dismissed, closed and replaced close reasons", async () => {
 	overlays.at(-1)?.resolve();
 	await fourth.closed;
 	expect(inspectorCloseReason(fourth)).toBe("closed");
+});
+
+it("replays the caller's ordered severity-aware fallback once on active-session mount failure", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const notify = vi.fn();
+	let rejectOverlay!: (error: Error) => void;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify,
+			custom: vi.fn(
+				() =>
+					new Promise<undefined>((_resolve, reject) => {
+						rejectOverlay = reject;
+					}),
+			),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+
+	const handle = report(host.pi, ctx, "Problems", "first\nsecond", "error", [
+		["first", "error"],
+		["second", "warning"],
+	]);
+	if (!handle) throw new Error("expected inspector claim");
+	expect(notify).not.toHaveBeenCalled();
+
+	rejectOverlay(new Error("overlay failed"));
+	await handle.closed;
+	expect(notify.mock.calls).toEqual([
+		["first", "error"],
+		["second", "warning"],
+	]);
+	expect(inspectorCloseReason(handle)).toBe("failed");
+});
+
+it("replays reportDiagnostic fallback with original severity and falls back to stderr if notify throws", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const notify = vi.fn();
+	let rejectOverlay!: (error: Error) => void;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify,
+			custom: vi.fn(
+				() =>
+					new Promise<undefined>((_resolve, reject) => {
+						rejectOverlay = reject;
+					}),
+			),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+
+	const first = reportDiagnostic(host.pi, ctx, "Loops", "loop crashed", "error");
+	expect(first).toBeDefined();
+	rejectOverlay(new Error("overlay failed"));
+	await first?.closed;
+	expect(notify.mock.calls).toEqual([["loop crashed", "error"]]);
+
+	notify.mockImplementation(() => {
+		throw new Error("stale ui");
+	});
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		const second = reportDiagnostic(host.pi, ctx, "Loops", "second crash", "warning");
+		expect(second).toBeDefined();
+		rejectOverlay(new Error("overlay failed"));
+		await second?.closed;
+		expect(stderr).toHaveBeenCalledExactlyOnceWith("second crash\n");
+	} finally {
+		stderr.mockRestore();
+	}
+});
+
+it("keeps replacement and shutdown terminal when the overlay later rejects", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const notify = vi.fn();
+	let rejectOverlay!: (error: Error) => void;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify,
+			custom: vi.fn(
+				() =>
+					new Promise<undefined>((_resolve, reject) => {
+						rejectOverlay = reject;
+					}),
+			),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+
+	// Replacement: first handle stays terminal; only the active replacement replays its fallback.
+	const first = report(host.pi, ctx, "First", "first body", "error");
+	const second = report(host.pi, ctx, "Second", "second body", "warning");
+	if (!first || !second) throw new Error("expected inspector claims");
+	await first.closed;
+	expect(inspectorCloseReason(first)).toBe("replaced");
+	rejectOverlay(new Error("overlay failed"));
+	await second.closed;
+	expect(inspectorCloseReason(second)).toBe("failed");
+	expect(notify.mock.calls).toEqual([["second body", "warning"]]);
+
+	// Shutdown: terminal even if the pending overlay promise later rejects.
+	notify.mockClear();
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	try {
+		const third = report(host.pi, ctx, "Third", "third body", "error");
+		if (!third) throw new Error("expected inspector claim");
+		await host.dispatch("session_shutdown", {}, ctx);
+		rejectOverlay(new Error("overlay failed after shutdown"));
+		await third.closed;
+		expect(inspectorCloseReason(third)).toBe("shutdown");
+		expect(notify).not.toHaveBeenCalled();
+		expect(stderr).not.toHaveBeenCalled();
+	} finally {
+		stderr.mockRestore();
+	}
 });
