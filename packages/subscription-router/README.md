@@ -7,6 +7,10 @@ then the [routing policy](#routing-policy).
 The [publication workflow](../../docs/releases.md) publishes `@nredd/pi-subscription-router` to npm with provenance.
 See the [monorepo development commands](../../README.md).
 
+`/router status` is a user-requested display, distinct from the cached subscription usage section
+added to the system prompt. Stock Pi persists that section in session JSONL and includes it in
+JSON-mode system events; the owner accepts this exposure.
+
 ## Development
 
 Tests live in `tests/`, with non-test code and data in `tests/fixtures/`. Shared clocks and
