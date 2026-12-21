@@ -129,12 +129,30 @@ test("reload reports malformed config and changes requiring a restart", async ()
 	}
 });
 
-test("show reports the current config", async () => {
+test("show reports the current config via inspector when claimed and falls back to notify", async () => {
 	const { ctx, messages } = makeContext();
-	await handleCompactCommand("show", ctx);
+	const opened: { title: string; body: string; copyText: string }[] = [];
+	await handleCompactCommand("show", {
+		...ctx,
+		openInspector: (report) => {
+			opened.push(report);
+			return true;
+		},
+	});
+	assert.equal(opened.length, 1);
+	assert.equal(opened[0]?.title, "Compact tools");
+	assert.match(opened[0]?.body ?? "", /grouping on/);
+	assert.equal(opened[0]?.copyText, opened[0]?.body);
+	assert.equal(messages.length, 0);
+
+	// Falls back to notify when inspector declines or is absent.
+	await handleCompactCommand("show", { ...ctx, openInspector: () => false });
 	assert.equal(messages.length, 1);
 	assert.match(messages[0]?.message ?? "", /grouping on/);
 	assert.match(messages[0]?.message ?? "", /verbosity=medium/);
+
+	await handleCompactCommand("show", ctx);
+	assert.equal(messages.length, 2);
 });
 
 test("empty command opens the config page", async () => {
