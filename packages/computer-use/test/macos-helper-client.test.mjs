@@ -757,9 +757,8 @@ describe("ensureProtocol", () => {
 			);
 			await assert.rejects(rig.client.ensureProtocol(), (error) => {
 				assert.ok(error.message.includes(rig.HELPER_APP_EXECUTABLE_PATH));
-				if (typeof executableId === "string" && executableId !== "") {
-					assert.equal(error.message.includes(executableId), false);
-				}
+				// Numeric invalid IDs could also occur in the trusted stat or temporary path.
+				if (executableId === "bad\ninjected") assert.equal(error.message.includes(executableId), false);
 				return true;
 			});
 		},
