@@ -79,11 +79,13 @@ export async function observeBrowser(fake, children) {
 	]);
 	cdp.cdpSnapshotForContext.mockResolvedValue(await browserSnapshot("base", children));
 	const found = await fake.call(fake.bridge.executeFind, { app: "Browser" });
-	/** @type {{ kind: string; windowRef: string }[]} */
-	const windows = /** @type {any} */ (found.details).windows;
-	const page = windows.find((window) => window.kind === "browser_page");
+	const foundDetails = /** @type {{ windows: Array<{ kind: string; windowRef: string }> }} */ (
+		/** @type {unknown} */ (found.details)
+	);
+	const page = foundDetails.windows.find((window) => window.kind === "browser_page");
 	if (!page) throw new Error("observeBrowser: the browser page was not offered as a root.");
 	const root = page.windowRef;
 	const observed = await fake.call(fake.bridge.executeObserve, { root });
-	return { cdp, root, stateId: /** @type {any} */ (observed.details).stateId, observed };
+	const observedDetails = /** @type {{ stateId: string }} */ (/** @type {unknown} */ (observed.details));
+	return { cdp, root, stateId: observedDetails.stateId, observed };
 }
