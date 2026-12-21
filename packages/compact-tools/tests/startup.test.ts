@@ -817,3 +817,48 @@ test("registerCompactTools wires thinking label sync, live working status, and a
 	await host.getCommand()("thinking native", ctx);
 	assert.deepEqual(labels, ["", undefined]);
 });
+
+test("session_start skips entry-renderers query in RPC mode and reports live grouping state in TUI mode", async () => {
+	const rpcHost = makeHost();
+	const rpcQueries: unknown[] = [];
+	const origRpcEmit = rpcHost.pi.events.emit.bind(rpcHost.pi.events);
+	rpcHost.pi.events.emit = ((channel: string, payload: unknown) => {
+		if (channel === "pi-harness:entry-renderers:v1:query") rpcQueries.push(payload);
+		origRpcEmit(channel, payload as never);
+	}) as typeof rpcHost.pi.events.emit;
+	register(rpcHost.pi);
+	const rpcCtx = {
+		hasUI: true,
+		mode: "rpc",
+		ui: { notify() {}, custom: undefined as unknown as CommandContext["ui"]["custom"] },
+		sessionManager: { buildContextEntries: (): SessionEntry[] => [] },
+	};
+	for (const handler of rpcHost.handlers.get("session_start") ?? []) await handler({}, rpcCtx);
+	for (const handler of rpcHost.handlers.get("session_tree") ?? []) await handler({}, rpcCtx);
+	for (const handler of rpcHost.handlers.get("session_compact") ?? []) await handler({}, rpcCtx);
+	assert.deepEqual(rpcQueries, []);
+
+	const tuiHost = makeHost();
+	let checkGrouping: (() => boolean) | undefined;
+	const origTuiEmit = tuiHost.pi.events.emit.bind(tuiHost.pi.events);
+	tuiHost.pi.events.emit = ((channel: string, payload: unknown) => {
+		if (channel === "pi-harness:entry-renderers:v1:query") {
+			checkGrouping = (payload as { isGroupingEnabled?: () => boolean }).isGroupingEnabled;
+		}
+		origTuiEmit(channel, payload as never);
+	}) as typeof tuiHost.pi.events.emit;
+	register(tuiHost.pi);
+	const tuiCtx = {
+		hasUI: true,
+		mode: "tui",
+		ui: { notify() {}, custom: undefined as unknown as CommandContext["ui"]["custom"] },
+		sessionManager: { buildContextEntries: (): SessionEntry[] => [] },
+	};
+	for (const handler of tuiHost.handlers.get("session_start") ?? []) await handler({}, tuiCtx);
+	assert.equal(typeof checkGrouping, "function");
+	assert.equal(checkGrouping?.(), true);
+	await tuiHost.getCommand()("group off", tuiCtx);
+	assert.equal(checkGrouping?.(), false);
+	await tuiHost.getCommand()("group on", tuiCtx);
+	assert.equal(checkGrouping?.(), true);
+});

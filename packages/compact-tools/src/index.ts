@@ -28,6 +28,11 @@ function isVisibilityTest(value: unknown): value is (data: unknown) => boolean {
 	return typeof value === "function";
 }
 
+function isTuiSession(ctx: { hasUI?: boolean; mode?: string }): boolean {
+	if (ctx.hasUI === false) return false;
+	return ctx.mode === undefined || ctx.mode === "tui";
+}
+
 function syncTranscriptGroups(sessionManager: TranscriptSource): void {
 	// Pi rebuilds the chat before session_start on /reload, and switches
 	// (resume/fork/session_tree) can render the new transcript before this
@@ -123,7 +128,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	registerCommands(commandHost);
 
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			// All factories are now loaded. Pi has no public entry-renderer lookup.
 			runtime.entryRenderers.clear();
@@ -133,6 +138,7 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 					// Any loaded extension can answer. Keep only a usable registration.
 					if (typeof type === "string" && isVisibilityTest(visible)) runtime.entryRenderers.set(type, visible);
 				},
+				isGroupingEnabled: () => withRuntime(runtime, () => getConfig().grouping.enabled),
 			});
 			const result = loadConfig();
 			if (result.warning) ctx.ui.notify(`pi-compact-tools config: ${result.warning}`, "warning");
@@ -142,14 +148,14 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			syncTranscriptGroups(ctx.sessionManager);
 		});
 	});
 
 	pi.on("session_compact", (_event, ctx) => {
-		if (ctx.hasUI === false) return;
+		if (!isTuiSession(ctx)) return;
 		withRuntime(runtime, () => {
 			// Compaction clears and recreates every ToolExecutionComponent in chat, so
 			// drop stale callbacks and re-seed only the kept post-compaction entries.

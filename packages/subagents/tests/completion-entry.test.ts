@@ -11,29 +11,23 @@ import {
 import { ENTRY_RENDERERS_QUERY_EVENT } from "../src/events.ts";
 import subagentsExtension from "../src/index.ts";
 import type { NotificationDetails } from "../src/types.ts";
-import { bootPi } from "./fixtures/boot-extension.ts";
+import { bootPi, ctx as makeCtx } from "./fixtures/boot-extension.ts";
 
 vi.mock("../src/agent-runner.ts", async () => {
 	const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.ts");
 	return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-const ctx = {
-	hasUI: false,
-	ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn() },
-	cwd: "/tmp",
-	model: undefined,
-	modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
-	sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
-	getSystemPrompt: vi.fn(() => "p"),
-} as never;
-
 const run = () =>
 	({ responseText: "done", session: { dispose: vi.fn() }, aborted: false, steered: false }) as unknown as Awaited<
 		ReturnType<typeof runAgent>
 	>;
 
-async function boot(grouping: boolean, count: number) {
+async function boot(
+	grouping: boolean,
+	count: number,
+	options?: { mode?: "tui" | "rpc" | "print" | "json"; isGroupingEnabled?: () => boolean },
+) {
 	vi.useFakeTimers();
 	let settle!: () => void;
 	const settled = new Promise<void>((r) => {
@@ -44,27 +38,48 @@ async function boot(grouping: boolean, count: number) {
 		return run();
 	});
 	const booted = bootPi();
-	subagentsExtension(booted.pi);
+	const baseCtx = makeCtx();
+	subagentsExtension(booted.pi, { homeDir: baseCtx.cwd });
+	const sessionCtx = {
+		...baseCtx,
+		hasUI: true,
+		mode: options?.mode ?? "tui",
+		signal: undefined,
+		isIdle: () => true,
+		ui: {
+			...baseCtx.ui,
+			onTerminalInput: vi.fn(() => () => {}),
+			addAutocompleteProvider: vi.fn(),
+		},
+	} as never;
+	await booted.handlers.get("session_start")?.({}, sessionCtx);
 	let visibleCheck: ((data: unknown) => boolean) | undefined;
 	if (grouping) {
 		const register = vi.fn();
-		booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({ version: 1, register });
+		booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({
+			version: 1,
+			register,
+			...(options?.isGroupingEnabled ? { isGroupingEnabled: options.isGroupingEnabled } : {}),
+		});
 		expect(register).toHaveBeenCalledWith(COMPLETION_ENTRY_TYPE, expect.any(Function));
 		visibleCheck = register.mock.calls.find(([t]) => t === COMPLETION_ENTRY_TYPE)![1];
 		expect(visibleCheck!({})).toBe(false);
 	}
 	const tool = booted.tools.get("Agent")!;
-	await Promise.all(
+	const spawned = await Promise.all(
 		Array.from({ length: count }, (_, i) =>
 			tool.execute(
 				`c${i}`,
 				{ prompt: "x", description: `child ${i}`, subagent_type: "general-purpose", run_in_background: true },
 				undefined,
 				undefined,
-				ctx,
+				sessionCtx,
 			),
 		),
 	);
+	if (spawned.some((r: { isError?: boolean }) => r?.isError)) {
+		throw new Error(`spawn error: ${JSON.stringify(spawned)}`);
+	}
 	settle();
 	await vi.advanceTimersByTimeAsync(200);
 	return { ...booted, visibleCheck };
