@@ -2908,3 +2908,46 @@ test("a one-line read names its line once in the collapsed row and the expanded 
 	// The continuation notice Pi appended stays in the expanded body.
 	assert.ok(lines.some((line) => line.includes("215 more lines in file")));
 });
+
+test("collapsed validation failure row shows the first detail line while expanded keeps the full error", () => {
+	resetGrouping();
+	const definition = resolveTool("update_steps", () => undefined);
+	const errorText = [
+		'Validation failed for tool "update_steps":',
+		'  - steps.1.status: expected "pending"',
+		"",
+		"Received arguments:",
+		'{"steps":[{"title":"a","status":"blocked"}]}',
+	].join("\n");
+	const component = createComponent(
+		"update_steps",
+		{ steps: [{ title: "a", status: "blocked" }] },
+		{ content: [{ type: "text", text: errorText }] },
+		{ definition, error: true },
+	);
+
+	const collapsed = plain(component.render(100));
+	assert.ok(
+		collapsed.some((line) => line.includes('update_steps: steps.1.status: expected "pending"')),
+		collapsed.join("\n"),
+	);
+	assert.ok(
+		collapsed.every((line) => !line.includes('Validation failed for tool "update_steps":')),
+		collapsed.join("\n"),
+	);
+
+	component.setExpanded(true);
+	const expanded = plain(component.render(100));
+	assert.ok(
+		expanded.some((line) => line.includes('Validation failed for tool "update_steps":')),
+		expanded.join("\n"),
+	);
+	assert.ok(
+		expanded.some((line) => line.includes('steps.1.status: expected "pending"')),
+		expanded.join("\n"),
+	);
+	assert.ok(
+		expanded.some((line) => line.includes("Received arguments:")),
+		expanded.join("\n"),
+	);
+});
