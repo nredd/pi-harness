@@ -76,7 +76,7 @@ async function resolveWorkingInterop(bridgeExe) {
 		...(await fs.readdir("/run/WSL").catch(() => []))
 			.filter((name) => name.endsWith("_interop"))
 			.map((name) => path.join("/run/WSL", name)),
-	].filter(Boolean);
+	].filter((candidate) => candidate !== undefined);
 	for (const sock of new Set(candidates)) {
 		try {
 			const res = await runBridgeOnce(
@@ -415,7 +415,10 @@ try {
 
 		// 6: blocked_apps refusal.
 		const blockedRecords = await runPi("blocked", { PI_COMPUTER_USE_BLOCKED_APPS: "wsl_windows_synthetic_app.exe" });
-		assert.equal(blockedRecords[0].details?.windows?.find((w) => w.windowId === app.hwnd)?.blocked, true);
+		assert.equal(
+			blockedRecords[0].details?.windows?.find((/** @type {SmokeRecord} */ w) => w.windowId === app.hwnd)?.blocked,
+			true,
+		);
 		assert.equal(blockedRecords[1].isError, true);
 		assert.match(blockedRecords[1].text, /app_blocked/);
 		pass("blocked-app guard", "wsl_windows_synthetic_app.exe refused with app_blocked");

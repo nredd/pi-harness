@@ -5,9 +5,12 @@
 /**
  * Build the `tool_call` and `tool_result` handlers around one ownership probe.
  * @param {() => Promise<void>} guard Ownership probe; rejects when the owned Xvfb cannot be proven.
- * @param {(record: object) => void} log Record sink.
- * @param {(event: object) => string} textOf Flatten a tool result into text.
- * @returns {{ onToolCall: Function, onToolResult: Function }} Handlers for the extension API.
+ * @param {(record: Record<string, unknown>) => void} log Record sink.
+ * @param {(event: { content?: { type: string; text?: string }[] }) => string} textOf Flatten a tool result into text.
+ * @returns {{
+ *   onToolCall: (event: { toolName: string }) => Promise<{ block: true; reason: string } | undefined>;
+ *   onToolResult: (event: { toolName: string; isError: boolean; content: { type: string; text?: string }[]; details?: unknown }) => Promise<void>;
+ * }} Handlers for the extension API.
  * @throws {never} Construction cannot fail.
  */
 export function createSmokeHooks(guard, log, textOf) {
@@ -31,17 +34,19 @@ export function createSmokeHooks(guard, log, textOf) {
 				return undefined;
 			} catch (error) {
 				latched = true;
-				log({ guard: "refused", message: error.message });
-				return { block: true, reason: error.message };
+				const message = error instanceof Error ? error.message : String(error);
+				log({ guard: "refused", message });
+				return { block: true, reason: message };
 			}
 		},
 		/**
 		 * Record a tool result; after an `act_ui` batch re-check ownership and latch on failure.
-		 * @param {{ toolName: string, isError: boolean, content: object[], details?: unknown }} event Pi event.
+		 * @param {{ toolName: string, isError: boolean, content: { type: string; text?: string }[], details?: unknown }} event Pi event.
 		 * @returns {Promise<void>} Completion of the record.
 		 * @throws {never} Probe failures are recorded and latch.
 		 */
 		async onToolResult(event) {
+			/** @type {Record<string, unknown>} */
 			const record = {
 				tool: event.toolName,
 				isError: event.isError,
@@ -55,7 +60,7 @@ export function createSmokeHooks(guard, log, textOf) {
 					record.guardAfter = true;
 				} catch (error) {
 					latched = true;
-					record.guardAfter = error.message;
+					record.guardAfter = error instanceof Error ? error.message : String(error);
 				}
 			}
 			log(record);

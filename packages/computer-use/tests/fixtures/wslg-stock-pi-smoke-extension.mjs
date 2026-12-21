@@ -20,7 +20,11 @@ const textOf = (/** @type {ScriptMessage | undefined} */ message) =>
 	(message?.content ?? []).map((part) => part.text ?? "").join("\n");
 const refFor = (/** @type {string} */ text, /** @type {string} */ label) =>
 	new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
-const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ name, args });
+const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({
+	name,
+	// Scripted arguments are plain JSON; a missing ref surfaces as a failed tool call, not a type hole.
+	args: /** @type {import("@earendil-works/pi-ai").ToolCall["arguments"]} */ (args),
+});
 const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
 const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
 const center = (/** @type {ScriptMessage | undefined} */ result) => {
@@ -30,7 +34,7 @@ const center = (/** @type {ScriptMessage | undefined} */ result) => {
 
 /**
  * @param {ScriptMessage[]} results Tool results so far.
- * @returns {{ name: string; args: Record<string, unknown> } | undefined} The next scripted call.
+ * @returns {{ name: string; args: import("@earendil-works/pi-ai").ToolCall["arguments"] } | undefined} The next scripted call.
  */
 function nextCall(results) {
 	const last = results.at(-1);
@@ -180,9 +184,12 @@ function streamScript(model, context) {
 	const results = found < 0 ? [] : all.slice(found);
 	const step = found < 0 && all.length >= MAX_DISCOVERY_ATTEMPTS ? undefined : nextCall(results);
 	/** @type {AssistantMessage["content"]} */
-	const content = step
-		? [{ type: "toolCall", id: `wslg-smoke-${all.length}`, name: step.name, arguments: step.args }]
-		: [{ type: "text", text: "WSLG SMOKE SCRIPT COMPLETE" }];
+	const content = [
+		step
+			? { type: "toolCall", id: `wslg-smoke-${all.length}`, name: step.name, arguments: step.args }
+			: { type: "text", text: "WSLG SMOKE SCRIPT COMPLETE" },
+	];
+	/** @type {"toolUse" | "stop"} */
 	const stopReason = step ? "toolUse" : "stop";
 	/** @type {AssistantMessage} */
 	const message = {
@@ -205,7 +212,7 @@ function streamScript(model, context) {
 	setTimeout(
 		() => {
 			stream.push({ type: "start", partial: { ...message, content: [] } });
-			stream.push({ type: "done", reason: message.stopReason, message });
+			stream.push({ type: "done", reason: stopReason, message });
 			stream.end();
 		},
 		found < 0 || results.length > 8 ? 300 : 0,

@@ -208,7 +208,7 @@ try {
 	assert.equal(axPressRes.details?.execution?.steps?.[0]?.delivery, "ax");
 	assert.match(readRes.text, new RegExp(TEXT));
 	const lastSemantic = semanticRecords.at(-1);
-	assert.match(lastSemantic.details?.renderedOutline ?? "", new RegExp(`label "Applied: ${TEXT}"`));
+	assert.match(lastSemantic?.details?.renderedOutline ?? "", new RegExp(`label "Applied: ${TEXT}"`));
 	pass("WSLg semantic ax delivery", `read_text '${TEXT}' and status 'Applied: ${TEXT}'`);
 
 	// Phase 2: blocked_apps refusal via paired WM_CLASS (`PiCuWslgFixture`).
@@ -255,9 +255,9 @@ try {
 		assert.equal(step.performed?.mechanism, "xtest", `step was not xtest: ${JSON.stringify(step)}`);
 		assert.notEqual(step.outcome, "didnt");
 	}
-	assert.match(physicalRecords.find((record) => record.tool === "read_text").text, new RegExp(PHYSICAL_TEXT));
+	assert.match(physicalRecords.find((record) => record.tool === "read_text")?.text, new RegExp(PHYSICAL_TEXT));
 	assert.match(
-		physicalRecords.filter((record) => record.tool === "observe_ui").at(-1).details?.renderedOutline ?? "",
+		physicalRecords.filter((record) => record.tool === "observe_ui").at(-1)?.details?.renderedOutline ?? "",
 		new RegExp(`label "Applied: ${PHYSICAL_TEXT}"`),
 	);
 	pass(

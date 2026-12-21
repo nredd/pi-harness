@@ -23,13 +23,22 @@ const owned = /** @type {import("node:child_process").ChildProcess} */ (
 	/** @type {unknown} */ ({ pid: Number(process.env.PI_CU_SMOKE_XVFB_PID), exitCode: null, signalCode: null })
 );
 const guard = () =>
-	assertDisplayServer(owned, process.env.DISPLAY, process.env.PI_CU_SMOKE_DISPLAY, process.env.PI_CU_SMOKE_INHERITED);
+	assertDisplayServer(
+		owned,
+		/** @type {string} */ (process.env.DISPLAY),
+		/** @type {string} */ (process.env.PI_CU_SMOKE_DISPLAY),
+		process.env.PI_CU_SMOKE_INHERITED,
+	);
 
 const textOf = (/** @type {ScriptMessage | undefined} */ message) =>
 	(message?.content ?? []).map((part) => part.text ?? "").join("\n");
 const refFor = (/** @type {string} */ text, /** @type {string} */ label) =>
 	new RegExp(`(@e\\d+)[^\\n]*${label}`).exec(text)?.[1];
-const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({ name, args });
+const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => ({
+	name,
+	// Scripted arguments are plain JSON; a missing ref surfaces as a failed tool call, not a type hole.
+	args: /** @type {import("@earendil-works/pi-ai").ToolCall["arguments"]} */ (args),
+});
 
 const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
 const stateOf = (/** @type {ScriptMessage | undefined} */ result) => result?.details?.capture?.stateId;
@@ -85,7 +94,7 @@ function nextPhysicalCall(/** @type {ScriptMessage[]} */ results) {
 /** Choose the next scripted tool call from the tool results so far; `undefined` ends the run. */
 /**
  * @param {ScriptMessage[]} results Tool results so far.
- * @returns {{ name: string; args: Record<string, unknown> } | undefined} The next scripted call.
+ * @returns {{ name: string; args: import("@earendil-works/pi-ai").ToolCall["arguments"] } | undefined} The next scripted call.
  */
 function nextCall(results) {
 	if (PHYSICAL) return nextPhysicalCall(results);
@@ -124,8 +133,8 @@ function nextCall(results) {
 /** Register the guard hooks and the scripted synthetic provider on the stock Pi extension API. */
 export default function (/** @type {import("@earendil-works/pi-coding-agent").ExtensionAPI} */ pi) {
 	const hooks = createSmokeHooks(guard, log, textOf);
-	pi.on("tool_call", hooks.onToolCall);
-	pi.on("tool_result", hooks.onToolResult);
+	pi.on("tool_call", (event) => hooks.onToolCall(event));
+	pi.on("tool_result", (event) => hooks.onToolResult(event));
 	pi.registerProvider("synthetic", {
 		name: "Synthetic",
 		baseUrl: "http://127.0.0.1:9",
@@ -162,9 +171,12 @@ function streamScript(model, context) {
 	const results = found < 0 ? [] : all.slice(found);
 	const step = found < 0 && all.length >= MAX_DISCOVERY_ATTEMPTS ? undefined : nextCall(results);
 	/** @type {AssistantMessage["content"]} */
-	const content = step
-		? [{ type: "toolCall", id: `smoke-${all.length}`, name: step.name, arguments: step.args }]
-		: [{ type: "text", text: "SMOKE SCRIPT COMPLETE" }];
+	const content = [
+		step
+			? { type: "toolCall", id: `smoke-${all.length}`, name: step.name, arguments: step.args }
+			: { type: "text", text: "SMOKE SCRIPT COMPLETE" },
+	];
+	/** @type {"toolUse" | "stop"} */
 	const stopReason = step ? "toolUse" : "stop";
 	/** @type {AssistantMessage} */
 	const message = {
@@ -187,7 +199,7 @@ function streamScript(model, context) {
 	setTimeout(
 		() => {
 			stream.push({ type: "start", partial: { ...message, content: [] } });
-			stream.push({ type: "done", reason: message.stopReason, message });
+			stream.push({ type: "done", reason: stopReason, message });
 			stream.end();
 		},
 		found < 0 || results.length > 7 ? 500 : 0,
