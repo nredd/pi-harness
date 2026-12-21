@@ -905,17 +905,22 @@ describe("completion presentation entry", () => {
 			{ ...valid, displayName: undefined },
 			...["bad", 1, {}, { kind: "unavailable", tier: "fast" }].map((modelTier) => ({ ...valid, modelTier })),
 			{ ...valid, tags: 42 },
-			...[-1, Number.NaN, Number.POSITIVE_INFINITY].map((durationMs) => ({ ...valid, durationMs })),
+			...["toolUses", "durationMs", "turnCount", "maxTurns", "cost", "spinnerFrame"].flatMap((field) =>
+				[-1, Number.NaN, Number.POSITIVE_INFINITY].map((value) => ({ ...valid, [field]: value })),
+			),
+			{ ...valid, tokens: 42 },
 		);
 		for (const details of malformedDetails) {
-			const component = agentTool?.renderResult?.(
-				{ content: [{ type: "text", text: "fallback text" }], details },
-				{ expanded: true, isPartial: false },
-				theme,
-				{ expanded: true, isError: false, isPartial: false, state: {}, invalidate() {} },
-			);
-			expect(() => component?.render(80)).not.toThrow();
-			expect(component?.render(80).join("\n")).toContain("fallback text");
+			for (const expanded of [false, true]) {
+				const component = agentTool?.renderResult?.(
+					{ content: [{ type: "text", text: "fallback text" }], details },
+					{ expanded, isPartial: false },
+					theme,
+					{ expanded, isError: false, isPartial: false, state: {}, invalidate() {} },
+				);
+				expect(() => component?.render(80)).not.toThrow();
+				expect(component?.render(80).join("\n")).toContain("fallback text");
+			}
 		}
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
