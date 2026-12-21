@@ -424,8 +424,9 @@ function memberBounds(member: GroupMember | undefined): RunBounds | undefined {
 
 /** Return the contiguous run of non-detached, non-suspended members containing `member`. */
 export function activeRun(member: GroupMember | undefined): GroupMember[] {
+	if (!member?.group) return [];
 	const bounds = memberBounds(member);
-	return bounds && member?.group ? member.group.members.slice(bounds.start, bounds.end) : [];
+	return bounds ? member.group.members.slice(bounds.start, bounds.end) : [];
 }
 
 /** Repaint the active painting head when a hidden member changes. */

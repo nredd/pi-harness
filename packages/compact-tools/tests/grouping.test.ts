@@ -3,6 +3,7 @@ import { test } from "vitest";
 
 import {
 	activeGroup,
+	activeRun,
 	attachMember,
 	beginTool,
 	closeGroup,
@@ -17,8 +18,8 @@ import {
 	regroupFromTranscript,
 	requestMemberHeadRender,
 	resetGrouping,
-	setMemberSuspended,
 	seedHistoricalGroups,
+	setMemberSuspended,
 	trackRenderedRow,
 } from "../src/grouping.ts";
 import type { ToolRenderContext } from "../src/render/context.ts";
@@ -116,6 +117,22 @@ test("a hidden member repaints its active head across suspension and rejoin", as
 	requestMemberHeadRender(last);
 	await tick();
 	assert.equal(firstPaints, 1);
+	resetGrouping({ repaint: false });
+});
+
+test("appending after a suspended member starts a new cached run", () => {
+	resetGrouping({ repaint: false });
+	const first = beginTool("a", "read", {});
+	const suspended = beginTool("b", "read", {});
+	setMemberSuspended(suspended, true);
+	assert.deepEqual(activeRun(undefined), []);
+	assert.deepEqual(activeRun(suspended), []);
+	assert.equal(activeGroup(first), undefined);
+	const next = beginTool("c", "read", {});
+	assert.equal(activeGroup(next), undefined);
+	const last = beginTool("d", "read", {});
+	assert.equal(activeGroup(next), activeGroup(last));
+	assert.ok(activeGroup(last));
 	resetGrouping({ repaint: false });
 });
 
