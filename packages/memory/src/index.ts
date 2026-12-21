@@ -1751,8 +1751,10 @@ type PerTurnTriggerMessage = {
 
 function matchesPerTurnTrigger(candidate: PerTurnTriggerMessage, trigger: PerTurnTriggerMessage): boolean {
 	if (candidate.role !== trigger.role) return false;
-	if (candidate.timestamp !== trigger.timestamp) return false;
-	if (trigger.role === "custom" && candidate.customType !== trigger.customType) return false;
+	// Custom messages are reconstructed from session entries with a new timestamp.
+	if (trigger.role === "custom") {
+		if (candidate.customType !== trigger.customType) return false;
+	} else if (candidate.timestamp !== trigger.timestamp) return false;
 	return JSON.stringify(candidate.content) === JSON.stringify(trigger.content);
 }
 

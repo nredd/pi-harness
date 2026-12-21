@@ -204,6 +204,23 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 		expect(messageText(req2[4])).toBe("check alpha");
 	});
 
+	test("anchors before a custom message that starts a new run", async ({ onTestFinished }) => {
+		const { harness, seenRequests } = await setupPerTurnHost(onTestFinished);
+		let now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+		onTestFinished(() => clock.mockRestore());
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await harness.session.sendCustomMessage(
+			{ customType: "custom-trigger", content: "check alpha", display: false },
+			{ triggerTurn: true },
+		);
+		const messages = seenRequests[0] ?? [];
+		expect(messages).toHaveLength(2);
+		expect(isPerTurnMemoryMessage(messages[0])).toBe(true);
+		expect(messages[1]?.customType).toBe("custom-trigger");
+		expect(JSON.stringify(harness.session.sessionManager.getEntries())).not.toContain(PER_TURN_MARKER);
+	});
+
 	test("preserves trailing Todo-style reminder placement while anchoring directly before the trigger", async ({
 		onTestFinished,
 	}) => {
