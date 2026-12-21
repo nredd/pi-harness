@@ -1714,11 +1714,38 @@ makes answer a real swing in `pace`: no counter reads that.
 
 These figures were recorded before #1895 removed their executable pins in `06d53719e`
 and removed the last-answer-only simulator world in `255e1b2fd`. They are historical,
-not current test assertions. Columns, worlds and least / median / most seeds are as above;
-Last-answer-only warmth is the rule before
-#1879, and its warm columns exclude moves after a refusal.
+not current test assertions. Columns, worlds and least / median / most seeds are as above.
+Last-answer-only warmth is the rule before #1879, and its warm columns exclude moves after
+a refusal.
 
-
+| World | Rule | Warm moves | Forced | Post-refusal | Limit hits | Pay-per-token share | Unused |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Steady, fixed | `remaining-balanced`, factor 1 (default) | 322 / 332 / 354 | 12 / 15 / 18 | 3 / 8 / 14 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
+| Steady, fixed | `balanced`, factor 1.2 (legacy) | 128 / 141 / 150 | 12 / 14 / 19 | 2 / 8 / 12 | 2 / 10 / 16 | 15.3 / 16.3 / 17.0% | 13.6 / 14.2 / 15.0% |
+| Steady, fixed | `ordered` | 60 / 60 / 60 | 30 / 30 / 30 | 11 / 16 / 23 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
+| Steady, rolling | `remaining-balanced`, factor 1 (default) | 732 / 796 / 848 | 105 / 128 / 150 | 67 / 99 / 110 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
+| Steady, rolling | `balanced`, factor 1.2 (legacy) | 175 / 197 / 228 | 48 / 59 / 71 | 30 / 41 / 54 | 80 / 101 / 140 | 19.4 / 20.9 / 21.6% | 37.7 / 38.7 / 39.3% |
+| Steady, rolling | `ordered` | 94 / 106 / 148 | 50 / 55 / 77 | 26 / 33 / 43 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
+| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 2 (default) | 53 / 68 / 73 | 9 / 17 / 21 | 0 / 0 / 0 | 35 / 60 / 76 | 21.6 / 22.6 / 24.0% | 42.0 / 42.4 / 42.6% |
+| Steady, rolling, warmth from the last answer alone | `diversity-balanced`, factor 1.2 | 125 / 149 / 171 | 13 / 27 / 39 | 0 / 0 / 0 | 81 / 109 / 151 | 19.3 / 20.8 / 22.2% | 37.8 / 38.6 / 40.7% |
+| Staggered readings, rolling | `remaining-balanced`, factor 1 (default) | 710 / 842 / 988 | 111 / 129 / 166 | 62 / 94 / 111 | 268 / 288 / 334 | 8.5 / 9.8 / 11.3% | 27.4 / 28.0 / 28.7% |
+| Staggered readings, rolling | `balanced`, factor 1.2 (legacy) | 177 / 201 / 230 | 49 / 57 / 70 | 29 / 37 / 47 | 64 / 109 / 168 | 19.5 / 20.6 / 22.8% | 37.8 / 38.8 / 40.1% |
+| Staggered readings, rolling | `ordered` | 88 / 106 / 148 | 46 / 56 / 77 | 25 / 34 / 41 | 99 / 125 / 163 | 9.7 / 11.1 / 11.8% | 3.0 / 3.6 / 3.8% |
+| Idle gaps, fixed | `remaining-balanced`, factor 1 (default) | 144 / 168 / 181 | 4 / 6 / 10 | 1 / 3 / 7 | 4 / 9 / 21 | 11.6 / 13.7 / 15.2% | 25.4 / 26.8 / 28.6% |
+| Idle gaps, fixed | `balanced`, factor 1.2 (legacy) | 42 / 57 / 68 | 4 / 6 / 10 | 1 / 4 / 7 | 3 / 11 / 19 | 11.3 / 12.8 / 14.5% | 13.9 / 16.8 / 19.0% |
+| Idle gaps, fixed | `ordered` | 18 / 26 / 35 | 7 / 12 / 17 | 3 / 8 / 15 | 9 / 22 / 36 | 4.5 / 6.5 / 8.0% | 1.4 / 2.9 / 4.3% |
+| Idle gaps, rolling | `remaining-balanced`, factor 1 (default) | 285 / 352 / 398 | 37 / 54 / 67 | 26 / 38 / 48 | 156 / 199 / 231 | 6.7 / 8.0 / 11.6% | 28.8 / 30.7 / 33.0% |
+| Idle gaps, rolling | `balanced`, factor 1.2 (legacy) | 81 / 102 / 175 | 20 / 27 / 46 | 8 / 15 / 28 | 51 / 89 / 155 | 13.4 / 16.7 / 20.2% | 38.9 / 42.2 / 43.5% |
+| Idle gaps, rolling | `ordered` | 80 / 126 / 188 | 43 / 69 / 103 | 28 / 44 / 73 | 194 / 248 / 322 | 1.4 / 5.5 / 7.5% | 5.2 / 6.0 / 6.5% |
+| Cold, fixed | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 5 / 9 / 17 | 16.9 / 17.6 / 18.3% | 24.5 / 25.1 / 25.4% |
+| Cold, fixed | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 2 / 9 / 16 | 15.5 / 16.3 / 17.1% | 13.2 / 14.2 / 14.9% |
+| Cold, fixed | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 12 / 19 / 24 | 9.1 / 10.6 / 11.2% | 1.4 / 2.0 / 2.4% |
+| Cold, rolling | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 268 / 294 / 335 | 8.7 / 9.6 / 10.7% | 27.5 / 28.0 / 28.6% |
+| Cold, rolling | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 83 / 143 / 171 | 19.0 / 19.9 / 21.4% | 37.7 / 38.8 / 39.2% |
+| Cold, rolling | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 97 / 130 / 156 | 9.7 / 11.2 / 12.1% | 3.0 / 3.6 / 3.8% |
+| Repeated fan-out | `remaining-balanced`, factor 1 (default) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 155 / 171 / 195 | 7.0 / 11.3 / 12.0% | 5.6 / 5.6 / 5.6% |
+| Repeated fan-out | `balanced`, factor 1.2 (legacy) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 179 / 191 / 229 | 4.7 / 9.6 / 10.0% | 0.0 / 0.0 / 0.0% |
+| Repeated fan-out | `ordered` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 70 / 81 / 91 | 21.6 / 22.0 / 22.5% | 61.1 / 61.1 / 72.2% |
 
 In the steady rolling world, last-answer-only warmth had more limit hits in 20 of 21
 seeds at factor 2 and 18 of 21 at factor 1.2; the ranges overlapped. With a fixed
