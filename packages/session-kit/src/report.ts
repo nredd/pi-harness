@@ -30,3 +30,31 @@ export function report(
 	}
 	return undefined;
 }
+
+/**
+ * Deliver a diagnostic without ever sending a model/session message: write to stderr in headless
+ * (`print`/`json`) modes, or open the inspector / notify in TUI and RPC (falling back to stderr
+ * if a stale context rejects UI calls).
+ */
+export function reportDiagnostic(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	title: string,
+	body: string,
+	level: Level = "error",
+): InspectorHandle | undefined {
+	const mode = (ctx as { mode?: string }).mode;
+	if (mode === "print" || mode === "json") {
+		process.stderr.write(`${body}\n`);
+		return undefined;
+	}
+	try {
+		const handle = openInspector(pi, ctx, { title, body });
+		if (handle) return handle;
+		ctx.ui.notify(body, level);
+		return undefined;
+	} catch {
+		process.stderr.write(`${body}\n`);
+		return undefined;
+	}
+}
