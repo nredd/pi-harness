@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { defaultConfig, FEATURES } from "../../../src/config.ts";
 import { createSessionKit } from "../../../src/index.ts";
 
@@ -102,33 +103,13 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("synthetic-answer");
 			},
 		]);
-		let stdout = "";
-		let stderr = "";
-		const capture = (append: (text: string) => void) =>
-			((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-				append(String(chunk));
-				const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-				if (typeof done === "function") done();
-				return true;
-			}) as typeof process.stdout.write;
-		const out = vi.spyOn(process.stdout, "write").mockImplementation(
-			capture((text) => {
-				stdout += text;
-			}),
-		);
-		const err = vi.spyOn(process.stderr, "write").mockImplementation(
-			capture((text) => {
-				stderr += text;
-			}),
-		);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "/diff", messages: ["synthetic-question"] })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, {
+				mode,
+				initialMessage: "/diff",
+				messages: ["synthetic-question"],
+			});
+			expect(exitCode).toBe(0);
 			const file = manager.getSessionFile();
 			if (!file) throw new Error("session file missing");
 			const persisted = readFileSync(file, "utf8");
@@ -142,8 +123,6 @@ for (const mode of ["text", "json"] as const) {
 				expect(outgoing).not.toContain("/diff:");
 			}
 		} finally {
-			out.mockRestore();
-			err.mockRestore();
 			harness.cleanup();
 		}
 	});

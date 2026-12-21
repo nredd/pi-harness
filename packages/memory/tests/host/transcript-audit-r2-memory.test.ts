@@ -1,10 +1,11 @@
 /** r2 transcript audit: pi-memory in the stock TUI and print hosts, real extension, faux provider. */
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { openProbe, splitContext } from "@nredd/pi-test-lib/probe";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import registerMemory, {
@@ -432,32 +433,15 @@ for (const mode of ["text", "json"] as const) {
 				return fauxAssistantMessage("print-answer");
 			},
 		]);
-		let stdout = "";
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(((
-			chunk: string | Uint8Array,
-			encodingOrCallback?: unknown,
-			callback?: unknown,
-		) => {
-			stdout += String(chunk);
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "print-question" })).toBe(0);
+			const { exitCode, stdout } = await runStockPrint(harness, { mode, initialMessage: "print-question" });
+			expect(exitCode).toBe(0);
 			expect(stdout).toContain("print-answer");
 			expect(stdout).not.toContain("requires qmd");
 			expect(outgoing).not.toContain("requires qmd");
 			expect(system).toContain("memory");
 			expect(readFileSync(manager.getSessionFile() as string, "utf8")).not.toContain("requires qmd");
 		} finally {
-			spy.mockRestore();
 			harness.cleanup();
 		}
 	});

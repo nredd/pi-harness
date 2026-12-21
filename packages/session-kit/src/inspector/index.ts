@@ -17,7 +17,6 @@ import { type InspectorState, InspectorView } from "./view.ts";
 export type InspectorCloseReason = "dismissed" | "closed" | "replaced" | "shutdown" | "failed";
 
 const closeReasons = new WeakMap<InspectorHandle, InspectorCloseReason>();
-const failureHandlers = new WeakMap<InspectorHandle, () => void>();
 
 /**
  * Return why a handle created by {@link register} closed, or `undefined` while still open or for
@@ -30,21 +29,11 @@ export function inspectorCloseReason(handle: InspectorHandle): InspectorCloseRea
 	return closeReasons.get(handle);
 }
 
-/**
- * Register a producer-owned fallback to run once if `handle` fails to mount during an active session.
- * Replaces the listener's generic fallback notice for that handle; ignored on replacement or shutdown.
- *
- * @param handle - Inspector handle returned from a claimed `pi-harness:inspector:v1:open` event.
- * @param handler - Callback that replays the caller's original fallback delivery.
- */
-export function onInspectorFailure(handle: InspectorHandle, handler: () => void): void {
-	failureHandlers.set(handle, handler);
-}
-
 interface Live {
 	/** The handle of the open that currently owns the overlay; superseded handles go inert. */
 	owner: symbol;
 	handle: InspectorHandle;
+	onFailure?: () => void;
 	state: InspectorState;
 	view?: InspectorView;
 	requestRender?: () => void;
@@ -136,12 +125,17 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				if (!current || current.owner !== owner) return;
 				closeLive(current, "closed");
 			},
+			onFailure(handler) {
+				const current = live;
+				if (!current || current.owner !== owner) return;
+				current.onFailure = handler;
+			},
 			closed,
 		};
 
 		if (live) {
 			// A repeated open replaces the report in the mounted overlay; the earlier handle goes inert.
-			failureHandlers.delete(live.handle);
+			live.onFailure = undefined;
 			release(live.owner, "replaced");
 			live.owner = owner;
 			live.handle = handle;
@@ -182,9 +176,9 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 			.catch(() => {
 				if (current.closeReason !== undefined) return;
 				current.closeReason = "failed";
-				const onFailure = failureHandlers.get(current.handle);
+				const onFailure = current.onFailure;
+				current.onFailure = undefined;
 				if (onFailure) {
-					failureHandlers.delete(current.handle);
 					onFailure();
 					return;
 				}
@@ -194,7 +188,7 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				else process.stderr.write(`${text}\n`);
 			})
 			.finally(() => {
-				failureHandlers.delete(current.handle);
+				current.onFailure = undefined;
 				detach(current);
 				current.done = undefined;
 				current.finish(current.owner, current.closeReason ?? "closed");

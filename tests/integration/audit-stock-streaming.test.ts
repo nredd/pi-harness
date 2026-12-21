@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred } from "../src/deferred.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("stock TUI delivers a queued synthetic custom message on the next streaming turn", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-streaming-", onTestFinished);

@@ -1,12 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	type AgentSessionRuntime,
-	type ExtensionFactory,
-	runPrintMode,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { vi } from "vitest";
 
 export interface CapturedStreams {
@@ -96,30 +92,26 @@ export async function runHeadlessMode(options: HeadlessRunOptions): Promise<Head
 			},
 		]);
 	}
-	const streams = captureStreams();
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
 	try {
 		const [first = "", ...rest] = options.commands;
-		const code = await runPrintMode(runtime, {
+		const {
+			exitCode: code,
+			stdout,
+			stderr,
+		} = await runStockPrint(harness, {
 			mode: options.mode,
 			initialMessage: first,
 			messages: rest,
 		});
 		if (code !== 0) throw new Error(`print mode exited ${code}`);
 		return {
-			stdout: streams.stdout,
-			stderr: streams.stderr,
+			stdout,
+			stderr,
 			persisted: readSessionFile(manager),
 			outgoing,
 			sessionName: harness.session.sessionName,
 		};
 	} finally {
-		streams.restore();
 		harness.cleanup();
 	}
 }

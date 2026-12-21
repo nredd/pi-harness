@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { runStockPrint } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import steps from "../../src/index.ts";
 
 const plan = [
@@ -34,26 +35,9 @@ for (const mode of ["text", "json"] as const) {
 			capture(fauxAssistantMessage("stop-one")),
 			capture(fauxAssistantMessage("stop-two")),
 		]);
-		let stdout = "";
-		const spy = vi.spyOn(process.stdout, "write").mockImplementation(((
-			chunk: string | Uint8Array,
-			a?: unknown,
-			b?: unknown,
-		) => {
-			stdout += String(chunk);
-			const done = typeof a === "function" ? a : b;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stdout.write);
-		const errSpy = vi.spyOn(process.stderr, "write").mockImplementation((() => true) as typeof process.stderr.write);
-		const runtime = {
-			session: harness.session,
-			setRebindSession() {},
-			takeUnreportedDiagnostics: () => [],
-			dispose: async () => {},
-		} as unknown as AgentSessionRuntime;
 		try {
-			expect(await runPrintMode(runtime, { mode, initialMessage: "plan-it" })).toBe(0);
+			const { exitCode, stdout, stderr } = await runStockPrint(harness, { mode, initialMessage: "plan-it" });
+			expect(exitCode).toBe(0);
 			expect(stdout).toContain("stop-two");
 			// (a) no checklist chrome or settle reminder text on stdout in text mode.
 			if (mode === "text") {
@@ -69,7 +53,7 @@ for (const mode of ["text", "json"] as const) {
 			expect(outgoing[1]).not.toContain("still marked");
 			expect(outgoing[2]).toContain("These steps are still marked");
 			// (b) stderr stays empty.
-			expect(errSpy).not.toHaveBeenCalled();
+			expect(stderr).toBe("");
 			// (c) session
 			const persisted = readFileSync(manager.getSessionFile() as string, "utf8");
 			expect(persisted).toContain("pi-steps-state");
@@ -77,15 +61,12 @@ for (const mode of ["text", "json"] as const) {
 			expect(persisted).not.toContain("These steps are still marked");
 
 			// /steps in a non-UI session: writes the interactive-only error to stderr, never stdout or session.
-			stdout = "";
 			harness.setResponses([capture(fauxAssistantMessage("unused"))]);
-			await harness.session.prompt("/steps");
-			expect(stdout).not.toContain("alpha-step");
-			expect(stdout).not.toContain("Steps command requires an interactive session.");
-			expect(errSpy).toHaveBeenCalledWith("Steps command requires an interactive session.\n");
+			const stepsRun = await runStockPrint(harness, { mode, initialMessage: "/steps" });
+			expect(stepsRun.stdout).not.toContain("alpha-step");
+			expect(stepsRun.stdout).not.toContain("Steps command requires an interactive session.");
+			expect(stepsRun.stderr).toContain("Steps command requires an interactive session.\n");
 		} finally {
-			spy.mockRestore();
-			errSpy.mockRestore();
 			harness.cleanup();
 		}
 	});

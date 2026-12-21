@@ -786,6 +786,14 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					action === "refresh"
 						? openInspector(pi, ctx, { title: "Router refresh", body: "Refreshing usage..." })
 						: undefined;
+				let mountFailed = false;
+				let finalReport: { body: string; level: "info" | "error" } | undefined;
+				handle?.onFailure?.(() => {
+					mountFailed = true;
+					if (finalReport && reportEpochs.get(session) === epoch) {
+						ctx.ui.notify(finalReport.body, finalReport.level);
+					}
+				});
 				let snapshots: UsageSnapshot[];
 				try {
 					snapshots =
@@ -799,7 +807,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (!handle) throw error;
 					if (reportEpochs.get(session) === epoch) {
 						const body = `subscription-router: refresh failed: ${error instanceof Error ? error.message : String(error)}`;
-						handle.update({ body, copyText: body });
+						finalReport = { body, level: "error" };
+						if (mountFailed) ctx.ui.notify(body, "error");
+						else handle.update({ body, copyText: body });
 					}
 					return;
 				}
@@ -871,7 +881,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					lines.push("last decisions (newest last):", ...decisions.map(formatDecision));
 				}
 				const body = lines.join("\n");
-				if (handle) handle.update({ body, copyText: body });
+				finalReport = { body, level: "info" };
+				if (handle && !mountFailed) handle.update({ body, copyText: body });
 				else if (action === "refresh" || !openInspector(pi, ctx, { title: "Router status", body, copyText: body })) {
 					ctx.ui.notify(body, "info");
 				}

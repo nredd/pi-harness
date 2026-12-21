@@ -31,8 +31,8 @@ import { onTestFinished } from "vitest";
  *   | { kind: "effect"; fn: (engine: HelperEngine) => unknown; action: HelperAction }} HelperAction
  */
 /**
- * @typedef {{ id: string; cmd: string; args: any; raw: any }} HelperRequest A parsed request; `args` is
- * the wire-level argument object, deliberately untyped because each command has its own shape.
+ * @typedef {{ id: string; cmd: string; args: Record<string, unknown>; raw: Record<string, unknown> }} HelperRequest A parsed request; `args` is
+ * the wire-level argument object, keyed by each command's own fields.
  */
 /** @typedef {HelperAction | ((request: HelperRequest, engine: HelperEngine) => HelperAction | Promise<HelperAction>)} HelperHandlerEntry */
 /** @typedef {HelperHandlerEntry | HelperHandlerEntry[]} HelperHandler */

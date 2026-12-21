@@ -264,4 +264,29 @@ describe("goals through a real session", () => {
 			stderrSpy.mockRestore();
 		}
 	});
+
+	it("routes the allowlist warning through reportDiagnostic with stderr fallback when notify throws", async () => {
+		fixture = new ScenarioFixture();
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const harness = await fixture.start(configFor("goal"), {
+				allowedToolNames: ["read"],
+				kit: { clock: new FakeClock() },
+			});
+			await harness.session.bindExtensions({
+				mode: "tui",
+				uiContext: createTestUiContext({
+					notify: () => {
+						throw new Error("stale ui");
+					},
+				}),
+			});
+			await harness.session.prompt("/goal ship it --turns 2");
+			expect(stderrSpy).toHaveBeenCalledWith(
+				"goal_update is excluded by the session tool allowlist; the model cannot call it to mark this goal complete or blocked\n",
+			);
+		} finally {
+			stderrSpy.mockRestore();
+		}
+	});
 });

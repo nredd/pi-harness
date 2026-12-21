@@ -3,7 +3,7 @@ import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { expect, it, vi } from "vitest";
 import { inspectorCloseReason, register } from "../../src/inspector/index.ts";
-import { INSPECTOR_OPEN_EVENT, type InspectorHandle } from "../../src/inspector-client.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorHandle, openInspector } from "../../src/inspector-client.ts";
 import { report, reportDiagnostic } from "../../src/report.ts";
 
 it("rejects invalid payloads and valid reports when no interactive TUI is bound", async () => {
@@ -447,4 +447,87 @@ it("keeps replacement and shutdown terminal when the overlay later rejects", asy
 	} finally {
 		stderr.mockRestore();
 	}
+});
+
+it("exposes handle.onFailure for external producers: fires only on mount failure, never on dismiss/close/replace/shutdown", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const notify = vi.fn();
+	let rejectOverlay!: (error: Error) => void;
+	let resolveOverlay!: () => void;
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: {
+			notify,
+			custom: vi.fn(
+				() =>
+					new Promise<undefined>((resolve, reject) => {
+						resolveOverlay = () => resolve(undefined);
+						rejectOverlay = reject;
+					}),
+			),
+		} as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+
+	// Mount failure invokes onFailure once and suppresses the generic listener fallback.
+	const onFail = vi.fn();
+	const failing = openInspector(host.pi, ctx, { title: "Router refresh", body: "Refreshing usage..." });
+	if (!failing) throw new Error("expected inspector claim");
+	failing.onFailure?.(onFail);
+	rejectOverlay(new Error("mount boom"));
+	await failing.closed;
+	expect(onFail).toHaveBeenCalledTimes(1);
+	expect(notify).not.toHaveBeenCalled();
+
+	// Registering onFailure on an already-closed handle is a no-op.
+	const lateOnFail = vi.fn();
+	failing.onFailure?.(lateOnFail);
+	expect(lateOnFail).not.toHaveBeenCalled();
+
+	// Dismissal never invokes onFailure.
+	const onDismiss = vi.fn();
+	const dismissed = openInspector(host.pi, ctx, { title: "Dismiss", body: "body" });
+	if (!dismissed) throw new Error("expected inspector claim");
+	dismissed.onFailure?.(onDismiss);
+	resolveOverlay();
+	await dismissed.closed;
+	expect(onDismiss).not.toHaveBeenCalled();
+
+	// Replacement clears the superseded handle's onFailure and routes failure to the replacement handle only.
+	const onSuperseded = vi.fn();
+	const onReplacement = vi.fn();
+	const first = openInspector(host.pi, ctx, { title: "First", body: "one" });
+	if (!first) throw new Error("expected inspector claim");
+	first.onFailure?.(onSuperseded);
+	const second = openInspector(host.pi, ctx, { title: "Second", body: "two" });
+	if (!second) throw new Error("expected inspector claim");
+	first.onFailure?.(vi.fn()); // superseded handle's onFailure is a no-op
+	second.onFailure?.(onReplacement);
+	await first.closed;
+	rejectOverlay(new Error("mount boom 2"));
+	await second.closed;
+	expect(onSuperseded).not.toHaveBeenCalled();
+	expect(onReplacement).toHaveBeenCalledTimes(1);
+	expect(notify).not.toHaveBeenCalled();
+
+	// Programmatic close() and session_shutdown never invoke onFailure.
+	const onClosed = vi.fn();
+	const closedHandle = openInspector(host.pi, ctx, { title: "Close", body: "body" });
+	if (!closedHandle) throw new Error("expected inspector claim");
+	closedHandle.onFailure?.(onClosed);
+	closedHandle.close();
+	rejectOverlay(new Error("after close"));
+	await closedHandle.closed;
+	expect(onClosed).not.toHaveBeenCalled();
+
+	const onShutdown = vi.fn();
+	const shutdownHandle = openInspector(host.pi, ctx, { title: "Shutdown", body: "body" });
+	if (!shutdownHandle) throw new Error("expected inspector claim");
+	shutdownHandle.onFailure?.(onShutdown);
+	await host.dispatch("session_shutdown", {}, ctx);
+	rejectOverlay(new Error("after shutdown"));
+	await shutdownHandle.closed;
+	expect(onShutdown).not.toHaveBeenCalled();
 });

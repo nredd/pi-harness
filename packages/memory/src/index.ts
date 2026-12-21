@@ -1742,6 +1742,56 @@ export async function handleMemoryCommand(args: string, ctx: ExtensionContext, p
 // Extension entry point
 // ---------------------------------------------------------------------------
 
+type PerTurnTriggerMessage = {
+	role: string;
+	timestamp?: number;
+	customType?: string;
+	content?: unknown;
+};
+
+function matchesPerTurnTrigger(candidate: PerTurnTriggerMessage, trigger: PerTurnTriggerMessage): boolean {
+	if (candidate.role !== trigger.role) return false;
+	if (candidate.timestamp !== trigger.timestamp) return false;
+	if (trigger.role === "custom" && candidate.customType !== trigger.customType) return false;
+	return JSON.stringify(candidate.content) === JSON.stringify(trigger.content);
+}
+
+function countVisibleSessionMessages(ctx: {
+	sessionManager?: { buildSessionProjection?: () => { messages: ReadonlyArray<{ role: string }> } };
+}): number | null {
+	const messages = ctx.sessionManager?.buildSessionProjection?.().messages;
+	if (!messages) return null;
+	return messages.filter((message) => message.role !== "system").length;
+}
+
+function findPerTurnTriggerIndex(
+	messages: readonly PerTurnTriggerMessage[],
+	trigger: PerTurnTriggerMessage,
+	expectedIndex: number | null,
+): number {
+	if (expectedIndex !== null) {
+		const candidate = messages[expectedIndex];
+		if (candidate && matchesPerTurnTrigger(candidate, trigger)) {
+			return expectedIndex;
+		}
+	}
+	let best = -1;
+	let bestDistance = Number.POSITIVE_INFINITY;
+	for (const [i, candidate] of messages.entries()) {
+		if (!matchesPerTurnTrigger(candidate, trigger)) continue;
+		if (expectedIndex === null) {
+			best = i;
+			continue;
+		}
+		const distance = Math.abs(i - expectedIndex);
+		if (distance <= bestDistance) {
+			bestDistance = distance;
+			best = i;
+		}
+	}
+	return best;
+}
+
 export default function (pi: ExtensionAPI) {
 	// --- /memory command ---
 	pi.registerCommand("memory", {
@@ -1761,17 +1811,24 @@ export default function (pi: ExtensionAPI) {
 	// persisted system message: stock Pi keeps that entry and a later turn adds a
 	// second one, so a persisted per-turn block goes stale and duplicates.
 	let perTurnBlock: string | null = null;
-	let perTurnTrigger: { role: "user"; prompt?: string } | { role: "custom"; customType: string; content: string } = {
-		role: "user",
+	let perTurnAwaitingTrigger = false;
+	let perTurnTriggerIndex: number | null = null;
+	let perTurnTriggerMessage: PerTurnTriggerMessage | null = null;
+
+	const clearPerTurnState = () => {
+		perTurnBlock = null;
+		perTurnAwaitingTrigger = false;
+		perTurnTriggerIndex = null;
+		perTurnTriggerMessage = null;
 	};
 
 	pi.on("agent_end", () => {
-		perTurnBlock = null;
+		clearPerTurnState();
 	});
 
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
 	pi.on("session_start", async (event, ctx) => {
-		perTurnBlock = null;
+		clearPerTurnState();
 		exitSummaryReason = null;
 		if (terminalInputUnsubscribe) {
 			terminalInputUnsubscribe();
@@ -1812,7 +1869,7 @@ export default function (pi: ExtensionAPI) {
 
 	// --- session_shutdown: write exit summary + clean up timer ---
 	pi.on("session_shutdown", async (event, ctx) => {
-		perTurnBlock = null;
+		clearPerTurnState();
 		const shutdownReason = event.reason;
 
 		if (terminalInputUnsubscribe) {
@@ -1893,16 +1950,12 @@ export default function (pi: ExtensionAPI) {
 	// --- Inject memory context before every agent turn ---
 	pi.on("before_agent_start", async (event, _ctx) => {
 		const mode = getSnapshotMode();
-		perTurnBlock = null;
+		clearPerTurnState();
 
 		let memoryContext: string;
 		let snapshotCaveat = "";
 
 		if (mode === "per-turn") {
-			perTurnTrigger =
-				event.messageType === "custom"
-					? { role: "custom", customType: event.message.customType, content: JSON.stringify(event.message.content) }
-					: { role: "user", prompt: event.prompt };
 			const skipSearch = process.env.PI_MEMORY_NO_SEARCH === "1";
 			const content = event.messageType === "user" ? event.prompt : event.message.content;
 			const prompt =
@@ -1972,6 +2025,7 @@ export default function (pi: ExtensionAPI) {
 				"",
 				`[End of memory notes: ${marker}]`,
 			].join("\n");
+			perTurnAwaitingTrigger = true;
 			return undefined;
 		}
 		if (event.systemPromptOptions?.sections) {
@@ -1984,6 +2038,18 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
+	// Capture the actual run-trigger message and its visible position once stock Pi
+	// finishes normalizing images and emits the first non-system `message_end` of
+	// the run (before persisting it to the session).
+	pi.on("message_end", (event, ctx) => {
+		if (perTurnBlock === null || !perTurnAwaitingTrigger) return;
+		const message = event.message as PerTurnTriggerMessage;
+		if (message.role === "system") return;
+		perTurnAwaitingTrigger = false;
+		perTurnTriggerMessage = message;
+		perTurnTriggerIndex = countVisibleSessionMessages(ctx);
+	});
+
 	// --- Per-turn mode: send the current block with each request, never persist it ---
 	// `context` edits a per-request copy (agent transformContext), so the session
 	// file never sees it. Place the block before the run trigger without splitting
@@ -1991,31 +2057,10 @@ export default function (pi: ExtensionAPI) {
 	// the cached prefix breaks at the previous block and the previous turn is
 	// reprocessed, still cheaper than rewriting the system head.
 	pi.on("context", (event) => {
-		if (perTurnBlock === null) return undefined;
+		if (perTurnBlock === null || perTurnTriggerMessage === null) return undefined;
 		const block = { role: "user", content: perTurnBlock, timestamp: Date.now() };
 		const messages = [...event.messages];
-		let at = messages.length - 1;
-		while (at >= 0) {
-			const message = messages[at];
-			if (
-				message?.role === perTurnTrigger.role &&
-				((perTurnTrigger.role === "user" &&
-					message.role === "user" &&
-					(perTurnTrigger.prompt === undefined ||
-						(typeof message.content === "string"
-							? message.content
-							: message.content
-									.filter((part) => part.type === "text")
-									.map((part) => part.text)
-									.join("")) === perTurnTrigger.prompt)) ||
-					(perTurnTrigger.role === "custom" &&
-						message.role === "custom" &&
-						message.customType === perTurnTrigger.customType &&
-						JSON.stringify(message.content) === perTurnTrigger.content))
-			)
-				break;
-			at--;
-		}
+		const at = findPerTurnTriggerIndex(messages as PerTurnTriggerMessage[], perTurnTriggerMessage, perTurnTriggerIndex);
 		if (at < 0) return undefined;
 		messages.splice(at, 0, block as never);
 		return { messages };

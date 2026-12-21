@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { bundleWorkspaceProbe } from "@nredd/pi-test-lib/pty-probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { build } from "esbuild";
 import { expect, test } from "vitest";
 
-const repoRoot = resolve(import.meta.dirname, "../..");
+const repoRoot = resolve(import.meta.dirname, "../../../../..");
 
 test("RPC delivers a goal error as a UI event but not in the next model request", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-rpc-", onTestFinished);
@@ -28,26 +28,10 @@ const harness = await createHarness({ cwd: root, sessionManager, extensionFactor
 harness.setResponses([(context) => { writeFileSync(${JSON.stringify(outgoing)}, JSON.stringify(context)); return fauxAssistantMessage("synthetic-answer"); }]);
 await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreportedDiagnostics: () => [], dispose: async () => harness.cleanup() });
 `;
-	const probe = join(root, "rpc-probe.mjs");
-	symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
-	await build({
-		stdin: { contents: program, resolveDir: repoRoot, loader: "ts" },
-		outfile: probe,
-		bundle: true,
-		platform: "node",
-		format: "esm",
-		packages: "external",
-		plugins: [
-			{
-				name: "workspace-src",
-				setup(b) {
-					b.onResolve({ filter: /^@nredd\/pi-resource-sampler$/ }, () => ({
-						path: resolve(repoRoot, "packages/resource-sampler/src/index.ts"),
-					}));
-				},
-			},
-		],
-		logLevel: "silent",
+	const probe = await bundleWorkspaceProbe({
+		source: program,
+		outFile: join(root, "rpc-probe.mjs"),
+		repoRoot,
 	});
 	const child = spawn(process.execPath, [probe], { cwd: repoRoot, stdio: ["pipe", "pipe", "pipe"] });
 	let stdout = "";

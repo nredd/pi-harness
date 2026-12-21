@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, expect, test, vi } from "vitest";
+import type { CuratorServerCallbacks, CuratorServerOptions } from "../src/curator-server.ts";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
 import { makeCtx, makePi } from "./fixtures/index-harness.ts";
 
@@ -50,9 +52,9 @@ vi.mock("../src/gemini-web-config.ts", async (importOriginal) => ({
 }));
 
 interface Captured {
-	opts: any;
-	callbacks: any;
-	handle: any;
+	opts: CuratorServerOptions;
+	callbacks: CuratorServerCallbacks;
+	handle: ReturnType<typeof newHandle>;
 }
 let captured: Captured[] = [];
 
@@ -71,7 +73,7 @@ function newHandle(url = "http://127.0.0.1:9/curator") {
 beforeEach(() => {
 	captured = [];
 	h.platform.mockImplementation(() => "darwin");
-	h.startCuratorServer.mockImplementation(async (opts: any, callbacks: any) => {
+	h.startCuratorServer.mockImplementation(async (opts: CuratorServerOptions, callbacks: CuratorServerCallbacks) => {
 		const handle = newHandle();
 		captured.push({ opts, callbacks, handle });
 		return handle;
@@ -95,9 +97,9 @@ beforeEach(() => {
 
 async function setup(config: unknown = {}) {
 	const dir = withConfig(config);
-	const mod = await freshImport<any>("index.ts");
+	const mod = await freshImport<typeof import("../src/index.ts")>("index.ts");
 	const fake = makePi();
-	mod.default(fake.pi);
+	mod.default(fake.pi as unknown as ExtensionAPI);
 	return { dir, mod, fake };
 }
 
@@ -293,7 +295,7 @@ test("/websearch tolerates searches that finish after the curator was closed", a
 
 test("/websearch callbacks run before the handle is assigned", async () => {
 	const { fake } = await setup({});
-	h.startCuratorServer.mockImplementationOnce(async (opts: any, callbacks: any) => {
+	h.startCuratorServer.mockImplementationOnce(async (opts: CuratorServerOptions, callbacks: CuratorServerCallbacks) => {
 		callbacks.onProviderChange("brave");
 		callbacks.onAddSearchResults([]);
 		await callbacks.onSummarize([], new AbortController().signal).catch(() => {});
@@ -425,32 +427,38 @@ const searchEntry = (id: string, queries: number, timestamp = iso()) => ({
 		})),
 	},
 });
-const fetchEntry = (id: string, urls: any[], timestamp = iso()) => ({
+const fetchEntry = (id: string, urls: Record<string, unknown>[], timestamp = iso()) => ({
 	type: "custom",
 	customType: "web-search-results",
 	data: { id, type: "fetch", timestamp, urls },
 });
-const metaEntry = (id: string, urlMetadata: any[], timestamp = iso()) => ({
+const metaEntry = (id: string, urlMetadata: Record<string, unknown>[], timestamp = iso()) => ({
 	type: "custom",
 	customType: "web-search-results",
 	data: { id, type: "fetch", timestamp, urlMetadata },
 });
 
+interface InspectorOpenPayload {
+	title: string;
+	body: string;
+	claim: (handle: { update(): void; close(): void; closed: Promise<void> }) => void;
+}
+
 test("/search opens a claimed inspector for an empty report", async () => {
 	const { fake } = await setup();
 	const cmd = fake.commands.get("search");
 	assert.ok(cmd);
-	let report: any;
+	let report: InspectorOpenPayload | undefined;
 	fake.pi.events = {
-		emit: (_event: string, value: any) => {
+		emit: (_event: string, value: InspectorOpenPayload) => {
 			report = value;
 			value.claim({ update() {}, close() {}, closed: Promise.resolve() });
 		},
 	};
 	const ctx = makeCtx({ mode: "tui", sessionManager: { getBranch: () => [], getSessionId: () => "test" } });
 	await cmd.handler("", ctx);
-	expect(report.title).toBe("Stored Search Results");
-	expect(report.body).toBe("No stored search results");
+	expect(report?.title).toBe("Stored Search Results");
+	expect(report?.body).toBe("No stored search results");
 	expect(ctx.ui.notify).not.toHaveBeenCalled();
 });
 
@@ -490,8 +498,10 @@ test("/search lists, views and deletes the results this session owns", async () 
 		select.mockImplementationOnce(async () => action);
 		await command.handler("", ctx);
 	};
+	const notify = ctx.ui.notify as ReturnType<typeof vi.fn>;
+	const lastNotify = () => String(notify.mock.calls.at(-1)?.[0] ?? "");
 	await pick("sea111", "View details");
-	let info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	let info = lastNotify();
 	assert.match(info, /Queries:/);
 	assert.match(info, /and 2 more/);
 	let detail: { title: string; body: string } | undefined;
@@ -507,19 +517,19 @@ test("/search lists, views and deletes the results this session owns", async () 
 	assert.match(detail?.body ?? "", /Queries:/);
 	fake.pi.events.emit = () => {};
 	await pick("sea222", "View details");
-	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	info = lastNotify();
 	assert.match(info, /Type: search/);
 	await pick("fet111", "View details");
-	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	info = lastNotify();
 	assert.match(info, /URLs:/);
 	assert.match(info, /\.\.\./);
 	assert.match(info, /\(boom\)/);
 	assert.match(info, /12 chars/);
 	assert.match(info, /and 2 more/);
 	await pick("met111", "View details");
-	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /77 chars/);
+	assert.match(lastNotify(), /77 chars/);
 	await pick("res111", "View details");
-	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /Type: research/);
+	assert.match(lastNotify(), /Type: research/);
 	let options: string[] = [];
 	select.mockReset();
 	select.mockImplementationOnce(async (_title: string, opts: string[]) => {
@@ -540,7 +550,7 @@ test("/search lists, views and deletes the results this session owns", async () 
 	assert.ok(options.some((o) => /research - 2h ago/.test(o)));
 
 	// A choice that is empty, malformed or unknown does nothing; so does an unknown action.
-	const calls = () => (ctx.ui.notify as any).mock.calls.length;
+	const calls = () => notify.mock.calls.length;
 	const before = calls();
 	select.mockReset();
 	select.mockResolvedValueOnce("garbage");
