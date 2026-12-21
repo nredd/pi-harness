@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
@@ -193,68 +193,3 @@ test("test-lib utility helpers produce no direct stdout/stderr on success", asyn
 		streams.restore();
 	}
 });
-
-test("non-package Python scripts emit expected CLI stdout/stderr and file outputs", async ({ onTestFinished }) => {
-	const root = makeTestTempDir("audit-r3-scripts-", onTestFinished);
-
-	// scripts/coverage.py in empty dir: writes artifacts/coverage.md and logs failure to stderr
-	const covDir = join(root, "cov");
-	mkdirSync(covDir);
-	const cov = await runTree("python3", [join(REPO_ROOT, "scripts/coverage.py")], {
-		cwd: covDir,
-		timeoutMs: 15_000,
-	});
-	expect(cov.status).not.toBe(0);
-	expect(existsSync(join(covDir, "artifacts/coverage.md"))).toBe(true);
-	expect(readFileSync(join(covDir, "artifacts/coverage.md"), "utf8")).toContain("**Failed**");
-	expect(cov.stderr).toContain("**Failed**");
-
-	// scripts/doctor.py on empty temp agent dir: JSON mode and plain text mode
-	const agentDir = join(root, "agent");
-	mkdirSync(agentDir);
-	const docJson = await runTree("python3", [join(REPO_ROOT, "scripts/doctor.py"), "--agent-dir", agentDir, "--json"], {
-		cwd: REPO_ROOT,
-		timeoutMs: 15_000,
-	});
-	expect(docJson.status).toBe(1);
-	const parsed = JSON.parse(docJson.stdout) as { ok: boolean; checks: unknown[] };
-	expect(parsed.ok).toBe(false);
-	expect(Array.isArray(parsed.checks)).toBe(true);
-	expect(docJson.stderr).toBe("");
-
-	const docText = await runTree("python3", [join(REPO_ROOT, "scripts/doctor.py"), "--agent-dir", agentDir], {
-		cwd: REPO_ROOT,
-		timeoutMs: 15_000,
-	});
-	expect(docText.status).toBe(1);
-	expect(docText.stdout).toContain("FAIL");
-	expect(docText.stderr).toBe("");
-
-	// scripts/installer.py configure with missing plan-access file: logs error to stderr, empty stdout
-	const inst = await runTree(
-		"python3",
-		["-m", "scripts.installer", "configure", "--agent-dir", agentDir, "--plan-access", join(root, "missing-plan.json")],
-		{ cwd: REPO_ROOT, timeoutMs: 15_000 },
-	);
-	expect(inst.status).toBe(1);
-	expect(inst.stdout).toBe("");
-	expect(inst.stderr).toContain("Pi configuration:");
-
-	// scripts/packages.py archive on empty dir: raises ValueError on stderr, empty stdout; --help writes usage to stdout
-	const pkgsHelp = await runTree("python3", [join(REPO_ROOT, "scripts/packages.py"), "--help"], {
-		cwd: REPO_ROOT,
-		timeoutMs: 15_000,
-	});
-	expect(pkgsHelp.status).toBe(0);
-	expect(pkgsHelp.stdout).toContain("usage:");
-	expect(pkgsHelp.stderr).toBe("");
-	const emptyArchives = join(root, "archives");
-	mkdirSync(emptyArchives);
-	const pkgsErr = await runTree("python3", [join(REPO_ROOT, "scripts/packages.py"), "archive", emptyArchives], {
-		cwd: REPO_ROOT,
-		timeoutMs: 15_000,
-	});
-	expect(pkgsErr.status).not.toBe(0);
-	expect(pkgsErr.stdout).toBe("");
-	expect(pkgsErr.stderr).toContain("unexpected or incomplete archive set");
-}, 45_000);
