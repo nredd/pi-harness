@@ -6,7 +6,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, test, vi } from "vitest";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => {
-	const original = await importOriginal();
+	const original = await importOriginal<typeof import("../src/cdp.ts")>();
 	return {
 		...original,
 		listCdpPageContexts: vi.fn(original.listCdpPageContexts),

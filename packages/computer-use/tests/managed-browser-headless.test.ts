@@ -27,7 +27,7 @@ describe("managed browser headless detection (upstream #104)", () => {
 	 * @param {string} value `process.platform` value.
 	 * @returns {object} The spy, restored by `vi.restoreAllMocks`.
 	 */
-	const platform = (value) => vi.spyOn(process, "platform", "get").mockReturnValue(value);
+	const platform = (value: NodeJS.Platform) => vi.spyOn(process, "platform", "get").mockReturnValue(value);
 
 	test("linux without a display runs headless", () => {
 		platform("linux");
@@ -53,7 +53,7 @@ describe("managed browser headless detection (upstream #104)", () => {
 	});
 
 	test("macOS and Windows always have a desktop session", () => {
-		for (const value of ["darwin", "win32"]) {
+		for (const value of ["darwin", "win32"] as const) {
 			platform(value);
 			assert.equal(managedBrowserNeedsHeadless(), false, value);
 		}

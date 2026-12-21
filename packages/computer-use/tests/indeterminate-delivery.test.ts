@@ -2,6 +2,8 @@
 // stops the transaction and is never settled by later observation (nredd/pi-harness#1240, #1241).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
+import type { UiAction } from "../src/contract.ts";
+import type { HelperActResult } from "../src/platform/types.ts";
 import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
@@ -9,7 +11,7 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-const AX_UNKNOWN = {
+const AX_UNKNOWN: HelperActResult = {
 	outcome: "unknown",
 	performed: { delivery: "ax", grounding: "description" },
 	evidence: { deliveryUnknown: true },
@@ -19,7 +21,7 @@ const PRESS_SENTENCE =
 	"Action 1 failed with an AX error after the press may have landed (ax_delivery_unknown); whether it was delivered is unknown.";
 const TEXT_SENTENCE = "Action 1 posted input that its readback did not confirm; whether it was delivered is unknown.";
 const twoButtons = () => [wireButton("b1", "One"), wireButton("b2", "Two")];
-const pressBoth = [
+const pressBoth: UiAction[] = [
 	{ action: "press", ref: "@e2" },
 	{ action: "press", ref: "@e3" },
 ];

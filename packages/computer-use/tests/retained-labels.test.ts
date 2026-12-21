@@ -160,7 +160,7 @@ describe.each(Object.entries(PROTECTED_SHAPES))("a readable node that turns %s",
 			wireNode("c", "AXGroup", "", { ...shape.fields }),
 			wireButton("b", "Keep"),
 		]);
-		assert.equal(second.observationDetails(acted).view, "diff");
+		assert.equal(observationDetails(second.acted).view, "diff");
 		assertNoSecret(second.acted, second.text, "act_ui");
 		assert.match(second.text, /\[redacted\] +changed +\(not matched in latest look\)/);
 		await assertQueriesClean(second.stateId, "@e2");

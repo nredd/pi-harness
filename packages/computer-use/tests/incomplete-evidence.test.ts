@@ -1,7 +1,9 @@
 // Timeouts and incomplete snapshots never read as delivery, closure or absence (nredd/pi-harness#1190).
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
+import type { UiAction } from "../src/contract.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
+import type { HelperActResult } from "../src/platform/types.ts";
 import { installFakeDesktop, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails, observationDetails, terminalDetails } from "./support/tool-details.ts";
 
@@ -9,14 +11,14 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-const TIMED_OUT_STEP = {
+const TIMED_OUT_STEP: HelperActResult = {
 	outcome: "unknown",
 	performed: { delivery: "ax" },
 	error: { code: "timeout", message: "AT-SPI2 SetText timed out" },
 };
 
 /** A native batch that stopped at its first step because that step timed out. */
-const timedOutBatch = () => ({
+const timedOutBatch = (): HelperActResult => ({
 	outcome: "unknown",
 	performed: { delivery: "ax", transaction: true, actionCount: 1 },
 	stoppedAt: 0,
@@ -59,7 +61,7 @@ test("a returned timeout skips the postcondition and keeps the outcome unknown",
 	assert.match(fake.text(result), /^Action 1 timed out; whether it was delivered is unknown\. Do not replay/);
 });
 
-test.for([
+test.for<{ until: "absent" | "present"; status: string }>([
 	{ until: "absent", status: "verified" },
 	{ until: "present", status: "failed" },
 ])(
@@ -189,7 +191,7 @@ test("a scoped look that is still incomplete keeps the node unread", async ({ on
 
 const timeoutError = () => Object.assign(new Error("AT-SPI2 DoAction timed out"), { code: "timeout" });
 const threeButtons = () => [wireButton("b1", "One"), wireButton("b2", "Two"), wireButton("b3", "Three")];
-const pressAll = [
+const pressAll: UiAction[] = [
 	{ action: "press", ref: "@e2" },
 	{ action: "press", ref: "@e3" },
 	{ action: "press", ref: "@e4" },
@@ -238,7 +240,7 @@ test.for([
 		assert.equal(execution.stoppedAt, 1);
 		assert.equal(execution.actionCount, 2);
 		assert.deepEqual(
-			execution.steps?.map((step: { outcome: string }) => step.outcome),
+			execution.steps?.map((step) => step.outcome),
 			["worked", "unknown"],
 		);
 		assert.equal(execution.error?.code, "timeout");
@@ -385,7 +387,7 @@ test("the Linux backend reads an omitted completeness marker as unread", async (
 		outline: { ref: "w", role: "frame", truncated: false, children: [{ ref: "a", role: "panel" }] },
 	});
 	onTestFinished(() => command.mockRestore());
-	const look = await linuxBackend.observe({ target: { pid: 1 } });
+	const look = await linuxBackend.observe({ target: { pid: 1 }, readText: "never" });
 	assert.equal(look.parsedOutline!.nodes[1].truncated, true);
 });
 

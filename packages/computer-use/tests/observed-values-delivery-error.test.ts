@@ -7,20 +7,6 @@ import { desktopDetails } from "./support/tool-details.ts";
 
 const setText = { action: "setText" as const, ref: "@e2", text: "saved" };
 
-/** The `installFakeDesktop` controls this file uses. */
-interface FakeDesktop {
-	tree: unknown[];
-	actCalls: unknown[];
-	actHook: () => Promise<never>;
-	bridge: { executeAct: unknown };
-	observe(): Promise<{ stateId: string }>;
-	call(
-		execute: unknown,
-		params: object,
-	): Promise<{ details: { execution: { outcome: string; error: { code: string } } } }>;
-	text(result: unknown): string;
-}
-
 test("matching observed values promote only an error-free setText outcome", () => {
 	const saved = () => "saved";
 	expect(outcomeAfterObservedValues("didnt", [setText], saved, undefined)).toBe("worked");
@@ -33,7 +19,7 @@ test("matching observed values promote only an error-free setText outcome", () =
 test("a coded refusal after the cmd+a fallback stays didnt when the field already held the text", async ({
 	onTestFinished,
 }) => {
-	const fake = (await installFakeDesktop(onTestFinished, { platform: "macos" })) as FakeDesktop;
+	const fake = await installFakeDesktop(onTestFinished, { platform: "macos" });
 	fake.tree = [wireNode("f1", "AXTextField", "Name", { value: "saved", actions: ["AXConfirm"] })];
 	const { stateId } = await fake.observe();
 	fake.actHook = async () => {

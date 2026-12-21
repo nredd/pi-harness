@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { canRetryInForeground, type PreparedAction } from "../src/actions.ts";
+import type { UiAction } from "../src/contract.ts";
 import { desktopRoot, installFakeDesktop, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails } from "./support/tool-details.ts";
 
@@ -18,7 +19,7 @@ const fakeMacDesktop = async (onTestFinished: Parameters<typeof installFakeDeskt
 	return fake;
 };
 
-test.for([
+test.for<{ action: UiAction; evidence: Record<string, unknown> | undefined }>([
 	{ action: { action: "typeText", ref: "@e2", text: "hi" }, evidence: undefined },
 	{ action: { action: "typeText", ref: "@e2", text: "hi" }, evidence: { value: "" } },
 	{ action: { action: "typeText", ref: "@e2", text: "hi" }, evidence: { postedUnits: 2 } },
@@ -36,7 +37,7 @@ test.for([
 			["background"],
 			"possibly-posted input is never resent in the foreground",
 		);
-		const [step] = desktopDetails(result).execution.steps;
+		const [step] = desktopDetails(result).execution.steps ?? [];
 		assert.equal(step.escalatedToForeground, undefined);
 		assert.equal(step.outcome, "didnt");
 	},
@@ -57,7 +58,7 @@ test("a background didnt that proves nothing was posted retries once in the fore
 		fake.actCalls.map((request: { policy: string }) => request.policy),
 		["background", "foreground"],
 	);
-	const [step] = desktopDetails(result).execution.steps;
+	const [step] = desktopDetails(result).execution.steps ?? [];
 	assert.equal(step.escalationReason, "side_effect_free_didnt");
 	assert.deepEqual(step.backgroundAttempt, {
 		outcome: "didnt",

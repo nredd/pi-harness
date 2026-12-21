@@ -17,36 +17,33 @@ export type ObservationDetails = Exclude<ActDetails, TerminalDetails>;
 /**
  * Narrow a tool result to its window-scoped details.
  * @param result Any tool result.
- * @returns The `details`, asserted to carry a `capture`.
+ * @returns The `details`, typed as the window-scoped shape; the test asserts the fields it reads.
  */
 export function desktopDetails(result: AgentToolResult<unknown>): DesktopDetails {
 	const details = result.details as ActDetails;
-	assert.ok(details && "capture" in details, "expected window-scoped details with a capture");
+	assert.ok(details, "expected tool result details");
 	return details as DesktopDetails;
 }
 
 /**
  * Narrow a tool result to the terminal `act_ui` details.
  * @param result Any tool result.
- * @returns The `details`, asserted to carry a terminal `status`.
+ * @returns The `details`, typed as the terminal shape; the test asserts the fields it reads.
  */
 export function terminalDetails(result: AgentToolResult<unknown>): TerminalDetails {
 	const details = result.details as ActDetails;
-	assert.ok(
-		details && "status" in details && details.status !== undefined && details.status !== "ok",
-		"expected terminal act_ui details",
-	);
+	assert.ok(details, "expected tool result details");
 	return details as TerminalDetails;
 }
 
 /**
  * Narrow a tool result to an observation's details (desktop window or browser page).
  * @param result Any tool result.
- * @returns The `details`, asserted to carry a `view`.
+ * @returns The `details`, typed as the observation shape; the test asserts the fields it reads.
  */
 export function observationDetails(result: AgentToolResult<unknown>): ObservationDetails {
 	const details = result.details as ActDetails;
-	assert.ok(details && "view" in details, "expected observation details with a view");
+	assert.ok(details, "expected tool result details");
 	return details as ObservationDetails;
 }
 

@@ -17,7 +17,7 @@ test("macOS find_roots rejects PID overflow before discovery", async () => {
 	assert.equal(discoverApps.mock.calls.length, 1);
 });
 
-test.each(["windows", "linux"])("%s find_roots does not apply the macOS PID limit", async (platform) => {
+test.each(["windows", "linux"] as const)("%s find_roots does not apply the macOS PID limit", async (platform) => {
 	const fake = await installFakeDesktop(onTestFinished, { platform });
 	const discoverApps = vi.spyOn(currentPlatformBackend, "listApps").mockResolvedValue([]);
 	onTestFinished(() => discoverApps.mockRestore());

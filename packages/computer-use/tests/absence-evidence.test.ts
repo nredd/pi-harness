@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, test, vi } from "vitest";
 import { outcomeAfterCheck } from "../src/actions.ts";
+import type { PlatformRoot, PlatformWaitForResponse } from "../src/platform/types.ts";
 import { desktopRoot, installFakeDesktop, lookPayload, wireButton, wireNode } from "./support/fake-desktop.mjs";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
@@ -17,7 +18,7 @@ const lookalike = () =>
 	desktopRoot({ rootRef: "ax:b", windowRef: "ax:b", windowId: 200, title: "Main", zOrder: 0, isFocused: true });
 
 /** A listing the helper could not read completely (`complete: false`), as the macOS backend reports it. */
-const partialListing = (roots: object[]) => Object.assign(roots, { complete: false });
+const partialListing = (roots: PlatformRoot[]) => Object.assign(roots, { complete: false });
 
 test("an inconclusive check keeps the delivery outcome", () => {
 	for (const outcome of ["worked", "didnt", "unknown"] as const)
@@ -162,7 +163,7 @@ test("a helper's gone is inconclusive while the successor still shows the condit
 /** Observe a root showing "Go", then act on it with an `absent` expectation. */
 async function actExpectingAbsence(
 	onTestFinished: Parameters<typeof installFakeDesktop>[0],
-	waitFor: (fake: Awaited<ReturnType<typeof installFakeDesktop>>) => Promise<object>,
+	waitFor: (fake: Awaited<ReturnType<typeof installFakeDesktop>>) => Promise<PlatformWaitForResponse>,
 ) {
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "1");
 	const fake = await installFakeDesktop(onTestFinished);
@@ -683,7 +684,7 @@ test("wait_for never corroborates an absence from a same-title window", async ({
 			[result.details.found, result.details.gone, result.details.inconclusive],
 			[false, undefined, true],
 		);
-		assert.match(result.details.observationError, reason);
+		assert.match(result.details.observationError ?? "", reason);
 		assert.equal(fake.looks.length, looks, "the lookalike is never observed");
 	}
 });
