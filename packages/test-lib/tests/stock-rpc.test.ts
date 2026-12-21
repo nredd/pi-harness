@@ -108,3 +108,45 @@ test("runStockRpc captures RPC frames, redirects stdout writes to stderr, and su
 	}
 	expect(printed).toContain("PRINT_AFTER_RPC");
 });
+
+test("runStockRpc observes fire-and-forget UI frames and replies to interactive UI requests", async ({
+	onTestFinished,
+}) => {
+	const dir = makeTestTempDir("stock-rpc-ui-", onTestFinished);
+	const observed: Array<string | undefined> = [];
+	const harness = await createHarness({
+		cwd: dir,
+		extensionFactories: [
+			(pi) => {
+				pi.registerCommand("ask", {
+					description: "emit notify and select UI requests",
+					handler: async (_args, ctx) => {
+						ctx.ui.notify("hello-notify", "info");
+						const chosen = await ctx.ui.select("Pick one", ["alpha", "beta"]);
+						observed.push(chosen);
+						const cancelled = await ctx.ui.confirm("Cancel me?", "default cancel");
+						observed.push(String(cancelled));
+					},
+				});
+			},
+		],
+	});
+	onTestFinished(() => harness.session.dispose());
+	harness.setResponses([() => fauxAssistantMessage("UI_DONE")]);
+
+	const out = await runStockRpc(
+		harness,
+		[
+			{
+				message: "/ask",
+				settled: () => observed.length === 2,
+			},
+		],
+		{
+			onUiRequest: (req) => (req.method === "select" ? { value: "beta" } : undefined),
+		},
+	);
+
+	expect(observed).toEqual(["beta", "false"]);
+	expect(out.uiRequests.map((r) => r.method)).toEqual(["notify", "select", "confirm"]);
+});

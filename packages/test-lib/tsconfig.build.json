@@ -17,6 +17,7 @@
     "src/interactive.ts",
     "src/isolated-home.ts",
     "src/pi.ts",
+    "src/probe.ts",
     "src/resources.ts",
     "src/run-tree.ts",
     "src/sandbox.ts",

@@ -1,88 +1,15 @@
 /** r2 transcript audit: pi-dev-tools (39 tools, bash guard, resource guidance) in the stock TUI host with a faux model. */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { toolCall } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
-import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { openProbe } from "@nredd/pi-test-lib/probe";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { createDevTools } from "../../src/index.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
-
-function splitContext(context: { messages: unknown[] }): { system: string; convo: string } {
-	const [first, ...rest] = context.messages as Array<{ role?: string }>;
-	if (first?.role === "system") return { system: JSON.stringify(first), convo: JSON.stringify(rest) };
-	return { system: "", convo: JSON.stringify(context.messages) };
-}
-
-async function openProbe(
-	onTestFinished: (fn: () => void | Promise<void>) => void,
-	extensionFactories: ExtensionFactory[],
-	options: { columns?: number; rows?: number; cwd?: string; toolNames?: string[] } = {},
-) {
-	const root = options.cwd ?? makeTestTempDir("transcript-r2-", onTestFinished);
-	const manager = SessionManager.create(root, join(root, "sessions"));
-	const stderr: string[] = [];
-	const stdout: string[] = [];
-	const capture = (sink: string[]) =>
-		((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-			sink.push(String(chunk));
-			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-			if (typeof done === "function") done();
-			return true;
-		}) as typeof process.stderr.write;
-	const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(capture(stderr));
-	const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(capture(stdout));
-	let host: InteractiveHarness;
-	try {
-		host = await createInteractiveHarness({
-			cwd: root,
-			sessionManager: manager,
-			extensionFactories,
-			...(options.toolNames ? { initialActiveToolNames: options.toolNames, allowedToolNames: options.toolNames } : {}),
-			columns: options.columns ?? 140,
-			rows: options.rows ?? 60,
-		});
-	} catch (error) {
-		errSpy.mockRestore();
-		outSpy.mockRestore();
-		throw error;
-	}
-	const contexts: Array<{ system: string; convo: string }> = [];
-	const record = (context: { messages: unknown[] }) => {
-		contexts.push(splitContext(context));
-	};
-	onTestFinished(async () => {
-		await host.dispose();
-		errSpy.mockRestore();
-		outSpy.mockRestore();
-	});
-	return {
-		host,
-		root,
-		contexts,
-		stderr,
-		stdout,
-		flat: () => host.viewport().join(" ").replace(/\s+/g, " "),
-		session() {
-			const file = manager.getSessionFile();
-			const disk = file && existsSync(file) ? readFileSync(file, "utf8") : "";
-			return `${disk}\n${JSON.stringify(manager.getEntries())}`;
-		},
-		record,
-		answer(...replies: string[]) {
-			host.harness.setResponses(
-				replies.map((reply) => (context: { messages: unknown[] }) => {
-					record(context);
-					return fauxAssistantMessage(reply);
-				}),
-			);
-		},
-	};
-}
 
 /** A shell stub that prints a synthetic marker and exits 0, standing in for gh/ssh/scp/cargo/uv/node/bun. */
 function stub(dir: string, name: string, exit = 0): string {

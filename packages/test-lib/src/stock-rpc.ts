@@ -1,15 +1,29 @@
-/** In-process stock RPC runner over fake stdin with stdout-guard capture. */
+/** In-process stock RPC runner over fake stdin with stdout-guard capture and UI frame handling. */
 
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runRpcMode } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import type { Harness } from "./harness.js";
 
-/** Captured stock RPC protocol and writes redirected by the stock stdout guard. */
+/** One `extension_ui_request` frame observed on stock RPC stdout. */
+export interface StockRpcUiRequest {
+	type: "extension_ui_request";
+	id: string;
+	method: string;
+	title?: string;
+	message?: string;
+	options?: string[];
+	prefill?: string;
+	placeholder?: string;
+	notifyType?: string;
+}
+
+/** Captured stock RPC protocol, UI request frames, and writes redirected by the stock stdout guard. */
 export interface StockRpcOutput {
 	stdout: string;
 	stderr: string;
 	lines: Record<string, unknown>[];
+	uiRequests: StockRpcUiRequest[];
 }
 
 /** One RPC input and a predicate identifying its completion in the accumulated output. */
@@ -17,6 +31,13 @@ export interface StockRpcCommand {
 	message: string;
 	settled: (output: Readonly<StockRpcOutput>) => boolean;
 }
+
+/** Optional UI response handler for interactive `extension_ui_request` frames. */
+export interface StockRpcOptions {
+	onUiRequest?: (req: StockRpcUiRequest) => Record<string, unknown> | undefined;
+}
+
+const FIRE_AND_FORGET_UI_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "setEditorText"]);
 
 /**
  * In-process stream dispatcher for `runStockRpc`.
@@ -90,8 +111,13 @@ function captureStream(sink: (text: string) => void): typeof process.stdout.writ
 }
 
 /** Run stock RPC over fake stdin. This owns process streams and cannot run concurrently in one process. */
-export async function runStockRpc(harness: Harness, commands: StockRpcCommand[]): Promise<StockRpcOutput> {
-	const output: StockRpcOutput = { stdout: "", stderr: "", lines: [] };
+export async function runStockRpc(
+	harness: Harness,
+	commands: StockRpcCommand[],
+	options: StockRpcOptions = {},
+): Promise<StockRpcOutput> {
+	const output: StockRpcOutput = { stdout: "", stderr: "", lines: [], uiRequests: [] };
+	const responded = new Set<string>();
 	stdoutTarget = captureStream((text) => {
 		output.stdout += text;
 	});
@@ -119,6 +145,15 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 			.split("\n")
 			.filter(Boolean)
 			.map((line) => JSON.parse(line) as Record<string, unknown>);
+		for (const line of output.lines) {
+			if (line.type !== "extension_ui_request" || typeof line.id !== "string" || responded.has(line.id)) continue;
+			const req = line as unknown as StockRpcUiRequest;
+			output.uiRequests.push(req);
+			responded.add(req.id);
+			if (FIRE_AND_FORGET_UI_METHODS.has(req.method)) continue;
+			const reply = options.onUiRequest?.(req) ?? { cancelled: true };
+			stdin.write(`${JSON.stringify({ type: "extension_ui_response", id: req.id, ...reply })}\n`);
+		}
 	};
 	try {
 		void runRpcMode(runtime);
@@ -134,7 +169,7 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 			);
 		}
 		refresh();
-		return { ...output, lines: [...output.lines] };
+		return { ...output, lines: [...output.lines], uiRequests: [...output.uiRequests] };
 	} finally {
 		stdin.end();
 		try {
