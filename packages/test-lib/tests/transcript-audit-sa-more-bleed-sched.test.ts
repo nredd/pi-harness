@@ -14,14 +14,16 @@ import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
-test("subagents S19: malformed subagents.json console.warn bleeds to real PTY outside the virtual TUI", ({
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
+test("subagents S19: malformed subagents.json is shown in the TUI and no longer bleeds raw to the real PTY", ({
 	onTestFinished,
 }) => {
 	const root = makeTestTempDir("sa-more-s19-pty-", onTestFinished);
 	mkdirSync(join(root, ".pi"), { recursive: true });
 	writeFileSync(join(root, ".pi", "subagents.json"), "{synthetic-invalid-json");
-	const extension = resolve("packages/subagents/src/index.ts");
-	const interactive = resolve("packages/test-lib/src/interactive.ts");
+	const extension = resolve(repoRoot, "packages/subagents/src/index.ts");
+	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
 	const program = `
 import subagents from ${JSON.stringify(extension)};
 import { createInteractiveHarness } from ${JSON.stringify(interactive)};
@@ -58,9 +60,10 @@ sys.exit(os.waitstatus_to_exitcode(status))
 		encoding: "utf8",
 		timeout: 20_000,
 	});
-	expect(terminal).toContain("[pi-subagents]");
-	expect(terminal).toContain("subagents.json");
-	expect(terminal).toContain("SYNTHETIC_SCREEN_HAS_WARN=false");
+	// Diagnostics now route through the mode-aware helper: the warning is rendered in the TUI
+	// (notify) and no longer bleeds raw onto the real terminal outside the viewport.
+	expect(terminal).not.toContain("[pi-subagents]");
+	expect(terminal).toContain("SYNTHETIC_SCREEN_HAS_WARN=true");
 }, 25_000);
 
 test("subagents S16: runWorkflowFlag reports via stderr headless when workflows are off; resolveWorkflowCollisions notifies in TUI", async ({
@@ -70,8 +73,8 @@ test("subagents S16: runWorkflowFlag reports via stderr headless when workflows 
 	const root = makeTestTempDir("sa-more-s16-cli-", onTestFinished);
 	const wfFile = join(root, "noop.js");
 	writeFileSync(wfFile, 'export const meta = { name: "noop" }; return "ok";\n');
-	const extension = resolve("packages/subagents/src/index.ts");
-	const piBin = resolve("node_modules/.bin/pi");
+	const extension = resolve(repoRoot, "packages/subagents/src/index.ts");
+	const piBin = resolve(repoRoot, "node_modules/.bin/pi");
 	const { spawnSync } = await import("node:child_process");
 	const spawned = spawnSync(
 		piBin,
