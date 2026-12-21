@@ -87,8 +87,8 @@ export function isGroupKind(toolName: string): boolean {
 	// renderCall, so it can never own a group head. Registering it anyway would
 	// leave the group with an unpaintable head and hide every following row.
 	if (density === "native") return false;
-	// Wildcard `*` groups consecutive compact calls while letting diff/preview rows stand alone.
-	if (matched === "*") return density === "compact";
+	// Diff rows join compact activity runs; preview rows remain standalone.
+	if (matched === "*") return density === "compact" || density === "diff";
 	return true;
 }
 

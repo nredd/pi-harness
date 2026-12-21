@@ -17,6 +17,7 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { Type } from "@sinclair/typebox";
 import { afterEach, expect, it } from "vitest";
 import registerCompactTools from "../../src/index.ts";
 
@@ -69,7 +70,7 @@ async function open(scene: Scene = {}): Promise<Stage> {
 		cwd,
 		columns: 100,
 		rows: 50,
-		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "Agent"],
 		settings: { hideThinkingBlock: true, terminal: { showImages: false }, ...scene.settings },
 		sessionManager: scene.sessionManager,
 		extensionFactories: [
@@ -172,6 +173,153 @@ const narrating = (path: string) =>
 	turn([fauxText("Looking further"), call("read", { path })], { stopReason: "toolUse" });
 /** A turn that ends the run without drawing a row. */
 const silent = () => turn([]);
+
+it("opens the configuration report in a claiming inspector without adding a transcript message", async () => {
+	let report: { title: string; body: string; copyText?: string } | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on("pi-harness:inspector:v1:open", (event) => {
+					const payload = event as { title: string; body: string; copyText?: string; claim(handle: unknown): void };
+					report = payload;
+					payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+				});
+			},
+		],
+	});
+	await stage.host.submit("/compact-tools show");
+	expect(report?.title).toBe("Compact tools");
+	expect(report?.body).toContain("verbosity");
+	expect(report?.copyText).toBe(report?.body);
+	expect(visible(stage.host)).not.toContain(report?.body);
+});
+
+it("retains the existing show fallback when no inspector claims the report", async () => {
+	let seen = false;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.events.on("pi-harness:inspector:v1:open", () => {
+					seen = true;
+				});
+			},
+		],
+	});
+	await stage.host.submit("/compact-tools show");
+	expect(seen).toBe(true);
+});
+
+it("refreshes a grouped member's synthetic base component through its head invalidation", async () => {
+	let value = "before";
+	let tick: (() => void) | undefined;
+	let headInvalidate: (() => void) | undefined;
+	let member: { render(width: number): readonly string[] } | undefined;
+	let calls = 0;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.registerToolRenderer((name, next) => {
+					if (name !== "Agent") return next();
+					const base = next();
+					return {
+						renderShell: "self",
+						renderCall(args, theme, context) {
+							const inner = base?.renderCall?.(args, theme, {
+								...context,
+								invalidate: () => {
+									context.invalidate();
+									headInvalidate?.();
+								},
+							});
+							if (context.toolCallId === "first") {
+								headInvalidate = context.invalidate;
+								return { render: (width: number) => ["HEAD", ...(member?.render(width) ?? [])], invalidate() {} };
+							}
+							member = inner;
+							headInvalidate?.();
+							return { render: () => [], invalidate() {} };
+						},
+					};
+				});
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+					renderShell: "self",
+					renderCall(_args, theme, context) {
+						calls++;
+						if (context.toolCallId === "second") tick = context.invalidate;
+						return {
+							render: (width: number) => new Text(theme.fg("toolTitle", value), 0, 0).render(width),
+							invalidate() {},
+						};
+					},
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" }), fauxToolCall("Agent", {}, { id: "second" })], {
+			stopReason: "toolUse",
+		}),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	expect(visible(stage.host)).toContain("before");
+	value = "after";
+	tick?.();
+	await stage.host.settle();
+	expect(visible(stage.host)).toContain("after");
+	expect(calls).toBeGreaterThan(2);
+});
+
+it("documents the extra stock spacer for a grouped custom message on reload", async () => {
+	let completion = "";
+	let invalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.registerToolRenderer((name, next) =>
+					name !== "Agent"
+						? next()
+						: {
+								renderShell: "self",
+								renderCall(_args, _theme, ctx) {
+									invalidate = ctx.invalidate;
+									return { render: () => [`activity${completion}`], invalidate() {} };
+								},
+							},
+				);
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "" }], details: {} }),
+				});
+				pi.registerMessageRenderer("probe-completion", (message) => {
+					completion = ` · ${message.content}`;
+					invalidate?.();
+					return { render: () => [], invalidate() {} };
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" })], { stopReason: "toolUse" }),
+		silent(),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	stage.pi.sendMessage({ customType: "probe-completion", content: "finished", display: true }, { triggerTurn: true });
+	await stage.host.harness.session.waitForIdle();
+	await stage.host.settle();
+	const live = painted(stage.host);
+	expect(texts(live)).toContain("activity · finished");
+	expect(await reload(stage.host)).toEqual([...live, "\u0000"]);
+});
 
 it("counts a run of calls across assistant turns on one row and leaves no row where a call hides", async () => {
 	const stage = await open();
@@ -431,7 +579,7 @@ it("keeps a failed call and an image result on their own rows and out of the run
 	await expectSameAfterReload(host);
 });
 
-it("separates the runs around a tool row that is not compact", async () => {
+it("joins diff edit rows with surrounding compact activity", async () => {
 	const { host } = await open();
 	host.harness.setResponses([
 		read("a.txt"),
@@ -440,7 +588,7 @@ it("separates the runs around a tool row that is not compact", async () => {
 		silent(),
 	]);
 	await host.submit("go");
-	expect(visible(host)).toEqual([" go", A, " ▸ edit a.txt · +1 -1", "   -2 beta", "   +2 gamma", B]);
+	expect(visible(host)).toEqual([" go", "   ● Read 2 files (a.txt, +1) · Edited a.txt"]);
 	await expectSameAfterReload(host);
 });
 

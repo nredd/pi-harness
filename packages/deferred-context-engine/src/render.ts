@@ -101,7 +101,7 @@ function frameFor(context: ToolRenderContext | undefined, expanded: boolean): Fr
 
 	if (!frame) {
 		frame = {
-			box: new DeferredBox(1, 1),
+			box: new DeferredBox(1, 0),
 			empty: new Text("", 0, 0),
 			call: new Text("", 0, 0),
 			result: new Text("", 0, 0),

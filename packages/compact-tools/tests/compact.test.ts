@@ -496,6 +496,7 @@ test("edit diff only shows one side when the change is pure add or remove", () =
 	assert.equal(added.length, 3);
 	assert.match(added[2] ?? "", /^\+b$/);
 
+	resetGrouping();
 	const removed = plain(
 		render(
 			"edit",
@@ -810,7 +811,7 @@ test("native mode hands the tool back to its base renderer", () => {
 	}
 });
 
-test("expanded read is pixel-identical to native Pi", () => {
+test("expanded read keeps native content without vertical tint padding", () => {
 	resetGrouping();
 	const args = { path: "src/auth.ts", offset: 1, limit: 40 };
 	const result = {
@@ -820,7 +821,10 @@ test("expanded read is pixel-identical to native Pi", () => {
 	const base = createReadToolDefinition(cwd);
 	const compact = plain(render("read", args, result, { base, expanded: true }));
 	const native = plain(renderWith("read", args, result, { definition: base, expanded: true }));
-	assert.deepEqual(compact, native);
+	assert.deepEqual(
+		compact,
+		native.filter((_, index) => index !== 1 && index !== native.length - 1),
+	);
 });
 
 test("40 columns never overflow", () => {
@@ -2003,7 +2007,7 @@ test("expanded groups cap long bodies and open one member on click", async () =>
 	assert.equal(plain(big.render(78)).filter((line) => /\|line \d+/.test(line)).length, 3);
 });
 
-test("consecutive compact calls group together while edit breaks the run at medium verbosity", async () => {
+test("consecutive compact calls and diff edits group together at medium verbosity", async () => {
 	resetGrouping();
 	const head = createComponent(
 		"read",
@@ -2051,9 +2055,12 @@ test("consecutive compact calls group together while edit breaks the run at medi
 	);
 	await tick();
 
-	assert.match(plain(head.render(78))[1] ?? "", /^● Read 2 files \(src\/before\.ts, \+1\) · Ran echo hi(?: · \d+ms)?$/);
+	assert.match(
+		plain(head.render(78))[1] ?? "",
+		/^● Read 3 files \(src\/before\.ts, \+2\) · Edited src\/mid\.ts · Ran echo hi(?: · \d+ms)?$/,
+	);
 	assert.equal(afterBash.render(78).length, 0);
-	assert.match(plain(afterEdit.render(78))[1] ?? "", /^● Read src\/after\.ts/);
+	assert.equal(afterEdit.render(78).length, 0);
 });
 
 test("powershell success, failure and preview follow the shell contract", () => {
@@ -2267,6 +2274,7 @@ test("below 50 columns a row keeps at most one preview line", () => {
 	assert.match(narrow[1] ?? "", /^▸ edit src\/a\.ts/);
 	assert.match(narrow[2] ?? "", /^-a$/);
 
+	resetGrouping();
 	const wide = plain(render("edit", { path: "src/a.ts" }, result, { base, width: 78 }));
 	assert.equal(wide.length, 4, "host spacer + title + removed + added");
 	assert.match(wide[2] ?? "", /^-a$/);

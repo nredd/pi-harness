@@ -240,10 +240,7 @@ test("historical text and non-group tools break the run, while compact tools gro
 		entry(assistant([toolCall("edit-1", "edit", { path: "a.ts" })]), 1),
 		entry(calls(["b"]), 2),
 	]);
-	assert.deepEqual(groupShapes(withEdit), [
-		[false, ["a"]],
-		[true, ["b"]],
-	]);
+	assert.deepEqual(groupShapes(withEdit), [[true, ["a", "edit-1", "b"]]]);
 	assert.equal(withEdit.toolCallIds.size, 3);
 });
 

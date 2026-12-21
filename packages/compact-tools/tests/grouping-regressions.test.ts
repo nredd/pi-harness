@@ -668,7 +668,7 @@ for (const scenario of ["joining", "toggle", "prose", "native", "saved", "error"
 }
 
 for (const separator of ["Agent", "edit"]) {
-	test(`streamed ${separator} splits once in transcript order`, async () => {
+	test(`streamed ${separator} preserves transcript order`, async () => {
 		resetGrouping({ repaint: false });
 		const calls = ["read", separator, "read"].map((name, index) => ({
 			type: "toolCall",
@@ -703,9 +703,15 @@ for (const separator of ["Agent", "edit"]) {
 		const next = row("read", "next", { path: "next.ts" }, readDefinition);
 		await tick();
 		const lines = components.map((component) => plain(component.render(100)).join(""));
-		assert.match(lines[0] ?? "", /^● Read 0.ts/);
-		assert.ok(lines[1]);
-		assert.match(lines[2] ?? "", /^● Read 2 files \(/);
+		if (separator === "edit") {
+			assert.match(lines[0] ?? "", /^● Read 3 files \(0.ts, \+2\) · Edited 1.ts/);
+			assert.equal(lines[1], "");
+			assert.equal(lines[2], "");
+		} else {
+			assert.match(lines[0] ?? "", /^● Read 0.ts/);
+			assert.ok(lines[1]);
+			assert.match(lines[2] ?? "", /^● Read 2 files \(/);
+		}
 		assert.deepEqual(next.render(100), []);
 	});
 }
