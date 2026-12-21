@@ -68,6 +68,8 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 		activeSessionId = "";
 		shared.attachMonitorManager = undefined;
 		shared.publishTasks = undefined;
+		// The outgoing inspector is closing too, so teardown diagnostics must outlive it.
+		outbox.setDiagnostic((message) => process.stderr.write(`${message}\n`));
 		outbox.unbind();
 		await old?.dispose();
 	};
