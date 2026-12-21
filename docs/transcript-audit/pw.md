@@ -76,6 +76,15 @@ Paths below are relative to `packages/web-access/src/`. The T/U/S/M columns and 
 | `curator-page.ts:2730` browser-side timeout failure log | No Pi transcript row directly. | Browser console error, not host stderr by this site. | No direct Pi session entry. | No direct request content; curator submit/cancel behavior is separate. | **Source-only**; #1929 / #1933. |
 | `mcp-cli.ts:11,25,38` MCP subprocess console handling | No direct Pi transcript row from subprocess itself. | Redirects log/info/debug to stderr; shutdown/startup failures log stderr. | No direct Pi session entry. | MCP responses are separate from these diagnostic writes. | **Source-only**; standalone subprocess path, #1929. |
 
+## Files without direct output APIs
+
+These are **source-only, not-applicable for direct output** findings, not proof that their return values never reach output through a caller. The scan covered direct `notify`, message/entry send or append, UI setters/custom UI, event registration, tool/render registration, `console.*`, and `process.stdout`/`stderr` writes. Synthetic modes are not separately applicable to a helper that has no direct emission. Indirect outputs and request transformations are attributed to callers above; callers still need their own runtime tests.
+
+| Producer | T | U / stderr | S / replay | M | Evidence and disposition |
+| --- | --- | --- | --- | --- | --- |
+| Plan pure/state helpers: `child-policy.ts`, `command.ts`, `extension-runtime.ts`, `finalization-request.ts`, `implementation-models.ts`, `implementation-retention.ts`, `index.ts`, `message-transform.ts`, `plan-export-controller.ts`, `plan-model.ts`, `required-tools.ts`, `settings.ts`, `state.ts`, `tool-availability.ts`, `tool-policy.ts`, `tool-selection.ts`, `workflow-mutex.ts` | No direct row. | No direct UI/stderr. | No direct entry append. | Return values can influence callers' input, contracts or tool availability. | **Not-applicable for direct emission; source-only scan.** Do not suppress indirect behavior; #1933. |
+| Web storage, transport and parsing helpers `storage.ts`, `abortable.ts`, `content-find.ts`, `fetch-params.ts`, `field-extract.ts`, `query-rewrite.ts`, `search-answer-formatting.ts`, `source-check.ts`, `tool-arguments.ts`, `web-tool-contract.ts`, `web-tool-core.ts`, `utils.ts`, `ssrf-protection.ts` | No direct row. | No direct UI/stderr. | No direct Pi entry append. | Return values and errors can become tool results or messages via callers. | **Not-applicable for direct emission; source-only scan.** Preserve tool behavior; #1933. |
+
 ## Type-check baseline
 
 The test-library TypeScript check fails after importing the real web extension. To distinguish baseline errors, an archive of `39fc29280480d2b29f62968c7cc340c15b4369ee` was type-checked with the same installed dependencies and the new web probe copied in. It reproduces the same errors in `web-tool-core.ts:1373-1443,1832-1929`, `xai-search.ts:192`, and `youtube-extract.ts:96,174`. This does not establish whether the pinned base's original test suite independently imports and checks those files.
