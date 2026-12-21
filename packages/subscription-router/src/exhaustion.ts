@@ -83,8 +83,38 @@ export class ProviderDenialLatch {
 	/** Isolated trackers and failed persistence writes retain their latch in memory. */
 	private readonly localDenials = new Set<string>();
 	private warnedStore = false;
+	private readonly diagnostics = new Set<string>();
+	private readonly reporters = new Set<(message: string) => void>();
 
 	constructor(private readonly denialDir?: string) {}
+
+	/** Attach a live surface and deliver any diagnostics raised before one existed. */
+	reportTo(report: (message: string) => void): () => void {
+		this.reporters.add(report);
+		this.flushDiagnostics();
+		return () => {
+			this.reporters.delete(report);
+		};
+	}
+
+	private diagnostic(message: string): void {
+		this.diagnostics.add(message);
+		this.flushDiagnostics();
+	}
+
+	private flushDiagnostics(): void {
+		const report = [...this.reporters].at(-1);
+		if (!report) return;
+		for (const message of this.diagnostics) {
+			try {
+				report(message);
+				this.diagnostics.delete(message);
+			} catch {
+				// A broken surface must neither lose the warning nor change the fail-closed decision.
+				return;
+			}
+		}
+	}
 
 	private denialPath(provider: string): string | undefined {
 		return this.denialDir && join(this.denialDir, createHash("sha256").update(provider).digest("hex"));
@@ -100,7 +130,7 @@ export class ProviderDenialLatch {
 			// An unreadable store might contain a marker from another process.
 			if (!this.warnedStore) {
 				this.warnedStore = true;
-				console.warn("subscription-router: denial store unavailable; routing blocked.");
+				this.diagnostic("subscription-router: denial store unavailable; routing blocked.");
 			}
 			return true;
 		}
@@ -122,7 +152,7 @@ export class ProviderDenialLatch {
 				}
 			} catch {
 				// Storage failure must not make the denied credential usable in this process.
-				console.warn("subscription-router: denial marker could not be saved; other processes may not be blocked.");
+				this.diagnostic("subscription-router: denial marker could not be saved; other processes may not be blocked.");
 			}
 		}
 		this.localDenials.add(provider);
