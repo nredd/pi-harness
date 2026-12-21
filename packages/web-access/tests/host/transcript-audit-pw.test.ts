@@ -1,13 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { deferred } from "../src/deferred.ts";
-import { toolCall } from "../src/faux.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { sandboxAgentDir } from "../src/sandbox.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("real web empty search diagnostics stay out of the next request", async ({ onTestFinished }) => {
 	const sandbox = sandboxAgentDir();
@@ -20,7 +20,7 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 	writeFileSync(join(sandbox.dir, "web-search.json"), "{}\n");
 	// Load via runtime URL so test-lib's stricter tsconfig does not typecheck web-access/src
 	// (which has its own tsconfig with noUncheckedIndexedAccess: false and module: NodeNext).
-	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const webAccessEntry = new URL("../../src/index.ts", import.meta.url).href;
 	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));

@@ -4,12 +4,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { toolCall } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { toolCall } from "../src/faux.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { sandboxAgentDir } from "../src/sandbox.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("upgrade-notice paints transient update notification on session_start without persisting or reaching model", async ({
 	onTestFinished,
@@ -22,7 +22,7 @@ test("upgrade-notice paints transient update notification on session_start witho
 	writeFileSync(join(sandbox.dir, "web-search.json"), JSON.stringify({ workflow: "none" }), "utf8");
 
 	vi.resetModules();
-	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const webAccessEntry = new URL("../../src/index.ts", import.meta.url).href;
 	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-upgrade-notice-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
@@ -74,7 +74,7 @@ test("malformed web-search.json logs console.error diagnostic to stderr without 
 	onTestFinished(() => spy.mockRestore());
 
 	vi.resetModules();
-	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const webAccessEntry = new URL("../../src/index.ts", import.meta.url).href;
 	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-console-error-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
@@ -147,7 +147,7 @@ test("extract.ts console.error suppression restores original console.error and c
 	);
 
 	vi.resetModules();
-	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const webAccessEntry = new URL("../../src/index.ts", import.meta.url).href;
 	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-extract-curator-page-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
@@ -194,7 +194,7 @@ test("extract.ts console.error suppression restores original console.error and c
 });
 
 test("mcp-cli standalone subprocess keeps stdout clean for JSON-RPC and exits cleanly on stdin EOF", () => {
-	const mcpCliPath = resolve(import.meta.dirname, "../../web-access/src/mcp-cli.ts");
+	const mcpCliPath = resolve(import.meta.dirname, "../../src/mcp-cli.ts");
 	const result = spawnSync(process.execPath, [mcpCliPath], {
 		input: "",
 		encoding: "utf8",

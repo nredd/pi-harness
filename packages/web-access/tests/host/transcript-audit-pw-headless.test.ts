@@ -6,10 +6,10 @@ import {
 	runPrintMode,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
-import { sandboxAgentDir } from "../src/sandbox.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("real empty search in print and JSON modes does not enter the next request", async ({ onTestFinished }) => {
 	const sandbox = sandboxAgentDir();
@@ -17,7 +17,7 @@ test("real empty search in print and JSON modes does not enter the next request"
 	writeFileSync(join(sandbox.dir, "web-search.json"), "{}\n");
 	// Load via runtime URL so test-lib's stricter tsconfig does not typecheck web-access/src
 	// (which has its own tsconfig with noUncheckedIndexedAccess: false and module: NodeNext).
-	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const webAccessEntry = new URL("../../src/index.ts", import.meta.url).href;
 	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	for (const mode of ["text", "json"] as const) {
 		const root = makeTestTempDir(`transcript-pw-${mode}-`, onTestFinished);
