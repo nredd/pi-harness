@@ -76,12 +76,13 @@ for (const mode of ["text", "json"] as const) {
 			expect(persisted).toContain("pi-steps-settle-reminder");
 			expect(persisted).not.toContain("These steps are still marked");
 
-			// /steps in a non-UI session: stock mode ui.notify is a no-op; the command is only reachable via prompt text
-			// as an extension command, which stock print mode executes before the turn.
+			// /steps in a non-UI session: writes the interactive-only error to stderr, never stdout or session.
 			stdout = "";
 			harness.setResponses([capture(fauxAssistantMessage("unused"))]);
 			await harness.session.prompt("/steps");
 			expect(stdout).not.toContain("alpha-step");
+			expect(stdout).not.toContain("Steps command requires an interactive session.");
+			expect(errSpy).toHaveBeenCalledWith("Steps command requires an interactive session.\n");
 		} finally {
 			spy.mockRestore();
 			errSpy.mockRestore();

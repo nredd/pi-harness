@@ -486,7 +486,7 @@ test("real subagents: parent settles with an owned child still running -> transi
 	await host?.settle();
 });
 
-test("real subagents: malformed settings warn through console.warn straight to process.stderr while the TUI is live, never to a row, entry or request", async () => {
+test("real subagents: malformed settings route through mode-aware diagnostics to TUI notify, never raw stderr, entry or request", async () => {
 	stack = await GoalStack.create();
 	seen.length = 0;
 	stack.registerPhysical([{ provider: "kid", id: "child" }]);
@@ -512,9 +512,10 @@ test("real subagents: malformed settings warn through console.warn straight to p
 		]);
 		h.setResponses([spy(fauxAssistantMessage("OK"))]);
 		await host?.submit("go");
-		expect(stderr).toContain("[pi-subagents] Ignoring malformed settings");
-		// (a) not a transcript row, (c) not an entry, (d) not in the request
-		expect(host?.viewport().join("\n")).not.toContain("Ignoring malformed settings");
+		// Routed through diagnostics.ts -> ctx.ui.notify in TUI: no raw stderr/console.warn bleed.
+		expect(stderr).not.toContain("Ignoring malformed settings");
+		expect(host?.viewport().join("\n")).toContain("Ignoring malformed settings");
+		// (c) not an entry, (d) not in the request
 		expect(json(entries(manager.getSessionFile() as string))).not.toContain("Ignoring malformed settings");
 		expect(json(seen[0]?.messages)).not.toContain("Ignoring malformed settings");
 	} finally {
