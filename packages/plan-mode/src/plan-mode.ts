@@ -704,7 +704,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		if (!ctx.hasUI) {
 			throw new Error(
-				"The interactive /plan menu is unavailable in print and JSON modes. Use /plan start or /plan <prompt>.",
+				"The interactive /plan menu is unavailable in print and JSON modes. Use /plan start to enter, or /plan implement, /plan save, /plan export, or /plan exit for a ready plan. /plan <prompt> declines a ready plan and continues planning.",
 			);
 		}
 		if (!state.enabled) {

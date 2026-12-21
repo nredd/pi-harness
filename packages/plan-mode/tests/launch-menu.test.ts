@@ -625,7 +625,7 @@ test("/plan start is deterministic and bare /plan rejects non-interactive modes"
 		const rejectedContext = createPlanContext({ mode, hasUI: false });
 		await assert.rejects(
 			rejected.commands.get("plan")?.handler("", rejectedContext.ctx) as Promise<unknown>,
-			/\/plan start.*\/plan <prompt>/i,
+			/\/plan start.*\/plan <prompt> declines a ready plan/i,
 		);
 		assert.deepEqual(rejected.pi.getActiveTools(), STABLE_TOOLS);
 		assert.equal(rejected.entries.length, 0);
