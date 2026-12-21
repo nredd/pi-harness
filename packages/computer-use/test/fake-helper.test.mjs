@@ -19,7 +19,7 @@ import {
 	slow,
 	startFakeHelper,
 	withProtocol,
-} from "./support/fake-helper.mjs";
+} from "../tests/support/fake-helper.mjs";
 
 let tmp;
 let exe;

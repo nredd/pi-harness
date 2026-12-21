@@ -7,14 +7,32 @@ import manifest from "../package.json" with { type: "json" };
 import { NOT_RUN, PI_VERSION, runStockPiSmoke } from "../scripts/stock-pi-smoke.mjs";
 import { runCheckCommand } from "./fixtures/check-async.mjs";
 
-const platform = Object.getOwnPropertyDescriptor(process, "platform");
+const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
 afterEach(() => Object.defineProperty(process, "platform", platform));
 
+interface RecordedCall {
+	command: string;
+	args: string[];
+	options: { label: string; env: NodeJS.ProcessEnv; cwd?: string };
+}
+
 /** Build injectable effects that record every command and fail the named step. */
-function fakes({ failing, version = PI_VERSION, pkg = manifest, error, env = {} } = {}) {
-	const calls = [];
-	const logs = [];
-	const removed = [];
+function fakes({
+	failing,
+	version = PI_VERSION,
+	pkg = manifest,
+	error,
+	env = {},
+}: {
+	failing?: string;
+	version?: string;
+	pkg?: unknown;
+	error?: Error;
+	env?: NodeJS.ProcessEnv;
+} = {}) {
+	const calls: RecordedCall[] = [];
+	const logs: string[] = [];
+	const removed: string[] = [];
 	return {
 		calls,
 		logs,
@@ -22,16 +40,26 @@ function fakes({ failing, version = PI_VERSION, pkg = manifest, error, env = {} 
 		deps: {
 			platform: "linux",
 			env,
-			access: async (file) => {
+			access: async (file: string) => {
 				if (file === failing) throw new Error("missing");
 			},
-			makePrefix: () => ({ dir: "/tmp/pi-cu-stock-smoke-test", remove: () => removed.push("removed") }),
-			readFile: async (file) => JSON.stringify(file.includes("pi-computer-use") ? pkg : { version }),
-			log: (message) => logs.push(message),
-			run: async (command, args, options) => {
+			makePrefix: () => ({
+				dir: "/tmp/pi-cu-stock-smoke-test",
+				remove: () => {
+					removed.push("removed");
+				},
+			}),
+			readFile: async (file: string) => JSON.stringify(file.includes("pi-computer-use") ? pkg : { version }),
+			log: (message: string) => {
+				logs.push(message);
+			},
+			run: async (command: string, args: string[], options: RecordedCall["options"]) => {
 				calls.push({ command, args, options });
 				if (options.label === failing) throw error ?? new Error(`${options.label} failed`);
-				return { stdout: options.label === "pack computer-use" ? "noise\npi-cu-1.0.0.tgz\n" : "session output" };
+				return {
+					stderr: "",
+					stdout: options.label === "pack computer-use" ? "noise\npi-cu-1.0.0.tgz\n" : "session output",
+				};
 			},
 		},
 	};
@@ -52,11 +80,11 @@ test("runs every step in order, builds into the disposable prefix and removes it
 		],
 	);
 	assert(calls[1].args.includes(`@earendil-works/pi-coding-agent@${PI_VERSION}`));
-	assert(calls[3].args.at(-1).endsWith("/pi-cu-1.0.0.tgz"));
+	assert((calls[3]?.args.at(-1) ?? "").endsWith("/pi-cu-1.0.0.tgz"));
 	const build = calls[4].options.env;
 	assert.equal(build.CARGO_HOME, "/cargo");
 	assert.equal(build.RUSTUP_HOME, "/rustup");
-	assert(build.XDG_CACHE_HOME.includes("pi-cu-stock-smoke-test"));
+	assert(build?.XDG_CACHE_HOME?.includes("pi-cu-stock-smoke-test"));
 	assert.equal(calls[4].command, process.execPath);
 	assert.equal(calls[5].command, "/usr/bin/dbus-run-session");
 	assert.equal(calls[5].options.env.PI_COMPUTER_USE_LINUX_HELPER_PATH, build.PI_COMPUTER_USE_LINUX_HELPER_PATH);
@@ -73,7 +101,7 @@ test("installs the inspected tarball when supplied and rejects stale or unrelate
 		calls.some((call) => call.options.label === "pack computer-use"),
 		false,
 	);
-	assert.equal(calls.find((call) => call.options.label === "install the packed package").args.at(-1), env.TARBALL);
+	assert.equal(calls.find((call) => call.options.label === "install the packed package")?.args.at(-1), env.TARBALL);
 	for (const pkg of [
 		{ ...manifest, version: "0.0.0" },
 		{ ...manifest, name: "other" },
@@ -92,8 +120,8 @@ test("installs the inspected tarball when supplied and rejects stale or unrelate
 test("falls back to the user's cargo and rustup homes", async () => {
 	const { calls, deps } = fakes();
 	assert.equal(await runStockPiSmoke(deps), 0);
-	assert.match(calls[4].options.env.CARGO_HOME, /\.cargo$/);
-	assert.match(calls[4].options.env.RUSTUP_HOME, /\.rustup$/);
+	assert.match(calls[4]?.options.env.CARGO_HOME ?? "", /\.cargo$/);
+	assert.match(calls[4]?.options.env.RUSTUP_HOME ?? "", /\.rustup$/);
 });
 
 test("allocates the disposable prefix under the temp directory and removes it", async () => {
@@ -109,11 +137,11 @@ test.each(["SIGINT", "SIGTERM"])("%s stops a detached session before removing it
 	const signals = new EventEmitter();
 	const { deps, logs } = fakes();
 	const { makePrefix: _injected, ...real } = deps;
-	let prefix: string;
+	let prefix = "";
 	let stopped = false;
-	const run = async (command, args, options) => {
+	const run = async (command: string, args: string[], options: RecordedCall["options"]) => {
 		if (options.label !== "stock-Pi smoke session") return deps.run(command, args, options);
-		prefix = options.env.PI_CU_SMOKE_PREFIX;
+		prefix = options.env.PI_CU_SMOKE_PREFIX ?? "";
 		const script = `
 			const fs = require("node:fs");
 			process.on("SIGTERM", () => { fs.writeFileSync("stopped", "yes"); process.exit(0); });

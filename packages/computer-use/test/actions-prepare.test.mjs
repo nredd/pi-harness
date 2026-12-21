@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "vitest";
 import { outcomeAfterObservedValues, prepareAction } from "../src/actions.ts";
-import { outlineNode } from "./support/outline-nodes.mjs";
+import { outlineNode } from "../tests/support/outline-nodes.mjs";
 
 const node = outlineNode;
 

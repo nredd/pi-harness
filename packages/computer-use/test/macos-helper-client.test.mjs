@@ -24,7 +24,7 @@ import {
 	slow,
 	split,
 	startFakeHelper,
-} from "./support/fake-helper.mjs";
+} from "../tests/support/fake-helper.mjs";
 
 // Cases that wait out the client's own fixed timers (30 x 100 ms probe loop, 400 ms restart pause, 2 s glow
 // timeout). Longest alone: ~5.9 s; budget is ~7x that (#312).

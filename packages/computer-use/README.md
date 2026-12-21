@@ -1344,12 +1344,13 @@ native/linux/bridge-rs/         Linux AT-SPI2 helper (Rust)
 scripts/build-native.mjs         macOS helper build script
 scripts/setup-helper.mjs         macOS helper install script
 test/*.test.mjs                  Vitest suites not yet moved to tests/ (#871), e.g. invariants
-tests/*.test.ts                  Vitest suites, incrementally typechecked (#1374)
+tests/*.test.ts                  Vitest suites, typechecked
+tests/fixtures/, tests/support/  Shared fixtures and fakes (JSDoc-typed `.mjs`), typechecked
 scripts/                         Native builds, setup, signing and coverage
 scripts/pi-cubench-agent.mjs     Cubench gateway adapter using registered Pi tools
 ```
 
-`npm run typecheck` covers `src/` and the individual `tests/*.test.ts` files listed in `tsconfig.json`, including their imported fixtures. The remaining suites are not typechecked yet (#1374). Fixtures stay split across `test/fixtures/` and `tests/fixtures/` until the remaining `test/` suites move.
+`npm run typecheck` covers `src/` and every file under `tests/`, including `tests/fixtures/` and `tests/support/`. The legacy `test/*.test.mjs` suites (#871) are not typechecked; they import the typed fakes from `tests/support/` and the fixtures from `tests/fixtures/`, which is the only fixture location.
 
 The public tool surface lives in `extensions/computer-use.ts`. Keep it small. Internal complexity belongs in `src/bridge.ts`, `src/outline.ts`, `src/note.ts`, and the native helper.
 

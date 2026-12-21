@@ -13,7 +13,7 @@ import {
 	ok,
 	silent,
 	withProtocol,
-} from "./support/fake-helper.mjs";
+} from "../tests/support/fake-helper.mjs";
 
 const clients = [];
 

@@ -5,7 +5,7 @@ import * as bridge from "../src/bridge.ts";
 import { cdpTabForWindow, listCdpPageContexts } from "../src/cdp.ts";
 import { parseLookResponse, serializeOutline } from "../src/outline.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
-import { desktopRoot, installFakeDesktop, lookPayload, wireButton } from "./support/fake-desktop.mjs";
+import { desktopRoot, installFakeDesktop, lookPayload, wireButton } from "../tests/support/fake-desktop.mjs";
 
 vi.mock("../src/cdp.ts", async (importOriginal) => ({
 	...(await importOriginal()),

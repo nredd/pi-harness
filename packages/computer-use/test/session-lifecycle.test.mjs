@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import { shutdownComputerUseSession } from "../src/bridge.ts";
 import { cdpTabForWindow } from "../src/cdp.ts";
-import { startFakeCdp } from "./fixtures/fake-cdp.mjs";
+import { startFakeCdp } from "../tests/fixtures/fake-cdp.mjs";
 
 test("session shutdown closes CDP while leaving an external browser running", async () => {
 	const CDP_CLOSE_TIMEOUT_MS = 1500;

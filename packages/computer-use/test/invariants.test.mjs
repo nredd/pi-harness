@@ -17,7 +17,7 @@ import {
 import { writeMacosBuildStamp } from "../src/platform/macos/helper-build.mjs";
 import { shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
 import { runCheckCommand } from "../tests/fixtures/check-async.mjs";
-import { prepareSwiftSdk, runPreparedSwift, SDK_HOOK_TIMEOUT_MS, SDK_IMPORTS } from "./support/swift-sdk.mjs";
+import { prepareSwiftSdk, runPreparedSwift, SDK_HOOK_TIMEOUT_MS, SDK_IMPORTS } from "../tests/support/swift-sdk.mjs";
 
 const root = path.resolve(new URL("..", import.meta.url).pathname);
 const swift = fs.readFileSync(path.join(root, "native/macos/bridge.swift"), "utf8");

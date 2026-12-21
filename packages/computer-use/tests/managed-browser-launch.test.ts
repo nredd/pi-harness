@@ -9,8 +9,9 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, test, vi } from "vitest";
 import { shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { loadComputerUseConfig } from "../src/config.ts";
+import { firstText } from "./support/tool-details.ts";
 
-const FAKE_BROWSER = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 const ENV = [
 	"PI_COMPUTER_USE_CHROME_EXECUTABLE",
 	"PI_COMPUTER_USE_HELIUM_EXECUTABLE",
@@ -24,7 +25,7 @@ const ENV = [
 ];
 
 /** Pretend to run on another platform until `vi.restoreAllMocks`. */
-const platform = (value) => vi.spyOn(process, "platform", "get").mockReturnValue(value);
+const platform = (value: NodeJS.Platform) => vi.spyOn(process, "platform", "get").mockReturnValue(value);
 
 describe("managed browser executable discovery", () => {
 	const { managedBrowserExecutableCandidates: candidates } = testing;
@@ -139,14 +140,14 @@ describe.skipIf(process.platform === "win32")("launch_browser with the managed b
 		vi.stubEnv("PATH", "");
 		await assert.rejects(
 			testing.performLaunchBrowser({}),
-			(error) =>
+			(error: Error) =>
 				error.message ===
 				"chrome executable was not found. Set PI_COMPUTER_USE_CHROME_EXECUTABLE to its absolute path.",
 		);
 		useHelium();
 		await assert.rejects(
 			testing.performLaunchBrowser({}),
-			(error) =>
+			(error: Error) =>
 				error.message ===
 				"helium executable was not found. Set PI_COMPUTER_USE_HELIUM_EXECUTABLE to its absolute path.",
 		);
@@ -158,7 +159,7 @@ describe.skipIf(process.platform === "win32")("launch_browser with the managed b
 		vi.stubEnv("PI_COMPUTER_USE_CHROME_EXECUTABLE", missing);
 		await assert.rejects(
 			testing.performLaunchBrowser({}),
-			(error) =>
+			(error: Error) =>
 				error.message ===
 				`chrome executable from PI_COMPUTER_USE_CHROME_EXECUTABLE was not found or is not executable: ${missing}.`,
 		);
@@ -168,7 +169,7 @@ describe.skipIf(process.platform === "win32")("launch_browser with the managed b
 		vi.stubEnv("PI_COMPUTER_USE_HELIUM_EXECUTABLE", plain);
 		await assert.rejects(
 			testing.performLaunchBrowser({}),
-			(error) =>
+			(error: Error) =>
 				error.message ===
 				`helium executable from PI_COMPUTER_USE_HELIUM_EXECUTABLE was not found or is not executable: ${plain}.`,
 		);
@@ -186,7 +187,7 @@ describe.skipIf(process.platform === "win32")("launch_browser with the managed b
 		useHelium();
 		vi.stubEnv("PI_COMPUTER_USE_HELIUM_EXECUTABLE", FAKE_BROWSER);
 		const result = await testing.performLaunchBrowser({ url: "https://example.test/start" });
-		assert.match(result.content[0].text, /^launch_browser completed for @r\d+/);
+		assert.match(firstText(result), /^launch_browser completed for @r\d+/);
 		const { profile } = JSON.parse(fs.readFileSync(path.join(scratch, "launch.json"), "utf8"));
 		assert.match(path.basename(profile), /^pi-helium-cdp-/);
 		await shutdownComputerUseSession();
@@ -248,7 +249,7 @@ describe.skipIf(process.platform === "win32")("managed browser launch edge cases
 		});
 		const result = await testing.performLaunchBrowser({});
 		assert.ok(probes >= 2, `probed ${probes} times`);
-		assert.match(result.content[0].text, /^launch_browser completed/);
+		assert.match(firstText(result), /^launch_browser completed/);
 	});
 
 	test("an abort that lands while the browser is being started is honoured before the first CDP probe", async () => {

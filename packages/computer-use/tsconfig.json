@@ -2,29 +2,14 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     // nredd/pi-harness#870: JSON imports, unchecked indexed access and parameter properties go with the TypeScript conversion
+    "module": "ESNext",
     "resolveJsonModule": true,
     "allowJs": true,
     "checkJs": true,
     "noUncheckedIndexedAccess": false,
     "erasableSyntaxOnly": false
   },
-  // Expand incrementally until every test and its fixtures pass checkJs (#1374).
-  "include": [
-    "src",
-    "test/**/*.ts",
-    "*.ts",
-    "scripts/make-signing-cert.mjs",
-    "tests/bounded-output.test.ts",
-    "tests/configuration-reference-docs.test.ts",
-    "tests/desktop-input-stop.test.ts",
-    "tests/linux-kill-grace.test.ts",
-    "tests/macos-input-sink-source.test.ts",
-    "tests/macos-sheet-focus.test.ts",
-    "tests/managed-browser-profile-config.test.ts",
-    "tests/managed-browser-profile-stuck.test.ts",
-    "tests/owned-helper.test.ts",
-    "tests/tool-schemas.test.ts",
-    "tests/windows-reference-docs.test.ts",
-    "tests/wsl-host-setup.test.ts"
-  ]
+  // Every `tests/` file, its fixtures and support modules pass checkJs. The legacy `test/*.test.mjs` suites
+  // stay untyped until #871 converts them; they import the typed modules under `tests/`.
+  "include": ["src", "*.ts", "scripts/make-signing-cert.mjs", "tests/**/*.ts", "tests/**/*.mjs"]
 }

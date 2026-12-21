@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 
 /** An X11 ownership check failed; the fixture must not send further input. */
 export class X11FixtureSafetyError extends Error {
+	/**
+	 * @param {string} message Failure message.
+	 * @param {ErrorOptions} [options] Error options, e.g. `cause`.
+	 */
 	constructor(message, options) {
 		super(message, options);
 		this.name = "X11FixtureSafetyError";
@@ -74,7 +78,13 @@ export async function displayInUse(number, io = fs) {
  */
 export async function assertDisplayServer(child, display, selectedDisplay, inheritedDisplay, io = fs) {
 	guardDisplay(display, selectedDisplay, inheritedDisplay);
-	if (!Number.isInteger(child.pid) || child.pid <= 0 || child.exitCode !== null || child.signalCode !== null) {
+	if (
+		child.pid === undefined ||
+		!Number.isInteger(child.pid) ||
+		child.pid <= 0 ||
+		child.exitCode !== null ||
+		child.signalCode !== null
+	) {
 		throw new X11FixtureSafetyError("Owned Xvfb is not alive.");
 	}
 	try {
@@ -90,7 +100,7 @@ export async function assertDisplayServer(child, display, selectedDisplay, inher
 		// listener inode must still be found among the fds that remain, so the ownership check stays strict.
 		const targets = await Promise.all(
 			fds.map((fd) =>
-				io.readlink(`/proc/${child.pid}/fd/${fd}`).catch((error) => {
+				io.readlink(`/proc/${child.pid}/fd/${fd}`).catch((/** @type {NodeJS.ErrnoException} */ error) => {
 					if (error?.code === "ENOENT") return "";
 					throw error;
 				}),
@@ -114,30 +124,33 @@ export async function assertDisplayServer(child, display, selectedDisplay, inher
  */
 export function createInputGuard(check) {
 	let unsafe = false;
-	return async (action) => {
-		if (unsafe) throw new X11FixtureSafetyError("X11 input is disabled after an ownership failure.");
-		try {
-			await check();
-		} catch (error) {
-			unsafe = true;
-			throw error;
+	return /** @type {<T>(action: () => Promise<T>) => Promise<T>} */ (
+		async (action) => {
+			if (unsafe) throw new X11FixtureSafetyError("X11 input is disabled after an ownership failure.");
+			try {
+				await check();
+			} catch (error) {
+				unsafe = true;
+				throw error;
+			}
+			/** @type {Awaited<ReturnType<typeof action>> | undefined} */
+			let result;
+			let actionError;
+			let actionFailed = false;
+			try {
+				result = await action();
+			} catch (error) {
+				actionFailed = true;
+				actionError = error;
+			}
+			try {
+				await check();
+			} catch (error) {
+				unsafe = true;
+				throw new X11FixtureSafetyError("X11 input batch outcome is uncertain.", { cause: error });
+			}
+			if (actionFailed) throw actionError;
+			return result;
 		}
-		let result;
-		let actionError;
-		let actionFailed = false;
-		try {
-			result = await action();
-		} catch (error) {
-			actionFailed = true;
-			actionError = error;
-		}
-		try {
-			await check();
-		} catch (error) {
-			unsafe = true;
-			throw new X11FixtureSafetyError("X11 input batch outcome is uncertain.", { cause: error });
-		}
-		if (actionFailed) throw actionError;
-		return result;
-	};
+	);
 }

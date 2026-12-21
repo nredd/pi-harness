@@ -18,10 +18,14 @@ const COMMAND_MAX_OUTPUT_BYTES = 1024 * 1024;
 /** Polling cadence for fixture-local signal-listener observation, in milliseconds. */
 export const SIGNAL_READINESS_POLL_MS = 20;
 
-/** Keep cancellation active between commands, including while a child group is shutting down. */
+/**
+ * Keep cancellation active between commands, including while a child group is shutting down.
+ * @param {Pick<NodeJS.Process, "on" | "off">} signals Signal source, usually `process`.
+ * @returns {{ signal: AbortSignal; dispose: () => void }} The abort signal and its unsubscribe.
+ */
 export function watchInterrupts(signals) {
 	const controller = new AbortController();
-	const interrupt = (signal) => controller.abort(new Error(`interrupted by ${signal}`));
+	const interrupt = (/** @type {string} */ signal) => controller.abort(new Error(`interrupted by ${signal}`));
 	signals.on("SIGINT", interrupt);
 	signals.on("SIGTERM", interrupt);
 	return {
@@ -39,7 +43,8 @@ export function watchInterrupts(signals) {
  * @throws {Error} Propagates an unexpected Promise-construction failure.
  */
 export function deferred() {
-	let resolve;
+	/** @type {(value?: unknown) => void} */
+	let resolve = () => {};
 	const promise = new Promise(
 		/** @returns {void} Stores the deferred resolver. @throws {never} No errors. */
 		(done) => {
@@ -59,6 +64,7 @@ export function deferred() {
  * @throws {Error} If the deadline expires; propagates the operation's rejection unchanged.
  */
 export async function within(promise, label, timeoutMs = DEFAULT_CHECK_TIMEOUT_MS) {
+	/** @type {NodeJS.Timeout | undefined} */
 	let timer;
 	try {
 		return await Promise.race([
@@ -125,10 +131,11 @@ async function waitForCheckGroup(pgid, label, timeoutMs) {
 		try {
 			process.kill(-pgid, 0);
 		} catch (error) {
-			if (error.code === "ESRCH") return;
+			const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+			if (code === "ESRCH") return;
 			// Darwin may briefly report EPERM while the final member exits. It is NOT
 			// proof of quiescence: keep probing to ESRCH, or fail at the same deadline.
-			if (error.code !== "EPERM") throw error;
+			if (code !== "EPERM") throw error;
 		}
 		if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${label}: process group ${pgid} remains`);
 		await new Promise(
@@ -165,18 +172,19 @@ export async function stopCheckChild(child, closed, label, group = false) {
 		}
 		return;
 	}
+	/** @type {unknown[]} */
 	const failures = [];
-	for (const [signal, waitMs] of [
+	for (const [signal, waitMs] of /** @type {const} */ ([
 		["SIGTERM", COMMAND_TERM_WAIT_MS],
 		["SIGKILL", COMMAND_KILL_WAIT_MS],
-	]) {
+	])) {
 		try {
 			if (child.pid !== undefined) {
 				try {
 					if (group) process.kill(-child.pid, signal);
 					else child.kill(signal);
 				} catch (error) {
-					if (error.code !== "ESRCH") throw error;
+					if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ESRCH") throw error;
 					// A spawn-time deadline may precede setsid; stop the owned leader too.
 					if (group && child.exitCode === null && child.signalCode === null) child.kill(signal);
 				}
@@ -207,10 +215,13 @@ export async function runCheckCommand(
 	args,
 	{ label, timeoutMs, cwd, env, maxBuffer = COMMAND_MAX_OUTPUT_BYTES, inheritGroup = false, signal },
 ) {
+	/** @type {import("node:child_process").ChildProcess | undefined} */
 	let child;
+	/** @type {(() => void) | undefined} */
 	let onAbort;
 	let didClose = false;
-	let markClosed;
+	/** @type {(value?: unknown) => void} */
+	let markClosed = () => {};
 	const closed = new Promise(
 		/** @returns {void} Stores stream-closure acknowledgment. @throws {never} No errors. */
 		(resolve) => {
@@ -221,12 +232,13 @@ export async function runCheckCommand(
 	let stdout = "";
 	let stderr = "";
 	const sizes = { stdout: 0, stderr: 0 };
+	/** @type {Promise<{ stdout: string; stderr: string }>} */
 	const result = new Promise(
 		/** @returns {void} Spawns and observes the owned command. @throws {Error} Invalid spawn arguments reject this promise. */
 		(resolve, reject) => {
 			// Reject here so the same bounded cleanup owns the whole group on cancellation.
 			// Passing the signal directly to spawn would stop only the group leader.
-			onAbort = () => reject(signal.reason);
+			onAbort = () => reject(signal?.reason);
 			signal?.throwIfAborted();
 			signal?.addEventListener("abort", onAbort);
 			child = spawn(command, args, {
@@ -265,36 +277,39 @@ export async function runCheckCommand(
 			child.once(
 				"close",
 				/** @returns {void} Settles capture and acknowledges stream closure. @throws {never} Nonzero status rejects the command. */
-				(code, signal) => {
+				(code, closeSignal) => {
 					didClose = true;
 					markClosed();
 					if (code === 0) resolve({ stdout, stderr });
-					else reject(new Error(`exited with ${code ?? signal}`));
+					else reject(new Error(`exited with ${code ?? closeSignal}`));
 				},
 			);
 		},
 	);
 	try {
 		return await within(result, `${label} (${command}) to complete`, timeoutMs);
-	} catch (error) {
+	} catch (caught) {
+		const error = caught instanceof Error ? caught : new Error(String(caught));
 		Object.assign(error, { stdout, stderr });
+		/** @type {Error | undefined} */
 		let cleanupFailure;
 		if (child && (!didClose || group)) {
 			try {
 				await stopCheckChild(child, closed, label, group);
 			} catch (failure) {
-				cleanupFailure = failure;
+				cleanupFailure = failure instanceof Error ? failure : new Error(String(failure));
 			}
 		}
-		const failure = new Error(
-			`${label} (${command}) failed: ${error.message}${cleanupFailure ? `; ${cleanupFailure.message}` : ""}`,
-			{ cause: error },
+		const failure = Object.assign(
+			new Error(
+				`${label} (${command}) failed: ${error.message}${cleanupFailure ? `; ${cleanupFailure.message}` : ""}`,
+				{ cause: error },
+			),
+			{ pid: child?.pid, ...(cleanupFailure ? { cleanupFailure } : {}) },
 		);
-		failure.pid = child?.pid;
-		if (cleanupFailure) failure.cleanupFailure = cleanupFailure;
 		throw failure;
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
+		if (onAbort) signal?.removeEventListener("abort", onAbort);
 	}
 }
 
@@ -307,6 +322,7 @@ export async function runCheckCommand(
  * @throws {AggregateError} On cleanup failure, retaining the primary error and every cleanup error.
  */
 export async function finishCheckCleanup(label, actions, primaryError) {
+	/** @type {unknown[]} */
 	const failures = [];
 	for (const action of actions) {
 		try {

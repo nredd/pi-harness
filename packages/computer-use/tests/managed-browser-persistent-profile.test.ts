@@ -10,7 +10,8 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, onTestFinished, test, vi } from "vitest";
 import { shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { loadComputerUseConfig } from "../src/config.ts";
-import { browserSnapshot } from "../test/support/fake-browser.mjs";
+import { browserSnapshot } from "./support/fake-browser.mjs";
+import { firstText, textOf } from "./support/tool-details.ts";
 
 const gate = vi.hoisted(() => ({
 	statTarget: "",
@@ -66,7 +67,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // Only disposable homes and fake browser processes are used for persistent-profile acceptance.
 describe("persistent profile opt-in", () => {
-	const executable = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+	const executable = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 	const secureTemp = fs.realpathSync(os.tmpdir());
 	let root: string;
 	let profile: string;
@@ -83,7 +84,12 @@ describe("persistent profile opt-in", () => {
 	];
 
 	/** Write the isolated user-global opt-in, then reload it. */
-	function configure(value = profile) {
+	/** The configured `FAKE_BROWSER_LOG` path. */
+	function browserLog(): string {
+		return process.env.FAKE_BROWSER_LOG ?? "";
+	}
+
+	function configure(value: string | null = profile) {
 		const file = path.join(root, "agent/extensions/pi-computer-use.json");
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, JSON.stringify({ managed_browser_profile: value }));
@@ -133,8 +139,8 @@ describe("persistent profile opt-in", () => {
 			for (let run = 0; run < 2; run++) {
 				const result = await testing.performLaunchBrowser({});
 				assert.equal(result.details.executable, executable);
-				assert.match(result.content.at(-1).text, /Managed browser executable/);
-				assert.equal(JSON.parse(fs.readFileSync(process.env.FAKE_BROWSER_LOG)).profile, profile);
+				assert.match(textOf(result.content.at(-1)), /Managed browser executable/);
+				assert.equal(JSON.parse(fs.readFileSync(browserLog(), "utf8")).profile, profile);
 				assert(fs.existsSync(path.join(profile, ".pi-computer-use.lock")));
 				await shutdownComputerUseSession();
 				assert.equal(fs.readFileSync(sentinel, "utf8"), "disposable");
@@ -147,10 +153,10 @@ describe("persistent profile opt-in", () => {
 			async (order) => {
 				const marker = path.join(profile, "synthetic-session");
 				fs.writeFileSync(marker, "preserve");
-				const launch = async (persistent) => {
+				const launch = async (persistent: boolean) => {
 					configure(persistent ? profile : null);
 					await testing.performLaunchBrowser({});
-					const used = JSON.parse(fs.readFileSync(process.env.FAKE_BROWSER_LOG, "utf8")).profile;
+					const used = JSON.parse(fs.readFileSync(browserLog(), "utf8")).profile;
 					assert.equal(used === profile, persistent);
 					await shutdownComputerUseSession();
 					assert.equal(fs.existsSync(used), persistent);
@@ -172,7 +178,7 @@ describe("persistent profile opt-in", () => {
 			if (stage === "shutdown") {
 				configure(null);
 				await testing.performLaunchBrowser({});
-				fs.unlinkSync(process.env.FAKE_BROWSER_LOG);
+				fs.unlinkSync(browserLog());
 				configure();
 			}
 			const replacement = path.join(home, "replacement");
@@ -192,7 +198,7 @@ describe("persistent profile opt-in", () => {
 				});
 			} else if (stage === "shutdown") {
 				const kill = ChildProcess.prototype.kill;
-				vi.spyOn(ChildProcess.prototype, "kill").mockImplementationOnce(function (...args) {
+				vi.spyOn(ChildProcess.prototype, "kill").mockImplementationOnce(function (this: ChildProcess, ...args) {
 					swap();
 					return kill.apply(this, args);
 				});
@@ -208,7 +214,7 @@ describe("persistent profile opt-in", () => {
 			assert.deepEqual(fs.readdirSync(actual), ["sentinel"]);
 			assert.equal(fs.readFileSync(path.join(actual, "sentinel"), "utf8"), "unchanged");
 			assert.equal(fs.statSync(actual).mode & 0o777, kind === "symlink" ? 0o777 : 0o700);
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert(!fs.existsSync(browserLog()));
 		});
 
 		test.each(["checkout", "chromium-lock", "lease-symlink", "lease-mode", "profile-mode", "ancestor-mode"])(
@@ -235,7 +241,7 @@ describe("persistent profile opt-in", () => {
 					testing.performLaunchBrowser({}),
 					/Git checkout|Chromium lock|lease changed|0700|ancestor/,
 				);
-				assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+				assert(!fs.existsSync(browserLog()));
 				assert(!fs.existsSync(path.join(profile, "Local State")));
 				assert.deepEqual(fs.readdirSync(victim), ["sentinel"]);
 				assert.equal(fs.readFileSync(path.join(victim, "sentinel"), "utf8"), "unchanged");
@@ -265,7 +271,7 @@ describe("persistent profile opt-in", () => {
 			};
 			await assert.rejects(testing.performLaunchBrowser({}), /changed|symlink/);
 			assert.deepEqual(fs.readdirSync(kind === "symlink" ? replacement : profile), []);
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert(!fs.existsSync(browserLog()));
 			assert(fs.existsSync(path.join(`${profile}-original`, ".pi-computer-use.lock")));
 		});
 
@@ -280,7 +286,7 @@ describe("persistent profile opt-in", () => {
 			await assert.rejects(testing.performLaunchBrowser({}), /lease changed/);
 			assert(fs.existsSync(`${lease}-original`));
 			assert(fs.existsSync(lease));
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert(!fs.existsSync(browserLog()));
 		});
 
 		test("refuses foreign lease ownership metadata without removing it", async () => {
@@ -288,14 +294,14 @@ describe("persistent profile opt-in", () => {
 			gate.foreignAncestor = lease;
 			await assert.rejects(testing.performLaunchBrowser({}), /lease changed/);
 			assert(fs.existsSync(lease));
-			assert.equal(fs.statSync(lease).uid, process.getuid());
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert.equal(fs.statSync(lease).uid, process.getuid?.());
+			assert(!fs.existsSync(browserLog()));
 		});
 
 		test("refuses changed profile ownership metadata without touching the fixture", async () => {
 			gate.foreignAncestor = profile;
 			await assert.rejects(testing.performLaunchBrowser({}), /0700/);
-			assert.equal(fs.statSync(profile).uid, process.getuid());
+			assert.equal(fs.statSync(profile).uid, process.getuid?.());
 			assert.deepEqual(fs.readdirSync(profile), []);
 		});
 
@@ -304,15 +310,15 @@ describe("persistent profile opt-in", () => {
 			await assert.rejects(testing.performLaunchBrowser({}), /ancestor/);
 			assert.equal(fs.statSync(home).mode & 0o7777, mode);
 			assert.deepEqual(fs.readdirSync(profile), []);
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert(!fs.existsSync(browserLog()));
 		});
 
 		test("refuses foreign-owned ancestry metadata without touching the fixture", async () => {
 			gate.foreignAncestor = home;
 			await assert.rejects(testing.performLaunchBrowser({}), /ancestor/);
-			assert.equal(fs.statSync(home).uid, process.getuid());
+			assert.equal(fs.statSync(home).uid, process.getuid?.());
 			assert.deepEqual(fs.readdirSync(profile), []);
-			assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+			assert(!fs.existsSync(browserLog()));
 		});
 
 		test("accepts a current-user sticky writable ancestor without chmod", async () => {
@@ -631,7 +637,7 @@ describe("persistent profile opt-in", () => {
 				else fs.mkdirSync(lock);
 				await assert.rejects(testing.performLaunchBrowser({}), /locked|in use/);
 				assert(fs.lstatSync(lock));
-				assert(!fs.existsSync(process.env.FAKE_BROWSER_LOG));
+				assert(!fs.existsSync(browserLog()));
 			},
 		);
 
@@ -650,7 +656,7 @@ describe("persistent profile opt-in", () => {
 			const controller = new AbortController();
 			const launch = testing.performLaunchBrowser({}, controller.signal);
 			const deadline = Date.now() + 5000;
-			while (!fs.existsSync(process.env.FAKE_BROWSER_LOG) && Date.now() < deadline)
+			while (!fs.existsSync(browserLog()) && Date.now() < deadline)
 				await new Promise((resolve) => setTimeout(resolve, 20));
 			controller.abort();
 			await assert.rejects(launch, /aborted/);
@@ -676,7 +682,7 @@ describe("persistent profile opt-in", () => {
 		try {
 			const result = await testing.performLaunchBrowser({});
 			assert.equal(result.details.warning, "authentication_required");
-			assert.match(result.content[0].text, /Ask the user before any sign-in/);
+			assert.match(firstText(result), /Ask the user before any sign-in/);
 		} finally {
 			delete process.env.FAKE_BROWSER_TITLE;
 			delete process.env.FAKE_BROWSER_URL;
@@ -685,14 +691,14 @@ describe("persistent profile opt-in", () => {
 
 	test("synthetic login walls are marked as heuristics, ordinary pages are not claimed authenticated", async () => {
 		const page = await browserSnapshot("synthetic-login", []);
-		for (const fields of [
+		for (const fields of <Partial<typeof page>[]>[
 			{ title: "Sign in" },
 			{ url: "http://127.0.0.1/signin" },
 			{ targets: [{ role: "textbox", name: "Password" }] },
 		]) {
 			const result = testing.browserObservationResult({ ...page, ...fields }, "cdp:synthetic", 0, "navigate_browser");
 			assert.equal(result.details.warning, "authentication_required");
-			assert.match(result.content[0].text, /Ask the user before any sign-in/);
+			assert.match(firstText(result), /Ask the user before any sign-in/);
 		}
 		const normal = testing.browserObservationResult(
 			{ ...page, snapshotId: "synthetic-normal" },

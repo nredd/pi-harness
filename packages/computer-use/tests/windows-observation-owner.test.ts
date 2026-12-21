@@ -12,6 +12,7 @@ import {
 } from "../src/bridge.ts";
 import { currentPlatformBackend, platformBackendForRuntime } from "../src/platform/index.ts";
 import { windowsHelper } from "../src/platform/windows/helper.ts";
+import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
 const root = {
 	kind: "window",
@@ -67,9 +68,12 @@ test("Windows live observation commands carry the admitted PID and HWND", async 
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = { cwd, hasUI: false, ui: { notify() {} }, sessionManager: { getBranch: () => [] } } as Parameters<
-		typeof executeFind
-	>[4];
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
 	const found = await executeFind("t", {}, undefined, undefined, ctx);
 	const observed = await executeObserve(
 		"t",
@@ -78,10 +82,10 @@ test("Windows live observation commands carry the admitted PID and HWND", async 
 		undefined,
 		ctx,
 	);
-	const stateId = observed.details.capture.stateId;
+	const stateId = desktopDetails(observed).capture.stateId;
 	const search = await executeSearchUi("t", { stateId, text: "Save" }, undefined, undefined, ctx);
-	const ref = search.details.matches[0].ref;
-	await executeReadText("t", { stateId, ref }, undefined, undefined, ctx);
+	const ref = search.details.matches?.[0].ref;
+	await executeReadText("t", { stateId, ref: ref ?? "" }, undefined, undefined, ctx);
 	const bound = { lookId: "notes-look", pid: root.pid, windowId: root.windowId };
 	expect(command.mock.calls.find(([name]) => name === "uiaReadText")?.[1]).toMatchObject({
 		...bound,
@@ -93,7 +97,9 @@ test("Windows live observation commands carry the admitted PID and HWND", async 
 	expect(command.mock.calls.find(([name]) => name === "uiaWaitFor")?.[1]).toMatchObject(bound);
 
 	vi.useFakeTimers();
-	onTestFinished(() => vi.useRealTimers());
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
 	const acting = executeAct(
 		"t",
 		{ stateId, actions: [{ action: "press", ref }], expect: { text: "Save", until: "absent" } },
@@ -141,9 +147,12 @@ test("A Windows root ref denotes one window instance, never a same-HWND replacem
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = { cwd, hasUI: false, ui: { notify() {} }, sessionManager: { getBranch: () => [] } } as Parameters<
-		typeof executeFind
-	>[4];
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
 	const observe = async (rootRef: string) =>
 		await executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx);
 	const originalRef = (await executeFind("t", {}, undefined, undefined, ctx)).details.windows[0].windowRef;
@@ -211,9 +220,12 @@ test("A Windows root ref from an earlier helper lifetime never observes a same-H
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = { cwd, hasUI: false, ui: { notify() {} }, sessionManager: { getBranch: () => [] } } as Parameters<
-		typeof executeFind
-	>[4];
+	const ctx = {
+		cwd,
+		hasUI: false,
+		ui: { notify() {} },
+		sessionManager: { getBranch: () => [] },
+	} as unknown as Parameters<typeof executeFind>[4];
 	const observe = async (rootRef: string) =>
 		await executeObserve("t", { root: rootRef, mode: "semantic" }, undefined, undefined, ctx);
 	const originalRef = (await executeFind("t", {}, undefined, undefined, ctx)).details.windows[0].windowRef;
@@ -248,6 +260,8 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 		windowId: root.windowId,
 		windowRef: "@r1",
 		nativeWindowRef: "@w1",
+		framePoints: { x: 0, y: 0, w: 100, h: 100 },
+		scaleFactor: 1,
 	};
 	// Outline reuse: a same-HWND replacement (another native ref) is a different root.
 	const same = testing.sameRootIdentity;
@@ -263,8 +277,8 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 			async () => await terminalDesktopActionResult(target, "s1", { strategy: "act", rootDelta: [] }, new Error("x")),
 		);
 	const replaced = await terminal();
-	expect(replaced.details.status).toBe("target_closed");
-	expect(replaced.details.execution.rootDelta).toContainEqual(
+	expect(terminalDetails(replaced).status).toBe("target_closed");
+	expect(desktopDetails(replaced).execution.rootDelta).toContainEqual(
 		expect.objectContaining({ change: "closed", ref: "@r1", metadata: { source: "post_action_identity_probe" } }),
 	);
 	listed = [{ ...root, rootRef: "@w1" }];

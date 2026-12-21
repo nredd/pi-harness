@@ -8,7 +8,15 @@ import fs from "node:fs/promises";
 export const CLEANUP_SCOPE =
 	"no surviving spawned children and helper-binary processes; AT-SPI dbus-daemon and registryd are out of scope";
 
+/**
+ * @param {number} ms Delay.
+ * @returns {Promise<void>} Settles after `ms`.
+ */
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * @param {number | undefined} pid Process id.
+ * @returns {Promise<boolean>} Whether `/proc/<pid>` exists.
+ */
 const alive = (pid) =>
 	fs.access(`/proc/${pid}`).then(
 		() => true,
@@ -24,6 +32,7 @@ const alive = (pid) =>
  */
 async function exitedWithin(child, ms) {
 	if (child.exitCode !== null || child.signalCode !== null) return true;
+	/** @type {NodeJS.Timeout | undefined} */
 	let timer;
 	const limit = new Promise((resolve) => {
 		timer = setTimeout(resolve, ms, false);
@@ -40,6 +49,7 @@ async function exitedWithin(child, ms) {
  */
 async function helperPids(helper) {
 	if (!helper) return [];
+	/** @type {number[]} */
 	const pids = [];
 	for (const entry of await fs.readdir("/proc")) {
 		if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
@@ -61,11 +71,14 @@ async function helperPids(helper) {
 export async function reapOwned(owned, helper, graceMs = 5000) {
 	const running = () => owned.filter((child) => child.exitCode === null && child.signalCode === null);
 	for (const child of [...running()].reverse()) child.kill("SIGTERM");
-	const settled = await Promise.all(running().map(async (child) => [child, await exitedWithin(child, graceMs)]));
+	const settled = await Promise.all(
+		running().map(async (child) => /** @type {const} */ ([child, await exitedWithin(child, graceMs)])),
+	);
+	/** @type {number[]} */
 	const killed = [];
 	for (const [child, ok] of settled) {
 		if (ok) continue;
-		killed.push(child.pid);
+		if (child.pid !== undefined) killed.push(child.pid);
 		child.kill("SIGKILL");
 	}
 	await Promise.all(running().map((child) => exitedWithin(child, graceMs)));
@@ -76,8 +89,10 @@ export async function reapOwned(owned, helper, graceMs = 5000) {
 		} catch {}
 	}
 	if (killed.length) await delay(Math.min(graceMs, 500));
+	/** @type {number[]} */
 	const survivors = [];
-	for (const child of owned) if (child.exitCode === null && (await alive(child.pid))) survivors.push(child.pid);
+	for (const child of owned)
+		if (child.exitCode === null && child.pid !== undefined && (await alive(child.pid))) survivors.push(child.pid);
 	survivors.push(...(await helperPids(helper)));
 	return { survivors, killed };
 }

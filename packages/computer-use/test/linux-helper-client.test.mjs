@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test, vi } from "vitest";
 import { linuxHelperClient as clientFor, mockInstalled } from "../tests/fixtures/linux-helper.mjs";
-import { effect, ok, silent } from "./support/fake-helper.mjs";
+import { effect, ok, silent } from "../tests/support/fake-helper.mjs";
 
 afterEach(() => {
 	vi.doUnmock("node:child_process");

@@ -19,35 +19,131 @@ import { PassThrough } from "node:stream";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished } from "vitest";
 
-/** Success reply carrying `result`. */
+/**
+ * @typedef {{ kind: "reply"; body: Record<string, unknown> }
+ *   | { kind: "raw"; text: string }
+ *   | { kind: "split"; action: HelperAction; parts: number; gapMs: number }
+ *   | { kind: "slow"; ms: number; action: HelperAction }
+ *   | { kind: "drop" }
+ *   | { kind: "silent" }
+ *   | { kind: "protocol"; protocolVersion: number; action: HelperAction }
+ *   | { kind: "exit"; ms: number; action: HelperAction }
+ *   | { kind: "effect"; fn: (engine: HelperEngine) => unknown; action: HelperAction }} HelperAction
+ */
+/**
+ * @typedef {{ id: string; cmd: string; args: any; raw: any }} HelperRequest A parsed request; `args` is
+ * the wire-level argument object, deliberately untyped because each command has its own shape.
+ */
+/** @typedef {HelperAction | ((request: HelperRequest, engine: HelperEngine) => HelperAction | Promise<HelperAction>)} HelperHandlerEntry */
+/** @typedef {HelperHandlerEntry | HelperHandlerEntry[]} HelperHandler */
+/**
+ * @typedef {object} HelperEngine
+ * @property {"flat" | "envelope"} profile Wire profile.
+ * @property {number} protocolVersion Protocol version the engine speaks.
+ * @property {string} platform Name in the protocol-mismatch message.
+ * @property {Record<string, unknown>} diagnostics `diagnostics` result fields.
+ * @property {HelperRequest[]} requests Every parsed request.
+ * @property {Record<string, HelperHandler>} handlers Scripted handlers by command.
+ * @property {(cmd: string, handler: HelperHandler) => void} script Replace the script for `cmd`.
+ * @property {(() => void) | undefined} onExit Transport exit hook.
+ * @property {(line: string, io: HelperIo) => Promise<void>} handleLine Handle one request line.
+ */
+/** @typedef {{ write(text: string): void; end(): void; sleep(ms: number): Promise<void> }} HelperIo */
+/**
+ * @typedef {object} HelperEngineOptions
+ * @property {"flat" | "envelope"} [profile] Wire profile.
+ * @property {number} [protocolVersion] Protocol version.
+ * @property {Record<string, HelperHandler>} [handlers] Scripted handlers by command.
+ * @property {Record<string, unknown>} [diagnostics] `diagnostics` result overrides.
+ * @property {string} [platform] Platform name for mismatch messages.
+ */
+
+/**
+ * Success reply carrying `result`.
+ * @param {unknown} [result] Result payload.
+ * @returns {HelperAction} The action.
+ */
 export const ok = (result = {}) => ({ kind: "reply", body: { ok: true, result } });
-/** Error reply with `message` and optional `code` (e.g. `"permission_denied"`). */
+/**
+ * Error reply with `message` and optional `code` (e.g. `"permission_denied"`).
+ * @param {string} message Error message.
+ * @param {string} [code] Error code.
+ * @returns {HelperAction} The action.
+ */
 export const fail = (message, code) => ({
 	kind: "reply",
 	body: { ok: false, error: code === undefined ? { message } : { message, code } },
 });
-/** Reply with an arbitrary extra body, e.g. a missing `ok` or a bare `{ ok: false }`. */
+/**
+ * Reply with an arbitrary extra body, e.g. a missing `ok` or a bare `{ ok: false }`.
+ * @param {Record<string, unknown>} value Reply body.
+ * @returns {HelperAction} The action.
+ */
 export const body = (value) => ({ kind: "reply", body: value });
-/** Write `text` verbatim (add your own newline). */
+/**
+ * Write `text` verbatim (add your own newline).
+ * @param {string} text Text.
+ * @returns {HelperAction} The action.
+ */
 export const raw = (text) => ({ kind: "raw", text });
-/** A line that is not JSON. */
+/**
+ * A line that is not JSON.
+ * @returns {HelperAction} The action.
+ */
 export const malformed = () => raw("{not json\n");
-/** Deliver `action` in `parts` TCP/stream chunks, `gapMs` apart: split frames. */
+/**
+ * Deliver `action` in `parts` TCP/stream chunks, `gapMs` apart: split frames.
+ * @param {HelperAction} action Inner action.
+ * @param {number} [parts] Chunk count.
+ * @param {number} [gapMs] Gap between chunks.
+ * @returns {HelperAction} The action.
+ */
 export const split = (action, parts = 2, gapMs = 5) => ({ kind: "split", action, parts, gapMs });
-/** Delay `action` by `ms`. */
+/**
+ * Delay `action` by `ms`.
+ * @param {number} ms Delay.
+ * @param {HelperAction} [action] Inner action.
+ * @returns {HelperAction} The action.
+ */
 export const slow = (ms, action = ok()) => ({ kind: "slow", ms, action });
-/** Close the connection without replying: disconnect mid-request. */
+/**
+ * Close the connection without replying: disconnect mid-request.
+ * @returns {HelperAction} The action.
+ */
 export const drop = () => ({ kind: "drop" });
-/** Never reply. */
+/**
+ * Never reply.
+ * @returns {HelperAction} The action.
+ */
 export const silent = () => ({ kind: "silent" });
-/** Envelope profile only: reply with a different `protocolVersion` than the server's. */
+/**
+ * Envelope profile only: reply with a different `protocolVersion` than the server's.
+ * @param {number} protocolVersion Version to reply with.
+ * @param {HelperAction} [action] Inner action.
+ * @returns {HelperAction} The action.
+ */
 export const withProtocol = (protocolVersion, action = ok()) => ({ kind: "protocol", protocolVersion, action });
-/** Deliver `action`, then end the helper process `ms` later (the transport's `engine.onExit`). */
+/**
+ * Deliver `action`, then end the helper process `ms` later (the transport's `engine.onExit`).
+ * @param {number} ms Delay.
+ * @param {HelperAction} [action] Inner action.
+ * @returns {HelperAction} The action.
+ */
 export const exitAfter = (ms, action = ok()) => ({ kind: "exit", ms, action });
-/** Run `fn` (e.g. flip a flag, stop the server), then deliver `action`. */
+/**
+ * Run `fn` (e.g. flip a flag, stop the server), then deliver `action`.
+ * @param {(engine: HelperEngine) => unknown} fn Side effect.
+ * @param {HelperAction} [action] Inner action.
+ * @returns {HelperAction} The action.
+ */
 export const effect = (fn, action = ok()) => ({ kind: "effect", fn, action });
 
-/** Default `diagnostics` result for `protocolVersion`; override any field via `diagnostics`. */
+/**
+ * Default `diagnostics` result for `protocolVersion`; override any field via `diagnostics`.
+ * @param {number} protocolVersion Protocol version.
+ * @param {Record<string, unknown>} [overrides] Field overrides.
+ * @returns {Record<string, unknown>} The result.
+ */
 export function defaultDiagnostics(protocolVersion, overrides = {}) {
 	return {
 		protocolVersion,
@@ -65,6 +161,8 @@ export function defaultDiagnostics(protocolVersion, overrides = {}) {
 /**
  * Protocol engine, transport-free. `handleLine(line, io)` parses one request line and plays the scripted
  * action through `io = { write(text), end(), sleep(ms) }`. `requests` records every parsed request.
+ * @param {HelperEngineOptions} [options] Engine options.
+ * @returns {HelperEngine} The engine.
  */
 export function createHelperEngine({
 	profile = "flat",
@@ -73,7 +171,9 @@ export function createHelperEngine({
 	diagnostics = {},
 	platform = "Windows",
 } = {}) {
+	/** @type {Map<string, number>} */
 	const queues = new Map();
+	/** @type {HelperEngine} */
 	const engine = {
 		profile,
 		protocolVersion,
@@ -97,6 +197,11 @@ export function createHelperEngine({
 		async handleLine(line, io) {
 			const trimmed = line.trim();
 			if (!trimmed) return;
+			/**
+			 * @param {string} message Message.
+			 * @param {string} id Reply id.
+			 * @returns {Promise<void>} Settles when played.
+			 */
 			const invalid = (message, id) => play(fail(message, "invalid_request"), io, id);
 			let request;
 			try {
@@ -104,7 +209,9 @@ export function createHelperEngine({
 			} catch (error) {
 				// Swift answers id "invalid"; Rust echoes the id it can extract, else "unknown".
 				await invalid(
-					profile === "envelope" ? `Invalid request: ${error.message}` : "Input was not valid JSON",
+					profile === "envelope"
+						? `Invalid request: ${error instanceof Error ? error.message : String(error)}`
+						: "Input was not valid JSON",
 					profile === "envelope" ? "unknown" : "invalid",
 				);
 				return;
@@ -145,7 +252,12 @@ export function createHelperEngine({
 		},
 	};
 
+	/**
+	 * @param {HelperRequest} request Request.
+	 * @returns {Promise<HelperAction>} Scripted action.
+	 */
 	async function resolve(request) {
+		/** @type {HelperHandler | undefined} */
 		let handler = engine.handlers[request.cmd];
 		if (handler === undefined) {
 			if (request.cmd === "diagnostics") return ok(defaultDiagnostics(protocolVersion, engine.diagnostics));
@@ -165,11 +277,24 @@ export function createHelperEngine({
 		return typeof handler === "function" ? await handler(request, engine) : handler;
 	}
 
+	/**
+	 * @param {HelperAction} action Reply action.
+	 * @param {string} id Reply id.
+	 * @param {number} version Protocol version.
+	 * @returns {string} The wire line.
+	 */
 	function encode(action, id, version) {
-		const base = { id, ...action.body };
+		const base = { id, ...("body" in action ? action.body : {}) };
 		return `${JSON.stringify(profile === "envelope" ? { protocolVersion: version, ...base } : base)}\n`;
 	}
 
+	/**
+	 * @param {HelperAction} action Action.
+	 * @param {HelperIo} io Transport.
+	 * @param {string} id Reply id.
+	 * @param {number} [version] Protocol version.
+	 * @returns {Promise<void>} Settles when played.
+	 */
 	async function play(action, io, id, version = protocolVersion) {
 		switch (action.kind) {
 			case "reply":
@@ -179,7 +304,12 @@ export function createHelperEngine({
 				io.write(action.text);
 				return;
 			case "split": {
-				const inner = action.action.kind === "reply" ? encode(action.action, id, version) : action.action.text;
+				const inner =
+					action.action.kind === "reply"
+						? encode(action.action, id, version)
+						: action.action.kind === "raw"
+							? action.action.text
+							: "";
 				const size = Math.ceil(inner.length / action.parts);
 				for (let offset = 0; offset < inner.length; offset += size) {
 					io.write(inner.slice(offset, offset + size));
@@ -208,25 +338,40 @@ export function createHelperEngine({
 				await play(action.action, io, id, version);
 				return;
 			default:
-				throw new Error(`fake-helper: unknown action kind ${action.kind}`);
+				throw new Error(`fake-helper: unknown action kind ${/** @type {{ kind: string }} */ (action).kind}`);
 		}
 	}
 
 	return engine;
 }
 
+/**
+ * @param {Record<string, unknown>} value Source.
+ * @param {string[]} keys Keys to drop.
+ * @returns {Record<string, unknown>} The copy.
+ */
 function omit(value, keys) {
 	return Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
 }
 
+/**
+ * @param {number} ms Delay.
+ * @returns {Promise<void>} Settles after `ms`.
+ */
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Attach the engine to a duplex-ish `{on("data"), write, end}` byte stream, framing by newline. */
+/**
+ * Attach the engine to a duplex-ish `{on("data"), write, end}` byte stream, framing by newline.
+ * @param {HelperEngine} engine Engine.
+ * @param {import("node:stream").Readable} input Request stream.
+ * @param {Omit<HelperIo, "sleep">} io Reply transport.
+ * @returns {void}
+ */
 function serveStream(engine, input, io) {
 	let buffer = "";
 	// Swift `processClient` handles one connection's lines in order; Rust helpers run requests concurrently.
 	let tail = Promise.resolve();
-	input.setEncoding?.("utf8");
+	input.setEncoding("utf8");
 	input.on("data", (chunk) => {
 		buffer += chunk;
 		for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
@@ -249,15 +394,35 @@ export function shortSocketPath(name = "h.sock") {
 }
 
 /**
+ * @typedef {object} FakeHelper
+ * @property {HelperEngine} engine Protocol engine.
+ * @property {string} socketPath Listening path.
+ * @property {{ delayMs: number; diagnostics: Record<string, unknown> } | undefined} relaunch Relaunch policy.
+ * @property {number} connections Accepted connection count.
+ * @property {HelperRequest[]} requests Parsed requests.
+ * @property {HelperEngine["script"]} script Replace a script.
+ * @property {Record<string, unknown>} diagnostics Diagnostics fields.
+ * @property {(options?: false | { delayMs?: number; diagnostics?: Record<string, unknown> }) => void} relaunchAfterExit Configure relaunch.
+ * @property {() => void} disconnectAll Destroy open connections.
+ * @property {() => Promise<void>} start Listen.
+ * @property {() => Promise<void>} stop Close the listener and connections.
+ */
+
+/**
  * Unix-socket fake. `stop()` closes the listener and every connection (daemon down); `start()` brings
  * it back up on the same path (daemon relaunched). Options are those of `createHelperEngine`.
+ * @param {HelperEngineOptions & { socketPath: string }} options Engine options plus the socket path.
+ * @returns {Promise<FakeHelper>} The running fake.
  */
 export async function startFakeHelper({ socketPath, ...engineOptions }) {
 	const engine = createHelperEngine(engineOptions);
+	/** @type {Set<import("node:net").Socket>} */
 	const sockets = new Set();
+	/** @type {import("node:net").Server | undefined} */
 	let server;
 	let connections = 0;
 
+	/** @type {FakeHelper} */
 	const fake = {
 		engine,
 		socketPath,
@@ -284,7 +449,7 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 			for (const socket of sockets) socket.destroy();
 		},
 		async start() {
-			server = net.createServer((socket) => {
+			const listening = net.createServer((socket) => {
 				connections += 1;
 				sockets.add(socket);
 				socket.on("close", () => sockets.delete(socket));
@@ -296,25 +461,27 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 					end: () => socket.destroy(),
 				});
 			});
+			server = listening;
 			await new Promise((resolve, reject) => {
-				server.once("error", reject);
-				server.listen(socketPath, resolve);
+				listening.once("error", reject);
+				listening.listen(socketPath, () => resolve(undefined));
 			});
 		},
 		async stop() {
 			fake.disconnectAll();
 			const closing = server;
 			server = undefined;
-			if (closing) await new Promise((resolve) => closing.close(resolve));
+			if (closing) await new Promise((resolve) => closing.close(() => resolve(undefined)));
 		},
 	};
 	engine.onExit = () => {
 		void fake.stop().then(() => {
-			if (fake.relaunch)
+			const relaunch = fake.relaunch;
+			if (relaunch)
 				setTimeout(() => {
-					Object.assign(engine.diagnostics, fake.relaunch.diagnostics);
+					Object.assign(engine.diagnostics, relaunch.diagnostics);
 					void fake.start();
-				}, fake.relaunch.delayMs);
+				}, relaunch.delayMs);
 		});
 	};
 	await fake.start();
@@ -322,12 +489,38 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 }
 
 /**
+ * @typedef {import("node:events").EventEmitter & {
+ *   stdin: PassThrough;
+ *   stdout: PassThrough;
+ *   stderr: PassThrough;
+ *   signals: string[];
+ *   killed: boolean;
+ *   exitCode: number | null;
+ *   unref: () => void;
+ *   exit: (code?: number) => void;
+ *   fail: (error: Error) => void;
+ *   kill: (signal?: string) => boolean;
+ * }} FakeChild
+ */
+/**
+ * @typedef {object} FakeChildOptions
+ * @property {HelperEngine} [engine] Engine answering on `stdout`.
+ * @property {string} [stdout] Initial stdout text.
+ * @property {string} [stderr] Initial stderr text.
+ * @property {number} [exitCode] Exit code emitted after spawn.
+ * @property {Error} [spawnError] Error emitted instead of `spawn`.
+ * @property {boolean} [hang] Suppress the automatic exit.
+ */
+
+/**
  * ChildProcess-like for `spawn` doubles. `stdout`/`stderr` emit what you push; `stdin` is a sink that
  * the optional `engine` answers on `stdout` (the Windows/Linux stdio helpers). Emits `spawn` on the next
  * tick. Control: `child.exit(code)`, `child.fail(error)`, `child.killed`/`child.signals`.
+ * @param {FakeChildOptions} [options] Child options.
+ * @returns {FakeChild} The child.
  */
 export function createFakeChild({ engine, stdout = "", stderr = "", exitCode, spawnError, hang = false } = {}) {
-	const child = new EventEmitter();
+	const child = /** @type {FakeChild} */ (new EventEmitter());
 	child.stdin = new PassThrough();
 	child.stdout = new PassThrough();
 	child.stderr = new PassThrough();
@@ -341,7 +534,7 @@ export function createFakeChild({ engine, stdout = "", stderr = "", exitCode, sp
 		child.stderr.end();
 		child.emit("close", code, null);
 	};
-	child.fail = (error) => child.emit("error", error);
+	child.fail = (/** @type {Error} */ error) => child.emit("error", error);
 	child.kill = (signal = "SIGTERM") => {
 		child.killed = true;
 		child.signals.push(signal);
@@ -367,19 +560,36 @@ export function createFakeChild({ engine, stdout = "", stderr = "", exitCode, sp
 	return child;
 }
 
+/** @typedef {{ command: string; args: string[]; options: Record<string, unknown> }} FakeSpawnCall */
+/**
+ * @typedef {FakeChildOptions | FakeChild
+ *   | ((command: string, args: string[], options: Record<string, unknown>) => FakeChildOptions | FakeChild)} FakeSpawnRoute
+ */
+/** @typedef {((command: string, args?: string[], options?: Record<string, unknown>) => FakeChild) & { calls: FakeSpawnCall[] }} FakeSpawn */
+
 /**
  * `spawn` double. `routes` maps a command basename (or `"*"`) to a child options object or a function
  * `(command, args, options) => child options | ChildProcess-like`. Records calls in `spawn.calls`.
+ * @param {Record<string, FakeSpawnRoute>} [routes] Routes by command basename.
+ * @returns {FakeSpawn} The spawn double.
  */
 export function createFakeSpawn(routes = {}) {
+	/** @type {FakeSpawnCall[]} */
 	const calls = [];
+	/**
+	 * @param {string} command Command.
+	 * @param {string[]} [args] Arguments.
+	 * @param {Record<string, unknown>} [options] Spawn options.
+	 * @returns {FakeChild} The child.
+	 */
 	const spawn = (command, args = [], options = {}) => {
 		calls.push({ command, args, options });
 		const route = routes[path.basename(command)] ?? routes["*"];
 		if (route === undefined) throw new Error(`fake-helper: unrouted spawn ${command}`);
 		const made = typeof route === "function" ? route(command, args, options) : route;
-		return typeof made?.on === "function" ? made : createFakeChild(made);
+		return "on" in made && typeof made.on === "function"
+			? /** @type {FakeChild} */ (made)
+			: createFakeChild(/** @type {FakeChildOptions} */ (made));
 	};
-	spawn.calls = calls;
-	return spawn;
+	return Object.assign(spawn, { calls });
 }

@@ -4,32 +4,50 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, describe, onTestFinished, test, vi } from "vitest";
 import { executeFind, executeLaunchBrowser, shutdownComputerUseSession, testing } from "../src/bridge.ts";
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import { ResourceScheduler } from "../src/runtime.ts";
 import { deferred, within } from "./fixtures/check-async.mjs";
+import { firstText } from "./support/tool-details.ts";
 
-const gate = vi.hoisted(() => ({
-	target: "",
-	calls: 0,
-	release: undefined,
-	entered: undefined,
-	outcomes: [],
-	spawnParent: "",
-	spawnError: undefined,
-}));
+interface RemovalOutcome {
+	path: string;
+	exists: boolean;
+	error?: NodeJS.ErrnoException;
+}
+interface Gate {
+	target: string;
+	calls: number;
+	release: ((value?: unknown) => void) | undefined;
+	entered: ((value?: unknown) => void) | undefined;
+	outcomes: RemovalOutcome[];
+	spawnParent: string;
+	spawnError: unknown;
+}
+const gate = vi.hoisted(
+	(): Gate => ({
+		target: "",
+		calls: 0,
+		release: undefined,
+		entered: undefined,
+		outcomes: [],
+		spawnParent: "",
+		spawnError: undefined,
+	}),
+);
 vi.mock("node:fs/promises", async (importOriginal) => {
-	const actual = await importOriginal();
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
-		rm: async (...args) => {
+		rm: async (...args: Parameters<typeof actual.rm>) => {
 			if (String(args[0]) !== gate.target && !gate.spawnParent) return await actual.rm(...args);
 			if (String(args[0]) === gate.target) {
 				gate.calls++;
 				if (gate.calls === 1) {
-					gate.entered();
+					gate.entered?.();
 					await new Promise((resolve) => {
 						gate.release = resolve;
 					});
@@ -37,20 +55,24 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 			}
 			try {
 				const result = await actual.rm(...args);
-				gate.outcomes.push({ path: String(args[0]), exists: fs.existsSync(args[0]) });
+				gate.outcomes.push({ path: String(args[0]), exists: fs.existsSync(String(args[0])) });
 				return result;
 			} catch (error) {
-				gate.outcomes.push({ path: String(args[0]), exists: fs.existsSync(args[0]), error });
+				gate.outcomes.push({
+					path: String(args[0]),
+					exists: fs.existsSync(String(args[0])),
+					error: error as NodeJS.ErrnoException,
+				});
 				throw error;
 			}
 		},
 	};
 });
 vi.mock("node:child_process", async (importOriginal) => {
-	const actual = await importOriginal();
+	const actual = await importOriginal<typeof import("node:child_process")>();
 	return {
 		...actual,
-		spawn: (...args) => {
+		spawn: (...args: Parameters<typeof actual.spawn>) => {
 			if (gate.spawnParent) fs.chmodSync(gate.spawnParent, 0o555);
 			try {
 				return actual.spawn(...args);
@@ -63,7 +85,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const PACKAGE_DIR = fileURLToPath(new URL("..", import.meta.url));
-const FAKE_BROWSER = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 const BRIDGE_URL = pathToFileURL(path.join(PACKAGE_DIR, "src/bridge.ts")).href;
 const CHILD_TIMEOUT_MS = 15_000;
 
@@ -91,17 +113,20 @@ process.stdout.write(JSON.stringify({ profile, existsAfterShutdown: fs.existsSyn
  * @returns {Promise<{ profile: string, existsAfterShutdown?: boolean }>} The child's report.
  * @throws {Error} If the child fails, times out or prints no report.
  */
-async function runChild(script, mode) {
+async function runChild(
+	script: string,
+	mode: "shutdown" | "exit",
+): Promise<{ profile: string; existsAfterShutdown?: boolean }> {
 	const child = spawn(process.execPath, ["--import", "tsx", script, mode], {
 		cwd: PACKAGE_DIR,
 		stdio: ["ignore", "pipe", "inherit"],
 		timeout: CHILD_TIMEOUT_MS,
 	});
 	let stdout = "";
-	child.stdout.on("data", (chunk) => {
+	child.stdout.on("data", (chunk: Buffer) => {
 		stdout += chunk;
 	});
-	const [code, signal] = await new Promise((resolve, reject) => {
+	const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
 		child.once("error", reject);
 		child.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
 	});
@@ -115,7 +140,7 @@ async function runChild(script, mode) {
  * @returns {Promise<boolean>} True if `/json/version` answered.
  * @throws {never} Connection failures resolve false.
  */
-async function cdpAnswers(port) {
+async function cdpAnswers(port: number): Promise<boolean> {
 	try {
 		return (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000) })).ok;
 	} catch {
@@ -129,8 +154,8 @@ async function cdpAnswers(port) {
  * @returns {Promise<boolean>} True if a connection was accepted.
  * @throws {never} Connection failures resolve false.
  */
-function portListening(port) {
-	return new Promise((resolve) => {
+function portListening(port: number): Promise<boolean> {
+	return new Promise<boolean>((resolve) => {
 		const socket = net.connect({ port, host: "127.0.0.1" });
 		socket.setTimeout(1_000);
 		socket.once("connect", () => {
@@ -153,7 +178,7 @@ function portListening(port) {
  * @returns {Promise<void>} Resolves once `check` passes.
  * @throws {import('node:assert').AssertionError} If `check` never passes before the deadline.
  */
-async function waitUntil(check, message, timeoutMs) {
+async function waitUntil(check: () => Promise<boolean> | boolean, message: string, timeoutMs: number): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		if (await check()) return;
@@ -163,7 +188,7 @@ async function waitUntil(check, message, timeoutMs) {
 }
 
 describe("temporary profile cleanup race", () => {
-	const executable = fileURLToPath(new URL("../test/fixtures/fake-browser.mjs", import.meta.url));
+	const executable = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 	let scratch: string;
 	let shutdown: Promise<void> | undefined;
 	afterEach(async () => {
@@ -187,7 +212,7 @@ describe("temporary profile cleanup race", () => {
 	});
 
 	/** Launch the existing POSIX fake-browser executable in an owned temporary parent. */
-	async function launch() {
+	async function launch(): Promise<string> {
 		scratch = fs.realpathSync(makeTestTempDir("cu-owned-race-", onTestFinished));
 		const log = path.join(scratch, "launch.json");
 		vi.stubEnv("TMPDIR", scratch);
@@ -205,7 +230,7 @@ describe("temporary profile cleanup race", () => {
 
 	/** Start real shutdown and wait until its first asynchronous removal reaches the barrier. */
 	async function startCleanup() {
-		const entered = new Promise((resolve) => {
+		const entered = new Promise<unknown>((resolve) => {
 			gate.entered = resolve;
 		});
 		shutdown = shutdownComputerUseSession();
@@ -218,8 +243,8 @@ describe("temporary profile cleanup race", () => {
 		// Let the close handler and lifecycle continuation run while the first actual rm is paused.
 		for (let index = 0; index < 5; index++) await new Promise((resolve) => setImmediate(resolve));
 		const concurrentCalls = gate.calls;
-		gate.release();
-		await within(shutdown, "shared profile cleanup");
+		gate.release?.();
+		await within(shutdown ?? Promise.resolve(), "shared profile cleanup");
 		assert.equal(concurrentCalls, 1, "one temporary profile must never have concurrent removals");
 		assert.equal(fs.existsSync(profile), false, "the actual disposable profile is removed");
 		assert.deepEqual(
@@ -239,8 +264,8 @@ describe("temporary profile cleanup race", () => {
 			testing.removeProfileDirsOnExit();
 			assert.equal(fs.existsSync(profile), false, "synchronous exit cleanup removes the owned directory");
 			assert.equal(fs.readFileSync(path.join(other, "marker"), "utf8"), "preserve");
-			gate.release();
-			await within(shutdown, "late asynchronous removal after exit cleanup");
+			gate.release?.();
+			await within(shutdown ?? Promise.resolve(), "late asynchronous removal after exit cleanup");
 			assert.equal(fs.existsSync(profile), false);
 			assert.equal(fs.readFileSync(path.join(other, "marker"), "utf8"), "preserve");
 		},
@@ -255,12 +280,12 @@ describe("temporary profile cleanup race", () => {
 			fs.chmodSync(scratch, 0o555);
 			try {
 				assert.throws(() => fs.accessSync(scratch, fs.constants.W_OK), "requires a non-writable parent");
-				gate.release();
-				await within(shutdown, "failed shared cleanup");
+				gate.release?.();
+				await within(shutdown ?? Promise.resolve(), "failed shared cleanup");
 				assert.equal(gate.calls, 1);
 				const [outcome] = gate.outcomes.filter((entry) => entry.path === profile);
-				assert.equal(outcome.error.code, "EACCES");
-				assert.equal(outcome.exists, true, "the failed actual removal retained the directory");
+				assert.equal(outcome?.error?.code, "EACCES");
+				assert.equal(outcome?.exists, true, "the failed actual removal retained the directory");
 			} finally {
 				fs.chmodSync(scratch, 0o700);
 			}
@@ -278,14 +303,17 @@ describe("temporary profile cleanup race", () => {
 			vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", "");
 			gate.spawnParent = scratch;
 			try {
-				await assert.rejects(testing.performLaunchBrowser({ url: "http://example.test/\u0000" }), (error) => {
-					assert.equal(error, gate.spawnError, "cleanup must not replace the actual spawn error");
-					assert.equal(error.code, "ERR_INVALID_ARG_VALUE");
-					return true;
-				});
+				await assert.rejects(
+					testing.performLaunchBrowser({ url: "http://example.test/\u0000" }),
+					(error: NodeJS.ErrnoException) => {
+						assert.equal(error, gate.spawnError, "cleanup must not replace the actual spawn error");
+						assert.equal(error.code, "ERR_INVALID_ARG_VALUE");
+						return true;
+					},
+				);
 				assert.equal(gate.outcomes.length, 1);
-				assert.equal(gate.outcomes[0].error.code, "EACCES");
-				assert.equal(gate.outcomes[0].exists, true);
+				assert.equal(gate.outcomes[0]?.error?.code, "EACCES");
+				assert.equal(gate.outcomes[0]?.exists, true);
 				assert.equal(process.env.PI_COMPUTER_USE_CDP_PORT, "");
 			} finally {
 				fs.chmodSync(scratch, 0o700);
@@ -295,7 +323,7 @@ describe("temporary profile cleanup race", () => {
 });
 
 describe.skipIf(process.platform === "win32")("managed browser profile", () => {
-	const saved = {};
+	const saved: Record<string, string | undefined> = {};
 	let scratch: string;
 	let tmp: string;
 	let log: string;
@@ -347,13 +375,13 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {
 			const server = createServer(...args);
 			server.once("listening", () =>
-				fs.mkdirSync(path.join(tmp, `pi-chrome-cdp-${server.address().port}`), { mode: 0o555 }),
+				fs.mkdirSync(path.join(tmp, `pi-chrome-cdp-${(server.address() as net.AddressInfo).port}`), { mode: 0o555 }),
 			);
 			return server;
 		});
 		const result = await testing.performLaunchBrowser({});
 		vi.restoreAllMocks();
-		assert.match(result.content[0].text, /Fake|about:blank/, "launch_browser did not observe the managed page");
+		assert.match(firstText(result), /Fake|about:blank/, "launch_browser did not observe the managed page");
 
 		const { port, profile } = JSON.parse(fs.readFileSync(log, "utf8"));
 		const legacy = path.join(tmp, `pi-chrome-cdp-${port}`);
@@ -366,7 +394,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		assert.match(path.basename(profile), /^pi-chrome-cdp-[^/]+$/);
 		assert.notEqual(profile, legacy, "launch_browser reused the fixed shared-temp profile name");
 		assert.equal(fs.statSync(profile).mode & 0o777, 0o700, "profile dir is readable by other accounts");
-		assert.equal(fs.statSync(profile).uid, process.getuid(), "profile dir is not owned by this account");
+		assert.equal(fs.statSync(profile).uid, process.getuid?.(), "profile dir is not owned by this account");
 
 		await shutdownComputerUseSession();
 		assert(!fs.existsSync(profile), "session shutdown returned before removing the profile dir");
@@ -484,7 +512,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
 		process.env.FAKE_BROWSER_NO_CDP = "1";
 		const controller = new AbortController();
-		let launch: ReturnType<typeof testing.performLaunchBrowser>;
+		let launch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			launch = testing.performLaunchBrowser({}, controller.signal);
 			await waitUntil(() => fs.existsSync(log), "fake browser never started", 5_000);
@@ -541,7 +569,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 	 * @param {string} launches Path of the launch log.
 	 * @returns {{ port: number, profile: string }[]} One entry per started browser.
 	 */
-	function launched(launches) {
+	function launched(launches: string): { port: number; profile: string }[] {
 		return fs.existsSync(launches)
 			? fs
 					.readFileSync(launches, "utf8")
@@ -562,7 +590,11 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 	 * @returns {Promise<void>} Resolves once every browser is checked.
 	 * @throws {import('node:assert').AssertionError} If a browser or a profile dir survived.
 	 */
-	async function assertAllGone(before, browsers, when) {
+	async function assertAllGone(
+		before: Set<string>,
+		browsers: { port: number; profile: string }[],
+		when: string,
+	): Promise<void> {
 		assert.deepEqual(
 			fs.readdirSync(tmp).filter((entry) => !before.has(entry)),
 			[],
@@ -614,8 +646,8 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
 		const controller = new AbortController();
 		const stoppingController = new AbortController();
-		let stopping: ReturnType<typeof testing.performLaunchBrowser>;
-		let queued: ReturnType<typeof testing.performLaunchBrowser>;
+		let stopping: ReturnType<typeof testing.performLaunchBrowser> | undefined;
+		let queued: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			await testing.performLaunchBrowser({});
 			delete process.env.FAKE_BROWSER_IGNORE_SIGTERM;
@@ -651,14 +683,14 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		const read = ResourceScheduler.prototype.read;
 		const createServer = net.createServer.bind(net);
 		let portProbes = 0;
-		let shutdown: Promise<void>;
+		let shutdown: Promise<void> | undefined;
 		vi.spyOn(currentPlatformBackend, "ensureReady").mockResolvedValue({ lastPermissionCheckAt: 0 });
 		vi.spyOn(currentPlatformBackend, "shutdown").mockResolvedValue();
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {
 			portProbes++;
 			return createServer(...args);
 		});
-		vi.spyOn(ResourceScheduler.prototype, "read").mockImplementation(function (key, work) {
+		vi.spyOn(ResourceScheduler.prototype, "read").mockImplementation(function (this: ResourceScheduler, key, work) {
 			const scheduled = read.call(this, key, work);
 			if (key !== "session-lifecycle") return scheduled;
 			return scheduled.then(async (result) => {
@@ -669,7 +701,9 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 				return result;
 			});
 		});
-		const launch = executeLaunchBrowser("queued", {}, controller.signal, undefined, { cwd: PACKAGE_DIR });
+		const launch = executeLaunchBrowser("queued", {}, controller.signal, undefined, {
+			cwd: PACKAGE_DIR,
+		} as ExtensionContext);
 		try {
 			await within(shutdownDone.promise, "shutdown after tool readiness", 10_000);
 			assert.equal(portProbes, 1, "shutdown overtook the admitted tool launch");
@@ -701,9 +735,9 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 			} else secondEntered.resolve();
 			return [];
 		});
-		const ctx = { cwd: PACKAGE_DIR };
+		const ctx = { cwd: PACKAGE_DIR } as ExtensionContext;
 		const first = executeFind("first", { app: "first" }, undefined, undefined, ctx);
-		let second: ReturnType<typeof executeFind>;
+		let second: ReturnType<typeof executeFind> | undefined;
 		try {
 			await within(firstEntered.promise, "first tool entering backend");
 			second = executeFind("second", { app: "second" }, undefined, undefined, ctx);
@@ -723,7 +757,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		const controller = new AbortController();
 		const termLog = path.join(scratch, "relaunch-sigterm");
 		fs.rmSync(termLog, { force: true });
-		let relaunch: ReturnType<typeof testing.performLaunchBrowser>;
+		let relaunch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		try {
 			process.env.FAKE_BROWSER_SIGTERM_LOG = termLog;
 			process.env.FAKE_BROWSER_IGNORE_SIGTERM = "1";
@@ -764,7 +798,7 @@ describe.skipIf(process.platform === "win32")("managed browser profile", () => {
 		process.env.FAKE_BROWSER_LAUNCHES = launches;
 		const before = new Set(fs.readdirSync(tmp));
 		const controller = new AbortController();
-		let launch: ReturnType<typeof testing.performLaunchBrowser>;
+		let launch: ReturnType<typeof testing.performLaunchBrowser> | undefined;
 		const createServer = net.createServer.bind(net);
 		let portProbes = 0;
 		vi.spyOn(net, "createServer").mockImplementation((...args) => {

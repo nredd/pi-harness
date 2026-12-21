@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test, vi } from "vitest";
-import { cdpError, startFakeCdp } from "./fixtures/fake-cdp.mjs";
-import { installFakeDesktop } from "./support/fake-desktop.mjs";
+import { cdpError, startFakeCdp } from "../tests/fixtures/fake-cdp.mjs";
+import { installFakeDesktop } from "../tests/support/fake-desktop.mjs";
 
 /**
  * Build one `Accessibility.getFullAXTree` node.

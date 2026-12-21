@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onTestFinished, test, vi } from "vitest";
 import { macosBackend } from "../src/platform/macos/backend.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { PlatformRoot } from "../src/platform/types.ts";
 import { scoreWindow, shouldPreferForegroundModalWindow } from "../src/root-selection.ts";
-import { installFakeDesktop } from "../test/support/fake-desktop.mjs";
+import { installFakeDesktop } from "./support/fake-desktop.mjs";
 
 const FLAGS = ["isFocused", "isMain", "isMinimized", "isOnscreen"] as const;
 type Flag = (typeof FLAGS)[number];
@@ -138,7 +139,7 @@ test("find_roots details and restored ref records keep unknown macOS flags unkno
 		sessionManager: {
 			getBranch: () => [{ type: "message", message: { role: "toolResult", toolName: "find_roots", details: stored } }],
 		},
-	});
+	} as unknown as ExtensionContext);
 	const restoredUnknown = fake.bridge.testing.storedRootRef(unknown.windowRef);
 	const restoredMixed = fake.bridge.testing.storedRootRef(focused.windowRef);
 	assert.ok(restoredUnknown, "the all-unknown record is restored");
