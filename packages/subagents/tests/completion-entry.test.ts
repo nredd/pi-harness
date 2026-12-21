@@ -920,6 +920,14 @@ describe("completion presentation entry", () => {
 				);
 				expect(() => component?.render(80)).not.toThrow();
 				expect(component?.render(80).join("\n")).toContain("fallback text");
+				const live = agentTool?.renderResult?.(
+					{ content: [{ type: "text", text: "fallback text" }] },
+					{ expanded, isPartial: false },
+					theme,
+					{ expanded, isError: false, isPartial: false, state: { agentRowDetails: details }, invalidate() {} },
+				);
+				expect(() => live?.render(80)).not.toThrow();
+				expect(live?.render(80).join("\n")).toContain("fallback text");
 			}
 		}
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
