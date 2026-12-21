@@ -1160,9 +1160,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// Only the preview needs the pointer; a clipped full result carries its own.
 			const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
 			if (members.length > 0) {
-				const launchCalls = Object.fromEntries(
-					records.flatMap((r) => (r.toolCallId ? [[r.id, r.toolCallId] as const] : [])),
-				);
+				const launchCalls = Object.fromEntries(records.map((r) => [r.id, r.toolCallId]));
 				outbox.add({
 					ids: members.map((m) => m.id),
 					resultChars: resultCharsOf(members),
@@ -1184,7 +1182,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 							details,
 							...(delivered.length > 0 ? { delivered } : {}),
 							...(noticed.length > 0 ? { noticed } : {}),
-							...(Object.keys(launchCalls).length > 0 ? { toolCallIds: launchCalls } : {}),
+							toolCallIds: launchCalls,
 						};
 					},
 				});
@@ -2542,7 +2540,6 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const survivor = (id: string) => runningDetached().find((detached) => detached.record.id === id);
 	const agentRowLive: AgentRowLive = {
 		getRecord: (id) => manager.getRecord(id) ?? survivor(id)?.record,
-		getCompletion: () => undefined,
 		getSaved: (id) => manager.getEvictedNote(id),
 		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,

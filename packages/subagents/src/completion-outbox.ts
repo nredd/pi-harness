@@ -33,7 +33,7 @@ export interface OutboxMessage {
 	/** Agents whose whole result the content carries, failures included: the parent has seen it, though it stays unread in FleetView. */
 	noticed?: string[];
 	/** Launching `Agent` tool call per agent id, captured when the agent finished (a resume reuses the id). TUI-only. */
-	toolCallIds?: Record<string, string>;
+	toolCallIds?: Record<string, string | undefined>;
 }
 
 /**
@@ -203,7 +203,10 @@ function combine(messages: OutboxMessage[]): OutboxMessage {
 	const [first, ...rest] = messages.flatMap(({ details: { others, ...own } }) => [own, ...(others ?? [])]);
 	const delivered = messages.flatMap((m) => m.delivered ?? []);
 	const noticed = messages.flatMap((m) => m.noticed ?? []);
-	const toolCallIds = Object.assign({}, ...messages.map((m) => m.toolCallIds ?? {})) as Record<string, string>;
+	const toolCallIds = Object.assign({}, ...messages.map((m) => m.toolCallIds ?? {})) as Record<
+		string,
+		string | undefined
+	>;
 	return {
 		content: `${messages.length} background tasks finished.\n\n${messages.map((m) => m.content).join("\n\n")}`,
 		details: { ...first!, others: rest },
