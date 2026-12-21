@@ -3,7 +3,7 @@ import { indentedRow } from "@nredd/pi-compact-tools/row";
 import { paintRows, stockTheme } from "@nredd/pi-test-lib/terminal";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelCallState } from "../../src/model-call.ts";
-import type { AgentRecord } from "../../src/types.ts";
+import type { AgentRecord, NotificationDetails } from "../../src/types.ts";
 import {
 	AgentCallView,
 	AgentResultView,
@@ -734,5 +734,84 @@ describe("quiet Agent rows", () => {
 				expect(cells.every((cell) => cell.background !== undefined)).toBe(true);
 			}
 		}
+	});
+
+	it("renders forwarded completion details on background Agent rows identically on replay and when expanded", () => {
+		const completion: NotificationDetails = {
+			id: "a1",
+			description: "plan the thing",
+			status: "completed",
+			toolUses: 3,
+			turnCount: 2,
+			totalTokens: 3_200,
+			totalCost: 0.04,
+			durationMs: 12_000,
+			outputFile: "/tmp/agents/a1.jsonl",
+			resumeHint: "resume agent a1 to continue",
+			deferredTodos: [{ id: 1, subject: "follow up" }],
+			modelNote: "fell back to sonnet",
+			resultPreview: "first line\nsecond line",
+		};
+		const details = makeDetails({ status: "background", agentId: "a1" });
+		const liveRecord = makeRecord({
+			status: "completed",
+			startedAt: NOW - 12_000,
+			completedAt: NOW,
+			lifetimeUsage: { input: 3_200, output: 0, cacheWrite: 0, cost: 0.04 },
+		});
+		const liveView: AgentRowLive = {
+			getRecord: () => liveRecord,
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => true,
+		};
+		const replayView: AgentRowLive = {
+			getRecord: () => undefined,
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => true,
+		};
+		// Live collapsed summary and replayed collapsed summary match verbatim.
+		expect(agentRowSummary(details, replayView, theme, NOW)).toBe(agentRowSummary(details, liveView, theme, NOW));
+		expect(agentRowSummary(details, replayView, theme, NOW)).toContain("done · 12s · 3.2k tokens · ~$0.04");
+		expect(agentRowBullet(details, replayView, theme)).toBe("●");
+		expect(isFailedAgentRow(details, replayView, theme)).toBe(false);
+
+		// Failed forwarded completion marks the row as failed on replay.
+		const failedReplay: AgentRowLive = {
+			...replayView,
+			getCompletion: () => ({ ...completion, status: "error", error: "boom", totalTokens: 0, totalCost: 0 }),
+		};
+		expect(isFailedAgentRow(details, failedReplay, theme)).toBe(true);
+		expect(agentRowSummary(details, failedReplay, theme, NOW)).toContain("error: boom · 12s");
+
+		// Expanded view surfaces completion details (note, transcript, resumeHint, deferredTodos, preview).
+		const expanded = new AgentResultView(details, "", true, replayView, theme).render(100).join("\n");
+		expect(expanded).toContain("fell back to sonnet");
+		expect(expanded).toContain("a1.jsonl");
+		expect(expanded).toContain("resume agent a1 to continue");
+		expect(expanded).toContain("follow up");
+		expect(expanded).toContain("first line");
+		expect(expanded).toContain("second line");
+
+		// Steered forwarded completion also surfaces its result preview when expanded.
+		const steeredReplay: AgentRowLive = {
+			...replayView,
+			getCompletion: () => ({ ...completion, status: "steered", resultPreview: "steered output" }),
+		};
+		expect(new AgentResultView(details, "", true, steeredReplay, theme).render(100).join("\n")).toContain(
+			"steered output",
+		);
+
+		// A live running resumed record takes precedence over an earlier completion.
+		const resumedView: AgentRowLive = {
+			getRecord: () => makeRecord({ status: "running" }),
+			getCompletion: () => completion,
+			getActivity: () => undefined,
+			showCost: () => false,
+		};
+		expect(agentRowSummary(details, resumedView, theme, NOW)).toContain("running in background");
+		const resumedExpanded = new AgentResultView(details, "", true, resumedView, theme).render(100).join("\n");
+		expect(resumedExpanded).not.toContain("first line");
 	});
 });

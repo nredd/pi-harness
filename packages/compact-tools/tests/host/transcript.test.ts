@@ -321,6 +321,59 @@ it("documents the extra stock spacer for a grouped custom message on reload", as
 	expect(await reload(stage.host)).toEqual([...live, "\u0000"]);
 });
 
+it("hidden completion message plus entry renderer forwarding repaints live without a spacer and matches replay", async () => {
+	let completion = "";
+	let rowInvalidate: (() => void) | undefined;
+	const stage = await open({
+		factories: [
+			(pi) => {
+				pi.registerTool({
+					name: "Agent",
+					label: "Agent",
+					description: "Synthetic Agent",
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [{ type: "text", text: "launched" }], details: { agentId: "a1" } }),
+					renderShell: "self",
+					renderCall: () => ({ render: () => [`activity${completion}`], invalidate() {} }),
+					renderResult: (_r, _o, _t, ctx) => {
+						rowInvalidate = ctx.invalidate;
+						return { render: () => [], invalidate() {} };
+					},
+				});
+				pi.registerEntryRenderer<{ agentId: string; summary: string }>("probe-completion-entry", (entry) => {
+					if (entry.data?.agentId === "a1" && rowInvalidate) {
+						completion = ` · ${entry.data.summary}`;
+						rowInvalidate();
+						return undefined;
+					}
+					return { render: () => [`standalone · ${entry.data?.summary ?? ""}`], invalidate() {} };
+				});
+			},
+		],
+	});
+	stage.host.harness.setResponses([
+		turn([fauxToolCall("Agent", {}, { id: "first" })], { stopReason: "toolUse" }),
+		silent(),
+		silent(),
+	]);
+	await stage.host.submit("go");
+	stage.pi.sendMessage({ customType: "probe-completion", content: "finished", display: false }, { triggerTurn: true });
+	stage.pi.appendEntry("probe-completion-entry", { agentId: "a1", summary: "finished" });
+	await stage.host.harness.session.waitForIdle();
+	await stage.host.settle();
+	const live = painted(stage.host);
+	expect(texts(live)).toContain("activity · finished");
+	// Reset closure state before reload so replay proves the persisted entry drives the repaint.
+	completion = "";
+	rowInvalidate = undefined;
+	expect(await reload(stage.host)).toEqual(live);
+
+	// An orphan entry with no matching visible Agent row renders its standalone fallback.
+	stage.pi.appendEntry("probe-completion-entry", { agentId: "orphan", summary: "no-row" });
+	await stage.host.settle();
+	expect(texts(painted(stage.host))).toContain("standalone · no-row");
+});
+
 it("counts a run of calls across assistant turns on one row and leaves no row where a call hides", async () => {
 	const stage = await open();
 	const { host } = stage;

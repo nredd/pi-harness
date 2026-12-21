@@ -1,0 +1,230 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as AgentRunnerModule from "../src/agent-runner.ts";
+import { runAgent } from "../src/agent-runner.ts";
+import {
+	COMPLETION_ENTRY_TYPE,
+	type CompletionEntryData,
+	CompletionPresentationRouter,
+	completionEntries,
+	isCompletionEntryData,
+} from "../src/completion-entry.ts";
+import { ENTRY_RENDERERS_QUERY_EVENT } from "../src/events.ts";
+import subagentsExtension from "../src/index.ts";
+import type { NotificationDetails } from "../src/types.ts";
+import { bootPi } from "./fixtures/boot-extension.ts";
+
+vi.mock("../src/agent-runner.ts", async () => {
+	const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.ts");
+	return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
+});
+
+const ctx = {
+	hasUI: false,
+	ui: { setStatus: vi.fn(), setWidget: vi.fn(), notify: vi.fn() },
+	cwd: "/tmp",
+	model: undefined,
+	modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
+	sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => []) },
+	getSystemPrompt: vi.fn(() => "p"),
+} as never;
+
+const run = () =>
+	({ responseText: "done", session: { dispose: vi.fn() }, aborted: false, steered: false }) as unknown as Awaited<
+		ReturnType<typeof runAgent>
+	>;
+
+async function boot(grouping: boolean, count: number) {
+	vi.useFakeTimers();
+	let settle!: () => void;
+	const settled = new Promise<void>((r) => {
+		settle = r;
+	});
+	vi.mocked(runAgent).mockImplementation(async () => {
+		await settled;
+		return run();
+	});
+	const booted = bootPi();
+	subagentsExtension(booted.pi);
+	let visibleCheck: ((data: unknown) => boolean) | undefined;
+	if (grouping) {
+		const register = vi.fn();
+		booted.busHandlers.get(ENTRY_RENDERERS_QUERY_EVENT)!({ version: 1, register });
+		expect(register).toHaveBeenCalledWith(COMPLETION_ENTRY_TYPE, expect.any(Function));
+		visibleCheck = register.mock.calls.find(([t]) => t === COMPLETION_ENTRY_TYPE)![1];
+		expect(visibleCheck!({})).toBe(false);
+	}
+	const tool = booted.tools.get("Agent")!;
+	await Promise.all(
+		Array.from({ length: count }, (_, i) =>
+			tool.execute(
+				`c${i}`,
+				{ prompt: "x", description: `child ${i}`, subagent_type: "general-purpose", run_in_background: true },
+				undefined,
+				undefined,
+				ctx,
+			),
+		),
+	);
+	settle();
+	await vi.advanceTimersByTimeAsync(200);
+	return { ...booted, visibleCheck };
+}
+
+describe("completion presentation entry", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+
+	it("hides the message and appends one entry per agent, delivery unchanged", async () => {
+		const { pi, handlers, entryRenderers } = await boot(true, 2);
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, opts] = pi.sendMessage.mock.calls[0];
+		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
+		expect(message).toMatchObject({ customType: "subagent-notification", display: false });
+		expect(message.content).toContain("2 background tasks finished");
+		const entries = pi.appendEntry.mock.calls.filter(([t]: [string]) => t === COMPLETION_ENTRY_TYPE);
+		expect(entries).toHaveLength(2);
+		const data: ReturnType<typeof completionEntries> = entries.map(
+			([, d]: [string, unknown]) => d as ReturnType<typeof completionEntries>[number],
+		);
+		expect(data.map((d) => d.order)).toEqual([0, 1]);
+		expect(new Set(data.map((d) => d.completionId)).size).toBe(1);
+		expect(data.map((d) => d.summary).sort()).toEqual(["child 0: completed", "child 1: completed"]);
+		for (const d of data) expect(isCompletionEntryData(d)).toBe(true);
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		expect(renderer({ data: data[0] }, { expanded: false }, {})).toBeDefined();
+		expect(renderer({ data: null }, { expanded: false }, {})).toBeUndefined();
+		await handlers.get("session_shutdown")?.();
+	});
+
+	it("keeps the visible message when grouping is unavailable", async () => {
+		const { pi, handlers } = await boot(false, 1);
+		expect(pi.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ display: true }), {
+			deliverAs: "steer",
+			triggerTurn: true,
+		});
+		expect(pi.appendEntry.mock.calls.filter(([t]: [string]) => t === COMPLETION_ENTRY_TYPE)).toEqual([]);
+		await handlers.get("session_shutdown")?.();
+	});
+
+	it("splits details and rejects malformed data", () => {
+		const d = {
+			id: "a",
+			description: "d",
+			status: "completed",
+			others: [{ id: "b", description: "e", status: "error" }],
+		};
+		const entries = completionEntries("x", d as unknown as NotificationDetails);
+		expect(entries.map((e) => [e.agentId, e.order, e.summary])).toEqual([
+			["a", 0, "d: completed"],
+			["b", 1, "e: error"],
+		]);
+		expect(entries[0]!.details).not.toHaveProperty("others");
+		expect(
+			completionEntries("y", { id: "c", description: "solo", status: "completed" } as unknown as NotificationDetails),
+		).toMatchObject([{ completionId: "y", agentId: "c", order: 0, summary: "solo: completed" }]);
+		for (const bad of [null, 1, {}, { ...entries[0], details: null }]) expect(isCompletionEntryData(bad)).toBe(false);
+	});
+
+	it("routes completions into visible Agent rows, invalidates them, and falls back to standalone when none exists", async () => {
+		const { pi, handlers, tools, entryRenderers, visibleCheck } = await boot(true, 2);
+		const entryCalls = pi.appendEntry.mock.calls.filter(([t]: unknown[]) => t === COMPLETION_ENTRY_TYPE);
+		const first = entryCalls[0]![1] as CompletionEntryData;
+		const second = entryCalls[1]![1] as CompletionEntryData;
+		const agentTool = tools.get("Agent") as {
+			renderResult: (result: unknown, opts: unknown, theme: unknown, ctx: unknown) => unknown;
+		};
+		const renderer = entryRenderers.get(COMPLETION_ENTRY_TYPE)!;
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		// Probe and export renders do not register a visible row.
+		const probeInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: probeInvalidate, probe: true, state: {} },
+		);
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: probeInvalidate, state: { exportSnapshot: true } },
+		);
+		expect(visibleCheck!(first)).toBe(true);
+
+		// Register a real visible Agent row only for the first agent.
+		const rowInvalidate = vi.fn();
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: rowInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+		expect(visibleCheck!(second)).toBe(true);
+
+		// First agent's completion is absorbed by the Agent row (returns undefined + invalidates).
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeUndefined();
+		expect(rowInvalidate).toHaveBeenCalledTimes(1);
+		expect(probeInvalidate).not.toHaveBeenCalled();
+
+		// Second agent has no visible Agent row -> renders standalone notification block.
+		const standalone = renderer({ data: second }, { expanded: false }, theme);
+		expect(standalone).toBeDefined();
+
+		// Compaction clears tracked rows so a subsequent render falls back to standalone.
+		await handlers.get("session_compact")?.({}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+		expect(visibleCheck!(first)).toBe(true);
+		expect(renderer({ data: first }, { expanded: false }, theme)).toBeDefined();
+
+		// Session switch also clears tracked rows.
+		agentTool.renderResult(
+			{ content: [{ type: "text", text: "" }], details: { agentId: first.agentId, status: "background" } },
+			{ expanded: false, isPartial: false },
+			theme,
+			{ invalidate: rowInvalidate, state: {} },
+		);
+		expect(visibleCheck!(first)).toBe(false);
+		await handlers.get("session_before_switch")?.({}, {});
+		expect(visibleCheck!(first)).toBe(true);
+		await handlers.get("session_shutdown")?.({}, {});
+	});
+
+	it("CompletionPresentationRouter tracks multiple rows per agentId and clears cleanly", () => {
+		const router = new CompletionPresentationRouter();
+		const inv1 = vi.fn();
+		const inv2 = vi.fn();
+		const entry: CompletionEntryData = {
+			completionId: "c1",
+			agentId: "a1",
+			summary: "work: completed",
+			details: { id: "a1", description: "work", status: "completed" } as unknown as NotificationDetails,
+			order: 0,
+		};
+		expect(router.hasRow("a1")).toBe(false);
+		expect(router.route(entry)).toBe(false);
+		expect(router.getCompletion("a1")).toBeUndefined();
+		expect(router.isStandaloneEntry(entry)).toBe(true);
+		expect(router.isStandaloneEntry(null)).toBe(false);
+
+		router.registerRow("a1", "call-1", inv1);
+		router.registerRow("a1", "call-2", inv2);
+		// Re-registering the same rowKey during invalidate() must replace, not loop.
+		router.registerRow("a1", "call-1", () => {
+			inv1();
+			router.registerRow("a1", "call-1", vi.fn());
+		});
+		expect(router.hasRow("a1")).toBe(true);
+		expect(router.isStandaloneEntry(entry)).toBe(false);
+		expect(router.route(entry)).toBe(true);
+		expect(inv1).toHaveBeenCalledTimes(1);
+		expect(inv2).toHaveBeenCalledTimes(1);
+		expect(router.getCompletion("a1")).toEqual(entry.details);
+
+		router.clear();
+		expect(router.hasRow("a1")).toBe(false);
+		expect(router.getCompletion("a1")).toBeUndefined();
+	});
+});

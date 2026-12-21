@@ -19,7 +19,8 @@ import { clipRow, type RowTone, rowBullet } from "@nredd/pi-compact-tools/row";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { formatClock } from "../model-call.ts";
 import { modelSelectionNote } from "../model-selection.ts";
-import type { AgentRecord } from "../types.ts";
+import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
+import type { AgentRecord, NotificationDetails } from "../types.ts";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
 import {
 	type AgentActivity,
@@ -95,6 +96,8 @@ const EXPANDED_PROMPT_LINES = 30;
 /** What the row reads at render time. */
 export interface AgentRowLive {
 	getRecord(id: string): AgentRecord | undefined;
+	/** Persisted completion details forwarded into this `Agent` row from a `subagents:completion` entry. */
+	getCompletion?(id: string): NotificationDetails | undefined;
 	/** What a run that left the registry ended as, with the route it ended on. */
 	getSaved?(id: string): Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined;
 	getActivity(id: string): AgentActivity | undefined;
@@ -145,7 +148,7 @@ type AgentTone = RowTone | "limit";
  */
 function statusOf(
 	details: AgentDetails,
-	record: Pick<AgentRecord, "status" | "error"> | undefined,
+	record: { status: string; error?: string } | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
@@ -185,14 +188,19 @@ function statusOf(
 	}
 }
 
-/** The live record of a run, and the record or saved outcome that decides how the row reads. */
+/** The live record of a run, any forwarded completion, and the verdict that decides how the row reads. */
 function verdictOf(details: AgentDetails, live: AgentRowLive) {
 	const record = details.agentId ? live.getRecord(details.agentId) : undefined;
 	// A background tool result records a launch, never a live heartbeat. Match
 	// the original id only, even if another run has since taken its handle.
-	const launch = !record && details.status === "background";
+	const completion =
+		details.status === "background" && details.agentId ? live.getCompletion?.(details.agentId) : undefined;
+	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
-	return { record, launch, verdict: saved && TERMINAL.has(saved.status) ? saved : record };
+	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
+	const verdict: { status: string; error?: string } | undefined =
+		record ?? (completion && TERMINAL.has(completion.status) ? completion : settledSaved);
+	return { record, completion, saved: settledSaved, launch, verdict };
 }
 
 /**
@@ -228,10 +236,11 @@ export function agentRowBullet(
 /** The run's state as its summary leads with it, and the carrier of its fallback flag. */
 function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
-	const { record, launch, verdict } = verdictOf(details, live);
+	const { record, completion, saved, launch, verdict } = verdictOf(details, live);
 	// The route the run ended on, live or saved, ahead of the one it launched with.
-	const carrier = verdict?.modelFallback || verdict?.modelTier ? verdict : details;
-	return { record, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
+	const routeCarrier = record ?? saved;
+	const carrier = routeCarrier?.modelFallback || routeCarrier?.modelTier ? routeCarrier : details;
+	return { record, completion, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
 }
 
 /** Columns of the status wording a crowded row always keeps, so a short verdict such as `done` stays whole. */
@@ -268,13 +277,22 @@ export function agentRowSummary(
 	width?: number,
 	icon = true,
 ): string {
-	const { record, launch, carrier, icon: glyph, text, tone } = leadOf(details, live, theme, now);
+	const { record, completion, launch, carrier, icon: glyph, text, tone } = leadOf(details, live, theme, now);
 
-	const finished = TERMINAL.has(details.status) || (record !== undefined && TERMINAL.has(record.status));
-	const elapsed = record ? (finished ? (record.completedAt ?? now) : now) - record.startedAt : details.durationMs;
-	const tokens = record ? getLifetimeTotal(record.lifetimeUsage) : 0;
-	const tokenText = record ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
-	const cost = live.showCost() ? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (details.cost ?? 0)) : "";
+	const finished =
+		TERMINAL.has(details.status) ||
+		(record !== undefined && TERMINAL.has(record.status)) ||
+		(completion !== undefined && TERMINAL.has(completion.status));
+	const elapsed = record
+		? (finished ? (record.completedAt ?? now) : now) - record.startedAt
+		: completion
+			? completion.durationMs
+			: details.durationMs;
+	const tokens = record ? getLifetimeTotal(record.lifetimeUsage) : (completion?.totalTokens ?? 0);
+	const tokenText = record || completion ? (tokens > 0 ? formatTokens(tokens) : "") : details.tokens;
+	const cost = live.showCost()
+		? formatCost(record ? getLifetimeCost(record.lifetimeUsage) : (completion?.totalCost ?? details.cost ?? 0))
+		: "";
 
 	// Details read back from a saved session may predate the duration: no time beats `NaN`.
 	const parts = launch || !Number.isFinite(elapsed) ? [] : [formatClock(elapsed)];
@@ -401,16 +419,34 @@ export class AgentResultView implements Component {
 		const lines = painted ? [] : [agentRowSummary(this.details, this.live, this.theme, this.clock.now(), width)];
 		if (!this.expanded) return lines;
 
-		const { record, verdict } = verdictOf(this.details, this.live);
+		const { record, completion, saved } = verdictOf(this.details, this.live);
 		const tags = tagsLine(this.details, this.theme);
 		if (tags) lines.push(clipRow(tags, width, "..."));
-		const note = modelSelectionNote(verdict) || this.details.modelNote;
+		const note = modelSelectionNote(record ?? saved) || completion?.modelNote || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
-		const transcript = record?.outputFile ?? this.details.outputFile;
+		const transcript = record?.outputFile ?? completion?.outputFile ?? this.details.outputFile;
 		if (transcript) lines.push(clipRow(transcriptLink(transcript, this.theme), width, "..."));
 
-		if (this.details.status === "completed" || this.details.status === "steered") {
-			const body = this.resultText.split("\n");
+		const settledCompletion = completion && (!record || TERMINAL.has(record.status)) ? completion : undefined;
+		if (settledCompletion?.resumeHint) {
+			lines.push(...wrapTextWithAnsi(this.theme.fg("muted", settledCompletion.resumeHint), width));
+		}
+		if (settledCompletion?.deferredTodos?.length) {
+			lines.push(this.theme.fg("warning", CHILD_DEFERRED_FLAG));
+			for (const todo of settledCompletion.deferredTodos) {
+				lines.push(...wrapTextWithAnsi(this.theme.fg("warning", `  ${formatDeferredTodoLine(todo)}`), width));
+			}
+		}
+		const previewText =
+			this.details.status === "completed" || this.details.status === "steered"
+				? this.resultText
+				: settledCompletion &&
+						(settledCompletion.status === "completed" || settledCompletion.status === "steered") &&
+						settledCompletion.resultPreview
+					? settledCompletion.resultPreview
+					: undefined;
+		if (previewText !== undefined) {
+			const body = previewText.split("\n");
 			for (const line of body.slice(0, EXPANDED_RESULT_LINES)) {
 				lines.push(...wrapTextWithAnsi(this.theme.fg("dim", `  ${line}`), width));
 			}
