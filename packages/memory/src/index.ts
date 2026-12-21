@@ -1876,9 +1876,15 @@ export default function (pi: ExtensionAPI) {
 		return { action: "continue" };
 	});
 
+	// Per-turn block, held for the `context` hook below. Never written to the
+	// persisted system message: stock Pi keeps that entry and a later turn adds a
+	// second one, so a persisted per-turn block goes stale and duplicates.
+	let perTurnBlock: string | null = null;
+
 	// --- Inject memory context before every agent turn ---
 	pi.on("before_agent_start", async (event, _ctx) => {
 		const mode = getSnapshotMode();
+		perTurnBlock = null;
 
 		let memoryContext: string;
 		let snapshotCaveat = "";
@@ -1943,6 +1949,10 @@ export default function (pi: ExtensionAPI) {
 		);
 
 		const body = bodyLines.join("\n");
+		if (mode === "per-turn" && event.systemPromptOptions?.sections) {
+			perTurnBlock = `## Memory\n${body}`;
+			return undefined;
+		}
 		if (event.systemPromptOptions?.sections) {
 			event.systemPromptOptions.sections.memory = body;
 			return undefined;
@@ -1951,6 +1961,21 @@ export default function (pi: ExtensionAPI) {
 		return {
 			systemPrompt: `${event.systemPrompt}\n\n## Memory\n${body}`,
 		};
+	});
+
+	// --- Per-turn mode: send the current block with each request, never persist it ---
+	// `context` edits a per-request copy (agent transformContext), so the session
+	// file never sees it. The block is appended as the final message: every earlier
+	// message is identical to the previous request, so the provider's prompt-cache
+	// prefix holds and only the block's own tokens are uncached. It is a user-role
+	// message on purpose: providers without mid-conversation system messages fold
+	// every system message into the head prompt, which would rewrite the cached
+	// prefix each turn. User role is also the lower-authority role for notes that
+	// are already labelled untrusted.
+	pi.on("context", (event) => {
+		if (perTurnBlock === null) return undefined;
+		const block = { role: "user", content: perTurnBlock, timestamp: Date.now() };
+		return { messages: [...event.messages, block as never] };
 	});
 
 	// --- Pre-compaction: auto-capture session handoff ---

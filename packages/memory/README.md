@@ -188,6 +188,10 @@ To keep the prefix byte-stable, the extension snapshots the memory context at de
 
 Set `PI_MEMORY_SNAPSHOT=per-turn` to opt out and restore the old per-turn rebuild behavior, including automatic per-prompt qmd search injection.
 
+#### Where the `per-turn` block goes
+
+In `per-turn` mode the block is never written to the persisted system message. It is sent with each request through the `context` event as the final user-role message, so it is always current, appears exactly once (also across tool-call loops), and is absent from the session file, so resume and compaction cannot replay a stale copy. Every earlier message is unchanged between requests, so the cached prefix holds; only the block's own tokens are reprocessed each turn. It is user role, not system, because providers without mid-conversation system messages fold all system messages into the head prompt, which would invalidate the cache each turn. Other extensions' `context` handlers run in registration order and see the block when registered after memory. `stable` and `refresh` modes are unchanged (persisted once in the system section).
+
 ### Selective injection (opt-in via `per-turn` mode)
 
 When `PI_MEMORY_SNAPSHOT=per-turn` is set and qmd is available, the extension automatically searches memory using the user's prompt before each turn. The top 3 keyword results are injected alongside the standard context. This surfaces relevant past decisions without an explicit `memory_search` call, at the cost of busting the KV cache every turn (the search is prompt-dependent and cannot be cached).

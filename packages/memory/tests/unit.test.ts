@@ -1990,6 +1990,31 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(result2.systemPrompt).not.toContain("First content");
 	});
 
+	test("per-turn mode with sectioned prompts keeps the block out of sections and sends it request-only", async () => {
+		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "request-only content", "utf-8");
+		const messages = [{ role: "user", content: "hi" }];
+		// no block before any turn
+		expect(hooks.context({ messages }, {})).toBeUndefined();
+		const sections: Record<string, string> = {};
+		const result = await hooks.before_agent_start(
+			{ systemPrompt: "base", systemPromptOptions: { sections }, messageType: "user", prompt: "x" },
+			{},
+		);
+		expect(result).toBeUndefined();
+		expect(sections.memory).toBeUndefined();
+		const out = hooks.context({ messages }, {});
+		expect(out.messages).toHaveLength(2);
+		expect(out.messages[0]).toBe(messages[0]);
+		expect(out.messages[1].role).toBe("user");
+		expect(out.messages[1].content).toContain("request-only content");
+		// leaving per-turn mode clears the stash
+		process.env.PI_MEMORY_SNAPSHOT = "stable";
+		await hooks.before_agent_start({ systemPrompt: "base", systemPromptOptions: { sections } }, {});
+		expect(sections.memory).toContain("request-only content");
+		expect(hooks.context({ messages }, {})).toBeUndefined();
+	});
+
 	test("session_start refreshes snapshot (resets module state across sessions)", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "session-1 content", "utf-8");
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
