@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
@@ -72,7 +72,8 @@ test("/websearch opens curator with transient notice and POST /submit emits visi
 		onTestFinished,
 	);
 	vi.resetModules();
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-websearch-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({
@@ -167,7 +168,8 @@ test("activity widget shortcut and session_tree/session_shutdown lifecycle hooks
 		onTestFinished,
 	);
 	vi.resetModules();
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-web-activity-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({

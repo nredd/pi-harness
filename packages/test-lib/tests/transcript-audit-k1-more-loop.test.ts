@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { getCurrentTools } from "@earendil-works/pi-ai/compat";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { FakeClock } from "../src/clock.ts";
@@ -125,7 +126,7 @@ test("loop command branches (parse error, start, >5m cache warning, populated li
 		host.harness.setResponses([
 			(context) => {
 				outgoing = JSON.stringify(context);
-				toolNames = (context.tools ?? []).map((t) => t.name);
+				toolNames = getCurrentTools(context.messages).map((t) => t.name);
 				return fauxAssistantMessage("synthetic-ok");
 			},
 		]);

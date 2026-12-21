@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { toolCall } from "../src/faux.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
@@ -84,7 +84,8 @@ test("web_search, source_check, and fetch_content render tool output, persist we
 }) => {
 	const baseUrl = await startLocalSearchAndPageServer(onTestFinished);
 	const sandbox = setupLocalWebAccessConfig(baseUrl, onTestFinished);
-	const { default: webAccess } = await import("../../web-access/src/index.ts");
+	const webAccessEntry = new URL("../../web-access/src/index.ts", import.meta.url).href;
+	const { default: webAccess } = (await import(webAccessEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("transcript-audit-pw-web-tools-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	const host = await createInteractiveHarness({
