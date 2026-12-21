@@ -1,22 +1,12 @@
 /** Self-contained multi-package integration stack using only public test-lib helpers and package sources. */
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { configureFauxModels } from "@nredd/pi-test-lib/faux-models";
-import {
-	createHarness,
-	createTestUiContext,
-	type FauxProviderRegistration,
-	type Harness,
-	type HarnessOptions,
-	registerFauxProvider,
-} from "@nredd/pi-test-lib/harness";
+import { type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { freezeNativeTimers } from "@nredd/pi-test-lib/native-timers";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { defaultConfig, FEATURES, type Feature, type KitConfig } from "../../packages/session-kit/src/config.ts";
-import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import type { Profile } from "../../packages/subscription-router/src/config.ts";
 import { ProviderDenialLatch } from "../../packages/subscription-router/src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
@@ -28,13 +18,6 @@ import {
 
 export { deferred } from "@nredd/pi-test-lib/deferred";
 export { toolCall as tool } from "@nredd/pi-test-lib/faux";
-
-export function onlyFeatures(...enabled: Feature[]): KitConfig {
-	const set = new Set<Feature>(enabled);
-	const config = defaultConfig();
-	for (const feature of FEATURES) config.features[feature] = set.has(feature);
-	return config;
-}
 
 class StackUsage extends UsageService {
 	readonly snapshots = new Map<string, UsageSnapshot>();
@@ -104,12 +87,9 @@ export class IntegrationStack {
 	readonly clock = new FakeClock();
 	readonly usage = new StackUsage(this.clock);
 	readonly tracker = new ProviderDenialLatch();
-	readonly notifications: string[] = [];
-	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];
 	private readonly main = registerFauxProvider();
 	private clearBridge: (() => void) | undefined;
-	private serial = 0;
 
 	private constructor(readonly home: ReturnType<typeof isolateHome>) {}
 
@@ -137,15 +117,6 @@ export class IntegrationStack {
 		return createSubagentsExtension({ clock: this.clock });
 	}
 
-	kit(...features: Feature[]): ExtensionFactory {
-		return createSessionKit({
-			config: onlyFeatures(...(features.length ? features : (["goal", "loop"] as const))),
-			agentDir: join(this.home.root, "agent"),
-			monitorRoot: join(this.home.root, "monitors"),
-			clock: this.clock,
-		});
-	}
-
 	router(chain: Profile["chain"], extra: Partial<Profile> = {}): ExtensionFactory {
 		return createSubscriptionRouter({
 			config: { ok: true, profiles: [{ id: "spike", name: "Spike", strategy: "ordered", chain, ...extra }] },
@@ -155,50 +126,14 @@ export class IntegrationStack {
 		});
 	}
 
-	async start(
-		factories: ExtensionFactory[],
-		options: Pick<HarnessOptions, "settings" | "sessionManager" | "useModelRuntimeStream"> = {},
-	): Promise<Harness> {
-		const cwd = join(this.home.root, `work-${++this.serial}`);
-		mkdirSync(cwd, { recursive: true });
-		const h = await createHarness({
-			cwd,
-			extensionFactories: factories,
-			...this.prepareModels(),
-			settings: { retry: { enabled: false }, compaction: { enabled: false } },
-			...options,
-		});
-		try {
-			await h.session.bindExtensions({
-				mode: "print",
-				uiContext: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
-			});
-		} catch (error) {
-			h.cleanup();
-			throw error;
-		}
-		this.live.push(h);
-		return h;
-	}
-
 	async cleanup(): Promise<void> {
 		try {
-			for (const h of this.live.splice(0).reverse()) {
-				try {
-					await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-				} finally {
-					h.cleanup();
-				}
-			}
+			this.clearBridge?.();
+			this.main.unregister();
+			for (const p of this.physical.splice(0)) p.unregister();
+			this.home.cleanup();
 		} finally {
-			try {
-				this.clearBridge?.();
-				this.main.unregister();
-				for (const p of this.physical.splice(0)) p.unregister();
-				this.home.cleanup();
-			} finally {
-				this.restoreTimers();
-			}
+			this.restoreTimers();
 		}
 	}
 }
