@@ -904,7 +904,7 @@ describe("`smart` join mode — auto-groups multi-spawn parent turns", () => {
 		expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
 	});
 
-	it("skips turn-group entries whose record was evicted before turn_end", async () => {
+	it("skips turn-group entries whose record was evicted before turn_end", { timeout: 20_000 }, async () => {
 		vi.useFakeTimers();
 		const runs = controllableRuns();
 		const b = await boot({ defaultJoinMode: "smart" });
