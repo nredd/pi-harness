@@ -1,5 +1,5 @@
 /** r2 transcript audit: pi-memory in the stock TUI and print hosts, real extension, faux provider. */
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -161,6 +161,32 @@ for (const [line, expected] of COMMANDS) {
 		expect(probe.requests.join("")).not.toContain("/memory");
 	});
 }
+
+test("memory_search carries output from a spawned qmd stub through the stock host", async ({ onTestFinished }) => {
+	const bin = makeTestTempDir("qmd-bin-", onTestFinished);
+	const executable = join(bin, "qmd");
+	writeFileSync(
+		executable,
+		'#!/bin/sh\ncase "$1" in\n  collection) printf \'pi-memory\\n\' ;;\n  search) printf \'[{"file":"synthetic.md","snippet":"synthetic-qmd-result-r2","score":0.9}]\\n\' ;;\nesac\n',
+	);
+	chmodSync(executable, 0o755);
+	vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+	_resetExecFileForTest();
+	const probe = await openProbe(onTestFinished, [registerMemory], { toolNames: ["memory_search"] });
+	await probe.host.settle();
+	probe.host.harness.setResponses([
+		toolCall("memory_search", { query: "synthetic" }),
+		(context) => {
+			probe.record(context);
+			return fauxAssistantMessage("after-search");
+		},
+	]);
+	await probe.host.submit("search memory");
+	expect(probe.flat()).toContain("synthetic-qmd-result-r2");
+	expect(probe.session()).toContain("synthetic-qmd-result-r2");
+	expect(probe.contexts[0]?.convo).toContain("synthetic-qmd-result-r2");
+	expect(probe.stderr.join("")).not.toContain("synthetic-qmd-result-r2");
+});
 
 test("input hook: /quit typed as a prompt passes through unchanged", async ({ onTestFinished }) => {
 	NO_QMD();

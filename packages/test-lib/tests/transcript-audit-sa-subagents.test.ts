@@ -4,6 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { getCurrentTools } from "@earendil-works/pi-ai/compat";
 import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -129,6 +130,71 @@ test("real subagents: foreground + background Agent, completion notice is a disp
 	expect(seen[0]?.toolNames).toEqual(expect.arrayContaining(["Agent", "get_subagent_result"]));
 	// (b) no transient widget left once everything settled
 	expect(screen).not.toMatch(/Running agents/);
+});
+
+test("real subagents: background notice arrives after the parent turn returns", async () => {
+	stack = await GoalStack.create();
+	seen.length = 0;
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("child");
+	const release = deferred<void>();
+	const completed = deferred<void>();
+	const observe: ExtensionFactory = (pi) => {
+		pi.events.on("subagents:completed", () => completed.resolve());
+	};
+	const { createSubagentsExtension } = await import("../../subagents/src/index.ts");
+	const { h, manager } = await open([
+		createSubagentsExtension({
+			clock: {
+				now: Date.now,
+				setTimeout: (callback, ms) => {
+					const timer = setTimeout(callback, ms);
+					return { cancel: () => clearTimeout(timer) };
+				},
+				setInterval: (callback, ms) => {
+					const timer = setInterval(callback, ms);
+					return { cancel: () => clearInterval(timer), unref: () => timer.unref() };
+				},
+			},
+		}),
+		stack.router([{ provider: "kid", id: "child" }]),
+		observe,
+	]);
+	child.setResponses([
+		async () => {
+			await release.promise;
+			return fauxAssistantMessage("LATE-CHILD-RESULT");
+		},
+	]);
+	h.setResponses([
+		tool("Agent", {
+			subagent_type: "general-purpose",
+			description: "late-child",
+			prompt: "p",
+			model: "kid/child",
+			run_in_background: true,
+		}),
+		fauxAssistantMessage("PARENT-TURN-RETURNED"),
+		spy(fauxAssistantMessage("PARENT-AFTER-LATE-NOTICE")),
+	]);
+	try {
+		await host?.submit("go");
+		expect(host?.viewport().join("\n")).toContain("PARENT-TURN-RETURNED");
+		expect(json(entries(manager.getSessionFile() as string))).not.toContain("LATE-CHILD-RESULT");
+		release.resolve();
+		await completed.promise;
+		await sleep(500);
+		await host?.settle();
+		const rows = entries(manager.getSessionFile() as string);
+		const notice = rows.find((row) => row.type === "custom_message" && row.customType === "subagent-notification");
+		expect(notice, json(rows)).toBeDefined();
+		expect(json(notice)).toContain("LATE-CHILD-RESULT");
+		expect(host?.viewport().join("\n")).toContain("late-child");
+		await host?.submit("continue after notice");
+		expect(json(seen.at(-1)?.messages)).toContain("LATE-CHILD-RESULT");
+	} finally {
+		release.resolve();
+	}
 });
 
 test("real subagents: streaming widget/status are transient, record entry persists, reload replays, error child", async () => {

@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { PassThrough } from "node:stream";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
@@ -10,6 +8,7 @@ import { createSessionKit } from "../../session-kit/src/index.ts";
 import { assistantLine, at, sessionFile } from "../../session-kit/tests/fixtures/stats/fixtures.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
+import { runStockRpc } from "./stock-rpc-support.ts";
 
 export const QUESTION = "synthetic-question";
 
@@ -149,25 +148,11 @@ export async function runHeadless(mode: "text" | "json", { root, features, comma
 	}
 }
 
-/** Poll until `done` holds or the deadline passes; a timeout is a failure with the captured text. */
-async function until(what: string, done: () => boolean, text: () => string, ms = 15_000): Promise<void> {
-	const end = Date.now() + ms;
-	while (!done()) {
-		if (Date.now() > end) throw new Error(`timed out waiting for ${what}; saw: ${text().slice(-2000)}`);
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-}
-
-/**
- * Stock RPC host: the real `runRpcMode` against a fake stdin and a captured stdout, so protocol lines, the
- * stdout takeover (stray writes go to stderr) and the notify requests are the stock ones.
- * `settled` decides, per command, when its output has arrived.
- */
+/** Run stock RPC commands followed by a model request, retaining all three evidence channels. */
 export async function runRpc(
 	{ root, features, commands }: RunOptions,
 	settled: Array<(o: { stdout: string; stderr: string }) => boolean>,
 ): Promise<Observed> {
-	const { runRpcMode } = await import("@earendil-works/pi-coding-agent");
 	const manager = SessionManager.create(root, join(root, "own"));
 	const harness = await createHarness({
 		cwd: root,
@@ -181,64 +166,13 @@ export async function runRpc(
 			return fauxAssistantMessage("synthetic-answer");
 		},
 	]);
-	const spy = spies();
-	const savedWrite = process.stdout.write;
-	const stdin = new PassThrough();
-	const savedStdin = Object.getOwnPropertyDescriptor(process, "stdin");
-	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-	const runtime = {
-		session: harness.session,
-		setRebindSession() {},
-		takeUnreportedDiagnostics: () => [],
-		dispose: async () => {},
-	} as unknown as AgentSessionRuntime;
-	const send = (value: unknown) => stdin.write(`${JSON.stringify(value)}\n`);
 	try {
-		void runRpcMode(runtime);
-		await until(
-			"rpc startup",
-			() => true,
-			() => "",
-		);
-		let n = 0;
-		for (const [index, message] of commands.entries()) {
-			send({ id: `c${n++}`, type: "prompt", message });
-			const done = settled[index] ?? (() => true);
-			await until(
-				`rpc output of ${message}`,
-				() => done(spy.seen),
-				() => spy.seen.stdout + spy.seen.stderr,
-			);
-		}
-		send({ id: `c${n}`, type: "prompt", message: QUESTION });
-		await until(
-			"agent_end",
-			() => spy.seen.stdout.includes('"type":"agent_end"'),
-			() => spy.seen.stdout,
-		);
-		const lines = spy.seen.stdout
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as Record<string, unknown>);
-		return { ...spy.seen, persisted: read(manager), outgoing, lines };
+		const output = await runStockRpc(harness, [
+			...commands.map((message, index) => ({ message, settled: settled[index] ?? (() => true) })),
+			{ message: QUESTION, settled: (o) => o.lines.some((line) => line.type === "agent_end") },
+		]);
+		return { ...output, persisted: read(manager), outgoing };
 	} finally {
-		stdin.end();
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		// The stock stdout takeover is module state that only process exit clears; undo it so runs stay independent.
-		const guard = await import(
-			pathToFileURL(
-				join(
-					dirname(fileURLToPath(import.meta.url)),
-					"../../../node_modules/@earendil-works/pi-coding-agent/dist/core/output-guard.js",
-				),
-			).href
-		);
-		(guard as { restoreStdout(): void }).restoreStdout();
-		process.stdout.write = savedWrite;
-		if (savedStdin) Object.defineProperty(process, "stdin", savedStdin);
-		exit.mockRestore();
-		spy.restore();
 		harness.cleanup();
 	}
 }
