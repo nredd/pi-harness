@@ -3,17 +3,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, test, vi } from "vitest";
-import { registerCollector } from "../../subscription-router/src/collectors.ts";
-import type { ConfigResult, Profile } from "../../subscription-router/src/config.ts";
-import { createSubscriptionRouter } from "../../subscription-router/src/index.ts";
-import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../subscription-router/src/usage.ts";
-import { bindViewStore } from "../../subscription-router/src/view-store.ts";
-import { FakeClock } from "../src/clock.ts";
-import { createHarness, fauxAssistantMessage, registerFauxProvider } from "../src/harness.ts";
-import { createInteractiveHarness } from "../src/interactive.ts";
-import { makeTestTempDir } from "../src/temp-dir.ts";
-import { runStockRpc } from "./stock-rpc-support.ts";
+import { runStockRpc } from "../../../test-lib/tests/stock-rpc-support.ts";
+import { registerCollector } from "../../src/collectors.ts";
+import type { ConfigResult, Profile } from "../../src/config.ts";
+import { createSubscriptionRouter } from "../../src/index.ts";
+import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
+import { bindViewStore } from "../../src/view-store.ts";
 
 class Clock extends FakeClock {
 	constructor() {
