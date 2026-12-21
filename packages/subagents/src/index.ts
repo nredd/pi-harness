@@ -706,7 +706,7 @@ function narrowAgentDetails(given: unknown): AgentDetails | undefined {
  * row and rebuild chat via `entry_appended` without firing `session_compact`; checking the
  * retained branch ensures stale callbacks cannot swallow the standalone completion fallback.
  */
-function isAgentLaunchRetained(ctx: ExtensionContext | undefined, agentId: string, rowKey: string): boolean {
+function isAgentLaunchRetained(ctx: ExtensionContext | undefined, rowKey: string): boolean {
 	const branch = ctx?.sessionManager?.getBranch?.();
 	if (!Array.isArray(branch) || branch.length === 0) return true;
 	let compactIdx = -1;
@@ -729,10 +729,9 @@ function isAgentLaunchRetained(ctx: ExtensionContext | undefined, agentId: strin
 		const msg = entry.message as {
 			role?: unknown;
 			toolCallId?: unknown;
-			details?: { agentId?: unknown };
 			content?: unknown;
 		};
-		if (msg?.role === "toolResult" && (msg.toolCallId === rowKey || msg.details?.agentId === agentId)) {
+		if (msg?.role === "toolResult" && msg.toolCallId === rowKey) {
 			return true;
 		}
 		if (msg?.role === "assistant" && Array.isArray(msg.content)) {
@@ -849,9 +848,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	let isTuiMode = false;
 	let checkGroupingEnabled: (() => boolean) | undefined;
 	let completionSeq = 0;
-	const completionRouter = new CompletionPresentationRouter((agentId, rowKey) =>
-		isAgentLaunchRetained(currentCtx, agentId, rowKey),
-	);
+	const completionRouter = new CompletionPresentationRouter((rowKey) => isAgentLaunchRetained(currentCtx, rowKey));
 	const canUseCompletionPresentation = (): boolean =>
 		isTuiMode && groupingAvailable && (checkGroupingEnabled?.() ?? true);
 	pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, renderOptions, theme) =>
@@ -1004,6 +1001,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				clock.now(),
 			);
 			let presentationFailed = false;
+			// A completion with no retained launch row of its own is not absorbed anywhere: the model-facing
+			// message paints it, so that message must stay visible.
+			let unrouted = false;
 			const usePresentationEntries = canUseCompletionPresentation();
 			if (usePresentationEntries) {
 				const completionId = `${clock.now()}-${++completionSeq}`;
@@ -1011,7 +1011,12 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 					completionId,
 					message.details,
 					(id) => manager.getRecord(id)?.stoppedBy ?? deriveStoppedByFromContent(message.content, id),
+					(id) => message.toolCallIds?.[id],
 				)) {
+					if (!completionRouter.hasRow(data.toolCallId)) {
+						unrouted = true;
+						continue;
+					}
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
 						completionRouter.markPresented(data.details);
@@ -1028,7 +1033,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				{
 					customType: "subagent-notification",
 					content: message.content,
-					display: !usePresentationEntries || presentationFailed,
+					display: !usePresentationEntries || presentationFailed || unrouted,
 					details: message.details,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
@@ -1113,6 +1118,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		try {
 			const footer = record.outputFile ? `\nFull transcript available at: ${record.outputFile}` : "";
 			const notice = snapshotNotice(record, PREVIEW_RESULT_CHARS);
+			const toolCallId = record.toolCallId;
 			outbox.add({
 				ids: [record.id],
 				resultChars: resultCharsOf([notice]),
@@ -1123,6 +1129,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 						details: notice.details,
 						...(delivered ? { delivered: [notice.id] } : {}),
 						...(complete ? { noticed: [notice.id] } : {}),
+						...(toolCallId ? { toolCallIds: { [notice.id]: toolCallId } } : {}),
 					};
 				},
 			});
@@ -1153,6 +1160,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			// Only the preview needs the pointer; a clipped full result carries its own.
 			const trailer = notificationResultChars === 0 ? "\n\nUse get_subagent_result for full output." : "";
 			if (members.length > 0) {
+				const launchCalls = Object.fromEntries(records.map((r) => [r.id, r.toolCallId]));
 				outbox.add({
 					ids: members.map((m) => m.id),
 					resultChars: resultCharsOf(members),
@@ -1174,6 +1182,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 							details,
 							...(delivered.length > 0 ? { delivered } : {}),
 							...(noticed.length > 0 ? { noticed } : {}),
+							toolCallIds: launchCalls,
 						};
 					},
 				});
@@ -2531,11 +2540,15 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const survivor = (id: string) => runningDetached().find((detached) => detached.record.id === id);
 	const agentRowLive: AgentRowLive = {
 		getRecord: (id) => manager.getRecord(id) ?? survivor(id)?.record,
-		getCompletion: (id) => completionRouter.getCompletion(id),
 		getSaved: (id) => manager.getEvictedNote(id),
 		getActivity: (id) => agentActivity.get(id) ?? survivor(id)?.activity,
 		showCost: isShowCostEnabled,
 	};
+	/** The row's view of live state: its own completion, found by the tool call that launched it. */
+	const rowLiveFor = (toolCallId: string | undefined): AgentRowLive => ({
+		...agentRowLive,
+		getCompletion: () => completionRouter.getCompletion(toolCallId),
+	});
 	let fleetViewEnabled = true;
 	function isFleetViewEnabled(): boolean {
 		return fleetViewEnabled;
@@ -3097,6 +3110,7 @@ Terse command-style prompts produce shallow, generic work.
 		renderShell: "self",
 
 		renderCall(args, theme, context) {
+			const rowLive = rowLiveFor(context.toolCallId);
 			// Self-shelled with horizontal-only outputPad (paddingY: 0) so collapsed
 			// Agent rows stay 1 line tall instead of stock Pi's 3-line Box(1, 1).
 			// A collapsed row that did not fail is a quiet line: no tint, the indent and
@@ -3122,7 +3136,7 @@ Terse command-style prompts produce shallow, generic work.
 			// run failed, and with it the whole look of the row, is read when the row is drawn.
 			return deferredRow(() => {
 				const details = state?.agentRowDetails;
-				const failed = context.isError || isFailedAgentStatus(details, agentRowLive);
+				const failed = context.isError || isFailedAgentStatus(details, rowLive);
 				const bgToken = agentRowBgToken({ isPartial: context.isPartial, isError: failed });
 				const quiet = !exportSnapshot && isQuietAgentRow({ expanded: context.expanded, isError: failed });
 				const tinted = !exportSnapshot && !quiet;
@@ -3136,26 +3150,22 @@ Terse command-style prompts produce shallow, generic work.
 				// Both components share state, so the call can display the live result on the same line.
 				const callView = new AgentCallView(
 					() => {
-						const record = details?.agentId ? agentRowLive.getRecord(details.agentId) : undefined;
+						const record = details?.agentId ? rowLive.getRecord(details.agentId) : undefined;
 						const handle = record?.alias ?? record?.handle ?? details?.agentHandle ?? requestedName;
 						const identity = formatInteractionIdentity(handle, requestedResume);
 						return {
-							marker: quiet
-								? agentRowBullet(details, agentRowLive, theme, state?.rejected)
-								: context.expanded
-									? "▾"
-									: "▸",
+							marker: quiet ? agentRowBullet(details, rowLive, theme, state?.rejected) : context.expanded ? "▾" : "▸",
 							target: name + (quiet && identity ? muted(identity) : identity),
 							description: desc ? muted(desc) : "",
 							quiet: quiet ? muted : undefined,
 							background: rowTint || undefined,
-							stateWidth: details && agentRowStateWidth(details, agentRowLive, theme, clock.now(), !quiet),
+							stateWidth: details && agentRowStateWidth(details, rowLive, theme, clock.now(), !quiet),
 						};
 					},
 					prompt,
 					theme,
 					state
-						? (width) => (details ? agentRowSummary(details, agentRowLive, theme, clock.now(), width, !quiet) : "")
+						? (width) => (details ? agentRowSummary(details, rowLive, theme, clock.now(), width, !quiet) : "")
 						: undefined,
 					state
 						? () => {
@@ -3176,7 +3186,8 @@ Terse command-style prompts produce shallow, generic work.
 			// details: {} }` with isError set, and a refused dispatch carries no run at all:
 			// those show the reason instead of an invented status (#199). So does anything else
 			// ("queued", or a status added later): raw text beats guessing at one.
-			const { details, failed } = resolveAgentRowState(given, renderContext.isError, agentRowLive);
+			const rowLive = rowLiveFor(renderContext.toolCallId);
+			const { details, failed } = resolveAgentRowState(given, renderContext.isError, rowLive);
 			const state = renderContext.state as AgentRowState | undefined;
 			if (state) {
 				state.agentRowDetails = details;
@@ -3196,19 +3207,17 @@ Terse command-style prompts produce shallow, generic work.
 
 			const isProbe = (renderContext as { probe?: boolean }).probe === true;
 			if (!isProbe && !state?.exportSnapshot && renderContext.invalidate && details.agentId) {
-				completionRouter.registerRow(
-					details.agentId,
-					renderContext.toolCallId ?? details.agentId,
-					renderContext.invalidate,
-				);
+				if (renderContext.toolCallId && details.status === "background") {
+					completionRouter.registerRow(renderContext.toolCallId, renderContext.invalidate);
+				}
 			}
-			keepRowTicking(renderContext, details, agentRowLive, clock);
+			keepRowTicking(renderContext, details, rowLive, clock);
 			return wrapResult(
 				new AgentResultView(
 					details,
 					text,
 					expanded,
-					agentRowLive,
+					rowLive,
 					theme,
 					clock,
 					state ? () => state.summaryPainted === true : false,
