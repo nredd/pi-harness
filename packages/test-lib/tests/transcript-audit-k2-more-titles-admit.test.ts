@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { defaultConfig } from "../../session-kit/src/config.ts";
-const DEFAULT_CONFIG = defaultConfig();
 import { emitRouterOutcome, queryRouterAdmit } from "../../session-kit/src/router-admit.ts";
 import { register as registerTitles } from "../../session-kit/src/titles/index.ts";
 import { deferred } from "../src/deferred.ts";
@@ -11,6 +10,8 @@ import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
 import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+
+const DEFAULT_CONFIG = defaultConfig();
 
 test("titles skips print, JSON, and RPC modes without calling nested model or writing session name", async ({
 	onTestFinished,

@@ -597,7 +597,9 @@ test("stock RPC mode: router notify is an extension_ui_request notify frame, nev
 			{
 				message: "/router status",
 				settled: (current) =>
-					current.lines.some((line) => line.method === "notify" && String(line.message).includes("denied providers: spike-a")),
+					current.lines.some(
+						(line) => line.method === "notify" && String(line.message).includes("denied providers: spike-a"),
+					),
 			},
 			{
 				message: "synthetic-question",

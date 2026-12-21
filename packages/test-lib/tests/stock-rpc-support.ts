@@ -46,7 +46,8 @@ const dispatchStdout: typeof process.stdout.write = ((
 		if (typeof done === "function") done();
 		return true;
 	}
-	const target = process.stdout.write !== dispatchStdout ? process.stdout.write : realStdoutWrite!;
+	const target = process.stdout.write !== dispatchStdout ? process.stdout.write : realStdoutWrite;
+	if (!target) return false;
 	return target.call(process.stdout, chunk as never, encodingOrCallback as never, callback as never);
 }) as typeof process.stdout.write;
 
@@ -61,7 +62,8 @@ const dispatchStderr: typeof process.stderr.write = ((
 		if (typeof done === "function") done();
 		return true;
 	}
-	const target = process.stderr.write !== dispatchStderr ? process.stderr.write : realStderrWrite!;
+	const target = process.stderr.write !== dispatchStderr ? process.stderr.write : realStderrWrite;
+	if (!target) return false;
 	return target.call(process.stderr, chunk as never, encodingOrCallback as never, callback as never);
 }) as typeof process.stderr.write;
 

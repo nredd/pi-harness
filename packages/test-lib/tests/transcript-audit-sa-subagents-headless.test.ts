@@ -34,10 +34,7 @@ async function run(
 		useModelRuntimeStream: true,
 		initialActiveToolNames: ["Agent", "get_subagent_result"],
 		allowedToolNames: ["Agent", "get_subagent_result"],
-		extensionFactories: [
-			await stack.subagents(),
-			stack.router([{ provider: "kid", id: "child" }]),
-		],
+		extensionFactories: [await stack.subagents(), stack.router([{ provider: "kid", id: "child" }])],
 	});
 	try {
 		harness.setResponses(responses(harness) as never);

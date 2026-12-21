@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { defaultConfig } from "../../session-kit/src/config.ts";
-const DEFAULT_CONFIG = defaultConfig();
 import { register as registerRules } from "../../session-kit/src/rules/index.ts";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
@@ -11,6 +10,8 @@ import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
 import { captureStreams, readSessionFile, runHeadlessMode } from "./transcript-audit-k2-more-support.ts";
+
+const DEFAULT_CONFIG = defaultConfig();
 
 function setupRule(root: string, name: string, glob: string, body: string): void {
 	const dir = join(root, ".pi", "rules");
