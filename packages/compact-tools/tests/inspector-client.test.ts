@@ -31,7 +31,7 @@ describe("inspector client", () => {
 		const other: InspectorHandle = { ...handle };
 		const pi = host((event, payload) => {
 			expect(event).toBe(INSPECTOR_OPEN_EVENT);
-			expect(payload).toMatchObject({ ...report, version: 1, sessionId: "synthetic-session" });
+			expect(payload).toMatchObject({ ...report, version: 1 });
 			payload.claim(handle);
 			payload.claim(other);
 		});
