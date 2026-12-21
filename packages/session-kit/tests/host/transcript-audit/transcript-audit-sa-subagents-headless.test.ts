@@ -59,11 +59,21 @@ async function run(
 		} as unknown as AgentSessionRuntime;
 		const code = await runPrintMode(runtime, { mode, initialMessage: prompt });
 		const stdoutAtReturn = stdout;
-		// The outbox timer rides the stack's fake clock: advance it, then let real I/O drain.
+		const file = manager.getSessionFile() as string;
+		// The outbox timer rides the stack's fake clock: wait for the background child to finish
+		// and enqueue its completion before advancing the fake clock, then wait for the notice flush.
 		if (grace > 0) {
-			await sleep(50);
+			const completedDeadline = Date.now() + 10_000;
+			while (Date.now() < completedDeadline) {
+				if (existsSync(file) && readFileSync(file, "utf8").includes('"status":"completed"')) break;
+				await sleep(20);
+			}
 			stack.clock.advance(grace);
-			await sleep(300);
+			const noticeDeadline = Date.now() + 5_000;
+			while (Date.now() < noticeDeadline) {
+				if (existsSync(file) && readFileSync(file, "utf8").includes("subagent-notification")) break;
+				await sleep(20);
+			}
 		}
 		vi.restoreAllMocks();
 		if (followUp) {
@@ -75,7 +85,6 @@ async function run(
 			]);
 			await harness.session.prompt(followUp);
 		}
-		const file = manager.getSessionFile() as string;
 		const persisted = existsSync(file) ? readFileSync(file, "utf8") : "<no session file>";
 		return { code, stdout: stdoutAtReturn, stdoutAfterGrace: stdout, stderr, persisted, nextRequest };
 	} finally {
