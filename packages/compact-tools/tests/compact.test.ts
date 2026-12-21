@@ -177,29 +177,30 @@ test("broken custom call and result renderers fall back to readable output", () 
 	assert.ok(plain(lines).some((line) => line.includes("useful output")));
 });
 
-test("native workflow tool preserves its custom renderer at medium verbosity while Agent and Plan tools wrap", () => {
+test("native tools preserve their custom renderer at medium verbosity unless registered or non-native", () => {
 	const base: ToolRenderers = {
 		renderCall: () => new Text("custom call", 0, 0),
 		renderResult: () => new Text("custom result", 0, 0),
 	};
-	assert.equal(
-		resolver("SubagentWorkflow", () => base),
-		base,
-	);
 	for (const name of [
+		"SubagentWorkflow",
 		"Agent",
 		"plan_mode_question",
 		"plan_mode_complete",
 		"exit_plan_mode",
 		"request_plan_review",
-		"codemode",
-		"get_subagent_result",
-		"steer_subagent",
-		"stop_subagent",
 	]) {
+		assert.equal(
+			resolver(name, () => base),
+			base,
+			name,
+		);
+	}
+	for (const name of ["codemode", "get_subagent_result", "steer_subagent", "stop_subagent"]) {
 		assert.notEqual(
 			resolver(name, () => base),
 			base,
+			name,
 		);
 	}
 });

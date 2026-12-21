@@ -15,7 +15,7 @@ import {
 	agentRowSummary,
 	deferredRow,
 	formatInteractionIdentity,
-	isFailedAgentRow,
+	isFailedAgentStatus,
 	isQuietAgentRow,
 	isRowLive,
 	keepRowTicking,
@@ -601,7 +601,7 @@ describe("quiet Agent rows", () => {
 
 	it("keeps the block for a run that failed, by the tool's verdict, the live record or the saved outcome", () => {
 		const failed = (details: AgentDetails | undefined, record?: AgentRecord, saved?: AgentRecord) =>
-			isFailedAgentRow(details, { ...live(record), getSaved: () => saved }, tagged);
+			isFailedAgentStatus(details, { ...live(record), getSaved: () => saved });
 		expect(failed(makeDetails({ status: "error" }))).toBe(true);
 		expect(failed(makeDetails({ status: "aborted" }))).toBe(true);
 		expect(failed(makeDetails({ status: "background" }), makeRecord({ status: "error" }))).toBe(true);
@@ -775,14 +775,14 @@ describe("quiet Agent rows", () => {
 		expect(agentRowSummary(details, replayView, theme, NOW)).toBe(agentRowSummary(details, liveView, theme, NOW));
 		expect(agentRowSummary(details, replayView, theme, NOW)).toContain("done · 12s · 3.2k tokens · ~$0.04");
 		expect(agentRowBullet(details, replayView, theme)).toBe("●");
-		expect(isFailedAgentRow(details, replayView, theme)).toBe(false);
+		expect(isFailedAgentStatus(details, replayView)).toBe(false);
 
 		// Failed forwarded completion marks the row as failed on replay.
 		const failedReplay: AgentRowLive = {
 			...replayView,
 			getCompletion: () => ({ ...completion, status: "error", error: "boom", totalTokens: 0, totalCost: 0 }),
 		};
-		expect(isFailedAgentRow(details, failedReplay, theme)).toBe(true);
+		expect(isFailedAgentStatus(details, failedReplay)).toBe(true);
 		expect(agentRowSummary(details, failedReplay, theme, NOW)).toContain("error: boom · 12s");
 
 		// Expanded view surfaces completion details (note, transcript, resumeHint, deferredTodos, preview).

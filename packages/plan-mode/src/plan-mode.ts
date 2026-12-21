@@ -9,7 +9,6 @@ import type {
 	InputEvent,
 	InputSource,
 } from "@earendil-works/pi-coding-agent";
-import { BLOCK_ROWS_QUERY_EVENT, isBlockRowsQuery } from "@nredd/pi-compact-tools/row";
 import { Type } from "typebox";
 import {
 	answerPlanModeStateQueries,
@@ -141,6 +140,34 @@ import { WorkflowMutex, type WorkflowMutexOwner } from "./workflow-mutex.ts";
 
 const STATE_ENTRY_TYPE = "plan-mode-state";
 const STEPS_CHANGED_EVENT = "pi-harness:steps:v1:changed";
+/**
+ * Channel queried by compact-tools to discover custom-rendered tools whose quiet rows can join a
+ * painted activity block. Copied verbatim per package to preserve package independence.
+ */
+const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
+
+interface BlockRowJoinContext {
+	toolName: string;
+	toolCallId?: string;
+	args?: unknown;
+	isError: boolean;
+	isPartial?: boolean;
+	expanded?: boolean;
+	result?: { content?: readonly unknown[]; details?: unknown };
+	state?: unknown;
+}
+
+type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
+
+interface BlockRowsQuery {
+	version: 1;
+	register(toolName: string, joinable: BlockRowJoinable): void;
+}
+
+function isBlockRowsQuery(value: unknown): value is BlockRowsQuery {
+	const candidate = value as Partial<BlockRowsQuery> | null | undefined;
+	return candidate?.version === 1 && typeof candidate.register === "function";
+}
 const RECOVERED_RUNTIME_ADMISSION_INPUT_MESSAGE_TYPE = "plan-mode-recovered-input";
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 const PLAN_ACTIVE_HELPER_TOOLS: ReadonlySet<string> = new Set([

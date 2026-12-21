@@ -225,7 +225,7 @@ describe("AgentManager names", () => {
 
 describe("AgentManager run journal observer", () => {
 	it("keeps a throwing journal write out of the spawn and foreground resume paths", async () => {
-		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const errors = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const journaled: string[] = [];
 		const journal = (record: { status: string }) => {
 			journaled.push(record.status);

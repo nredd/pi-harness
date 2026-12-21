@@ -707,10 +707,6 @@ for (const separator of ["Agent", "edit", "SubagentWorkflow"]) {
 			assert.match(lines[0] ?? "", /^● Read 3 files \(0.ts, \+2\) · Edited 1.ts/);
 			assert.equal(lines[1], "");
 			assert.equal(lines[2], "");
-		} else if (separator === "Agent") {
-			assert.match(lines[0] ?? "", /^● Read 3 files \(0.ts, \+2\) · Used Agent \(1.ts\)/);
-			assert.equal(lines[1], "");
-			assert.equal(lines[2], "");
 		} else {
 			assert.match(lines[0] ?? "", /^● Read 0.ts/);
 			assert.ok(lines[1]);

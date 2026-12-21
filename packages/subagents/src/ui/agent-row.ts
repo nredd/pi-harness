@@ -46,7 +46,7 @@ export function agentRowBgToken(context: { isPartial?: boolean; isError?: boolea
 /**
  * Whether an `Agent` row is a quiet line on the transcript background, like collapsed
  * tool activity. A failed or blocked call and an expanded card keep their tinted block.
- * `isError` is the host's flag or a run that failed ({@link isFailedAgentRow}).
+ * `isError` is the host's flag or a run that failed ({@link isFailedAgentStatus}).
  */
 export function isQuietAgentRow(context: { expanded?: boolean; isError?: boolean }): boolean {
 	return !context.expanded && !context.isError;
@@ -228,11 +228,6 @@ export function isFailedAgentStatus(details: AgentDetails | undefined, live: Age
 	return status === "error" || status === "aborted";
 }
 
-/** Theme-accepting wrapper around {@link isFailedAgentStatus}. */
-export function isFailedAgentRow(details: AgentDetails | undefined, live: AgentRowLive, _theme: Theme): boolean {
-	return isFailedAgentStatus(details, live);
-}
-
 /**
  * The mark that leads a quiet `Agent` row. It is the status bullet of collapsed tool activity:
  * `○` muted while the run is live or its result has not arrived, `●` in the success color once
@@ -252,7 +247,6 @@ export function agentRowBullet(
 	return tone === "limit" ? icon : rowBullet(theme, tone);
 }
 
-/** The run's state as its summary leads with it, and the carrier of its fallback flag. */
 /** The route the run ended on, live, saved, or forwarded, ahead of the one it launched with. */
 function carrierOf(
 	details: AgentDetails,
