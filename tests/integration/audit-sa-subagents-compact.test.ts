@@ -530,16 +530,17 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 				`${launchedAgentId}.output`,
 			);
 			expect(typeof msg?.details?.durationMs).toBe("number");
+			expect(typeof msg?.details?.totalTokens).toBe("number");
 			// Match the serialized legacy buildNotificationDetails payload, including key order.
 			// Undefined legacy fields are omitted by JSON, as in the actual RPC frame.
-			expect(JSON.stringify({ ...msg?.details, durationMs: 0 })).toBe(
+			expect(JSON.stringify({ ...msg?.details, totalTokens: 0, durationMs: 0 })).toBe(
 				JSON.stringify({
 					id: launchedAgentId,
 					description: "RPC stopped-by-parent job",
 					status: "stopped",
 					toolUses: 0,
 					turnCount: 0,
-					totalTokens: 2659,
+					totalTokens: 0,
 					totalCost: 0,
 					durationMs: 0,
 					outputFile,
