@@ -252,7 +252,7 @@ function carrierOf(
 	details: AgentDetails,
 	record: AgentRecord | undefined,
 	saved: Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined,
-	completion: NotificationDetails | undefined,
+	completion: NotificationViewDetails | undefined,
 ): FallbackCarrier {
 	const route: FallbackCarrier | undefined = record ?? saved ?? completion;
 	return route?.modelFallback || route?.modelTier ? route : details;
