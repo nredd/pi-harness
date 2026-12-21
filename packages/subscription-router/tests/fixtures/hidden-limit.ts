@@ -183,21 +183,28 @@ export interface HiddenTurn {
 
 /**
  * The ledger file of one agent directory as every process on it sees it: one stored state, replaced whole, and a
- * revision that moves with each write.
+ * revision that moves with each write. `loads` counts reads; `beforeSave` is where a test lets another process win.
  */
-class LedgerFile implements VirtualUsageStore {
-	private writes = 0;
-	private state: VirtualUsagePersisted | undefined;
+export class LedgerFile implements VirtualUsageStore {
+	loads = 0;
+	/** Runs once, inside the next `save` and before it lands: where another process wins a race. */
+	beforeSave: (() => void) | undefined;
+	writes = 0;
+	state: VirtualUsagePersisted | undefined;
 
-	constructor(state: VirtualUsagePersisted | undefined) {
+	constructor(state?: VirtualUsagePersisted) {
 		this.state = state;
 	}
 
 	load(): VirtualUsagePersisted | undefined {
+		this.loads++;
 		return structuredClone(this.state);
 	}
 
 	save(state: VirtualUsagePersisted): void {
+		const race = this.beforeSave;
+		this.beforeSave = undefined;
+		race?.();
 		this.state = structuredClone(state);
 		this.writes++;
 	}
@@ -209,6 +216,11 @@ class LedgerFile implements VirtualUsageStore {
 	/** What a ledger last persisted; undefined before the first write. */
 	saved(): VirtualUsagePersisted | undefined {
 		return this.writes > 0 ? this.state : undefined;
+	}
+
+	/** Requests the stored state counts for `group`. */
+	requests(group: string): number {
+		return (this.state?.groups[group]?.buckets ?? []).reduce((sum, bucket) => sum + bucket.r, 0);
 	}
 }
 
