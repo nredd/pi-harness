@@ -199,6 +199,14 @@ test("fails and still removes the prefix when a step, the version or the session
 	assert.equal(mismatch.removed.length, 1);
 });
 
+test("reports command failure with nullish captured output", async () => {
+	const error = new Error("command failed", { cause: { stdout: null, stderr: undefined } });
+	const { logs, removed, deps } = fakes({ failing: "install stock Pi", error });
+	assert.equal(await runStockPiSmoke(deps), 1);
+	assert.equal(logs[0], "stock-Pi smoke FAILED: command failed\n");
+	assert.equal(removed.length, 1);
+});
+
 test("reports a null rejection and removes the prefix", async () => {
 	const { deps, logs, removed } = fakes();
 	const run = async (command: string, args: string[], options: RecordedCall["options"]) => {
