@@ -148,7 +148,7 @@ type AgentTone = RowTone | "limit";
  */
 function statusOf(
 	details: AgentDetails,
-	record: { status: string; error?: string } | undefined,
+	record: { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean } | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
@@ -164,7 +164,15 @@ function statusOf(
 		case "steered":
 			return { tone: "limit", icon: turnLimitMark(theme), text: "wrapped up (turn limit)" };
 		case "stopped":
-			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
+			return {
+				tone: "idle",
+				icon: theme.fg("dim", "■"),
+				text: record?.knowsStopper
+					? record.stoppedBy === "parent"
+						? "stopped by parent (stop_subagent)"
+						: "stopped by user"
+					: "stopped",
+			};
 		case "aborted":
 			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
 		case "error":
@@ -198,8 +206,13 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
 	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
-	const verdict: { status: string; error?: string } | undefined =
-		record ?? (completion && TERMINAL.has(completion.status) ? completion : settledSaved);
+	const verdict:
+		| { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean }
+		| undefined = record
+		? { status: record.status, error: record.error, stoppedBy: record.stoppedBy, knowsStopper: true }
+		: completion && TERMINAL.has(completion.status)
+			? { status: completion.status, error: completion.error, stoppedBy: completion.stoppedBy, knowsStopper: true }
+			: settledSaved;
 	return { record, completion, saved: settledSaved, launch, verdict };
 }
 

@@ -45,6 +45,11 @@ function icon(d: NotificationDetails, theme: Theme): string {
 }
 
 /** The parts after the description: tools, tokens, cost, duration. */
+/** Visible stopper wording for a stopped notice: parent via `stop_subagent`, otherwise user. */
+function stoppedLabel(d: NotificationDetails): string {
+	return d.stoppedBy === "parent" ? "stopped by parent (stop_subagent)" : "stopped by user";
+}
+
 function statParts(d: NotificationDetails, showCost: boolean): string[] {
 	const parts: string[] = [];
 	if (d.toolUses > 0) parts.push(`${d.toolUses} tool${d.toolUses === 1 ? "" : "s"}`);
@@ -96,7 +101,7 @@ function detailLines(d: NotificationDetails, theme: Theme, showCost: boolean, in
 	const lines: string[] = [];
 	const stats: string[] = [];
 	if (d.status !== "completed") {
-		stats.push(d.status === "steered" ? "completed (steered)" : d.status);
+		stats.push(d.status === "steered" ? "completed (steered)" : d.status === "stopped" ? stoppedLabel(d) : d.status);
 	}
 	if (d.turnCount > 0) stats.push(formatTurns(d.turnCount, d.maxTurns));
 	stats.push(...statParts(d, showCost));
@@ -143,7 +148,11 @@ export function renderNotification(
 ): Component {
 	const all = [details, ...(details.others ?? [])];
 	if (all.length === 1) {
-		const stats = expanded ? [] : statParts(details, showCost).map((p) => theme.fg("dim", p));
+		const stats = expanded
+			? []
+			: [...(details.status === "stopped" ? [stoppedLabel(details)] : []), ...statParts(details, showCost)].map((p) =>
+					theme.fg("dim", p),
+				);
 		return new NoticeView(
 			(width) => appendAgentStats(noticeHeading(details, theme, width), stats, theme, width),
 			expanded ? detailLines(details, theme, showCost, "  ") : [],
