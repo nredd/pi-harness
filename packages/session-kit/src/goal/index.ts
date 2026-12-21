@@ -14,6 +14,7 @@ import { isChildSession, registerChildIdentity, registerParentTool } from "../ch
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
 import { WITHHELD_TOOLS_CHANNEL, type WithheldToolsQuery } from "../contracts.ts";
+import { report } from "../report.ts";
 import { coordination, planModeActive, planModeEnteredSince, watchQuota, watchStops } from "../shared.ts";
 import { SubagentTracker } from "../subagent-tracker.ts";
 import {
@@ -321,7 +322,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
 				if (command.kind === "status") {
 					const waiting = tracker.busy() > 0 ? `\nwaiting on ${tracker.busy()} subagent(s)` : "";
-					return ctx.ui.notify(describeGoal(goal) + waiting, "info");
+					return report(pi, ctx, "Goal", describeGoal(goal) + waiting);
 				}
 				if (command.kind === "clear") {
 					if (goal) commit(ctx, undefined);

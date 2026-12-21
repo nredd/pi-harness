@@ -26,6 +26,7 @@ import {
 	WAKEUP_ENQUEUE_EVENT,
 	type WakeupNotice,
 } from "../contracts.ts";
+import { report } from "../report.ts";
 import { coordination } from "../shared.ts";
 import { type ManagerOptions, MonitorError, MonitorManager, snapshotParams } from "./manager.ts";
 import { formatDuration, formatPendingMonitors } from "./messages.ts";
@@ -400,7 +401,7 @@ export function register(
 			const target = rest.join(" ");
 			if (sub === "list" && rest.length === 0) {
 				const all = manager.list();
-				ctx.ui.notify(all.length === 0 ? "no monitors" : all.map(describe).join("\n"), "info");
+				report(pi, ctx, "Monitors", all.length === 0 ? "no monitors" : all.map(describe).join("\n"));
 			} else if (sub === "stop" && target === "all") {
 				const stopped = await manager.stopAll();
 				ctx.ui.notify(
