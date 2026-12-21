@@ -371,7 +371,7 @@ test("child.ts hides parent-only tools from model schema and blocks child tool e
 		let afterToolResult = "";
 		host.harness.setResponses([
 			(ctx) => {
-				seenToolNames = (ctx.tools ?? []).map((t) => t.name);
+				seenToolNames = ((ctx as { tools?: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
 				// Even if a model hallucinates a call to the hidden parent-only tool, child guard blocks it
 				return toolCall("goal_update", { status: "done" });
 			},

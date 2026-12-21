@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
-import { DEFAULT_CONFIG } from "../../session-kit/src/config.ts";
+import { defaultConfig } from "../../session-kit/src/config.ts";
+const DEFAULT_CONFIG = defaultConfig();
 import { emitRouterOutcome, queryRouterAdmit } from "../../session-kit/src/router-admit.ts";
 import { register as registerTitles } from "../../session-kit/src/titles/index.ts";
 import { deferred } from "../src/deferred.ts";
@@ -26,7 +27,7 @@ test("titles skips print, JSON, and RPC modes without calling nested model or wr
 			setupHarness: (h) => {
 				h.setResponses([
 					(context) => {
-						if (String(context.systemPrompt ?? "").includes("title")) nestedCalls++;
+						if (String((context as { systemPrompt?: unknown }).systemPrompt ?? "").includes("title")) nestedCalls++;
 						return fauxAssistantMessage("synthetic-answer");
 					},
 				]);
@@ -49,7 +50,7 @@ test("titles skips print, JSON, and RPC modes without calling nested model or wr
 	});
 	rpcHarness.setResponses([
 		(context) => {
-			if (String(context.systemPrompt ?? "").includes("title")) rpcNested++;
+			if (String((context as { systemPrompt?: unknown }).systemPrompt ?? "").includes("title")) rpcNested++;
 			return fauxAssistantMessage("synthetic-rpc-answer");
 		},
 	]);

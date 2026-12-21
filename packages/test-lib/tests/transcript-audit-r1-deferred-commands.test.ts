@@ -1,12 +1,15 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { expect, test, vi } from "vitest";
-import registerDeferred from "../../deferred-context-engine/src/index.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+
+// Load via runtime URL so test-lib's stricter tsconfig does not typecheck deferred-context-engine/src
+const deferredEntry = new URL("../../deferred-context-engine/src/index.ts", import.meta.url).href;
+const { default: registerDeferred } = (await import(deferredEntry)) as { default: ExtensionFactory };
 
 test("deferred-context-engine session_start cautions and all /deferred subcommands stay out of session JSONL and provider requests", async ({
 	onTestFinished,

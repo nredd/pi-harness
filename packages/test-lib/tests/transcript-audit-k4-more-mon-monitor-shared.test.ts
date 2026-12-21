@@ -22,6 +22,8 @@ test("mon TUI overlay renders synthetic samples, handles resize/close, disposes 
 	const clock = new FakeClock();
 	let disposed = false;
 	const syntheticSnapshot: MonSnapshot = {
+		status: "live",
+		cpuState: "available",
 		cpuPercent: 37.5,
 		logicalCpus: 8,
 		memoryUsedBytes: 4 * 1024 * 1024 * 1024,
