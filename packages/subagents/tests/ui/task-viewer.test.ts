@@ -79,6 +79,8 @@ describe("StepsChecklistViewer", () => {
 		const output = viewer.render(60).join("\n");
 		expect(output).toContain("Steps checklist (0/0)");
 		expect(output).toContain("No steps.");
+		expect(output).not.toContain("↑↓ scroll");
+		expect(output).toContain("esc/q close");
 
 		// Key release is ignored.
 		viewer.handleInput("\x1b[27;1:3u");
@@ -117,6 +119,7 @@ describe("StepsChecklistViewer", () => {
 		expect(first).toContain("● Step 2");
 		expect(first).toContain("○ Step 3");
 		expect(first).toContain("(1-3/7)");
+		expect(first).toContain("↑↓ scroll");
 
 		viewer.handleInput("\x1b[B"); // down
 		expect(viewer.render(60).join("\n")).toContain("⊘ Step 4");

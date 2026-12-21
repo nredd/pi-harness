@@ -29,6 +29,7 @@ import registerSteps, {
 	TOOL_NAME,
 	UI_OPEN_EVENT,
 } from "../src/index.ts";
+import { openInspector } from "../src/inspector-client.ts";
 
 type EventListener = (data: unknown) => void;
 type HookHandler = (event: unknown, ctx: unknown) => unknown;
@@ -250,6 +251,29 @@ describe("registerSteps extension", () => {
 		await mock.commands.get(COMMAND_NAME)!.handler("", ctx);
 		expect(openEvents).toEqual([{ version: 1, sessionId: "s1", target: "steps" }]);
 		expect(ctx.notifications).toHaveLength(notifyCountBefore);
+	});
+
+	it("does not request inspectors without UI or in RPC mode", () => {
+		const mock = createMockPi();
+		const report = { title: "Long report", body: "line\n".repeat(200) };
+		expect(openInspector(mock.pi, { hasUI: false } as never, report)).toBeUndefined();
+		expect(openInspector(mock.pi, { hasUI: true, mode: "rpc" } as never, report)).toBeUndefined();
+	});
+
+	it("opens an inspector for the unclaimed checklist without painting a notification", async () => {
+		const mock = createMockPi();
+		registerSteps(mock.pi);
+		const ctx = makeCtx("inspector");
+		const reports: unknown[] = [];
+		mock.busOn("pi-harness:inspector:v1:open", (data) => {
+			const request = data as { title: string; claim: (handle: unknown) => void };
+			reports.push(request.title);
+			request.claim({ update: () => {}, close: () => {}, closed: Promise.resolve() });
+			request.claim({ update: () => {}, close: () => {}, closed: Promise.resolve() });
+		});
+		await mock.commands.get(COMMAND_NAME)!.handler("", ctx);
+		expect(reports).toHaveLength(1);
+		expect(ctx.notifications).toHaveLength(0);
 	});
 
 	it("answers pi-harness:steps:v1:query synchronously for active and explicit sessions", async () => {

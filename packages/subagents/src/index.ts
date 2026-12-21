@@ -130,6 +130,7 @@ import {
 } from "./events.ts";
 import { GroupJoinManager } from "./group-join.ts";
 import { resolveAgentDir } from "./home-paths.ts";
+import { openInspector } from "./inspector-client.ts";
 import {
 	cwdParam,
 	isolationParam,
@@ -4448,7 +4449,7 @@ Terse command-style prompts produce shallow, generic work.
 				: "";
 
 		if (noAgentsMsg) {
-			ctx.ui.notify(noAgentsMsg, "info");
+			await showMenuReport(ctx, "Agents", noAgentsMsg);
 		}
 
 		const choice = await ctx.ui.select("Agents", options);
@@ -4460,7 +4461,7 @@ Terse command-style prompts produce shallow, generic work.
 		} else if (choice.startsWith("Stop all running (")) {
 			if (await ctx.ui.confirm("Stop all running", "Stop every running or queued agent and workflow?")) {
 				const { agents: stoppedAgents, workflows } = stopAllRunning();
-				ctx.ui.notify(`Stopped ${stoppedAgents} agent(s) and ${workflows} workflow(s).`, "info");
+				await showMenuReport(ctx, "Stopped agents", `Stopped ${stoppedAgents} agent(s) and ${workflows} workflow(s).`);
 			}
 			await showAgentsMenu(ctx);
 		} else if (choice.startsWith("Agent types (")) {
@@ -4493,7 +4494,7 @@ Terse command-style prompts produce shallow, generic work.
 	async function showAllAgentsList(ctx: ExtensionCommandContext) {
 		const allNames = getAllTypes();
 		if (allNames.length === 0) {
-			ctx.ui.notify("No agents.", "info");
+			await showMenuReport(ctx, "Agents", "No agents.");
 			return;
 		}
 
@@ -4558,7 +4559,7 @@ Terse command-style prompts produce shallow, generic work.
 	async function showRunningAgents(ctx: ExtensionCommandContext) {
 		const agents = manager.listAgents().filter(isTopLevelAgent);
 		if (agents.length === 0) {
-			ctx.ui.notify("No agents.", "info");
+			await showMenuReport(ctx, "Running agents", "No agents.");
 			return;
 		}
 
@@ -4579,7 +4580,11 @@ Terse command-style prompts produce shallow, generic work.
 
 	async function viewAgentConversation(ctx: ExtensionCommandContext, record: AgentRecord) {
 		if (!record.session) {
-			ctx.ui.notify(`Agent is ${record.status === "queued" ? "queued" : "expired"} — no session available.`, "info");
+			await showMenuReport(
+				ctx,
+				"Agent session",
+				`Agent is ${record.status === "queued" ? "queued" : "expired"} — no session available.`,
+			);
 			return;
 		}
 
@@ -4617,6 +4622,12 @@ Terse command-style prompts produce shallow, generic work.
 				overlayOptions: () => overlayOptions,
 			},
 		);
+	}
+
+	async function showMenuReport(ctx: ExtensionCommandContext, title: string, body: string): Promise<void> {
+		const inspector = openInspector(pi, ctx, { title, body });
+		if (inspector) await inspector.closed;
+		else ctx.ui.notify(body, "info");
 	}
 
 	async function showAgentDetail(ctx: ExtensionCommandContext, name: string, cfg: AgentConfig) {
@@ -4659,7 +4670,9 @@ Terse command-style prompts produce shallow, generic work.
 		if (!choice || choice === "Back") return;
 
 		if (choice === "Explain model") {
-			ctx.ui.notify(
+			await showMenuReport(
+				ctx,
+				"Model explanation",
 				explainModel({
 					homeDir: options.homeDir,
 					agentType: name,
@@ -4668,7 +4681,6 @@ Terse command-style prompts produce shallow, generic work.
 					registry: ctx.modelRegistry,
 					cwd: ctx.cwd,
 				}).text,
-				"info",
 			);
 		} else if (choice === "Edit" && file) {
 			const content = readFileSync(file.path, "utf-8");
@@ -4677,7 +4689,7 @@ Terse command-style prompts produce shallow, generic work.
 				const { writeFileSync } = await import("node:fs");
 				writeFileSync(file.path, edited, "utf-8");
 				reloadCustomAgents();
-				ctx.ui.notify(`Updated ${file.path}`, "info");
+				await showMenuReport(ctx, "Agent updated", `Updated ${file.path}`);
 			}
 		} else if (choice === "Delete") {
 			if (file) {
@@ -4685,7 +4697,7 @@ Terse command-style prompts produce shallow, generic work.
 				if (confirmed) {
 					unlinkSync(file.path);
 					reloadCustomAgents();
-					ctx.ui.notify(`Deleted ${file.path}`, "info");
+					await showMenuReport(ctx, "Agent deleted", `Deleted ${file.path}`);
 				}
 			}
 		} else if (choice === "Reset to default" && file) {
@@ -4696,7 +4708,7 @@ Terse command-style prompts produce shallow, generic work.
 			if (confirmed) {
 				unlinkSync(file.path);
 				reloadCustomAgents();
-				ctx.ui.notify(`Restored default ${name}`, "info");
+				await showMenuReport(ctx, "Agent restored", `Restored default ${name}`);
 			}
 		} else if (choice.startsWith("Eject")) {
 			await ejectAgent(ctx, name, cfg);
@@ -4729,7 +4741,7 @@ Terse command-style prompts produce shallow, generic work.
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, content, "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Ejected ${name} to ${targetPath}`, "info");
+		await showMenuReport(ctx, "Agent ejected", `Ejected ${name} to ${targetPath}`);
 	}
 
 	/** Disable an agent: set enabled: false in its .md file, or create a stub for built-in defaults. */
@@ -4745,7 +4757,7 @@ Terse command-style prompts produce shallow, generic work.
 			const content = readFileSync(file.path, "utf-8");
 			const { content: updated, outcome } = disableInContent(content);
 			if (outcome === "already-disabled") {
-				ctx.ui.notify(`${name} is already disabled.`, "info");
+				await showMenuReport(ctx, "Agent disabled", `${name} is already disabled.`);
 				return;
 			}
 			if (outcome === "no-frontmatter") {
@@ -4757,7 +4769,7 @@ Terse command-style prompts produce shallow, generic work.
 			const { writeFileSync } = await import("node:fs");
 			writeFileSync(file.path, updated, "utf-8");
 			reloadCustomAgents();
-			ctx.ui.notify(`Disabled ${name} (${file.path})`, "info");
+			await showMenuReport(ctx, "Agent disabled", `Disabled ${name} (${file.path})`);
 			return;
 		}
 
@@ -4776,7 +4788,7 @@ Terse command-style prompts produce shallow, generic work.
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, "---\nenabled: false\n---\n", "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Disabled ${name} (${targetPath})`, "info");
+		await showMenuReport(ctx, "Agent disabled", `Disabled ${name} (${targetPath})`);
 	}
 
 	/** Enable a disabled agent by removing enabled: false from its frontmatter. */
@@ -4790,7 +4802,7 @@ Terse command-style prompts produce shallow, generic work.
 		if (!changed && !isEmptyStub(updated)) {
 			// The file carries no `enabled: false` to remove, so it was never disabled
 			// by us — reporting success here would hide a no-op.
-			ctx.ui.notify(`${name} is not disabled in ${file.path}.`, "info");
+			await showMenuReport(ctx, "Agent enabled", `${name} is not disabled in ${file.path}.`);
 			return;
 		}
 		const { writeFileSync } = await import("node:fs");
@@ -4799,11 +4811,11 @@ Terse command-style prompts produce shallow, generic work.
 		if (isEmptyStub(updated)) {
 			unlinkSync(file.path);
 			reloadCustomAgents();
-			ctx.ui.notify(`Enabled ${name} (removed ${file.path})`, "info");
+			await showMenuReport(ctx, "Agent enabled", `Enabled ${name} (removed ${file.path})`);
 		} else {
 			writeFileSync(file.path, updated, "utf-8");
 			reloadCustomAgents();
-			ctx.ui.notify(`Enabled ${name} (${file.path})`, "info");
+			await showMenuReport(ctx, "Agent enabled", `Enabled ${name} (${file.path})`);
 		}
 	}
 
@@ -4913,7 +4925,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		reloadCustomAgents();
 
 		if (existsSync(targetPath)) {
-			ctx.ui.notify(`Created ${targetPath}`, "info");
+			await showMenuReport(ctx, "Agent created", `Created ${targetPath}`);
 		} else {
 			ctx.ui.notify("Agent generation completed but file was not created. Check the agent output.", "warning");
 		}
@@ -4997,7 +5009,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(targetPath, content, "utf-8");
 		reloadCustomAgents();
-		ctx.ui.notify(`Created ${targetPath}`, "info");
+		await showMenuReport(ctx, "Agent created", `Created ${targetPath}`);
 	}
 
 	/**
@@ -5638,8 +5650,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
 	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
-		if (ctx.hasUI) ctx.ui.notify(content, level);
-		else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
+		if (ctx.hasUI) {
+			if (!openInspector(pi, ctx, { title: "Agent roster", body: content, copyText: content })) {
+				ctx.ui.notify(content, level);
+			}
+		} else pi.sendMessage({ customType: "subagents-roster", content, display: true }, { triggerTurn: false });
 	}
 
 	/** Preview or confirm an exact proposal without sending it to the session or model. */
@@ -5663,7 +5678,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		}
 		const { proposal, snapshot } = initial;
 		if (!apply || !proposal.modelTiers) {
-			ctx.ui.notify(proposal.preview, "info");
+			await showMenuReport(ctx, "Model tier proposal", proposal.preview);
 			return;
 		}
 		const approved = JSON.stringify(proposal.modelTiers);
@@ -5675,7 +5690,11 @@ Write the file using the write tool. Only write the file, nothing else.`;
 					throw new TierSettingsChangedError("The tier proposal changed.");
 				}
 			});
-			ctx.ui.notify("Saved modelTiers to global subagents.json. Restart Pi to use the new bindings.", "info");
+			await showMenuReport(
+				ctx,
+				"Model tiers saved",
+				"Saved modelTiers to global subagents.json. Restart Pi to use the new bindings.",
+			);
 		} catch (error) {
 			if (error instanceof TierSettingsChangedError) {
 				ctx.ui.notify(error.message, "warning");
