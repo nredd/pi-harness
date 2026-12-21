@@ -3,7 +3,7 @@ import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-age
 import { expect, test } from "vitest";
 import { FakeClock } from "../src/clock.ts";
 import { nextEvent } from "../src/faux.ts";
-import { fauxAssistantMessage } from "../src/harness.ts";
+import { fauxAssistantMessage, fauxToolCall } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import {
@@ -11,6 +11,7 @@ import {
 	QUESTION,
 	readSession,
 	rpcAgentEnd,
+	rpcNotify,
 	runHeadless,
 	runRpc,
 	spyStderr,
@@ -185,4 +186,259 @@ test("goal kickoff fires immediately in RPC and defers in print text and print J
 	expect(rpcRes.requests.length).toBeGreaterThanOrEqual(1);
 	expect(rpcRes.requests[0]).toContain("synthetic-rpc-obj");
 	expect(rpcRes.persisted).toContain('"customType":"session-kit:goal"');
+});
+
+test("goal pauses on quota, Plan mode, provider error and reload restore without leaking notices to model", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("audit-k1-goal-pauses-", onTestFinished);
+	const clock = new FakeClock();
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	let piRef: ExtensionAPI | undefined;
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [
+			kit(root, ["goal"], { clock }),
+			(pi) => {
+				piRef = pi;
+			},
+		],
+	});
+	const errSpy = spyStderr();
+	try {
+		// Hold settle nudge via a background subagent so goal stays active while we test transitions
+		piRef?.events.emit("subagents:started", { id: "bg-hold", isBackground: true });
+		host.harness.setResponses([() => fauxAssistantMessage("active-1")]);
+		await host.submit("/goal synthetic-pause-obj --turns 10");
+		await host.harness.session.waitForIdle();
+
+		// 1. Quota pause
+		piRef?.events.emit("subagents:scheduled", {
+			type: "added",
+			job: { id: "j1", quotaParked: true, enabled: true, lastStatus: "pending" },
+		});
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("quota parked");
+		// Quota refusal on resume
+		await host.submit("/goal resume");
+		expect(host.viewport().join("\n")).toContain("refused: quota dispatch is still parked");
+		piRef?.events.emit("subagents:scheduled", { type: "removed", jobId: "j1" });
+
+		// 2. Plan mode pause (resume first, then enter Plan mode and trigger input)
+		host.harness.setResponses([() => fauxAssistantMessage("resumed-1")]);
+		await host.submit("/goal resume");
+		await host.harness.session.waitForIdle();
+		piRef?.appendEntry("plan-mode-state", { enabled: true });
+		host.harness.setResponses([() => fauxAssistantMessage("in-plan")]);
+		await host.submit("plan-check");
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("Plan mode");
+		// Plan refusal on resume
+		await host.submit("/goal resume");
+		expect(host.viewport().join("\n")).toContain("Plan mode");
+		piRef?.appendEntry("plan-mode-state", { enabled: false });
+
+		// 3. Provider error pause
+		host.harness.setResponses([
+			() => ({
+				...fauxAssistantMessage("err-turn"),
+				stopReason: "error" as const,
+				errorMessage: "synthetic provider failure",
+			}),
+		]);
+		await host.submit("/goal resume");
+		await host.harness.session.waitForIdle();
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("provider error");
+
+		// 4. Reload restores active goal as paused and notifies
+		host.harness.setResponses([() => fauxAssistantMessage("before-reload")]);
+		await host.submit("/goal resume");
+		await host.harness.session.waitForIdle();
+		await host.harness.session.reload();
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("restored paused");
+
+		// Verify notices never enter next provider request
+		let outgoing = "";
+		host.harness.setResponses([
+			(ctx) => {
+				outgoing = JSON.stringify(ctx);
+				return fauxAssistantMessage("after-pauses");
+			},
+		]);
+		await host.submit(QUESTION);
+		expect(outgoing).not.toContain("refused: quota dispatch");
+		expect(outgoing).not.toContain("restored paused");
+		expect(errSpy.stderr).toBe("");
+	} finally {
+		errSpy.restore();
+		await host.dispose();
+	}
+});
+
+test("goal_update tool handles complete, blocked and empty-evidence error", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-k1-goal-tool-", onTestFinished);
+	const clock = new FakeClock();
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [kit(root, ["goal"], { clock })],
+		allowedToolNames: ["goal_update"],
+	});
+	const errSpy = spyStderr();
+	try {
+		// 1. Empty evidence error, then complete
+		let afterErr = "";
+		host.harness.setResponses([
+			() =>
+				fauxAssistantMessage([fauxToolCall("goal_update", { status: "complete", evidence: "   " })], {
+					stopReason: "toolUse",
+				}),
+			(ctx) => {
+				afterErr = JSON.stringify(ctx);
+				return fauxAssistantMessage([fauxToolCall("goal_update", { status: "complete", evidence: "vitest passed" })], {
+					stopReason: "toolUse",
+				});
+			},
+			() => fauxAssistantMessage("finished-goal"),
+		]);
+		await host.submit("/goal synthetic-complete-obj --turns 5");
+		await host.harness.session.waitForIdle();
+		await host.settle();
+
+		expect(afterErr).toContain("evidence");
+		expect(host.viewport().join("\n")).toContain("goal complete: synthetic-complete-obj");
+		expect(host.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		// Resume after completed is refused
+		await host.submit("/goal resume");
+		expect(host.viewport().join("\n")).toContain("goal is complete");
+
+		// 2. Blocked status
+		host.harness.setResponses([
+			() =>
+				fauxAssistantMessage([fauxToolCall("goal_update", { status: "blocked", evidence: "need credentials" })], {
+					stopReason: "toolUse",
+				}),
+			() => fauxAssistantMessage("blocked-goal"),
+		]);
+		await host.submit("/goal synthetic-blocked-obj --turns 5");
+		await host.harness.session.waitForIdle();
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("goal blocked: synthetic-blocked-obj");
+		expect(readSession(manager)).toContain('"status":"blocked"');
+		expect(errSpy.stderr).toBe("");
+	} finally {
+		errSpy.restore();
+		await host.dispose();
+	}
+});
+
+test("goal command branches, child hiding and print/JSON/RPC reachability", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-k1-goal-cmds-", onTestFinished);
+	const clock = new FakeClock();
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	let piRef: ExtensionAPI | undefined;
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [
+			kit(root, ["goal"], { clock }),
+			(pi) => {
+				piRef = pi;
+			},
+		],
+	});
+	const errSpy = spyStderr();
+	try {
+		// Parse error, empty status, clear when none, resume when none
+		await host.submit("/goal --turns nope");
+		expect(host.viewport().join("\n")).toContain("positive integer");
+		await host.submit("/goal status");
+		expect(host.viewport().join("\n")).toContain("no goal");
+		await host.submit("/goal clear");
+		expect(host.viewport().join("\n")).toContain("goal cleared");
+		await host.submit("/goal resume");
+		expect(host.viewport().join("\n")).toContain("no goal to resume");
+
+		// Active status, resume when already active, pause, clear
+		piRef?.events.emit("subagents:started", { id: "bg-c", isBackground: true });
+		host.harness.setResponses([() => fauxAssistantMessage("active-cmd")]);
+		await host.submit("/goal synthetic-cmd-obj --turns 5");
+		await host.harness.session.waitForIdle();
+
+		await host.submit("/goal status");
+		expect(host.viewport().join("\n")).toContain("synthetic-cmd-obj");
+		await host.submit("/goal resume");
+		expect(host.viewport().join("\n")).toContain("already active");
+		await host.submit("/goal pause");
+		expect(host.viewport().join("\n")).toContain("goal paused");
+		await host.submit("/goal clear");
+		expect(host.viewport().join("\n")).toContain("goal cleared");
+		expect(errSpy.stderr).toBe("");
+	} finally {
+		errSpy.restore();
+		await host.dispose();
+	}
+
+	// Child session hides /goal command and goal_update tool
+	const childRoot = makeTestTempDir("audit-k1-goal-child-", onTestFinished);
+	const childManager = SessionManager.create(childRoot, join(childRoot, "sessions"));
+	childManager.appendSessionInfo("worker#deadbeef");
+	const childHost = await createInteractiveHarness({
+		cwd: childRoot,
+		sessionManager: childManager,
+		extensionFactories: [kit(childRoot, ["goal"], { clock: new FakeClock() })],
+	});
+	try {
+		let childOut = "";
+		childHost.harness.setResponses([
+			(ctx) => {
+				childOut = JSON.stringify(ctx);
+				return fauxAssistantMessage("child-ok");
+			},
+		]);
+		await childHost.submit("/goal status");
+		expect(childHost.harness.session.getActiveToolNames()).not.toContain("goal_update");
+		expect(childOut).toContain("/goal status");
+	} finally {
+		await childHost.dispose();
+	}
+
+	// Print text, Print JSON and stock RPC for /goal status and parse error
+	const rootText = makeTestTempDir("audit-k1-goal-cmd-text-", onTestFinished);
+	const textRes = await runHeadless("text", {
+		root: rootText,
+		factories: [kit(rootText, ["goal"], { clock: new FakeClock() })],
+		commands: ["/goal status", "/goal --turns nope", QUESTION],
+	});
+	expect(textRes.code).toBe(0);
+	expect(textRes.stdout).not.toContain("no goal");
+	expect(textRes.stderr).toBe("");
+
+	const rootJson = makeTestTempDir("audit-k1-goal-cmd-json-", onTestFinished);
+	const jsonRes = await runHeadless("json", {
+		root: rootJson,
+		factories: [kit(rootJson, ["goal"], { clock: new FakeClock() })],
+		commands: ["/goal status", "/goal --turns nope", QUESTION],
+	});
+	expect(jsonRes.code).toBe(0);
+	expect(jsonRes.stdout).not.toContain("no goal");
+	expect(jsonRes.stderr).toBe("");
+
+	const rootRpc = makeTestTempDir("audit-k1-goal-cmd-rpc-", onTestFinished);
+	const rpcRes = await runRpc({
+		root: rootRpc,
+		factories: [kit(rootRpc, ["goal"], { clock: new FakeClock() })],
+		commands: [
+			{ message: "/goal status", settled: rpcNotify("no goal") },
+			{ message: "/goal --turns nope", settled: rpcNotify("positive integer") },
+			{ message: QUESTION, settled: rpcAgentEnd(1) },
+		],
+	});
+	expect(rpcRes.stderr).toBe("");
+	expect(rpcRes.persisted).not.toContain("positive integer");
+	expect(rpcRes.requests[0]).not.toContain("positive integer");
 });
