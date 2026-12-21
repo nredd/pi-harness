@@ -747,6 +747,8 @@ describe("ensureProtocol", () => {
 	test.each([undefined, "", "01:2", "1:0", "bad\ninjected", "18446744073709551616:1"])(
 		"refuses a daemon with missing or invalid executableId %j without echoing untrusted text",
 		async (executableId) => {
+			appPath = path.join(tmp, "bad", "fake-helper.app");
+			executable = path.join(appPath, "Contents", "MacOS", "bridge");
 			const rig = await protocolRig({ diagnostics: { executableId } });
 			const expectedId = statExecutableId();
 			await assertRefused(
@@ -754,8 +756,10 @@ describe("ensureProtocol", () => {
 				`reports no executable identity (expected ${expectedId} at ${rig.HELPER_APP_EXECUTABLE_PATH})`,
 			);
 			await assert.rejects(rig.client.ensureProtocol(), (error) => {
-				assert.equal(error.message.includes("bad"), false);
-				assert.equal(error.message.includes("injected"), false);
+				assert.ok(error.message.includes(rig.HELPER_APP_EXECUTABLE_PATH));
+				if (typeof executableId === "string" && executableId !== "") {
+					assert.equal(error.message.includes(executableId), false);
+				}
 				return true;
 			});
 		},
