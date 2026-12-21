@@ -487,11 +487,11 @@ Toggle or configure the curator workflow at runtime.
 /curator summary-review     # explicit workflow
 ```
 
-Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report uses the transient inspector when available and retains the existing message fallback otherwise.
+Persists to `~/.pi/agent/web-search.json` and takes effect on the next `web_search` call. When disabled, `web_search` returns raw results without opening the curator window. The resulting settings report and command errors use the transient inspector when available and retain their existing message or error notification fallback otherwise.
 
 ### /search
 
-Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work.
+Browse stored search results interactively. Lists all results from the current session with their response IDs for easy retrieval. Empty-list and detail reports use the transient inspector when available, with the existing notification fallback. Deletion confirmations, curator status, errors and search handoffs remain visible because they report actions, failures or ongoing work. The startup upgrade notice and asynchronous fetch completion/error messages are unchanged: they are lifecycle notices or model handoffs, not command inspections.
 
 ### /google-account
 

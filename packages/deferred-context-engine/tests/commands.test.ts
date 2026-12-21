@@ -42,6 +42,9 @@ describe("/deferred", () => {
 		await h.command("blocked", { hasUI: false });
 		expect(h.notices).toHaveLength(2);
 		expect(reports).toHaveLength(4);
+		const hostWithoutEvents = await host({}, [tool("a")]);
+		await hostWithoutEvents.command("blocked", { hasUI: true, mode: "tui" });
+		expect(hostWithoutEvents.notices[0]?.text).toContain("no blocked tools");
 	});
 	it("reports status, warning when pins are missing or tools are blocked", async () => {
 		const plain = await host({}, [tool("a")]);

@@ -33,4 +33,7 @@ test("computer-use inspection claims the report or preserves the host fallback",
 	notify.mockClear();
 	await handler("", { ...ctx, mode: "rpc" } as never);
 	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
+	notify.mockClear();
+	await handler("", { ...ctx, hasUI: false, mode: "print" } as never);
+	assert.deepEqual(notify.mock.calls[0], [report.body, "info"]);
 });

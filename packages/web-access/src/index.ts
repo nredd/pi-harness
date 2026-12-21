@@ -2430,7 +2430,8 @@ export default function (pi: ExtensionAPI) {
 					bootstrap = await loadCuratorBootstrap(undefined, ctx);
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to load web search config: ${message}`, "error");
+					const body = `Failed to load web search config: ${message}`;
+					if (!openInspector(pi, ctx, { title: "Web search error", body })) ctx.ui.notify(body, "error");
 					return;
 				}
 				const availableProviders = bootstrap.availableProviders;
@@ -2675,7 +2676,8 @@ export default function (pi: ExtensionAPI) {
 				} catch (err) {
 					closeCurator(commandCallId);
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to open curator: ${message}`, "error");
+					const body = `Failed to open curator: ${message}`;
+					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
 				}
 			},
 		});
@@ -2697,7 +2699,8 @@ export default function (pi: ExtensionAPI) {
 				} else if (arg === "none" || arg === "summary-review" || arg === "auto-summary") {
 					newWorkflow = arg;
 				} else {
-					ctx.ui.notify(`Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`, "error");
+					const body = `Unknown option: ${arg}. Use on, off, summary-review, or auto-summary.`;
+					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
 					return;
 				}
 
@@ -2705,7 +2708,8 @@ export default function (pi: ExtensionAPI) {
 					saveConfig({ workflow: newWorkflow });
 				} catch (err) {
 					const message = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`Failed to save config: ${message}`, "error");
+					const body = `Failed to save config: ${message}`;
+					if (!openInspector(pi, ctx, { title: "Curator error", body })) ctx.ui.notify(body, "error");
 					return;
 				}
 

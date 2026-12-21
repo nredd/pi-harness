@@ -315,9 +315,29 @@ test("curator and google reports use the inspector while retaining RPC and headl
 		payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
 	};
 	const tui = makeCtx({ mode: "tui" });
+	await fake.commands.get("curator").handler("unknown", tui);
+	expect(reports.at(-1)?.title).toBe("Curator error");
+	expect(reports.at(-1)?.body).toContain("Unknown option");
 	await fake.commands.get("curator").handler("on", tui);
 	expect(reports.at(-1)?.title).toBe("Curator settings");
 	expect(fake.messages).toHaveLength(0);
+	const failedModel = makeCtx({ mode: "tui" });
+	Object.defineProperty(failedModel, "model", {
+		get: () => {
+			throw new Error("model lookup failed");
+		},
+	});
+	await fake.commands.get("websearch").handler("a", failedModel);
+	expect(reports.at(-1)?.body).toContain("Failed to load web search config");
+	h.startCuratorServer.mockRejectedValueOnce(new Error("port busy"));
+	await fake.commands.get("websearch").handler("a", tui);
+	expect(reports.at(-1)?.body).toContain("Failed to open curator");
+	const core = await import("../src/web-tool-core.ts");
+	vi.spyOn(core, "parseConfigRoot").mockImplementationOnce(() => {
+		throw new Error("save failed");
+	});
+	await fake.commands.get("curator").handler("on", tui);
+	expect(reports.at(-1)?.body).toContain("Failed to save config");
 	h.cookieAccess.mockReturnValue(false);
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toContain("cookie access is disabled");
@@ -335,6 +355,8 @@ test("curator and google reports use the inspector while retaining RPC and headl
 		expect(sent(fake).display).toBe(true);
 		await fake.commands.get("curator").handler("off", ctx);
 		expect(sent(fake).display).toBe(true);
+		await fake.commands.get("curator").handler("unknown", ctx);
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
 	}
 });
 
