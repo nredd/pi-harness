@@ -1757,8 +1757,14 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// Per-turn block, held for the `context` hook below. Never written to the
+	// persisted system message: stock Pi keeps that entry and a later turn adds a
+	// second one, so a persisted per-turn block goes stale and duplicates.
+	let perTurnBlock: string | null = null;
+
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
 	pi.on("session_start", async (event, ctx) => {
+		perTurnBlock = null;
 		exitSummaryReason = null;
 		if (terminalInputUnsubscribe) {
 			terminalInputUnsubscribe();
@@ -1799,6 +1805,7 @@ export default function (pi: ExtensionAPI) {
 
 	// --- session_shutdown: write exit summary + clean up timer ---
 	pi.on("session_shutdown", async (event, ctx) => {
+		perTurnBlock = null;
 		const shutdownReason = event.reason;
 
 		if (terminalInputUnsubscribe) {
@@ -1875,11 +1882,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		return { action: "continue" };
 	});
-
-	// Per-turn block, held for the `context` hook below. Never written to the
-	// persisted system message: stock Pi keeps that entry and a later turn adds a
-	// second one, so a persisted per-turn block goes stale and duplicates.
-	let perTurnBlock: string | null = null;
 
 	// --- Inject memory context before every agent turn ---
 	pi.on("before_agent_start", async (event, _ctx) => {

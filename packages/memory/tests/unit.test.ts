@@ -2032,6 +2032,35 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(hooks.context({ messages }, {})).toBeUndefined();
 	});
 
+	test("per-turn block is cleared on session_start and session_shutdown", async () => {
+		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "stale session-1 per-turn block", "utf-8");
+		const messages = [{ role: "user", content: "hi" }];
+		const ctx = {
+			hasUI: false,
+			sessionManager: { getSessionId: () => "sess1" },
+			ui: { notify: () => {} },
+		};
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
+			cb(new Error("not available"), "", "");
+		}) as Loose);
+		try {
+			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
+			expect(JSON.stringify(hooks.context({ messages }, {}))).toContain("stale session-1 per-turn block");
+
+			await hooks.session_shutdown({ reason: "resume" }, ctx);
+			expect(hooks.context({ messages }, {})).toBeUndefined();
+
+			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
+			expect(JSON.stringify(hooks.context({ messages }, {}))).toContain("stale session-1 per-turn block");
+
+			await hooks.session_start({ reason: "resume" }, ctx);
+			expect(hooks.context({ messages }, {})).toBeUndefined();
+		} finally {
+			_resetExecFileForTest();
+		}
+	});
+
 	test("session_start refreshes snapshot (resets module state across sessions)", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "session-1 content", "utf-8");
 		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
