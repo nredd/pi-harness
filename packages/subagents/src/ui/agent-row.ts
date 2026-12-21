@@ -467,11 +467,7 @@ export class AgentResultView implements Component {
 		const previewText =
 			this.details.status === "completed" || this.details.status === "steered"
 				? this.resultText
-				: settledCompletion &&
-						(settledCompletion.status === "completed" || settledCompletion.status === "steered") &&
-						settledCompletion.resultPreview
-					? settledCompletion.resultPreview
-					: undefined;
+				: settledCompletion?.resultPreview || undefined;
 		if (previewText !== undefined) {
 			const body = previewText.split("\n");
 			for (const line of body.slice(0, EXPANDED_RESULT_LINES)) {

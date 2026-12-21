@@ -803,6 +803,16 @@ describe("quiet Agent rows", () => {
 			"steered output",
 		);
 
+		for (const status of ["stopped", "aborted", "error"]) {
+			const failedView: AgentRowLive = {
+				...replayView,
+				getCompletion: () => ({ ...completion, status, resultPreview: "partial output" }),
+			};
+			expect(new AgentResultView(details, "", true, failedView, theme).render(100).join("\n")).toContain(
+				"partial output",
+			);
+		}
+
 		// A live running resumed record takes precedence over an earlier completion.
 		const resumedView: AgentRowLive = {
 			getRecord: () => makeRecord({ status: "running" }),
