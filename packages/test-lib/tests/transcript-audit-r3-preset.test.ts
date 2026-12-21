@@ -90,6 +90,7 @@ test("preset handles empty and error turns without leaking its marker", async ({
 	try {
 		await host.submit("synthetic-empty-question");
 		await host.submit("synthetic-error-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-provider-error");
 		expect(host.viewport().join("\n")).not.toContain(marker);
 		await host.submit("synthetic-recovery-question");
 		expect(host.viewport().join("\n")).toContain("synthetic-recovery");
