@@ -495,7 +495,7 @@ Browse stored search results interactively. Lists all results from the current s
 
 ### /google-account
 
-Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup. The report uses the transient inspector when available; its existing model follow-up is preserved but hidden from the transcript in that case. RPC and headless hosts retain the original visible message.
+Show the active Google account currently authenticated for Gemini Web. If cookie extraction fails, it reports sanitized attempted browser/profile entries and whether the failure was missing required cookies, password-store access, decryption, SQLite, or profile lookup. The interactive summary uses the transient inspector when available, while the model-bound follow-up message always remains visible in the transcript (including in RPC and headless hosts).
 
 ## Activity Monitor
 
