@@ -679,14 +679,7 @@ const AGENT_DETAIL_STRING_FIELDS = [
 	"outputFile",
 ] as const;
 
-const AGENT_DETAIL_NUMBER_FIELDS = [
-	"toolUses",
-	"durationMs",
-	"turnCount",
-	"maxTurns",
-	"cost",
-	"spinnerFrame",
-] as const;
+const AGENT_DETAIL_NUMBER_FIELDS = ["toolUses", "durationMs", "turnCount", "maxTurns", "cost", "spinnerFrame"] as const;
 
 /** Validate untrusted persisted/replay tool details before handing them to Agent row renderers. */
 function narrowAgentDetails(given: unknown): AgentDetails | undefined {
@@ -868,9 +861,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (!isCompletionEntryData(entry.data)) return undefined;
 		completionRouter.markPresented(entry.data.details);
 		if (completionRouter.route(entry.data)) return undefined;
-		const view = entry.data.stoppedBy
-			? { ...entry.data.details, stoppedBy: entry.data.stoppedBy }
-			: entry.data.details;
+		const view = entry.data.stoppedBy ? { ...entry.data.details, stoppedBy: entry.data.stoppedBy } : entry.data.details;
 		return renderNotification(view, renderOptions.expanded, theme, showCost);
 	});
 	// Asked by compact-tools at session start.

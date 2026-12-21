@@ -9,11 +9,7 @@ export type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCal
  * Whether a Plan tool row is a quiet line on the transcript background, like collapsed
  * tool activity. A failed row, an expanded card and an export snapshot keep their look.
  */
-export function isQuietPlanRow(
-	expanded: boolean,
-	exportSnapshot: boolean,
-	context?: { isError?: boolean },
-): boolean {
+export function isQuietPlanRow(expanded: boolean, exportSnapshot: boolean, context?: { isError?: boolean }): boolean {
 	return context !== undefined && !exportSnapshot && !expanded && !context.isError;
 }
 

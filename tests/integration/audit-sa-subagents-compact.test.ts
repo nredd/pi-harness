@@ -646,103 +646,101 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 	});
 });
 
-test(
-	"real compact-tools + subagents: boundary compaction dropping Agent launch row renders standalone fallback live and on reload",
-	async () => {
-		stack = await GoalStack.create();
-		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
-		if (!child) throw new Error("child");
+test("real compact-tools + subagents: boundary compaction dropping Agent launch row renders standalone fallback live and on reload", async () => {
+	stack = await GoalStack.create();
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("child");
 
-		const releaseChild = deferred<void>();
-		const childDone = deferred<void>();
-		let compacted = false;
-		const boundaryCompactor: ExtensionFactory = (pi) => {
-			pi.events.on("subagents:completed", () => childDone.resolve());
-			pi.on("turn_end", (_event, ctx) => {
-				if (compacted) return undefined;
-				const branch = ctx.sessionManager.getBranch();
-				// Wait until turn 2's user message ("after-launch") exists, then compact away turn 1 (including Agent launch).
-				const turn2User = branch.find(
-					(e) =>
-						e.type === "message" &&
-						e.message.role === "user" &&
-						JSON.stringify(e.message.content).includes("after-launch"),
-				);
-				if (!turn2User) return undefined;
-				compacted = true;
-				return {
-					entries: [
-						{
-							type: "compaction",
-							summary: "compacted turn 1",
-							firstKeptEntryId: turn2User.id,
-						},
-					],
-				};
-			});
-		};
-
-		const routerFactory = stack.router([{ provider: "kid", id: "child" }]);
-		const { h, manager, cwd } = await openInteractive([
-			compactToolsExtension,
-			await stack.subagents(),
-			routerFactory,
-			boundaryCompactor,
-		]);
-
-		child.setResponses([
-			async () => {
-				await releaseChild.promise;
-				return fauxAssistantMessage("COMPACTED-CHILD-RESULT");
-			},
-		]);
-
-		// Turn 1: launch background Agent, leave it running.
-		h.setResponses([
-			tool("Agent", {
-				subagent_type: "general-purpose",
-				description: "compacted-child",
-				prompt: "go",
-				model: "kid/child",
-				run_in_background: true,
-			}),
-			fauxAssistantMessage("TURN1-LAUNCHED"),
-		]);
-		await host?.submit("launch turn 1");
-
-		// Turn 2: let the child finish during Turn 2 so its completion entry lands after turn2User,
-		// then turn_end appends a compaction draft with firstKeptEntryId = turn2User.id (dropping Turn 1's Agent launch row while keeping the completion entry).
-		h.setResponses([
-			async () => {
-				releaseChild.resolve();
-				await childDone.promise;
-				return fauxAssistantMessage("TURN2-DONE");
-			},
-			fauxAssistantMessage("AFTER-COMPACTION-COMPLETION"),
-		]);
-		await host?.submit("after-launch");
-		expect(compacted).toBe(true);
-		await host?.settle();
-
-		const entries = manager.getBranch();
-		expect(entries.some((e) => e.type === "compaction")).toBe(true);
-		expect(entries.some((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE)).toBe(true);
-
-		const liveScreen = visibleChatLines(host!).join("\n");
-		// Turn 1's Agent launch row was compacted away, yet the standalone completion row is visible live.
-		expect(liveScreen).not.toContain("launch turn 1");
-		expect(liveScreen).toContain("compacted-child");
-
-		// Reload reproduces the standalone completion row.
-		const sessionFile = manager.getSessionFile() as string;
-		await host?.dispose();
-		host = undefined;
-		await openInteractive([compactToolsExtension, await stack.subagents(), routerFactory], {
-			cwd,
-			sessionManager: SessionManager.open(sessionFile),
+	const releaseChild = deferred<void>();
+	const childDone = deferred<void>();
+	let compacted = false;
+	const boundaryCompactor: ExtensionFactory = (pi) => {
+		pi.events.on("subagents:completed", () => childDone.resolve());
+		pi.on("turn_end", (_event, ctx) => {
+			if (compacted) return undefined;
+			const branch = ctx.sessionManager.getBranch();
+			// Wait until turn 2's user message ("after-launch") exists, then compact away turn 1 (including Agent launch).
+			const turn2User = branch.find(
+				(e) =>
+					e.type === "message" &&
+					e.message.role === "user" &&
+					JSON.stringify(e.message.content).includes("after-launch"),
+			);
+			if (!turn2User) return undefined;
+			compacted = true;
+			return {
+				entries: [
+					{
+						type: "compaction",
+						summary: "compacted turn 1",
+						firstKeptEntryId: turn2User.id,
+					},
+				],
+			};
 		});
-		const replayScreen = visibleChatLines(host!).join("\n");
-		expect(replayScreen).toContain("compacted-child");
-	},
-	20_000,
-);
+	};
+
+	const routerFactory = stack.router([{ provider: "kid", id: "child" }]);
+	const { h, manager, cwd } = await openInteractive([
+		compactToolsExtension,
+		await stack.subagents(),
+		routerFactory,
+		boundaryCompactor,
+	]);
+
+	child.setResponses([
+		async () => {
+			await releaseChild.promise;
+			return fauxAssistantMessage("COMPACTED-CHILD-RESULT");
+		},
+	]);
+
+	// Turn 1: launch background Agent, leave it running.
+	h.setResponses([
+		tool("Agent", {
+			subagent_type: "general-purpose",
+			description: "compacted-child",
+			prompt: "go",
+			model: "kid/child",
+			run_in_background: true,
+		}),
+		fauxAssistantMessage("TURN1-LAUNCHED"),
+	]);
+	await host?.submit("launch turn 1");
+
+	// Turn 2: let the child finish during Turn 2 so its completion entry lands after turn2User,
+	// then turn_end appends a compaction draft with firstKeptEntryId = turn2User.id (dropping Turn 1's Agent launch row while keeping the completion entry).
+	h.setResponses([
+		async () => {
+			releaseChild.resolve();
+			await childDone.promise;
+			return fauxAssistantMessage("TURN2-DONE");
+		},
+		fauxAssistantMessage("AFTER-COMPACTION-COMPLETION"),
+	]);
+	await host?.submit("after-launch");
+	expect(compacted).toBe(true);
+	await host?.settle();
+
+	const entries = manager.getBranch();
+	expect(entries.some((e) => e.type === "compaction")).toBe(true);
+	expect(entries.some((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE)).toBe(true);
+
+	if (!host) throw new Error("host");
+	const liveScreen = visibleChatLines(host).join("\n");
+	// Turn 1's Agent launch row was compacted away, yet the standalone completion row is visible live.
+	expect(liveScreen).not.toContain("launch turn 1");
+	expect(liveScreen).toContain("compacted-child");
+
+	// Reload reproduces the standalone completion row.
+	const sessionFile = manager.getSessionFile() as string;
+	await host.dispose();
+	host = undefined;
+	await openInteractive([compactToolsExtension, await stack.subagents(), routerFactory], {
+		cwd,
+		sessionManager: SessionManager.open(sessionFile),
+	});
+	if (!host) throw new Error("host");
+	const replayScreen = visibleChatLines(host).join("\n");
+	expect(replayScreen).toContain("compacted-child");
+}, 20_000);

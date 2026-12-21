@@ -461,7 +461,9 @@ describe("completion presentation entry", () => {
 
 		// Exactly one full model delivery with both completions in details and display: true.
 		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
-		const [sent] = pi.sendMessage.mock.calls[0] as [{ content: string; display: boolean; details: NotificationDetails }];
+		const [sent] = pi.sendMessage.mock.calls[0] as [
+			{ content: string; display: boolean; details: NotificationDetails },
+		];
 		expect(sent.display).toBe(true);
 		expect(sent.details.others).toHaveLength(1);
 		const succeededDesc = persisted[0]!.details.description;
@@ -524,23 +526,34 @@ describe("completion presentation entry", () => {
 
 		// Simulate a boundary compaction entry in sessionManager.getBranch() without firing session_compact.
 		let branch: unknown[] = [
-			{ id: "e1", type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call-dropped" }] } },
-			{ id: "e2", type: "message", message: { role: "toolResult", toolCallId: "call-dropped", details: { agentId: completion.agentId } } },
+			{
+				id: "e1",
+				type: "message",
+				message: { role: "assistant", content: [{ type: "toolCall", id: "call-dropped" }] },
+			},
+			{
+				id: "e2",
+				type: "message",
+				message: { role: "toolResult", toolCallId: "call-dropped", details: { agentId: completion.agentId } },
+			},
 			{ id: "e3", type: "message", message: { role: "user", content: "next" } },
 			{ id: "c1", type: "compaction", firstKeptEntryId: "e3" },
 		];
 		const baseCtx = makeCtx();
-		await handlers.get("session_start")?.({}, {
-			...baseCtx,
-			hasUI: true,
-			mode: "tui",
-			ui: {
-				...baseCtx.ui,
-				onTerminalInput: vi.fn(() => () => {}),
-				addAutocompleteProvider: vi.fn(),
+		await handlers.get("session_start")?.(
+			{},
+			{
+				...baseCtx,
+				hasUI: true,
+				mode: "tui",
+				ui: {
+					...baseCtx.ui,
+					onTerminalInput: vi.fn(() => () => {}),
+					addAutocompleteProvider: vi.fn(),
+				},
+				sessionManager: { ...baseCtx.sessionManager, getBranch: () => branch },
 			},
-			sessionManager: { ...baseCtx.sessionManager, getBranch: () => branch },
-		});
+		);
 		// Re-register row after session_start (which clears router) to simulate live row registered before boundary compaction.
 		agentTool.renderResult(
 			{ content: [{ type: "text", text: "" }], details: { agentId: completion.agentId, status: "background" } },
@@ -570,12 +583,29 @@ describe("completion presentation entry", () => {
 		expect(renderer({ data: completion }, { expanded: false }, theme)).toBeUndefined();
 		expect(keptInvalidate).toHaveBeenCalledTimes(1);
 
-		// Also retained via toolResult match.
+		// Also retained via toolResult match (both toolCallId and details.agentId), non-message entries skipped, non-matching assistant blocks skipped, null firstKeptEntryId, and no-compaction branch.
 		branch = [
-			{ id: "c1", type: "compaction", firstKeptEntryId: "e5" },
-			{ id: "e5", type: "message", message: { role: "toolResult", toolCallId: "call-kept", details: {} } },
+			{ id: "c1", type: "compaction", firstKeptEntryId: null },
+			{ id: "x1", type: "custom", customType: "other" },
+			{ id: "a1", type: "message", message: { role: "assistant", content: [{ type: "text", text: "hi" }] } },
+			{
+				id: "e5",
+				type: "message",
+				message: { role: "toolResult", toolCallId: "other-call", details: { agentId: completion.agentId } },
+			},
 		];
 		expect(visibleCheck?.(completion)).toBe(false);
+
+		branch = [{ id: "e1", type: "message", message: { role: "user", content: "no compaction yet" } }];
+		expect(visibleCheck?.(completion)).toBe(false);
+
+		// Also cover completionEntries with stoppedByForId returning "parent" and router.getCompletion returning stoppedBy.
+		const withStop = completionEntries("c-parent", completion.details, () => "parent");
+		expect(withStop[0]?.stoppedBy).toBe("parent");
+		const stopRouter = new CompletionPresentationRouter();
+		stopRouter.registerRow(completion.agentId, "row-1", vi.fn());
+		expect(stopRouter.route(withStop[0]!)).toBe(true);
+		expect(stopRouter.getCompletion(completion.agentId)?.stoppedBy).toBe("parent");
 
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
@@ -625,7 +655,9 @@ describe("completion presentation entry", () => {
 		const userRendered = msgRenderer({ details: userStoppedDetails, content }, { expanded: false }, theme);
 		expect(userRendered?.render(120).join("\n")).toContain("stopped by user");
 		// Non-string content or content without <task-id> tag handled gracefully.
-		expect(msgRenderer({ details: stoppedDetails, content: undefined }, { expanded: false }, theme)?.render(120).join("\n")).toContain("stopped by user");
+		expect(
+			msgRenderer({ details: stoppedDetails, content: undefined }, { expanded: false }, theme)?.render(120).join("\n"),
+		).toContain("stopped by user");
 		expect(
 			msgRenderer(
 				{ details: stoppedDetails, content: "stopped by the parent with stop_subagent" },
@@ -637,7 +669,10 @@ describe("completion presentation entry", () => {
 		).toContain("stopped by parent (stop_subagent)");
 		expect(
 			msgRenderer(
-				{ details: stoppedDetails, content: "<task-id>stop-parent-1</task-id> stopped by the parent with stop_subagent" },
+				{
+					details: stoppedDetails,
+					content: "<task-id>stop-parent-1</task-id> stopped by the parent with stop_subagent",
+				},
 				{ expanded: false },
 				theme,
 			)
