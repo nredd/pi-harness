@@ -119,6 +119,17 @@ test("a hidden member repaints its active head across suspension and rejoin", as
 	resetGrouping({ repaint: false });
 });
 
+test("active membership stays fast as a long run grows", () => {
+	resetGrouping({ repaint: false });
+	const started = performance.now();
+	for (let index = 0; index < 8000; index++) {
+		const member = beginTool(`long-${index}`, "read", {});
+		if (index > 0) assert.ok(activeGroup(member));
+	}
+	assert.ok(performance.now() - started < 5000);
+	resetGrouping({ repaint: false });
+});
+
 test("two consecutive compact calls form a group", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", { path: "a.ts" });
