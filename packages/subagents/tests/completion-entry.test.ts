@@ -438,6 +438,70 @@ describe("completion presentation entry", () => {
 		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 
+	it("partial presentation write fallback renders only completions without a usable entry, live and on replay", async () => {
+		const persisted: CompletionEntryData[] = [];
+		const { pi, handlers, entryRenderers } = await boot(true, 2, {
+			onAppendEntry: (_type, data, callIndex) => {
+				if (callIndex === 1) throw new Error("disk full");
+				persisted.push(data as CompletionEntryData);
+			},
+		});
+		const msgRendererCall = pi.registerMessageRenderer.mock.calls.find(
+			([type]: unknown[]) => type === "subagent-notification",
+		);
+		const msgRenderer = msgRendererCall?.[1] as (
+			msg: { details?: unknown; content?: unknown },
+			opts: { expanded: boolean },
+			theme: unknown,
+		) => { render(w: number): string[] } | undefined;
+		const entryRenderer = entryRenderers.get(COMPLETION_ENTRY_TYPE);
+		expect(msgRenderer).toBeDefined();
+		expect(entryRenderer).toBeDefined();
+		expect(persisted).toHaveLength(1);
+
+		// Exactly one full model delivery with both completions in details and display: true.
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [sent] = pi.sendMessage.mock.calls[0] as [{ content: string; display: boolean; details: NotificationDetails }];
+		expect(sent.display).toBe(true);
+		expect(sent.details.others).toHaveLength(1);
+		const succeededDesc = persisted[0]!.details.description;
+		const failedDesc = sent.details.others![0]!.description;
+
+		const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+
+		// Live: fallback subagent-notification renders ONLY the failed completion (no duplicate for succeeded).
+		const liveFallback = msgRenderer({ details: sent.details, content: sent.content }, { expanded: false }, theme);
+		const liveText = liveFallback?.render(120).join("\n") ?? "";
+		expect(liveText).not.toContain(succeededDesc);
+		expect(liveText).toContain(failedDesc);
+
+		// Multi-failure batch (3 items, 1 succeeded, 2 failed) keeps both unpresented items.
+		const extraFailed = { ...sent.details.others![0]!, id: "c-fail", description: "third-failed" };
+		const multiFallback = msgRenderer(
+			{ details: { ...sent.details, others: [...sent.details.others!, extraFailed] } },
+			{ expanded: false },
+			theme,
+		);
+		const multiText = multiFallback?.render(120).join("\n") ?? "";
+		expect(multiText).not.toContain(succeededDesc);
+		expect(multiText).toContain(failedDesc);
+		expect(multiText).toContain("third-failed");
+
+		// When all items in a message were already presented, fallback returns undefined.
+		expect(msgRenderer({ details: persisted[0]!.details }, { expanded: false }, theme)).toBeUndefined();
+
+		// Replay: session_switch clears live state; persisted entry renders first, then message renders only the failed item.
+		await handlers.get("session_switch")?.({ reason: "new" });
+		const replayEntry = entryRenderer?.({ data: persisted[0] }, { expanded: false }, theme);
+		expect(replayEntry?.render(120).join("\n")).toContain(succeededDesc);
+		const replayFallback = msgRenderer({ details: sent.details, content: sent.content }, { expanded: false }, theme);
+		const replayText = replayFallback?.render(120).join("\n") ?? "";
+		expect(replayText).not.toContain(succeededDesc);
+		expect(replayText).toContain(failedDesc);
+
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
 	it("answers BLOCK_ROWS_QUERY_EVENT with a joinable predicate for Agent", async () => {
 		const { busHandlers, handlers } = await boot(true, 1);
 		const listener = busHandlers.get(BLOCK_ROWS_QUERY_EVENT);

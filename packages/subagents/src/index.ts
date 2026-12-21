@@ -765,7 +765,9 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// Core collapses a custom message to this renderer's first line and draws the
 	// ▸/▾ gutter itself; see ui/notification-view.ts.
 	pi.registerMessageRenderer<NotificationDetails>("subagent-notification", (message, { expanded }, theme) => {
-		const d = message.details;
+		const raw = message.details;
+		if (!raw) return undefined;
+		const d = completionRouter.filterUnpresented(raw);
 		if (!d) return undefined;
 		if (!expanded && !d.others?.length) {
 			const record = manager.getRecord(d.id) ?? manager.getEvictedNote(d.id);
@@ -796,6 +798,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	);
 	pi.registerEntryRenderer<CompletionEntryData>(COMPLETION_ENTRY_TYPE, (entry, renderOptions, theme) => {
 		if (!isCompletionEntryData(entry.data)) return undefined;
+		completionRouter.markPresented(entry.data.details);
 		if (completionRouter.route(entry.data)) return undefined;
 		return renderNotification(entry.data.details, renderOptions.expanded, theme, showCost);
 	});
@@ -945,6 +948,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				for (const data of completionEntries(completionId, message.details)) {
 					try {
 						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+						completionRouter.markPresented(data.details);
 					} catch (err) {
 						presentationFailed = true;
 						emitDiagnostic(

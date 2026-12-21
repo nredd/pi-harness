@@ -126,9 +126,33 @@ export function isCompletionEntryData(value: unknown): value is CompletionEntryD
  *   renderer returns `undefined` so stock Pi adds no entry row and no Spacer.
  * - Otherwise, the entry renderer falls back to a standalone notification block.
  */
+function completionFingerprint(d: NotificationDetails): string {
+	return `${d.id}\0${d.status}\0${d.durationMs}\0${d.totalTokens}\0${d.turnCount}\0${d.toolUses}`;
+}
+
 export class CompletionPresentationRouter {
 	private readonly rows = new Map<string, Map<string, () => void>>();
 	private readonly completions = new Map<string, CompletionEntryData>();
+	private readonly presented = new Set<string>();
+
+	/** Record that `details` has a usable `subagents:completion` presentation entry. */
+	markPresented(details: NotificationDetails): void {
+		this.presented.add(completionFingerprint(details));
+	}
+
+	/**
+	 * Filter a `subagent-notification` batch down to completions that do NOT already have a usable
+	 * presentation entry. Returns `undefined` when every completion in the batch is already presented.
+	 */
+	filterUnpresented(details: NotificationDetails): NotificationDetails | undefined {
+		const { others, ...head } = details;
+		const all = [head, ...(others ?? [])];
+		const remaining = all.filter((item) => !this.presented.has(completionFingerprint(item)));
+		if (remaining.length === 0) return undefined;
+		if (remaining.length === all.length) return details;
+		const [first, ...rest] = remaining;
+		return rest.length > 0 ? { ...first!, others: rest } : first!;
+	}
 
 	/** Record a visible `Agent` row's invalidate callback for `agentId`, keyed by stable `rowKey` (`toolCallId`). */
 	registerRow(agentId: string, rowKey: string, invalidate: () => void): void {
@@ -174,5 +198,6 @@ export class CompletionPresentationRouter {
 	clear(): void {
 		this.rows.clear();
 		this.completions.clear();
+		this.presented.clear();
 	}
 }
