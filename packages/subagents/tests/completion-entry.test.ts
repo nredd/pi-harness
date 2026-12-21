@@ -1,4 +1,3 @@
-import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable } from "@nredd/pi-compact-tools/row";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as AgentRunnerModule from "../src/agent-runner.ts";
 import { runAgent } from "../src/agent-runner.ts";
@@ -9,7 +8,7 @@ import {
 	completionEntries,
 	isCompletionEntryData,
 } from "../src/completion-entry.ts";
-import { ENTRY_RENDERERS_QUERY_EVENT } from "../src/events.ts";
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable, ENTRY_RENDERERS_QUERY_EVENT } from "../src/events.ts";
 import subagentsExtension from "../src/index.ts";
 import type { NotificationDetails } from "../src/types.ts";
 import { bootPi, ctx as makeCtx } from "./fixtures/boot-extension.ts";
@@ -446,6 +445,7 @@ describe("completion presentation entry", () => {
 
 		// Invalid query payloads are ignored.
 		listener?.(null);
+		listener?.("bad");
 		listener?.({ version: 2 });
 
 		const registered = new Map<string, BlockRowJoinable>();

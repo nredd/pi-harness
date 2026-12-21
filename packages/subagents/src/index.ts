@@ -33,7 +33,7 @@ import {
 	Spacer,
 	Text,
 } from "@earendil-works/pi-tui";
-import { BLOCK_ROWS_QUERY_EVENT, indentedRow, isBlockRowsQuery, isExportCall } from "@nredd/pi-compact-tools/row";
+import { indentedRow, isExportCall } from "@nredd/pi-compact-tools/row";
 import { nanoid } from "nanoid";
 import { Type } from "typebox";
 import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
@@ -122,7 +122,9 @@ import {
 import { readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
 import { errorMessage } from "./error-message.ts";
 import {
+	BLOCK_ROWS_QUERY_EVENT,
 	ENTRY_RENDERERS_QUERY_EVENT,
+	isBlockRowsQuery,
 	isEntryRenderersQuery,
 	isStepsSnapshot,
 	isTasksChangedPayload,

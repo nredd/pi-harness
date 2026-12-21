@@ -44,6 +44,40 @@ export function isEntryRenderersQuery(value: unknown): value is EntryRenderersQu
 	);
 }
 
+/**
+ * Channel queried by compact-tools to discover custom-rendered tools whose quiet rows can join a
+ * painted activity block. Copied verbatim per package to preserve package independence.
+ */
+export const BLOCK_ROWS_QUERY_EVENT = "pi-harness:block-rows:v1:query";
+
+/** Context passed to a block-row tool's `joinable` predicate, live or during history replay. */
+export interface BlockRowJoinContext {
+	toolName: string;
+	toolCallId?: string;
+	args?: unknown;
+	isError: boolean;
+	isPartial?: boolean;
+	expanded?: boolean;
+	result?: { content?: readonly unknown[]; details?: unknown };
+	state?: unknown;
+}
+
+/** Predicate returning `true` only while the tool's row is quiet and may join a block. */
+export type BlockRowJoinable = (context: BlockRowJoinContext) => boolean;
+
+/** Payload emitted on {@link BLOCK_ROWS_QUERY_EVENT}. */
+export interface BlockRowsQuery {
+	version: 1;
+	register(toolName: string, joinable: BlockRowJoinable): void;
+}
+
+/** Narrow an untrusted bus payload to the v1 {@link BlockRowsQuery}. */
+export function isBlockRowsQuery(value: unknown): value is BlockRowsQuery {
+	if (typeof value !== "object" || value === null) return false;
+	const candidate = value as Partial<BlockRowsQuery>;
+	return candidate.version === 1 && typeof candidate.register === "function";
+}
+
 /** Channel emitted to request opening a Fleet Deck overlay or focusing the task drawer. */
 export const UI_OPEN_EVENT = "pi-harness:ui:v1:open";
 
