@@ -39,6 +39,7 @@ export class InspectorView implements Component {
 	reset(): void {
 		this.scroll = 0;
 		this.flash = "";
+		this.copying++;
 	}
 
 	invalidate(): void {
@@ -90,10 +91,13 @@ export class InspectorView implements Component {
 		const mine = ++this.copying;
 		try {
 			await this.o.onCopy(text);
+			if (mine !== this.copying) return;
 			this.flash = "Copied";
 		} catch (error) {
-			this.flash = `Copy failed: ${(error as Error).message}`.replace(/\s+/g, " ");
+			if (mine !== this.copying) return;
+			const message = error instanceof Error ? error.message : String(error);
+			this.flash = `Copy failed: ${message}`.replace(/\s+/g, " ");
 		}
-		if (mine === this.copying) this.o.requestRender();
+		this.o.requestRender();
 	}
 }

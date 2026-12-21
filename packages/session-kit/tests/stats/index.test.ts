@@ -5,6 +5,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { realClock } from "../../src/clock.ts";
 import { defaultConfig } from "../../src/config.ts";
+import { INSPECTOR_OPEN_EVENT, type InspectorOpenPayload } from "../../src/inspector-client.ts";
 import { register } from "../../src/stats/index.ts";
 import { assistantLine, at, sessionFile } from "../fixtures/stats/fixtures.ts";
 import { codexMeta, codexTokenCount, limits, writeLines } from "../fixtures/stats/harness/fixtures.ts";
@@ -123,6 +124,51 @@ describe("/stats command", () => {
 		expect(stderr).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable\n");
 		expect(ctx.ui.notify).not.toHaveBeenCalled();
 		expect(custom).not.toHaveBeenCalled();
+	});
+
+	it("reports a loading error to the inspector in TUI mode when claimed, and preserves json and rpc routing", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		let handler: Any;
+		const opened: { title: string; body: string }[] = [];
+		const emit = vi.fn((event: string, raw: unknown) => {
+			if (event !== INSPECTOR_OPEN_EVENT) return;
+			const payload = raw as InspectorOpenPayload;
+			opened.push({ title: payload.title, body: payload.body });
+			payload.claim({ update() {}, close() {}, closed: Promise.resolve() });
+		});
+		register(
+			{ registerCommand: (_n: string, c: Any) => (handler = c.handler), events: { emit }, sendMessage: vi.fn() } as Any,
+			defaultConfig(),
+			{ homeDir: join(dir, "home"), clock },
+		);
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			cwd: dir,
+			modelRegistry: { getAll: vi.fn(() => []) },
+			ui: { notify: vi.fn(), setStatus: vi.fn(), custom: vi.fn() },
+		};
+		await handler("", ctx);
+		expect(opened).toEqual([{ title: "/stats", body: "/stats: clock unavailable" }]);
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("session-kit:stats", undefined);
+
+		const json = setup("json", { homeDir: join(dir, "home"), clock });
+		await json.run("");
+		expect(json.sendMessage).toHaveBeenCalledWith(
+			{ customType: "session-kit:stats", content: "/stats: clock unavailable", display: true },
+			{ triggerTurn: false },
+		);
+		expect(json.ctx.ui.notify).not.toHaveBeenCalled();
+
+		const rpc = setup("rpc", { homeDir: join(dir, "home"), clock });
+		await rpc.run("");
+		expect(rpc.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable", "error");
 	});
 
 	it("reports a loading error as a TUI notice and clears the loading status", async () => {
