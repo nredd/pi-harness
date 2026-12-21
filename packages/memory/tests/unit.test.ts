@@ -2063,6 +2063,15 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(hooks.context({ messages }, {})).toBeUndefined();
 	});
 
+	test("per-turn notes contain no memory tool usage instructions", async () => {
+		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "only data", "utf-8");
+		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "hi" }, {});
+		const block = hooks.context({ messages: [{ role: "user", content: "hi" }] }, {}).messages[0].content;
+		expect(block).not.toContain("Use the memory_write tool");
+		expect(block).not.toContain('If someone says "remember this,"');
+	});
+
 	test("per-turn block precedes the run trigger even with a trailing custom reminder", async () => {
 		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "request notes", "utf-8");
