@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { sandboxAgentDir } from "../src/sandbox.ts";
@@ -9,7 +9,12 @@ import { makeTestTempDir } from "../src/temp-dir.ts";
 
 test("real web empty search diagnostics stay out of the next request", async ({ onTestFinished }) => {
 	const sandbox = sandboxAgentDir();
-	onTestFinished(() => sandbox.restore());
+	vi.stubEnv("PI_ALLOW_BROWSER_COOKIES", "0");
+	vi.stubEnv("FEYNMAN_ALLOW_BROWSER_COOKIES", "0");
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+		sandbox.restore();
+	});
 	writeFileSync(join(sandbox.dir, "web-search.json"), "{}\n");
 	const { default: webAccess } = await import("../../web-access/src/index.ts");
 	const root = makeTestTempDir("transcript-audit-pw-", onTestFinished);
@@ -45,6 +50,17 @@ test("real web empty search diagnostics stay out of the next request", async ({ 
 		expect(host.viewport().join("\n")).toContain("synthetic-answer");
 		await host.harness.session.reload();
 		expect(JSON.stringify(host.harness.session.messages)).not.toContain("No stored search results");
+		let accountRequest = "";
+		host.harness.setResponses([
+			(context) => {
+				accountRequest = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-account-answer");
+			},
+		]);
+		await host.submit("/google-account");
+		expect(host.viewport().join("\n")).toContain("browser cookie access is disabled");
+		expect(accountRequest).toContain("browser cookie access is disabled");
+		expect(readFileSync(file, "utf8")).toContain("google-account");
 	} finally {
 		await host.dispose();
 	}
