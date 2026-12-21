@@ -11,8 +11,8 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 import subagents from "../../packages/subagents/src/index.ts";
+import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 test("subagents S21: get_subagent_result, steer_subagent, stop_subagent render tool rows, persist, and enter next request", async () => {
 	const stack = await GoalStack.create();

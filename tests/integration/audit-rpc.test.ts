@@ -4,7 +4,7 @@ import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { expect, test } from "vitest";
-import { GoalStack } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { IntegrationStack as GoalStack } from "./support.ts";
 
 const notify = (needle: string) => (o: { lines: Record<string, unknown>[] }) =>
 	o.lines.some((line) => line.method === "notify" && String(line.message).includes(needle));

@@ -16,7 +16,7 @@ import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-tes
 import { afterEach, expect, test, vi } from "vitest";
 import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
 import planModeExtension from "../../packages/plan-mode/src/index.ts";
-import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;

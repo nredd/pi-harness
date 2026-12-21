@@ -10,8 +10,8 @@ import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness"
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
+import { IntegrationStack as GoalStack, tool } from "./support.ts";
 
 for (const mode of ["text", "json"] as const) {
 	test(`subagents S3 real-clock ${mode} mode: runPrintMode returns at parent reply before background child completes`, async () => {

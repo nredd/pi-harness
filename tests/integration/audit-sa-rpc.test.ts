@@ -10,8 +10,8 @@ import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 import { createSubagentsExtension } from "../../packages/subagents/src/index.ts";
+import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 const endCount = (o: { lines: Record<string, unknown>[] }) =>
 	o.lines.filter((line) => line.type === "agent_end").length;

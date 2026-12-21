@@ -12,7 +12,7 @@ import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
-import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
+import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 

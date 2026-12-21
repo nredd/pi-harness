@@ -22,10 +22,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { afterEach, expect, test, vi } from "vitest";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import compactToolsExtension from "../../packages/compact-tools/src/index.ts";
-import { deferred, GoalStack, tool } from "../../packages/session-kit/tests/host/goal-support.ts";
 import { COMPLETION_ENTRY_TYPE, type CompletionEntryData } from "../../packages/subagents/src/completion-entry.ts";
+import { deferred, IntegrationStack as GoalStack, tool } from "./support.ts";
 
 let stack: GoalStack;
 let host: InteractiveHarness | undefined;
@@ -355,3 +356,210 @@ for (const mode of ["text", "json"] as const) {
 		harness.cleanup();
 	});
 }
+
+describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
+	test("stock RPC with both compact-tools and subagents keeps display:true and appends no completion entry", async () => {
+		stack = await GoalStack.create();
+		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+		if (!child) throw new Error("child");
+		child.setResponses([fauxAssistantMessage("RPC-CHILD-RESULT")]);
+
+		const completed = deferred<void>();
+		const observe: ExtensionFactory = (pi) => {
+			pi.events.on("subagents:completed", () => completed.resolve());
+		};
+
+		const cwd = join(stack.home.root, "repo");
+		mkdirSync(cwd, { recursive: true });
+		const sessionManager = SessionManager.inMemory(cwd);
+		const subagentsFactory = await stack.subagents();
+		const routerFactory = stack.router([{ provider: "kid", id: "child" }]);
+
+		const h = await createHarness({
+			cwd,
+			...stack.prepareModels(),
+			useModelRuntimeStream: true,
+			sessionManager,
+			extensionFactories: [compactToolsExtension, subagentsFactory, routerFactory, observe],
+		});
+
+		try {
+			h.setResponses([
+				tool("Agent", {
+					subagent_type: "general-purpose",
+					description: "RPC background job",
+					prompt: "say hi",
+					model: "kid/child",
+					run_in_background: true,
+				}),
+				async () => {
+					await completed.promise;
+					return fauxAssistantMessage("Started background agent.");
+				},
+				fauxAssistantMessage("Noted RPC child result."),
+			]);
+
+			const { lines } = await runStockRpc(h, [
+				{
+					message: "run bg agent",
+					settled: ({ lines: frames }) =>
+						frames.some(
+							(f) =>
+								f.type === "message_end" &&
+								typeof f.message === "object" &&
+								f.message !== null &&
+								(f.message as { role?: string; content?: unknown[] }).role === "assistant" &&
+								JSON.stringify((f.message as { content?: unknown[] }).content).includes("Noted RPC child result."),
+						),
+				},
+			]);
+
+			const entries = sessionManager.getBranch();
+			const completionEntries = entries.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE);
+			expect(completionEntries).toHaveLength(0);
+
+			const notifications = entries.filter(
+				(e) => e.type === "custom_message" && e.customType === "subagent-notification",
+			);
+			expect(notifications).toHaveLength(1);
+			expect((notifications[0] as { display?: boolean }).display).toBe(true);
+
+			const extraCompletionFrames = lines.filter(
+				(f) =>
+					f.type === "entry_appended" &&
+					typeof f.entry === "object" &&
+					f.entry !== null &&
+					(f.entry as { customType?: string }).customType === COMPLETION_ENTRY_TYPE,
+			);
+			expect(extraCompletionFrames).toHaveLength(0);
+
+			const notificationFrames = lines.filter(
+				(f) =>
+					f.type === "message_end" &&
+					typeof f.message === "object" &&
+					f.message !== null &&
+					(f.message as { customType?: string }).customType === "subagent-notification",
+			);
+			expect(notificationFrames).toHaveLength(1);
+			expect((notificationFrames[0] as { message?: { display?: boolean } }).message?.display).toBe(true);
+		} finally {
+			await h.session.dispose();
+			h.cleanup();
+		}
+	});
+
+	test("stock TUI with /compact-tools group off keeps display:true and restores Option B on group on", async () => {
+		stack = await GoalStack.create();
+		const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+		if (!child) throw new Error("child");
+		child.setResponses([fauxAssistantMessage("TUI-CHILD-ONE"), fauxAssistantMessage("TUI-CHILD-TWO")]);
+
+		let completedCount = 0;
+		const firstDone = deferred<void>();
+		const secondDone = deferred<void>();
+		const observe: ExtensionFactory = (pi) => {
+			pi.events.on("subagents:completed", () => {
+				completedCount += 1;
+				if (completedCount === 1) firstDone.resolve();
+				if (completedCount === 2) secondDone.resolve();
+			});
+		};
+
+		const cwd = join(stack.home.root, "repo");
+		mkdirSync(cwd, { recursive: true });
+		const sessionManager = SessionManager.inMemory(cwd);
+		const subagentsFactory = await stack.subagents();
+		const routerFactory = stack.router([{ provider: "kid", id: "child" }]);
+
+		const opened = await createInteractiveHarness({
+			cwd,
+			columns: 120,
+			rows: 40,
+			...stack.prepareModels(),
+			useModelRuntimeStream: true,
+			allowedToolNames: ["Agent", "get_subagent_result"],
+			sessionManager,
+			extensionFactories: [compactToolsExtension, subagentsFactory, routerFactory, observe],
+		});
+		host = opened;
+		const h = opened.harness;
+
+		// Turn grouping off via the real /compact-tools command.
+		await h.session.prompt("/compact-tools group off");
+
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "TUI job while grouping off",
+				prompt: "first",
+				model: "kid/child",
+				run_in_background: true,
+			}),
+			async () => {
+				await firstDone.promise;
+				return fauxAssistantMessage("Started first.");
+			},
+			fauxAssistantMessage("Got first."),
+		]);
+
+		await h.session.prompt("run first");
+		await firstDone.promise;
+		await vi.waitFor(
+			() => {
+				const msgs = sessionManager
+					.getBranch()
+					.filter((e) => e.type === "custom_message" && e.customType === "subagent-notification");
+				expect(msgs).toHaveLength(1);
+			},
+			{ timeout: 10000 },
+		);
+
+		const entriesAfterFirst = sessionManager.getBranch();
+		expect(entriesAfterFirst.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE)).toHaveLength(
+			0,
+		);
+		const firstNotif = entriesAfterFirst.find(
+			(e) => e.type === "custom_message" && e.customType === "subagent-notification",
+		) as { display?: boolean } | undefined;
+		expect(firstNotif?.display).toBe(true);
+
+		// Turn grouping back on and verify Option B resumes.
+		await h.session.prompt("/compact-tools group on");
+
+		h.setResponses([
+			tool("Agent", {
+				subagent_type: "general-purpose",
+				description: "TUI job while grouping on",
+				prompt: "second",
+				model: "kid/child",
+				run_in_background: true,
+			}),
+			async () => {
+				await secondDone.promise;
+				return fauxAssistantMessage("Started second.");
+			},
+			fauxAssistantMessage("Got second."),
+		]);
+
+		await h.session.prompt("run second");
+		await secondDone.promise;
+		await vi.waitFor(
+			() => {
+				const msgs = sessionManager
+					.getBranch()
+					.filter((e) => e.type === "custom_message" && e.customType === "subagent-notification");
+				expect(msgs).toHaveLength(2);
+			},
+			{ timeout: 10000 },
+		);
+
+		const entriesAfterSecond = sessionManager.getBranch();
+		expect(
+			entriesAfterSecond.filter((e) => e.type === "custom" && e.customType === COMPLETION_ENTRY_TYPE),
+		).toHaveLength(1);
+		const notifications = entriesAfterSecond.filter(
+			(e) => e.type === "custom_message" && e.customType === "subagent-notification",
+		) as Array<{ display?: boolean }>;
+		expect(notifications[1]?.display).toBe(false);
+	});
+});

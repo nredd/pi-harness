@@ -10,10 +10,7 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
-import {
-	onlyFeatures,
-	runPrintCapture,
-} from "../../packages/session-kit/tests/host/transcript-audit/transcript-audit-k4-more-support.ts";
+import { onlyFeatures, runPrintCapture } from "./support.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
