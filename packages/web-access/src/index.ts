@@ -2738,7 +2738,7 @@ export default function (pi: ExtensionAPI) {
 			handler: async (_args, ctx) => {
 				if (!isBrowserCookieAccessAllowed()) {
 					const text = `Gemini Web browser cookie access is disabled. Set allowBrowserCookies: true in ${WEB_SEARCH_CONFIG_PATH} to enable it.`;
-					const claimed = openInspector(pi, ctx, { title: "Google account", body: text });
+					openInspector(pi, ctx, { title: "Google account", body: text });
 					pi.sendMessage(
 						{
 							customType: "google-account",
@@ -2748,7 +2748,7 @@ export default function (pi: ExtensionAPI) {
 									text,
 								},
 							],
-							display: !claimed,
+							display: true,
 							details: { available: false, cookieAccessAllowed: false },
 						},
 						{ triggerTurn: true, deliverAs: "followUp" },
@@ -2764,12 +2764,12 @@ export default function (pi: ExtensionAPI) {
 					const text = diagnostic
 						? `Gemini Web is unavailable: ${diagnostic}${attempted ? ` Attempted browser profiles: ${attempted}.` : ""}`
 						: "Gemini Web is unavailable. Sign into gemini.google.com in a supported Chromium-based browser.";
-					const claimed = openInspector(pi, ctx, { title: "Google account", body: text });
+					openInspector(pi, ctx, { title: "Google account", body: text });
 					pi.sendMessage(
 						{
 							customType: "google-account",
 							content: [{ type: "text", text }],
-							display: !claimed,
+							display: true,
 							details: { available: false, cookieAccessAllowed: true, diagnostic, cookieDiagnostic: diagnosticDetails },
 						},
 						{ triggerTurn: true, deliverAs: "followUp" },
@@ -2781,13 +2781,13 @@ export default function (pi: ExtensionAPI) {
 				const text = email
 					? `Active Google account: ${email}`
 					: "Gemini Web is available, but the active Google account could not be determined.";
-				const claimed = openInspector(pi, ctx, { title: "Google account", body: text });
+				openInspector(pi, ctx, { title: "Google account", body: text });
 
 				pi.sendMessage(
 					{
 						customType: "google-account",
 						content: [{ type: "text", text }],
-						display: !claimed,
+						display: true,
 						details: { available: true, email: email ?? null },
 					},
 					{ triggerTurn: true, deliverAs: "followUp" },

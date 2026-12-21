@@ -341,14 +341,23 @@ test("curator and google reports use the inspector while retaining RPC and headl
 	h.cookieAccess.mockReturnValue(false);
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toContain("cookie access is disabled");
-	expect(sent(fake).display).toBe(false);
+	expect(sent(fake).display).toBe(true);
 	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
 	h.cookieAccess.mockReturnValue(true);
 	await fake.commands.get("google-account").handler("", tui);
 	expect(reports.at(-1)?.body).toContain("Gemini Web is unavailable");
+	expect(sent(fake).display).toBe(true);
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
 	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
+	h.getActiveGoogleEmail.mockResolvedValue("me@example.test");
 	await fake.commands.get("google-account").handler("", tui);
-	expect(reports.at(-1)?.body).toContain("Google account");
+	expect(reports.at(-1)?.body).toBe("Active Google account: me@example.test");
+	expect(sent(fake)).toMatchObject({
+		customType: "google-account",
+		display: true,
+		details: { available: true, email: "me@example.test" },
+	});
+	expect(fake.messages.at(-1)?.options.triggerTurn).toBe(true);
 	for (const mode of ["rpc", "print"]) {
 		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
 		await fake.commands.get("google-account").handler("", ctx);
