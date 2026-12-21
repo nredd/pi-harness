@@ -26,17 +26,20 @@ describe("report fallback routing", () => {
 		expect(stderr).not.toHaveBeenCalled();
 	});
 
-	it("routes print errors to stderr and preserves ordered fallback notices", () => {
+	it("routes print errors and warnings to stderr and preserves ordered fallback notices", () => {
 		const notify = vi.fn();
+		const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		const pi = { events: { emit: vi.fn() } } as unknown as ExtensionAPI;
 		const ctx = { mode: "print", hasUI: false, ui: { notify } } as unknown as ExtensionContext;
 		report(pi, ctx, "title", "error", "error", undefined, "example");
+		report(pi, ctx, "title", "warn", "warning", undefined, "example");
 		report(pi, ctx, "title", "combined", "warning", [
 			["first", "warning"],
 			["second", "info"],
 		]);
-		expect(stderr).toHaveBeenCalledWith("error\n");
+		expect(stderr.mock.calls).toEqual([["error\n"], ["warn\n"]]);
+		expect(stdout).not.toHaveBeenCalled();
 		expect(notify.mock.calls).toEqual([
 			["first", "warning"],
 			["second", "info"],

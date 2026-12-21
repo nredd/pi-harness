@@ -352,9 +352,9 @@ test("curator and google reports use the inspector while retaining RPC and headl
 	for (const mode of ["rpc", "print"]) {
 		const ctx = makeCtx({ mode, hasUI: mode === "rpc" });
 		await fake.commands.get("google-account").handler("", ctx);
-		expect(sent(fake).display).toBe(true);
+		expect(sent(fake)).toMatchObject({ customType: "google-account", display: true });
 		await fake.commands.get("curator").handler("off", ctx);
-		expect(sent(fake).display).toBe(true);
+		expect(sent(fake)).toMatchObject({ customType: "curator-config", display: true });
 		await fake.commands.get("curator").handler("unknown", ctx);
 		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Unknown option"), "error");
 	}

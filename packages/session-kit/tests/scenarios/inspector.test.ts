@@ -122,9 +122,19 @@ it("idle: open, scroll to the last row, copy, close, reopen, focus returns", asy
 
 it("repeated open replaces the report and retires the earlier handle", async () => {
 	const rig = await start();
-	const first = await open(rig, { title: "One", body: "first", copyText: "raw-one" });
-	const second = await open(rig, { title: "Two", body: "second" });
+	const first = await open(rig, {
+		title: "One",
+		body: Array.from({ length: 40 }, (_, i) => `first-${i + 1}`).join("\n"),
+		copyText: "raw-one",
+	});
+	await fixture.key(END);
+	expect(screen()).toContain("first-40");
+	const second = await open(rig, {
+		title: "Two",
+		body: ["second", ...Array.from({ length: 39 }, (_, i) => `two-${i + 2}`)].join("\n"),
+	});
 	expect(screen()).toContain("Two");
+	expect(screen()).toContain("second");
 	await first.closed;
 	first.update({ body: "stale" });
 	first.close();
