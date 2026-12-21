@@ -1979,7 +1979,9 @@ describe("KV cache stability: memory snapshot", () => {
 			{},
 		);
 		expect(result1).toBeUndefined();
-		expect(JSON.stringify(hooks.context({ messages: [] }, {}))).toContain("First content");
+		expect(JSON.stringify(hooks.context({ messages: [{ role: "user", content: "anything" }] }, {}))).toContain(
+			"First content",
+		);
 
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Second content REPLACED", "utf-8");
 
@@ -1988,7 +1990,7 @@ describe("KV cache stability: memory snapshot", () => {
 			{},
 		);
 		expect(result2).toBeUndefined();
-		const block = JSON.stringify(hooks.context({ messages: [] }, {}));
+		const block = JSON.stringify(hooks.context({ messages: [{ role: "user", content: "anything" }] }, {}));
 		expect(block).toContain("Second content REPLACED");
 		expect(block).not.toContain("First content");
 	});
@@ -2001,7 +2003,7 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(hooks.context({ messages }, {})).toBeUndefined();
 		const sections: Record<string, string> = {};
 		const result = await hooks.before_agent_start(
-			{ systemPrompt: "base", systemPromptOptions: { sections }, messageType: "user", prompt: "x" },
+			{ systemPrompt: "base", systemPromptOptions: { sections }, messageType: "user", prompt: "hi" },
 			{},
 		);
 		expect(result).toBeUndefined();
@@ -2018,6 +2020,7 @@ describe("KV cache stability: memory snapshot", () => {
 			{ role: "assistant", content: "call" },
 			{ role: "toolResult", content: "res" },
 		];
+		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "q" }, {});
 		const placed = hooks.context({ messages: loop }, {}).messages.map((m: { role: string }) => m.role);
 		expect(placed).toEqual(["user", "user", "assistant", "toolResult"]);
 		// multi-turn: block goes immediately before the latest user or custom trigger, not at index 0
@@ -2028,6 +2031,7 @@ describe("KV cache stability: memory snapshot", () => {
 			{ role: "assistant", content: "call 2" },
 			{ role: "toolResult", content: "res 2" },
 		];
+		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "turn 2" }, {});
 		const outMulti = hooks.context({ messages: multiTurn }, {}).messages;
 		expect(outMulti).toHaveLength(6);
 		expect(outMulti[0]).toBe(multiTurn[0]);
@@ -2051,8 +2055,8 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(outCustom[1]).toBe(customTurn[1]);
 		expect(outCustom[2].content).toContain("request-only content");
 		expect(outCustom[3]).toBe(customTurn[2]);
-		// no trigger at all: the block leads
-		expect(hooks.context({ messages: [] }, {}).messages).toHaveLength(1);
+		// No trigger means there is no safe insertion point.
+		expect(hooks.context({ messages: [] }, {})).toBeUndefined();
 		// without sections the per-turn block is still request-only, never persisted text
 		const bare = await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
 		expect(bare).toBeUndefined();
@@ -2090,10 +2094,21 @@ describe("KV cache stability: memory snapshot", () => {
 		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "run now" }, {});
 		const trigger = { role: "user", content: "run now" };
 		const reminder = { role: "custom", customType: "todo-settle-reminder", content: "settle" };
-		const messages = [trigger, reminder];
+		const messages = [trigger, reminder, { role: "user", content: "unrelated later user message" }];
 		const result = hooks.context({ messages }, {}).messages;
 		expect(result[0].content).toContain("request notes");
 		expect(result.slice(1)).toEqual(messages);
+		const imageTurn = [
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "run now" },
+					{ type: "image", data: "x" },
+				],
+			},
+		];
+		expect(hooks.context({ messages: imageTurn }, {}).messages[0].content).toContain("request notes");
+		expect(hooks.context({ messages: [{ role: "user", content: "not the trigger" }] }, {})).toBeUndefined();
 	});
 
 	test("per-turn block is cleared on session_start and session_shutdown", async () => {
@@ -2109,13 +2124,13 @@ describe("KV cache stability: memory snapshot", () => {
 			cb(new Error("not available"), "", "");
 		}) as Loose);
 		try {
-			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
+			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "hi" }, {});
 			expect(JSON.stringify(hooks.context({ messages }, {}))).toContain("stale session-1 per-turn block");
 
 			await hooks.session_shutdown({ reason: "resume" }, ctx);
 			expect(hooks.context({ messages }, {})).toBeUndefined();
 
-			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "x" }, {});
+			await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "hi" }, {});
 			expect(JSON.stringify(hooks.context({ messages }, {}))).toContain("stale session-1 per-turn block");
 
 			await hooks.session_start({ reason: "resume" }, ctx);
