@@ -87,8 +87,8 @@ async function setupPerTurnHost(
 			seenRequests.push(
 				event.messages.map((m) => ({
 					role: m.role,
-					customType: m.role === "custom" ? (m as { customType?: string }).customType : undefined,
-					content: m.content,
+					customType: m.role === "custom" ? m.customType : undefined,
+					content: "content" in m ? m.content : undefined,
 				})),
 			);
 			return undefined;
@@ -178,7 +178,9 @@ describe("memory per-turn block trigger anchoring (real host)", () => {
 				},
 			],
 		});
-		steerFn = (text) => harness.session.steer(text);
+		steerFn = async (text) => {
+			await harness.session.steer(text);
+		};
 		harness.setResponses([
 			fauxAssistantMessage([fauxToolCall("steer_trigger_tool", {})], { stopReason: "toolUse" }),
 			fauxAssistantMessage("after steer"),
