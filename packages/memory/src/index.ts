@@ -1761,6 +1761,7 @@ export default function (pi: ExtensionAPI) {
 	// persisted system message: stock Pi keeps that entry and a later turn adds a
 	// second one, so a persisted per-turn block goes stale and duplicates.
 	let perTurnBlock: string | null = null;
+	let perTurnTrigger: { role: "user" } | { role: "custom"; customType: string; content: string } = { role: "user" };
 
 	// --- session_start: sync journals, detect qmd, auto-setup collection ---
 	pi.on("session_start", async (event, ctx) => {
@@ -1892,6 +1893,10 @@ export default function (pi: ExtensionAPI) {
 		let snapshotCaveat = "";
 
 		if (mode === "per-turn") {
+			perTurnTrigger =
+				event.messageType === "custom"
+					? { role: "custom", customType: event.message.customType, content: JSON.stringify(event.message.content) }
+					: { role: "user" };
 			const skipSearch = process.env.PI_MEMORY_NO_SEARCH === "1";
 			const content = event.messageType === "user" ? event.prompt : event.message.content;
 			const prompt =
@@ -1986,7 +1991,18 @@ export default function (pi: ExtensionAPI) {
 		const block = { role: "user", content: perTurnBlock, timestamp: Date.now() };
 		const messages = [...event.messages];
 		let at = messages.length - 1;
-		while (at > 0 && messages[at]?.role !== "user" && messages[at]?.role !== "custom") at--;
+		while (at > 0) {
+			const message = messages[at];
+			if (
+				message?.role === perTurnTrigger.role &&
+				(perTurnTrigger.role === "user" ||
+					(message.role === "custom" &&
+						message.customType === perTurnTrigger.customType &&
+						JSON.stringify(message.content) === perTurnTrigger.content))
+			)
+				break;
+			at--;
+		}
 		messages.splice(Math.max(at, 0), 0, block as never);
 		return { messages };
 	});

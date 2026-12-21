@@ -2034,6 +2034,10 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(outMulti[1]).toBe(multiTurn[1]);
 		expect(outMulti[2].content).toContain("request-only content");
 		expect(outMulti[3]).toBe(multiTurn[2]);
+		await hooks.before_agent_start(
+			{ systemPrompt: "base", messageType: "custom", message: { customType: "trigger", content: "go" } },
+			{},
+		);
 		const customTurn = [
 			{ role: "user", content: "turn 1" },
 			{ role: "assistant", content: "reply 1" },
@@ -2057,6 +2061,18 @@ describe("KV cache stability: memory snapshot", () => {
 		await hooks.before_agent_start({ systemPrompt: "base", systemPromptOptions: { sections } }, {});
 		expect(sections.memory).toContain("request-only content");
 		expect(hooks.context({ messages }, {})).toBeUndefined();
+	});
+
+	test("per-turn block precedes the run trigger even with a trailing custom reminder", async () => {
+		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "request notes", "utf-8");
+		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "run now" }, {});
+		const trigger = { role: "user", content: "run now" };
+		const reminder = { role: "custom", customType: "todo-settle-reminder", content: "settle" };
+		const messages = [trigger, reminder];
+		const result = hooks.context({ messages }, {}).messages;
+		expect(result[0].content).toContain("request notes");
+		expect(result.slice(1)).toEqual(messages);
 	});
 
 	test("per-turn block is cleared on session_start and session_shutdown", async () => {
