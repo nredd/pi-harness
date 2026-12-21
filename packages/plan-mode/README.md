@@ -165,7 +165,7 @@ Plan mode registers `plan_mode_question` and `plan_mode_complete` during extensi
 Another active-tool policy may hide them, in which case Plan start or restore fails without widening that policy.
 By default, the Plan policy allows active safe built-ins such as `read`, limited `bash`, limited `powershell`, `grep`, `find`, and `ls`.
 The optional native `powershell` tool must be active when an automatic Plan policy starts, for example through Pi's Windows `defaultTools` setting, unless its name was explicitly retained for first-request resolution.
-Tools named `edit`, `write`, or `update_plan` and deselected tools are blocked at execution time even though active schemas remain visible.
+Tools named `edit`, `write`, or `update_plan` and deselected tools are blocked at execution time. When `setActiveTools` is available, Plan also hides blocked and unselected tool schemas while planning and restores the prior selection on exit.
 A subagent host that asks `pi-plan-mode:state-query` (see the fork notes above), such as `@nredd/pi-subagents`, applies the same policy to every child it starts while Plan is active, so delegating does not widen it. That holds for children that never load Plan mode themselves.
 Tools outside the reviewed core policy are denied by default except trusted user-scope/package extension tools declaring `annotations.readOnlyHint: true` and the trusted `pi-web-access` tools admitted by name, as described above. Native MCP, native orchestration, built-in extensions, and project-scope extensions still require explicit opt-in.
 Server annotations such as `readOnlyHint` are unverified hints, not permission or a safety guarantee; the fork trusts the declaration only from the admitted extension sources.
