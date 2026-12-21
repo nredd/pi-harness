@@ -1,0 +1,332 @@
+import { spawn } from "node:child_process";
+import { readFileSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
+import { build } from "esbuild";
+import { expect, test, vi } from "vitest";
+import { createExpandedFooter } from "../../preset/src/index.ts";
+import { UsageBus } from "../../preset/tests/fixtures/usage.ts";
+import { deferred } from "../src/deferred.ts";
+import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
+import { createInteractiveHarness } from "../src/interactive.ts";
+import { makeTestTempDir } from "../src/temp-dir.ts";
+
+const marker = "preset:footer-request";
+
+test("preset repeated TUI turns persist markers without presenting or sending them", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-preset-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const outgoing: string[] = [];
+	host.harness.setResponses(
+		["one", "two"].map((word) => (context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage(`synthetic-answer-${word}`);
+		}),
+	);
+	try {
+		await host.submit("synthetic-question-one");
+		await host.submit("synthetic-question-two");
+		const rows = host.viewport().join("\n");
+		expect(rows).toContain("synthetic-answer-two");
+		expect(rows).not.toContain(marker);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const entries = readFileSync(file, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(entries.filter((entry) => entry.type === "custom" && entry.customType === marker)).toHaveLength(2);
+		expect(outgoing).toHaveLength(2);
+		for (const request of outgoing) expect(request).not.toContain(marker);
+		host.resize(50, 30);
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		await host.harness.session.reload();
+		expect(JSON.stringify(manager.getBranch())).toContain(marker);
+		host.harness.setResponses([
+			(context) => {
+				outgoing.push(JSON.stringify(context));
+				return fauxAssistantMessage("synthetic-after-reload");
+			},
+		]);
+		await host.submit("synthetic-question-after-reload");
+		expect(host.viewport().join("\n")).toContain("synthetic-after-reload");
+		expect(outgoing).toHaveLength(3);
+		expect(outgoing[2]).not.toContain(marker);
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
+test("preset handles empty and error turns without leaking its marker", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-error-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const outgoing: string[] = [];
+	host.harness.setResponses([
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage([]);
+		},
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage([], { stopReason: "error", errorMessage: "synthetic-provider-error" });
+		},
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage("synthetic-recovery");
+		},
+	]);
+	try {
+		await host.submit("synthetic-empty-question");
+		await host.submit("synthetic-error-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-provider-error");
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		await host.submit("synthetic-recovery-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-recovery");
+		for (const request of outgoing) expect(request).not.toContain(marker);
+		expect(outgoing).toHaveLength(3);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const entries = readFileSync(file, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(entries.filter((entry) => entry.type === "custom" && entry.customType === marker)).toHaveLength(3);
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
+test("preset marker stays hidden while a real TUI turn is in flight", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-stream-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const started = deferred();
+	const release = deferred();
+	let outgoing = "";
+	host.harness.setResponses([
+		async (context) => {
+			outgoing = JSON.stringify(context);
+			started.resolve();
+			await release.promise;
+			return fauxAssistantMessage("synthetic-stream-answer");
+		},
+	]);
+	try {
+		const turn = host.submit("synthetic-stream-question");
+		await started.promise;
+		await host.settle();
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		expect(outgoing).not.toContain(marker);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		expect(readFileSync(file, "utf8")).toContain(marker);
+		release.resolve();
+		await turn;
+		expect(host.viewport().join("\n")).toContain("synthetic-stream-answer");
+	} finally {
+		release.resolve();
+		await host.dispose();
+	}
+}, 20_000);
+
+test("preset usage events stay outside transcript, session and requests", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-usage-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const clock = new FakeClock();
+	const bus = new UsageBus(clock);
+	bus.anthropic = [42, 42];
+	const settings: NonNullable<Parameters<typeof createInteractiveHarness>[0]["settings"]> & {
+		piHarness: { footer: string };
+	} = { piHarness: { footer: "full" } };
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		columns: 120,
+		settings,
+		extensionFactories: [createExpandedFooter({ clock }), bus.extension],
+	});
+	let outgoing = "";
+	host.harness.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-usage-answer");
+		},
+	]);
+	try {
+		await host.settle();
+		clock.advance(0);
+		await bus.waitForFirstRequest();
+		await host.settle();
+		expect(bus.requests).toHaveLength(1);
+		expect(host.viewport().join("\n")).toContain("58%");
+		await host.submit("synthetic-usage-question");
+		const rows = host.viewport().join("\n");
+		expect(rows).toContain("synthetic-usage-answer");
+		bus.anthropic = undefined;
+		bus.codex = undefined;
+		clock.advance(60_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(2);
+		bus.mode = "error";
+		clock.advance(60_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(3);
+		bus.mode = "hang";
+		clock.advance(60_000);
+		clock.advance(12_000);
+		await host.settle();
+		expect(bus.requests).toHaveLength(4);
+		host.harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-after-timeout");
+			},
+		]);
+		await host.submit("synthetic-after-timeout-question");
+		expect(host.viewport().join("\n")).not.toContain("router:rpc:usage");
+		expect(outgoing).not.toContain("router:rpc:usage");
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		expect(readFileSync(file, "utf8")).not.toContain("router:rpc:usage");
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);
+
+test("stock RPC mode does not mount the preset footer or persist its marker", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("audit-r3-rpc-", onTestFinished);
+	const repo = join(import.meta.dirname, "../../..");
+	const extension = join(root, "preset.mjs");
+	symlinkSync(join(repo, "node_modules"), join(root, "node_modules"), "dir");
+	await build({
+		entryPoints: [join(repo, "packages/preset/src/index.ts")],
+		outfile: extension,
+		bundle: true,
+		platform: "node",
+		format: "esm",
+		packages: "external",
+		logLevel: "silent",
+	});
+	const requestFile = join(root, "request.json");
+	const sessionPathFile = join(root, "session-path");
+	const code = `
+		import { writeFileSync } from "node:fs";
+		import { join } from "node:path";
+		import { SessionManager, runRpcMode } from ${JSON.stringify(join(repo, "node_modules/@earendil-works/pi-coding-agent/dist/index.js"))};
+		import { createHarness, fauxAssistantMessage } from ${JSON.stringify(join(repo, "packages/test-lib/dist/harness.js"))};
+		import { createExpandedFooter } from ${JSON.stringify(extension)};
+		const root = ${JSON.stringify(root)};
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		const harness = await createHarness({ cwd: root, sessionManager: manager, extensionFactories: [createExpandedFooter()] });
+		harness.setResponses([(context) => { writeFileSync(${JSON.stringify(requestFile)}, JSON.stringify(context)); return fauxAssistantMessage("synthetic-rpc-answer"); }]);
+		writeFileSync(${JSON.stringify(sessionPathFile)}, manager.getSessionFile());
+		await runRpcMode({ session: harness.session, setRebindSession() {}, takeUnreportedDiagnostics: () => [], dispose: async () => harness.cleanup() });
+	`;
+	const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+		cwd: repo,
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	onTestFinished(() => {
+		if (child.exitCode === null && child.signalCode === null) child.kill();
+	});
+	let stdout = "";
+	let stderr = "";
+	child.stderr.setEncoding("utf8");
+	child.stderr.on("data", (chunk: string) => {
+		stderr += chunk;
+	});
+	child.stdout.setEncoding("utf8");
+	child.stdout.on("data", (chunk: string) => {
+		stdout += chunk;
+		if (stdout.includes('"type":"agent_end"')) child.stdin.end();
+	});
+	child.stdin.write(`${JSON.stringify({ id: "audit", type: "prompt", message: "synthetic-rpc-question" })}\n`);
+	const status = await new Promise<number | null>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("close", resolve);
+	});
+	expect(stderr).toBe("");
+	expect(status).toBe(0);
+	expect(
+		stdout
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line)),
+	).toEqual(expect.arrayContaining([expect.objectContaining({ type: "response", id: "audit", success: true })]));
+	expect(stdout).toContain("synthetic-rpc-answer");
+	expect(stdout).not.toContain(marker);
+	expect(readFileSync(requestFile, "utf8")).not.toContain(marker);
+	const sessionFile = readFileSync(sessionPathFile, "utf8");
+	expect(readFileSync(sessionFile, "utf8")).not.toContain(marker);
+}, 20_000);
+
+for (const mode of ["text", "json"] as const) {
+	test(`preset does not mount footer or persist markers in stock ${mode} mode`, async ({ onTestFinished }) => {
+		const root = makeTestTempDir("audit-r3-headless-", onTestFinished);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		const harness = await createHarness({
+			cwd: root,
+			sessionManager: manager,
+			extensionFactories: [createExpandedFooter()],
+		});
+		let outgoing = "";
+		harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-headless-answer");
+			},
+		]);
+		let stdout = "";
+		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+			stdout += String(chunk);
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stdout.write;
+		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
+		let stderr = "";
+		const stderrWriter = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+			stderr += String(chunk);
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stderr.write;
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(stderrWriter);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		try {
+			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-headless-question" })).toBe(0);
+			expect(stdout).toContain("synthetic-headless-answer");
+			expect(stdout).not.toContain(marker);
+			expect(stderr).not.toContain(marker);
+			expect(outgoing).not.toContain(marker);
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("Missing session file");
+			expect(readFileSync(file, "utf8")).not.toContain(marker);
+		} finally {
+			spy.mockRestore();
+			stderrSpy.mockRestore();
+			harness.cleanup();
+		}
+	}, 20_000);
+}
