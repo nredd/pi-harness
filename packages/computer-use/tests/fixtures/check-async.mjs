@@ -43,14 +43,14 @@ export function watchInterrupts(signals) {
  * @throws {Error} Propagates an unexpected Promise-construction failure.
  */
 export function deferred() {
-	/** @type {(value?: unknown) => void} */
-	let resolve = () => {};
+	let resolve = /** @type {(value?: unknown) => void} */ (/** @type {unknown} */ (undefined));
 	const promise = new Promise(
 		/** @returns {void} Stores the deferred resolver. @throws {never} No errors. */
 		(done) => {
 			resolve = done;
 		},
 	);
+	// The Promise executor runs synchronously, so `resolve` is assigned before it is returned.
 	return { promise, resolve };
 }
 
@@ -220,8 +220,7 @@ export async function runCheckCommand(
 	/** @type {(() => void) | undefined} */
 	let onAbort;
 	let didClose = false;
-	/** @type {(value?: unknown) => void} */
-	let markClosed = () => {};
+	let markClosed = /** @type {(value?: unknown) => void} */ (/** @type {unknown} */ (undefined));
 	const closed = new Promise(
 		/** @returns {void} Stores stream-closure acknowledgment. @throws {never} No errors. */
 		(resolve) => {
