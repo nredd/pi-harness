@@ -42,7 +42,7 @@ import {
 	getPromptModeLabel,
 	type StyledRun,
 } from "./agent-widget.ts";
-import { fallbackFlag } from "./fallback-flag.ts";
+import { fallbackFlag, withLeadingFlag } from "./fallback-flag.ts";
 import { createViewerKeys, type ViewerKeybindings, type ViewerKeys } from "./viewer-keys.ts";
 
 /** The stock `ToolCall` declares a required `name`; a stored call may lack it, or carry `toolName` instead. */
@@ -588,7 +588,7 @@ export class ConversationViewer implements Component, Focusable {
 				`${statusIcon} ${renderAgentName(this.record.type, th, { bold: true })}${modeTag}  ${th.fg("muted", this.record.description)} ${th.fg("dim", "·")} ${fgRuns(th, "dim", headerParts, " · ")}`,
 			),
 		);
-		const invocationLine = this.invocationLine();
+		const invocationLine = this.invocationLine(innerW);
 		if (invocationLine) lines.push(row(invocationLine));
 		lines.push(hrMid);
 
@@ -666,15 +666,26 @@ export class ConversationViewer implements Component, Focusable {
 			// Input always renders exactly one row.
 			lines.push(row(this.composer.render(innerW)[0]!));
 			const active = this.canSteer();
-			if (active) footerActions.push({ label: "Enter send", key: "\r" });
-			// A draft that can no longer be sent says so before its way out spells `discard`:
-			// the hint shortens to `Esc` first, then the mark to its word.
-			const unsent = active ? undefined : ["✎ unsent", "unsent"].find((mark) => innerW > visibleWidth(mark) + 3);
-			const reserve = unsent ? visibleWidth(unsent) + 1 : 0;
-			const cancel = th.fg("dim", escapeHint(active ? "Esc cancel" : "Esc discard", reserve));
-			const composeHint = th.fg("dim", footerActions.map((action) => action.label).join(" · "));
-			const composeLeft = active ? th.fg("accent", "✎ steer") : th.fg("warning", unsent ?? "");
-			lines.push(row(align(composeLeft, composeHint) ?? (visibleWidth(composeHint) <= innerW ? composeHint : cancel)));
+			// Keep the steer/unsent marker visible down to narrow widths: shorten
+			// `Esc cancel` / `Esc discard` to `Esc` first, drop `Enter send` before
+			// the marker, then shorten the marker to its bare word.
+			const mark = (active ? ["✎ steer", "steer"] : ["✎ unsent", "unsent"]).find(
+				(candidate) => innerW > visibleWidth(candidate) + 3,
+			);
+			const sendLabel = "Enter send";
+			const reserve = mark ? visibleWidth(mark) + 1 + (active ? visibleWidth(`${sendLabel} · `) : 0) : 0;
+			const cancelText = escapeHint(active ? "Esc cancel" : "Esc discard", reserve);
+			const cancel = th.fg("dim", cancelText);
+			const composeLeft = mark ? th.fg(active ? "accent" : "warning", mark) : "";
+			const fullHintText = active ? [sendLabel, cancelText].filter(Boolean).join(" · ") : cancelText;
+			const composeHint = th.fg("dim", fullHintText);
+			const alignedFull = align(composeLeft, composeHint);
+			const alignedCancel = alignedFull === undefined ? align(composeLeft, cancel) : undefined;
+			const showSend =
+				active && (alignedFull !== undefined || (alignedCancel === undefined && visibleWidth(composeHint) <= innerW));
+			if (showSend) footerActions.unshift({ label: sendLabel, key: "\r" });
+			const footer = alignedFull ?? alignedCancel ?? (visibleWidth(composeHint) <= innerW ? composeHint : cancel);
+			lines.push(row(footer));
 		} else {
 			const sep = th.fg("dim", " · ");
 			if (this.canSteer()) footerActions.push({ label: "Enter steer", key: "\r" });
@@ -863,7 +874,7 @@ export class ConversationViewer implements Component, Focusable {
 		return CHROME_LINES_BASE - (this.fullscreen ? 2 : 0) + (this.invocationLine() ? 1 : 0) + (this.composer ? 1 : 0);
 	}
 
-	private invocationLine(): string | undefined {
+	private invocationLine(width = Number.POSITIVE_INFINITY): string | undefined {
 		// Canonical id here, short label everywhere else: this overlay is opened to
 		// inspect one agent and has the width for it, and two providers can serve
 		// models whose short names read alike.
@@ -872,8 +883,9 @@ export class ConversationViewer implements Component, Focusable {
 		const flag = fallbackFlag(this.theme, this.record);
 		const parts = [...(model ? [model] : []), ...tags];
 		if (parts.length === 0 && !flag) return undefined;
-		// The flag leads the (possibly very long) canonical model id.
-		return `${this.theme.fg("dim", "  ↳")} ${flag ? `${flag} ` : ""}${this.theme.fg("dim", parts.join(" · "))}`;
+		// The flag leads the (possibly very long) canonical model id, never clipping a warning flag.
+		const rest = parts.length > 0 ? this.theme.fg("dim", parts.join(" · ")) : "";
+		return withLeadingFlag(`${this.theme.fg("dim", "  ↳")} `, flag, rest, width, { carrier: this.record });
 	}
 
 	private buildContentLines(width: number): string[] {

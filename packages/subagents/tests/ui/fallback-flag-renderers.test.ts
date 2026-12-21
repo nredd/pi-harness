@@ -406,18 +406,18 @@ it("fits the tier flag whole in both workflow dialog panes", () => {
 	expect(rowAt("phases", healthy, 30)).toBe(" ❯ ✔ audit 4s ");
 	expect(rowAt("phases", healthy, 43)).toBe(" ❯ ✔ audit         4s ");
 	expect(rowAt("phases", healthy, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
-	// A route that switched warns: it degrades whole and the label is cut around it.
+	// A route that switched warns: it degrades whole and the label is cut around it with an ellipsis.
 	expect(rowAt("phases", switched, 24)).toBe(" ❯ ✔ ! 4s ");
-	expect(rowAt("phases", switched, 28)).toBe(" ❯ ✔ ! a 4s ");
+	expect(rowAt("phases", switched, 28)).toBe(" ❯ ✔ ! … 4s ");
 	expect(rowAt("phases", switched, 29)).toBe(" ❯ ✔ [fb] 4s ");
-	expect(rowAt("phases", switched, 34)).toBe(" ❯ ✔ [fb] au 4s ");
+	expect(rowAt("phases", switched, 34)).toBe(" ❯ ✔ [fb] a… 4s ");
 	expect(rowAt("phases", switched, 35)).toBe(" ❯ ✔ [@cheap] 4s ");
 	expect(rowAt("phases", switched, 44)).toBe(" ❯ ✔ [@cheap] audit 4s ");
 	// The agent list of the subview follows the same rule.
 	expect(rowAt("agent", healthy, 54)).toBe(" ❯ ✔ audit    ");
 	expect(rowAt("agent", healthy, 100)).toMatch(/^ ❯ ✔ audit +$/);
-	expect(rowAt("agent", switched, 48)).toBe(" ❯ ✔ [fb] au");
-	expect(rowAt("agent", switched, 56)).toBe(" ❯ ✔ [@cheap] a");
+	expect(rowAt("agent", switched, 48)).toBe(" ❯ ✔ [fb] a…");
+	expect(rowAt("agent", switched, 56)).toBe(" ❯ ✔ [@cheap] …");
 	for (const level of ["phases", "agent"] as const) {
 		for (let width = 12; width <= 120; width++) {
 			const quiet = rowAt(level, healthy, width) ?? "";
@@ -607,9 +607,9 @@ describe("every renderer keeps a leading [fallback] flag that unbounded text can
 		// The selected row's pane ends at the divider; the flag degrades whole and the label keeps what remains.
 		const expected: [number, string][] = [
 			[40, "❯ ✔ [fb] │"],
-			[46, "❯ ✔ [fb] ZZ"],
+			[46, "❯ ✔ [fb] Z…"],
 			[60, "❯ ✔ [fallback] │"],
-			[80, "❯ ✔ [fallback] ZZ"],
+			[80, "❯ ✔ [fallback] Z…"],
 		];
 		for (const [width, row] of expected) {
 			const lines = plainWorkflowDialogLines(

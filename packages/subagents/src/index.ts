@@ -532,6 +532,7 @@ function buildNotificationDetails(
 		id: record.id,
 		description: record.description,
 		status: record.status,
+		...(record.stoppedBy ? { stoppedBy: record.stoppedBy } : {}),
 		toolUses: record.toolUses,
 		turnCount: activity?.turnCount ?? 0,
 		maxTurns: activity?.maxTurns,

@@ -5,7 +5,7 @@ import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import registerCompactTools from "../../../compact-tools/src/index.ts";
 import planMode from "../../../plan-mode/src/plan-mode.ts";
 import { deferred, GoalStack, outcomes, tool } from "../../../session-kit/tests/host/goal-support.ts";
@@ -798,3 +798,168 @@ it("replayed Agent rows keep the error block for a failed child and the turn-lim
 	expect(row(/limited child/)).toMatch(/^ {3}◐ Agent {2}limited child · wrapped up \(turn limit\) · 4s/);
 	expect(row(/limited child/)).not.toMatch(/●|✓/);
 });
+
+it("names who stopped an agent (user vs parent via stop_subagent) in the completion notice live and on replay", async () => {
+	stack = await GoalStack.create();
+	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
+	if (!child) throw new Error("Missing child provider");
+	const failedIds: string[] = [];
+	const observe: ExtensionFactory = (pi) => {
+		pi.events.on("subagents:failed", (raw: unknown) => {
+			const data = raw as { id?: string; status?: string };
+			if (data.id && data.status === "stopped") failedIds.push(data.id);
+		});
+	};
+	const h = await start(
+		120,
+		40,
+		[await stack.subagents(), stack.router([{ provider: "kid", id: "child" }]), observe],
+		["stop_subagent"],
+	);
+	const startedA = deferred<void>();
+	const holdA = deferred<void>();
+	const startedB = deferred<void>();
+	const holdB = deferred<void>();
+	releases.push(holdA.resolve, holdB.resolve);
+	let childTurn = 0;
+	child.setResponses([
+		async () => {
+			childTurn += 1;
+			if (childTurn === 1) {
+				startedA.resolve();
+				await holdA.promise;
+			} else {
+				startedB.resolve();
+				await holdB.promise;
+			}
+			return fauxAssistantMessage("NEVER");
+		},
+		async () => {
+			startedB.resolve();
+			await holdB.promise;
+			return fauxAssistantMessage("NEVER");
+		},
+	]);
+
+	// Spawn first background child in turn 1 and stop it via stop_subagent (parent stop).
+	let firstId = "";
+	let secondId = "";
+	h.setResponses([
+		fauxAssistantMessage(
+			[
+				fauxToolCall("Agent", {
+					subagent_type: "general-purpose",
+					description: "parent halted",
+					prompt: "wait a",
+					model: "kid/child",
+					run_in_background: true,
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
+		async () => {
+			await startedA.promise;
+			firstId =
+				(
+					h
+						.eventsOfType("tool_execution_end")
+						.filter((event) => event.toolName === "Agent")
+						.at(-1)?.result as { details?: { agentId?: string } } | undefined
+				)?.details?.agentId ?? "";
+			return fauxAssistantMessage([fauxToolCall("stop_subagent", { agent_id: firstId })], {
+				stopReason: "toolUse",
+			});
+		},
+		async () => {
+			holdA.resolve();
+			await vi.waitFor(() => expect(failedIds).toContain(firstId), { timeout: 5_000 });
+			return fauxAssistantMessage("PARENT STOPPED FIRST");
+		},
+		fauxAssistantMessage("AFTER PARENT NOTICE"),
+		fauxAssistantMessage(
+			[
+				fauxToolCall("Agent", {
+					subagent_type: "general-purpose",
+					description: "user halted",
+					prompt: "wait b",
+					model: "kid/child",
+					run_in_background: true,
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
+		async () => {
+			await startedB.promise;
+			secondId =
+				(
+					h
+						.eventsOfType("tool_execution_end")
+						.filter((event) => event.toolName === "Agent")
+						.at(-1)?.result as { details?: { agentId?: string } } | undefined
+				)?.details?.agentId ?? "";
+			return fauxAssistantMessage("WAITING FOR USER STOP");
+		},
+		fauxAssistantMessage("AFTER USER NOTICE"),
+	]);
+	await host.submit("stop by parent");
+	expect(firstId).not.toBe("");
+	await vi.waitFor(
+		async () => {
+			await host.settle();
+			const view = host.viewport().join("\n");
+			expect(view).toContain("■ parent halted · stopped by parent (stop_subagent)");
+			expect(view).toContain("AFTER PARENT NOTICE");
+		},
+		{ timeout: 10_000 },
+	);
+
+	// Spawn second background child in a separate turn and stop it as the user via the viewer (`↓` to it, Enter, `x`).
+	await host.submit("stop by user");
+	expect(secondId).not.toBe("");
+	host.input("\x1b[B");
+	await host.settle();
+	host.input("\x1b[B");
+	await host.settle();
+	host.input("\x1b[B");
+	await host.settle();
+	host.input("\r");
+	await host.settle();
+	host.input("x");
+	await host.settle();
+	host.input("x");
+	await host.settle();
+	host.input("\x1b");
+	await host.settle();
+	host.input("\x1b");
+	await host.settle();
+	holdB.resolve();
+	await vi.waitFor(
+		async () => {
+			await host.settle();
+			expect(failedIds).toEqual(expect.arrayContaining([firstId, secondId]));
+		},
+		{ timeout: 10_000 },
+	);
+	await host.submit("after user stop");
+	await vi.waitFor(
+		async () => {
+			await host.settle();
+			const view = host.viewport().join("\n");
+			expect(view).toContain("■ parent halted · stopped by parent (stop_subagent)");
+			expect(view).toContain("■ user halted · stopped by user");
+		},
+		{ timeout: 5_000 },
+	);
+
+	// Reload (replay): both distinct visible wordings persist.
+	await reload(host);
+	const replayed = host.viewport().join("\n");
+	expect(replayed).toContain("■ parent halted · stopped by parent (stop_subagent)");
+	expect(replayed).toContain("■ user halted · stopped by user");
+
+	// Narrow width: stopper drops whole before the name is cut.
+	host.resize(24, 40);
+	await host.settle();
+	expect(host.viewport()[rowOf(host, /■ parent halted/)]!.trim()).toBe("■ parent halted");
+	expect(host.viewport()[rowOf(host, /■ user halted/)]!.trim()).toBe("■ user halted");
+}, 20_000);

@@ -66,6 +66,27 @@ describe("collapsed notice", () => {
 		expect(groupSummary(members, colored)).toContain("dim:■ b");
 	});
 
+	it("names who stopped the agent (user vs parent via stop_subagent) and drops the stopper before the name at narrow widths", () => {
+		const userStop = details({ status: "stopped", description: "scan repo" });
+		const parentStop = details({ status: "stopped", stoppedBy: "parent", description: "scan repo" });
+
+		expect(render(userStop, false)[0]).toBe(
+			"■ scan repo · stopped by user · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
+		);
+		expect(render(parentStop, false)[0]).toBe(
+			"■ scan repo · stopped by parent (stop_subagent) · 12 tools · 33.8k tokens · ~$0.0042 · 41.2s",
+		);
+		expect(render(userStop, true)[1]).toContain("stopped by user");
+		expect(render(parentStop, true)[1]).toContain("stopped by parent (stop_subagent)");
+
+		// Too narrow for the stopper, wide enough for the whole name: stopper drops whole before the name is cut.
+		const narrowUser = stripTerminalSequences(render(userStop, false, true, 20)[0]!);
+		expect(narrowUser).toBe("■ scan repo");
+		const narrowParent = stripTerminalSequences(render(parentStop, false, true, 30)[0]!);
+		expect(narrowParent).toBe("■ scan repo");
+		expect(visibleWidth(narrowParent)).toBeLessThanOrEqual(30);
+	});
+
 	it("drops cost unless asked, and zero parts always", () => {
 		expect(render(details(), false, false)[0]).not.toContain("$");
 		expect(render(details({ toolUses: 0, totalTokens: 0, durationMs: 0, totalCost: 0 }), false)[0]).toBe(

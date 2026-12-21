@@ -452,6 +452,8 @@ export interface NotificationDetails {
 	id: string;
 	description: string;
 	status: string;
+	/** Set when the parent stopped the agent with `stop_subagent`; absent for user stops. */
+	stoppedBy?: AgentRecord["stoppedBy"];
 	toolUses: number;
 	turnCount: number;
 	maxTurns?: number;

@@ -33,7 +33,7 @@ import {
 	type Theme,
 	turnLimitMark,
 } from "./agent-widget.ts";
-import { fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
+import { type FallbackCarrier, fallbackFlag, hasFallback, withLeadingFlag } from "./fallback-flag.ts";
 
 /** Pi row background color token for a tool render state. */
 export type AgentRowBgToken = "toolPendingBg" | "toolErrorBg" | "toolSuccessBg";
@@ -148,7 +148,7 @@ type AgentTone = RowTone | "limit";
  */
 function statusOf(
 	details: AgentDetails,
-	record: { status: string; error?: string } | undefined,
+	record: { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean } | undefined,
 	activity: AgentActivity | undefined,
 	theme: Theme,
 	now: number,
@@ -164,7 +164,15 @@ function statusOf(
 		case "steered":
 			return { tone: "limit", icon: turnLimitMark(theme), text: "wrapped up (turn limit)" };
 		case "stopped":
-			return { tone: "idle", icon: theme.fg("dim", "■"), text: "stopped" };
+			return {
+				tone: "idle",
+				icon: theme.fg("dim", "■"),
+				text: record?.knowsStopper
+					? record.stoppedBy === "parent"
+						? "stopped by parent (stop_subagent)"
+						: "stopped by user"
+					: "stopped",
+			};
 		case "aborted":
 			return { tone: "failed", icon: theme.fg("error", "✗"), text: "aborted (max turns exceeded)" };
 		case "error":
@@ -198,8 +206,13 @@ function verdictOf(details: AgentDetails, live: AgentRowLive) {
 	const launch = !record && !completion && details.status === "background";
 	const saved = launch && details.agentId ? live.getSaved?.(details.agentId) : undefined;
 	const settledSaved = saved && TERMINAL.has(saved.status) ? saved : undefined;
-	const verdict: { status: string; error?: string } | undefined =
-		record ?? (completion && TERMINAL.has(completion.status) ? completion : settledSaved);
+	const verdict:
+		| { status: string; error?: string; stoppedBy?: AgentRecord["stoppedBy"]; knowsStopper?: boolean }
+		| undefined = record
+		? { status: record.status, error: record.error, stoppedBy: record.stoppedBy, knowsStopper: true }
+		: completion && TERMINAL.has(completion.status)
+			? { status: completion.status, error: completion.error, stoppedBy: completion.stoppedBy, knowsStopper: true }
+			: settledSaved;
 	return { record, completion, saved: settledSaved, launch, verdict };
 }
 
@@ -234,12 +247,21 @@ export function agentRowBullet(
 }
 
 /** The run's state as its summary leads with it, and the carrier of its fallback flag. */
+/** The route the run ended on, live, saved, or forwarded, ahead of the one it launched with. */
+function carrierOf(
+	details: AgentDetails,
+	record: AgentRecord | undefined,
+	saved: Pick<AgentRecord, "status" | "error" | "modelFallback" | "modelTier"> | undefined,
+	completion: NotificationDetails | undefined,
+): FallbackCarrier {
+	const route: FallbackCarrier | undefined = record ?? saved ?? completion;
+	return route?.modelFallback || route?.modelTier ? route : details;
+}
+
 function leadOf(details: AgentDetails, live: AgentRowLive, theme: Theme, now: number) {
 	const activity = details.agentId ? live.getActivity(details.agentId) : undefined;
 	const { record, completion, saved, launch, verdict } = verdictOf(details, live);
-	// The route the run ended on, live or saved, ahead of the one it launched with.
-	const routeCarrier = record ?? saved;
-	const carrier = routeCarrier?.modelFallback || routeCarrier?.modelTier ? routeCarrier : details;
+	const carrier = carrierOf(details, record, saved, completion);
 	return { record, completion, launch, carrier, ...statusOf(details, verdict, activity, theme, now) };
 }
 
@@ -307,13 +329,13 @@ export function agentRowSummary(
 	const room = width ?? Number.POSITIVE_INFINITY;
 	// A healthy tier's flag never costs the row its state: it goes unless the wording that
 	// `agentRowStateWidth` keeps still fits after it. One that warns is never cut.
-	const stated = visibleWidth(`${lead}${flag} `) + Math.min(MIN_STATE_WIDTH, visibleWidth(text)) <= room;
 	return withLeadingFlag(
 		lead,
-		hasFallback(carrier) || stated ? flag : "",
+		flag,
 		// Cut here, so the stats follow on the row background instead of after a full reset.
 		(space) => appendAgentStats(clipRow(head, space), stats, theme, space),
 		room,
+		{ carrier, minRest: Math.min(MIN_STATE_WIDTH, visibleWidth(text)) },
 	);
 }
 
@@ -322,11 +344,15 @@ export function agentRowSummary(
  * tool already builds from the record's effective values once a session exists
  * (pi may have clamped the level) and which carry the `twin` label.
  */
-function tagsLine(details: AgentDetails, theme: Theme): string | undefined {
+function tagsLine(details: AgentDetails, carrier: FallbackCarrier, theme: Theme, width: number): string | undefined {
 	const parts = [...(details.modelName ? [details.modelName] : []), ...(details.tags ?? [])];
-	const flag = fallbackFlag(theme, details);
+	const flag = fallbackFlag(theme, carrier);
 	if (parts.length === 0 && !flag) return undefined;
-	return `${theme.fg("dim", "↳")} ${flag ? `${flag} ` : ""}${theme.fg("dim", parts.join(" · "))}`;
+	const rest =
+		parts.length > 0
+			? (inner: number) => clipRow(theme.fg("dim", parts.join(" · ")), inner, inner >= 3 ? "..." : "…")
+			: "";
+	return withLeadingFlag(`${theme.fg("dim", "↳")} `, flag, rest, width, { carrier });
 }
 
 /** The transcript as an OSC 8 hyperlink, so a click opens it. */
@@ -420,8 +446,9 @@ export class AgentResultView implements Component {
 		if (!this.expanded) return lines;
 
 		const { record, completion, saved } = verdictOf(this.details, this.live);
-		const tags = tagsLine(this.details, this.theme);
-		if (tags) lines.push(clipRow(tags, width, "..."));
+		const carrier = carrierOf(this.details, record, saved, completion);
+		const tags = tagsLine(this.details, carrier, this.theme, width);
+		if (tags) lines.push(tags);
 		const note = modelSelectionNote(record ?? saved) || completion?.modelNote || this.details.modelNote;
 		if (note) lines.push(...wrapTextWithAnsi(this.theme.fg("warning", note), width));
 		const transcript = record?.outputFile ?? completion?.outputFile ?? this.details.outputFile;

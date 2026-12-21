@@ -1765,7 +1765,7 @@ describe("FleetList layout at real terminal sizes (#144)", () => {
 		expect(row(12)).toBe("  ○ !  ▶ 60s");
 		expect(row(11)).toBe("  ○ ! ▶ 60s");
 		// Too narrow for the navigation padding beside the marker and the tail.
-		expect(row(10)).toBe("! .. ▶ 60s");
+		expect(row(10)).toBe("! a… ▶ 60s");
 		for (let columns = 1; columns <= 20; columns++) {
 			const line = row(columns) ?? renderAt([record], columns, 24, 0, false).at(-2)!;
 			expect(visibleWidth(line)).toBeLessThanOrEqual(columns);
