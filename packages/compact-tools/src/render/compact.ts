@@ -388,7 +388,7 @@ function bindRowMember(
 
 function checkBlockRowJoinable(toolName: string, args: unknown, state: RowState, context: ToolRenderContext): boolean {
 	const joinable = getBlockRowJoinable(toolName);
-	if (!joinable) return true;
+	if (!joinable) return false;
 	return joinable({
 		toolName,
 		toolCallId: context.toolCallId,

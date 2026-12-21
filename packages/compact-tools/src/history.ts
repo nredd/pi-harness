@@ -193,7 +193,7 @@ export function planHistoricalGroups(
 				if (!isToolCall(part) || toolCallIds.has(part.id)) continue;
 				toolCallIds.add(part.id);
 
-				if (failed || !isGroupKind(part.name) || nativeRow?.(part.id)) {
+				if (failed || !isGroupKind(part.name, visibility.blockRows) || nativeRow?.(part.id)) {
 					current = undefined;
 					continue;
 				}

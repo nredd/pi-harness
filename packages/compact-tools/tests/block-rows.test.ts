@@ -496,14 +496,26 @@ test("standalone block-row tool, export snapshot, and missing base hooks behave 
 	);
 	assert.equal(memberOf("exp"), undefined);
 
-	// If block-row registration is cleared after wrapping, checkBlockRowJoinable defaults to joinable.
+	// If block-row registration is cleared after wrapping, new calls stay native and in-flight members detach on result.
 	resetGrouping({ repaint: false });
-	setBlockRows(new Map());
+	const readDef = mustResolve("read", () => undefined);
+	renderCall(readDef, { path: "before.ts" }, makeContext("r-pre", { args: { path: "before.ts" } }));
 	const clearedCtx = makeContext("cleared", { args: { description: "cleared" } });
+	renderCall(agentDef, { description: "cleared" }, clearedCtx);
+	assert.ok(activeGroup(memberOf("cleared")));
+	setBlockRows(new Map());
 	assert.match(
-		plain(renderCall(agentDef, { description: "cleared" }, clearedCtx).render(80))[0] ?? "",
-		/Explore {2}cleared/,
+		plain(
+			renderResult(
+				agentDef,
+				{ content: [{ type: "text", text: "cleared-out" }], details: {} },
+				{ expanded: true, isPartial: false },
+				clearedCtx,
+			).render(80),
+		)[0] ?? "",
+		/cleared-out/,
 	);
+	assert.equal(activeGroup(memberOf("cleared")), undefined);
 	setBlockRows(new Map([["Agent", (c) => !c.isError]]));
 
 	// A block-row tool whose base has neither renderCall nor renderResult falls through to compact renderers.
@@ -624,6 +636,46 @@ test("planHistoricalGroups keeps joinable block rows in the group and detaches f
 		okPlan.groups.map((g) => g.members.map((m) => m.id)),
 		[["c1", "c2", "c3"]],
 	);
+
+	// Absent a block-row registration, Agent stays native and splits the historical run.
+	const unregisteredPlan = planHistoricalGroups(entries("completed"), { blockRows: new Map() });
+	assert.deepEqual(
+		unregisteredPlan.groups.map((g) => g.members.map((m) => m.id)),
+		[["c1"], ["c3"]],
+	);
+
+	// Explicit user overrides take precedence over registration state on both live and replay.
+	const nativeOverride = createDefaultConfig();
+	nativeOverride.tools.Agent = { mode: "native" };
+	setConfig(nativeOverride);
+	setBlockRows(blockRows);
+	const agentBase = makeAgentBase();
+	assert.equal(
+		compactToolsResolver("Agent", () => agentBase),
+		agentBase,
+		"explicit native override keeps base renderer even when registered",
+	);
+	assert.deepEqual(
+		planHistoricalGroups(entries("completed"), { blockRows }).groups.map((g) => g.members.map((m) => m.id)),
+		[["c1"], ["c3"]],
+		"explicit native override keeps replay native even when registered",
+	);
+
+	const compactOverride = createDefaultConfig();
+	compactOverride.tools.Agent = { mode: "compact" };
+	setConfig(compactOverride);
+	setBlockRows(new Map());
+	assert.notEqual(
+		compactToolsResolver("Agent", () => agentBase),
+		agentBase,
+		"explicit compact override wraps even when unregistered",
+	);
+	assert.deepEqual(
+		planHistoricalGroups(entries("completed"), { blockRows: new Map() }).groups.map((g) => g.members.map((m) => m.id)),
+		[["c1", "c2", "c3"]],
+		"explicit compact override groups on replay even when unregistered",
+	);
+	setConfig(createDefaultConfig());
 
 	const failPlan = planHistoricalGroups(entries("error"), { blockRows });
 	assert.deepEqual(
