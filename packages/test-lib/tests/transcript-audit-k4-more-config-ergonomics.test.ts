@@ -9,6 +9,8 @@ import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 import { runStockRpc } from "./stock-rpc-support.ts";
+
+const repoRoot = resolve(import.meta.dirname, "../../..");
 import { onlyFeatures, runPrintCapture } from "./transcript-audit-k4-more-support.ts";
 
 test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent from TUI, session, reload, and next request", async ({
@@ -45,8 +47,8 @@ test("config non-ENOENT read failure (EISDIR) writes stderr out of band, absent 
 	}
 
 	// Real PTY capture verifies out-of-band stderr emission outside the virtual TUI.
-	const extension = resolve("packages/session-kit/src/index.ts");
-	const interactive = resolve("packages/test-lib/src/interactive.ts");
+	const extension = resolve(repoRoot, "packages/session-kit/src/index.ts");
+	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
 	const program = `
 import { createSessionKit } from ${JSON.stringify(extension)};
 import { createInteractiveHarness } from ${JSON.stringify(interactive)};
