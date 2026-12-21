@@ -12,9 +12,22 @@ export const WIDTHS = [60, 80, 120, 160, 200, 240, 320];
 export interface PaintedCell {
 	text: string;
 	background: number | undefined;
+	foregroundMode: number;
 	foreground: number | undefined;
 	bold: boolean;
 	faint: boolean;
+}
+
+/** Map one xterm buffer cell to its painted representation. */
+export function readCell(cell: IBufferCell): PaintedCell {
+	return {
+		text: cell.getChars(),
+		background: cell.isBgDefault() ? undefined : cell.getBgColor(),
+		foregroundMode: cell.getFgColorMode(),
+		foreground: cell.isFgDefault() ? undefined : cell.getFgColor(),
+		bold: cell.isBold() !== 0,
+		faint: cell.isDim() !== 0,
+	};
 }
 
 /**
@@ -28,16 +41,9 @@ export async function paintRows(lines: readonly string[], columns: number): Prom
 		const buffer = emulator.buffer.active;
 		// The terminal was created with exactly these rows and columns, so every cell exists.
 		return lines.map((_, row) =>
-			Array.from({ length: columns }, (_, column) => {
-				const cell = (buffer.getLine(row) as IBufferLine).getCell(column) as IBufferCell;
-				return {
-					text: cell.getChars(),
-					background: cell.isBgDefault() ? undefined : cell.getBgColor(),
-					foreground: cell.isFgDefault() ? undefined : cell.getFgColor(),
-					bold: cell.isBold() !== 0,
-					faint: cell.isDim() !== 0,
-				};
-			}),
+			Array.from({ length: columns }, (_, column) =>
+				readCell((buffer.getLine(row) as IBufferLine).getCell(column) as IBufferCell),
+			),
 		);
 	} finally {
 		emulator.dispose();

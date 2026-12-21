@@ -20,9 +20,9 @@ test("painted rows report each cell as the terminal shows it, whatever spelling 
 	);
 	const rgb = (10 << 16) | (20 << 8) | 30;
 	expect(full).toEqual([
-		{ text: "a", background: rgb, foreground: undefined, bold: false, faint: false },
-		{ text: "b", background: rgb, foreground: 1, bold: true, faint: false },
-		{ text: " ", background: rgb, foreground: undefined, bold: false, faint: true },
+		{ text: "a", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: false },
+		{ text: "b", background: rgb, foregroundMode: 16777216, foreground: 1, bold: true, faint: false },
+		{ text: " ", background: rgb, foregroundMode: 0, foreground: undefined, bold: false, faint: true },
 	]);
 	// A full reset, its bare spelling and a compound code each end the background.
 	for (const row of [cut, bare, compound]) {
