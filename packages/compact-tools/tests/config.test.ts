@@ -94,7 +94,7 @@ test("default medium verbosity uses AGY defaults and inter-message grouping", ()
 	assert.equal(isGroupKind("steer_subagent"), true);
 	assert.equal(isGroupKind("stop_subagent"), true);
 	assert.equal(isGroupKind("git_status"), true);
-	assert.equal(isGroupKind("edit"), false, "edit uses diff at medium verbosity");
+	assert.equal(isGroupKind("edit"), true, "diff edits join activity at medium verbosity");
 });
 
 test("verbosity high and low adjust defaults while honoring explicit overrides", () => {

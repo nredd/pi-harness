@@ -267,7 +267,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 							(text) => text,
 							0,
 						);
-					return new Frame(editEmphasis(toolName, inner), paint, true, () => !state.hasResult, context.outputPad);
+					return new Frame(editEmphasis(toolName, inner), paint, false, () => false, context.outputPad);
 				}
 
 				// The built-in edit renderer computes its diff preview asynchronously. Keep its
@@ -341,7 +341,7 @@ function createCompactRenderers(toolName: string, base: ToolRenderers | undefine
 						editEmphasis(toolName, inner),
 						(text) => theme.bg(backgroundToken(context, state), text),
 						false,
-						() => true,
+						() => false,
 						context.outputPad,
 					);
 				}

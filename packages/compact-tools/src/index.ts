@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import { type CommandHost, registerCommands } from "./commands.ts";
-import { getConfig, loadConfig } from "./config.ts";
+import { describeConfig, getConfig, loadConfig } from "./config.ts";
 import {
 	applyCompactionReset,
 	bindTranscriptSource,
@@ -10,6 +10,7 @@ import {
 	seedHistoricalGroups,
 	type TranscriptSource,
 } from "./grouping.ts";
+import { openInspector } from "./inspector-client.ts";
 import { compactToolsResolver } from "./render/compact.ts";
 import { createRuntime, withRuntime } from "./runtime.ts";
 import {
@@ -107,7 +108,16 @@ export default function registerCompactTools(pi: ExtensionAPI): void {
 		registerCommand: (name, options) =>
 			pi.registerCommand(name, {
 				...options,
-				handler: (args, ctx) => Promise.resolve(withRuntime(runtime, () => options.handler(args, ctx))),
+				handler: (args, ctx) =>
+					Promise.resolve(
+						withRuntime(runtime, () => {
+							if (args.trim().split(/\s+/)[0] === "show") {
+								const body = describeConfig().join("\n");
+								if (openInspector(pi, ctx, { title: "Compact tools", body, copyText: body })) return;
+							}
+							return options.handler(args, ctx);
+						}),
+					),
 			}),
 	};
 	registerCommands(commandHost);

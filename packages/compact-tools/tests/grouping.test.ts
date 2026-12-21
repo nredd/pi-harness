@@ -108,7 +108,7 @@ test("a non-group tool closes the run so the next read starts fresh", () => {
 	resetGrouping();
 	const first = beginTool("a", "read", {});
 	beginTool("b", "read", {});
-	beginTool("edit-1", "edit", { path: "a.ts" });
+	beginTool("agent-1", "Agent", {});
 	const third = beginTool("c", "read", {});
 
 	assert.equal(activeGroup(first)?.members.length, 2);
