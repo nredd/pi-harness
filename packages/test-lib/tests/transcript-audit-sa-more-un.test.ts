@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import subagents, { createSubagentsExtension } from "../../subagents/src/index.ts";
+import { createSubagentsExtension } from "../../subagents/src/index.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -123,7 +123,7 @@ test("subagents S15: detached --subagents-workflow-file persists workflow entry 
 			(pi) => {
 				const origGetFlag = pi.getFlag.bind(pi);
 				pi.getFlag = (name: string) => (name === "subagents-workflow-file" ? wfFile : origGetFlag(name));
-				subagents(pi, { homeDir });
+				createSubagentsExtension({ homeDir })(pi);
 			},
 		],
 	});

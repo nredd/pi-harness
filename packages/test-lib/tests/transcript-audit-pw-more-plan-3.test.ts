@@ -83,7 +83,7 @@ test("plan_mode_enter helper tool enters Plan mode after turn settles and persis
 				planMode(pi, {
 					readSettings: async () => ({
 						kind: "loaded",
-						settings: { modelPlanEntry: true, modelPlanEntryConfirm: false },
+						settings: { thinkingLevel: "inherit", modelPlanEntry: true, modelPlanEntryConfirm: false },
 					}),
 				}),
 		],

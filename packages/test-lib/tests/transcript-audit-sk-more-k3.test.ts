@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
-import type { Clock } from "../../session-kit/src/clock.ts";
+import { type Clock, realClock } from "../../session-kit/src/clock.ts";
 import { defaultConfig, FEATURES } from "../../session-kit/src/config.ts";
 import { createSessionKit } from "../../session-kit/src/index.ts";
 import { deferred } from "../src/deferred.ts";
@@ -23,13 +23,10 @@ function capture(append: (text: string) => void) {
 
 function throwingClock(message: string): Clock {
 	return {
+		...realClock,
 		now() {
 			throw new Error(message);
 		},
-		setTimeout: globalThis.setTimeout.bind(globalThis),
-		clearTimeout: globalThis.clearTimeout.bind(globalThis),
-		setInterval: globalThis.setInterval.bind(globalThis),
-		clearInterval: globalThis.clearInterval.bind(globalThis),
 	};
 }
 

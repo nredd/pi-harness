@@ -44,7 +44,7 @@ async function makeOrchestratorLoader(root: string, extensionFactories: Extensio
 
 function parseReconcile(ctxText: string): { assignment: string; epoch: number } {
 	const m = ctxText.match(/\\"assignment\\":\\"([^\\"]+)\\",\\"epoch\\":(\d+)/);
-	if (!m) throw new Error(`missing reconcile payload in context: ${ctxText.slice(0, 400)}`);
+	if (!m || m[1] === undefined) throw new Error(`missing reconcile payload in context: ${ctxText.slice(0, 400)}`);
 	return { assignment: m[1], epoch: Number(m[2]) };
 }
 

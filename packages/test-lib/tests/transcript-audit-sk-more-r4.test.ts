@@ -330,7 +330,7 @@ test("r4 R4-11, R4-14, R4-22, R4-23, R4-24: completions, router:tiers, message_e
 		// R4-11: getArgumentCompletions via registered command + TUI typing "/router ".
 		const routerCmd = host.harness.session.extensionRunner.getRegisteredCommands().find((c) => c.name === "router");
 		expect(routerCmd).toBeDefined();
-		const completions = routerCmd?.getArgumentCompletions?.("") ?? [];
+		const completions = (await routerCmd?.getArgumentCompletions?.("")) ?? [];
 		expect(completions.map((c) => c.value)).toEqual(expect.arrayContaining(["status", "refresh", "explain", "reset"]));
 		host.input("/router ");
 		await host.settle();

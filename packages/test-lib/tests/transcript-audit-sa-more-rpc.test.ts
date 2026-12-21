@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { deferred, GoalStack, tool } from "../../session-kit/tests/host/goal-support.ts";
-import subagents from "../../subagents/src/index.ts";
+import { createSubagentsExtension } from "../../subagents/src/index.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
@@ -163,7 +163,7 @@ test("subagents S9 (/agents propose-tiers) TUI: notify row only, not persisted, 
 	const host = await createInteractiveHarness({
 		cwd: tuiRoot,
 		sessionManager: tuiManager,
-		extensionFactories: [(pi) => subagents(pi, { homeDir: join(tuiRoot, "home") })],
+		extensionFactories: [createSubagentsExtension({ homeDir: join(tuiRoot, "home") })],
 	});
 	const tuiRequests: string[] = [];
 	try {
@@ -192,7 +192,7 @@ test("subagents S9 (/agents propose-tiers) headless print: silent, no session en
 	const printHarness = await createHarness({
 		cwd: printRoot,
 		sessionManager: printManager,
-		extensionFactories: [(pi) => subagents(pi, { homeDir: join(printRoot, "home") })],
+		extensionFactories: [createSubagentsExtension({ homeDir: join(printRoot, "home") })],
 	});
 	const chunks: string[] = [];
 	const origWrite = process.stdout.write.bind(process.stdout);
@@ -226,7 +226,7 @@ test("subagents S9 (/agents propose-tiers) stock RPC: notify frame only, absent 
 	const rpcHarness = await createHarness({
 		cwd: rpcRoot,
 		sessionManager: rpcManager,
-		extensionFactories: [(pi) => subagents(pi, { homeDir: join(rpcRoot, "home") })],
+		extensionFactories: [createSubagentsExtension({ homeDir: join(rpcRoot, "home") })],
 	});
 	const rpcRequests: string[] = [];
 	try {
