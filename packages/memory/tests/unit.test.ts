@@ -2079,6 +2079,7 @@ describe("KV cache stability: memory snapshot", () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "only data", "utf-8");
 		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "hi" }, {});
 		const block = hooks.context({ messages: [{ role: "user", content: "hi" }] }, {}).messages[0].content;
+		expect(block).toContain("The user's latest message takes precedence");
 		expect(block).not.toContain("Use the memory_write tool");
 		expect(block).not.toContain('If someone says "remember this,"');
 	});
