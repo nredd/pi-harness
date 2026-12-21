@@ -132,7 +132,7 @@ test("resize keeps the notice painted without extra output", async ({ onTestFini
 	expect(probe.stderr.join("")).toBe("");
 });
 
-const COMMANDS: Array<[string, RegExp]> = [
+const COMMANDS: [string, RegExp][] = [
 	["/memory", /pi-memory journal: writer=/],
 	["/memory status", /pi-memory journal: writer=/],
 	["/memory entries", /MEMORY\.md has no active entries/],
@@ -355,14 +355,16 @@ for (const mode of ["text", "json"] as const) {
 			},
 		]);
 		let stdout = "";
-		const spy = vi
-			.spyOn(process.stdout, "write")
-			.mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
-				stdout += String(chunk);
-				const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-				if (typeof done === "function") done();
-				return true;
-			}) as typeof process.stdout.write);
+		const spy = vi.spyOn(process.stdout, "write").mockImplementation(((
+			chunk: string | Uint8Array,
+			encodingOrCallback?: unknown,
+			callback?: unknown,
+		) => {
+			stdout += String(chunk);
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stdout.write);
 		const runtime = {
 			session: harness.session,
 			setRebindSession() {},

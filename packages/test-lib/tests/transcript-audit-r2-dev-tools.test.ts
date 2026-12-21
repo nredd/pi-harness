@@ -43,7 +43,12 @@ async function devToolsProbe(onTestFinished: Parameters<typeof openProbe>[0], in
 		gh: { ghBin: stub(bin, "gh") },
 		resource: {},
 	});
-	const probe = await openProbe(onTestFinished, [extension], { cwd: work, toolNames: [...new Set([...ALL.map((tool) => tool.name), "bash", "git_worktree_list", "git_worktree_prune", "git_status"])] });
+	const probe = await openProbe(onTestFinished, [extension], {
+		cwd: work,
+		toolNames: [
+			...new Set([...ALL.map((tool) => tool.name), "bash", "git_worktree_list", "git_worktree_prune", "git_status"]),
+		],
+	});
 	await probe.host.settle();
 	return probe;
 }
@@ -113,7 +118,9 @@ for (const [index, tool] of ALL.entries()) {
 		// (b) nothing leaks to the host's stderr/stdout
 		// FINDING: resource_snapshot loads `node:ffi` on macOS (resource-sampler/src/darwin.ts:136); Node prints a
 		// once-per-process ExperimentalWarning to the host's stderr, painting under the TUI. Pin it as the only allowed bleed.
-		const bleed = probe.stderr.join("").replace(/\(node:\d+\) ExperimentalWarning: FFI[^\n]*\n\(Use `node --trace-warnings[^\n]*\n/, "");
+		const bleed = probe.stderr
+			.join("")
+			.replace(/\(node:\d+\) ExperimentalWarning: FFI[^\n]*\n\(Use `node --trace-warnings[^\n]*\n/, "");
 		expect(bleed).toBe("");
 		if (tool.name !== "resource_snapshot") expect(probe.stderr.join("")).toBe("");
 		expect(probe.stdout.join("")).not.toContain("stub-");
