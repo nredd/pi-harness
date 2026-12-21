@@ -77,6 +77,7 @@ function setup(
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 30);
 	const faux = registerFauxProvider({ provider: "spike-a", models: [{ id: "sonnet-a" }] });
+	onTestFinished(() => faux.unregister());
 	const factory = createSubscriptionRouter({
 		config: config ?? { ok: true, profiles: [PROFILE] },
 		usage,
