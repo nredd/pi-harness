@@ -1,20 +1,15 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
+import { PassThrough } from "node:stream";
+import { type AgentSessionRuntime, runPrintMode, runRpcMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
+import { registerCollector } from "../../subscription-router/src/collectors.ts";
 import type { ConfigResult, Profile } from "../../subscription-router/src/config.ts";
 import { ProviderDenialLatch } from "../../subscription-router/src/exhaustion.ts";
-import { registerCollector } from "../../subscription-router/src/collectors.ts";
 import { createSubscriptionRouter } from "../../subscription-router/src/index.ts";
 import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../subscription-router/src/usage.ts";
 import { FakeClock } from "../src/clock.ts";
-import {
-	createHarness,
-	createTestUiContext,
-	fauxAssistantMessage,
-	fauxToolCall,
-	registerFauxProvider,
-} from "../src/harness.ts";
+import { createHarness, fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
@@ -43,7 +38,13 @@ class CachedUsage extends UsageService {
 			provider,
 			status,
 			windows: [
-				{ name: "weekly", usedPercent, scope: "provider", resetAt: this.clock.now() + 3_600_000, durationMs: 3_600_000 },
+				{
+					name: "weekly",
+					usedPercent,
+					scope: "provider",
+					resetAt: this.clock.now() + 3_600_000,
+					durationMs: 3_600_000,
+				},
 			],
 			retrievedAt: this.clock.now(),
 			expiresAt: this.clock.now() + 60_000,
@@ -68,7 +69,10 @@ class CachedUsage extends UsageService {
 /** Synthetic chain on a synthetic faux provider; `CachedUsage` never fetches or reads credentials. */
 const PROFILE: Profile = { id: "spike", name: "Spike", chain: [{ provider: "spike-a", id: "sonnet-a" }] };
 
-function setup(config?: ConfigResult, extra: Partial<NonNullable<Parameters<typeof createSubscriptionRouter>[0]>> = {}) {
+function setup(
+	config?: ConfigResult,
+	extra: Partial<NonNullable<Parameters<typeof createSubscriptionRouter>[0]>> = {},
+) {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 30);
@@ -90,7 +94,8 @@ async function interactive(
 ) {
 	const root = makeTestTempDir("transcript-r4-", onTestFinished);
 	const manager = SessionManager.create(root, join(root, "sessions"));
-	if (collect) onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
+	if (collect)
+		onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
 	const { usage, faux, factory } = setup(config, extra);
 	const host = await createInteractiveHarness({
 		cwd: root,
@@ -114,6 +119,10 @@ async function interactive(
 	};
 	return { host, manager, usage, faux, requests, answer, file, screen: () => host.viewport().join("\n") };
 }
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 test("/router status: notify row is transient, survives resize, never persisted, never requested", async ({
 	onTestFinished,
@@ -384,5 +393,142 @@ test("all providers denied: refusal is a stock assistant error row and entry, no
 		expect(t.requests[0]?.all.split("Treat usage as decision support").length).toBe(3);
 	} finally {
 		await t.host.dispose();
+	}
+});
+
+for (const mode of ["text", "json"] as const) {
+	test(`stock ${mode} mode: router notifies emit nothing; usage section only in JSON system event`, async ({
+		onTestFinished,
+	}) => {
+		const root = makeTestTempDir("transcript-r4-print-", onTestFinished);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
+		const { faux, factory } = setup({ ok: false, error: "synthetic-bad-config" });
+		const harness = await createHarness({
+			cwd: root,
+			sessionManager: manager,
+			fauxProvider: faux,
+			extensionFactories: [factory],
+		});
+		let outgoing = "";
+		harness.setResponses([
+			(context) => {
+				outgoing = JSON.stringify(context);
+				return fauxAssistantMessage("synthetic-answer");
+			},
+		]);
+		let stdout = "";
+		const writer = ((chunk: string | Uint8Array, encodingOrCallback?: unknown, callback?: unknown) => {
+			stdout += String(chunk);
+			const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+			if (typeof done === "function") done();
+			return true;
+		}) as typeof process.stdout.write;
+		const spy = vi.spyOn(process.stdout, "write").mockImplementation(writer);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const runtime = {
+			session: harness.session,
+			setRebindSession() {},
+			takeUnreportedDiagnostics: () => [],
+			dispose: async () => {},
+		} as unknown as AgentSessionRuntime;
+		try {
+			// `/router status` is a command: its notify is a no-op in print and JSON mode.
+			expect(await runPrintMode(runtime, { mode, initialMessage: "/router status" })).toBe(0);
+			expect(stdout).not.toContain("router/spike");
+			expect(stdout).not.toContain("synthetic-bad-config");
+			stdout = "";
+			expect(await runPrintMode(runtime, { mode, initialMessage: "synthetic-question" })).toBe(0);
+			expect(stdout).toContain("synthetic-answer");
+			expect(stdout).not.toContain("synthetic-bad-config");
+			// JSON mode streams stock's system message event, which carries the `subscription_usage` section.
+			expect(stdout.includes("Treat usage as decision support")).toBe(mode === "json");
+			expect(stdout).not.toContain("router:decision");
+			expect(outgoing).toContain("Treat usage as decision support");
+			expect(outgoing).not.toContain("synthetic-bad-config");
+			expect(stderr.mock.calls.map((call) => String(call[0])).join("")).not.toContain("subscription-router");
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("session file missing");
+			const persisted = readFileSync(file, "utf8");
+			expect(persisted).not.toContain("synthetic-bad-config");
+			expect(persisted).not.toContain("router/spike");
+		} finally {
+			stderr.mockRestore();
+			spy.mockRestore();
+			harness.cleanup();
+		}
+	});
+}
+
+test("stock RPC mode: router notify is an extension_ui_request notify frame, never a message or session entry", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("transcript-r4-rpc-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	onTestFinished(registerCollector({ provider: "spike-a", kind: "custom", read: async () => ({ windows: [] }) }));
+	const { faux, factory } = setup({ ok: false, error: "synthetic-bad-config" });
+	const harness = await createHarness({
+		cwd: root,
+		sessionManager: manager,
+		fauxProvider: faux,
+		extensionFactories: [factory],
+	});
+	let outgoing = "";
+	harness.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-answer");
+		},
+	]);
+	const frames: string[] = [];
+	const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
+		chunk: string | Uint8Array,
+		cb?: unknown,
+	) => {
+		frames.push(String(chunk));
+		if (typeof cb === "function") cb();
+		return true;
+	}) as typeof process.stdout.write);
+	vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+	const stdin = new PassThrough();
+	const original = Object.getOwnPropertyDescriptor(process, "stdin");
+	Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+	const runtime = {
+		session: harness.session,
+		setRebindSession() {},
+		takeUnreportedDiagnostics: () => [],
+		dispose: async () => {},
+	} as unknown as AgentSessionRuntime;
+	try {
+		void runRpcMode(runtime);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message: "/router status" })}\n`);
+		stdin.write(`${JSON.stringify({ id: "2", type: "prompt", message: "synthetic-question" })}\n`);
+		await vi.waitFor(() => expect(frames.join("")).toContain('"agent_settled"'), { timeout: 5000 });
+		const all = frames.join("");
+		const parsed = all
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line));
+		const ui = parsed.filter((frame) => frame.type === "extension_ui_request");
+		expect(ui.map((frame) => [frame.method, frame.notifyType])).toContainEqual(["notify", "error"]);
+		expect(JSON.stringify(ui)).toContain("synthetic-bad-config");
+		expect(JSON.stringify(ui)).toContain("spike-a: weekly 30% used");
+		expect(JSON.stringify(parsed.filter((frame) => frame.type !== "extension_ui_request"))).not.toContain(
+			"synthetic-bad-config",
+		);
+		expect(outgoing).not.toContain("synthetic-bad-config");
+		expect(outgoing).not.toContain("weekly 30% used");
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("session file missing");
+		expect(readFileSync(file, "utf8")).not.toContain("synthetic-bad-config");
+	} finally {
+		stdin.end();
+		await vi.waitFor(() => expect(exit).toHaveBeenCalled(), { timeout: 2000 });
+		exit.mockRestore();
+		if (original) Object.defineProperty(process, "stdin", original);
+		stdoutSpy.mockRestore();
+		harness.cleanup();
 	}
 });
