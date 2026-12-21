@@ -11,7 +11,7 @@ import registerCompactTools from "../src/index.ts";
 import { compactToolsResolver } from "../src/render/compact.ts";
 import { Frame } from "../src/render/frame.ts";
 import { GroupCard } from "../src/render/group.ts";
-import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable, isBlockRowsQuery } from "../src/row.ts";
+import { BLOCK_ROWS_QUERY_EVENT, type BlockRowJoinable, isBlockRowsQuery, isExportCall } from "../src/row.ts";
 import { setBlockRows } from "../src/runtime.ts";
 import { stockTheme } from "./test-helpers.ts";
 
@@ -260,6 +260,21 @@ test("block-row member joins compact block collapsed and expanded with zero inte
 	assert.ok(expanded.some((line) => line.includes("▾ Explore  inspect")));
 	assert.ok(expanded.some((line) => line.includes("found it")));
 	assert.notEqual(expanded.at(-1)?.trim(), "");
+});
+
+test("first paint of a running block member is not an export snapshot", () => {
+	setBlockRows(new Map([["Agent", () => true]]));
+	const head = mustBegin("r1", "read", { path: "a.ts" });
+	const member = mustBegin("a1", "Agent", {});
+	member.base = {
+		renderCall(_args, _theme, context) {
+			return new Text(isExportCall(context) ? "export" : "live", 0, 0);
+		},
+	};
+	member.context = makeContext("a1", { executionStarted: true, argsComplete: true, isPartial: true });
+	const card = new GroupCard(mustGroup(head), theme, false, 1);
+
+	assert.deepEqual(plain(card.render(80)).slice(1), ["live"]);
 });
 
 test("block-row tool as group head paints its own row followed by compact members", () => {

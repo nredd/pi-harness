@@ -13,7 +13,7 @@ import {
 } from "../grouping.ts";
 import { runSpan } from "../history.ts";
 import { groupKindOrder, matchKind, resolvePolicy } from "../policy.ts";
-import { clipRow, rowBullet } from "../row.ts";
+import { clipRow, rowBullet, type SnapshotContext } from "../row.ts";
 import { type CompactRuntime, currentRuntime, isBlockRowTool, withRuntime } from "../runtime.ts";
 import { isSettled } from "../state.ts";
 import { formatDuration, recordOf, textOf } from "../util.ts";
@@ -590,9 +590,10 @@ function renderBlockMemberLines(
 		});
 		baseCtx?.invalidate?.();
 	};
-	const callCtx: ToolRenderContext = baseCtx
-		? { ...baseCtx, expanded, outputPad: pad, invalidate: memberInvalidate }
+	const callCtx: ToolRenderContext & SnapshotContext = baseCtx
+		? { ...baseCtx, blockMember: true, expanded, outputPad: pad, invalidate: memberInvalidate }
 		: {
+				blockMember: true,
 				cwd: process.cwd(),
 				isPartial: Boolean(member.state.isPartial),
 				isError: member.state.isError,
