@@ -16,7 +16,8 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 	let accepted = false;
 	let replacementId = "";
 	let diagnosticsAtReplacement = 0;
-	const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+	const bodies: string[] = [];
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	const clock = new FakeClock();
 	const host = await createInteractiveHarness({
 		cwd: root,
@@ -25,6 +26,9 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 		extensionFactories: [
 			createSessionKit({ config, clock, agentDir: root }),
 			(pi) => {
+				pi.events.on("pi-harness:inspector:v1:open", (payload) => {
+					bodies.push((payload as { body: string }).body);
+				});
 				pi.on("session_before_switch", (_event, ctx) => {
 					pi.events.emit(WAKEUP_ENQUEUE_EVENT, {
 						notice: {
@@ -46,7 +50,7 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 						await ctx.newSession({
 							withSession: async (replacement) => {
 								replacementId = replacement.sessionManager.getSessionId();
-								diagnosticsAtReplacement = diagnostic.mock.calls.length;
+								diagnosticsAtReplacement = bodies.length;
 								await replacement.sendMessage(
 									{ customType: "test:replacement", content: "replacement-context-marker", display: false },
 									{ triggerTurn: false },
@@ -75,10 +79,10 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 		expect(replacementId).not.toBe("");
 		expect(replacementId).not.toBe(oldSessionId);
 		expect(diagnosticsAtReplacement).toBe(1);
-		expect(diagnostic).toHaveBeenCalledTimes(1);
-		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("accepted-before-switch"));
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toContain("accepted-before-switch");
 	} finally {
 		await host.dispose();
-		diagnostic.mockRestore();
+		stderr.mockRestore();
 	}
 });

@@ -2095,6 +2095,16 @@ describe("KV cache stability: memory snapshot", () => {
 		expect(
 			hooks.context({ messages: [{ role: "custom", customType: "other", content: "go", timestamp: 11 }] }, {}),
 		).toBeUndefined();
+		// an earlier context handler rewrote the trigger text: identity still anchors
+		const rewrittenTurn = [
+			{ role: "user", content: "turn 1", timestamp: 5 },
+			{ role: "assistant", content: "reply 1", timestamp: 6 },
+			{ role: "user", content: "[redacted]", timestamp: 11 },
+		];
+		const rewrittenCustom = { ...customTrigger, content: "[redacted]", timestamp: 99 };
+		const outRewritten = hooks.context({ messages: [...rewrittenTurn.slice(0, 2), rewrittenCustom] }, {}).messages;
+		expect(outRewritten[2].content).toContain("request-only content");
+		expect(outRewritten[3]).toBe(rewrittenCustom);
 		// No trigger means there is no safe insertion point.
 		expect(hooks.context({ messages: [] }, {})).toBeUndefined();
 		// without sections the per-turn block is still request-only, never persisted text
@@ -2105,6 +2115,21 @@ describe("KV cache stability: memory snapshot", () => {
 		await hooks.before_agent_start({ systemPrompt: "base", systemPromptOptions: { sections } }, {});
 		expect(sections.memory).toContain("request-only content");
 		expect(hooks.context({ messages }, {})).toBeUndefined();
+	});
+
+	test("per-turn block anchors before a rewritten trigger", async () => {
+		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
+		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "request-only content", "utf-8");
+		const trigger = { role: "user", content: "secret prompt", timestamp: 40 };
+		await hooks.before_agent_start({ systemPrompt: "base", messageType: "user", prompt: "secret prompt" }, {});
+		hooks.message_end({ message: trigger }, {});
+		const rewritten = { role: "user", content: "[redacted]", timestamp: 40 };
+		const out = hooks.context(
+			{ messages: [{ role: "assistant", content: "a", timestamp: 1 }, rewritten] },
+			{},
+		).messages;
+		expect(out[1].content).toContain("request-only content");
+		expect(out[2]).toBe(rewritten);
 	});
 
 	test("per-turn delimiters cannot be forged by saved memory", async () => {
@@ -2155,7 +2180,7 @@ describe("KV cache stability: memory snapshot", () => {
 		hooks.message_end({ message: imageTrigger }, {});
 		expect(hooks.context({ messages: [imageTrigger] }, {}).messages[0].content).toContain("request notes");
 		expect(
-			hooks.context({ messages: [{ role: "user", content: "not the trigger", timestamp: 33 }] }, {}),
+			hooks.context({ messages: [{ role: "user", content: "not the trigger", timestamp: 34 }] }, {}),
 		).toBeUndefined();
 		expect(
 			hooks.context({ messages: [{ role: "user", content: imageTrigger.content, timestamp: 99 }] }, {}),

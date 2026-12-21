@@ -1749,13 +1749,13 @@ type PerTurnTriggerMessage = {
 	content?: unknown;
 };
 
-function matchesPerTurnTrigger(candidate: PerTurnTriggerMessage, trigger: PerTurnTriggerMessage): boolean {
+// Identity is independent of content so an earlier context handler that rewrites
+// or redacts the prompt cannot hide the trigger. Content only breaks ties.
+function matchesPerTurnIdentity(candidate: PerTurnTriggerMessage, trigger: PerTurnTriggerMessage): boolean {
 	if (candidate.role !== trigger.role) return false;
 	// Custom messages are reconstructed from session entries with a new timestamp.
-	if (trigger.role === "custom") {
-		if (candidate.customType !== trigger.customType) return false;
-	} else if (candidate.timestamp !== trigger.timestamp) return false;
-	return JSON.stringify(candidate.content) === JSON.stringify(trigger.content);
+	if (trigger.role === "custom") return candidate.customType === trigger.customType;
+	return candidate.timestamp === trigger.timestamp;
 }
 
 function countVisibleSessionMessages(ctx: {
@@ -1771,16 +1771,14 @@ function findPerTurnTriggerIndex(
 	trigger: PerTurnTriggerMessage,
 	expectedIndex: number | null,
 ): number {
-	if (expectedIndex !== null) {
-		const candidate = messages[expectedIndex];
-		if (candidate && matchesPerTurnTrigger(candidate, trigger)) {
-			return expectedIndex;
-		}
-	}
+	const triggerContent = JSON.stringify(trigger.content);
+	const identity: number[] = [];
+	for (const [i, candidate] of messages.entries()) if (matchesPerTurnIdentity(candidate, trigger)) identity.push(i);
+	const exact = identity.filter((i) => JSON.stringify(messages[i]?.content) === triggerContent);
+	const pool = exact.length > 0 ? exact : identity;
 	let best = -1;
 	let bestDistance = Number.POSITIVE_INFINITY;
-	for (const [i, candidate] of messages.entries()) {
-		if (!matchesPerTurnTrigger(candidate, trigger)) continue;
+	for (const i of pool) {
 		if (expectedIndex === null) {
 			best = i;
 			continue;

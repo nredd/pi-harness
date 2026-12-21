@@ -30,6 +30,8 @@ export interface WakeupOutboxOptions {
 	coalesceMs?: number;
 	onNotice?: (notice: WakeupNotice) => void;
 	canDeliver?: (sessionId: string) => boolean;
+	/** Mode-aware diagnostic sink (never writes into a live TUI); defaults to stderr when no context is bound. */
+	diagnostic?: (message: string) => void;
 }
 
 const MAX_DATE_MS = 8.64e15;
@@ -39,7 +41,14 @@ function isValidTimestamp(value: unknown): value is number {
 }
 
 function formatTimestamp(timestamp: number): string {
-	return isValidTimestamp(timestamp) ? new Date(timestamp).toISOString() : `invalid(${String(timestamp)})`;
+	return new Date(timestamp).toISOString();
+}
+
+/** Describe an unvalidated enqueue payload without trusting any of its fields. */
+function describeRejected(value: unknown): string {
+	const n = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+	const field = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+	return `sender=${field(n.senderId)} kind=${field(n.kind)} session=${field(n.sessionId)} timestamp=${String(n.timestamp)}\n${field(n.content)}`;
 }
 
 /** Format one or more coalesced wakeup notices into a structured `[Message]` block. */
@@ -72,6 +81,7 @@ export class WakeupOutbox {
 	private readonly coalesceMs: number;
 	private readonly onNotice?: (notice: WakeupNotice) => void;
 	private readonly canDeliver?: (sessionId: string) => boolean;
+	private diagnostic?: (message: string) => void;
 	private readonly queue: WakeupNotice[] = [];
 	private sessionId: string | undefined;
 	private inTurn = false;
@@ -86,16 +96,28 @@ export class WakeupOutbox {
 		this.coalesceMs = options.coalesceMs ?? DEFAULT_WAKEUP_COALESCE_MS;
 		this.onNotice = options.onNotice;
 		this.canDeliver = options.canDeliver;
+		this.diagnostic = options.diagnostic;
 	}
 
 	/** Bind the outbox to a session and begin listening on `pi-harness:wakeup:v1:enqueue`. */
+	/** Route diagnostics through a mode-aware sink once a context exists. */
+	setDiagnostic(diagnostic: (message: string) => void): void {
+		this.diagnostic = diagnostic;
+	}
+
 	bind(sessionId: string): void {
 		this.unbind();
 		this.sessionId = sessionId;
 		this.detachEvent = this.pi.events.on(WAKEUP_ENQUEUE_EVENT, (raw) => {
 			if (!this.sessionId || typeof raw !== "object" || raw === null) return;
 			const payload = raw as Partial<WakeupEnqueuePayload>;
-			if (!isWakeupNotice(payload.notice)) return;
+			if (!isWakeupNotice(payload.notice)) {
+				// Reject before acknowledging so the producer keeps ownership, but never silently.
+				this.emitDiagnostic(
+					`pi-session-kit: wakeup notice rejected (malformed); notice follows:\n${describeRejected(payload.notice)}`,
+				);
+				return;
+			}
 			if (payload.notice.sessionId !== this.sessionId) return;
 			if (typeof payload.handled === "function") {
 				payload.handled();
@@ -133,6 +155,12 @@ export class WakeupOutbox {
 	/** Enqueue a notice directly (also invokes `onNotice` for schedule timerCondition cancellation). */
 	enqueue(notice: WakeupNotice): void {
 		if (!this.sessionId || notice.sessionId !== this.sessionId) return;
+		if (!isValidTimestamp(notice.timestamp)) {
+			this.emitDiagnostic(
+				`pi-session-kit: wakeup notice rejected (invalid timestamp); notice follows:\n${describeRejected(notice)}`,
+			);
+			return;
+		}
 		this.onNotice?.(notice);
 		this.queue.push(notice);
 		if (this.inTurn) return;
@@ -181,7 +209,13 @@ export class WakeupOutbox {
 	}
 
 	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
-		console.error(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${formatWakeupBatch(batch)}`);
+		this.emitDiagnostic(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${formatWakeupBatch(batch)}`);
+	}
+
+	private emitDiagnostic(message: string): void {
+		if (this.diagnostic) this.diagnostic(message);
+		// No context is bound (standalone outbox): stderr is the only sink, and no TUI is attached.
+		else process.stderr.write(`${message}\n`);
 	}
 
 	/** Number of notices currently waiting in the outbox. */

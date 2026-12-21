@@ -531,3 +531,38 @@ it("exposes handle.onFailure for external producers: fires only on mount failure
 	await shutdownHandle.closed;
 	expect(onShutdown).not.toHaveBeenCalled();
 });
+
+it("mounts a report opened by onFailure", async () => {
+	const host = createRecordingPi();
+	register(host.pi);
+	const rejects: Array<(error: Error) => void> = [];
+	const custom = vi.fn(
+		() =>
+			new Promise<undefined>((_resolve, reject) => {
+				rejects.push(reject);
+			}),
+	);
+	const ctx = {
+		hasUI: true,
+		mode: "tui",
+		ui: { notify: vi.fn(), custom } as unknown as ExtensionUIContext,
+	} as unknown as ExtensionContext;
+	await host.dispatch("session_start", {}, ctx);
+	const failing = openInspector(host.pi, ctx, { title: "first", body: "body" });
+	if (!failing) throw new Error("expected inspector claim");
+	let fallback: InspectorHandle | undefined;
+	failing.onFailure?.(() => {
+		fallback = openInspector(host.pi, ctx, { title: "fallback", body: "body" });
+	});
+	rejects[0]?.(new Error("mount boom"));
+	await failing.closed;
+	expect(inspectorCloseReason(failing)).toBe("failed");
+	expect(fallback).toBeDefined();
+	expect(custom).toHaveBeenCalledTimes(2);
+	// The fallback stays open and owns the overlay until it is closed.
+	const settled = vi.fn();
+	void fallback?.closed.then(settled);
+	await Promise.resolve();
+	expect(settled).not.toHaveBeenCalled();
+	expect(fallback && inspectorCloseReason(fallback)).toBeUndefined();
+});

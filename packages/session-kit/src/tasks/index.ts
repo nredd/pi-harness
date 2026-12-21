@@ -24,7 +24,7 @@ import { isChildWakeAllowed, MONITOR_STOP_ALL_EVENT } from "../monitor/index.ts"
 import { boundTail } from "../monitor/output.ts";
 import { ensureRoot, rootDir } from "../monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../monitor/process.ts";
-import { report } from "../report.ts";
+import { report, reportDiagnostic } from "../report.ts";
 import { coordination } from "../shared.ts";
 import { readPersistedSchedules, SCHEDULE_STATE_ENTRY_TYPE, TaskEngine } from "./engine.ts";
 import { checkPlanModeBash, checkPlanModeManageTask } from "./plan-guard.ts";
@@ -74,6 +74,8 @@ export function register(pi: ExtensionAPI, runtime: TasksRuntimeOptions = {}): v
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
 		await teardown();
+		// The outbox only listens while bound, so a context always exists when it reports.
+		outbox.setDiagnostic((message) => reportDiagnostic(pi, ctx, "Wakeups", message, "warning"));
 		const sessionId = ctx.sessionManager.getSessionId();
 		const root = runtime.monitorRoot ?? rootDir();
 		try {
