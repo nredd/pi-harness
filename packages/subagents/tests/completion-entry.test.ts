@@ -26,7 +26,11 @@ const run = () =>
 async function boot(
 	grouping: boolean,
 	count: number,
-	options?: { mode?: "tui" | "rpc" | "print" | "json"; isGroupingEnabled?: () => boolean },
+	options?: {
+		mode?: "tui" | "rpc" | "print" | "json";
+		isGroupingEnabled?: () => boolean;
+		onAppendEntry?: (type: string, data: unknown, callIndex: number) => void;
+	},
 ) {
 	vi.useFakeTimers();
 	let settle!: () => void;
@@ -38,8 +42,18 @@ async function boot(
 		return run();
 	});
 	const booted = bootPi();
+	if (options?.onAppendEntry) {
+		let completionCalls = 0;
+		const impl = options.onAppendEntry;
+		booted.pi.appendEntry.mockImplementation((type: string, data: unknown) => {
+			if (type === COMPLETION_ENTRY_TYPE) {
+				impl(type, data, completionCalls++);
+			}
+		});
+	}
 	const baseCtx = makeCtx();
 	subagentsExtension(booted.pi, { homeDir: baseCtx.cwd });
+	const notify = vi.fn();
 	const sessionCtx = {
 		...baseCtx,
 		hasUI: true,
@@ -48,6 +62,7 @@ async function boot(
 		isIdle: () => true,
 		ui: {
 			...baseCtx.ui,
+			notify,
 			onTerminalInput: vi.fn(() => () => {}),
 			addAutocompleteProvider: vi.fn(),
 		},
@@ -82,7 +97,7 @@ async function boot(
 	}
 	settle();
 	await vi.advanceTimersByTimeAsync(200);
-	return { ...booted, visibleCheck };
+	return { ...booted, visibleCheck, notify };
 }
 
 describe("completion presentation entry", () => {
@@ -241,5 +256,40 @@ describe("completion presentation entry", () => {
 		router.clear();
 		expect(router.hasRow("a1")).toBe(false);
 		expect(router.getCompletion("a1")).toBeUndefined();
+	});
+
+	it("isolates throwing appendEntry per entry, emits a diagnostic, and falls back to display:true without dropping delivery", async () => {
+		const { pi, handlers, notify } = await boot(true, 2, {
+			onAppendEntry: (_type, _data, idx) => {
+				throw idx === 0 ? new Error("ENOSPC: disk full") : "raw persistence error";
+			},
+		});
+		const completionCalls = pi.appendEntry.mock.calls.filter(([t]: [string]) => t === COMPLETION_ENTRY_TYPE);
+		expect(completionCalls).toHaveLength(2);
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, opts] = pi.sendMessage.mock.calls[0];
+		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
+		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
+		expect(message.content).toContain("2 background tasks finished");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("ENOSPC: disk full"), "warning");
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("raw persistence error"), "warning");
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
+	});
+
+	it("falls back to display:true and completes remaining entries on partial appendEntry write failure", async () => {
+		const attempted: unknown[] = [];
+		const { pi, handlers, notify } = await boot(true, 2, {
+			onAppendEntry: (_type, data, idx) => {
+				attempted.push(data);
+				if (idx === 0) throw new Error("transient write failure");
+			},
+		});
+		expect(attempted).toHaveLength(2);
+		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
+		const [message, opts] = pi.sendMessage.mock.calls[0];
+		expect(opts).toEqual({ deliverAs: "steer", triggerTurn: true });
+		expect(message).toMatchObject({ customType: "subagent-notification", display: true });
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("transient write failure"), "warning");
+		await handlers.get("session_shutdown")?.({ reason: "quit" });
 	});
 });

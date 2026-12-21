@@ -871,18 +871,27 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				currentCtx?.sessionManager?.getSessionId?.() ?? "",
 				clock.now(),
 			);
+			let presentationFailed = false;
 			const usePresentationEntries = canUseCompletionPresentation();
 			if (usePresentationEntries) {
 				const completionId = `${clock.now()}-${++completionSeq}`;
 				for (const data of completionEntries(completionId, message.details)) {
-					pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+					try {
+						pi.appendEntry<CompletionEntryData>(COMPLETION_ENTRY_TYPE, data);
+					} catch (err) {
+						presentationFailed = true;
+						emitDiagnostic(
+							`Failed to persist completion presentation entry for ${data.agentId}: ${errorMessage(err)}`,
+							{ level: "warning", ctx: currentCtx, dedupe: false },
+						);
+					}
 				}
 			}
 			pi.sendMessage<NotificationDetails>(
 				{
 					customType: "subagent-notification",
 					content: message.content,
-					display: !usePresentationEntries,
+					display: !usePresentationEntries || presentationFailed,
 					details: message.details,
 				},
 				{ deliverAs: "steer", triggerTurn: true },
