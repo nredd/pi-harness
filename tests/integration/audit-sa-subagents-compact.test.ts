@@ -520,9 +520,32 @@ describe("Option B TUI-only and grouping-enabled gating (real Pi host)", () => {
 				.message;
 			expect(typeof msg?.content).toBe("string");
 			expect(msg?.content).toContain("stopped by the parent with stop_subagent");
-			expect(msg?.details?.status).toBe("stopped");
-			// Legacy JSON/RPC machine payload must not carry TUI-only stoppedBy field.
-			expect("stoppedBy" in (msg?.details ?? {})).toBe(false);
+			expect(launchedAgentId).toBeDefined();
+			const outputFile = join(
+				stack.home.root,
+				".local/state/pi-subagents",
+				cwd.replace(/[/\\]/g, "-").replace(/^-+/, ""),
+				sessionManager.getSessionId(),
+				"tasks",
+				`${launchedAgentId}.output`,
+			);
+			expect(typeof msg?.details?.durationMs).toBe("number");
+			// Match the serialized legacy buildNotificationDetails payload, including key order.
+			// Undefined legacy fields are omitted by JSON, as in the actual RPC frame.
+			expect(JSON.stringify({ ...msg?.details, durationMs: 0 })).toBe(
+				JSON.stringify({
+					id: launchedAgentId,
+					description: "RPC stopped-by-parent job",
+					status: "stopped",
+					toolUses: 0,
+					turnCount: 0,
+					totalTokens: 2659,
+					totalCost: 0,
+					durationMs: 0,
+					outputFile,
+					resultPreview: "No output.",
+				}),
+			);
 		} finally {
 			holdChild.resolve();
 			await h.session.dispose();

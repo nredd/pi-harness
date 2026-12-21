@@ -131,7 +131,25 @@ test("real compact-tools + subagents + plan-mode: quiet Agent with completion jo
 	expect(liveSlice[readAIdx + 2]).toContain("Read b.txt");
 	expect(liveSlice[readAIdx + 3]).toBe("");
 
-	// Reload the persisted session in a fresh InteractiveHarness with all three real extensions.
+	async function toggleExpansion(interactive: InteractiveHarness): Promise<string[]> {
+		// Send the actual key to stock Pi, not the host's expansion API.
+		interactive.input("\x0f");
+		await interactive.settle();
+		const expanded = transcriptSlice(visibleLines(interactive), "go joined", "DONE-JOINED");
+		const agentIdx = expanded.findIndex((line) => line.includes("▾") && line.includes("scan-bg"));
+		expect(agentIdx).toBeGreaterThan(0);
+		expect(expanded[agentIdx - 1]).toBe("");
+		const readBIdx = expanded.findIndex((line, idx) => idx > agentIdx && line.toLowerCase().includes("read b.txt"));
+		expect(readBIdx).toBeGreaterThan(agentIdx);
+		expect(expanded[readBIdx - 1]).toBe("");
+		interactive.input("\x0f");
+		await interactive.settle();
+		expect(transcriptSlice(visibleLines(interactive), "go joined", "DONE-JOINED")).toEqual(liveSlice);
+		return expanded;
+	}
+
+	const liveExpanded = await toggleExpansion(host);
+	// Repeat the actual key toggles after reopening the persisted session.
 	const sessionFile = manager.getSessionFile() as string;
 	await host.dispose();
 	host = undefined;
@@ -140,26 +158,8 @@ test("real compact-tools + subagents + plan-mode: quiet Agent with completion jo
 		sessionManager: SessionManager.open(sessionFile),
 	});
 	if (!host) throw new Error("host");
-	const replaySlice = transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED");
-	expect(replaySlice).toEqual(liveSlice);
-
-	// Under ctrl+o (expanded), Agent is no longer quiet and leaves the block, rendering standalone.
-	host.input("\x0f");
-	await host.settle();
-	const expandedSlice = transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED");
-	const expandedAgentIdx = expandedSlice.findIndex((line) => line.includes("▾") && line.includes("scan-bg"));
-	expect(expandedAgentIdx).toBeGreaterThan(0);
-	expect(expandedSlice[expandedAgentIdx - 1]).toBe("");
-	const expandedReadBIdx = expandedSlice.findIndex(
-		(line, idx) => idx > expandedAgentIdx && line.toLowerCase().includes("read b.txt"),
-	);
-	expect(expandedReadBIdx).toBeGreaterThan(expandedAgentIdx);
-	expect(expandedSlice[expandedReadBIdx - 1]).toBe("");
-
-	// Collapsing back with ctrl+o restores the joined quiet block.
-	host.input("\x0f");
-	await host.settle();
 	expect(transcriptSlice(visibleLines(host), "go joined", "DONE-JOINED")).toEqual(liveSlice);
+	expect(await toggleExpansion(host)).toEqual(liveExpanded);
 });
 
 test("real compact-tools + subagents + plan-mode: failed Agent detaches with blank before it and matches reload", async () => {
