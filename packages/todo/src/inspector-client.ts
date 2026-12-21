@@ -6,6 +6,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+/** Event name emitted on `pi.events` to request an interactive transient inspector overlay. */
 export const INSPECTOR_OPEN_EVENT = "pi-harness:inspector:v1:open";
 
 /** Live handle returned to the emitter by the claiming inspector. */
@@ -14,11 +15,19 @@ export interface InspectorHandle {
 	update(next: { title?: string; body?: string; copyText?: string }): void;
 	/** Close the inspector programmatically. Idempotent. */
 	close(): void;
-	/** Resolves once the inspector is closed by the user or `close()`. Never rejects. */
+	/**
+	 * Register a producer-owned fallback to run once if this handle fails to mount during an active session.
+	 * Replaces the listener's generic fallback notice; never fires on user dismissal, `close()`, replacement,
+	 * or session shutdown. No-op once this handle is no longer active.
+	 */
+	onFailure?(handler: () => void): void;
+	/** Resolves once the inspector is closed by the user, `close()`, replacement, shutdown, or mount failure. Never rejects. */
 	readonly closed: Promise<void>;
 }
 
+/** Content displayed in the transient inspector overlay. */
 export interface InspectorReport {
+	/** Short heading displayed in the inspector header. */
 	title: string;
 	/** Plain or ANSI text shown wrapped, scrollable. */
 	body: string;
@@ -26,7 +35,9 @@ export interface InspectorReport {
 	copyText?: string;
 }
 
+/** Versioned payload emitted on {@link INSPECTOR_OPEN_EVENT}. */
 export interface InspectorOpenPayload extends InspectorReport {
+	/** Wire contract version. */
 	version: 1;
 	/** Called synchronously by the claiming inspector, exactly once. */
 	claim(handle: InspectorHandle): void;
@@ -35,6 +46,11 @@ export interface InspectorOpenPayload extends InspectorReport {
 /**
  * Open `report` in the transient inspector. Returns the live handle when an interactive inspector claimed it,
  * or `undefined` when none did (no UI, RPC mode, session-kit absent): the caller then runs its own fallback.
+ *
+ * @param pi - Extension API whose event bus emits {@link INSPECTOR_OPEN_EVENT}.
+ * @param ctx - Active extension context checked for interactive UI availability.
+ * @param report - Report title, body, and optional copy text to display.
+ * @returns The claimed {@link InspectorHandle}, or `undefined` when unclaimed or non-interactive.
  */
 export function openInspector(
 	pi: ExtensionAPI,

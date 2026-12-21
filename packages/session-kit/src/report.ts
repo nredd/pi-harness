@@ -1,7 +1,6 @@
 /** Report delivery with the existing per-command headless and interactive fallbacks. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { onInspectorFailure } from "./inspector/index.ts";
 import { type InspectorHandle, openInspector } from "./inspector-client.ts";
 
 /** Severity level used for notification and headless stream routing. */
@@ -57,7 +56,7 @@ export function report(
 ): InspectorHandle | undefined {
 	const handle = openInspector(pi, ctx, { title, body });
 	if (handle) {
-		onInspectorFailure(handle, () => deliverFallback(pi, ctx, body, level, fallback, customType));
+		handle.onFailure?.(() => deliverFallback(pi, ctx, body, level, fallback, customType));
 		return handle;
 	}
 	deliverFallback(pi, ctx, body, level, fallback, customType);
@@ -83,15 +82,15 @@ export function reportDiagnostic(
 	body: string,
 	level: Level = "error",
 ): InspectorHandle | undefined {
-	const mode = (ctx as { mode?: string }).mode;
-	if (mode === "print" || mode === "json") {
-		process.stderr.write(`${body}\n`);
-		return undefined;
-	}
 	try {
+		const mode = (ctx as { mode?: string }).mode;
+		if (mode === "print" || mode === "json") {
+			process.stderr.write(`${body}\n`);
+			return undefined;
+		}
 		const handle = openInspector(pi, ctx, { title, body });
 		if (handle) {
-			onInspectorFailure(handle, () => deliverDiagnosticFallback(ctx, body, level));
+			handle.onFailure?.(() => deliverDiagnosticFallback(ctx, body, level));
 			return handle;
 		}
 		ctx.ui.notify(body, level);
