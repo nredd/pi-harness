@@ -108,7 +108,10 @@ test("plan proposal through RPC is emitted, persisted and carried into the next 
 		]);
 		expect(output.stdout).toContain("proposed-plan");
 		expect(output.stdout).toContain("Synthetic RPC plan");
-		expect(readFileSync(manager.getSessionFile() as string, "utf8")).toContain("Synthetic RPC plan");
+		const session = readFileSync(manager.getSessionFile() as string, "utf8");
+		expect(session).toContain('"customType":"proposed-plan"');
+		expect(session).toContain("Synthetic RPC plan");
+		expect(request).toContain("**Proposed Plan**");
 		expect(request).toContain("Synthetic RPC plan");
 	} finally {
 		harness.cleanup();

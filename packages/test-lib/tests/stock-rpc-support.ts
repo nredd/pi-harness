@@ -71,24 +71,34 @@ export async function runStockRpc(harness: Harness, commands: StockRpcCommand[])
 		return { ...output, lines: [...output.lines] };
 	} finally {
 		stdin.end();
-		await vi.waitFor(
-			() => {
-				if (!exit.mock.calls.length) throw new Error("Waiting for RPC shutdown");
-			},
-			{ timeout: 5000, interval: 10 },
-		);
-		const guard = await import(
-			pathToFileURL(
-				join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "core/output-guard.js"),
-			).href
-		);
-		(guard as { restoreStdout(): void }).restoreStdout();
-		for (const [name, before] of listeners) {
-			for (const listener of process.listeners(name)) if (!before.has(listener)) process.removeListener(name, listener);
+		try {
+			await vi.waitFor(
+				() => {
+					if (!exit.mock.calls.length) throw new Error("Waiting for RPC shutdown");
+				},
+				{ timeout: 5000, interval: 10 },
+			);
+		} finally {
+			try {
+				const guard = await import(
+					pathToFileURL(
+						join(
+							dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))),
+							"core/output-guard.js",
+						),
+					).href
+				);
+				(guard as { restoreStdout(): void }).restoreStdout();
+			} finally {
+				for (const [name, before] of listeners) {
+					for (const listener of process.listeners(name))
+						if (!before.has(listener)) process.removeListener(name, listener);
+				}
+				if (savedStdin) Object.defineProperty(process, "stdin", savedStdin);
+				exit.mockRestore();
+				stdout.mockRestore();
+				stderr.mockRestore();
+			}
 		}
-		if (savedStdin) Object.defineProperty(process, "stdin", savedStdin);
-		exit.mockRestore();
-		stdout.mockRestore();
-		stderr.mockRestore();
 	}
 }
