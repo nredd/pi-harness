@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    // #1933 audit probes import session-kit host fixtures, which use constructor parameter properties (see #879)
+    // #1933 audit probes import session-kit and subscription-router sources, which use constructor parameter properties (see #879, #880)
     "erasableSyntaxOnly": false
   },
   "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts", "home-setup.ts"]
