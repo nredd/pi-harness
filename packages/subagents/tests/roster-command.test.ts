@@ -41,6 +41,27 @@ it("reads and audits the parent roster without sending a message or registering 
 	expect(boot.pi.sendUserMessage).not.toHaveBeenCalled();
 });
 
+it("offers roster, audit, and error reports to a claiming inspector", async () => {
+	const claimed = bootPi({}, { deliverEvents: true });
+	createSubagentsExtension()(claimed.pi);
+	const reports: Array<{ title: string; body: string; copyText: string }> = [];
+	claimed.pi.events.on("pi-harness:inspector:v1:open", (raw: unknown) => {
+		const request = raw as { title: string; body: string; copyText: string; claim: (handle: unknown) => void };
+		reports.push(request);
+		request.claim({ update() {}, close() {}, closed: Promise.resolve() });
+	});
+	const handler = claimed.commands.get("agents").handler;
+	const context = ctx({ hasUI: true });
+	await handler("roster", context);
+	await handler("audit", context);
+	await handler("audit", ctx({ hasUI: true, sessionManager: {} }));
+	expect(reports).toHaveLength(3);
+	expect(reports.every((report) => report.copyText === report.body)).toBe(true);
+	expect(reports[2]!.body).toContain("Agent roster unavailable");
+	expect(context.ui.notify).not.toHaveBeenCalled();
+	await claimed.recording.dispatch("session_shutdown", { type: "session_shutdown", reason: "quit" }, context);
+});
+
 it("emits explicit headless inspection output without requesting inference", async () => {
 	const context = ctx();
 	await boot.commands.get("agents").handler("roster", context);

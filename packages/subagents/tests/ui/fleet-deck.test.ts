@@ -1037,13 +1037,18 @@ describe("FleetList unified deck navigation, overlays, lingering, and stop-all",
 		expect(h.fleet.openTaskOverlay()).toBe(false);
 		h.fleet.setEnabled(true);
 
+		// The fleet navigation hint yields while the steps overlay owns input.
+		h.sendKey("\x1b[B");
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).toContain("↑↓ select");
 		// Open steps overlay -> succeeds; while open, busy guard rejects both.
 		expect(h.fleet.openStepsOverlay()).toBe(true);
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).not.toContain("↑↓ select");
 		expect(h.customCalls).toHaveLength(1);
 		expect(h.fleet.openStepsOverlay()).toBe(false);
 		expect(h.fleet.openTaskOverlay()).toBe(false);
 		h.customCalls[0]!.resolve();
 		await Promise.resolve();
+		expect(stripTerminalSequences(h.render(120)!.join("\n"))).toContain("↑↓ select");
 
 		// Single external task -> openTaskOverlay() without id opens its TaskOutputViewer directly.
 		h.fleet.setExternalTasks({

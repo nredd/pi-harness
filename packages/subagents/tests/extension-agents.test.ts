@@ -175,6 +175,23 @@ describe("agent file operations from /agents", () => {
 		if (confirmed) expect(notify).toHaveBeenCalledWith(`Deleted ${path()}`, "info");
 		else expect(notify).not.toHaveBeenCalled();
 	});
+	it("shows the confirmed deletion result in the inspector", async () => {
+		context.hasUI = true;
+		confirmations.push(true);
+		const reports: Array<{ title: string; body: string }> = [];
+		vi.mocked(boot.pi.events.emit).mockImplementation((event: string, raw: unknown) => {
+			if (event !== "pi-harness:inspector:v1:open") return;
+			const request = raw as { title: string; body: string; claim: (handle: unknown) => void };
+			reports.push(request);
+			request.claim({ update() {}, close() {}, closed: Promise.resolve() });
+		});
+		await detail("auditor", "Delete");
+		expect(context.ui.confirm).toHaveBeenCalled();
+		expect(existsSync(path())).toBe(false);
+		expect(reports).toEqual([expect.objectContaining({ title: "Agent deleted", body: `Deleted ${path()}` })]);
+		expect(notify).not.toHaveBeenCalled();
+	});
+
 	it("disables and enables an existing definition without losing its body", async () => {
 		await detail("auditor", "Disable");
 		expect(readFileSync(path(), "utf8")).toBe(original.replace("---\n", "---\nenabled: false\n"));
@@ -284,6 +301,33 @@ describe("menu edges", () => {
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("error; no dispatch"), "info");
 		expect(notify).not.toHaveBeenCalledWith(expect.stringContaining("fallback: inherit"), "info");
 	});
+	it("keeps the menu waiting until an inspector report closes", async () => {
+		context.hasUI = true;
+		let close!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			close = resolve;
+		});
+		vi.mocked(boot.pi.events.emit).mockImplementation((event: string, raw: unknown) => {
+			if (event !== "pi-harness:inspector:v1:open") return;
+			const request = raw as { title: string; body: string; claim: (handle: unknown) => void };
+			expect(request.title).toBe("Model explanation");
+			expect(request.body).toContain("parent:");
+			request.claim({ update() {}, close, closed });
+		});
+		let finished = false;
+		const result = detail("auditor", "Explain model").then(() => {
+			finished = true;
+		});
+		await vi.waitFor(() =>
+			expect(boot.pi.events.emit).toHaveBeenCalledWith("pi-harness:inspector:v1:open", expect.anything()),
+		);
+		expect(finished).toBe(false);
+		expect(notify).not.toHaveBeenCalled();
+		close();
+		await result;
+		expect(finished).toBe(true);
+	});
+
 	it("explains the effective model from the existing detail menu without editing or spawning", async () => {
 		await detail("auditor", "Explain model");
 		expect(notify).toHaveBeenCalledWith(expect.stringContaining("parent: session default (inherited)"), "info");

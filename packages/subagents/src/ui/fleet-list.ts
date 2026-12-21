@@ -1506,15 +1506,17 @@ export class FleetList {
 					theme,
 				)
 			: "";
-		const hints = this.active
-			? ["↑↓ select · enter view · esc back", "↑↓ · enter · esc", "esc"]
-			: [
-					`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
-					`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
-					`↓ · ${FLEET_COLLAPSE_KEY} collapse`,
-					`↓ · ${FLEET_COLLAPSE_KEY}`,
-					FLEET_COLLAPSE_KEY,
-				];
+		const hints = this.viewingSteps
+			? []
+			: this.active
+				? ["↑↓ select · enter view · esc back", "↑↓ · enter · esc", "esc"]
+				: [
+						`← for tasks · ↓ to manage · ${FLEET_COLLAPSE_KEY} to collapse`,
+						`↓ manage · ${FLEET_COLLAPSE_KEY} collapse`,
+						`↓ · ${FLEET_COLLAPSE_KEY} collapse`,
+						`↓ · ${FLEET_COLLAPSE_KEY}`,
+						FLEET_COLLAPSE_KEY,
+					];
 		const header = withLeadingFlag(
 			flag ? "" : "  ",
 			flag,
