@@ -14,6 +14,8 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 	const config = defaultConfig();
 	for (const feature of FEATURES) config.features[feature] = feature === "tasks";
 	let accepted = false;
+	let replacementId = "";
+	let diagnosticsAtReplacement = 0;
 	const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
 	const clock = new FakeClock();
 	const host = await createInteractiveHarness({
@@ -41,7 +43,16 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 				pi.registerCommand("test-switch", {
 					description: "switch",
 					handler: async (_args, ctx) => {
-						await ctx.newSession();
+						await ctx.newSession({
+							withSession: async (replacement) => {
+								replacementId = replacement.sessionManager.getSessionId();
+								diagnosticsAtReplacement = diagnostic.mock.calls.length;
+								await replacement.sendMessage(
+									{ customType: "test:replacement", content: "replacement-context-marker", display: false },
+									{ triggerTurn: false },
+								);
+							},
+						});
 					},
 				});
 			},
@@ -50,6 +61,7 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 	try {
 		host.harness.setResponses([fauxAssistantMessage("source")]);
 		await host.submit("source");
+		const oldSessionId = host.harness.session.sessionManager.getSessionId();
 		const oldPath = host.harness.session.sessionManager.getSessionFile();
 		if (!oldPath) throw new Error("missing old session file");
 		await host.harness.session.prompt("/test-switch");
@@ -58,6 +70,11 @@ it("reports an accepted wakeup lost during a real session switch", async ({ onTe
 		const oldEntries = JSON.stringify(SessionManager.open(oldPath).getEntries());
 		const newEntries = JSON.stringify(host.harness.session.sessionManager.getEntries());
 		expect(oldEntries + newEntries).not.toContain("accepted-before-switch");
+		expect(oldEntries).not.toContain("replacement-context-marker");
+		expect(newEntries).toContain("replacement-context-marker");
+		expect(replacementId).not.toBe("");
+		expect(replacementId).not.toBe(oldSessionId);
+		expect(diagnosticsAtReplacement).toBe(1);
 		expect(diagnostic).toHaveBeenCalledTimes(1);
 		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("accepted-before-switch"));
 	} finally {
