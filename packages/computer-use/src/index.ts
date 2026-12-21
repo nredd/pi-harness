@@ -408,6 +408,13 @@ const desktopInputTool = defineTool({
 /** Complete desktop definitions for host-independent docs; runtime registration remains darwin-only. */
 export const DESKTOP_TOOLS = [desktopScreenshotTool, desktopInputTool];
 
+function writeDiagnostic(
+	message: string,
+	writeStderr: (text: string) => void = (text) => process.stderr.write(text),
+): void {
+	writeStderr(`pi-computer-use: ${message}\n`);
+}
+
 /**
  * Where a `session_shutdown` warning goes: a UI warning, and also `writeStderr` on `/quit` or without a UI.
  * On `/quit` Pi stops the TUI before `session_shutdown`, so a UI notice alone would never be shown; a live
@@ -419,7 +426,7 @@ export function shutdownWarner(
 	writeStderr: (text: string) => void = (text) => process.stderr.write(text),
 ): (message: string) => void {
 	return (message) => {
-		if (reason === "quit" || !ctx.hasUI) writeStderr(`pi-computer-use: ${message}\n`);
+		if (reason === "quit" || !ctx.hasUI) writeDiagnostic(message, writeStderr);
 		ctx.ui.notify(message, "warning");
 	};
 }
@@ -443,7 +450,7 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 		const loaded = loadComputerUseConfig(ctx.cwd, platformNameForRuntime());
 		for (const warning of loaded.blockedAppsWarnings) {
 			if (ctx.hasUI) ctx.ui.notify(`blocked_apps warning: ${warning}`, "warning");
-			else process.stderr.write(`pi-computer-use: blocked_apps warning: ${warning}\n`);
+			else writeDiagnostic(`blocked_apps warning: ${warning}`);
 		}
 		reconstructStateFromBranch(ctx);
 		if (!ctx.hasUI) return;

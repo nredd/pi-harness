@@ -98,13 +98,13 @@ export class WakeupOutbox {
 		});
 	}
 
-	/** Unbind from the current session, dropping queued notices and cancelling any pending timer. */
+	/** Unbind from the current session, surfacing undelivered notices and cancelling any pending timer. */
 	unbind(): void {
 		this.detachEvent?.();
 		this.detachEvent = undefined;
 		this.timer?.cancel();
 		this.timer = undefined;
-		this.queue.length = 0;
+		if (this.queue.length > 0) this.reportUndelivered(this.queue.splice(0), "session closed or replaced");
 		this.sessionId = undefined;
 		this.inTurn = false;
 	}
@@ -144,7 +144,10 @@ export class WakeupOutbox {
 		this.timer = undefined;
 		if (this.queue.length === 0 || !this.sessionId) return;
 		const batch = this.queue.splice(0, this.queue.length);
-		if (this.canDeliver && !this.canDeliver(this.sessionId)) return;
+		if (this.canDeliver && !this.canDeliver(this.sessionId)) {
+			this.reportUndelivered(batch, "session unavailable");
+			return;
+		}
 		const highPriority = batch.some((n) => n.priority === "high");
 		try {
 			this.pi.sendMessage(
@@ -161,9 +164,14 @@ export class WakeupOutbox {
 				},
 				{ triggerTurn: true, deliverAs: "followUp" },
 			);
-		} catch {
-			// Session may have been replaced or closed while flushing.
+		} catch (error) {
+			// A throwing transport may have accepted the message before throwing: do not retry blindly.
+			this.reportUndelivered(batch, `delivery uncertain: ${String(error)}`);
 		}
+	}
+
+	private reportUndelivered(batch: readonly WakeupNotice[], reason: string): void {
+		console.error(`pi-session-kit: wakeup delivery ${reason}; notices follow:\n${formatWakeupBatch(batch)}`);
 	}
 
 	/** Number of notices currently waiting in the outbox. */

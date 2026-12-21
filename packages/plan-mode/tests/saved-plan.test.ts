@@ -235,7 +235,7 @@ test("print and JSON reject bare /plan on a ready plan and keep it ready", async
 
 		await assert.rejects(
 			mock.commands.get("plan")?.handler("", context.ctx) as Promise<unknown>,
-			/^Error: The interactive \/plan menu is unavailable in print and JSON modes\. Use \/plan start or \/plan <prompt>\.$/u,
+			/^Error: The interactive \/plan menu is unavailable in print and JSON modes\. Use \/plan start to enter, or \/plan implement, \/plan save, \/plan export, or \/plan exit for a ready plan\. \/plan <prompt> declines a ready plan and continues planning\.$/u,
 		);
 
 		// The route is refused before the status line: nothing here names `/plan settings`.
@@ -579,7 +579,7 @@ test("saved Plan no-UI management is observable without changing state", async (
 		await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 		await assert.rejects(
 			mock.commands.get("plan")?.handler("", context.ctx) as Promise<unknown>,
-			/\/plan start.*\/plan <prompt>/i,
+			/\/plan start.*\/plan <prompt> declines a ready plan/i,
 		);
 		await assert.rejects(
 			mock.commands.get("plan")?.handler("design something else", context.ctx) as Promise<unknown>,

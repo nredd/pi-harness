@@ -110,6 +110,35 @@ function seedRouterView(first: string, ...rest: string[]) {
 }
 
 describe("/stats command", () => {
+	it("reports a loading error to stderr in print mode", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const { run, ctx, custom } = setup("print", { homeDir: join(dir, "home"), clock });
+		await run("");
+		expect(stderr).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable\n");
+		expect(ctx.ui.notify).not.toHaveBeenCalled();
+		expect(custom).not.toHaveBeenCalled();
+	});
+
+	it("reports a loading error as a TUI notice and clears the loading status", async () => {
+		const clock = {
+			...realClock,
+			now: () => {
+				throw new Error("clock unavailable");
+			},
+		};
+		const { run, ctx, custom } = setup("tui", { homeDir: join(dir, "home"), clock });
+		await run("");
+		expect(ctx.ui.notify).toHaveBeenCalledExactlyOnceWith("/stats: clock unavailable", "error");
+		expect(ctx.ui.setStatus).toHaveBeenLastCalledWith("session-kit:stats", undefined);
+		expect(custom).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["legacy-assumed", "OpenAI 5h (assumed span)", "10%"],
 		["inferred-span", "faux-subscription short-quota (inferred span)", "100%"],

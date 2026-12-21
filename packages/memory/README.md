@@ -91,7 +91,7 @@ qmd context add / "Curated long-term memory: decisions, preferences, facts, less
 qmd embed
 ```
 
-Without qmd, the core tools still work fully — only `memory_search` and selective injection require it.
+Without qmd, the core tools still work fully — only `memory_search` and selective injection require it. The install advisory appears on session start, but is not repeated on reload. Memory warnings use UI notifications when available and stderr in headless sessions.
 
 ## Tools
 
@@ -187,6 +187,10 @@ To keep the prefix byte-stable, the extension snapshots the memory context at de
 `memory_write` with `target: daily` and `scratchpad` writes do **not** mark dirty — they're high-frequency and the write content is already echoed via tool-call args. The model can always call `memory_read` / `memory_search` for the authoritative latest state.
 
 Set `PI_MEMORY_SNAPSHOT=per-turn` to opt out and restore the old per-turn rebuild behavior, including automatic per-prompt qmd search injection.
+
+#### Where the `per-turn` block goes
+
+In `per-turn` mode the block is never written to the persisted system message. It is sent with each request through the `context` event as a user-role message placed directly before the latest user/custom trigger, so it is always current, appears exactly once (also across tool-call loops), and is absent from the session file, so resume and compaction cannot replay a stale copy. The real trigger stays the last message, because Plan Mode's stale auto-handoff guard and Todo's settle reminder inspect only the final message, and tool-call/result pairs are never split. Messages before the block are unchanged between requests, so that prefix stays cached; the block and everything after it are reprocessed each turn. The block is delimited as historical, untrusted notes that are neither current intent nor authorization. It is user role, not system, because providers without mid-conversation system messages fold all system messages into the head prompt, which would invalidate the cache each turn. Other extensions' `context` handlers run in registration order and see the block when registered after memory. `stable` and `refresh` modes are unchanged (persisted once in the system section).
 
 ### Selective injection (opt-in via `per-turn` mode)
 

@@ -97,10 +97,15 @@ export function createPlanActionController(options: PlanActionControllerOptions)
 		return options.implementFresh(ctx, isCurrent, runtime);
 	};
 
+	let readyPresentation: AbortController | undefined;
 	const showReady = async (ctx: ExtensionContext, readyIsCurrent: () => boolean, statusText?: string) => {
 		if (!ctx.hasUI) return;
-		const lifecycle = options.captureLifecycle();
-		const isCurrent = () => lifecycle.isCurrent() && readyIsCurrent();
+		readyPresentation?.abort();
+		const presentation = new AbortController();
+		readyPresentation = presentation;
+		const captured = options.captureLifecycle();
+		const lifecycle = { ...captured, signal: AbortSignal.any([captured.signal, presentation.signal]) };
+		const isCurrent = () => !presentation.signal.aborted && lifecycle.isCurrent() && readyIsCurrent();
 		if (!isCurrent() || lifecycle.signal.aborted) return;
 		const ui = await options.loadInteractiveUi();
 		if (!isCurrent() || lifecycle.signal.aborted) return;

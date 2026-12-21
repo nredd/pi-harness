@@ -322,7 +322,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				if (command.kind === "error") return ctx.ui.notify(command.message, "error");
 				if (command.kind === "status") {
 					const waiting = tracker.busy() > 0 ? `\nwaiting on ${tracker.busy()} subagent(s)` : "";
-					return report(pi, ctx, "Goal", describeGoal(goal) + waiting);
+					report(pi, ctx, "Goal", describeGoal(goal) + waiting);
+					return;
 				}
 				if (command.kind === "clear") {
 					if (goal) commit(ctx, undefined);

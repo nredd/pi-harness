@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
+import { runStockRpc } from "./stock-rpc-support.ts";
 import { openProbe, splitContext } from "./transcript-audit-r2-support.ts";
 
 // computer-use sources type-check under their own relaxed tsconfig, so they are loaded untyped here.
@@ -98,6 +99,49 @@ test("reload repeats session_start: readiness runs again, still no rows, session
 	probe.answer("a");
 	await probe.host.submit("q");
 	expect(probe.requests.join("")).not.toContain("pi-computer-use configuration");
+});
+
+test("/computer-use RPC report stays out of the session and next request", async ({ onTestFinished }) => {
+	await installFakeDesktop(onTestFinished);
+	const root = makeTestTempDir("rpc-computer-use-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const harness = await createHarness({
+		cwd: root,
+		sessionManager: manager,
+		extensionFactories: [registerComputerUse as never],
+	});
+	let request = "";
+	harness.setResponses([
+		(context) => {
+			request = JSON.stringify(context);
+			return fauxAssistantMessage("after report");
+		},
+	]);
+	try {
+		const output = await runStockRpc(harness, [
+			{
+				message: "/computer-use",
+				settled: (o) =>
+					o.lines.some(
+						(line) => line.method === "notify" && String(line.message).includes("pi-computer-use configuration"),
+					),
+			},
+			{ message: "next synthetic request", settled: (o) => o.lines.some((line) => line.type === "agent_end") },
+		]);
+		expect(
+			output.lines.some(
+				(line) =>
+					line.type === "extension_ui_request" &&
+					line.method === "notify" &&
+					String(line.message).includes("pi-computer-use configuration"),
+			),
+		).toBe(true);
+		expect(readFileSync(manager.getSessionFile() as string, "utf8")).not.toContain("pi-computer-use configuration");
+		expect(request).not.toContain("pi-computer-use configuration");
+		expect(request).toContain("next synthetic request");
+	} finally {
+		harness.cleanup();
+	}
 });
 
 test("/computer-use prints config status as a transient notice, not in session or the next request", async ({

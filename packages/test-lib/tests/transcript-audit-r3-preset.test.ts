@@ -7,8 +7,10 @@ import { build } from "esbuild";
 import { expect, test, vi } from "vitest";
 import { createExpandedFooter } from "../../preset/src/index.ts";
 import { UsageBus } from "../../preset/tests/fixtures/usage.ts";
+import { createSubscriptionRouter } from "../../subscription-router/src/index.ts";
+import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../subscription-router/src/usage.ts";
 import { deferred } from "../src/deferred.ts";
-import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
+import { createHarness, fauxAssistantMessage, registerFauxProvider } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
@@ -330,3 +332,179 @@ for (const mode of ["text", "json"] as const) {
 		}
 	}, 20_000);
 }
+
+test("preset handles token-by-token streaming updates, model_select, and session_shutdown without leaking", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("audit-r3-tokens-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const faux = registerFauxProvider({
+		models: [{ id: "synthetic-a" }, { id: "synthetic-b" }],
+		tokensPerSecond: 1000,
+		tokenSize: { min: 4, max: 6 },
+	});
+	onTestFinished(() => faux.unregister());
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		fauxProvider: faux,
+		extensionFactories: [createExpandedFooter()],
+	});
+	const stderr: string[] = [];
+	const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(((
+		chunk: string | Uint8Array,
+		encodingOrCallback?: unknown,
+		callback?: unknown,
+	) => {
+		stderr.push(String(chunk));
+		const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
+		if (typeof done === "function") done();
+		return true;
+	}) as typeof process.stderr.write);
+	const outgoing: string[] = [];
+	const messageUpdates: number[] = [];
+	host.harness.session.subscribe((event) => {
+		if (event.type === "message_update") messageUpdates.push(1);
+	});
+	faux.setResponses([
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage("synthetic-token-by-token-streamed-response-one");
+		},
+		(context) => {
+			outgoing.push(JSON.stringify(context));
+			return fauxAssistantMessage("synthetic-after-model-switch-two");
+		},
+	]);
+	try {
+		await host.submit("synthetic-token-question");
+		expect(messageUpdates.length).toBeGreaterThan(2);
+		expect(host.viewport().join("\n")).toContain("synthetic-token-by-token-streamed-response-one");
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		const modelB = faux.getModel("synthetic-b");
+		if (!modelB) throw new Error("Missing second faux model");
+		await host.harness.session.setModel(modelB);
+		await host.settle();
+		await host.submit("synthetic-after-switch-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-after-model-switch-two");
+		expect(host.viewport().join("\n")).not.toContain(marker);
+		for (const req of outgoing) expect(req).not.toContain(marker);
+		expect(stderr.join("")).toBe("");
+	} finally {
+		stderrSpy.mockRestore();
+		await host.dispose();
+	}
+}, 20_000);
+
+test("real subscription-router answers preset footer router:rpc:usage without transcript or request leak", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("audit-r3-real-router-", onTestFinished);
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const clock = new FakeClock(Date.parse("2030-01-01T00:00:00Z"));
+	class CachedUsage extends UsageService {
+		readonly snapshots = new Map<string, UsageSnapshot>();
+		constructor() {
+			super({
+				now: clock.now,
+				fetch: async () => {
+					throw new Error("audit must not fetch usage");
+				},
+				getAccessToken: async () => {
+					throw new Error("audit must not read credentials");
+				},
+			});
+		}
+		override peek(provider: string): UsageSnapshot | undefined {
+			return this.snapshots.get(provider);
+		}
+		override async get(_ctx: unknown, provider: string, _options: UsageGetOptions = {}): Promise<UsageSnapshot> {
+			return (
+				this.peek(provider) ?? {
+					provider,
+					status: "unavailable",
+					windows: [],
+					retrievedAt: clock.now(),
+					expiresAt: clock.now(),
+				}
+			);
+		}
+	}
+	const usage = new CachedUsage();
+	usage.snapshots.set("synthetic-quota", {
+		provider: "synthetic-quota",
+		status: "available",
+		windows: [
+			{
+				name: "weekly",
+				usedPercent: 42,
+				scope: "provider",
+				resetAt: clock.now() + 3_600_000,
+				durationMs: 3_600_000,
+			},
+		],
+		retrievedAt: clock.now(),
+		expiresAt: clock.now() + 60_000,
+	});
+	const faux = registerFauxProvider({ provider: "synthetic-quota", models: [{ id: "synth-1" }] });
+	onTestFinished(() => faux.unregister());
+	const router = createSubscriptionRouter({
+		now: clock.now,
+		usage,
+		config: {
+			ok: true,
+			profiles: [{ id: "default", name: "Default", chain: [{ provider: "synthetic-quota", id: "synth-1" }] }],
+			providers: {
+				"synthetic-quota": {
+					label: { full: "SynthQuota", compact: "SQ" },
+				},
+			},
+			auto: true,
+		},
+	});
+	const settings: NonNullable<Parameters<typeof createInteractiveHarness>[0]["settings"]> & {
+		piHarness: { footer: string };
+	} = { piHarness: { footer: "full" } };
+	const host = await createInteractiveHarness({
+		cwd: root,
+		sessionManager: manager,
+		fauxProvider: faux,
+		columns: 120,
+		settings,
+		extensionFactories: [createExpandedFooter({ clock }), router],
+	});
+	let outgoing = "";
+	faux.setResponses([
+		(context) => {
+			outgoing = JSON.stringify(context);
+			return fauxAssistantMessage("synthetic-router-footer-answer");
+		},
+	]);
+	try {
+		await host.settle();
+		clock.advance(0);
+		await host.settle();
+		await vi.waitFor(
+			async () => {
+				await host.settle();
+				expect(host.viewport().join("\n")).toContain("58%");
+			},
+			{ timeout: 5_000, interval: 20 },
+		);
+		await host.submit("synthetic-router-footer-question");
+		expect(host.viewport().join("\n")).toContain("synthetic-router-footer-answer");
+		expect(host.viewport().join("\n")).not.toContain("router:rpc:usage");
+		expect(outgoing).not.toContain("router:rpc:usage");
+		expect(outgoing).not.toContain(marker);
+		const file = manager.getSessionFile();
+		if (!file) throw new Error("Missing session file");
+		const persisted = readFileSync(file, "utf8");
+		expect(persisted).not.toContain("router:rpc:usage");
+		await host.harness.session.reload();
+		clock.advance(0);
+		await host.settle();
+		expect(host.viewport().join("\n")).toContain("58%");
+	} finally {
+		await host.dispose();
+	}
+}, 20_000);

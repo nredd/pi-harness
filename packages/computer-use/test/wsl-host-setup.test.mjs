@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import realFs from "node:fs/promises";
 import realOs from "node:os";
 import path from "node:path";
@@ -42,7 +42,8 @@ function makeValidDiagnostics(overrides = {}) {
 	};
 }
 
-function makeMappedFs(realRoot, overrides = {}) {
+function makeMappedFs(root, overrides = {}) {
+	const realRoot = realpathSync(root);
 	const toReal = (target) => {
 		if (target === HOST_BASE) return realRoot;
 		if (target.startsWith(`${HOST_BASE}/`)) return path.join(realRoot, target.slice(HOST_BASE.length + 1));
@@ -72,7 +73,7 @@ function makeMappedFs(realRoot, overrides = {}) {
 }
 
 function makeWslHost(options = {}) {
-	const tmp = makeTestTempDir("wsl-host-setup-", onTestFinished);
+	const tmp = realpathSync(makeTestTempDir("wsl-host-setup-", onTestFinished));
 	const rootDir = path.join(tmp, "pkg");
 	const hostRoot = path.join(tmp, "win-host");
 	const homeDir = path.join(tmp, "home");
@@ -86,7 +87,9 @@ function makeWslHost(options = {}) {
 	mkdirSync(homeDir, { recursive: true });
 	mkdirSync(cacheDir, { recursive: true });
 
-	const mapped = makeMappedFs(hostRoot, options.fsOverrides);
+	const mappedRoot = options.symlinkedRoot ? path.join(tmp, "host-link") : hostRoot;
+	if (options.symlinkedRoot) symlinkSync(hostRoot, mappedRoot, "dir");
+	const mapped = makeMappedFs(mappedRoot, options.fsOverrides);
 	const rec = {
 		log: [],
 		warn: [],
@@ -253,6 +256,13 @@ function makeWslHost(options = {}) {
 }
 
 describe("setup-helper.mjs --platform wsl-windows & stdoutToStderr", () => {
+	test("provisions through a fixture root beneath a symlink", async () => {
+		const host = makeWslHost({ symlinkedRoot: true });
+		await main(["--platform", "wsl-windows", "--dest", HOST_BASE, "--skip-probe"], host.deps);
+		assert.deepEqual(host.rec.exit, []);
+		assert.equal(host.rec.log[0], `${HOST_BASE}/helpers/${PE_DIGEST.slice(0, 16)}/windows-bridge.exe`);
+	});
+
 	test("runCancellable forwards stdout to stderr when stdoutToStderr is true", async () => {
 		const chunks = [];
 		await runCancellable(process.execPath, ["-e", 'process.stdout.write("cargo progress")'], {

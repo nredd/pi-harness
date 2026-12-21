@@ -107,7 +107,7 @@ export async function showReadyPlanMenu(ctx: ExtensionContext, options: ReadyPla
 	let start: "ready" | "fresh" | "export" = "ready";
 	if (ctx.mode === "tui" && ctx.hasUI) {
 		setReadyPlanReminder(ctx, false);
-		const action = await chooseReadyPlanAction(ctx).finally(() => {
+		const action = await chooseReadyPlanAction(ctx, options.signal).finally(() => {
 			if (!options.signal.aborted && options.isCurrent()) setReadyPlanReminder(ctx, true);
 		});
 		if (!action || options.signal.aborted || !options.isCurrent()) return;

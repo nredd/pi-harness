@@ -129,6 +129,36 @@ for (const [index, tool] of ALL.entries()) {
 	});
 }
 
+test("merge approval hook failure reaches the tool result without host stderr bleed", async ({ onTestFinished }) => {
+	const probe = await devToolsProbe(onTestFinished, true);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: probe.root, stdio: "ignore" });
+	git("checkout", "-qb", "side");
+	writeFileSync(join(probe.root, "a.txt"), "side change\n");
+	git("add", "a.txt");
+	git("commit", "-qm", "side");
+	git("checkout", "-q", "main");
+	writeFileSync(join(probe.root, "main.txt"), "main change\n");
+	git("add", "main.txt");
+	git("commit", "-qm", "main");
+	git("merge", "--no-commit", "--no-ff", "side");
+	const hook = join(probe.root, ".git", "hooks", "pre-commit");
+	writeFileSync(hook, "#!/bin/sh\nprintf 'hook change\\n' > unapproved.txt\ngit add unapproved.txt\n");
+	chmodSync(hook, 0o755);
+	probe.host.harness.setResponses([
+		toolCall("git_commit", { subject: "synthetic merge", paths: ["a.txt"], push: false }),
+		(context) => {
+			probe.record(context);
+			return fauxAssistantMessage("after-merge");
+		},
+	]);
+	await probe.host.submit("commit merge");
+	const marker = "git_commit merge approval: Merge index contains unapproved paths";
+	expect(probe.session()).toContain(marker);
+	expect(probe.contexts[0]?.convo).toContain(marker);
+	expect(probe.contexts[0]?.convo).toContain('"isError":true');
+	expect(probe.stderr.join("")).not.toContain(marker);
+});
+
 test("outside a git repository: git tools fail through the same toolResult path", async ({ onTestFinished }) => {
 	const probe = await devToolsProbe(onTestFinished, false);
 	probe.host.harness.setResponses([

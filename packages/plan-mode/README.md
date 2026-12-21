@@ -296,7 +296,7 @@ Starting another workflow with `/plan start`, `/plan <prompt>`, or `/plan tools`
 Resuming that session keeps the plan saved; open `/plan` to review, implement, export, or clear it.
 Cancellation or failed implementation preflight leaves it unchanged.
 
-Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state, a ready plan included; use `/plan start` for direct no-prompt activation or `/plan <prompt>` to start planning with a prompt.
+Text print and JSON modes cannot display the bare `/plan` menu and reject that route before changing state, a ready plan included. Use `/plan save`, `/plan export`, or `/plan exit` for a ready plan; `/plan <prompt>` continues planning and declines the ready plan. Without a ready plan, `/plan start` activates Plan mode and `/plan <prompt>` starts with a prompt.
 `/plan tools` also rejects before changing state because its staged selector requires TUI or RPC.
 These modes can export any stored plan with `/plan export [path]`, save a ready plan with `/plan save`, and clear it with `/plan exit` or `/plan off`.
 Successful export is observable through the created file; exporting a ready plan also leaves Plan mode, while saved and active implementation state remains unchanged.
@@ -820,7 +820,7 @@ See [Planning and implementation](#-planning-and-implementation) for the first-r
 
 ### Ready-plan approval
 
-After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit.
+After a valid standalone `plan_mode_complete` call, or an accepted legacy completion, the ready-plan chooser opens once when the run is idle and has no queued messages. It does not open for incomplete prose, cancellation, session replacement, reload, supersession, or exit. Opening a newer ready-plan chooser closes the previous presentation.
 
 The fullscreen chooser has no policy or reinjection copy. It lists `Show latest proposed plan`, `Implement here`, `Start fresh and implement`, `Export plan…`, `Edit plan…`, `Save for later`, `Stay in Plan mode`, and `Discard plan and exit` one per row at every width, numbered 1 to 8, with a blank row between the review, implement, keep and stay groups and another before `Discard plan and exit`, which stands alone. The first action shows the plan for review, and the selected row is marked `›` in the accent color. Use up, down or Tab to select and Enter or Space to confirm, or press a row's digit to run it. Escape runs `Stay in Plan mode` (the plan is kept and Plan mode stays active); Ctrl+G runs `Edit plan…`. The heading names those keys. Ctrl+C closes the chooser with no action, and you can click anywhere on a row. Only `Discard plan and exit` discards the plan: its row turns the error color when selected, and its digit selects it without running it, so discarding always takes a confirm or a click.
 

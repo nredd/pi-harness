@@ -7,8 +7,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { type AgentDirOptions, resolveAgentDir } from "../agent-dir.ts";
 import { type Clock, realClock } from "../clock.ts";
 import type { KitConfig } from "../config.ts";
-import { report } from "../inspector/report.ts";
-import { say } from "../output.ts";
+import { report } from "../report.ts";
 import { StatsView, summary } from "./component.ts";
 import { freshnessLines } from "./freshness.ts";
 import { EXTERNAL_HARNESSES } from "./harness/index.ts";
@@ -66,7 +65,9 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 				now = clock.now();
 				routerQuota = await readRouterQuota(agentDir, now);
 			} catch (error) {
-				say(pi, ctx, MESSAGE_TYPE, `/stats: ${(error as Error).message}`, "error");
+				const message = `/stats: ${(error as Error).message}`;
+				if (tui) ctx.ui.notify(message, "error");
+				else report(pi, ctx, "/stats", message, "error", undefined, MESSAGE_TYPE);
 				return;
 			} finally {
 				if (tui) ctx.ui.setStatus(STATUS_KEY, undefined);
@@ -81,10 +82,10 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 			const coverage = coverageLabel(loaded.coverage);
 			const freshness = freshnessLines(loaded.coverage, now);
 			if (!tui) {
-				say(
+				report(
 					pi,
 					ctx,
-					MESSAGE_TYPE,
+					"/stats",
 					[
 						summary(
 							loaded.calls.filter((c) => c.ms <= now),
@@ -98,6 +99,8 @@ export function register(pi: ExtensionAPI, _config: KitConfig, options: AgentDir
 						...damage,
 					].join("\n"),
 					"info",
+					undefined,
+					MESSAGE_TYPE,
 				);
 				return;
 			}

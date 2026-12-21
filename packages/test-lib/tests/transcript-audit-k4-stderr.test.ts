@@ -4,11 +4,13 @@ import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
 test("malformed config reaches a real terminal stderr outside the virtual TUI", ({ onTestFinished }) => {
 	const root = makeTestTempDir("transcript-k4-stderr-", onTestFinished);
 	writeFileSync(join(root, "pi-session-kit.json"), "{synthetic-invalid");
-	const extension = resolve("packages/session-kit/src/index.ts");
-	const interactive = resolve("packages/test-lib/src/interactive.ts");
+	const extension = resolve(repoRoot, "packages/session-kit/src/index.ts");
+	const interactive = resolve(repoRoot, "packages/test-lib/src/interactive.ts");
 	const program = `
 import { createSessionKit } from ${JSON.stringify(extension)};
 import { createInteractiveHarness } from ${JSON.stringify(interactive)};

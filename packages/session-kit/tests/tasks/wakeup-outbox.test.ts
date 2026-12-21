@@ -111,17 +111,41 @@ describe("WakeupOutbox", () => {
 		const defaultOutbox = new WakeupOutbox({ events: pi.events, sendMessage });
 		expect(defaultOutbox.pendingCount).toBe(0);
 
-		// Swallow sendMessage errors cleanly.
+		// A synchronous throw may follow acceptance, so report the complete batch without retrying.
+		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
 		sendMessage.mockImplementationOnce(() => {
 			throw new Error("session closed");
 		});
 		outbox.enqueue(makeNotice({ content: "throws" }));
 		expect(outbox.pendingCount).toBe(0);
+		expect(diagnostic).toHaveBeenCalledOnce();
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("delivery uncertain: Error: session closed"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("throws"));
+		expect(sendMessage).toHaveBeenCalledTimes(3);
+		diagnostic.mockRestore();
 
 		outbox.flush(); // no-op when empty
 		outbox.unbind();
 		outbox.enqueue(makeNotice({ content: "after unbind" }));
 		expect(outbox.pendingCount).toBe(0);
+	});
+
+	it("reports the full queued batch when the bound session becomes unavailable", () => {
+		const { pi } = createRecordingPi();
+		const sendMessage = vi.fn();
+		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, canDeliver: () => false });
+			outbox.bind("s1");
+			outbox.enqueue(makeNotice({ content: "unavailable payload" }));
+			expect(diagnostic).toHaveBeenCalledOnce();
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("session unavailable"));
+			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("unavailable payload"));
+			expect(sendMessage).not.toHaveBeenCalled();
+			expect(outbox.pendingCount).toBe(0);
+		} finally {
+			diagnostic.mockRestore();
+		}
 	});
 
 	it("formats batch text deterministically", () => {

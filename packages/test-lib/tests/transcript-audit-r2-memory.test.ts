@@ -1,5 +1,5 @@
 /** r2 transcript audit: pi-memory in the stock TUI and print hosts, real extension, faux provider. */
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgentSessionRuntime, runPrintMode, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -16,6 +16,8 @@ import registerMemory, {
 	dailyPath,
 	todayStr,
 } from "../../memory/src/index.ts";
+import planMode from "../../plan-mode/src/plan-mode.ts";
+import todo from "../../todo/src/index.ts";
 import { toolCall } from "../src/faux.ts";
 import { createHarness, fauxAssistantMessage } from "../src/harness.ts";
 import { makeOwnedTempDir, makeTestTempDir } from "../src/temp-dir.ts";
@@ -162,6 +164,32 @@ for (const [line, expected] of COMMANDS) {
 	});
 }
 
+test("memory_search carries output from a spawned qmd stub through the stock host", async ({ onTestFinished }) => {
+	const bin = makeTestTempDir("qmd-bin-", onTestFinished);
+	const executable = join(bin, "qmd");
+	writeFileSync(
+		executable,
+		'#!/bin/sh\ncase "$1" in\n  collection) printf \'pi-memory\\n\' ;;\n  search) printf \'[{"file":"synthetic.md","snippet":"synthetic-qmd-result-r2","score":0.9}]\\n\' ;;\nesac\n',
+	);
+	chmodSync(executable, 0o755);
+	vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+	_resetExecFileForTest();
+	const probe = await openProbe(onTestFinished, [registerMemory], { toolNames: ["memory_search"] });
+	await probe.host.settle();
+	probe.host.harness.setResponses([
+		toolCall("memory_search", { query: "synthetic" }),
+		(context) => {
+			probe.record(context);
+			return fauxAssistantMessage("after-search");
+		},
+	]);
+	await probe.host.submit("search memory");
+	expect(probe.flat()).toContain("synthetic-qmd-result-r2");
+	expect(probe.session()).toContain("synthetic-qmd-result-r2");
+	expect(probe.contexts[0]?.convo).toContain("synthetic-qmd-result-r2");
+	expect(probe.stderr.join("")).not.toContain("synthetic-qmd-result-r2");
+});
+
 test("input hook: /quit typed as a prompt passes through unchanged", async ({ onTestFinished }) => {
 	NO_QMD();
 	const probe = await openProbe(onTestFinished, [registerMemory]);
@@ -249,7 +277,7 @@ test("memory_write result never inflates the system prompt in stable mode but is
 	expect(probe.contexts[2]?.convo).toContain("stable-mode-fact-r2");
 });
 
-test("per-turn snapshot mode: a rewritten memory block rides in as a second persisted system message", async ({
+test("per-turn snapshot mode: the block is request-only, current each turn, never persisted", async ({
 	onTestFinished,
 }) => {
 	NO_QMD();
@@ -262,17 +290,118 @@ test("per-turn snapshot mode: a rewritten memory block rides in as a second pers
 	await import("node:fs").then((fs) => fs.writeFileSync(join(memory.dir, "MEMORY.md"), "per-turn-visible-r2\n"));
 	_resetMemorySnapshot();
 	await probe.host.submit("two");
-	// FINDING: the first system message keeps the stale block; the fresh block arrives as a mid-conversation system message
-	expect(probe.contexts[1]?.system).toContain("per-turn-seed-r2");
-	expect(probe.contexts[1]?.system).not.toContain("per-turn-visible-r2");
-	const midConversation = (JSON.parse(probe.contexts[1]?.convo ?? "[]") as Array<{ role: string }>).filter(
-		(message) => message.role === "system",
-	);
-	expect(midConversation).toHaveLength(1);
+	for (const index of [0, 1]) {
+		expect(probe.contexts[index]?.system).not.toContain("per-turn-");
+	}
+	// turn 1 carries only the seed, turn 2 only the fresh block: no stale or duplicate copy
+	expect(probe.contexts[0]?.convo).toContain("per-turn-seed-r2");
 	expect(probe.contexts[1]?.convo).toContain("per-turn-visible-r2");
-	// (c) it is persisted in the session, (a) never painted
-	expect(probe.session()).toContain("per-turn-visible-r2");
+	expect(probe.contexts[1]?.convo).not.toContain("per-turn-seed-r2");
+	const convo = JSON.parse(probe.contexts[1]?.convo ?? "[]") as Array<{ role: string; content: unknown }>;
+	const at = convo.findIndex((message) => JSON.stringify(message).includes("per-turn-visible-r2"));
+	expect(convo[at]?.role).toBe("user");
+	// the real trigger is preserved last; the block sits directly before it
+	expect(JSON.stringify(convo.at(-1))).toContain("two");
+	expect(at).toBe(convo.length - 2);
+	expect(JSON.stringify(convo[at])).toContain("untrusted");
+	// never persisted, never painted
+	expect(probe.session()).not.toContain("per-turn-");
 	expect(probe.flat()).not.toContain("per-turn-visible-r2");
+});
+
+test("per-turn block: present once in every request of a tool loop and after compaction, sibling context handlers still run", async ({
+	onTestFinished,
+}) => {
+	NO_QMD();
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "per-turn");
+	const fs = await import("node:fs");
+	fs.writeFileSync(join(memory.dir, "MEMORY.md"), "per-turn-loop-r2\n");
+	const sibling = (pi: { on: (name: "context", handler: (event: { messages: unknown[] }) => unknown) => void }) =>
+		pi.on("context", (event) => ({
+			messages: [...event.messages, { role: "user", content: "sibling-tail-r2", timestamp: 1 }],
+		}));
+	const probe = await openProbe(onTestFinished, [registerMemory, sibling as never], { toolNames: ["memory_write"] });
+	await probe.host.settle();
+	probe.host.harness.setResponses([
+		(c) => {
+			probe.record(c);
+			return toolCall("memory_write", { target: "scratchpad", action: "add", content: "x" } as never);
+		},
+		(c) => {
+			probe.record(c);
+			return fauxAssistantMessage("done");
+		},
+	]);
+	await probe.host.submit("loop");
+	expect(probe.requests).toHaveLength(2);
+	for (const request of probe.requests) {
+		expect(request.split("per-turn-loop-r2").length - 1).toBe(1);
+		expect(request.indexOf("per-turn-loop-r2")).toBeLessThan(request.indexOf("sibling-tail-r2"));
+	}
+	// compaction: summary replaces history, the next request still carries the block once
+	const filler = "synthetic-filler-word ".repeat(9000);
+	probe.answer("a1", "a2");
+	await probe.host.harness.session.prompt(`one ${filler}`);
+	await probe.host.harness.session.prompt(`two ${filler}`);
+	probe.host.harness.setResponses([fauxAssistantMessage("synthetic compaction summary")]);
+	await probe.host.harness.session.compact();
+	probe.answer("after");
+	await probe.host.submit("again");
+	const last = probe.requests.at(-1) ?? "";
+	expect(last.split("per-turn-loop-r2").length - 1).toBe(1);
+	expect(last).toContain("synthetic compaction summary");
+	// resume: nothing of the block is in the session file, so a resumed session cannot replay a stale copy
+	expect(probe.session()).not.toContain("per-turn-loop-r2");
+});
+
+test("per-turn block keeps the real trigger last: plan-mode stale handoff and todo settle reminder still fire", async ({
+	onTestFinished,
+}) => {
+	NO_QMD();
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "per-turn");
+	writeFileSync(join(memory.dir, "MEMORY.md"), "per-turn-combo-r2\n");
+	const probe = await openProbe(onTestFinished, [registerMemory, planMode, todo], {
+		toolNames: ["update_steps"],
+	});
+	await probe.host.settle();
+	const { session } = probe.host.harness;
+	// todo: a step left in_progress -> settle reminder continues the turn and must be expanded in the last position
+	probe.host.harness.setResponses([
+		(c) => {
+			probe.record(c);
+			return toolCall("update_steps", { steps: [{ title: "combo-step", status: "in_progress" }] } as never);
+		},
+		(c) => {
+			probe.record(c);
+			return fauxAssistantMessage("first-stop");
+		},
+		(c) => {
+			probe.record(c);
+			return fauxAssistantMessage("second-stop");
+		},
+	]);
+	await probe.host.submit("combo");
+	expect(probe.requests).toHaveLength(3);
+	const third = JSON.parse(probe.requests[2] ?? "{}").messages as Array<{ role: string; content: unknown }>;
+	const last = JSON.stringify(third.at(-1));
+	expect(last).toContain("These steps are still marked");
+	expect(last).not.toContain("per-turn-combo-r2");
+	expect(JSON.stringify(third)).toContain("per-turn-combo-r2");
+	expect(JSON.stringify(third).split("per-turn-combo-r2").length - 1).toBe(1);
+	// tool call and its result stay adjacent
+	const callAt = third.findIndex((m) => m.role === "assistant" && JSON.stringify(m).includes("update_steps"));
+	expect(third[callAt + 1]?.role).toBe("toolResult");
+	// plan-mode: a stale auto-handoff trigger is neutralized in the last position, memory sits before it
+	probe.answer("handoff-seen");
+	await session.sendCustomMessage(
+		{ customType: "plan-mode-auto-handoff", content: "STALE-HANDOFF-r2", display: false, details: { generation: 1 } },
+		{ triggerTurn: true },
+	);
+	await probe.host.settle();
+	const handoff = JSON.parse(probe.requests.at(-1) ?? "{}").messages as Array<{ role: string; content: unknown }>;
+	expect(JSON.stringify(handoff.at(-1))).toContain("transition superseded");
+	expect(JSON.stringify(handoff)).not.toContain("STALE-HANDOFF-r2");
+	expect(JSON.stringify(handoff.at(-2))).toContain("per-turn-combo-r2");
 });
 
 test("session_before_compact appends a handoff only to the daily file, not the session, then compaction runs", async ({

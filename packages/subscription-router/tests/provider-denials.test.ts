@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ProviderDenialLatch } from "../src/exhaustion.ts";
 
 it("shares an empty durable marker with a new tracker until the owner resets it", ({ onTestFinished }) => {
@@ -45,6 +45,38 @@ it("retains the denial if a file occupies the marker directory", ({ onTestFinish
 	tracker.deny("example");
 	rmSync(dir);
 	expect(tracker.isDenied("example")).toBe(true);
+});
+
+it("buffers diagnostics until a working surface exists and detaches disposed surfaces", ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-denial-", onTestFinished);
+	const tracker = new ProviderDenialLatch(join(root, "x".repeat(1024)));
+	const store = "subscription-router: denial store unavailable; routing blocked.";
+	const marker = "subscription-router: denial marker could not be saved; other processes may not be blocked.";
+	const first = vi.fn();
+	const second = vi.fn();
+	const broken = vi.fn(() => {
+		throw new Error("surface closed");
+	});
+
+	expect(tracker.isDenied("before-context")).toBe(true);
+	expect(tracker.deny("before-context")).toBe(true);
+	const detachBroken = tracker.reportTo(broken);
+	expect(broken).toHaveBeenCalledWith(store);
+	const detachFirst = tracker.reportTo(first);
+	expect(first.mock.calls).toEqual([[store], [marker]]);
+	const detachSecond = tracker.reportTo(second);
+	expect(tracker.deny("live")).toBe(true);
+	expect(second).toHaveBeenCalledOnce();
+	expect(second).toHaveBeenCalledWith(marker);
+	detachSecond();
+	expect(tracker.deny("fallback")).toBe(true);
+	expect(first.mock.calls).toEqual([[store], [marker], [marker]]);
+	detachFirst();
+	detachBroken();
+	expect(tracker.deny("offline")).toBe(true);
+	const later = vi.fn();
+	tracker.reportTo(later);
+	expect(later.mock.calls).toEqual([[marker]]);
 });
 
 it("retains a local latch when a marker cannot be written", ({ onTestFinished }) => {

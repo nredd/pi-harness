@@ -16,7 +16,7 @@ import planMode, {
 	stripProposedPlanBlocksFromMessage,
 } from "../src/plan-mode.ts";
 import { planModeQuestionAnswered } from "../src/question-tool.ts";
-import { createPlanContext, createPlanPi } from "./fixtures/support.ts";
+import { createCustomSelectorHarness, createPlanContext, createPlanPi } from "./fixtures/support.ts";
 
 test("plan-mode registers question tools, command, and safety hooks without a CLI flag", () => {
 	const mock = createPlanPi({ activeTools: ["read", "bash"] });
@@ -1310,6 +1310,43 @@ test("custom starts preserve a ready plan and its settled presentation", async (
 	);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 	assert.equal((mock.entries.at(-1)?.data as { latestPlan?: string })?.latestPlan, undefined);
+});
+
+test("a newer ready chooser closes the previous presentation", async () => {
+	const mock = createPlanPi({ activeTools: ["read"] });
+	planMode(mock.pi);
+	const dialogs: ReturnType<typeof createCustomSelectorHarness>[] = [];
+	const context = createPlanContext({
+		mode: "tui",
+		hasUI: true,
+		custom: async (factory: unknown) => {
+			const dialog = createCustomSelectorHarness(factory, 80);
+			dialogs.push(dialog);
+			return dialog.resultPromise;
+		},
+	});
+	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+	await mock.commands.get("plan")?.handler("start", context.ctx);
+	const execute = [...mock.tools.values()].find((tool) => tool.name === "plan_mode_complete")?.execute as
+		| ((...args: unknown[]) => Promise<unknown>)
+		| undefined;
+	assert.ok(execute);
+	await execute("complete", { plan: "# Ready" }, undefined, undefined, context.ctx);
+	const waitForDialogs = async (count: number) => {
+		for (let attempt = 0; attempt < 100 && dialogs.length < count; attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 1));
+		}
+		assert.equal(dialogs.length, count);
+	};
+	const first = mock.commands.get("plan")?.handler("", context.ctx);
+	await waitForDialogs(1);
+	const second = mock.commands.get("plan")?.handler("", context.ctx);
+	await waitForDialogs(2);
+	assert.equal(await dialogs[0]?.resultPromise, undefined);
+	dialogs[0]?.handleInput("1");
+	dialogs[1]?.handleInput("tui.select.cancel");
+	await Promise.all([first, second]);
+	assert.equal(context.statuses.get("plan-mode"), "plan ready");
 });
 
 test("a newer Plan turn cancels stale ready presentation", async () => {

@@ -8,6 +8,7 @@ import chalk from "chalk";
 import { deferred } from "./deferred.js";
 import { createHarness, type HarnessOptions } from "./harness.js";
 import { sandboxAgentDir } from "./sandbox.js";
+import { readCell } from "./terminal.js";
 
 /** Stock session options plus the terminal dimensions and explicit /new opt-in. */
 export interface InteractiveHarnessOptions extends HarnessOptions {
@@ -247,12 +248,7 @@ export async function createInteractiveHarness({
 			return Array.from({ length: terminal.columns }, (_, i) => {
 				const cell = line?.getCell(i);
 				if (!cell) throw new Error(`Missing xterm cell at row ${row}, column ${i}`);
-				return {
-					text: cell.getChars(),
-					foregroundMode: cell.getFgColorMode(),
-					foreground: cell.getFgColor(),
-					bold: cell.isBold(),
-				};
+				return readCell(cell);
 			});
 		}
 		function drain() {

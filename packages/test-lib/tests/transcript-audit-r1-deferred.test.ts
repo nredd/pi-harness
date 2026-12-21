@@ -1,13 +1,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
-import registerDeferred from "../../deferred-context-engine/src/index.ts";
 import { fauxAssistantMessage } from "../src/harness.ts";
 import { createInteractiveHarness } from "../src/interactive.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
+// Load via runtime URL so test-lib's stricter tsconfig does not typecheck deferred-context-engine/src
+// (which has its own tsconfig with noUncheckedIndexedAccess: false and lib: ["ES2023"]).
+const deferredEntry = new URL("../../deferred-context-engine/src/index.ts", import.meta.url).href;
+
 test("deferred status and parse warning are UI output, not session messages", async ({ onTestFinished }) => {
+	const { default: registerDeferred } = (await import(deferredEntry)) as { default: ExtensionFactory };
 	const root = makeTestTempDir("audit-r1-deferred-", onTestFinished);
 	vi.stubEnv("PI_DEFERRED_TOOLS_CONFIG", join(root, "deferred-tools.json"));
 	const manager = SessionManager.create(root, join(root, "sessions"));

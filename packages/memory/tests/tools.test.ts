@@ -104,7 +104,8 @@ describe("before_agent_start", () => {
 			return { stdout: '[{"path":"p.md","content":"remembered fact"}]' };
 		});
 		const user = await hooks.before_agent_start(userEvent("where is the db"), createCtx());
-		expect(user.systemPrompt).toContain("remembered fact");
+		expect(user).toBeUndefined();
+		expect(JSON.stringify(hooks.context({ messages: [] }, {}))).toContain("remembered fact");
 		const asString = { systemPrompt: "base", messageType: "custom", message: { content: "string payload" } };
 		await hooks.before_agent_start(asString, createCtx());
 		const blocks = [
@@ -126,7 +127,8 @@ describe("before_agent_start", () => {
 		const qmd = stubQmd();
 		_setQmdAvailable(true);
 		const result = await hooks.before_agent_start(userEvent(), createCtx());
-		expect(result.systemPrompt).toContain("durable fact");
+		expect(result).toBeUndefined();
+		expect(JSON.stringify(hooks.context({ messages: [] }, {}))).toContain("durable fact");
 		expect(qmd.calls).toEqual([]);
 	});
 
