@@ -108,6 +108,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		cwd: childRoot,
 		sessionManager: childManager,
 		extensionFactories: [
+			(pi) =>
+				pi.events.on("pi-harness:inspector:v1:open", (payload) => childErrors.push((payload as { body: string }).body)),
 			(pi) => registerTasks(pi, { monitorRoot: join(childRoot, "monitor"), coalesceMs: 0 }),
 			(pi) =>
 				pi.registerCommand("child-wake", {
@@ -152,6 +154,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		cwd: errRoot,
 		sessionManager: errManager,
 		extensionFactories: [
+			(pi) =>
+				pi.events.on("pi-harness:inspector:v1:open", (payload) => errLogs.push((payload as { body: string }).body)),
 			(pi) => {
 				pi.sendMessage = () => {
 					throw new Error("synthetic-send-boom");
@@ -198,6 +202,8 @@ test("wakeup outbox logs to stderr on child-denied delivery, unbind with queued 
 		cwd: unbindRoot,
 		sessionManager: unbindManager,
 		extensionFactories: [
+			(pi) =>
+				pi.events.on("pi-harness:inspector:v1:open", (payload) => unbindLogs.push((payload as { body: string }).body)),
 			(pi) => registerTasks(pi, { monitorRoot: join(unbindRoot, "monitor"), coalesceMs: 60_000 }),
 			(pi) =>
 				pi.registerCommand("queued-wake", {

@@ -13,6 +13,7 @@ import {
 	type TasksChangedPayload,
 	UI_OPEN_EVENT,
 	type UiOpenPayload,
+	WAKEUP_ENQUEUE_EVENT,
 } from "../../src/contracts.ts";
 import {
 	MESSAGE_TYPE,
@@ -318,6 +319,20 @@ describe("tasks extension module", () => {
 		registerMonitor(host2.pi, defaultConfig(), host2.root, { clock: host2.clock, spawnMonitor: host2.spawnProcess });
 		for (const h of host2.rec.handlers.get("session_start") ?? []) await h({}, host2.ctx);
 		for (const h of host2.rec.handlers.get("session_shutdown") ?? []) await h({}, host2.ctx);
+	});
+
+	it("reports a rejected wakeup notice through the UI instead of stderr", async () => {
+		const host = makeHost();
+		registerTasks(host.pi, { monitorRoot: host.root, clock: host.clock, spawnProcess: host.spawnProcess });
+		const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			for (const h of host.rec.handlers.get("session_start") ?? []) await h({}, host.ctx);
+			host.pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { version: 1 }, handled: vi.fn() });
+			expect(write).not.toHaveBeenCalled();
+			expect(host.notify).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"), "warning");
+		} finally {
+			write.mockRestore();
+		}
 	});
 
 	it("enforces Plan Mode on bash and manage_task and bridges monitor_start into TaskEngine", async () => {

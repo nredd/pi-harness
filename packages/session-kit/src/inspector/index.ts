@@ -179,6 +179,9 @@ export function register(pi: ExtensionAPI, copy: (text: string) => Promise<void>
 				const onFailure = current.onFailure;
 				current.onFailure = undefined;
 				if (onFailure) {
+					// Detach first so a fallback inspector opened by the callback mounts fresh
+					// instead of replacing this failed owner.
+					detach(current);
 					onFailure();
 					return;
 				}

@@ -112,7 +112,7 @@ describe("WakeupOutbox", () => {
 		expect(defaultOutbox.pendingCount).toBe(0);
 
 		// A synchronous throw may follow acceptance, so report the complete batch without retrying.
-		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+		const diagnostic = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		sendMessage.mockImplementationOnce(() => {
 			throw new Error("session closed");
 		});
@@ -133,7 +133,7 @@ describe("WakeupOutbox", () => {
 	it("reports the full queued batch when the bound session becomes unavailable", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
-		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+		const diagnostic = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, canDeliver: () => false });
 			outbox.bind("s1");
@@ -175,10 +175,11 @@ describe("WakeupOutbox", () => {
 		expect(sendMessage.mock.calls[0]?.[0]?.content).toContain("during-turn");
 	});
 
-	it("rejects NaN, non-finite and out-of-range timestamps on the event bus before acknowledging", () => {
+	it("rejects invalid notices before acknowledging and reports each through the diagnostic sink", () => {
 		const { pi } = createRecordingPi();
 		const sendMessage = vi.fn();
-		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0 });
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 0, diagnostic });
 		outbox.bind("s1");
 
 		for (const timestamp of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 8.65e15]) {
@@ -189,26 +190,40 @@ describe("WakeupOutbox", () => {
 			});
 			expect(handled).not.toHaveBeenCalled();
 		}
+		expect(diagnostic).toHaveBeenCalledTimes(4);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("bad-NaN"));
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=NaN"));
+		// Non-object fields are described without trusting their type.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: { version: 2, senderId: 7, content: { a: 1 } }, handled: vi.fn() });
+		expect(diagnostic).toHaveBeenLastCalledWith(expect.stringContaining("sender=7 kind=undefined"));
+		// A non-object notice is still reported.
+		pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: "nope" });
+		expect(diagnostic).toHaveBeenCalledTimes(6);
 		expect(sendMessage).not.toHaveBeenCalled();
 		expect(outbox.pendingCount).toBe(0);
 	});
 
-	it("formats invalid timestamps without throwing so unbind completes teardown", () => {
+	it("refuses a direct enqueue with an invalid timestamp and reports it", () => {
 		const { pi } = createRecordingPi();
-		const sendMessage = vi.fn();
-		const outbox = new WakeupOutbox({ events: pi.events, sendMessage }, { coalesceMs: 100 });
+		const diagnostic = vi.fn();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() }, { diagnostic });
 		outbox.bind("s1");
-		outbox.setInTurn(true);
 		outbox.enqueue(makeNotice({ timestamp: Number.NaN, content: "nan-payload" }));
+		expect(outbox.pendingCount).toBe(0);
+		expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("invalid timestamp"));
+	});
 
-		const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+	it("falls back to stderr when no diagnostic sink is bound", () => {
+		const { pi } = createRecordingPi();
+		const outbox = new WakeupOutbox({ events: pi.events, sendMessage: vi.fn() });
+		outbox.bind("s1");
+		const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
-			expect(() => outbox.unbind()).not.toThrow();
-			expect(outbox.pendingCount).toBe(0);
-			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("timestamp=invalid(NaN)"));
-			expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("nan-payload"));
+			pi.events.emit(WAKEUP_ENQUEUE_EVENT, { notice: makeNotice({ timestamp: Number.NaN }), handled: vi.fn() });
+			expect(write).toHaveBeenCalledWith(expect.stringContaining("rejected (malformed)"));
 		} finally {
-			diagnostic.mockRestore();
+			write.mockRestore();
 		}
 	});
 });
