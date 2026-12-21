@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import planMode from "../../src/plan-mode.ts";
-import { runStockRpcInteractive } from "./transcript-audit-pw-more-support.ts";
 
 const PLAN_STATE_ENTRY_TYPE = "plan-mode-state";
 
@@ -82,10 +82,11 @@ test("presentation status and plan widget emit transient RPC setStatus/setWidget
 				return fauxAssistantMessage("synthetic-widget-reply");
 			},
 		]);
-		const result = await runStockRpcInteractive(harness, [
+		const result = await runStockRpc(harness, [
 			{
 				message: "synthetic prompt with saved plan widget",
-				settled: (lines) => lines.some((line) => line.type === "response" && line.id === "c0" && line.success === true),
+				settled: ({ lines }) =>
+					lines.some((line) => line.type === "response" && line.id === "c0" && line.success === true),
 			},
 		]);
 

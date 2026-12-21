@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test } from "vitest";
 import planMode from "../../src/plan-mode.ts";
-import { runStockRpcInteractive } from "./transcript-audit-pw-more-support.ts";
 
 const PLAN_STATE_ENTRY_TYPE = "plan-mode-state";
 
@@ -127,29 +127,31 @@ test("plan-edit over stock RPC persists hidden plan-mode-edit custom_message and
 				return fauxAssistantMessage("synthetic-after-plan-edit");
 			},
 		]);
-		const result = await runStockRpcInteractive(
+		const result = await runStockRpc(
 			harness,
 			[
 				{
 					message: "/plan",
-					settled: (lines) =>
+					settled: ({ lines }) =>
 						lines.some((line) => line.type === "extension_ui_request" && line.message === "Plan updated."),
 				},
 				{
 					message: "confirm the edited plan",
-					settled: (lines) =>
+					settled: ({ lines }) =>
 						lines.some((line) => line.type === "response" && line.id === "c1" && line.success === true),
 				},
 			],
-			(req) => {
-				if (req.method === "select") {
-					const editOption = (req.options ?? []).find((o) => o.includes("Edit plan"));
-					return { value: editOption ?? "Edit plan…" };
-				}
-				if (req.method === "editor") {
-					return { value: "# Synthetic saved plan\n\n- Keep the edited step." };
-				}
-				return { cancelled: true };
+			{
+				onUiRequest: (req) => {
+					if (req.method === "select") {
+						const editOption = (req.options ?? []).find((o) => o.includes("Edit plan"));
+						return { value: editOption ?? "Edit plan…" };
+					}
+					if (req.method === "editor") {
+						return { value: "# Synthetic saved plan\n\n- Keep the edited step." };
+					}
+					return { cancelled: true };
+				},
 			},
 		);
 

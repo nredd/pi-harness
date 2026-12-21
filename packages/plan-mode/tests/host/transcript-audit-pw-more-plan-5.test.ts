@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness } from "@nredd/pi-test-lib/interactive";
+import { runStockRpc } from "@nredd/pi-test-lib/stock-rpc";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import planMode from "../../src/plan-mode.ts";
-import { runStockRpcInteractive } from "./transcript-audit-pw-more-support.ts";
 
 const PLAN_STATE_ENTRY_TYPE = "plan-mode-state";
 const PLAN_APPROVAL_ENTRY_TYPE = "plan-mode-approved-plan";
@@ -86,21 +86,21 @@ test("/plan settings and /plan tools open RPC select UI without persisting entri
 		extensionFactories: [(pi) => planMode(pi, { readSettings: async () => ({ kind: "missing" }) })],
 	});
 	try {
-		const result = await runStockRpcInteractive(
+		const result = await runStockRpc(
 			harness,
 			[
 				{
 					message: "/plan settings",
-					settled: (lines) =>
+					settled: ({ lines }) =>
 						lines.some((line) => line.type === "response" && line.id === "c0" && line.success === true),
 				},
 				{
 					message: "/plan tools",
-					settled: (lines) =>
+					settled: ({ lines }) =>
 						lines.some((line) => line.type === "response" && line.id === "c1" && line.success === true),
 				},
 			],
-			() => ({ cancelled: true }),
+			{ onUiRequest: () => ({ cancelled: true }) },
 		);
 		expect(result.uiRequests.filter((r) => r.method === "select").length).toBeGreaterThanOrEqual(2);
 		expect(manager.getBranch().length).toBe(0);
